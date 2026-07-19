@@ -200,6 +200,12 @@ run `detect_changes` if results look stale.
   `user_coins`/`global_vault` rows in SQLite invalidates them.
 - DB migrations are ad-hoc `ALTER TABLE` at startup (main.py 446–490) — add new
   columns there, not just on the model.
-- CORS is `*` and admin routes have no server-side auth guard (login is
-  client-side only) — hardening still pending.
+- **Server-side admin auth (2026-07-19):** `/api/admin/*` requires
+  `Authorization: Bearer <session token>` from an Active Admin
+  (`AccessGuardMiddleware` in main.py, innermost so CORS wraps its 401s);
+  `/api/auth/login` returns the token; the dashboard attaches it via an
+  axios interceptor (api.ts) and auto-logs-out on 401. `/api/auth/*` is
+  rate-limited 15/min/IP (429). CORS is restricted to
+  localhost/127.0.0.1:5173-5175 (+`GOYO_CORS_ORIGINS` env for deploys).
+  Uploads are downscaled to 1600 px on ingest (cost control).
 - `admin_dashboard/dist` and `GoYo website/frontend/dist` are stale builds.
