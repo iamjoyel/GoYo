@@ -1,0 +1,37 @@
+name: CI · Backend
+
+on:
+  push:
+    branches: [main]
+    paths: ['backend/**', '.github/workflows/ci-backend.yml']
+  pull_request:
+    paths: ['backend/**', '.github/workflows/ci-backend.yml']
+
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: backend
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.13'
+          cache: pip
+          cache-dependency-path: backend/requirements-dev.txt
+
+      - name: Install dependencies
+        run: pip install -r requirements-dev.txt
+
+      - name: Syntax check
+        run: python -m py_compile main.py
+
+      - name: Run tests
+        # Importing main.py seeds a fresh SQLite DB in the workspace;
+        # OSRM calls fall back to haversine offline, so tests are hermetic.
+        run: pytest test_itinerary_engine.py -v
+
+      - name: Docker build
+        run: docker build -t goyo-backend .

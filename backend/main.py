@@ -1,0 +1,4445 @@
+from fastapi import FastAPI, Depends, HTTPException, File, UploadFile, Form, WebSocket, WebSocketDisconnect, Request, Response
+from fastapi.responses import RedirectResponse, JSONResponse
+from fastapi.middleware.cors import CORSMiddleware
+from fastapi.middleware.gzip import GZipMiddleware
+from fastapi.staticfiles import StaticFiles
+from starlette.middleware.base import BaseHTTPMiddleware
+import re
+from pydantic import BaseModel
+from sqlalchemy import create_engine, Column, Integer, String, Boolean, Float, UniqueConstraint, ForeignKey, Table, text, func
+from sqlalchemy.ext.declarative import declarative_base
+from sqlalchemy.orm import sessionmaker, Session, relationship
+from typing import List, Optional
+import base64
+import bcrypt
+import hashlib
+import hmac
+import os
+import uuid
+import math
+import secrets
+import time
+import urllib.request
+import urllib.parse
+import json as pyjson
+from datetime import datetime, timedelta
+import jwt
+import requests as http_requests
+from google.oauth2 import id_token
+from google.auth.transport import requests as google_requests
+
+# Database configuration
+SQLALCHEMY_DATABASE_URL = "sqlite:///./goyo.db"
+
+engine = create_engine(
+    SQLALCHEMY_DATABASE_URL, connect_args={"check_same_thread": False}
+)
+SessionLocal = sessionmaker(autocommit=False, autoflush=False, bind=engine)
+Base = declarative_base()
+
+def get_password_hash(password):
+    return bcrypt.hashpw(password.encode('utf-8'), bcrypt.gensalt()).decode('utf-8')
+
+def verify_password(plain_password, hashed_password):
+    return bcrypt.checkpw(plain_password.encode('utf-8'), hashed_password.encode('utf-8'))
+
+# ── Data sanitization & validation ───────────────────────────────────────────
+#
+# Every entry point funnels through here: JSON bodies, query strings, headers
+# and cookies pass the sanitizing middleware below; usernames/emails/phones
+# are format-validated at their endpoints; uploads are renamed + content-
+# sniffed; third-party (Nominatim/OAuth) strings are scrubbed before use.
+
+# <script> in any spelling (<script, < script, <ScRiPt, missing closer) plus
+# the matching closing tags — stripped from every inbound string.
+_SCRIPT_TAG_RE = re.compile(
+    r"<\s*/?\s*script\b[^>]*>?", re.IGNORECASE | re.DOTALL)
+# Other direct HTML/JS execution vectors commonly smuggled through text
+# fields. Event handlers (onerror=…) only matter inside markup, which the
+# tag strip already neutralises.
+_JS_VECTOR_RE = re.compile(
+    r"javascript\s*:|vbscript\s*:|data\s*:\s*text/html", re.IGNORECASE)
+# Null bytes and C0 control chars (keep \n and \t for multi-line fields).
+_CONTROL_RE = re.compile(r"[\x00-\x08\x0b\x0c\x0e-\x1f\x7f]")
+
+def sanitize_text(value: str) -> str:
+    """Neutralise script tags / JS URLs / control chars in one string."""
+    if not isinstance(value, str):
+        return value
+    cleaned = _CONTROL_RE.sub("", value)
+    # Loop: stripping can reveal nested payloads (<scr<script>ipt>).
+    while True:
+        stripped = _SCRIPT_TAG_RE.sub("", cleaned)
+        stripped = _JS_VECTOR_RE.sub("", stripped)
+        if stripped == cleaned:
+            return cleaned
+        cleaned = stripped
+
+def deep_sanitize(data):
+    """Recursively sanitize every string inside a JSON-shaped structure."""
+    if isinstance(data, str):
+        return sanitize_text(data)
+    if isinstance(data, list):
+        return [deep_sanitize(v) for v in data]
+    if isinstance(data, dict):
+        return {k: deep_sanitize(v) for k, v in data.items()}
+    return data
+
+def looks_malicious(value: str) -> bool:
+    """Hard-reject check for channels where scripts can never be legitimate
+    (query strings, headers, cookies, filenames)."""
+    lowered = value.lower()
+    return "<script" in lowered or "\x00" in value or "javascript:" in lowered
+
+# Format validators ("validate all data is in correct format").
+USERNAME_RE = re.compile(r"^[A-Za-z0-9_]{3,30}$")
+EMAIL_RE = re.compile(r"^[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\.[A-Za-z]{2,}$")
+PHONE_RE = re.compile(r"^\+?[0-9][0-9 \-()]{5,19}$")
+DATE_RE = re.compile(r"^\d{4}-\d{2}-\d{2}$")
+
+def validate_username(name: str) -> str:
+    name = (name or "").strip()
+    if not USERNAME_RE.fullmatch(name):
+        raise HTTPException(
+            status_code=400,
+            detail="Username may only contain letters, numbers and _ (3-30 characters)")
+    return name
+
+def validate_email_format(email: str) -> str:
+    email = (email or "").strip().lower()
+    if len(email) > 254 or not EMAIL_RE.fullmatch(email):
+        raise HTTPException(status_code=400, detail="Invalid email address format")
+    return email
+
+def validate_phone(phone: str) -> str:
+    phone = (phone or "").strip()
+    if phone and not PHONE_RE.fullmatch(phone):
+        raise HTTPException(status_code=400, detail="Invalid phone number format")
+    return phone
+
+def validate_date_str(value: str, label: str = "Date") -> str:
+    value = (value or "").strip()
+    if not DATE_RE.fullmatch(value):
+        raise HTTPException(status_code=400, detail=f"{label} must be YYYY-MM-DD")
+    try:
+        datetime.strptime(value, "%Y-%m-%d")
+    except ValueError:
+        raise HTTPException(status_code=400, detail=f"{label} is not a real date")
+    return value
+
+# Upload hardening: random name, extension whitelist, magic-byte sniffing,
+# size cap. The client's filename is never trusted for anything.
+_IMAGE_MAGIC = {
+    "jpg": (b"\xff\xd8\xff",),
+    "png": (b"\x89PNG\r\n\x1a\n",),
+    "gif": (b"GIF87a", b"GIF89a"),
+    "webp": (b"RIFF",),  # + WEBP at offset 8, checked below
+}
+MAX_UPLOAD_BYTES = 8 * 1024 * 1024  # 8 MB
+
+def save_upload_image(file: UploadFile) -> str:
+    """Validate an uploaded image and store it under a random name.
+    Returns the public /uploads/… URL."""
+    data = file.file.read(MAX_UPLOAD_BYTES + 1)
+    if len(data) > MAX_UPLOAD_BYTES:
+        raise HTTPException(status_code=400, detail="Image too large (8 MB max)")
+    if len(data) < 12:
+        raise HTTPException(status_code=400, detail="That file is not a valid image")
+
+    # Identify the real type from content, not the client filename.
+    kind = None
+    for ext, magics in _IMAGE_MAGIC.items():
+        if any(data.startswith(m) for m in magics):
+            if ext == "webp" and data[8:12] != b"WEBP":
+                continue
+            kind = "jpg" if ext == "jpg" else ext
+            break
+    if kind is None:
+        raise HTTPException(
+            status_code=400,
+            detail="Unsupported image type — use JPEG, PNG, GIF or WebP")
+
+    os.makedirs("uploads", exist_ok=True)
+    file_name = f"{uuid.uuid4()}.{kind}"
+    with open(os.path.join("uploads", file_name), "wb") as buffer:
+        buffer.write(data)
+    return f"/uploads/{file_name}"
+
+class SanitizationMiddleware(BaseHTTPMiddleware):
+    """Scrubs every request channel and hardens every response.
+
+    Inbound: query params, headers and cookies are hard-rejected if they
+    carry script payloads or null bytes; JSON bodies are deep-sanitized
+    (script tags stripped from every string) before the endpoint sees them.
+    Outbound: security headers so browsers never sniff or frame API output
+    (output encoding is JSON with explicit charset; the admin SPA's React
+    layer HTML-escapes on render).
+    """
+
+    async def dispatch(self, request: Request, call_next):
+        # Query string + URL params (e.g. ?user_id=123<script>…).
+        for key, value in request.query_params.multi_items():
+            if looks_malicious(key) or looks_malicious(value):
+                return JSONResponse(
+                    status_code=400,
+                    content={"detail": f"Rejected unsafe query parameter '{key}'"})
+
+        # Headers (cookies travel in the Cookie header).
+        for name, value in request.headers.items():
+            if looks_malicious(value):
+                return JSONResponse(
+                    status_code=400,
+                    content={"detail": f"Rejected unsafe header '{name}'"})
+
+        # JSON bodies: strip script payloads from every string field.
+        if request.method in ("POST", "PUT", "PATCH"):
+            content_type = request.headers.get("content-type", "")
+            if "application/json" in content_type:
+                body = await request.body()
+                if body:
+                    if b"\x00" in body:
+                        return JSONResponse(
+                            status_code=400,
+                            content={"detail": "Null bytes are not allowed"})
+                    try:
+                        cleaned = deep_sanitize(pyjson.loads(body))
+                        new_body = pyjson.dumps(cleaned).encode("utf-8")
+
+                        async def receive():
+                            return {"type": "http.request", "body": new_body,
+                                    "more_body": False}
+
+                        request._receive = receive
+                    except ValueError:
+                        pass  # not valid JSON — FastAPI will 422 it properly
+
+        response = await call_next(request)
+
+        # Output hardening headers.
+        response.headers.setdefault("X-Content-Type-Options", "nosniff")
+        response.headers.setdefault("X-Frame-Options", "DENY")
+        response.headers.setdefault("Referrer-Policy", "no-referrer")
+        # Uploads are user content: never let a browser execute them.
+        if request.url.path.startswith("/uploads"):
+            response.headers["Content-Security-Policy"] = (
+                "default-src 'none'; sandbox")
+            response.headers["Content-Disposition"] = "inline"
+        return response
+
+# Models
+place_categories = Table('place_categories', Base.metadata,
+    Column('place_id', Integer, ForeignKey('places.id', ondelete="CASCADE"), primary_key=True),
+    Column('category_id', Integer, ForeignKey('categories.id', ondelete="CASCADE"), primary_key=True)
+)
+
+class Category(Base):
+    __tablename__ = "categories"
+    id = Column(Integer, primary_key=True, autoincrement=True)
+    name = Column(String, unique=True, nullable=False)
+    icon_name = Column(String, nullable=False)
+    default_spending_minutes = Column(Integer, default=60)
+    points = Column(Integer, default=10)  # XP awarded for completing a place in this category
+class User(Base):
+    __tablename__ = "users"
+    id = Column(Integer, primary_key=True, index=True)
+    user_name = Column(String, unique=True, index=True)
+    email = Column(String, unique=True, index=True)
+    password = Column(String)
+    role = Column(String, default="User")
+    status = Column(String, default="Active")
+    joined = Column(String)
+    profile_image_url = Column(String, nullable=True)
+    first_name = Column(String, nullable=True)
+    last_name = Column(String, nullable=True)
+    address = Column(String, nullable=True)
+    phone_no = Column(String, nullable=True)
+    dob = Column(String, nullable=True)
+    gender = Column(String, nullable=True)
+    # Username can be changed once every 30 days — when it last changed.
+    user_name_changed_at = Column(String, nullable=True)
+    # Notification preferences (all on by default).
+    notif_in_app = Column(Boolean, default=True)
+    notif_device = Column(Boolean, default=True)
+    notif_email = Column(Boolean, default=True)
+    notif_offers = Column(Boolean, default=True)
+    # Refer-a-friend code (generated on first visit to the referral page).
+    referral_code = Column(String, unique=True, nullable=True)
+    connect_profile = relationship("ConnectProfile", back_populates="user", uselist=False)
+
+class LoginEvent(Base):
+    """A record of the app being signed in / opened on a device — powers the
+    read-only device history. No edit path; rows are append-only."""
+    __tablename__ = "login_events"
+    id = Column(Integer, primary_key=True, index=True)
+    user_email = Column(String, index=True)
+    device_name = Column(String)
+    location = Column(String, nullable=True)   # resolved "City, Country"
+    ip_address = Column(String, nullable=True)
+    created_at = Column(String)                # ISO timestamp (server clock)
+
+class UserCoin(Base):
+    """A traveller's WALLET in the GoYo-coin economy.
+
+    Wallets hold only coins EARNED from levels — 5 per level, paid out of
+    the global vault (never minted directly). `paid_levels` records how many
+    levels have been paid so far; when the vault runs dry the payout goes
+    pending (`awaiting_coins`) until new signups mint more supply. Never
+    exposed through any app-facing endpoint; the app only ever receives an
+    opaque one-way digest. Each row is sealed with an HMAC-SHA256 signature
+    over (email, coins, paid_levels, salt) using a server-side secret, so
+    editing the balance directly in the database breaks the seal and shows
+    up as tampered in the admin panel."""
+    __tablename__ = "user_coins"
+    id = Column(Integer, primary_key=True, index=True)
+    user_email = Column(String, unique=True, index=True)
+    coins = Column(Integer, default=0)              # wallet balance
+    paid_levels = Column(Integer, default=0)        # levels already paid out
+    awaiting_coins = Column(Boolean, default=False) # vault was empty: pending
+    salt = Column(String)        # per-user random salt baked into the seal
+    signature = Column(String)   # HMAC-SHA256(secret, email|coins|paid_levels|salt)
+    updated_at = Column(String)
+
+class GlobalVault(Base):
+    """THE main vault — the single source of every GoYo coin.
+
+    Exactly one row. 100 coins are minted into it per genuinely-new account
+    (10 signups → 1000 coins); level payouts are drawn FROM it; deleted
+    accounts' wallets flow back INTO it. There is no other way coins come
+    into existence. Sealed like the wallets, so direct DB edits are
+    detectable. Only the admin panel can see the balance."""
+    __tablename__ = "global_vault"
+    id = Column(Integer, primary_key=True)
+    coins = Column(Integer, default=0)
+    total_minted = Column(Integer, default=0)  # lifetime supply, audit trail
+    salt = Column(String)
+    signature = Column(String)   # HMAC-SHA256(secret, vault|coins|total_minted|salt)
+    updated_at = Column(String)
+
+class Referral(Base):
+    """One row per successful referral: `referred_email` joined using
+    `referrer_email`'s code. A new user can be referred at most once
+    (unique), and the referrer earns 20 coins FROM THE VAULT — recorded
+    here with `rewarded` so an empty vault can settle the debt later."""
+    __tablename__ = "referrals"
+    id = Column(Integer, primary_key=True, index=True)
+    code = Column(String, index=True)
+    referrer_email = Column(String, index=True)
+    referred_email = Column(String, unique=True, index=True)
+    created_at = Column(String)
+    rewarded = Column(Boolean, default=False)
+
+class DeletedAccount(Base):
+    """Ledger of deleted accounts, kept for 5 years.
+
+    Purpose: (a) lets a user restore their account within 30 days, and
+    (b) prevents duplicate coin minting — someone who deletes and
+    re-registers later is recognised here and NO fresh 100 coins are minted
+    for the vault, and their already-paid levels stay paid. Rows are purged
+    5 years after deletion, at which point the email counts as new again."""
+    __tablename__ = "deleted_accounts"
+    id = Column(Integer, primary_key=True, index=True)
+    email = Column(String, index=True)
+    user_name = Column(String)
+    deleted_at = Column(String)              # ISO timestamp
+    coins_at_deletion = Column(Integer, default=0)     # wallet moved to vault
+    granted_at_deletion = Column(Integer, default=0)   # legacy column (v2)
+    paid_levels_at_deletion = Column(Integer, default=0)
+    restored = Column(Boolean, default=False)
+
+class DeletionRequest(Base):
+    __tablename__ = "deletion_requests"
+    id = Column(Integer, primary_key=True, index=True)
+    user_name = Column(String)
+    email = Column(String)
+    reason = Column(String)
+    date = Column(String)
+    status = Column(String, default="Pending")
+
+class Highlight(Base):
+    __tablename__ = "highlights"
+    id = Column(Integer, primary_key=True, index=True)
+    title = Column(String)
+    active = Column(Boolean, default=True)
+    image_url = Column(String, nullable=True)
+    # Highlights are picked from the added spots — tapping one in the app
+    # jumps to that spot on the Explore map.
+    place_id = Column(Integer, ForeignKey('places.id', ondelete="SET NULL"), nullable=True)
+
+class Destination(Base):
+    __tablename__ = "destinations"
+    id = Column(Integer, primary_key=True, index=True)
+    title = Column(String)
+    price = Column(String)
+    image_url = Column(String, nullable=True)
+
+class AppConfig(Base):
+    __tablename__ = "app_config"
+    id = Column(Integer, primary_key=True, index=True)
+    key = Column(String, unique=True, index=True)
+    value = Column(String)
+
+class Place(Base):
+    __tablename__ = "places"
+    id = Column(Integer, primary_key=True, index=True)
+    latitude = Column(Float)
+    longitude = Column(Float)
+    place_name = Column(String)
+    image_url = Column(String, nullable=True)
+    description = Column(String, nullable=True)
+    rating = Column(Float, default=0.0)
+    num_ratings = Column(Integer, default=0)
+    created_by = Column(String, nullable=True, index=True)  # contributor email
+    rejection_reason = Column(String, nullable=True)
+    # Review workflow: user submissions start 'pending' (visible only to the
+    # submitter) until an admin approves ('approved' → public) or rejects
+    # ('rejected' → hidden, completion points no longer count).
+    status = Column(String, default="approved")
+    created_at = Column(String, nullable=True)
+    categories = relationship("Category", secondary=place_categories, backref="places")
+    __table_args__ = (UniqueConstraint('latitude', 'longitude', name='_lat_lon_uc'),)
+
+class SavedPlace(Base):
+    __tablename__ = "saved_places"
+    id = Column(Integer, primary_key=True, index=True)
+    user_email = Column(String, index=True)
+    place_id = Column(Integer, index=True)
+    __table_args__ = (UniqueConstraint('user_email', 'place_id', name='_user_place_uc'),)
+
+class PlaceVisit(Base):
+    """A verified real-world completion of a place by a user (the 'task done' record)."""
+    __tablename__ = "place_visits"
+    id = Column(Integer, primary_key=True, index=True)
+    user_email = Column(String, index=True)
+    place_id = Column(Integer, ForeignKey('places.id', ondelete="CASCADE"), index=True)
+    visited_at = Column(String)          # ISO timestamp (server clock)
+    lat = Column(Float)                  # coordinates the client reported
+    lon = Column(Float)
+    points_awarded = Column(Integer, default=0)
+    __table_args__ = (UniqueConstraint('user_email', 'place_id', name='_user_place_visit_uc'),)
+
+class VisitPhoto(Base):
+    """User-contributed photos for a completed place (max 3 per user per place)."""
+    __tablename__ = "visit_photos"
+    id = Column(Integer, primary_key=True, index=True)
+    user_email = Column(String, index=True)
+    place_id = Column(Integer, ForeignKey('places.id', ondelete="CASCADE"), index=True)
+    image_url = Column(String, nullable=False)
+    created_at = Column(String)
+
+class PlaceRating(Base):
+    """One rating per user per place; Place.rating/num_ratings are derived."""
+    __tablename__ = "place_ratings"
+    id = Column(Integer, primary_key=True, index=True)
+    user_email = Column(String, index=True)
+    place_id = Column(Integer, ForeignKey('places.id', ondelete="CASCADE"), index=True)
+    rating = Column(Float, nullable=False)
+    __table_args__ = (UniqueConstraint('user_email', 'place_id', name='_user_place_rating_uc'),)
+
+class SavedItinerary(Base):
+    __tablename__ = "saved_itineraries"
+    id = Column(Integer, primary_key=True, index=True)
+    user_email = Column(String, index=True)
+    name = Column(String)
+    created_at = Column(String)
+    payload_json = Column(String)    # request that produced the plan (for rebuilds)
+    plan_json = Column(String)       # the built plan as returned by the engine
+    completed_days = Column(String, default="")  # CSV of finished day indexes
+
+# Create tables
+Base.metadata.create_all(bind=engine)
+
+# Spatial index for radius searches. On SQLite a composite B-tree over
+# (latitude, longitude) lets the bounding-box prefilter run on the index;
+# swap for PostGIS geometry / H3 cells when moving to a spatial database.
+with engine.connect() as _conn:
+    # WAL lets concurrent readers proceed while a write is in flight —
+    # the prerequisite for running multiple uvicorn workers on one file.
+    _conn.execute(text("PRAGMA journal_mode=WAL"))
+    _conn.execute(text(
+        "CREATE INDEX IF NOT EXISTS ix_places_lat_lon ON places (latitude, longitude)"
+    ))
+    # Per-user lookups are the hottest queries — index the user column.
+    _conn.execute(text(
+        "CREATE INDEX IF NOT EXISTS ix_saved_places_user ON saved_places (user_email)"))
+    _conn.execute(text(
+        "CREATE INDEX IF NOT EXISTS ix_place_visits_user ON place_visits (user_email)"))
+    _conn.execute(text(
+        "CREATE INDEX IF NOT EXISTS ix_saved_itineraries_user ON saved_itineraries (user_email)"))
+    # Lightweight migration: add categories.points for pre-existing databases.
+    _cols = [r[1] for r in _conn.execute(text("PRAGMA table_info(categories)"))]
+    if "points" not in _cols:
+        _conn.execute(text("ALTER TABLE categories ADD COLUMN points INTEGER DEFAULT 10"))
+    # Review workflow columns (existing rows default to approved).
+    _pcols = [r[1] for r in _conn.execute(text("PRAGMA table_info(places)"))]
+    if "status" not in _pcols:
+        _conn.execute(text("ALTER TABLE places ADD COLUMN status VARCHAR DEFAULT 'approved'"))
+    if "created_at" not in _pcols:
+        _conn.execute(text("ALTER TABLE places ADD COLUMN created_at VARCHAR"))
+    # Highlights link to a spot on the map.
+    _hcols = [r[1] for r in _conn.execute(text("PRAGMA table_info(highlights)"))]
+    if "place_id" not in _hcols:
+        _conn.execute(text("ALTER TABLE highlights ADD COLUMN place_id INTEGER"))
+    # Username-change tracking + notification preferences on users.
+    _ucols = [r[1] for r in _conn.execute(text("PRAGMA table_info(users)"))]
+    if "user_name_changed_at" not in _ucols:
+        _conn.execute(text("ALTER TABLE users ADD COLUMN user_name_changed_at VARCHAR"))
+    for _pref in ("notif_in_app", "notif_device", "notif_email", "notif_offers"):
+        if _pref not in _ucols:
+            _conn.execute(text(f"ALTER TABLE users ADD COLUMN {_pref} BOOLEAN DEFAULT 1"))
+    # Coin economy: wallet + global-vault columns.
+    _ccols = [r[1] for r in _conn.execute(text("PRAGMA table_info(user_coins)"))]
+    if _ccols and "granted" not in _ccols:
+        _conn.execute(text("ALTER TABLE user_coins ADD COLUMN granted INTEGER DEFAULT 0"))
+    if _ccols and "awaiting_coins" not in _ccols:
+        _conn.execute(text("ALTER TABLE user_coins ADD COLUMN awaiting_coins BOOLEAN DEFAULT 0"))
+    if _ccols and "paid_levels" not in _ccols:
+        _conn.execute(text("ALTER TABLE user_coins ADD COLUMN paid_levels INTEGER DEFAULT 0"))
+    _dcols = [r[1] for r in _conn.execute(text("PRAGMA table_info(deleted_accounts)"))]
+    if _dcols and "paid_levels_at_deletion" not in _dcols:
+        _conn.execute(text("ALTER TABLE deleted_accounts ADD COLUMN paid_levels_at_deletion INTEGER DEFAULT 0"))
+    if "referral_code" not in _ucols:
+        _conn.execute(text("ALTER TABLE users ADD COLUMN referral_code VARCHAR"))
+    _conn.commit()
+
+app = FastAPI(title="GoYo App API")
+
+@app.get("/")
+def root():
+    return RedirectResponse(url="/docs")
+
+if not os.path.exists("uploads"):
+    os.makedirs("uploads")
+
+class CachedStaticFiles(StaticFiles):
+    """Uploads use immutable UUID filenames — clients may cache forever."""
+    def file_response(self, *args, **kwargs):
+        resp = super().file_response(*args, **kwargs)
+        resp.headers["Cache-Control"] = "public, max-age=31536000, immutable"
+        return resp
+
+app.mount("/uploads", CachedStaticFiles(directory="uploads"), name="uploads")
+
+# Configure CORS
+app.add_middleware(
+    CORSMiddleware,
+    allow_origins=["*"],
+    allow_credentials=True,
+    allow_methods=["*"],
+    allow_headers=["*"],
+)
+
+# Data sanitization on every request (query, headers, cookies, JSON body)
+# and output-hardening headers on every response.
+app.add_middleware(SanitizationMiddleware)
+
+# Compress list-heavy JSON responses (places, connect feeds) on the wire.
+app.add_middleware(GZipMiddleware, minimum_size=1024)
+
+# Dependency
+def get_db():
+    db = SessionLocal()
+    try:
+        yield db
+    finally:
+        db.close()
+
+# Pydantic Schemas
+class UserSchema(BaseModel):
+    id: int
+    user_name: str
+    email: str
+    role: str
+    status: str
+    joined: str
+    profile_image_url: Optional[str] = None
+    first_name: Optional[str] = None
+    last_name: Optional[str] = None
+    address: Optional[str] = None
+    phone_no: Optional[str] = None
+    dob: Optional[str] = None
+    gender: Optional[str] = None
+    class Config:
+        from_attributes = True
+
+class LoginSchema(BaseModel):
+    email: str
+    password: str
+
+class GoogleAuthRequest(BaseModel):
+    id_token: str
+    referral_code: Optional[str] = None
+
+class AppleAuthRequest(BaseModel):
+    identity_token: str
+    given_name: Optional[str] = None
+    family_name: Optional[str] = None
+    referral_code: Optional[str] = None
+
+class AuthResponse(BaseModel):
+    status: str
+    session_token: str
+    user: UserSchema
+
+# JWT Token Configuration and Helpers
+JWT_SECRET_KEY = "goyo_secret_key_for_jwt_session_tokens"
+JWT_ALGORITHM = "HS256"
+
+def create_session_token(email: str) -> str:
+    payload = {
+        "sub": email,
+        "exp": datetime.utcnow() + timedelta(days=30)
+    }
+    return jwt.encode(payload, JWT_SECRET_KEY, algorithm=JWT_ALGORITHM)
+
+def decode_session_token(token: str) -> Optional[str]:
+    """Return the email a session token belongs to, or None if it's invalid."""
+    try:
+        payload = jwt.decode(token, JWT_SECRET_KEY, algorithms=[JWT_ALGORITHM])
+        return payload.get("sub")
+    except jwt.PyJWTError:
+        return None
+
+# ── Social sign-in (Google / Apple) configuration ───────────────────────────
+# The server NEVER trusts the client's claimed identity: the mobile app only
+# forwards the provider's signed ID token, and the code below verifies that
+# token cryptographically against Google's / Apple's published public keys
+# before issuing a GoYo session.
+#
+# Set the allowed audiences (your OAuth client IDs) via environment variables.
+# Comma-separated so web + iOS + Android client IDs can all be accepted:
+#   GOOGLE_CLIENT_IDS="<web>.apps.googleusercontent.com,<ios>.apps.googleusercontent.com"
+#   APPLE_CLIENT_IDS="com.goyoapp.app"
+# If GOOGLE_CLIENT_IDS is left empty the token signature is still verified, but
+# the audience check is skipped (handy for local development).
+GOOGLE_CLIENT_IDS = [c.strip() for c in os.environ.get("GOOGLE_CLIENT_IDS", "").split(",") if c.strip()]
+APPLE_CLIENT_IDS = [c.strip() for c in os.environ.get("APPLE_CLIENT_IDS", "com.goyoapp.app").split(",") if c.strip()]
+_APPLE_JWK_CLIENT = jwt.PyJWKClient("https://appleid.apple.com/auth/keys")
+
+def _verify_google_token(token: str) -> dict:
+    """Validate a Google ID token's signature/issuer/expiry and return claims."""
+    try:
+        info = id_token.verify_oauth2_token(token, google_requests.Request())
+    except Exception:
+        raise HTTPException(status_code=401, detail="Invalid Google token")
+    if info.get("iss") not in ("accounts.google.com", "https://accounts.google.com"):
+        raise HTTPException(status_code=401, detail="Invalid Google token issuer")
+    if GOOGLE_CLIENT_IDS and info.get("aud") not in GOOGLE_CLIENT_IDS:
+        raise HTTPException(status_code=401, detail="Google token audience mismatch")
+    return info
+
+def _verify_apple_token(token: str) -> dict:
+    """Validate an Apple identity token against Apple's public keys."""
+    try:
+        signing_key = _APPLE_JWK_CLIENT.get_signing_key_from_jwt(token)
+        claims = jwt.decode(
+            token,
+            signing_key.key,
+            algorithms=["RS256"],
+            audience=APPLE_CLIENT_IDS if APPLE_CLIENT_IDS else None,
+            issuer="https://appleid.apple.com",
+            options={"verify_aud": bool(APPLE_CLIENT_IDS)},
+        )
+    except HTTPException:
+        raise
+    except Exception:
+        raise HTTPException(status_code=401, detail="Invalid Apple token")
+    return claims
+
+def _upsert_oauth_user(db: Session, email: str, name: Optional[str],
+                       picture: Optional[str],
+                       referral_code: Optional[str] = None) -> User:
+    """Find the user for this verified email, or create one on first sign-in."""
+    email = (email or "").strip().lower()
+    if not email:
+        raise HTTPException(status_code=401, detail="Provider token has no email")
+    # Provider-supplied avatar URL must be a plain https URL.
+    if picture and (looks_malicious(picture) or not picture.startswith("https://")):
+        picture = None
+
+    user = db.query(User).filter(User.email == email).first()
+    if user:
+        if user.status == "Suspended":
+            raise HTTPException(status_code=403, detail="Account is suspended")
+        # Signing back in restores/recycles a soft-deleted account.
+        _reactivate_on_signin(db, user)
+        # Backfill a profile photo if the provider gave one and we have none.
+        if picture and not user.profile_image_url:
+            user.profile_image_url = picture
+            db.commit()
+            db.refresh(user)
+        return user
+
+    # First sign-in: mint a unique username from the display name / email.
+    # Provider data is third-party input — sanitize, then force the
+    # username charset (letters/numbers/_ only).
+    safe_name = sanitize_text(name or "")
+    base_name = (safe_name.strip() or email.split("@")[0]) or "Traveler"
+    base_name = re.sub(r"[^A-Za-z0-9_]", "_", base_name)[:24].strip("_") or "Traveler"
+    user_name = base_name
+    while db.query(User).filter(User.user_name == user_name).first():
+        user_name = f"{base_name}{secrets.randbelow(9000) + 1000}"
+
+    parts = sanitize_text(name or "").split()
+    new_user = User(
+        user_name=user_name,
+        email=email,
+        # OAuth accounts never sign in with a password; store an unusable hash.
+        password=get_password_hash(uuid.uuid4().hex + uuid.uuid4().hex),
+        role="User",
+        status="Active",
+        joined=datetime.now().strftime("%b %d, %Y"),
+        profile_image_url=picture or None,
+        first_name=parts[0] if parts else None,
+        last_name=parts[-1] if len(parts) > 1 else None,
+    )
+    db.add(new_user)
+    db.commit()
+    db.refresh(new_user)
+    # First-ever sign-in for this email → mint 100 coins INTO THE VAULT,
+    # unless the 5-year ledger knows this email (no duplicate minting).
+    if _deletion_record(db, email) is None:
+        _mint_signup_coins(db)
+        if referral_code:
+            _apply_referral(db, email, referral_code)
+    return new_user
+
+class RegisterSchema(BaseModel):
+    user_name: str
+    email: str
+    referral_code: Optional[str] = None
+    password: str
+
+class PasswordResetSchema(BaseModel):
+    email: str
+    new_password: str
+
+class UserDataUpdateSchema(BaseModel):
+    first_name: Optional[str] = None
+    last_name: Optional[str] = None
+    address: Optional[str] = None
+    phone_no: Optional[str] = None
+    dob: Optional[str] = None
+    gender: Optional[str] = None
+
+class UsernameUpdateSchema(BaseModel):
+    user_name: str
+
+class NotificationPrefsSchema(BaseModel):
+    in_app: Optional[bool] = None
+    device: Optional[bool] = None
+    email: Optional[bool] = None
+    offers: Optional[bool] = None
+
+class LoginEventCreateSchema(BaseModel):
+    email: str
+    device_name: Optional[str] = None
+    lat: Optional[float] = None
+    lon: Optional[float] = None
+    location: Optional[str] = None
+
+class DeletionCreateSchema(BaseModel):
+    user_name: str
+    email: str
+    reason: str
+
+class DeletionRequestSchema(BaseModel):
+    id: int
+    user: str
+    email: str
+    reason: str
+    date: str
+    status: str
+    class Config:
+        from_attributes = True
+
+class HighlightSchema(BaseModel):
+    id: int
+    title: str
+    active: bool
+    image_url: Optional[str] = None
+    place_id: Optional[int] = None
+    class Config:
+        from_attributes = True
+
+class HighlightCreateSchema(BaseModel):
+    title: str
+    active: bool = True
+    image_url: Optional[str] = None
+    place_id: Optional[int] = None
+
+class DestinationSchema(BaseModel):
+    id: int
+    title: str
+    price: str
+    image_url: Optional[str] = None
+    class Config:
+        from_attributes = True
+
+class DestinationCreateSchema(BaseModel):
+    title: str
+    price: str
+    image_url: Optional[str] = None
+
+class ConfigUpdateSchema(BaseModel):
+    hero_title: str
+    hero_subtitle: str
+    categories: list
+    hero_image: Optional[str] = None
+    # Top Destinations source: 'manual' (admin-curated list) or 'auto'
+    # (top 5 rated spots in the traveller's own country).
+    dest_mode: Optional[str] = None
+
+class CategorySchema(BaseModel):
+    id: int
+    name: str
+    icon_name: str
+    default_spending_minutes: Optional[int] = 60
+    points: Optional[int] = 10
+    class Config:
+        from_attributes = True
+
+class PlaceSchema(BaseModel):
+    id: int
+    latitude: float
+    longitude: float
+    place_name: str
+    image_url: Optional[str] = None
+    description: Optional[str] = None
+    rating: Optional[float] = 0.0
+    num_ratings: Optional[int] = 0
+    status: Optional[str] = "approved"
+    created_by: Optional[str] = None
+    rejection_reason: Optional[str] = None
+    categories: List[CategorySchema] = []
+    class Config:
+        from_attributes = True
+
+class PlaceCreateSchema(BaseModel):
+    latitude: float
+    longitude: float
+    place_name: str
+    image_url: Optional[str] = None
+    description: Optional[str] = None
+    rating: Optional[float] = 0.0
+    num_ratings: Optional[int] = 0
+    category_ids: List[int] = []
+    created_by: Optional[str] = None  # contributor email (app users)
+
+# Seed Initial Data
+def seed_data():
+    db = SessionLocal()
+    if db.query(User).count() == 0:
+        admin_pw = get_password_hash("admin")
+        default_pw = get_password_hash("password123")
+        
+        users = [
+            User(user_name='goyo_admin', email='admin@goyo.com', password=admin_pw, role='Admin', status='Active', joined='Oct 20, 2024'),
+            User(user_name='alice_s', email='alice@example.com', password=default_pw, role='User', status='Active', joined='Oct 24, 2024'),
+            User(user_name='bob_j', email='bob@example.com', password=default_pw, role='Host', status='Active', joined='Oct 23, 2024'),
+            User(user_name='charlie_d', email='charlie@example.com', password=default_pw, role='User', status='Suspended', joined='Oct 22, 2024'),
+            User(user_name='evan_w', email='evan@example.com', password=default_pw, role='Host', status='Pending', joined='Oct 19, 2024'),
+        ]
+        db.add_all(users)
+        db.commit()
+    if db.query(DeletionRequest).count() == 0:
+        db.add_all([
+            DeletionRequest(user_name='John Doe', email='john@example.com', reason='Privacy concerns', date='Oct 24, 2024', status='Pending'),
+            DeletionRequest(user_name='Jane Smith', email='jane@example.com', reason='No longer using the app', date='Oct 23, 2024', status='Pending'),
+            DeletionRequest(user_name='Mike Johnson', email='mike@example.com', reason='Found a better alternative', date='Oct 22, 2024', status='Approved'),
+        ])
+    if db.query(Destination).count() == 0:
+        db.add_all([
+            Destination(title='SANTORINI, GREECE', price='From $1,200', image_url='https://picsum.photos/seed/santorini/300/200'),
+            Destination(title='TOKYO, JAPAN', price='From $1,650', image_url='https://picsum.photos/seed/tokyo/300/200'),
+            Destination(title='MARRAKECH, MOROCCO', price='From $900', image_url='https://picsum.photos/seed/marrakech/300/200'),
+        ])
+    if db.query(Highlight).count() == 0:
+        db.add_all([
+            Highlight(title='Summer in Santorini', active=True, image_url='https://picsum.photos/seed/phiphi/1200/800'),
+            Highlight(title='Kyoto Temples', active=True, image_url='https://picsum.photos/seed/kyoto/1200/800'),
+            Highlight(title='Swiss Alps Adventure', active=False, image_url='https://picsum.photos/seed/swiss/1200/800'),
+        ])
+    if db.query(AppConfig).count() == 0:
+        db.add_all([
+            AppConfig(key='hero_title', value='Discover Your Next Adventure'),
+            AppConfig(key='hero_subtitle', value='Join millions of travelers sharing their best experiences.'),
+            AppConfig(key='categories', value='Beach,Mountains,City'),
+            AppConfig(key='hero_image', value='https://picsum.photos/seed/hero/800/600')
+        ])
+    # App-update notice shown once per device in the notification centre.
+    if not db.query(AppConfig).filter(AppConfig.key == 'app_update_id').first():
+        db.add_all([
+            AppConfig(key='app_update_id', value='2026-07-connect'),
+            AppConfig(key='app_update_title', value='GoYo just got better!'),
+            AppConfig(key='app_update_body',
+                      value='Meet travellers in the new Connect tab, plan trips with the guided wizard, and take your itineraries offline.'),
+        ])
+    db.commit()
+    db.close()
+
+
+# Auth Endpoints
+@app.post("/api/auth/register", response_model=UserSchema)
+def register_user(user: RegisterSchema, db: Session = Depends(get_db)):
+    # Format validation: username is letters/numbers/_ only; email must be
+    # a real address shape; passwords need a minimum length.
+    user_name = validate_username(user.user_name)
+    email = validate_email_format(user.email)
+    if len(user.password) < 6:
+        raise HTTPException(status_code=400, detail="Password must be at least 6 characters")
+
+    db_user_email = db.query(User).filter(User.email == email).first()
+    if db_user_email:
+        # Deleted accounts are retained for 5 years: creating an account
+        # with the same email is refused — the user is told it already
+        # exists and to sign in to recover it instead.
+        if db_user_email.status == "Deleted":
+            raise HTTPException(
+                status_code=400,
+                detail="An account with this email already exists — sign in to recover it")
+        raise HTTPException(status_code=400, detail="Email already registered")
+
+    db_user_name = db.query(User).filter(User.user_name == user_name).first()
+    if db_user_name:
+        raise HTTPException(status_code=400, detail="Username already taken")
+
+    hashed_password = get_password_hash(user.password)
+    joined_date = datetime.now().strftime("%b %d, %Y")
+
+    new_user = User(
+        user_name=user_name,
+        email=email,
+        password=hashed_password,
+        role="User",
+        status="Active",
+        joined=joined_date
+    )
+    db.add(new_user)
+    db.commit()
+    db.refresh(new_user)
+
+    # Brand-new account: mint 100 coins into the GLOBAL VAULT (10 signups →
+    # 1000 coins) — skipped if the 5-year ledger recognises the email.
+    if _deletion_record(db, email) is None:
+        _mint_signup_coins(db)
+        # Joined with a friend's code → the referrer earns 20 from the vault.
+        if user.referral_code:
+            _apply_referral(db, email, user.referral_code)
+    return new_user
+
+@app.post("/api/auth/login", response_model=UserSchema)
+def login_user(credentials: LoginSchema, db: Session = Depends(get_db)):
+    user = db.query(User).filter(User.email == credentials.email).first()
+    if not user:
+        raise HTTPException(status_code=401, detail="Invalid email or password")
+    
+    if not verify_password(credentials.password, user.password):
+        raise HTTPException(status_code=401, detail="Invalid email or password")
+
+    if user.status == "Suspended":
+        raise HTTPException(status_code=403, detail="Account is suspended")
+
+    # Signing back into a soft-deleted account restores/recycles it.
+    _reactivate_on_signin(db, user)
+    return user
+
+@app.post("/api/auth/reset-password")
+def reset_password(data: PasswordResetSchema, db: Session = Depends(get_db)):
+    user = db.query(User).filter(User.email == data.email).first()
+    if not user:
+        raise HTTPException(status_code=404, detail="User with this email does not exist")
+    user.password = get_password_hash(data.new_password)
+    db.commit()
+    return {"status": "success", "message": "Password reset successful"}
+
+@app.post("/api/auth/google", response_model=AuthResponse)
+def auth_google(req: GoogleAuthRequest, db: Session = Depends(get_db)):
+    """Verify a Google ID token, create/login the user, return a session token."""
+    info = _verify_google_token(req.id_token)
+    if info.get("email_verified") is False:
+        raise HTTPException(status_code=401, detail="Google email is not verified")
+    user = _upsert_oauth_user(db, info.get("email"), info.get("name"),
+                              info.get("picture"), req.referral_code)
+    return AuthResponse(status="ok", session_token=create_session_token(user.email), user=user)
+
+@app.post("/api/auth/apple", response_model=AuthResponse)
+def auth_apple(req: AppleAuthRequest, db: Session = Depends(get_db)):
+    """Verify an Apple identity token, create/login the user, return a session token."""
+    claims = _verify_apple_token(req.identity_token)
+    # Apple only sends the name on the very first authorization, via the client.
+    name = " ".join(p for p in [req.given_name, req.family_name] if p) or None
+    user = _upsert_oauth_user(db, claims.get("email"), name, None,
+                              req.referral_code)
+    return AuthResponse(status="ok", session_token=create_session_token(user.email), user=user)
+
+# Admin Upload Endpoint
+@app.post("/api/admin/upload")
+def upload_file(file: UploadFile = File(...)):
+    # Random name + content sniffing — the client filename is never used.
+    return {"url": save_upload_image(file)}
+
+# Admin-only view of the coin economy (the app has no coins API):
+# the global vault balance + every traveller's wallet, ranked by coins.
+@app.get("/api/admin/coins")
+def admin_list_coins(db: Session = Depends(get_db)):
+    users = db.query(User).all()
+    rows = {r.user_email: r for r in db.query(UserCoin).all()}
+    out = []
+    awaiting = 0
+    for u in users:
+        if u.role == "Admin" or u.email == ADMIN_EMAIL:
+            continue  # admin accounts hold no wallet
+        row = rows.get(u.email)
+        coins = (row.coins or 0) if row else 0
+        is_awaiting = bool(row.awaiting_coins) if row else False
+        if is_awaiting:
+            awaiting += 1
+        out.append({
+            "user_name": u.user_name,
+            "email": u.email,
+            "coins": coins,                                  # wallet balance
+            "level": (row.paid_levels or 0) if row else 0,   # levels paid out
+            "status": u.status,
+            "awaiting_coins": is_awaiting,                   # pending payout
+            # Broken seal = someone edited the balance outside the app.
+            "verified": _coin_row_verified(row) if row else True,
+            "updated_at": row.updated_at if row else None,
+        })
+    out.sort(key=lambda x: (-x["coins"], x["user_name"] or ""))
+    for rank, item in enumerate(out, start=1):
+        item["rank"] = rank
+
+    v = _get_vault(db)
+    return {
+        "coins": out,
+        "vault": v.coins or 0,                  # available in the main vault
+        "total_minted": v.total_minted or 0,    # lifetime supply
+        "vault_verified": _vault_verified(v),
+        "awaiting_count": awaiting,             # travellers with pending payouts
+        "signup_grant": SIGNUP_COIN_GRANT,
+    }
+
+# Admin API Endpoints
+@app.get("/api/admin/stats")
+def get_stats(db: Session = Depends(get_db)):
+    total_users = db.query(User).count()
+    active_users = db.query(User).filter(User.status == 'Active').count()
+    pending_deletions = db.query(DeletionRequest).filter(DeletionRequest.status == 'Pending').count()
+    total_places = db.query(Place).count()
+    total_destinations = db.query(Destination).count()
+    active_highlights = db.query(Highlight).filter(Highlight.active == True).count()
+    total_highlights = db.query(Highlight).count()
+    total_categories = db.query(Category).count()
+    recent_users = db.query(User).order_by(User.id.desc()).limit(5).all()
+
+    return {
+        "stats": [
+            {"label": "Total Users", "value": str(total_users)},
+            {"label": "Pending Deletions", "value": str(pending_deletions)},
+            {"label": "Map Locations", "value": str(total_places)},
+            {"label": "Destinations", "value": str(total_destinations)},
+        ],
+        "overview": {
+            "active_users": active_users,
+            "total_users": total_users,
+            "active_highlights": active_highlights,
+            "total_highlights": total_highlights,
+            "total_categories": total_categories,
+        },
+        "recentUsers": recent_users
+    }
+
+@app.get("/api/admin/users", response_model=List[UserSchema])
+def get_users(db: Session = Depends(get_db)):
+    return db.query(User).all()
+
+class UserStatusSchema(BaseModel):
+    status: str
+
+class UserRoleSchema(BaseModel):
+    role: str
+
+@app.put("/api/admin/users/{user_id}/status", response_model=UserSchema)
+def update_user_status(user_id: int, data: UserStatusSchema, db: Session = Depends(get_db)):
+    if data.status not in ["Active", "Suspended", "Pending"]:
+        raise HTTPException(status_code=400, detail="Invalid status")
+    user = db.query(User).filter(User.id == user_id).first()
+    if not user:
+        raise HTTPException(status_code=404, detail="User not found")
+    if user.role == "Admin" and data.status != "Active":
+        raise HTTPException(status_code=400, detail="Admin accounts cannot be suspended")
+    user.status = data.status
+    db.commit()
+    db.refresh(user)
+    return user
+
+@app.put("/api/admin/users/{user_id}/role", response_model=UserSchema)
+def update_user_role(user_id: int, data: UserRoleSchema, db: Session = Depends(get_db)):
+    if data.role not in ["User", "Host", "Admin"]:
+        raise HTTPException(status_code=400, detail="Invalid role")
+    user = db.query(User).filter(User.id == user_id).first()
+    if not user:
+        raise HTTPException(status_code=404, detail="User not found")
+    if user.role == "Admin" and data.role != "Admin":
+        admin_count = db.query(User).filter(User.role == "Admin").count()
+        if admin_count <= 1:
+            raise HTTPException(status_code=400, detail="Cannot demote the last admin")
+    user.role = data.role
+    db.commit()
+    db.refresh(user)
+    return user
+
+@app.delete("/api/admin/users/{user_id}")
+def delete_user(user_id: int, db: Session = Depends(get_db)):
+    user = db.query(User).filter(User.id == user_id).first()
+    if not user:
+        raise HTTPException(status_code=404, detail="User not found")
+    if user.role == "Admin":
+        raise HTTPException(status_code=400, detail="Admin accounts cannot be deleted")
+    # Soft delete: coins flow to the admin reserve and data is retained for
+    # 5 years (restorable within 30 days). Matches the app's own flow.
+    if user.status != "Deleted":
+        _soft_delete_account(db, user)
+    return {"status": "success"}
+
+@app.get("/api/admin/deletion-requests")
+def get_deletion_requests(db: Session = Depends(get_db)):
+    reqs = db.query(DeletionRequest).all()
+    return [{"id": r.id, "user": r.user_name, "email": r.email, "reason": r.reason, "date": r.date, "status": r.status} for r in reqs]
+
+@app.put("/api/admin/deletion-requests/{req_id}/status")
+def update_deletion_request(req_id: int, status: str, db: Session = Depends(get_db)):
+    req = db.query(DeletionRequest).filter(DeletionRequest.id == req_id).first()
+    if not req:
+        raise HTTPException(status_code=404, detail="Request not found")
+    req.status = status
+    db.commit()
+    return {"status": "success"}
+
+# Highlights CRUD
+@app.get("/api/admin/content/highlights", response_model=List[HighlightSchema])
+def get_highlights(db: Session = Depends(get_db)):
+    return db.query(Highlight).all()
+
+def _apply_highlight_place(data: dict, db: Session) -> dict:
+    """Highlights are picked from the added spots: validate the linked place
+    and fill title/image from it when the admin didn't override them."""
+    place_id = data.get("place_id")
+    if place_id is not None:
+        place = db.query(Place).filter(Place.id == place_id).first()
+        if not place:
+            raise HTTPException(status_code=404, detail="Linked place not found")
+        if not (data.get("title") or "").strip():
+            data["title"] = place.place_name
+        if not (data.get("image_url") or "").strip():
+            data["image_url"] = place.image_url
+    return data
+
+@app.post("/api/admin/content/highlights", response_model=HighlightSchema)
+def create_highlight(hl: HighlightCreateSchema, db: Session = Depends(get_db)):
+    db_hl = Highlight(**_apply_highlight_place(hl.model_dump(), db))
+    db.add(db_hl)
+    db.commit()
+    db.refresh(db_hl)
+    return db_hl
+
+@app.put("/api/admin/content/highlights/{hl_id}", response_model=HighlightSchema)
+def update_highlight(hl_id: int, hl: HighlightCreateSchema, db: Session = Depends(get_db)):
+    db_hl = db.query(Highlight).filter(Highlight.id == hl_id).first()
+    if not db_hl:
+        raise HTTPException(status_code=404, detail="Not found")
+    for k, v in _apply_highlight_place(hl.model_dump(), db).items():
+        setattr(db_hl, k, v)
+    db.commit()
+    db.refresh(db_hl)
+    return db_hl
+
+@app.delete("/api/admin/content/highlights/{hl_id}")
+def delete_highlight(hl_id: int, db: Session = Depends(get_db)):
+    db_hl = db.query(Highlight).filter(Highlight.id == hl_id).first()
+    if not db_hl:
+        raise HTTPException(status_code=404, detail="Not found")
+    db.delete(db_hl)
+    db.commit()
+    return {"status": "success"}
+
+@app.post("/api/admin/content/highlights/{hl_id}/toggle")
+def toggle_highlight(hl_id: int, db: Session = Depends(get_db)):
+    hl = db.query(Highlight).filter(Highlight.id == hl_id).first()
+    if hl:
+        hl.active = not hl.active
+        db.commit()
+    return {"status": "success"}
+
+# Destinations CRUD
+@app.get("/api/admin/content/destinations", response_model=List[DestinationSchema])
+def get_destinations(db: Session = Depends(get_db)):
+    return db.query(Destination).all()
+
+@app.post("/api/admin/content/destinations", response_model=DestinationSchema)
+def create_destination(dest: DestinationCreateSchema, db: Session = Depends(get_db)):
+    db_dest = Destination(**dest.model_dump())
+    db.add(db_dest)
+    db.commit()
+    db.refresh(db_dest)
+    return db_dest
+
+@app.put("/api/admin/content/destinations/{dest_id}", response_model=DestinationSchema)
+def update_destination(dest_id: int, dest: DestinationCreateSchema, db: Session = Depends(get_db)):
+    db_dest = db.query(Destination).filter(Destination.id == dest_id).first()
+    if not db_dest:
+        raise HTTPException(status_code=404, detail="Not found")
+    for k, v in dest.model_dump().items():
+        setattr(db_dest, k, v)
+    db.commit()
+    db.refresh(db_dest)
+    return db_dest
+
+@app.delete("/api/admin/content/destinations/{dest_id}")
+def delete_destination(dest_id: int, db: Session = Depends(get_db)):
+    db_dest = db.query(Destination).filter(Destination.id == dest_id).first()
+    if not db_dest:
+        raise HTTPException(status_code=404, detail="Not found")
+    db.delete(db_dest)
+    db.commit()
+    return {"status": "success"}
+
+# App Config
+@app.get("/api/admin/content/config")
+def get_config(db: Session = Depends(get_db)):
+    title = db.query(AppConfig).filter(AppConfig.key == 'hero_title').first()
+    subtitle = db.query(AppConfig).filter(AppConfig.key == 'hero_subtitle').first()
+    categories = db.query(AppConfig).filter(AppConfig.key == 'categories').first()
+    hero_image = db.query(AppConfig).filter(AppConfig.key == 'hero_image').first()
+    dest_mode = db.query(AppConfig).filter(AppConfig.key == 'dest_mode').first()
+
+    return {
+        "hero_title": title.value if title else "",
+        "hero_subtitle": subtitle.value if subtitle else "",
+        "hero_image": hero_image.value if hero_image else "",
+        "categories": categories.value.split(',') if categories and categories.value else [],
+        "dest_mode": dest_mode.value if dest_mode else "manual",
+    }
+
+@app.put("/api/admin/content/config")
+def update_config(config: ConfigUpdateSchema, db: Session = Depends(get_db)):
+    def update_key(key, value):
+        db_conf = db.query(AppConfig).filter(AppConfig.key == key).first()
+        if not db_conf:
+            db_conf = AppConfig(key=key, value=value)
+            db.add(db_conf)
+        else:
+            db_conf.value = value
+            
+    update_key('hero_title', config.hero_title)
+    update_key('hero_subtitle', config.hero_subtitle)
+    update_key('categories', ','.join(config.categories))
+    if config.hero_image:
+        update_key('hero_image', config.hero_image)
+    if config.dest_mode:
+        if config.dest_mode not in ("manual", "auto"):
+            raise HTTPException(status_code=400, detail="dest_mode must be 'manual' or 'auto'")
+        update_key('dest_mode', config.dest_mode)
+    db.commit()
+    return {"status": "success"}
+
+# User App Home Endpoint
+@app.get("/api/app/home")
+def get_app_home(
+    lat: Optional[float] = None,
+    lon: Optional[float] = None,
+    email: Optional[str] = None,
+    db: Session = Depends(get_db),
+):
+    """Everything the app home page shows. `lat`/`lon` (live location) or
+    `email` (profile address fallback) let the automatic Top Destinations
+    mode pick the top-rated spots in the traveller's own country."""
+    highlights = db.query(Highlight).filter(Highlight.active == True).all()
+
+    title = db.query(AppConfig).filter(AppConfig.key == 'hero_title').first()
+    subtitle = db.query(AppConfig).filter(AppConfig.key == 'hero_subtitle').first()
+    hero_image = db.query(AppConfig).filter(AppConfig.key == 'hero_image').first()
+    categories = db.query(AppConfig).filter(AppConfig.key == 'categories').first()
+    dest_mode_row = db.query(AppConfig).filter(AppConfig.key == 'dest_mode').first()
+    dest_mode = dest_mode_row.value if dest_mode_row else "manual"
+
+    # Top Destinations: automatic = the 5 best-rated spots in the user's
+    # country (live location first, profile address as fallback); manual =
+    # the admin-curated list. Auto quietly falls back to manual when the
+    # country can't be resolved or has no spots yet.
+    destinations = []
+    dest_source = "manual"
+    dest_country = None
+    if dest_mode == "auto":
+        country = None
+        if lat is not None and lon is not None:
+            country = country_from_latlon(lat, lon)
+        if not country and email:
+            user = db.query(User).filter(User.email == email).first()
+            if user and user.address:
+                country = country_from_text(user.address)
+        if country:
+            spots = top_spots_in_country(db, country)
+            if spots:
+                dest_source = "auto"
+                dest_country = country
+                destinations = [
+                    {
+                        "id": p.id,
+                        "title": p.place_name,
+                        "price": (
+                            f"★ {p.rating:.1f} · {p.num_ratings} rating{'s' if p.num_ratings != 1 else ''}"
+                            if (p.num_ratings or 0) > 0 else "New spot"
+                        ),
+                        "image_url": p.image_url,
+                        "place_id": p.id,
+                        "rating": p.rating or 0.0,
+                    }
+                    for p in spots
+                ]
+    if dest_source == "manual":
+        destinations = [
+            {"id": d.id, "title": d.title, "price": d.price, "image_url": d.image_url}
+            for d in db.query(Destination).all()
+        ]
+
+    return {
+        "highlights": highlights,
+        "destinations": destinations,
+        "dest_meta": {"mode": dest_mode, "source": dest_source, "country": dest_country},
+        "config": {
+            "hero_title": title.value if title else "",
+            "hero_subtitle": subtitle.value if subtitle else "",
+            "hero_image": hero_image.value if hero_image else "",
+            "categories": categories.value.split(',') if categories and categories.value else []
+        }
+    }
+
+# User App Endpoints
+@app.get("/api/app/user/{email}", response_model=UserSchema)
+def get_user_profile(email: str, db: Session = Depends(get_db)):
+    user = db.query(User).filter(User.email == email).first()
+    if not user:
+        raise HTTPException(status_code=404, detail="User not found")
+    # The app loads the profile right after sign-in (phone/OAuth), so this is
+    # where a soft-deleted account signing back in gets restored/recycled.
+    if user.status == "Deleted":
+        _reactivate_on_signin(db, user)
+        db.refresh(user)
+    # Ensure dob and gender are synced from connect profile if missing on the user record
+    if user.connect_profile:
+        dirty = False
+        if not user.dob and user.connect_profile.dob:
+            user.dob = user.connect_profile.dob
+            dirty = True
+        if not user.gender and user.connect_profile.gender:
+            user.gender = user.connect_profile.gender
+            dirty = True
+        if dirty:
+            db.commit()
+            db.refresh(user)
+    return user
+
+@app.put("/api/app/user/{email}")
+def update_user_profile(email: str, data: UserDataUpdateSchema, db: Session = Depends(get_db)):
+    user = db.query(User).filter(User.email == email).first()
+    if not user:
+        raise HTTPException(status_code=404, detail="User not found")
+    if data.first_name is not None:
+        user.first_name = sanitize_text(data.first_name).strip()[:50]
+        if user.connect_profile:
+            user.connect_profile.display_name = user.first_name
+    if data.last_name is not None:
+        user.last_name = sanitize_text(data.last_name).strip()[:50]
+    if data.address is not None:
+        user.address = sanitize_text(data.address).strip()[:200]
+    if data.phone_no is not None:
+        user.phone_no = validate_phone(data.phone_no)
+    if data.dob is not None:
+        dob = validate_date_str(data.dob, "Date of birth") if data.dob.strip() else None
+        user.dob = dob
+        if user.connect_profile and dob:
+            user.connect_profile.dob = dob
+            user.connect_profile.age = _calculate_age(dob)
+    if data.gender is not None:
+        gender = sanitize_text(data.gender).strip()[:30]
+        user.gender = gender
+        if user.connect_profile:
+            user.connect_profile.gender = gender
+    db.commit()
+    return {"status": "success"}
+
+# ── Username change (once every 30 days) ─────────────────────────────────────
+USERNAME_CHANGE_DAYS = 30
+
+def _username_status(user: User):
+    """When (if ever) the user may next change their username."""
+    changed = user.user_name_changed_at
+    if not changed:
+        return {"user_name": user.user_name, "can_change": True,
+                "next_change_allowed_at": None, "days_remaining": 0}
+    try:
+        last = datetime.fromisoformat(changed)
+    except ValueError:
+        return {"user_name": user.user_name, "can_change": True,
+                "next_change_allowed_at": None, "days_remaining": 0}
+    nxt = last + timedelta(days=USERNAME_CHANGE_DAYS)
+    now = datetime.now()
+    remaining = max(0, (nxt - now).days + (1 if (nxt - now).seconds > 0 else 0))
+    return {
+        "user_name": user.user_name,
+        "can_change": now >= nxt,
+        "next_change_allowed_at": nxt.strftime("%b %d, %Y"),
+        "days_remaining": remaining,
+    }
+
+@app.get("/api/app/user/{email}/username-status")
+def get_username_status(email: str, db: Session = Depends(get_db)):
+    user = db.query(User).filter(User.email == email).first()
+    if not user:
+        raise HTTPException(status_code=404, detail="User not found")
+    return _username_status(user)
+
+@app.put("/api/app/user/{email}/username")
+def change_username(email: str, data: UsernameUpdateSchema, db: Session = Depends(get_db)):
+    user = db.query(User).filter(User.email == email).first()
+    if not user:
+        raise HTTPException(status_code=404, detail="User not found")
+
+    new_name = validate_username(data.user_name)  # charset + length
+    if new_name == user.user_name:
+        raise HTTPException(status_code=400, detail="That's already your username")
+
+    status = _username_status(user)
+    if not status["can_change"]:
+        raise HTTPException(
+            status_code=429,
+            detail=f"You can change your username again on {status['next_change_allowed_at']}")
+
+    if db.query(User).filter(User.user_name == new_name, User.id != user.id).first():
+        raise HTTPException(status_code=400, detail="Username already taken")
+
+    user.user_name = new_name
+    user.user_name_changed_at = datetime.now().isoformat()
+    db.commit()
+    db.refresh(user)
+    return _username_status(user)
+
+# ── Notification preferences ─────────────────────────────────────────────────
+def _prefs_payload(user: User):
+    # Columns are nullable on legacy rows; treat missing as opted-in.
+    def on(v):
+        return True if v is None else bool(v)
+    return {
+        "in_app": on(user.notif_in_app),
+        "device": on(user.notif_device),
+        "email": on(user.notif_email),
+        "offers": on(user.notif_offers),
+    }
+
+@app.get("/api/app/user/{email}/notification-prefs")
+def get_notification_prefs(email: str, db: Session = Depends(get_db)):
+    user = db.query(User).filter(User.email == email).first()
+    if not user:
+        raise HTTPException(status_code=404, detail="User not found")
+    return _prefs_payload(user)
+
+@app.put("/api/app/user/{email}/notification-prefs")
+def update_notification_prefs(email: str, data: NotificationPrefsSchema,
+                              db: Session = Depends(get_db)):
+    user = db.query(User).filter(User.email == email).first()
+    if not user:
+        raise HTTPException(status_code=404, detail="User not found")
+    if data.in_app is not None:
+        user.notif_in_app = data.in_app
+    if data.device is not None:
+        user.notif_device = data.device
+    if data.email is not None:
+        user.notif_email = data.email
+    if data.offers is not None:
+        user.notif_offers = data.offers
+    db.commit()
+    db.refresh(user)
+    return _prefs_payload(user)
+
+# ── Refer a friend ───────────────────────────────────────────────────────────
+@app.get("/api/app/users/{email}/referral")
+def get_referral_info(email: str, db: Session = Depends(get_db)):
+    """The user's shareable referral code + invite copy. Exposes reward
+    MESSAGING only — never any balance (coins stay hidden from users)."""
+    email = (email or "").strip().lower()
+    user = db.query(User).filter(User.email == email,
+                                 User.status == "Active").first()
+    if not user:
+        raise HTTPException(status_code=404, detail="User not found")
+    code = _referral_code_for(db, user)
+    referred = db.query(Referral).filter(
+        Referral.referrer_email == email).count()
+    return {
+        "code": code,
+        "reward_coins": REFERRAL_REWARD,
+        "friends_joined": referred,
+        "share_link": f"https://goyo.app/join?ref={code}",
+        "share_text": (
+            f"Join me on GoYo — discover and complete amazing travel spots! "
+            f"Use my code {code} when you sign up: https://goyo.app/join?ref={code}"
+        ),
+    }
+
+# ── Device / login history (read-only) ───────────────────────────────────────
+@app.post("/api/app/login-events")
+def record_login_event(data: LoginEventCreateSchema, request: Request,
+                       db: Session = Depends(get_db)):
+    email = (data.email or "").strip().lower()
+    if not email:
+        raise HTTPException(status_code=400, detail="email required")
+    device = sanitize_text(data.device_name or "Unknown device").strip()[:80] or "Unknown device"
+    # Prefer client coordinates (reverse-geocoded to City, Country); fall back
+    # to any label the client already resolved.
+    location = None
+    if data.lat is not None and data.lon is not None \
+            and -90 <= data.lat <= 90 and -180 <= data.lon <= 180:
+        location = place_label_from_latlon(data.lat, data.lon)
+    if not location and data.location:
+        location = sanitize_text(data.location).strip()[:120] or None
+    ip = request.client.host if request.client else None
+
+    event = LoginEvent(
+        user_email=email,
+        device_name=device,
+        location=location,
+        ip_address=ip,
+        created_at=datetime.now().isoformat(),
+    )
+    db.add(event)
+    # Keep only the most recent 20 per user.
+    old = (db.query(LoginEvent).filter(LoginEvent.user_email == email)
+           .order_by(LoginEvent.id.desc()).offset(20).all())
+    for e in old:
+        db.delete(e)
+    db.commit()
+    return {"status": "recorded"}
+
+@app.get("/api/app/users/{email}/login-events")
+def list_login_events(email: str, db: Session = Depends(get_db)):
+    email = (email or "").strip().lower()
+    rows = (db.query(LoginEvent).filter(LoginEvent.user_email == email)
+            .order_by(LoginEvent.id.desc()).limit(20).all())
+    return {
+        "events": [
+            {
+                "id": e.id,
+                "device_name": e.device_name,
+                "location": e.location or "Unknown location",
+                "ip_address": e.ip_address,
+                "created_at": e.created_at,
+            }
+            for e in rows
+        ]
+    }
+
+@app.post("/api/app/deletion-requests")
+def create_app_deletion_request(req: DeletionCreateSchema, db: Session = Depends(get_db)):
+    email = validate_email_format(req.email)
+    db_req = DeletionRequest(
+        user_name=sanitize_text(req.user_name).strip()[:50],
+        email=email,
+        reason=sanitize_text(req.reason).strip()[:500],
+        date=datetime.now().strftime("%Y-%m-%d"),
+        status="Pending"
+    )
+    db.add(db_req)
+    db.commit()
+
+    # Soft-delete immediately: the account's coins move to the admin reserve,
+    # data is retained 5 years, and the user has 30 days to restore by
+    # signing back in.
+    user = db.query(User).filter(User.email == email).first()
+    result = {"status": "success"}
+    if user and user.role != "Admin" and user.status != "Deleted":
+        _soft_delete_account(db, user)
+        result["restore_within_days"] = RESTORE_WINDOW_DAYS
+        result["data_retained_years"] = DELETED_RETENTION_YEARS
+    return result
+
+@app.post("/api/app/user/profile-image")
+def upload_profile_image(email: str = Form(...), file: UploadFile = File(...), db: Session = Depends(get_db)):
+    user = db.query(User).filter(User.email == email).first()
+    if not user:
+        raise HTTPException(status_code=404, detail="User not found")
+
+    user.profile_image_url = save_upload_image(file)
+    db.commit()
+    db.refresh(user)
+    return {"url": user.profile_image_url}
+
+# Places Endpoints
+MIN_PLACE_SPACING_M = 100     # a new spot must be ≥ this from any existing one
+MAX_PLACES_PER_DAY = 10       # per contributor
+
+# ── Places list cache ────────────────────────────────────────────────────
+# The public (no-email) places list is the app's hottest endpoint — every
+# Explore open, wizard init and itinerary rebuild hits it. Serve it from a
+# 30 s in-process cache with an ETag so clients revalidate for free (304),
+# and invalidate on any place mutation so no one ever sees stale spots.
+_PLACES_CACHE = {"ts": 0.0, "etag": "", "body": None}
+_PLACES_TTL_S = 30.0
+
+def _invalidate_places_cache():
+    _PLACES_CACHE["ts"] = 0.0
+    _PLACES_CACHE["body"] = None
+
+@app.get("/api/app/places", response_model=List[PlaceSchema])
+def get_app_places(request: Request, response: Response,
+                   email: Optional[str] = None,
+                   limit: Optional[int] = None, offset: int = 0,
+                   db: Session = Depends(get_db)):
+    """Public (approved) places — plus the requester's own pending
+    submissions, so a contributed spot shows on their map while it waits
+    for review. Rejected places are visible to no one.
+    Optional pagination via ?limit=&offset= (default: full list)."""
+    if email:
+        # Per-user variant (includes own pending places): no shared cache.
+        q = db.query(Place).filter(
+            (Place.status == "approved")
+            | ((Place.status == "pending") & (Place.created_by == email))
+        ).offset(offset)
+        if limit is not None:
+            q = q.limit(limit)
+        return q.all()
+
+    now = time.time()
+    if _PLACES_CACHE["body"] is None or now - _PLACES_CACHE["ts"] > _PLACES_TTL_S:
+        rows = db.query(Place).filter(Place.status == "approved").all()
+        body = [PlaceSchema.from_orm(p).dict() for p in rows]
+        blob = pyjson.dumps(body, sort_keys=True, default=str).encode()
+        _PLACES_CACHE["body"] = body
+        _PLACES_CACHE["etag"] = f'W/"{hashlib.md5(blob).hexdigest()}"'
+        _PLACES_CACHE["ts"] = now
+
+    if request.headers.get("if-none-match") == _PLACES_CACHE["etag"]:
+        return Response(status_code=304)
+    response.headers["ETag"] = _PLACES_CACHE["etag"]
+    response.headers["Cache-Control"] = "public, max-age=30"
+    body = _PLACES_CACHE["body"]
+    if limit is not None:
+        return body[offset:offset + limit]
+    return body[offset:] if offset else body
+
+@app.post("/api/app/places", response_model=PlaceSchema)
+def save_app_place(place: PlaceCreateSchema, db: Session = Depends(get_db)):
+    """User submission: goes into review as 'pending'. Users can only add —
+    editing is the admin's job during review."""
+    if not place.created_by or not place.created_by.strip():
+        raise HTTPException(status_code=401, detail="Sign in to add new places")
+    email = place.created_by.strip().lower()
+    place.created_by = email
+
+    name = (place.place_name or "").strip()
+    if not name:
+        raise HTTPException(status_code=400, detail="Give the place a name")
+    for label, value in (("Name", name), ("Description", place.description or "")):
+        if contains_banned_words(value):
+            raise HTTPException(status_code=400, detail=f"{label} contains inappropriate language")
+
+    place.latitude = round(place.latitude, 4)
+    place.longitude = round(place.longitude, 4)
+
+    # Spacing rule: at most one place per 100 m (against everything that
+    # isn't rejected, including other users' pending spots).
+    for other in db.query(Place).filter(Place.status != "rejected").all():
+        dist_m = calculate_haversine_km(
+            place.latitude, place.longitude, other.latitude, other.longitude) * 1000.0
+        if dist_m < MIN_PLACE_SPACING_M:
+            raise HTTPException(
+                status_code=400,
+                detail=f"'{other.place_name}' is only {int(dist_m)} m away — new places must be at least {MIN_PLACE_SPACING_M} m apart",
+            )
+
+    # Daily quota: 10 submissions per contributor per (server) day.
+    today = datetime.utcnow().strftime("%Y-%m-%d")
+    todays = (
+        db.query(Place)
+        .filter(Place.created_by == email, Place.created_at.like(f"{today}%"))
+        .count()
+    )
+    if todays >= MAX_PLACES_PER_DAY:
+        raise HTTPException(
+            status_code=400,
+            detail=f"Daily limit reached — you can add up to {MAX_PLACES_PER_DAY} places a day",
+        )
+
+    # rating / num_ratings are derived from user ratings, never set directly
+    db_place = Place(**place.model_dump(exclude={"category_ids", "rating", "num_ratings"}))
+    db_place.status = "pending"
+    db_place.created_at = datetime.utcnow().isoformat()
+    if place.category_ids:
+        db_place.categories = db.query(Category).filter(Category.id.in_(place.category_ids)).all()
+    db.add(db_place)
+    db.commit()
+    db.refresh(db_place)
+    return db_place
+
+# ── Location search (geocode + area containment query) ──────────────────────
+#
+# Searching "Edinburgh" returns the spots that lie inside Edinburgh's actual
+# administrative boundary (Nominatim polygon), not within an arbitrary radius.
+# Distances (from the area centre, used for display and tie-breaking) are
+# computed in kilometres internally; `unit` is a thin conversion layer so
+# miles/kilometres stay a presentation concern.
+UNIT_TO_KM = {"mi": 1.609344, "km": 1.0}
+
+_geocode_cache: dict = {}
+_polygon_cache: dict = {}
+
+def geocode_area_candidates(query: str):
+    """Resolve a free-text location (city/town/place name) via Nominatim,
+    returning up to 10 lightweight candidate interpretations (no polygons —
+    those are fetched lazily per candidate). Ambiguous names ("Livingston")
+    resolve to several places; the caller picks the best match."""
+    key = query.strip().lower()
+    if not key:
+        return []
+    if key in _geocode_cache:
+        return _geocode_cache[key]
+    url = (
+        "https://nominatim.openstreetmap.org/search?q="
+        f"{urllib.parse.quote(key)}&format=json&limit=10"
+    )
+    try:
+        req = urllib.request.Request(url, headers={"User-Agent": "GoYo-App/1.0"})
+        with urllib.request.urlopen(req, timeout=8) as response:
+            data = pyjson.loads(response.read().decode("utf-8"))
+            candidates = []
+            for entry in data:
+                bbox_raw = entry.get("boundingbox")  # [south, north, west, east]
+                bbox = tuple(float(v) for v in bbox_raw) if bbox_raw else None
+                # Third-party data: coerce numerics, sanitize the text that
+                # flows back into API responses.
+                lat, lon = float(entry["lat"]), float(entry["lon"])
+                if not (-90 <= lat <= 90 and -180 <= lon <= 180):
+                    continue
+                candidates.append({
+                    "lat": lat,
+                    "lon": lon,
+                    "name": sanitize_text(str(entry.get("display_name", query)))[:200],
+                    "bbox": bbox,
+                    "osm_type": entry.get("osm_type"),
+                    "osm_id": entry.get("osm_id"),
+                })
+            _geocode_cache[key] = candidates
+            return candidates
+    except Exception:
+        return []
+
+_country_cache: dict = {}
+
+def country_from_latlon(lat: float, lon: float):
+    """Reverse-geocode coordinates to a country name (Nominatim, zoom=3).
+    Cached on coarse ~10 km cells — country lookups don't need precision."""
+    key = (round(lat, 1), round(lon, 1))
+    if key in _country_cache:
+        return _country_cache[key]
+    url = (
+        "https://nominatim.openstreetmap.org/reverse?"
+        f"lat={lat}&lon={lon}&format=json&zoom=3&addressdetails=1"
+    )
+    country = None
+    try:
+        req = urllib.request.Request(url, headers={"User-Agent": "GoYo-App/1.0"})
+        with urllib.request.urlopen(req, timeout=8) as response:
+            data = pyjson.loads(response.read().decode("utf-8"))
+            country = (data.get("address") or {}).get("country")
+            if country:
+                country = sanitize_text(str(country)).strip()[:80] or None
+    except Exception:
+        country = None
+    _country_cache[key] = country
+    return country
+
+def place_label_from_latlon(lat: float, lon: float):
+    """A human "City, Country" label for coordinates (device history)."""
+    url = (
+        "https://nominatim.openstreetmap.org/reverse?"
+        f"lat={lat}&lon={lon}&format=json&zoom=10&addressdetails=1"
+    )
+    try:
+        req = urllib.request.Request(url, headers={"User-Agent": "GoYo-App/1.0"})
+        with urllib.request.urlopen(req, timeout=8) as response:
+            addr = (pyjson.loads(response.read().decode("utf-8")).get("address") or {})
+        city = addr.get("city") or addr.get("town") or addr.get("village") \
+            or addr.get("state") or addr.get("county")
+        country = addr.get("country")
+        parts = [p for p in (city, country) if p]
+        label = ", ".join(parts)
+        return sanitize_text(label).strip()[:120] or None
+    except Exception:
+        return None
+
+def country_from_text(address: str):
+    """Country for a free-text address (profile 'personal information'):
+    geocode the address, then reverse the hit at country zoom."""
+    if not (address or "").strip():
+        return None
+    candidates = geocode_area_candidates(address)
+    if not candidates:
+        return None
+    return country_from_latlon(candidates[0]["lat"], candidates[0]["lon"])
+
+def top_spots_in_country(db: Session, country: str, limit: int = 5):
+    """The best-rated approved spots inside a country's boundary — reuses
+    the same Nominatim bbox+polygon containment used by location search."""
+    for geo in geocode_area_candidates(country):
+        rows = [
+            p for p in _places_in_bbox(db, _candidate_bounds(geo))
+            if (p.status or "approved") == "approved"
+        ]
+        if not rows:
+            continue
+        geometry = fetch_area_polygon(geo["osm_type"], geo["osm_id"])
+        inside = [
+            p for p in rows
+            if geometry is None or point_in_area(p.latitude, p.longitude, geometry)
+        ]
+        if inside:
+            inside.sort(key=lambda p: (-(p.rating or 0.0), -(p.num_ratings or 0)))
+            return inside[:limit]
+    return []
+
+def fetch_area_polygon(osm_type, osm_id):
+    """Fetch the boundary polygon for one Nominatim result (lazy — only for
+    candidates whose bounding box actually contains spots)."""
+    if not osm_type or not osm_id:
+        return None
+    key = f"{osm_type}:{osm_id}"
+    if key in _polygon_cache:
+        return _polygon_cache[key]
+    prefix = {"relation": "R", "way": "W", "node": "N"}.get(osm_type)
+    if prefix is None:
+        return None
+    url = (
+        "https://nominatim.openstreetmap.org/lookup?osm_ids="
+        f"{prefix}{osm_id}&format=json&polygon_geojson=1"
+    )
+    geometry = None
+    try:
+        req = urllib.request.Request(url, headers={"User-Agent": "GoYo-App/1.0"})
+        with urllib.request.urlopen(req, timeout=8) as response:
+            data = pyjson.loads(response.read().decode("utf-8"))
+            if data:
+                geometry = data[0].get("geojson")
+                if geometry and geometry.get("type") not in ("Polygon", "MultiPolygon"):
+                    geometry = None  # points/lines can't contain spots
+    except Exception:
+        geometry = None
+    _polygon_cache[key] = geometry
+    return geometry
+
+def _point_in_ring(lat: float, lon: float, ring) -> bool:
+    """Ray-casting point-in-ring test; ring vertices are [lon, lat]."""
+    inside = False
+    j = len(ring) - 1
+    for i in range(len(ring)):
+        xi, yi = ring[i][0], ring[i][1]
+        xj, yj = ring[j][0], ring[j][1]
+        if (yi > lat) != (yj > lat) and lon < (xj - xi) * (lat - yi) / (yj - yi) + xi:
+            inside = not inside
+        j = i
+    return inside
+
+def point_in_area(lat: float, lon: float, geometry) -> bool:
+    """True if the point lies inside the GeoJSON Polygon/MultiPolygon
+    (even-odd rule per polygon, so interior holes are respected)."""
+    if geometry["type"] == "Polygon":
+        polygons = [geometry["coordinates"]]
+    else:  # MultiPolygon
+        polygons = geometry["coordinates"]
+    for rings in polygons:
+        crossings = sum(1 for ring in rings if _point_in_ring(lat, lon, ring))
+        if crossings % 2 == 1:
+            return True
+    return False
+
+def _candidate_bounds(geo: dict):
+    if geo["bbox"]:
+        return geo["bbox"]
+    return (geo["lat"], geo["lat"], geo["lon"], geo["lon"])
+
+def _places_in_bbox(db: Session, bounds):
+    """Coarse spatial prune on the (latitude, longitude) index."""
+    south, north, west, east = bounds
+    return (
+        db.query(Place)
+        .filter(Place.latitude.between(south, north))
+        .filter(Place.longitude.between(west, east))
+        .all()
+    )
+
+@app.get("/api/app/places/search")
+def search_places_in_area(location: str, unit: str = "mi", db: Session = Depends(get_db)):
+    """Geocode `location` and return the places contained in that area's
+    boundary, sorted server-side: rating descending, ties broken by
+    distance to the area centre, then by review count.
+
+    Ambiguous names resolve to several candidate areas; the first
+    interpretation that actually contains spots wins (so "Livingston"
+    prefers the Scottish town over the US counties when the spots are
+    in Scotland). Boundary polygons are fetched lazily — only for
+    candidates whose bounding box has any spots at all."""
+    if unit not in UNIT_TO_KM:
+        raise HTTPException(status_code=400, detail=f"Unsupported unit '{unit}'. Use one of: {', '.join(UNIT_TO_KM)}")
+
+    geo_candidates = geocode_area_candidates(location)
+    if not geo_candidates:
+        raise HTTPException(status_code=404, detail=f"Could not resolve location '{location}'")
+
+    geo = geo_candidates[0]
+    bounds = _candidate_bounds(geo)
+    in_area = []
+    used_boundary = False
+
+    for cand in geo_candidates:
+        cand_bounds = _candidate_bounds(cand)
+        bbox_hits = _places_in_bbox(db, cand_bounds)
+        if not bbox_hits:
+            continue  # cheap skip — no network, no polygon needed
+
+        # Exact containment against the administrative boundary.
+        polygon = fetch_area_polygon(cand.get("osm_type"), cand.get("osm_id"))
+        matches = []
+        for p in bbox_hits:
+            if polygon is not None and not point_in_area(p.latitude, p.longitude, polygon):
+                continue
+            dist_km = calculate_haversine_km(cand["lat"], cand["lon"], p.latitude, p.longitude)
+            matches.append((p, dist_km))
+        if matches:
+            geo, bounds, in_area = cand, cand_bounds, matches
+            used_boundary = polygon is not None
+            break
+
+    center_lat, center_lon = geo["lat"], geo["lon"]
+    south, north, west, east = bounds
+
+    # Rating desc; ties by distance to centre asc, then review count desc.
+    in_area.sort(key=lambda t: (-(t[0].rating or 0.0), t[1], -(t[0].num_ratings or 0)))
+
+    return {
+        "query": location,
+        "resolved_location": {
+            "name": geo["name"],
+            "latitude": center_lat,
+            "longitude": center_lon,
+            "bounding_box": {
+                "south": south,
+                "north": north,
+                "west": west,
+                "east": east,
+            },
+            "match": "boundary" if used_boundary else "bounding_box",
+        },
+        "count": len(in_area),
+        "results": [
+            {
+                "id": p.id,
+                "place_name": p.place_name,
+                "latitude": p.latitude,
+                "longitude": p.longitude,
+                "image_url": p.image_url,
+                "description": p.description,
+                "rating": p.rating or 0.0,
+                "num_ratings": p.num_ratings or 0,
+                "categories": [
+                    {"id": c.id, "name": c.name, "icon_name": c.icon_name}
+                    for c in p.categories
+                ],
+                "distance": {
+                    "value": round(dist_km / UNIT_TO_KM[unit], 2),
+                    "unit": unit,
+                    "km": round(dist_km, 2),
+                },
+            }
+            for p, dist_km in in_area
+        ],
+    }
+
+def recalc_place_rating(db: Session, place: Place):
+    """Derive Place.rating / num_ratings from the per-user ratings table."""
+    avg, count = (
+        db.query(func.avg(PlaceRating.rating), func.count(PlaceRating.id))
+        .filter(PlaceRating.place_id == place.id)
+        .first()
+    )
+    place.rating = round(avg, 2) if avg is not None else 0.0
+    place.num_ratings = count or 0
+    _invalidate_places_cache()
+
+@app.post("/api/app/places/{place_id}/rate", response_model=PlaceSchema)
+def rate_app_place(place_id: int, rating: float, user_email: str, db: Session = Depends(get_db)):
+    if not user_email or not user_email.strip():
+        raise HTTPException(status_code=401, detail="Sign in to rate places")
+    if rating < 1 or rating > 5:
+        raise HTTPException(status_code=400, detail="Rating must be between 1 and 5")
+    db_place = db.query(Place).filter(Place.id == place_id).first()
+    if not db_place:
+        raise HTTPException(status_code=404, detail="Place not found")
+
+    user_email = user_email.strip().lower()
+    # Only travelers who actually completed the place may rate it.
+    if not db.query(PlaceVisit).filter(
+        PlaceVisit.user_email == user_email, PlaceVisit.place_id == place_id
+    ).first():
+        raise HTTPException(status_code=403, detail="Visit and complete this place before rating it")
+    existing = db.query(PlaceRating).filter(
+        PlaceRating.user_email == user_email, PlaceRating.place_id == place_id
+    ).first()
+    if existing:
+        existing.rating = rating
+    else:
+        db.add(PlaceRating(user_email=user_email, place_id=place_id, rating=rating))
+    db.flush()
+
+    recalc_place_rating(db, db_place)
+    db.commit()
+    db.refresh(db_place)
+    return db_place
+
+@app.get("/api/app/users/{email}/ratings")
+def get_user_ratings(email: str, db: Session = Depends(get_db)):
+    """All ratings this user has submitted, keyed by place."""
+    rows = db.query(PlaceRating).filter(PlaceRating.user_email == email.strip().lower()).all()
+    return [{"place_id": r.place_id, "rating": r.rating} for r in rows]
+
+# ── Gamification: visits, XP & levels ────────────────────────────────────────
+#
+# Every place is a real-world "task". The client only ever reports raw
+# coordinates; the SERVER decides whether a completion is justified
+# (radius check + impossible-travel anti-cheat) and how much XP it pays.
+
+# XP needed to gain each successive level follows a 1-2-5 decade curve:
+# 10, 20, 50, 100, 200, 500, 1000, ... (cumulative 10, 30, 80, 180, 380, 880…)
+def xp_increment_for_level(level: int) -> int:
+    """XP required to go from `level` to `level + 1` (level is 0-based)."""
+    series = (1, 2, 5)
+    return 10 * series[level % 3] * (10 ** (level // 3))
+
+def level_from_xp(total_xp: int):
+    """Resolve total XP into (level, xp_into_level, xp_needed_for_next)."""
+    level, remaining = 0, total_xp
+    while remaining >= xp_increment_for_level(level):
+        remaining -= xp_increment_for_level(level)
+        level += 1
+    return level, remaining, xp_increment_for_level(level)
+
+# How close (metres) a user must be, by category footprint: sprawling
+# outdoor spots get a wider ring than a cafe or bar.
+LARGE_AREA_CATEGORIES = {"Mountain", "Beach", "Waterfall", "Campsite"}
+BASE_COMPLETION_RADIUS_M = 150.0
+LARGE_COMPLETION_RADIUS_M = 200.0
+
+# Anything implying faster travel than this between two claims is spoofing
+# (covers cars and fast trains; nobody claims spots mid-flight).
+MAX_TRAVEL_SPEED_KMH = 200.0
+
+def completion_radius_m(place: Place) -> float:
+    names = {c.name for c in (place.categories or [])}
+    return LARGE_COMPLETION_RADIUS_M if names & LARGE_AREA_CATEGORIES else BASE_COMPLETION_RADIUS_M
+
+def place_points(place: Place) -> int:
+    """XP a place pays: the best of its categories' configured points."""
+    pts = [c.points or 10 for c in (place.categories or [])]
+    return max(pts) if pts else 10
+
+# ── GoYo coins (hidden, cryptographically sealed) ────────────────────────────
+#
+# Economy — two entities:
+#   GLOBAL VAULT: 100 coins minted into it per genuinely-new account
+#     (10 signups → 1000 coins). The ONLY way coins come into existence.
+#   USER WALLET: earned coins only — 5 per completed level, PAID FROM the
+#     vault. Vault empty → the payout goes pending until new signups mint
+#     more supply, then it's settled automatically.
+# Deleting an account returns its wallet to the vault; restoring within 30
+# days takes it back out. Re-registering >30 days after deletion mints
+# NOTHING (the 5-year DeletedAccount ledger recognises the email) and old
+# levels are never re-paid — so delete/re-register can't farm coins.
+#
+# Balances live ONLY on the server, HMAC-signed with a persistent secret
+# key; no app-facing endpoint returns them. The app gets an opaque one-way
+# digest to hash and store on the device — useless for reading the balance,
+# but it lets the server cross-check the pair later.
+COINS_PER_LEVEL = 5
+SIGNUP_COIN_GRANT = 100       # minted into the GLOBAL VAULT per new account
+RESTORE_WINDOW_DAYS = 30      # deleted accounts can be restored this long
+DELETED_RETENTION_YEARS = 5   # ledger kept this long to stop coin farming
+ADMIN_EMAIL = "admin@goyo.com"  # excluded from the leaderboard
+_COIN_KEY_FILE = "coin_secret.key"
+
+def _load_coin_secret() -> bytes:
+    """Server-side signing key, generated once and persisted so restarts
+    don't invalidate every seal. Keep the file out of version control."""
+    if os.path.exists(_COIN_KEY_FILE):
+        with open(_COIN_KEY_FILE, "rb") as f:
+            key = f.read().strip()
+        if len(key) >= 32:
+            return key
+    key = secrets.token_bytes(48)
+    with open(_COIN_KEY_FILE, "wb") as f:
+        f.write(key)
+    return key
+
+_COIN_SECRET = _load_coin_secret()
+
+def _coin_signature(email: str, coins: int, paid_levels: int, salt: str) -> str:
+    return hmac.new(
+        _COIN_SECRET, f"{email}|{coins}|{paid_levels}|{salt}".encode(), hashlib.sha256
+    ).hexdigest()
+
+def _vault_signature(coins: int, total_minted: int, salt: str) -> str:
+    return hmac.new(
+        _COIN_SECRET, f"vault|{coins}|{total_minted}|{salt}".encode(), hashlib.sha256
+    ).hexdigest()
+
+def _coin_vault_blob(email: str, coins: int) -> str:
+    """Opaque digest for device-side storage: HMAC over a separate context
+    string, base64-encoded. One-way — the coin count cannot be recovered
+    from it without the server secret."""
+    mac = hmac.new(
+        _COIN_SECRET, f"wallet|{email}|{coins}".encode(), hashlib.sha256
+    ).digest()
+    return base64.urlsafe_b64encode(mac).decode()
+
+def _coin_row_verified(row: "UserCoin") -> bool:
+    """True if the wallet's seal is intact (no direct-DB tampering)."""
+    return hmac.compare_digest(
+        row.signature or "",
+        _coin_signature(row.user_email, row.coins or 0, row.paid_levels or 0,
+                        row.salt or ""),
+    )
+
+def _seal_coin_row(row: "UserCoin"):
+    row.salt = secrets.token_hex(16)
+    row.signature = _coin_signature(
+        row.user_email, row.coins or 0, row.paid_levels or 0, row.salt)
+    row.updated_at = datetime.now().isoformat()
+
+def _get_coin_row(db: Session, email: str) -> "UserCoin":
+    row = db.query(UserCoin).filter(UserCoin.user_email == email).first()
+    if row is None:
+        row = UserCoin(user_email=email, coins=0, paid_levels=0)
+        _seal_coin_row(row)
+        db.add(row)
+        db.commit()
+    return row
+
+# ── The global vault (single sealed row; the only coin source) ───────────────
+
+def _vault_verified(v: "GlobalVault") -> bool:
+    return hmac.compare_digest(
+        v.signature or "",
+        _vault_signature(v.coins or 0, v.total_minted or 0, v.salt or ""),
+    )
+
+def _seal_vault(v: "GlobalVault"):
+    v.salt = secrets.token_hex(16)
+    v.signature = _vault_signature(v.coins or 0, v.total_minted or 0, v.salt)
+    v.updated_at = datetime.now().isoformat()
+
+def _get_vault(db: Session) -> "GlobalVault":
+    v = db.query(GlobalVault).first()
+    if v is None:
+        v = GlobalVault(coins=0, total_minted=0)
+        _seal_vault(v)
+        db.add(v)
+        db.commit()
+    return v
+
+def _mint_signup_coins(db: Session):
+    """The ONLY way coins are created: 100 minted into the global vault for
+    a genuinely-new account. Immediately settles any pending level payouts
+    the fresh supply can now cover."""
+    v = _get_vault(db)
+    if not _vault_verified(v):
+        return  # tampered vault: freeze minting, stays visible to the admin
+    v.coins = (v.coins or 0) + SIGNUP_COIN_GRANT
+    v.total_minted = (v.total_minted or 0) + SIGNUP_COIN_GRANT
+    _seal_vault(v)
+    db.commit()
+    _fulfil_pending(db)
+
+def _vault_deposit(db: Session, amount: int):
+    """Coins returning to the vault (deleted wallets, voided levels) — a
+    transfer, not a mint, so total_minted is untouched."""
+    if amount <= 0:
+        return
+    v = _get_vault(db)
+    if not _vault_verified(v):
+        return
+    v.coins = (v.coins or 0) + amount
+    _seal_vault(v)
+    db.commit()
+
+def _user_level(db: Session, email: str) -> int:
+    """Current level from verified visits (rejected places don't count)."""
+    visits = (
+        db.query(PlaceVisit)
+        .join(Place, Place.id == PlaceVisit.place_id)
+        .filter(PlaceVisit.user_email == email, Place.status != "rejected")
+        .all()
+    )
+    level, _, _ = level_from_xp(sum(v.points_awarded or 0 for v in visits))
+    return level
+
+def _sync_coins(db: Session, email: str, level: int) -> int:
+    """Settle the wallet against `level`: each unpaid level draws 5 coins
+    FROM the global vault. If the vault can't cover everything, the shortfall
+    stays pending (`awaiting_coins`) until new signups mint more supply.
+    Voided levels (rejected places) send their coins back to the vault.
+    Tampered wallets are left untouched so the evidence stays visible."""
+    row = _get_coin_row(db, email)
+    if not _coin_row_verified(row):
+        return row.coins or 0
+    paid = row.paid_levels or 0
+
+    if level > paid:
+        v = _get_vault(db)
+        if _vault_verified(v):
+            affordable = min(level - paid, (v.coins or 0) // COINS_PER_LEVEL)
+            if affordable > 0:
+                v.coins = (v.coins or 0) - affordable * COINS_PER_LEVEL
+                _seal_vault(v)
+                row.coins = (row.coins or 0) + affordable * COINS_PER_LEVEL
+                row.paid_levels = paid + affordable
+    elif level < paid:
+        # Levels voided after payout: return those coins to the vault.
+        refund = min((paid - level) * COINS_PER_LEVEL, row.coins or 0)
+        row.coins = (row.coins or 0) - refund
+        row.paid_levels = level
+        _vault_deposit(db, refund)
+
+    row.awaiting_coins = (row.paid_levels or 0) < level
+    _seal_coin_row(row)
+    db.commit()
+    return row.coins or 0
+
+def _fulfil_pending(db: Session):
+    """After a mint: settle unpaid referral rewards first (small, fixed),
+    then travellers whose level payouts went pending while the vault was
+    empty (oldest wallets first)."""
+    _settle_referrals(db)
+    pending = (db.query(UserCoin)
+               .filter(UserCoin.awaiting_coins == True)
+               .order_by(UserCoin.id.asc())
+               .all())
+    for row in pending:
+        if _reserve_left(db) <= 0:
+            break
+        _sync_coins(db, row.user_email, _user_level(db, row.user_email))
+
+def _reserve_left(db: Session) -> int:
+    v = _get_vault(db)
+    return v.coins or 0
+
+# ── Refer a friend (codes + 20-coin reward from the vault) ───────────────────
+REFERRAL_REWARD = 20
+
+def _referral_code_for(db: Session, user: "User") -> str:
+    """The user's shareable code — GOYO- + 6 chars, minted on first ask."""
+    if user.referral_code:
+        return user.referral_code
+    alphabet = "ABCDEFGHJKLMNPQRSTUVWXYZ23456789"  # no 0/O/1/I lookalikes
+    while True:
+        code = "GOYO-" + "".join(secrets.choice(alphabet) for _ in range(6))
+        if not db.query(User).filter(User.referral_code == code).first():
+            break
+    user.referral_code = code
+    db.commit()
+    return code
+
+def _credit_wallet_from_vault(db: Session, email: str, amount: int) -> bool:
+    """Move `amount` coins vault → wallet (a transfer, never a mint).
+    False when the vault can't cover it or a seal is broken."""
+    v = _get_vault(db)
+    if not _vault_verified(v) or (v.coins or 0) < amount:
+        return False
+    row = _get_coin_row(db, email)
+    if not _coin_row_verified(row):
+        return False
+    v.coins = (v.coins or 0) - amount
+    _seal_vault(v)
+    row.coins = (row.coins or 0) + amount
+    _seal_coin_row(row)
+    db.commit()
+    return True
+
+def _apply_referral(db: Session, new_email: str, code: str):
+    """A fresh signup used a referral code: record it and pay the REFERRER
+    20 coins from the vault (or leave it recorded-unrewarded for the next
+    settlement pass when the vault is short). Silently ignores bad codes —
+    a wrong code should never block account creation."""
+    code = sanitize_text(code or "").strip().upper()
+    if not code:
+        return
+    referrer = db.query(User).filter(User.referral_code == code,
+                                     User.status == "Active").first()
+    if referrer is None or referrer.email == new_email:
+        return
+    if db.query(Referral).filter(Referral.referred_email == new_email).first():
+        return  # each new account rewards at most one referrer
+    ref = Referral(
+        code=code,
+        referrer_email=referrer.email,
+        referred_email=new_email,
+        created_at=datetime.now().isoformat(),
+        rewarded=False,
+    )
+    db.add(ref)
+    db.commit()
+    if _credit_wallet_from_vault(db, referrer.email, REFERRAL_REWARD):
+        ref.rewarded = True
+        db.commit()
+
+def _settle_referrals(db: Session):
+    """Pay any referrals that couldn't be rewarded earlier (vault empty)."""
+    owed = (db.query(Referral).filter(Referral.rewarded == False)
+            .order_by(Referral.id.asc()).all())
+    for ref in owed:
+        if not _credit_wallet_from_vault(db, ref.referrer_email, REFERRAL_REWARD):
+            break
+        ref.rewarded = True
+        db.commit()
+
+# ── Account deletion lifecycle (soft delete → restore / recycle) ─────────────
+
+def _deletion_record(db: Session, email: str):
+    """Latest non-restored deletion record for this email, if any."""
+    return (db.query(DeletedAccount)
+            .filter(DeletedAccount.email == email,
+                    DeletedAccount.restored == False)
+            .order_by(DeletedAccount.id.desc())
+            .first())
+
+def _soft_delete_account(db: Session, user: "User"):
+    """Mark the account deleted (data retained 5 years), return its wallet
+    to the global vault, and open the 30-day restore window."""
+    row = _get_coin_row(db, user.email)
+    wallet, paid = row.coins or 0, row.paid_levels or 0
+    row.coins = 0
+    row.awaiting_coins = False
+    _seal_coin_row(row)
+    db.add(DeletedAccount(
+        email=user.email,
+        user_name=user.user_name,
+        deleted_at=datetime.now().isoformat(),
+        coins_at_deletion=wallet,
+        paid_levels_at_deletion=paid,
+        restored=False,
+    ))
+    user.status = "Deleted"
+    db.commit()
+    _vault_deposit(db, wallet)
+
+def _days_since(iso: str) -> float:
+    try:
+        return (datetime.now() - datetime.fromisoformat(iso)).total_seconds() / 86400.0
+    except (ValueError, TypeError):
+        return 1e9
+
+def _restore_account(db: Session, user: "User", rec: "DeletedAccount"):
+    """Bring a deleted account back (within the 30-day window): the wallet
+    comes back out of the vault (it went in at deletion, so it's covered)."""
+    user.status = "Active"
+    rec.restored = True
+    db.commit()
+    v = _get_vault(db)
+    back = min(rec.coins_at_deletion or 0, v.coins or 0) if _vault_verified(v) else 0
+    if back > 0:
+        v.coins = (v.coins or 0) - back
+        _seal_vault(v)
+    row = _get_coin_row(db, user.email)
+    row.coins = back
+    row.paid_levels = rec.paid_levels_at_deletion or 0
+    row.awaiting_coins = False
+    _seal_coin_row(row)
+    db.commit()
+
+def _reactivate_on_signin(db: Session, user: "User"):
+    """A soft-deleted account signs back in. Within 30 days it's a restore
+    (wallet returns from the vault); after 30 days it reactivates with NO
+    fresh mint and its already-paid levels stay paid — the 5-year ledger is
+    what stops delete-and-re-register coin farming. Returns a status
+    string for the caller."""
+    if user.status != "Deleted":
+        return "active"
+    rec = _deletion_record(db, user.email)
+    if rec and _days_since(rec.deleted_at) <= RESTORE_WINDOW_DAYS:
+        _restore_account(db, user, rec)
+        return "restored"
+    # Past the restore window: same email returns, but nothing is minted
+    # and old levels are never re-paid (their coins went back to the vault
+    # for good). Only levels earned beyond the old mark pay out again.
+    user.status = "Active"
+    if rec:
+        rec.restored = True
+    db.commit()
+    row = _get_coin_row(db, user.email)
+    row.coins = 0
+    row.paid_levels = (rec.paid_levels_at_deletion or 0) if rec else (row.paid_levels or 0)
+    row.awaiting_coins = False
+    _seal_coin_row(row)
+    db.commit()
+    return "recycled"
+
+def user_progress(db: Session, email: str):
+    # Visits to places an admin later rejected don't count — the completion
+    # stood only for as long as the place did.
+    visits = (
+        db.query(PlaceVisit)
+        .join(Place, Place.id == PlaceVisit.place_id)
+        .filter(PlaceVisit.user_email == email, Place.status != "rejected")
+        .all()
+    )
+    total_xp = sum(v.points_awarded or 0 for v in visits)
+    level, into, needed = level_from_xp(total_xp)
+    # Keep the sealed coin ledger in step with the level. The response gets
+    # only the opaque vault digest — never the balance itself.
+    coins = _sync_coins(db, email, level)
+    return {
+        "total_xp": total_xp,
+        "level": level,
+        "xp_into_level": into,
+        "xp_for_next_level": needed,
+        "level_progress": round(into / needed, 4) if needed else 1.0,
+        "completed_count": len(visits),
+        "completed_place_ids": [v.place_id for v in visits],
+        "vault": _coin_vault_blob(email, coins),
+    }
+
+class VisitClaimSchema(BaseModel):
+    user_email: str
+    lat: float          # raw client coordinates — server decides everything else
+    lon: float
+    accuracy_m: Optional[float] = None
+
+@app.post("/api/app/places/{place_id}/visit")
+def claim_place_visit(place_id: int, claim: VisitClaimSchema, db: Session = Depends(get_db)):
+    email = (claim.user_email or "").strip().lower()
+    if not email:
+        raise HTTPException(status_code=401, detail="Sign in to complete places")
+
+    place = db.query(Place).filter(Place.id == place_id).first()
+    if not place:
+        raise HTTPException(status_code=404, detail="Place not found")
+
+    if db.query(PlaceVisit).filter(
+        PlaceVisit.user_email == email, PlaceVisit.place_id == place_id
+    ).first():
+        raise HTTPException(status_code=400, detail="You already completed this place")
+
+    # Unreliable fixes can't prove presence.
+    if claim.accuracy_m is not None and claim.accuracy_m > 150:
+        raise HTTPException(status_code=422, detail="GPS signal too weak — move to open sky and retry")
+
+    # 1. Presence: within the place's completion ring, computed server-side.
+    radius = completion_radius_m(place)
+    dist_m = calculate_haversine_km(claim.lat, claim.lon, place.latitude, place.longitude) * 1000.0
+    if dist_m > radius:
+        raise HTTPException(
+            status_code=422,
+            detail=f"You are {int(dist_m)} m away — get within {int(radius)} m to complete this spot",
+        )
+
+    # 2. Anti-cheat: impossible travel since the user's previous claim.
+    now = datetime.utcnow()
+    last = (
+        db.query(PlaceVisit)
+        .filter(PlaceVisit.user_email == email)
+        .order_by(PlaceVisit.id.desc())
+        .first()
+    )
+    if last and last.visited_at:
+        try:
+            last_time = datetime.fromisoformat(last.visited_at)
+            hours = max((now - last_time).total_seconds(), 1.0) / 3600.0
+            travel_km = calculate_haversine_km(last.lat, last.lon, claim.lat, claim.lon)
+            if travel_km / hours > MAX_TRAVEL_SPEED_KMH:
+                raise HTTPException(
+                    status_code=422,
+                    detail="Impossible travel speed detected — claim rejected",
+                )
+        except ValueError:
+            pass  # unparsable legacy timestamp: skip the speed check
+
+    points = place_points(place)
+    db.add(PlaceVisit(
+        user_email=email,
+        place_id=place_id,
+        visited_at=now.isoformat(),
+        lat=claim.lat,
+        lon=claim.lon,
+        points_awarded=points,
+    ))
+    db.commit()
+
+    progress = user_progress(db, email)
+    return {"status": "completed", "points_awarded": points, **progress}
+
+@app.get("/api/app/users/{email}/progress")
+def get_user_progress(email: str, db: Session = Depends(get_db)):
+    return user_progress(db, email.strip().lower())
+
+# ── Visit photos (up to 3 per user per completed place) ─────────────────────
+@app.post("/api/app/places/{place_id}/photos")
+def add_visit_photo(
+    place_id: int,
+    user_email: str = Form(...),
+    file: UploadFile = File(...),
+    db: Session = Depends(get_db),
+):
+    email = user_email.strip().lower()
+    if not db.query(Place).filter(Place.id == place_id).first():
+        raise HTTPException(status_code=404, detail="Place not found")
+    if not db.query(PlaceVisit).filter(
+        PlaceVisit.user_email == email, PlaceVisit.place_id == place_id
+    ).first():
+        raise HTTPException(status_code=403, detail="Complete this place before adding photos")
+    count = db.query(VisitPhoto).filter(
+        VisitPhoto.user_email == email, VisitPhoto.place_id == place_id
+    ).count()
+    if count >= 3:
+        raise HTTPException(status_code=400, detail="Photo limit reached (3 per place)")
+
+    photo = VisitPhoto(
+        user_email=email,
+        place_id=place_id,
+        image_url=save_upload_image(file),
+        created_at=datetime.utcnow().isoformat(),
+    )
+    db.add(photo)
+    db.commit()
+    return {"status": "added", "image_url": photo.image_url, "photos_used": count + 1, "photos_left": 2 - count}
+
+@app.get("/api/app/places/{place_id}/photos")
+def get_visit_photos(place_id: int, db: Session = Depends(get_db)):
+    rows = (
+        db.query(VisitPhoto)
+        .filter(VisitPhoto.place_id == place_id)
+        .order_by(VisitPhoto.id.desc())
+        .all()
+    )
+    return [{"id": p.id, "user_email": p.user_email, "image_url": p.image_url} for p in rows]
+
+# User Saved Places Endpoints
+@app.get("/api/app/users/{email}/saved-places", response_model=List[int])
+def get_saved_places(email: str, db: Session = Depends(get_db)):
+    saved = db.query(SavedPlace).filter(SavedPlace.user_email == email).all()
+    return [s.place_id for s in saved]
+
+@app.post("/api/app/users/{email}/saved-places/{place_id}")
+def save_user_place(email: str, place_id: int, db: Session = Depends(get_db)):
+    existing = db.query(SavedPlace).filter(SavedPlace.user_email == email, SavedPlace.place_id == place_id).first()
+    if existing:
+        return {"status": "already_saved"}
+    db_saved = SavedPlace(user_email=email, place_id=place_id)
+    db.add(db_saved)
+    db.commit()
+    return {"status": "saved"}
+
+@app.delete("/api/app/users/{email}/saved-places/clear")
+def clear_user_saved_places(email: str, db: Session = Depends(get_db)):
+    db.query(SavedPlace).filter(SavedPlace.user_email == email).delete()
+    db.commit()
+    return {"status": "cleared"}
+
+@app.delete("/api/app/users/{email}/saved-places/{place_id}")
+def unsave_user_place(email: str, place_id: int, db: Session = Depends(get_db)):
+    db_saved = db.query(SavedPlace).filter(SavedPlace.user_email == email, SavedPlace.place_id == place_id).first()
+    if db_saved:
+        db.delete(db_saved)
+        db.commit()
+        return {"status": "unsaved"}
+    return {"status": "not_found"}
+
+@app.get("/api/app/categories", response_model=List[CategorySchema])
+def get_categories(response: Response, db: Session = Depends(get_db)):
+    # Categories rarely change — let clients keep them for 5 minutes.
+    response.headers["Cache-Control"] = "public, max-age=300"
+    return db.query(Category).all()
+
+class CategoryUpdateSchema(BaseModel):
+    default_spending_minutes: Optional[int] = None
+    points: Optional[int] = None
+
+@app.put("/api/admin/categories/{category_id}", response_model=CategorySchema)
+def update_category(category_id: int, data: CategoryUpdateSchema, db: Session = Depends(get_db)):
+    cat = db.query(Category).filter(Category.id == category_id).first()
+    if not cat:
+        raise HTTPException(status_code=404, detail="Category not found")
+    if data.default_spending_minutes is not None:
+        cat.default_spending_minutes = data.default_spending_minutes
+    if data.points is not None:
+        if data.points < 0:
+            raise HTTPException(status_code=400, detail="Points cannot be negative")
+        cat.points = data.points
+    db.commit()
+    db.refresh(cat)
+    _invalidate_places_cache()   # categories are embedded in place payloads
+    return cat
+
+@app.get("/api/admin/places", response_model=List[PlaceSchema])
+def get_admin_places(db: Session = Depends(get_db)):
+    return db.query(Place).all()
+
+@app.post("/api/admin/places", response_model=PlaceSchema)
+def create_admin_place(place: PlaceCreateSchema, db: Session = Depends(get_db)):
+    place.latitude = round(place.latitude, 4)
+    place.longitude = round(place.longitude, 4)
+    
+    existing = db.query(Place).filter(Place.latitude == place.latitude, Place.longitude == place.longitude).first()
+    if existing:
+        raise HTTPException(status_code=400, detail="Location already exists")
+        
+    # rating / num_ratings are derived from user ratings, never set directly
+    db_place = Place(**place.model_dump(exclude={"category_ids", "rating", "num_ratings"}))
+    if place.category_ids:
+        db_place.categories = db.query(Category).filter(Category.id.in_(place.category_ids)).all()
+    db.add(db_place)
+    db.commit()
+    db.refresh(db_place)
+    _invalidate_places_cache()
+    return db_place
+
+@app.put("/api/admin/places/{place_id}", response_model=PlaceSchema)
+def update_admin_place(place_id: int, place: PlaceCreateSchema, db: Session = Depends(get_db)):
+    db_place = db.query(Place).filter(Place.id == place_id).first()
+    if not db_place:
+        raise HTTPException(status_code=404, detail="Not found")
+    
+    place.latitude = round(place.latitude, 4)
+    place.longitude = round(place.longitude, 4)
+        
+    # rating / num_ratings are derived from user ratings, never set directly
+    for k, v in place.model_dump(exclude={"category_ids", "rating", "num_ratings"}).items():
+        setattr(db_place, k, v)
+    if place.category_ids is not None:
+        db_place.categories = db.query(Category).filter(Category.id.in_(place.category_ids)).all()
+    db.commit()
+    db.refresh(db_place)
+    _invalidate_places_cache()
+    return db_place
+
+@app.delete("/api/admin/places/{place_id}")
+def delete_admin_place(place_id: int, db: Session = Depends(get_db)):
+    db_place = db.query(Place).filter(Place.id == place_id).first()
+    if not db_place:
+        raise HTTPException(status_code=404, detail="Not found")
+    # SQLite doesn't enforce FK cascades by default; clean up ratings explicitly.
+    db.query(PlaceRating).filter(PlaceRating.place_id == place_id).delete()
+    db.delete(db_place)
+    db.commit()
+    _invalidate_places_cache()
+    return {"status": "success"}
+
+class PlaceReviewSchema(BaseModel):
+    status: str  # approved | rejected | pending
+    rejection_reason: Optional[str] = None
+
+@app.put("/api/admin/places/{place_id}/status", response_model=PlaceSchema)
+async def review_admin_place(place_id: int, data: PlaceReviewSchema, db: Session = Depends(get_db)):
+    """Review decision for a user-submitted place. Approving makes it
+    public; rejecting hides it everywhere and voids any completion points
+    earned while it was pending (user_progress skips rejected places)."""
+    if data.status not in ("approved", "rejected", "pending"):
+        raise HTTPException(status_code=400, detail="status must be approved, rejected or pending")
+    db_place = db.query(Place).filter(Place.id == place_id).first()
+    if not db_place:
+        raise HTTPException(status_code=404, detail="Not found")
+    db_place.status = data.status
+    if data.status == "rejected":
+        db_place.rejection_reason = data.rejection_reason
+        if db_place.created_by:
+            reason_text = data.rejection_reason or "No reason provided."
+            payload_str = pyjson.dumps({
+                "place_name": db_place.place_name,
+                "reason": reason_text
+            })
+            db.add(ConnectNotification(
+                user_email=db_place.created_by,
+                type="place_rejected",
+                payload=payload_str,
+                created_at=_now_str()
+            ))
+            db.commit()
+            
+            # Send live WS push if online
+            await _connect_ws.send(db_place.created_by, {
+                "type": "place_rejected",
+                "place_name": db_place.place_name,
+                "reason": reason_text
+            })
+    else:
+        db_place.rejection_reason = None
+
+    db.commit()
+    db.refresh(db_place)
+    _invalidate_places_cache()   # approval/rejection changes the public list
+    return db_place
+
+# Itinerary Calculation Engine
+def calculate_haversine_km(lat1, lon1, lat2, lon2):
+    R = 6371.0
+    dlat = math.radians(lat2 - lat1)
+    dlon = math.radians(lon2 - lon1)
+    a = math.sin(dlat / 2)**2 + math.cos(math.radians(lat1)) * math.cos(math.radians(lat2)) * math.sin(dlon / 2)**2
+    c = 2 * math.atan2(math.sqrt(a), math.sqrt(1 - a))
+    return round(R * c, 2)
+
+# Memo for OSRM leg lookups: rebuilds/reorders re-request the same pairs
+# over and over — serving repeats from memory keeps the itinerary engine
+# fast and spreads far less traffic onto the public OSRM server.
+_ROUTE_CACHE: dict = {}
+_ROUTE_CACHE_MAX = 2000
+
+def get_route_info(lat1, lon1, lat2, lon2, mode="driving"):
+    cache_key = (round(lat1, 4), round(lon1, 4),
+                 round(lat2, 4), round(lon2, 4), mode)
+    hit = _ROUTE_CACHE.get(cache_key)
+    if hit is not None:
+        return hit
+    result = _fetch_route_info(lat1, lon1, lat2, lon2, mode)
+    if len(_ROUTE_CACHE) >= _ROUTE_CACHE_MAX:   # FIFO cap
+        _ROUTE_CACHE.pop(next(iter(_ROUTE_CACHE)))
+    _ROUTE_CACHE[cache_key] = result
+    return result
+
+def _fetch_route_info(lat1, lon1, lat2, lon2, mode="driving"):
+    osrm_profile = "driving"
+    if mode in ["walking", "cycling"]:
+        osrm_profile = mode
+    url = f"http://router.project-osrm.org/route/v1/{osrm_profile}/{lon1},{lat1};{lon2},{lat2}?overview=false"
+    try:
+        req = urllib.request.Request(url, headers={'User-Agent': 'GoYo-ItineraryBuilder/1.0'})
+        with urllib.request.urlopen(req, timeout=1.5) as response:
+            data = pyjson.loads(response.read().decode('utf-8'))
+            if data.get("code") == "Ok" and data.get("routes"):
+                route = data["routes"][0]
+                dist_km = round(route["distance"] / 1000.0, 2)
+                dur_mins = round(route["duration"] / 60.0)
+                return dist_km, max(1, dur_mins)
+    except Exception:
+        pass
+    dist_km = calculate_haversine_km(lat1, lon1, lat2, lon2)
+    route_dist = round(dist_km * 1.35, 2)
+    speeds = {"driving": 45.0, "cycling": 15.0, "walking": 4.5}
+    speed = speeds.get(mode, 45.0)
+    dur_mins = max(1, round((route_dist / speed) * 60))
+    return route_dist, dur_mins
+
+class SpotReqSchema(BaseModel):
+    id: int
+    is_must_see: bool = False
+
+class StayLocationSchema(BaseModel):
+    lat: float
+    lon: float
+    name: str = "Base Location"
+
+class DayPlanSchema(BaseModel):
+    """Per-day override: its own touring window and its own start/end
+    locations, so moving trips (hotel changes, one-way legs) plan correctly."""
+    window_start: str = "09:00"
+    window_end: str = "18:00"
+    start: StayLocationSchema
+    end: StayLocationSchema
+
+class ItineraryBuildRequest(BaseModel):
+    place_ids: List[SpotReqSchema]
+    start_datetime: str
+    end_datetime: str
+    touring_window_start: str = "09:00"
+    touring_window_end: str = "18:00"
+    stay_location: StayLocationSchema
+    # Optional trip finish (airport, next city, …). Intermediate days still
+    # return to stay_location; only the trip's final day ends here.
+    end_location: Optional[StayLocationSchema] = None
+    trip_type: str = "round_trip"
+    pace_preference: str = "relaxed"
+    travel_mode: str = "driving"
+    extra_buffer_minutes: int = 15
+    respect_order: bool = False
+    # Personalisation: interests bias spot selection, budget_level drives the
+    # cost estimate, include_meals inserts lunch/dinner breaks.
+    interests: List[str] = []
+    budget_level: str = "medium"  # low | medium | high
+    include_meals: bool = True
+    # Structured vs flexible: fraction of each day's touring window left as
+    # an explicit "open time" block for spontaneous discovery. The wizard
+    # sends 0.3 (70% planned / 30% free); 0 keeps the old fully-packed days.
+    free_time_ratio: float = 0.0
+    # Per-day windows + start/end locations (questionnaire). When provided,
+    # each entry wins over the global window/stay/end fields for that day.
+    day_plans: Optional[List[DayPlanSchema]] = None
+
+PACE_LIMITS = {"relaxed": 3, "balanced": 5, "packed": 7}
+
+# ── Itinerary engine tuning ──────────────────────────────────────────────────
+# Rough per-person cost heuristics (GBP) behind the budget estimate.
+BUDGET_RATES = {
+    "low":    {"meal": 12, "attraction": 5,  "per_km": 0.12},
+    "medium": {"meal": 25, "attraction": 12, "per_km": 0.25},
+    "high":   {"meal": 55, "attraction": 25, "per_km": 0.45},
+}
+WALKABLE_KM = 0.6   # hops at/below this are suggested on foot
+MEAL_MINUTES = 60
+LUNCH_FROM = 12 * 60    # earliest lunch slot (12:00)
+DINNER_FROM = 18 * 60   # earliest dinner slot (18:00)
+
+def smart_route(lat1, lon1, lat2, lon2, mode):
+    """Route between two points, downgrading short hops (~a few hundred
+    metres) to walking so the plan never suggests driving 300 m.
+    Returns (dist_km, duration_mins, mode, note)."""
+    if mode != "walking" and calculate_haversine_km(lat1, lon1, lat2, lon2) <= WALKABLE_KM:
+        dist_km, dur_mins = get_route_info(lat1, lon1, lat2, lon2, "walking")
+        return dist_km, dur_mins, "walking", "Short hop — walkable"
+    dist_km, dur_mins = get_route_info(lat1, lon1, lat2, lon2, mode)
+    return dist_km, dur_mins, mode, None
+
+def run_itinerary_engine(req: ItineraryBuildRequest, db: Session):
+    """Core scheduler shared by /itinerary/build and /itinerary/quick-build.
+
+    Greedy nearest-neighbour day planner constrained by the daily touring
+    window and pace. Spots that don't fit inside the requested date range are
+    reported in `unscheduled` (with a human-readable `warning`) instead of
+    silently spilling into extra days."""
+    if not req.place_ids:
+        return {"days": [], "unscheduled": [], "warning": None, "summary": None}
+
+    end_loc = req.end_location if req.end_location else req.stay_location
+    place_ids_map = {p.id: p.is_must_see for p in req.place_ids}
+    places = db.query(Place).filter(Place.id.in_(list(place_ids_map.keys()))).all()
+    interests = {i.strip().lower() for i in req.interests if i.strip()}
+
+    enriched_spots = []
+    for pl in places:
+        default_mins = max([c.default_spending_minutes for c in pl.categories], default=60) if pl.categories else 60
+        cat_names = {c.name.lower() for c in pl.categories}
+        enriched_spots.append({
+            "place": pl,
+            "is_must_see": place_ids_map.get(pl.id, False),
+            "spending_time": default_mins + req.extra_buffer_minutes,
+            "interest_match": bool(interests & cat_names),
+        })
+
+    if req.respect_order:
+        place_order_dict = {p.id: idx for idx, p in enumerate(req.place_ids)}
+        enriched_spots.sort(key=lambda x: place_order_dict.get(x["place"].id, 9999))
+    else:
+        # Must-sees first, then the user's interests, then rating.
+        enriched_spots.sort(key=lambda x: (not x["is_must_see"], not x["interest_match"], -(x["place"].rating or 0.0)))
+
+    try:
+        s_dt = datetime.fromisoformat(req.start_datetime.split('T')[0])
+        e_dt = datetime.fromisoformat(req.end_datetime.split('T')[0])
+        num_days = max(1, (e_dt - s_dt).days + 1)
+    except Exception:
+        num_days = 1
+        s_dt = datetime.now()
+
+    pace_limit = PACE_LIMITS.get(req.pace_preference, 7)
+
+    try:
+        w_start_h, w_start_m = map(int, req.touring_window_start.split(':'))
+        w_end_h, w_end_m = map(int, req.touring_window_end.split(':'))
+    except Exception:
+        w_start_h, w_start_m = 9, 0
+        w_end_h, w_end_m = 18, 0
+    w_start_total = w_start_h * 60 + w_start_m
+    w_end_total = w_end_h * 60 + w_end_m
+
+    # Flexible trips reserve part of the window as unplanned "open time":
+    # spots are only packed into the first (1 - ratio) of the day, and the
+    # remainder becomes an explicit spontaneous-discovery block.
+    free_ratio = min(max(req.free_time_ratio, 0.0), 0.5)
+    daily_free_minutes = int((w_end_total - w_start_total) * free_ratio)
+
+    def fmt_time(mins_from_midnight):
+        h = (mins_from_midnight // 60) % 24
+        m = mins_from_midnight % 60
+        return f"{h:02d}:{m:02d}"
+
+    def meal_leg(kind, label, at_time, lat, lon):
+        return {
+            "type": "meal",
+            "meal": kind,
+            "name": label,
+            "latitude": lat,
+            "longitude": lon,
+            "arrival_time": fmt_time(at_time),
+            "duration_minutes": MEAL_MINUTES,
+            "departure_time": fmt_time(at_time + MEAL_MINUTES),
+        }
+
+    def travel_leg(dist_km, dur_mins, mode, note):
+        leg = {
+            "type": "travel",
+            "distance_km": dist_km,
+            "duration_minutes": dur_mins,
+            "mode": mode,
+        }
+        if note:
+            leg["note"] = note
+        return leg
+
+    days_result = []
+    remaining = list(enriched_spots)
+    total_distance_km = 0.0
+    total_travel_mins = 0
+    total_visit_mins = 0
+    meals_added = 0
+    spots_scheduled = 0
+
+    def parse_hhmm(value, fallback):
+        try:
+            h, m = map(int, value.split(':'))
+            return h * 60 + m
+        except Exception:
+            return fallback
+
+    for d_idx in range(num_days):
+        # Per-day overrides (questionnaire): each day may carry its own
+        # touring window and its own start/end locations.
+        dp = (req.day_plans[d_idx]
+              if req.day_plans and d_idx < len(req.day_plans) else None)
+        day_w_start = parse_hhmm(dp.window_start, w_start_total) if dp else w_start_total
+        day_w_end = parse_hhmm(dp.window_end, w_end_total) if dp else w_end_total
+        if day_w_end <= day_w_start:
+            day_w_start, day_w_end = w_start_total, w_end_total
+        day_free_minutes = int((day_w_end - day_w_start) * free_ratio)
+        day_sched_end = day_w_end - day_free_minutes
+        day_start_loc = dp.start if dp else req.stay_location
+        # Where this day must finish: per-day override, else the trip end on
+        # the final day, else back to base.
+        day_end = dp.end if dp else (
+            end_loc if d_idx == num_days - 1 else req.stay_location)
+
+        curr_date = (s_dt + timedelta(days=d_idx)).strftime("%Y-%m-%d")
+        curr_time = day_w_start
+        curr_lat = day_start_loc.lat
+        curr_lon = day_start_loc.lon
+        lunch_done = False
+
+        legs = [{
+            "type": "stay",
+            "name": day_start_loc.name,
+            "latitude": curr_lat,
+            "longitude": curr_lon,
+            "departure_time": fmt_time(curr_time),
+            "arrival_time": fmt_time(curr_time)
+        }]
+
+        spots_this_day = 0
+        while remaining and spots_this_day < pace_limit:
+            if req.respect_order:
+                best_idx = 0
+            else:
+                best_idx = 0
+                best_dist = float('inf')
+                # Corridor scoring: besides plain proximity, penalise spots
+                # that pull the route away from where the day must end. This
+                # keeps each day inside one geographic cluster instead of
+                # zigzagging across the city (north → south → north), where
+                # half the schedule would be burnt sitting in traffic.
+                day_anchor = day_end
+                direct_to_anchor = calculate_haversine_km(curr_lat, curr_lon, day_anchor.lat, day_anchor.lon)
+                for idx, item in enumerate(remaining):
+                    pl = item["place"]
+                    h_dist = calculate_haversine_km(curr_lat, curr_lon, pl.latitude, pl.longitude)
+                    detour = max(
+                        0.0,
+                        h_dist
+                        + calculate_haversine_km(pl.latitude, pl.longitude, day_anchor.lat, day_anchor.lon)
+                        - direct_to_anchor,
+                    )
+                    score = h_dist + 0.5 * detour
+                    if item["is_must_see"]:
+                        score *= 0.5
+                    elif item["interest_match"]:
+                        score *= 0.85
+                    if score < best_dist:
+                        best_dist = score
+                        best_idx = idx
+
+            candidate = remaining[best_idx]
+            pl = candidate["place"]
+            dist_km, dur_mins, leg_mode, leg_note = smart_route(curr_lat, curr_lon, pl.latitude, pl.longitude, req.travel_mode)
+
+            ret_dur = 0
+            if req.trip_type == "round_trip":
+                _, ret_dur = get_route_info(pl.latitude, pl.longitude, day_end.lat, day_end.lon, req.travel_mode)
+
+            # A pending lunch break has to fit inside the window too. Packing
+            # stops at day_sched_end so the free-time block stays untouched.
+            meal_pad = MEAL_MINUTES if (req.include_meals and not lunch_done and curr_time + dur_mins >= LUNCH_FROM) else 0
+            if curr_time + dur_mins + candidate["spending_time"] + ret_dur + meal_pad > day_sched_end and spots_this_day > 0:
+                break
+
+            remaining.pop(best_idx)
+            spots_this_day += 1
+            spots_scheduled += 1
+
+            legs.append(travel_leg(dist_km, dur_mins, leg_mode, leg_note))
+            total_distance_km += dist_km
+            total_travel_mins += dur_mins
+            curr_time += dur_mins
+            arr_time_str = fmt_time(curr_time)
+            curr_time += candidate["spending_time"]
+            total_visit_mins += candidate["spending_time"]
+            dep_time_str = fmt_time(curr_time)
+
+            legs.append({
+                "type": "spot",
+                "place_id": pl.id,
+                "name": pl.place_name,
+                "latitude": pl.latitude,
+                "longitude": pl.longitude,
+                "arrival_time": arr_time_str,
+                "visit_duration_minutes": candidate["spending_time"],
+                "departure_time": dep_time_str,
+                "categories": [{"id": c.id, "name": c.name, "icon_name": c.icon_name} for c in pl.categories],
+                "image_url": pl.image_url
+            })
+            curr_lat = pl.latitude
+            curr_lon = pl.longitude
+
+            # Lunch after the visit that crosses into the lunch window.
+            if req.include_meals and not lunch_done and curr_time >= LUNCH_FROM and curr_time + MEAL_MINUTES <= day_sched_end:
+                legs.append(meal_leg("lunch", "Lunch break", curr_time, curr_lat, curr_lon))
+                curr_time += MEAL_MINUTES
+                lunch_done = True
+                meals_added += 1
+
+        # Spontaneous-discovery block: the reserved share of the day stays
+        # deliberately unplanned, anchored where the last visit ended so the
+        # user can wander, shop or linger without a schedule.
+        if day_free_minutes > 0 and spots_this_day > 0:
+            legs.append({
+                "type": "free",
+                "name": "Open time — spontaneous discovery",
+                "latitude": curr_lat,
+                "longitude": curr_lon,
+                "arrival_time": fmt_time(curr_time),
+                "duration_minutes": day_free_minutes,
+                "departure_time": fmt_time(curr_time + day_free_minutes),
+                "note": "Unplanned on purpose — follow whatever catches your eye",
+            })
+            curr_time += day_free_minutes
+
+        # Close the day where it must finish (day_end computed at loop head).
+        ret_dist, ret_dur, ret_mode, ret_note = smart_route(curr_lat, curr_lon, day_end.lat, day_end.lon, req.travel_mode)
+        if curr_lat != day_end.lat or curr_lon != day_end.lon:
+            legs.append(travel_leg(ret_dist, ret_dur, ret_mode, ret_note))
+            total_distance_km += ret_dist
+            total_travel_mins += ret_dur
+            curr_time += ret_dur
+
+        # Dinner near the base once the day wraps up, if the window
+        # stretches into the evening.
+        if req.include_meals and spots_this_day > 0 and day_w_end >= DINNER_FROM:
+            dinner_at = max(curr_time, DINNER_FROM)
+            legs.append(meal_leg("dinner", f"Dinner near {day_end.name}", dinner_at, day_end.lat, day_end.lon))
+            curr_time = dinner_at + MEAL_MINUTES
+            meals_added += 1
+
+        legs.append({
+            "type": "stay",
+            "name": day_end.name,
+            "latitude": day_end.lat,
+            "longitude": day_end.lon,
+            "arrival_time": fmt_time(curr_time),
+            "departure_time": fmt_time(curr_time)
+        })
+
+        days_result.append({
+            "day_index": d_idx + 1,
+            "date": curr_date,
+            "legs": legs
+        })
+
+    # Whatever is left simply doesn't fit — surface it instead of inventing
+    # extra days past the user's travel dates.
+    unscheduled = [
+        {
+            "place_id": item["place"].id,
+            "name": item["place"].place_name,
+            "reason": "Doesn't fit in the touring window",
+        }
+        for item in remaining
+    ]
+    warning = None
+    if unscheduled:
+        names = ", ".join(u["name"] for u in unscheduled)
+        warning = (
+            f"{len(unscheduled)} spot{'s' if len(unscheduled) != 1 else ''} couldn't fit in the given time period: {names}. "
+            "Extend your dates, widen the daily window, or switch pace to Packed."
+        )
+
+    rates = BUDGET_RATES.get(req.budget_level, BUDGET_RATES["medium"])
+    transport_factor = rates["per_km"] if req.travel_mode == "driving" else 0.0
+    food_cost = round(meals_added * rates["meal"], 2)
+    attractions_cost = round(spots_scheduled * rates["attraction"], 2)
+    transport_cost = round(total_distance_km * transport_factor, 2)
+    summary = {
+        "days": len(days_result),
+        "spots_scheduled": spots_scheduled,
+        "spots_unscheduled": len(unscheduled),
+        "meals_included": meals_added,
+        "daily_free_minutes": daily_free_minutes,
+        "total_distance_km": round(total_distance_km, 1),
+        "total_travel_minutes": total_travel_mins,
+        "total_visit_minutes": total_visit_mins,
+        "estimated_cost": {
+            "food": food_cost,
+            "attractions": attractions_cost,
+            "transport": transport_cost,
+            "total": round(food_cost + attractions_cost + transport_cost, 2),
+            "currency": "GBP",
+            "basis": "per person",
+        },
+    }
+
+    return {"days": days_result, "unscheduled": unscheduled, "warning": warning, "summary": summary}
+
+@app.post("/api/app/itinerary/build")
+def build_itinerary(req: ItineraryBuildRequest, db: Session = Depends(get_db)):
+    return run_itinerary_engine(req, db)
+
+# ── Quick build: place + dates → auto-picked spots → itinerary ───────────────
+class QuickBuildRequest(BaseModel):
+    location: str
+    start_datetime: str
+    end_datetime: str
+    email: Optional[str] = None
+    # Guests (no account) send their device-local saved spot ids instead.
+    saved_place_ids: List[int] = []
+    touring_window_start: str = "09:00"
+    touring_window_end: str = "18:00"
+    trip_type: str = "round_trip"
+    pace_preference: str = "relaxed"
+    travel_mode: str = "driving"
+    budget_level: str = "medium"
+    interests: List[str] = []
+    include_meals: bool = True
+
+@app.post("/api/app/itinerary/quick-build")
+def quick_build_itinerary(req: QuickBuildRequest, db: Session = Depends(get_db)):
+    """One-tap planner: geocode the destination, auto-select the user's saved
+    spots there (nearest first), top the list up with the best-rated unsaved
+    spots in the area, and run the normal engine."""
+    geo_candidates = geocode_area_candidates(req.location)
+    if not geo_candidates:
+        raise HTTPException(status_code=404, detail=f"Could not resolve location '{req.location}'")
+
+    chosen = None
+    area_places = []
+    for cand in geo_candidates:
+        bbox_hits = _places_in_bbox(db, _candidate_bounds(cand))
+        if not bbox_hits:
+            continue
+        polygon = fetch_area_polygon(cand.get("osm_type"), cand.get("osm_id"))
+        matches = [p for p in bbox_hits if polygon is None or point_in_area(p.latitude, p.longitude, polygon)]
+        if matches:
+            chosen, area_places = cand, matches
+            break
+    if chosen is None:
+        raise HTTPException(status_code=404, detail=f"No spots found around '{req.location}'. Explore the map and save some first!")
+
+    center_lat, center_lon = chosen["lat"], chosen["lon"]
+    area_name = ", ".join(chosen["name"].split(",")[:2]).strip() or req.location
+
+    saved_ids = set(req.saved_place_ids)
+    if req.email:
+        saved_ids |= {s.place_id for s in db.query(SavedPlace).filter(SavedPlace.user_email == req.email).all()}
+
+    try:
+        s_dt = datetime.fromisoformat(req.start_datetime.split('T')[0])
+        e_dt = datetime.fromisoformat(req.end_datetime.split('T')[0])
+        num_days = max(1, (e_dt - s_dt).days + 1)
+    except Exception:
+        num_days = 1
+    capacity = PACE_LIMITS.get(req.pace_preference, 7) * num_days
+
+    interests = {i.strip().lower() for i in req.interests if i.strip()}
+
+    def matches_interest(p):
+        return bool(interests & {c.name.lower() for c in p.categories})
+
+    # Saved spots first (nearest to the area centre); leftover capacity is
+    # filled with the best unsaved spots (interests, then rating, proximity).
+    saved = sorted(
+        (p for p in area_places if p.id in saved_ids),
+        key=lambda p: calculate_haversine_km(center_lat, center_lon, p.latitude, p.longitude),
+    )
+    suggested = sorted(
+        (p for p in area_places if p.id not in saved_ids),
+        key=lambda p: (
+            not matches_interest(p),
+            -(p.rating or 0.0),
+            calculate_haversine_km(center_lat, center_lon, p.latitude, p.longitude),
+        ),
+    )
+    picked = (saved + suggested)[:capacity]
+
+    build_req = ItineraryBuildRequest(
+        place_ids=[SpotReqSchema(id=p.id, is_must_see=p.id in saved_ids) for p in picked],
+        start_datetime=req.start_datetime,
+        end_datetime=req.end_datetime,
+        touring_window_start=req.touring_window_start,
+        touring_window_end=req.touring_window_end,
+        stay_location=StayLocationSchema(lat=center_lat, lon=center_lon, name=area_name),
+        trip_type=req.trip_type,
+        pace_preference=req.pace_preference,
+        travel_mode=req.travel_mode,
+        interests=req.interests,
+        budget_level=req.budget_level,
+        include_meals=req.include_meals,
+    )
+    result = run_itinerary_engine(build_req, db)
+    result["resolved_location"] = area_name
+    result["auto_selected"] = {
+        "saved": [{"id": p.id, "name": p.place_name} for p in picked if p.id in saved_ids],
+        "suggested": [{"id": p.id, "name": p.place_name} for p in picked if p.id not in saved_ids],
+    }
+    # Echo the request so the app can reorder/rebuild via /itinerary/build.
+    result["payload"] = build_req.model_dump()
+    return result
+
+# ── Itinerary history (max 10 per user) ──────────────────────────────────────
+MAX_ITINERARY_HISTORY = 10
+
+class ItinerarySaveSchema(BaseModel):
+    name: str
+    payload: dict
+    plan: dict
+
+class CompletedDaysSchema(BaseModel):
+    completed_days: List[int]
+
+def _serialize_saved_itinerary(rec: SavedItinerary, include_body: bool = True):
+    data = {
+        "id": rec.id,
+        "name": rec.name,
+        "created_at": rec.created_at,
+        "completed_days": [int(x) for x in rec.completed_days.split(",") if x] if rec.completed_days else [],
+    }
+    if include_body:
+        data["payload"] = pyjson.loads(rec.payload_json) if rec.payload_json else None
+        data["plan"] = pyjson.loads(rec.plan_json) if rec.plan_json else None
+    return data
+
+@app.get("/api/app/users/{email}/itineraries")
+def list_saved_itineraries(email: str, db: Session = Depends(get_db)):
+    recs = (
+        db.query(SavedItinerary)
+        .filter(SavedItinerary.user_email == email)
+        .order_by(SavedItinerary.id.desc())
+        .all()
+    )
+    return {
+        "max": MAX_ITINERARY_HISTORY,
+        "count": len(recs),
+        "itineraries": [_serialize_saved_itinerary(r) for r in recs],
+    }
+
+@app.post("/api/app/users/{email}/itineraries")
+def save_itinerary_history(email: str, data: ItinerarySaveSchema, evict_oldest: bool = False, db: Session = Depends(get_db)):
+    """History keeps the last MAX_ITINERARY_HISTORY builds. Automatic
+    after-build saves pass evict_oldest=true so the history rolls (oldest
+    drops off); manual saves without it still get the explicit 400."""
+    count = db.query(SavedItinerary).filter(SavedItinerary.user_email == email).count()
+    while evict_oldest and count >= MAX_ITINERARY_HISTORY:
+        oldest = (
+            db.query(SavedItinerary)
+            .filter(SavedItinerary.user_email == email)
+            .order_by(SavedItinerary.id.asc())
+            .first()
+        )
+        if not oldest:
+            break
+        db.delete(oldest)
+        db.commit()
+        count -= 1
+    if count >= MAX_ITINERARY_HISTORY:
+        raise HTTPException(
+            status_code=400,
+            detail=f"History is full ({MAX_ITINERARY_HISTORY} itineraries). Delete one or clear history first.",
+        )
+    rec = SavedItinerary(
+        user_email=email,
+        name=data.name.strip() or "My itinerary",
+        created_at=datetime.now().strftime("%Y-%m-%d %H:%M"),
+        payload_json=pyjson.dumps(data.payload),
+        plan_json=pyjson.dumps(data.plan),
+        completed_days="",
+    )
+    db.add(rec)
+    db.commit()
+    db.refresh(rec)
+    return _serialize_saved_itinerary(rec, include_body=False)
+
+@app.put("/api/app/itineraries/{itinerary_id}/completed-days")
+def update_completed_days(itinerary_id: int, data: CompletedDaysSchema, db: Session = Depends(get_db)):
+    rec = db.query(SavedItinerary).filter(SavedItinerary.id == itinerary_id).first()
+    if not rec:
+        raise HTTPException(status_code=404, detail="Itinerary not found")
+    rec.completed_days = ",".join(str(d) for d in sorted(set(data.completed_days)))
+    db.commit()
+    return {"status": "success", "completed_days": sorted(set(data.completed_days))}
+
+@app.delete("/api/app/itineraries/{itinerary_id}")
+def delete_saved_itinerary(itinerary_id: int, db: Session = Depends(get_db)):
+    rec = db.query(SavedItinerary).filter(SavedItinerary.id == itinerary_id).first()
+    if not rec:
+        raise HTTPException(status_code=404, detail="Itinerary not found")
+    db.delete(rec)
+    db.commit()
+    return {"status": "success"}
+
+@app.delete("/api/app/users/{email}/itineraries")
+def clear_itinerary_history(email: str, db: Session = Depends(get_db)):
+    db.query(SavedItinerary).filter(SavedItinerary.user_email == email).delete()
+    db.commit()
+    return {"status": "cleared"}
+
+# ═════════════════════════════════════════════════════════════════════════════
+# Connect: traveller discovery, mutual matching, chat & automated moderation
+# ═════════════════════════════════════════════════════════════════════════════
+from PIL import Image as PILImage
+
+class ConnectProfile(Base):
+    __tablename__ = "connect_profiles"
+    id = Column(Integer, primary_key=True, index=True)
+    user_email = Column(String, unique=True, index=True)
+    display_name = Column(String)
+    age = Column(Integer)
+    gender = Column(String)          # male | female | other
+    bio = Column(String, default="")
+    interests = Column(String, default="")   # CSV
+    home_lat = Column(Float)
+    home_lon = Column(Float)
+    home_name = Column(String, default="")
+    main_image_url = Column(String, nullable=True)
+    profile_image_url = Column(String, nullable=True)
+    traveler_image_url = Column(String, nullable=True)
+    show_gender = Column(Boolean, default=True)  # gender visibility in Discover
+    discoverable = Column(Boolean, default=True)
+    trust_score = Column(Float, default=100.0)   # moderation-internal
+    shadowbanned = Column(Boolean, default=False)  # never exposed in responses
+    created_at = Column(String)
+    job_title = Column(String, nullable=True)
+    work = Column(String, nullable=True)
+    education = Column(String, nullable=True)
+    languages = Column(String, nullable=True)  # CSV
+    ethnicity = Column(String, nullable=True)
+    diet = Column(String, nullable=True)
+    dob = Column(String, nullable=True)
+    drinking = Column(String, default="Prefer not to say")
+    smoking = Column(String, default="Prefer not to say")
+    drugs = Column(String, default="Prefer not to say")
+    show_job_title = Column(Boolean, default=True)
+    show_work = Column(Boolean, default=True)
+    show_education = Column(Boolean, default=True)
+    show_languages = Column(Boolean, default=True)
+    show_ethnicity = Column(Boolean, default=True)
+    show_diet = Column(Boolean, default=True)
+    show_drinking = Column(Boolean, default=True)
+    show_smoking = Column(Boolean, default=True)
+    show_drugs = Column(Boolean, default=True)
+    user_id = Column(Integer, ForeignKey("users.id"), unique=True)
+    user = relationship("User", back_populates="connect_profile")
+
+
+class SwipeAction(Base):
+    __tablename__ = "connect_swipes"
+    id = Column(Integer, primary_key=True, index=True)
+    swiper_email = Column(String, index=True)
+    target_email = Column(String, index=True)
+    action = Column(String)          # like | pass
+    created_at = Column(String)
+    __table_args__ = (UniqueConstraint('swiper_email', 'target_email', name='_swipe_pair_uc'),)
+
+class ConnectMatch(Base):
+    __tablename__ = "connect_matches"
+    id = Column(Integer, primary_key=True, index=True)
+    user_a = Column(String, index=True)   # lexicographically smaller email
+    user_b = Column(String, index=True)
+    created_at = Column(String)
+    __table_args__ = (UniqueConstraint('user_a', 'user_b', name='_match_pair_uc'),)
+
+class ConnectMessage(Base):
+    __tablename__ = "connect_messages"
+    id = Column(Integer, primary_key=True, index=True)
+    match_id = Column(Integer, index=True)
+    sender_email = Column(String)
+    text = Column(String)
+    created_at = Column(String)
+    read = Column(Boolean, default=False)
+
+class ConnectReport(Base):
+    __tablename__ = "connect_reports"
+    id = Column(Integer, primary_key=True, index=True)
+    reporter_email = Column(String, index=True)
+    reported_email = Column(String, index=True)
+    reason = Column(String)
+    created_at = Column(String)
+    status = Column(String, default="auto-processed")
+    __table_args__ = (UniqueConstraint('reporter_email', 'reported_email', name='_report_pair_uc'),)
+
+class ConnectImageHash(Base):
+    __tablename__ = "connect_image_hashes"
+    id = Column(Integer, primary_key=True, index=True)
+    user_email = Column(String, index=True)
+    category = Column(String)        # main | profile | traveler
+    image_hash = Column(String, index=True)
+    created_at = Column(String)
+
+class ConnectNotification(Base):
+    __tablename__ = "connect_notifications"
+    id = Column(Integer, primary_key=True, index=True)
+    user_email = Column(String, index=True)
+    type = Column(String)            # match | message | intro
+    payload = Column(String)         # JSON blob for the client
+    created_at = Column(String)
+    seen = Column(Boolean, default=False)
+
+class IntroMessage(Base):
+    """One short hello sent without connecting — capped at 30 words, one per
+    sender/recipient pair."""
+    __tablename__ = "connect_intros"
+    id = Column(Integer, primary_key=True, index=True)
+    sender_email = Column(String, index=True)
+    target_email = Column(String, index=True)
+    text = Column(String)
+    created_at = Column(String)
+    read = Column(Boolean, default=False)
+    dismissed = Column(Boolean, default=False)
+    __table_args__ = (UniqueConstraint('sender_email', 'target_email', name='_intro_pair_uc'),)
+
+Base.metadata.create_all(bind=engine)
+
+# Column migrations for databases created before these fields existed.
+with engine.connect() as _conn:
+    for _stmt in (
+        "ALTER TABLE places ADD COLUMN created_by VARCHAR",
+        "ALTER TABLE places ADD COLUMN rejection_reason VARCHAR",
+        "ALTER TABLE connect_profiles ADD COLUMN show_gender BOOLEAN DEFAULT 1",
+        "ALTER TABLE connect_profiles ADD COLUMN job_title VARCHAR",
+        "ALTER TABLE connect_profiles ADD COLUMN work VARCHAR",
+        "ALTER TABLE connect_profiles ADD COLUMN education VARCHAR",
+        "ALTER TABLE connect_profiles ADD COLUMN languages VARCHAR",
+        "ALTER TABLE connect_profiles ADD COLUMN ethnicity VARCHAR",
+        "ALTER TABLE connect_profiles ADD COLUMN diet VARCHAR",
+        "ALTER TABLE connect_profiles ADD COLUMN dob VARCHAR",
+        "ALTER TABLE connect_profiles ADD COLUMN drinking VARCHAR DEFAULT 'Prefer not to say'",
+        "ALTER TABLE connect_profiles ADD COLUMN smoking VARCHAR DEFAULT 'Prefer not to say'",
+        "ALTER TABLE connect_profiles ADD COLUMN drugs VARCHAR DEFAULT 'Prefer not to say'",
+        "ALTER TABLE connect_profiles ADD COLUMN show_job_title BOOLEAN DEFAULT 1",
+        "ALTER TABLE connect_profiles ADD COLUMN show_work BOOLEAN DEFAULT 1",
+        "ALTER TABLE connect_profiles ADD COLUMN show_education BOOLEAN DEFAULT 1",
+        "ALTER TABLE connect_profiles ADD COLUMN show_languages BOOLEAN DEFAULT 1",
+        "ALTER TABLE connect_profiles ADD COLUMN show_ethnicity BOOLEAN DEFAULT 1",
+        "ALTER TABLE connect_profiles ADD COLUMN show_diet BOOLEAN DEFAULT 1",
+        "ALTER TABLE connect_profiles ADD COLUMN show_drinking BOOLEAN DEFAULT 1",
+        "ALTER TABLE connect_profiles ADD COLUMN show_smoking BOOLEAN DEFAULT 1",
+        "ALTER TABLE connect_profiles ADD COLUMN show_drugs BOOLEAN DEFAULT 1",
+        "ALTER TABLE connect_profiles ADD COLUMN user_id INTEGER REFERENCES users(id)",
+        "UPDATE connect_profiles SET user_id = (SELECT id FROM users WHERE users.email = connect_profiles.user_email) WHERE user_id IS NULL",
+        "ALTER TABLE users ADD COLUMN dob VARCHAR",
+        "ALTER TABLE users ADD COLUMN gender VARCHAR",
+        "UPDATE users SET dob = (SELECT dob FROM connect_profiles WHERE connect_profiles.user_email = users.email) WHERE dob IS NULL",
+        "UPDATE users SET gender = (SELECT gender FROM connect_profiles WHERE connect_profiles.user_email = users.email) WHERE gender IS NULL",
+    ):
+        try:
+            _conn.execute(text(_stmt))
+            _conn.commit()
+        except Exception:
+            pass  # column already exists
+
+# ── Content moderation: inappropriate-language filter ────────────────────────
+import re as _re
+import cv2 as _cv2
+
+BANNED_WORDS = {
+    "fuck", "shit", "bitch", "asshole", "bastard", "cunt", "dick", "pussy",
+    "slut", "whore", "nigger", "nigga", "faggot", "retard", "rape", "nazi",
+    "porn", "nude", "hooker", "escort", "cocaine", "heroin",
+}
+_LEET_MAP = str.maketrans({"0": "o", "1": "i", "3": "e", "4": "a", "5": "s",
+                           "7": "t", "@": "a", "$": "s", "!": "i"})
+
+def contains_banned_words(text: str) -> bool:
+    """Normalises basic leetspeak/punctuation tricks before matching.
+    Longer banned stems also catch derived forms ("fucking", "sluts")."""
+    norm = _re.sub(r"[^a-z]+", " ", (text or "").lower().translate(_LEET_MAP))
+    tokens = set(norm.split())
+    if tokens & BANNED_WORDS:
+        return True
+    return any(
+        len(banned) >= 4 and token.startswith(banned)
+        for token in tokens
+        for banned in BANNED_WORDS
+    )
+
+# ── Face check for the main Connect photo ────────────────────────────────────
+_FACE_CASCADE = _cv2.CascadeClassifier(
+    _cv2.data.haarcascades + "haarcascade_frontalface_default.xml")
+
+def image_has_face(path: str) -> bool:
+    try:
+        img = _cv2.imread(path)
+        if img is None:
+            return False
+        gray = _cv2.equalizeHist(_cv2.cvtColor(img, _cv2.COLOR_BGR2GRAY))
+        faces = _FACE_CASCADE.detectMultiScale(
+            gray, scaleFactor=1.1, minNeighbors=4, minSize=(40, 40))
+        return len(faces) > 0
+    except Exception:
+        return False
+
+# ── Moderation tuning ────────────────────────────────────────────────────────
+TRUST_REPORT_PENALTY = 15.0
+TRUST_DUPLICATE_IMAGE_PENALTY = 40.0
+TRUST_SHADOWBAN_THRESHOLD = 50.0
+CONNECT_GENDERS = {"male", "female", "other"}
+
+def _now_str():
+    return datetime.now().strftime("%Y-%m-%d %H:%M:%S")
+
+def _apply_trust_penalty(db: Session, profile: "ConnectProfile", penalty: float):
+    """Trust-score-driven shadowban: penalties accumulate silently; once the
+    score drops below the threshold the profile vanishes from discovery and
+    its likes stop producing matches. Nothing is revealed to the user."""
+    profile.trust_score = max(0.0, (profile.trust_score or 100.0) - penalty)
+    if profile.trust_score < TRUST_SHADOWBAN_THRESHOLD:
+        profile.shadowbanned = True
+    db.commit()
+
+def _dhash_image(path: str, hash_size: int = 8):
+    """Perceptual difference-hash: survives re-compression/resizing, so the
+    same stolen photo uploaded by a second account still collides."""
+    try:
+        with PILImage.open(path) as img:
+            img = img.convert("L").resize((hash_size + 1, hash_size), PILImage.LANCZOS)
+            pixels = list(img.getdata())
+        bits = []
+        for row in range(hash_size):
+            for col in range(hash_size):
+                left = pixels[row * (hash_size + 1) + col]
+                right = pixels[row * (hash_size + 1) + col + 1]
+                bits.append("1" if left > right else "0")
+        return f"{int(''.join(bits), 2):016x}"
+    except Exception:
+        return None
+
+def _calculate_age(dob_str: str) -> int:
+    try:
+        from datetime import datetime
+        dob = datetime.strptime(dob_str, "%Y-%m-%d")
+        today = datetime.today()
+        return today.year - dob.year - ((today.month, today.day) < (dob.month, dob.day))
+    except Exception:
+        return 0
+
+def _public_profile(db: Session, p: "ConnectProfile", for_discover: bool = False, is_owner: bool = False):
+    """Public view — trust score and shadowban state are moderation-internal
+    and must never leak. The dp is the account picture from the profile page
+    (users table); when it was never uploaded there, it stays null and the
+    client shows no image. Gender is hidden in Discover when the user opted
+    out via show_gender."""
+    user = p.user or db.query(User).filter(User.email == p.user_email).first()
+    dp = user.profile_image_url if user else None
+    first = (user.first_name if user and user.first_name else None) or p.display_name
+    show_gender = p.show_gender if p.show_gender is not None else True
+
+    # Check flags
+    s_job = bool(p.show_job_title if p.show_job_title is not None else True)
+    s_work = bool(p.show_work if p.show_work is not None else True)
+    s_edu = bool(p.show_education if p.show_education is not None else True)
+    s_lang = bool(p.show_languages if p.show_languages is not None else True)
+    s_eth = bool(p.show_ethnicity if p.show_ethnicity is not None else True)
+    s_diet = bool(p.show_diet if p.show_diet is not None else True)
+    s_drink = bool(p.show_drinking if p.show_drinking is not None else True)
+    s_smoke = bool(p.show_smoking if p.show_smoking is not None else True)
+    s_drugs = bool(p.show_drugs if p.show_drugs is not None else True)
+
+    job_val = p.job_title or "" if (is_owner or s_job) else ""
+    work_val = p.work or "" if (is_owner or s_work) else ""
+    edu_val = p.education or "" if (is_owner or s_edu) else ""
+    lang_list = [l for l in (p.languages or "").split(",") if l] if (is_owner or s_lang) else []
+    eth_val = p.ethnicity or "" if (is_owner or s_eth) else ""
+    diet_val = p.diet or "" if (is_owner or s_diet) else ""
+    drink_val = p.drinking or "Prefer not to say" if (is_owner or s_drink) else "Prefer not to say"
+    smoke_val = p.smoking or "Prefer not to say" if (is_owner or s_smoke) else "Prefer not to say"
+    drugs_val = p.drugs or "Prefer not to say" if (is_owner or s_drugs) else "Prefer not to say"
+
+    return {
+        "email": p.user_email,
+        "first_name": first,
+        "display_name": first,
+        "age": p.age,
+        "gender": p.gender if (show_gender or not for_discover) else None,
+        "show_gender": bool(show_gender),
+        "bio": p.bio or "",
+        "interests": [i for i in (p.interests or "").split(",") if i],
+        "home_name": p.home_name or "",
+        "discoverable": bool(p.discoverable),
+        "images": {
+            "main": p.main_image_url,
+            "dp": dp,
+        },
+        "job_title": job_val,
+        "work": work_val,
+        "education": edu_val,
+        "languages": lang_list,
+        "ethnicity": eth_val,
+        "diet": diet_val,
+        "dob": p.dob or "",
+        "drinking": drink_val,
+        "smoking": smoke_val,
+        "drugs": drugs_val,
+        "show_job_title": s_job,
+        "show_work": s_work,
+        "show_education": s_edu,
+        "show_languages": s_lang,
+        "show_ethnicity": s_eth,
+        "show_diet": s_diet,
+        "show_drinking": s_drink,
+        "show_smoking": s_smoke,
+        "show_drugs": s_drugs,
+    }
+
+def _get_profile_or_404(db: Session, email: str) -> "ConnectProfile":
+    p = db.query(ConnectProfile).filter(ConnectProfile.user_email == email).first()
+    if not p:
+        raise HTTPException(status_code=404, detail="Connect profile not found. Create one first.")
+    return p
+
+# ── Profile detail page data ─────────────────────────────────────────────────
+# First/last name and phone are the SAME fields as "Personal information" in
+# account settings: they live on the users table, so editing either place
+# updates both. Connect-specific fields stay on connect_profiles.
+class ConnectProfileSchema(BaseModel):
+    first_name: str
+    last_name: str = ""
+    phone: Optional[str] = None
+    age: int
+    gender: str
+    show_gender: bool = True
+    bio: str = ""
+    interests: List[str] = []
+    lat: float
+    lon: float
+    location_name: str = ""
+    discoverable: bool = True
+    job_title: Optional[str] = ""
+    work: Optional[str] = ""
+    education: Optional[str] = ""
+    languages: List[str] = []
+    ethnicity: Optional[str] = ""
+    diet: Optional[str] = ""
+    dob: Optional[str] = ""
+    drinking: Optional[str] = "Prefer not to say"
+    smoking: Optional[str] = "Prefer not to say"
+    drugs: Optional[str] = "Prefer not to say"
+    show_job_title: bool = True
+    show_work: bool = True
+    show_education: bool = True
+    show_languages: bool = True
+    show_ethnicity: bool = True
+    show_diet: bool = True
+    show_drinking: bool = True
+    show_smoking: bool = True
+    show_drugs: bool = True
+
+MAX_INTERESTS = 8
+
+@app.get("/api/connect/profile/{email}")
+def get_connect_profile(email: str, db: Session = Depends(get_db)):
+    p = _get_profile_or_404(db, email)
+    out = _public_profile(db, p, is_owner=True)
+    # Self view: include the personal-information fields for the edit form.
+    user = db.query(User).filter(User.email == email).first()
+    out["last_name"] = user.last_name if user else None
+    out["phone"] = user.phone_no if user else None
+    out["location_name"] = p.home_name or ""
+    out["lat"] = p.home_lat
+    out["lon"] = p.home_lon
+    return out
+
+@app.put("/api/connect/profile/{email}")
+def upsert_connect_profile(email: str, data: ConnectProfileSchema, db: Session = Depends(get_db)):
+    calculated_age = data.age
+    if data.dob:
+        calculated_age = _calculate_age(data.dob)
+        if not (18 <= calculated_age <= 100):
+            raise HTTPException(status_code=400, detail="Age calculated from Date of Birth must be between 18 and 100")
+    else:
+        if not (18 <= calculated_age <= 100):
+            raise HTTPException(status_code=400, detail="Age must be between 18 and 100")
+
+    if data.gender not in CONNECT_GENDERS:
+        raise HTTPException(status_code=400, detail=f"Gender must be one of: {', '.join(sorted(CONNECT_GENDERS))}")
+    first_name = data.first_name.strip()
+    if not first_name:
+        raise HTTPException(status_code=400, detail="First name is required")
+
+    # Language moderation on every free-text field.
+    for label, value in (
+        ("First name", first_name),
+        ("Last name", data.last_name),
+        ("Bio", data.bio),
+        ("Job title", data.job_title),
+        ("Work", data.work),
+        ("Education", data.education),
+        ("Ethnicity", data.ethnicity),
+        ("Diet", data.diet)
+    ):
+        if value and contains_banned_words(value):
+            raise HTTPException(status_code=400, detail=f"{label} contains inappropriate language")
+
+    # Interests: dedup, cap at 8, moderate each.
+    interests = []
+    for raw in data.interests:
+        i = raw.strip()
+        if not i or i.lower() in {x.lower() for x in interests}:
+            continue
+        if len(i) > 24:
+            raise HTTPException(status_code=400, detail=f"Interest '{i}' is too long (24 chars max)")
+        if contains_banned_words(i):
+            raise HTTPException(status_code=400, detail=f"Interest '{i}' contains inappropriate language")
+        interests.append(i)
+    if len(interests) > MAX_INTERESTS:
+        raise HTTPException(status_code=400, detail=f"Up to {MAX_INTERESTS} interests allowed")
+
+    p = db.query(ConnectProfile).filter(ConnectProfile.user_email == email).first()
+    if not p:
+        p = ConnectProfile(user_email=email, created_at=_now_str())
+        db.add(p)
+    p.display_name = first_name
+    p.age = calculated_age
+    p.gender = data.gender
+    p.show_gender = data.show_gender
+    p.bio = data.bio.strip()
+    p.interests = ",".join(interests)
+    p.home_lat = data.lat
+    p.home_lon = data.lon
+    p.home_name = data.location_name.strip()
+    p.discoverable = data.discoverable
+
+    # Save new fields
+    p.job_title = data.job_title.strip() if data.job_title else ""
+    p.work = data.work.strip() if data.work else ""
+    p.education = data.education.strip() if data.education else ""
+    p.languages = ",".join(data.languages) if data.languages else ""
+    p.ethnicity = data.ethnicity.strip() if data.ethnicity else ""
+    p.diet = data.diet.strip() if data.diet else ""
+    p.dob = data.dob.strip() if data.dob else ""
+    p.drinking = data.drinking.strip() if data.drinking else "Prefer not to say"
+    p.smoking = data.smoking.strip() if data.smoking else "Prefer not to say"
+    p.drugs = data.drugs.strip() if data.drugs else "Prefer not to say"
+    p.show_job_title = data.show_job_title
+    p.show_work = data.show_work
+    p.show_education = data.show_education
+    p.show_languages = data.show_languages
+    p.show_ethnicity = data.show_ethnicity
+    p.show_diet = data.show_diet
+    p.show_drinking = data.show_drinking
+    p.show_smoking = data.show_smoking
+    p.show_drugs = data.show_drugs
+
+    # Keep account settings in sync — these are the same personal-info fields.
+    user = db.query(User).filter(User.email == email).first()
+    if user:
+        p.user_id = user.id
+        user.first_name = first_name
+        user.last_name = data.last_name.strip()
+        if data.phone is not None:
+            user.phone_no = data.phone.strip()
+        user.dob = data.dob.strip() if data.dob else ""
+        user.gender = data.gender
+
+    db.commit()
+    db.refresh(p)
+    return _public_profile(db, p, is_owner=True)
+
+@app.post("/api/connect/profile/{email}/image")
+def upload_connect_image(email: str, category: str, file: UploadFile = File(...), db: Session = Depends(get_db)):
+    if category not in ("main", "profile", "traveler"):
+        raise HTTPException(status_code=400, detail="category must be main, profile or traveler")
+    p = _get_profile_or_404(db, email)
+
+    url = save_upload_image(file)
+    file_path = url.lstrip("/")  # local path for the checks below
+
+    # The main Connect photo must clearly show a face.
+    if category == "main" and not image_has_face(file_path):
+        try:
+            os.remove(file_path)
+        except OSError:
+            pass
+        raise HTTPException(
+            status_code=400,
+            detail="We couldn't spot a face in that photo. Your main photo must clearly show your face.",
+        )
+
+    # Scammer detection: the same perceptual hash on a *different* account
+    # means this uploader is reusing someone else's photos.
+    img_hash = _dhash_image(file_path)
+    if img_hash:
+        clash = (
+            db.query(ConnectImageHash)
+            .filter(ConnectImageHash.image_hash == img_hash,
+                    ConnectImageHash.user_email != email)
+            .first()
+        )
+        db.add(ConnectImageHash(user_email=email, category=category,
+                                image_hash=img_hash, created_at=_now_str()))
+        db.commit()
+        if clash:
+            _apply_trust_penalty(db, p, TRUST_DUPLICATE_IMAGE_PENALTY)
+
+    if category == "main":
+        p.main_image_url = url
+    elif category == "profile":
+        p.profile_image_url = url
+    else:
+        p.traveler_image_url = url
+    db.commit()
+    return {"url": url, "category": category}
+
+# ── Discovery: spatial radius + age + gender + interest-weighted ranking ─────
+@app.get("/api/connect/discover")
+def connect_discover(
+    email: str,
+    radius_km: float = 100.0,
+    min_age: int = 18,
+    max_age: int = 100,
+    gender: str = "any",
+    limit: int = 25,
+    recycle_passed: bool = False,
+    db: Session = Depends(get_db),
+):
+    me = _get_profile_or_404(db, email)
+    my_interests = {i.lower() for i in (me.interests or "").split(",") if i}
+
+    # Likes/stars stay excluded forever; passes come back when the deck runs
+    # dry and the user refreshes with recycle_passed.
+    my_swipes = db.query(SwipeAction).filter(SwipeAction.swiper_email == email).all()
+    swiped = {
+        s.target_email
+        for s in my_swipes
+        if s.action in ("like", "star") or not recycle_passed
+    }
+    reported = {
+        r.reported_email
+        for r in db.query(ConnectReport).filter(ConnectReport.reporter_email == email).all()
+    }
+    # Priority stars: anyone who starred me jumps to the top of my deck.
+    starred_me = {
+        s.swiper_email
+        for s in db.query(SwipeAction)
+        .filter(SwipeAction.target_email == email, SwipeAction.action == "star")
+        .all()
+    }
+
+    candidates = (
+        db.query(ConnectProfile)
+        .filter(
+            ConnectProfile.user_email != email,
+            ConnectProfile.discoverable == True,
+            ConnectProfile.shadowbanned == False,
+            ConnectProfile.age >= min_age,
+            ConnectProfile.age <= max_age,
+        )
+        .all()
+    )
+
+    results = []
+    for c in candidates:
+        if c.user_email in swiped or c.user_email in reported:
+            continue
+        if gender != "any" and c.gender != gender:
+            continue
+        if c.home_lat is None or c.home_lon is None:
+            continue
+        dist = calculate_haversine_km(me.home_lat, me.home_lon, c.home_lat, c.home_lon)
+        if dist > radius_km:
+            continue
+        shared = len(my_interests & {i.lower() for i in (c.interests or "").split(",") if i})
+        # Rank: closer is better, each shared interest is worth ~4 km of
+        # distance; trust breaks ties so consistently good actors surface.
+        score = dist - 4.0 * shared - 0.01 * (c.trust_score or 100.0)
+        starred_you = c.user_email in starred_me
+        if starred_you:
+            score -= 100000  # priority star: always surfaces first
+        entry = _public_profile(db, c, for_discover=True)
+        entry["distance_km"] = round(dist, 1)
+        entry["shared_interests"] = shared
+        entry["starred_you"] = starred_you
+        results.append((score, entry))
+
+    results.sort(key=lambda t: t[0])
+    return {"count": len(results), "profiles": [e for _, e in results[:limit]]}
+
+# ── Full profile details (matched travellers only) ───────────────────────────
+@app.get("/api/connect/profile/{email}/details")
+def connect_profile_details(email: str, viewer: str, db: Session = Depends(get_db)):
+    """Basic profile + travel footprint: contributions (places this user added
+    to the app, with their images) and places they actually visited (completed
+    itinerary days). Gated: only the person themselves or a matched traveller
+    can see it."""
+    p = _get_profile_or_404(db, email)
+    if viewer != email:
+        a, b = sorted([viewer, email])
+        match = db.query(ConnectMatch).filter(
+            ConnectMatch.user_a == a, ConnectMatch.user_b == b).first()
+        if not match:
+            raise HTTPException(status_code=403, detail="Only matched travellers can view full profiles")
+
+    out = _public_profile(db, p)
+    out["gender"] = p.gender  # matched view always shows it
+
+    # Contributions: places (and their photos) this user added to the app.
+    contributed = (
+        db.query(Place)
+        .filter(Place.created_by == email)
+        .order_by(Place.id.desc())
+        .limit(12)
+        .all()
+    )
+    out["contribution_count"] = db.query(Place).filter(Place.created_by == email).count()
+    out["contributions"] = [
+        {"id": pl.id, "place_name": pl.place_name, "image_url": pl.image_url,
+         "rating": pl.rating or 0.0}
+        for pl in contributed
+    ]
+
+    # Traveled places: spots on itinerary days the user marked complete.
+    traveled, seen = [], set()
+    for rec in db.query(SavedItinerary).filter(SavedItinerary.user_email == email).all():
+        try:
+            done = {int(x) for x in (rec.completed_days or "").split(",") if x}
+            if not done:
+                continue
+            plan = pyjson.loads(rec.plan_json or "{}")
+            for day in plan.get("days", []):
+                if day.get("day_index") not in done:
+                    continue
+                for leg in day.get("legs", []):
+                    name = leg.get("name")
+                    if leg.get("type") == "spot" and name and name not in seen:
+                        seen.add(name)
+                        traveled.append(name)
+        except Exception:
+            continue
+    out["traveled_places"] = traveled[:15]
+    out["member_since"] = p.created_at
+    return out
+
+# ── Swipe + mutual-opt-in matching ───────────────────────────────────────────
+class SwipeSchema(BaseModel):
+    swiper_email: str
+    target_email: str
+    action: str  # like | pass
+
+@app.post("/api/connect/swipe")
+async def connect_swipe(data: SwipeSchema, db: Session = Depends(get_db)):
+    # 'star' is a priority like: it counts as a like for matching AND boosts
+    # the swiper to the top of the target's discovery deck.
+    if data.action not in ("like", "pass", "star"):
+        raise HTTPException(status_code=400, detail="action must be 'like', 'pass' or 'star'")
+    if data.swiper_email == data.target_email:
+        raise HTTPException(status_code=400, detail="Cannot swipe on yourself")
+    swiper = _get_profile_or_404(db, data.swiper_email)
+    target = _get_profile_or_404(db, data.target_email)
+
+    swipe = (
+        db.query(SwipeAction)
+        .filter(SwipeAction.swiper_email == data.swiper_email,
+                SwipeAction.target_email == data.target_email)
+        .first()
+    )
+    if swipe:
+        swipe.action = data.action
+        swipe.created_at = _now_str()
+    else:
+        db.add(SwipeAction(swiper_email=data.swiper_email, target_email=data.target_email,
+                           action=data.action, created_at=_now_str()))
+    db.commit()
+
+    if data.action == "pass":
+        return {"matched": False}
+
+    reciprocal = (
+        db.query(SwipeAction)
+        .filter(SwipeAction.swiper_email == data.target_email,
+                SwipeAction.target_email == data.swiper_email,
+                SwipeAction.action.in_(["like", "star"]))
+        .first()
+    )
+    # Shadowbanned accounts keep swiping normally but silently never match.
+    if not reciprocal or swiper.shadowbanned or target.shadowbanned:
+        return {"matched": False}
+
+    a, b = sorted([data.swiper_email, data.target_email])
+    match = db.query(ConnectMatch).filter(ConnectMatch.user_a == a, ConnectMatch.user_b == b).first()
+    if not match:
+        match = ConnectMatch(user_a=a, user_b=b, created_at=_now_str())
+        db.add(match)
+        db.commit()
+        db.refresh(match)
+        for who, other in ((data.swiper_email, target), (data.target_email, swiper)):
+            payload = pyjson.dumps({
+                "match_id": match.id,
+                "other": _public_profile(db, other),
+            })
+            db.add(ConnectNotification(user_email=who, type="match",
+                                       payload=payload, created_at=_now_str()))
+        db.commit()
+        for who, other in ((data.swiper_email, target), (data.target_email, swiper)):
+            await _connect_ws.send(who, {
+                "type": "match",
+                "match_id": match.id,
+                "other": _public_profile(db, other),
+            })
+
+    return {"matched": True, "match_id": match.id, "other": _public_profile(db, target)}
+
+class SwipeUndoSchema(BaseModel):
+    swiper_email: str
+    target_email: str
+
+@app.post("/api/connect/swipe/undo")
+def connect_swipe_undo(data: SwipeUndoSchema, db: Session = Depends(get_db)):
+    """Take back a pass so the profile shows up in Discover again. Only
+    passes can be undone — likes/stars may already have produced a match."""
+    swipe = (
+        db.query(SwipeAction)
+        .filter(SwipeAction.swiper_email == data.swiper_email,
+                SwipeAction.target_email == data.target_email,
+                SwipeAction.action == "pass")
+        .first()
+    )
+    if not swipe:
+        return {"restored": False}
+    db.delete(swipe)
+    db.commit()
+    return {"restored": True}
+
+# ── Intro messages: one short hello without connecting (≤30 words) ───────────
+MAX_INTRO_WORDS = 30
+
+class IntroSendSchema(BaseModel):
+    sender_email: str
+    target_email: str
+    text: str
+
+@app.post("/api/connect/intro")
+async def connect_send_intro(data: IntroSendSchema, db: Session = Depends(get_db)):
+    if data.sender_email == data.target_email:
+        raise HTTPException(status_code=400, detail="Cannot message yourself")
+    sender = _get_profile_or_404(db, data.sender_email)
+    _get_profile_or_404(db, data.target_email)
+
+    text = data.text.strip()
+    if not text:
+        raise HTTPException(status_code=400, detail="Message is empty")
+    if len(text.split()) > MAX_INTRO_WORDS:
+        raise HTTPException(
+            status_code=400,
+            detail=f"Intro messages are capped at {MAX_INTRO_WORDS} words")
+    if contains_banned_words(text):
+        raise HTTPException(status_code=400, detail="Message contains inappropriate language")
+
+    existing = (
+        db.query(IntroMessage)
+        .filter(IntroMessage.sender_email == data.sender_email,
+                IntroMessage.target_email == data.target_email)
+        .first()
+    )
+    if existing:
+        raise HTTPException(status_code=400, detail="You already sent them an intro message")
+
+    db.add(IntroMessage(sender_email=data.sender_email,
+                        target_email=data.target_email,
+                        text=text, created_at=_now_str()))
+    db.commit()
+
+    # Shadowbanned senders get a normal-looking response, but their intro
+    # is never surfaced to the recipient (filtered on read) and no alert
+    # goes out.
+    if not sender.shadowbanned:
+        db.add(ConnectNotification(
+            user_email=data.target_email, type="intro",
+            payload=pyjson.dumps({"sender": data.sender_email, "text": text[:120]}),
+            created_at=_now_str(),
+        ))
+        db.commit()
+        await _connect_ws.send(data.target_email, {
+            "type": "intro",
+            "sender": _public_profile(db, sender, for_discover=True),
+            "text": text,
+        })
+    return {"status": "sent"}
+
+@app.get("/api/connect/intros/{email}")
+def connect_intros(email: str, db: Session = Depends(get_db)):
+    """Intro messages received, newest first, with the sender's card. Intros
+    from shadowbanned accounts are silently withheld."""
+    intros = (
+        db.query(IntroMessage)
+        .filter(IntroMessage.target_email == email,
+                IntroMessage.dismissed == False)
+        .order_by(IntroMessage.id.desc())
+        .limit(30)
+        .all()
+    )
+    out = []
+    for i in intros:
+        sender = (
+            db.query(ConnectProfile)
+            .filter(ConnectProfile.user_email == i.sender_email)
+            .first()
+        )
+        if not sender or sender.shadowbanned:
+            continue
+        out.append({
+            "id": i.id,
+            "text": i.text,
+            "created_at": i.created_at,
+            "sender": _public_profile(db, sender, for_discover=True),
+        })
+        if not i.read:
+            i.read = True
+    db.commit()
+    return {"intros": out}
+
+@app.post("/api/connect/intros/{intro_id}/dismiss")
+def connect_intro_dismiss(intro_id: int, email: str, db: Session = Depends(get_db)):
+    intro = db.query(IntroMessage).filter(IntroMessage.id == intro_id).first()
+    if not intro:
+        raise HTTPException(status_code=404, detail="Intro not found")
+    if intro.target_email != email:
+        raise HTTPException(status_code=403, detail="Not your inbox")
+    intro.dismissed = True
+    db.commit()
+    return {"status": "dismissed"}
+
+# ── Matches & chat ───────────────────────────────────────────────────────────
+def _match_or_403(db: Session, match_id: int, email: str) -> "ConnectMatch":
+    match = db.query(ConnectMatch).filter(ConnectMatch.id == match_id).first()
+    if not match:
+        raise HTTPException(status_code=404, detail="Match not found")
+    if email not in (match.user_a, match.user_b):
+        raise HTTPException(status_code=403, detail="Not a member of this match")
+    return match
+
+@app.get("/api/connect/matches/{email}")
+def connect_matches(email: str, db: Session = Depends(get_db)):
+    _get_profile_or_404(db, email)
+    matches = (
+        db.query(ConnectMatch)
+        .filter((ConnectMatch.user_a == email) | (ConnectMatch.user_b == email))
+        .order_by(ConnectMatch.id.desc())
+        .all()
+    )
+    out = []
+    for m in matches:
+        other_email = m.user_b if m.user_a == email else m.user_a
+        other = db.query(ConnectProfile).filter(ConnectProfile.user_email == other_email).first()
+        if not other:
+            continue
+        last = (
+            db.query(ConnectMessage)
+            .filter(ConnectMessage.match_id == m.id)
+            .order_by(ConnectMessage.id.desc())
+            .first()
+        )
+        unread = (
+            db.query(ConnectMessage)
+            .filter(ConnectMessage.match_id == m.id,
+                    ConnectMessage.sender_email != email,
+                    ConnectMessage.read == False)
+            .count()
+        )
+        out.append({
+            "match_id": m.id,
+            "matched_at": m.created_at,
+            "other": _public_profile(db, other),
+            "last_message": {
+                "text": last.text,
+                "sender": last.sender_email,
+                "created_at": last.created_at,
+            } if last else None,
+            "unread": unread,
+        })
+    return {"matches": out}
+
+class ChatSendSchema(BaseModel):
+    sender_email: str
+    text: str
+
+@app.get("/api/connect/chat/{match_id}/messages")
+def connect_chat_messages(match_id: int, email: str, mark_read: bool = True, db: Session = Depends(get_db)):
+    _match_or_403(db, match_id, email)
+    msgs = (
+        db.query(ConnectMessage)
+        .filter(ConnectMessage.match_id == match_id)
+        .order_by(ConnectMessage.id.asc())
+        .all()
+    )
+    if mark_read:
+        for m in msgs:
+            if m.sender_email != email and not m.read:
+                m.read = True
+        db.commit()
+    return {
+        "messages": [
+            {"id": m.id, "sender": m.sender_email, "text": m.text,
+             "created_at": m.created_at, "read": m.read}
+            for m in msgs
+        ]
+    }
+
+@app.post("/api/connect/chat/{match_id}/messages")
+async def connect_chat_send(match_id: int, data: ChatSendSchema, db: Session = Depends(get_db)):
+    match = _match_or_403(db, match_id, data.sender_email)
+    text = data.text.strip()
+    if not text:
+        raise HTTPException(status_code=400, detail="Message is empty")
+    if len(text) > 2000:
+        raise HTTPException(status_code=400, detail="Message too long (2000 chars max)")
+
+    msg = ConnectMessage(match_id=match_id, sender_email=data.sender_email,
+                         text=text, created_at=_now_str())
+    db.add(msg)
+    db.commit()
+    db.refresh(msg)
+
+    other_email = match.user_b if match.user_a == data.sender_email else match.user_a
+    db.add(ConnectNotification(
+        user_email=other_email, type="message",
+        payload=pyjson.dumps({"match_id": match_id, "sender": data.sender_email, "text": text[:120]}),
+        created_at=_now_str(),
+    ))
+    db.commit()
+    await _connect_ws.send(other_email, {
+        "type": "message",
+        "match_id": match_id,
+        "message": {"id": msg.id, "sender": msg.sender_email, "text": msg.text,
+                    "created_at": msg.created_at},
+    })
+    return {"id": msg.id, "sender": msg.sender_email, "text": msg.text, "created_at": msg.created_at}
+
+# ── Reports & automated moderation ───────────────────────────────────────────
+class ReportSchema(BaseModel):
+    reporter_email: str
+    reported_email: str
+    reason: str
+
+@app.post("/api/connect/report")
+def connect_report(data: ReportSchema, db: Session = Depends(get_db)):
+    if data.reporter_email == data.reported_email:
+        raise HTTPException(status_code=400, detail="Cannot report yourself")
+    _get_profile_or_404(db, data.reporter_email)
+    reported = _get_profile_or_404(db, data.reported_email)
+
+    existing = (
+        db.query(ConnectReport)
+        .filter(ConnectReport.reporter_email == data.reporter_email,
+                ConnectReport.reported_email == data.reported_email)
+        .first()
+    )
+    if existing:
+        return {"status": "received"}  # idempotent; no double penalty
+
+    db.add(ConnectReport(reporter_email=data.reporter_email,
+                         reported_email=data.reported_email,
+                         reason=data.reason.strip()[:500], created_at=_now_str()))
+    db.commit()
+    _apply_trust_penalty(db, reported, TRUST_REPORT_PENALTY)
+    # Deliberately opaque: moderation outcomes are never revealed.
+    return {"status": "received"}
+
+# ── Notifications (offline inbox behind the live WS push) ────────────────────
+@app.get("/api/connect/notifications/{email}")
+def connect_notifications(email: str, unseen_only: bool = True, db: Session = Depends(get_db)):
+    # In-app notifications honour the user's preference: if they turned them
+    # off, the notification centre stays empty.
+    user = db.query(User).filter(User.email == email).first()
+    if user is not None and user.notif_in_app is False:
+        return {"notifications": []}
+    q = db.query(ConnectNotification).filter(ConnectNotification.user_email == email)
+    if unseen_only:
+        q = q.filter(ConnectNotification.seen == False)
+    notifs = q.order_by(ConnectNotification.id.desc()).limit(50).all()
+    return {
+        "notifications": [
+            {"id": n.id, "type": n.type, "payload": pyjson.loads(n.payload),
+             "created_at": n.created_at, "seen": n.seen}
+            for n in notifs
+        ]
+    }
+
+@app.post("/api/connect/notifications/{email}/seen")
+def connect_notifications_seen(email: str, db: Session = Depends(get_db)):
+    """Marks everything seen. Message/intro notifications are deleted
+    outright — once viewed they're gone, per the notification-centre
+    contract; match notifications just flip to seen."""
+    db.query(ConnectNotification).filter(
+        ConnectNotification.user_email == email,
+        ConnectNotification.type.in_(["message", "intro", "place_rejected"]),
+    ).delete(synchronize_session=False)
+    db.query(ConnectNotification).filter(
+        ConnectNotification.user_email == email,
+        ConnectNotification.seen == False,
+    ).update({"seen": True})
+    db.commit()
+    return {"status": "ok"}
+
+# ── App update notices (config-driven, shown in the notification centre) ─────
+@app.get("/api/app/app-updates")
+def get_app_updates(db: Session = Depends(get_db)):
+    """A single announced update, managed via app_config keys
+    (app_update_id / _title / _body). Clients remember the id they've
+    dismissed so the notice only shows once per device."""
+    keys = {}
+    for key in ("app_update_id", "app_update_title", "app_update_body"):
+        row = db.query(AppConfig).filter(AppConfig.key == key).first()
+        keys[key] = row.value if row else None
+    if not keys["app_update_id"] or not keys["app_update_title"]:
+        return {"updates": []}
+    return {
+        "updates": [
+            {
+                "id": keys["app_update_id"],
+                "title": keys["app_update_title"],
+                "body": keys["app_update_body"] or "",
+            }
+        ]
+    }
+
+# ── Live events: match & message alerts over WebSocket ───────────────────────
+class _ConnectWSManager:
+    def __init__(self):
+        self._sockets: dict = {}
+
+    async def register(self, email: str, ws: WebSocket):
+        await ws.accept()
+        self._sockets.setdefault(email, []).append(ws)
+
+    def unregister(self, email: str, ws: WebSocket):
+        conns = self._sockets.get(email, [])
+        if ws in conns:
+            conns.remove(ws)
+        if not conns:
+            self._sockets.pop(email, None)
+
+    async def send(self, email: str, payload: dict):
+        for ws in list(self._sockets.get(email, [])):
+            try:
+                await ws.send_text(pyjson.dumps(payload))
+            except Exception:
+                self.unregister(email, ws)
+
+_connect_ws = _ConnectWSManager()
+
+@app.websocket("/ws/connect/{email}")
+async def connect_websocket(websocket: WebSocket, email: str):
+    await _connect_ws.register(email, websocket)
+    try:
+        while True:
+            await websocket.receive_text()  # client pings; content ignored
+    except WebSocketDisconnect:
+        _connect_ws.unregister(email, websocket)
+
+def backfill_coin_economy():
+    """Startup reconciliation for the vault+wallet economy:
+    - one-time migration from the old per-user-grant model: every `granted`
+      allotment (and the old admin reserve) moves into the GLOBAL VAULT;
+      wallets keep only their level earnings, with paid_levels derived;
+    - every pre-existing Active user mints their one-time 100 coins into
+      the vault (tracked per user so restarts never double-mint);
+    - purge DeletedAccount records (and their soft-deleted users) older
+      than the 5-year retention window — the email is 'new' again after.
+    """
+    db = SessionLocal()
+    try:
+        # Purge expired deletions first (frees the email + drops retained data).
+        cutoff_days = DELETED_RETENTION_YEARS * 365
+        for rec in db.query(DeletedAccount).all():
+            if _days_since(rec.deleted_at) > cutoff_days:
+                u = db.query(User).filter(User.email == rec.email,
+                                          User.status == "Deleted").first()
+                if u:
+                    db.query(SavedPlace).filter(SavedPlace.user_email == u.email).delete()
+                    db.query(UserCoin).filter(UserCoin.user_email == u.email).delete()
+                    db.delete(u)
+                db.delete(rec)
+        db.commit()
+
+        # One-time migration off the old model (flag in AppConfig).
+        migrated = db.query(AppConfig).filter(AppConfig.key == "coin_model").first()
+        if not migrated or migrated.value != "vault":
+            vault_total = 0
+            # Old per-user grants (and the old admin reserve) → the vault.
+            legacy = db.execute(text(
+                "SELECT user_email, coins, granted FROM user_coins")).fetchall()
+            for lr in legacy:
+                lr_email, lr_coins, lr_granted = lr[0], lr[1] or 0, lr[2] or 0
+                row = db.query(UserCoin).filter(
+                    UserCoin.user_email == lr_email).first()
+                if lr_email == ADMIN_EMAIL:
+                    vault_total += lr_coins        # whole reserve → vault
+                    if row:
+                        db.delete(row)
+                    continue
+                vault_total += min(lr_granted, lr_coins)
+                if row:
+                    level_part = max(0, lr_coins - lr_granted)
+                    row.coins = level_part
+                    row.paid_levels = level_part // COINS_PER_LEVEL
+                    row.awaiting_coins = False
+                    _seal_coin_row(row)
+            db.commit()
+            v = _get_vault(db)
+            v.coins = (v.coins or 0) + vault_total
+            v.total_minted = (v.total_minted or 0) + vault_total
+            _seal_vault(v)
+            db.add(AppConfig(key="coin_model", value="vault"))
+            db.commit()
+
+        # Mint the one-time 100 coins per pre-existing user into the vault.
+        # A wallet row's existence marks that user's mint as done.
+        for u in db.query(User).filter(User.status == "Active").all():
+            if u.role == "Admin" or u.email == ADMIN_EMAIL:
+                continue
+            row = db.query(UserCoin).filter(UserCoin.user_email == u.email).first()
+            if row is None:
+                _get_coin_row(db, u.email)   # create the wallet (marker)
+                if _deletion_record(db, u.email) is None:
+                    _mint_signup_coins(db)
+    finally:
+        db.close()
+
+seed_data()
+backfill_coin_economy()
+
+if __name__ == "__main__":
+    import uvicorn
+    # Scale-out: WEB_CONCURRENCY=N runs N workers over the WAL-mode SQLite
+    # file (reads in parallel, writes serialised) — put nginx or any HTTP
+    # load balancer in front for real traffic distribution across hosts.
+    workers = int(os.getenv("WEB_CONCURRENCY", "1"))
+    if workers > 1:
+        uvicorn.run("main:app", host="0.0.0.0", port=8000, workers=workers)
+    else:
+        uvicorn.run("main:app", host="0.0.0.0", port=8000, reload=True)
+

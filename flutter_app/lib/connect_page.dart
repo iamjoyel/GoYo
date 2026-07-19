@@ -1,0 +1,3782 @@
+import 'dart:async';
+import 'dart:convert';
+import 'dart:ui';
+
+import 'package:flutter/material.dart';
+import 'package:geolocator/geolocator.dart';
+import 'package:google_fonts/google_fonts.dart';
+import 'services/secure_http.dart' as http;  // pinned client (SSL pinning + sanitizers)
+import 'package:image_picker/image_picker.dart';
+import 'package:shared_preferences/shared_preferences.dart';
+
+import 'api_config.dart';
+import 'app_theme.dart';
+import 'services/connect_service.dart';
+
+/// Connect tab: meet fellow travellers.
+///
+/// Two sub-pages — Discover (swipe-based user discovery with a
+/// radius/age/gender filter engine) and Chats (matches + real-time chat).
+/// Matching is mutual-opt-in: a conversation only opens when both sides
+/// swiped right on each other.
+class ConnectPage extends StatefulWidget {
+  /// Lets guests jump to trip planning (Connect itself needs an account).
+  final VoidCallback? onOpenTrips;
+
+  const ConnectPage({super.key, this.onOpenTrips});
+
+  @override
+  State<ConnectPage> createState() => _ConnectPageState();
+}
+
+class _ConnectPageState extends State<ConnectPage> {
+  String? _email;
+  bool _loading = true;
+  Map<String, dynamic>? _profile;
+  int _subPage = 0; // 0 = Discover, 1 = Chats
+  StreamSubscription? _eventSub;
+  final GlobalKey<_ChatsViewState> _chatsKey = GlobalKey();
+
+  @override
+  void initState() {
+    super.initState();
+    _init();
+  }
+
+  @override
+  void dispose() {
+    _eventSub?.cancel();
+    super.dispose();
+  }
+
+  Future<void> _init() async {
+    final prefs = await SharedPreferences.getInstance();
+    final email = prefs.getString('user_email');
+    if (!mounted) return;
+    if (email == null || email.isEmpty) {
+      setState(() => _loading = false);
+      return;
+    }
+    _email = email;
+    await _fetchMyProfile();
+    ConnectService.instance.connect(email);
+    _eventSub = ConnectService.instance.events.listen(_onLiveEvent);
+    if (mounted) setState(() => _loading = false);
+  }
+
+  Future<void> _fetchMyProfile() async {
+    try {
+      final res = await http.get(
+          Uri.parse('${ApiConfig.baseUrl}/api/connect/profile/$_email'));
+      if (res.statusCode == 200) {
+        _profile = Map<String, dynamic>.from(jsonDecode(res.body));
+      } else {
+        _profile = null;
+      }
+    } catch (_) {
+      _profile = null;
+    }
+  }
+
+  /// In-app alert layer for the live match/message push events.
+  void _onLiveEvent(Map<String, dynamic> event) {
+    if (!mounted) return;
+    if (event['type'] == 'match') {
+      final other = Map<String, dynamic>.from(event['other'] ?? {});
+      _showMatchDialog(other, event['match_id']);
+      _chatsKey.currentState?.refresh();
+    } else if (event['type'] == 'message') {
+      _chatsKey.currentState?.refresh();
+      if (_subPage != 1) {
+        final msg = event['message'] ?? {};
+        ScaffoldMessenger.of(context).showSnackBar(SnackBar(
+          content: Text('New message: ${msg['text'] ?? ''}'),
+          duration: const Duration(seconds: 2),
+        ));
+      }
+    } else if (event['type'] == 'intro') {
+      _chatsKey.currentState?.refresh();
+      final sender = Map<String, dynamic>.from(event['sender'] ?? {});
+      ScaffoldMessenger.of(context).showSnackBar(SnackBar(
+        content: Text(
+            '${sender['first_name'] ?? 'Someone'} sent you an intro message!'),
+        duration: const Duration(seconds: 2),
+      ));
+    }
+  }
+
+  void _showMatchDialog(Map<String, dynamic> other, dynamic matchId) {
+    final img = (other['images'] ?? {})['main'] as String?;
+    showDialog(
+      context: context,
+      builder: (ctx) => AlertDialog(
+        backgroundColor: GoYo.card,
+        shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(24)),
+        content: Column(
+          mainAxisSize: MainAxisSize.min,
+          children: [
+            const Icon(Icons.celebration_rounded, size: 40, color: GoYo.amber),
+            const SizedBox(height: 10),
+            Text("It's a match!",
+                style: GoogleFonts.inter(
+                    fontSize: 20, fontWeight: FontWeight.w900, color: GoYo.ink)),
+            const SizedBox(height: 6),
+            Text(
+              'You and ${other['display_name'] ?? 'a traveller'} both want to connect.',
+              textAlign: TextAlign.center,
+              style: TextStyle(fontSize: 13, color: GoYo.textMuted),
+            ),
+            const SizedBox(height: 14),
+            CircleAvatar(
+              radius: 42,
+              backgroundColor: GoYo.bg,
+              backgroundImage: img != null && img.isNotEmpty
+                  ? NetworkImage('${ApiConfig.baseUrl}$img')
+                  : null,
+              child: img == null || img.isEmpty
+                  ? Icon(Icons.person_rounded, size: 42, color: GoYo.textMuted)
+                  : null,
+            ),
+          ],
+        ),
+        actions: [
+          TextButton(
+            onPressed: () => Navigator.pop(ctx),
+            child:
+                Text('Keep swiping', style: TextStyle(color: GoYo.textMuted)),
+          ),
+          FilledButton(
+            style: FilledButton.styleFrom(
+                backgroundColor: GoYo.teal, foregroundColor: GoYo.navy),
+            onPressed: () {
+              Navigator.pop(ctx);
+              setState(() => _subPage = 1);
+              _chatsKey.currentState?.refresh();
+            },
+            child: const Text('Say hi',
+                style: TextStyle(fontWeight: FontWeight.w800)),
+          ),
+        ],
+      ),
+    );
+  }
+
+  void _openProfileEditor() {
+    Navigator.push(
+      context,
+      MaterialPageRoute(
+        builder: (_) => Scaffold(
+          backgroundColor: GoYo.bg,
+          appBar: AppBar(
+            backgroundColor: GoYo.bg,
+            elevation: 0,
+            iconTheme: IconThemeData(color: GoYo.ink),
+            title: Text('Your traveller card',
+                style: TextStyle(
+                    color: GoYo.ink, fontWeight: FontWeight.w800, fontSize: 17)),
+          ),
+          body: _ProfileSetupForm(
+            email: _email!,
+            existing: _profile,
+            onSaved: (p) => setState(() => _profile = p),
+          ),
+        ),
+      ),
+    );
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    if (_loading) {
+      return const Center(
+          child: CircularProgressIndicator(color: GoYo.tealDark));
+    }
+    if (_email == null) return _guestInvite();
+    if (_profile == null) {
+      return SafeArea(
+        child: _ProfileSetupForm(
+          email: _email!,
+          existing: null,
+          onSaved: (p) => setState(() => _profile = p),
+        ),
+      );
+    }
+
+    return SafeArea(
+      child: Column(
+        children: [
+          Padding(
+            padding: const EdgeInsets.fromLTRB(20, 12, 20, 10),
+            child: Row(
+              children: [
+                Text('Connect',
+                    style: GoogleFonts.inter(
+                        fontSize: 24,
+                        fontWeight: FontWeight.w900,
+                        color: GoYo.ink,
+                        letterSpacing: -0.5)),
+                const Spacer(),
+                GestureDetector(
+                  onTap: _openProfileEditor,
+                  child: Container(
+                    width: 38,
+                    height: 38,
+                    decoration: BoxDecoration(
+                      color: GoYo.card,
+                      borderRadius: BorderRadius.circular(12),
+                      border: Border.all(color: GoYo.line),
+                    ),
+                    child: Icon(Icons.manage_accounts_rounded,
+                        size: 20, color: GoYo.tealDark),
+                  ),
+                ),
+              ],
+            ),
+          ),
+          Padding(
+            padding: const EdgeInsets.symmetric(horizontal: 20),
+            child: Container(
+              padding: const EdgeInsets.all(3),
+              decoration: BoxDecoration(
+                color: GoYo.card,
+                borderRadius: BorderRadius.circular(14),
+                border: Border.all(color: GoYo.line),
+              ),
+              child: Row(
+                children: [
+                  _segTab(0, Icons.style_rounded, 'Discover'),
+                  _segTab(1, Icons.chat_bubble_rounded, 'Chats'),
+                ],
+              ),
+            ),
+          ),
+          const SizedBox(height: 8),
+          Expanded(
+            child: IndexedStack(
+              index: _subPage,
+              children: [
+                _DiscoverView(
+                  email: _email!,
+                  onMatchChat: () {
+                    setState(() => _subPage = 1);
+                    _chatsKey.currentState?.refresh();
+                  },
+                ),
+                _ChatsView(key: _chatsKey, email: _email!),
+              ],
+            ),
+          ),
+        ],
+      ),
+    );
+  }
+
+  Widget _segTab(int index, IconData icon, String label) {
+    final selected = _subPage == index;
+    return Expanded(
+      child: GestureDetector(
+        onTap: () {
+          setState(() => _subPage = index);
+          if (index == 1) {
+            ConnectService.instance.unreadCount.value = 0;
+            _chatsKey.currentState?.refresh();
+          }
+        },
+        child: AnimatedContainer(
+          duration: const Duration(milliseconds: 160),
+          padding: const EdgeInsets.symmetric(vertical: 9),
+          decoration: BoxDecoration(
+            color: selected ? GoYo.navy : Colors.transparent,
+            borderRadius: BorderRadius.circular(11),
+          ),
+          child: Row(
+            mainAxisAlignment: MainAxisAlignment.center,
+            children: [
+              Icon(icon,
+                  size: 15, color: selected ? GoYo.teal : GoYo.textMuted),
+              const SizedBox(width: 6),
+              Text(label,
+                  style: TextStyle(
+                      fontSize: 12.5,
+                      fontWeight: FontWeight.w800,
+                      color: selected ? Colors.white : GoYo.textMuted)),
+              if (index == 1)
+                ValueListenableBuilder<int>(
+                  valueListenable: ConnectService.instance.unreadCount,
+                  builder: (_, count, _) => count > 0
+                      ? Container(
+                          margin: const EdgeInsets.only(left: 6),
+                          padding: const EdgeInsets.symmetric(
+                              horizontal: 6, vertical: 1),
+                          decoration: BoxDecoration(
+                            color: GoYo.teal,
+                            borderRadius: BorderRadius.circular(10),
+                          ),
+                          child: Text('$count',
+                              style: TextStyle(
+                                  fontSize: 10,
+                                  fontWeight: FontWeight.w900,
+                                  color: GoYo.navy)),
+                        )
+                      : const SizedBox.shrink(),
+                ),
+            ],
+          ),
+        ),
+      ),
+    );
+  }
+
+  Widget _guestInvite() {
+    return Center(
+      child: Padding(
+        padding: const EdgeInsets.all(32),
+        child: Column(
+          mainAxisAlignment: MainAxisAlignment.center,
+          children: [
+            Container(
+              width: 84,
+              height: 84,
+              decoration: BoxDecoration(
+                color: GoYo.teal.withValues(alpha: 0.13),
+                shape: BoxShape.circle,
+              ),
+              child: const Icon(Icons.people_alt_rounded,
+                  size: 38, color: GoYo.tealDark),
+            ),
+            const SizedBox(height: 18),
+            Text('Meet fellow travellers',
+                style: GoogleFonts.inter(
+                    fontSize: 18, fontWeight: FontWeight.w800, color: GoYo.ink)),
+            const SizedBox(height: 6),
+            Text(
+              'Swipe, match and chat with people exploring the same places.\nLog in from the Profile tab to start connecting.',
+              textAlign: TextAlign.center,
+              style:
+                  TextStyle(color: GoYo.textMuted, fontSize: 13, height: 1.4),
+            ),
+            if (widget.onOpenTrips != null) ...[
+              const SizedBox(height: 20),
+              OutlinedButton.icon(
+                onPressed: widget.onOpenTrips,
+                style: OutlinedButton.styleFrom(
+                  foregroundColor: GoYo.ink,
+                  side: BorderSide(color: GoYo.line, width: 1.5),
+                  padding:
+                      const EdgeInsets.symmetric(horizontal: 20, vertical: 12),
+                  shape: RoundedRectangleBorder(
+                      borderRadius: BorderRadius.circular(14)),
+                ),
+                icon: const Icon(Icons.route_rounded, size: 18),
+                label: const Text('Plan trips without an account',
+                    style: TextStyle(fontWeight: FontWeight.w700)),
+              ),
+            ],
+          ],
+        ),
+      ),
+    );
+  }
+}
+
+// ═══════════════════════════════════════════════════════════════════════════
+// Profile setup — text metadata + Main / Profile / Traveler image categories
+// ═══════════════════════════════════════════════════════════════════════════
+class _ProfileSetupForm extends StatefulWidget {
+  final String email;
+  final Map<String, dynamic>? existing;
+  final ValueChanged<Map<String, dynamic>> onSaved;
+
+  const _ProfileSetupForm(
+      {required this.email, required this.existing, required this.onSaved});
+
+  @override
+  State<_ProfileSetupForm> createState() => _ProfileSetupFormState();
+}
+
+class _ProfileSetupFormState extends State<_ProfileSetupForm> {
+  late final TextEditingController _firstName;
+  late final TextEditingController _lastName;
+  late final TextEditingController _phone;
+  late final TextEditingController _bio;
+  late final TextEditingController _interestInput;
+  late final TextEditingController _jobTitle;
+  late final TextEditingController _work;
+  late final TextEditingController _ethnicity;
+  late final TextEditingController _languageInput;
+
+  String _gender = 'other';
+  bool _showGender = true;
+  final List<String> _interests = [];
+  double? _lat;
+  double? _lon;
+  String _locationName = '';
+  bool _locating = false;
+  bool _discoverable = true;
+  bool _saving = false;
+  bool _uploadingMain = false;
+  Map<String, dynamic>? _saved;
+  String? _dpUrl;
+
+  String? _education;
+  String? _diet;
+  DateTime? _dob;
+  final List<String> _languages = [];
+  List<String> _languageSuggestions = [];
+  String _drinking = 'Prefer not to say';
+  String _smoking = 'Prefer not to say';
+  String _drugs = 'Prefer not to say';
+
+  static const List<String> _countryCodes = [
+    '+1', '+44', '+91', '+61', '+81', '+49', '+33', '+86', '+7', '+55', '+39', '+34', '+65', '+971', '+64'
+  ];
+  String _selectedCountryCode = '+44';
+
+  void _parsePhone(String phone) {
+    if (phone.isEmpty) {
+      _selectedCountryCode = '+44';
+      _phone.text = '';
+      return;
+    }
+    for (final code in _countryCodes) {
+      if (phone.startsWith(code)) {
+        _selectedCountryCode = code;
+        _phone.text = phone.substring(code.length);
+        return;
+      }
+    }
+    if (phone.startsWith('+')) {
+      final match = RegExp(r'^\+(\d+)').firstMatch(phone);
+      if (match != null) {
+        final code = match.group(0)!;
+        _selectedCountryCode = code;
+        _phone.text = phone.substring(code.length);
+        return;
+      }
+    }
+    _selectedCountryCode = '+44';
+    _phone.text = phone;
+  }
+
+  bool _showJobTitle = true;
+  bool _showWork = true;
+  bool _showEducation = true;
+  bool _showLanguages = true;
+  bool _showEthnicity = true;
+  bool _showDiet = true;
+  bool _showDrinking = true;
+  bool _showSmoking = true;
+  bool _showDrugs = true;
+
+  static const int _maxInterests = 8;
+
+  static const List<String> _allLanguages = [
+    'English', 'Spanish', 'French', 'German', 'Chinese', 'Hindi', 'Arabic',
+    'Portuguese', 'Bengali', 'Russian', 'Japanese', 'Punjabi',
+    'Javanese', 'Telugu', 'Vietnamese', 'Korean', 'Marathi',
+    'Tamil', 'Turkish', 'Italian', 'Thai', 'Urdu', 'Gujarati', 'Polish',
+    'Ukrainian', 'Malayalam', 'Kannada', 'Odia', 'Dutch', 'Swedish',
+    'Norwegian', 'Danish', 'Finnish', 'Greek', 'Hebrew', 'Czech',
+    'Hungarian', 'Romanian', 'Malay', 'Indonesian', 'Tagalog', 'Persian',
+    'Swahili', 'Zulu', 'Afrikaans'
+  ];
+
+  int? get _calculatedAge {
+    if (_dob == null) return null;
+    final today = DateTime.now();
+    int age = today.year - _dob!.year;
+    if (today.month < _dob!.month || (today.month == _dob!.month && today.day < _dob!.day)) {
+      age--;
+    }
+    return age;
+  }
+
+  @override
+  void initState() {
+    super.initState();
+    final e = widget.existing;
+    _saved = e;
+    _firstName = TextEditingController(text: e?['first_name'] ?? '');
+    _lastName = TextEditingController(text: e?['last_name'] ?? '');
+    _phone = TextEditingController();
+    _parsePhone(e?['phone'] ?? '');
+    _bio = TextEditingController(text: e?['bio'] ?? '');
+    _interestInput = TextEditingController();
+    _jobTitle = TextEditingController(text: e?['job_title'] ?? '');
+    _work = TextEditingController(text: e?['work'] ?? '');
+    _ethnicity = TextEditingController(text: e?['ethnicity'] ?? '');
+    _languageInput = TextEditingController();
+
+    _fetchLatest();
+
+    if (e != null) {
+      _gender = e['gender'] ?? 'other';
+      _showGender = e['show_gender'] ?? true;
+      _interests.addAll((e['interests'] as List? ?? []).cast<String>());
+      _discoverable = e['discoverable'] ?? true;
+      _locationName = e['location_name'] ?? e['home_name'] ?? '';
+      _lat = (e['lat'] as num?)?.toDouble();
+      _lon = (e['lon'] as num?)?.toDouble();
+      _education = e['education']?.toString().isEmpty == true ? null : e['education'];
+      _diet = e['diet']?.toString().isEmpty == true ? null : e['diet'];
+      if (e['dob'] != null && e['dob'].toString().isNotEmpty) {
+        _dob = DateTime.tryParse(e['dob']);
+      }
+      _languages.addAll((e['languages'] as List? ?? []).cast<String>());
+      _drinking = e['drinking'] ?? 'Prefer not to say';
+      _smoking = e['smoking'] ?? 'Prefer not to say';
+      _drugs = e['drugs'] ?? 'Prefer not to say';
+
+      _showJobTitle = e['show_job_title'] as bool? ?? true;
+      _showWork = e['show_work'] as bool? ?? true;
+      _showEducation = e['show_education'] as bool? ?? true;
+      _showLanguages = e['show_languages'] as bool? ?? true;
+      _showEthnicity = e['show_ethnicity'] as bool? ?? true;
+      _showDiet = e['show_diet'] as bool? ?? true;
+      _showDrinking = e['show_drinking'] as bool? ?? true;
+      _showSmoking = e['show_smoking'] as bool? ?? true;
+      _showDrugs = e['show_drugs'] as bool? ?? true;
+    }
+    _loadDp();
+  }
+
+  Future<void> _fetchLatest() async {
+    try {
+      final res = await http.get(
+          Uri.parse('${ApiConfig.baseUrl}/api/connect/profile/${widget.email}'));
+      if (res.statusCode == 200) {
+        final e = Map<String, dynamic>.from(jsonDecode(res.body));
+        if (!mounted) return;
+        setState(() {
+          _saved = e;
+          _firstName.text = e['first_name'] ?? '';
+          _lastName.text = e['last_name'] ?? '';
+          _parsePhone(e['phone'] ?? '');
+          _bio.text = e['bio'] ?? '';
+          _jobTitle.text = e['job_title'] ?? '';
+          _work.text = e['work'] ?? '';
+          _ethnicity.text = e['ethnicity'] ?? '';
+          
+          _gender = e['gender'] ?? 'other';
+          _showGender = e['show_gender'] ?? true;
+          _interests.clear();
+          _interests.addAll((e['interests'] as List? ?? []).cast<String>());
+          _discoverable = e['discoverable'] ?? true;
+          _locationName = e['location_name'] ?? e['home_name'] ?? '';
+          _lat = (e['lat'] as num?)?.toDouble();
+          _lon = (e['lon'] as num?)?.toDouble();
+          _education = e['education']?.toString().isEmpty == true ? null : e['education'];
+          _diet = e['diet']?.toString().isEmpty == true ? null : e['diet'];
+          if (e['dob'] != null && e['dob'].toString().isNotEmpty) {
+            _dob = DateTime.tryParse(e['dob']);
+          }
+          _languages.clear();
+          _languages.addAll((e['languages'] as List? ?? []).cast<String>());
+          _drinking = e['drinking'] ?? 'Prefer not to say';
+          _smoking = e['smoking'] ?? 'Prefer not to say';
+          _drugs = e['drugs'] ?? 'Prefer not to say';
+
+          _showJobTitle = e['show_job_title'] as bool? ?? true;
+          _showWork = e['show_work'] as bool? ?? true;
+          _showEducation = e['show_education'] as bool? ?? true;
+          _showLanguages = e['show_languages'] as bool? ?? true;
+          _showEthnicity = e['show_ethnicity'] as bool? ?? true;
+          _showDiet = e['show_diet'] as bool? ?? true;
+          _showDrinking = e['show_drinking'] as bool? ?? true;
+          _showSmoking = e['show_smoking'] as bool? ?? true;
+          _showDrugs = e['show_drugs'] as bool? ?? true;
+        });
+      }
+    } catch (_) {}
+  }
+
+  Future<void> _loadDp() async {
+    final prefs = await SharedPreferences.getInstance();
+    if (mounted) {
+      setState(() => _dpUrl = prefs.getString('profile_image_url'));
+    }
+  }
+
+  @override
+  void dispose() {
+    _firstName.dispose();
+    _lastName.dispose();
+    _phone.dispose();
+    _bio.dispose();
+    _interestInput.dispose();
+    _jobTitle.dispose();
+    _work.dispose();
+    _ethnicity.dispose();
+    _languageInput.dispose();
+    super.dispose();
+  }
+
+  /// Live location: read the device GPS, then reverse-geocode a readable
+  /// place name for display and discovery.
+  Future<void> _useMyLocation() async {
+    setState(() => _locating = true);
+    try {
+      if (!await Geolocator.isLocationServiceEnabled()) {
+        _snack('Turn on location services to use your live location.');
+        return;
+      }
+      var permission = await Geolocator.checkPermission();
+      if (permission == LocationPermission.denied) {
+        permission = await Geolocator.requestPermission();
+      }
+      if (permission == LocationPermission.denied ||
+          permission == LocationPermission.deniedForever) {
+        _snack('Location permission is needed to find travellers near you.');
+        return;
+      }
+      final pos = await Geolocator.getCurrentPosition(
+          locationSettings:
+              const LocationSettings(accuracy: LocationAccuracy.high));
+      _lat = pos.latitude;
+      _lon = pos.longitude;
+      String name =
+          '${pos.latitude.toStringAsFixed(2)}, ${pos.longitude.toStringAsFixed(2)}';
+      try {
+        final url = Uri.parse(
+            'https://nominatim.openstreetmap.org/reverse?lat=${pos.latitude}&lon=${pos.longitude}&format=json');
+        final res =
+            await http.get(url, headers: {'User-Agent': 'com.goyoapp.app'});
+        if (res.statusCode == 200) {
+          final data = jsonDecode(res.body);
+          if (data['display_name'] != null) {
+            name = (data['display_name'] as String)
+                .split(',')
+                .take(2)
+                .join(',')
+                .trim();
+          }
+        }
+      } catch (_) {}
+      if (mounted) setState(() => _locationName = name);
+    } catch (e) {
+      _snack('Could not read your location: $e');
+    } finally {
+      if (mounted) setState(() => _locating = false);
+    }
+  }
+
+  /// Type an interest and press space or enter to save it (max 8).
+  void _commitInterest(String raw) {
+    final t = raw.trim();
+    _interestInput.clear();
+    if (t.isEmpty) return;
+    if (_interests.length >= _maxInterests) {
+      _snack('Up to $_maxInterests interests — remove one to add another.');
+      return;
+    }
+    if (_interests.any((i) => i.toLowerCase() == t.toLowerCase())) return;
+    setState(() => _interests.add(t));
+  }
+
+  void _commitLanguage(String raw) {
+    final t = raw.trim().replaceAll(',', '');
+    _languageInput.clear();
+    setState(() {
+      _languageSuggestions = [];
+    });
+    if (t.isEmpty) return;
+    if (_languages.any((l) => l.toLowerCase() == t.toLowerCase())) return;
+    setState(() => _languages.add(t));
+  }
+
+  Future<void> _save() async {
+    final age = _calculatedAge;
+    if (_firstName.text.trim().isEmpty || age == null) {
+      _snack('Add your first name and select your Date of Birth to continue.');
+      return;
+    }
+    if (age < 18 || age > 100) {
+      _snack('You must be 18 or older to use Connect.');
+      return;
+    }
+    if (_lat == null || _lon == null) {
+      _snack('Tap "Use my location" so travellers nearby can find you.');
+      return;
+    }
+    setState(() => _saving = true);
+
+    try {
+      final res = await http.put(
+        Uri.parse('${ApiConfig.baseUrl}/api/connect/profile/${widget.email}'),
+        headers: {'Content-Type': 'application/json'},
+        body: jsonEncode({
+          'first_name': _firstName.text.trim(),
+          'last_name': _lastName.text.trim(),
+          'phone': _phone.text.trim().isEmpty ? '' : '$_selectedCountryCode${_phone.text.trim()}',
+          'age': age,
+          'gender': _gender,
+          'show_gender': _showGender,
+          'bio': _bio.text.trim(),
+          'interests': _interests,
+          'lat': _lat,
+          'lon': _lon,
+          'location_name': _locationName,
+          'discoverable': _discoverable,
+          'job_title': _jobTitle.text.trim(),
+          'work': _work.text.trim(),
+          'education': _education ?? '',
+          'languages': _languages,
+          'ethnicity': _ethnicity.text.trim(),
+          'diet': _diet ?? '',
+          'dob': _dob != null
+              ? "${_dob!.year.toString().padLeft(4, '0')}-${_dob!.month.toString().padLeft(2, '0')}-${_dob!.day.toString().padLeft(2, '0')}"
+              : '',
+          'drinking': _drinking,
+          'smoking': _smoking,
+          'drugs': _drugs,
+          'show_job_title': _showJobTitle,
+          'show_work': _showWork,
+          'show_education': _showEducation,
+          'show_languages': _showLanguages,
+          'show_ethnicity': _showEthnicity,
+          'show_diet': _showDiet,
+          'show_drinking': _showDrinking,
+          'show_smoking': _showSmoking,
+          'show_drugs': _showDrugs,
+        }),
+      );
+      if (!mounted) return;
+      if (res.statusCode == 200) {
+        final saved = Map<String, dynamic>.from(jsonDecode(res.body));
+        // Keep the self-view fields the edit form needs on re-entry.
+        saved['last_name'] = _lastName.text.trim();
+        saved['phone'] = _phone.text.trim().isEmpty ? '' : '$_selectedCountryCode${_phone.text.trim()}';
+        saved['location_name'] = _locationName;
+        saved['lat'] = _lat;
+        saved['lon'] = _lon;
+        saved['show_job_title'] = _showJobTitle;
+        saved['show_work'] = _showWork;
+        saved['show_education'] = _showEducation;
+        saved['show_languages'] = _showLanguages;
+        saved['show_ethnicity'] = _showEthnicity;
+        saved['show_diet'] = _showDiet;
+        saved['show_drinking'] = _showDrinking;
+        saved['show_smoking'] = _showSmoking;
+        saved['show_drugs'] = _showDrugs;
+        setState(() => _saved = saved);
+        widget.onSaved(saved);
+        _snack('Profile saved! Now add your main photo.');
+      } else {
+        String detail = res.body;
+        try {
+          detail = jsonDecode(res.body)['detail'] ?? res.body;
+        } catch (_) {}
+        _snack(detail);
+      }
+    } catch (e) {
+      _snack('Network error: $e');
+    } finally {
+      if (mounted) setState(() => _saving = false);
+    }
+  }
+
+  Future<void> _pickMainImage() async {
+    if (_saved == null) {
+      _snack('Save your profile first, then add your photo.');
+      return;
+    }
+    final picker = ImagePicker();
+    final file = await picker.pickImage(
+        source: ImageSource.gallery, maxWidth: 1400, imageQuality: 85);
+    if (file == null) return;
+    setState(() => _uploadingMain = true);
+    try {
+      final request = http.MultipartRequest(
+        'POST',
+        Uri.parse(
+            '${ApiConfig.baseUrl}/api/connect/profile/${widget.email}/image?category=main'),
+      );
+      final bytes = await file.readAsBytes();
+      request.files.add(
+          http.MultipartFile.fromBytes('file', bytes, filename: file.name));
+      final streamed = await http.pinnedClient.send(request);
+      final res = await http.Response.fromStream(streamed);
+      if (!mounted) return;
+      if (res.statusCode == 200) {
+        final data = jsonDecode(res.body);
+        setState(() {
+          final images = Map<String, dynamic>.from(_saved!['images'] ?? {});
+          images['main'] = data['url'];
+          _saved!['images'] = images;
+        });
+        widget.onSaved(_saved!);
+      } else {
+        // Surfaces the face-check rejection message.
+        String detail = 'Upload failed (${res.statusCode}).';
+        try {
+          detail = jsonDecode(res.body)['detail'] ?? detail;
+        } catch (_) {}
+        _snack(detail);
+      }
+    } catch (e) {
+      _snack('Upload error: $e');
+    } finally {
+      if (mounted) setState(() => _uploadingMain = false);
+    }
+  }
+
+  void _snack(String msg) {
+    if (mounted) {
+      ScaffoldMessenger.of(context)
+          .showSnackBar(SnackBar(content: Text(msg)));
+    }
+  }
+
+  InputDecoration _dec(String hint) => InputDecoration(
+        hintText: hint,
+        hintStyle: TextStyle(color: GoYo.textMuted, fontSize: 13),
+        filled: true,
+        fillColor: GoYo.bg,
+        border: OutlineInputBorder(
+          borderRadius: BorderRadius.circular(14),
+          borderSide: BorderSide.none,
+        ),
+        contentPadding:
+            const EdgeInsets.symmetric(horizontal: 14, vertical: 12),
+      );
+
+  Widget _label(String text) => Padding(
+        padding: const EdgeInsets.only(bottom: 6, top: 14),
+        child: Text(text,
+            style: GoogleFonts.inter(
+                fontSize: 13, fontWeight: FontWeight.w800, color: GoYo.ink)),
+      );
+
+  Widget _visibleCheckbox(bool value, ValueChanged<bool?> onChanged) {
+    return Padding(
+      padding: const EdgeInsets.only(top: 6, bottom: 4),
+      child: Row(
+        mainAxisSize: MainAxisSize.min,
+        children: [
+          SizedBox(
+            width: 20,
+            height: 20,
+            child: Checkbox(
+              value: value,
+              onChanged: onChanged,
+              activeColor: GoYo.tealDark,
+              checkColor: Colors.white,
+              materialTapTargetSize: MaterialTapTargetSize.shrinkWrap,
+            ),
+          ),
+          const SizedBox(width: 8),
+          Text(
+            'Visible on profile',
+            style: TextStyle(
+              fontSize: 12,
+              fontWeight: FontWeight.w600,
+              color: GoYo.textMuted,
+            ),
+          ),
+        ],
+      ),
+    );
+  }
+
+  /// Renders your own card exactly as it appears in someone else's
+  /// Discover deck — visibility toggles and gender preference applied.
+  void _openPreview() {
+    if (_saved == null) return;
+    final p = Map<String, dynamic>.from(_saved!);
+    p['gender'] = _showGender ? p['gender'] : null;
+    if (!_showJobTitle) p['job_title'] = '';
+    if (!_showWork) p['work'] = '';
+    if (!_showEducation) p['education'] = '';
+    if (!_showLanguages) p['languages'] = <String>[];
+    if (!_showEthnicity) p['ethnicity'] = '';
+    if (!_showDiet) p['diet'] = '';
+    if (!_showDrinking) p['drinking'] = 'Prefer not to say';
+    if (!_showSmoking) p['smoking'] = 'Prefer not to say';
+    if (!_showDrugs) p['drugs'] = 'Prefer not to say';
+    p['starred_you'] = false;
+    p.remove('distance_km');
+    p.remove('shared_interests');
+
+    Navigator.push(
+      context,
+      MaterialPageRoute(
+        builder: (_) => Scaffold(
+          backgroundColor: GoYo.bg,
+          appBar: AppBar(
+            backgroundColor: GoYo.bg,
+            elevation: 0,
+            iconTheme: IconThemeData(color: GoYo.ink),
+            title: Text('How others see you',
+                style: TextStyle(
+                    fontSize: 16,
+                    fontWeight: FontWeight.w800,
+                    color: GoYo.ink)),
+          ),
+          body: SafeArea(
+            child: Padding(
+              padding: const EdgeInsets.fromLTRB(12, 4, 12, 16),
+              child: _ProfileCard(profile: p, onReport: null),
+            ),
+          ),
+        ),
+      ),
+    );
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final images = Map<String, dynamic>.from(_saved?['images'] ?? {});
+    final mainUrl = images['main'] as String?;
+    return ListView(
+      padding: const EdgeInsets.fromLTRB(20, 12, 20, 120),
+      children: [
+        if (widget.existing == null) ...[
+          Text('Create your traveller card',
+              style: GoogleFonts.inter(
+                  fontSize: 20, fontWeight: FontWeight.w900, color: GoYo.ink)),
+          const SizedBox(height: 4),
+          Text(
+            'This is what other travellers see when you show up in Discover.',
+            style: TextStyle(fontSize: 12.5, color: GoYo.textMuted),
+          ),
+          const SizedBox(height: 12),
+        ],
+        // Preview: your card exactly as it appears in others' Discover.
+        if (_saved != null) ...[
+          OutlinedButton.icon(
+            onPressed: _openPreview,
+            icon: const Icon(Icons.visibility_rounded, size: 17),
+            style: OutlinedButton.styleFrom(
+              foregroundColor: GoYo.tealDark,
+              side: BorderSide(color: GoYo.tealDark.withValues(alpha: 0.5), width: 1.4),
+              padding: const EdgeInsets.symmetric(vertical: 12),
+              shape: RoundedRectangleBorder(
+                  borderRadius: BorderRadius.circular(14)),
+            ),
+            label: const Text('See how others see your profile',
+                style: TextStyle(fontWeight: FontWeight.w800, fontSize: 13.5)),
+          ),
+          const SizedBox(height: 14),
+        ],
+        // 1. Show me in Discover switch (first widget)
+        Row(
+          children: [
+            Icon(Icons.visibility_rounded, size: 17, color: GoYo.tealDark),
+            const SizedBox(width: 8),
+            Expanded(
+              child: Text('Show me in Discover',
+                  style: TextStyle(
+                      fontSize: 13.5,
+                      fontWeight: FontWeight.w700,
+                      color: GoYo.ink)),
+            ),
+            Switch(
+              value: _discoverable,
+              onChanged: (v) => setState(() => _discoverable = v),
+              activeTrackColor: GoYo.tealDark,
+              activeThumbColor: Colors.white,
+            ),
+          ],
+        ),
+        const SizedBox(height: 8),
+        Divider(height: 24, color: GoYo.line),
+        
+        // 2. Photos slot and preview (second position)
+        _label('Photos'),
+        Text(
+          _saved == null
+              ? 'Save your profile first to unlock the photo upload.'
+              : 'Your main photo must clearly show your face. Your profile picture comes from the Profile page.',
+          style: TextStyle(fontSize: 11.5, color: GoYo.textMuted),
+        ),
+        const SizedBox(height: 8),
+        Row(
+          children: [
+            Expanded(child: _mainImageSlot(mainUrl)),
+            const SizedBox(width: 10),
+            Expanded(child: _dpPreviewSlot()),
+          ],
+        ),
+        const SizedBox(height: 8),
+        Divider(height: 24, color: GoYo.line),
+
+        // 3. Name row
+        Row(
+          children: [
+            Expanded(
+              child: Column(
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [
+                  _label('First name'),
+                  TextField(
+                      controller: _firstName,
+                      style: TextStyle(color: GoYo.ink, fontSize: 14),
+                      decoration: _dec('Required')),
+                ],
+              ),
+            ),
+            const SizedBox(width: 12),
+            Expanded(
+              child: Column(
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [
+                  _label('Last name'),
+                  TextField(
+                      controller: _lastName,
+                      style: TextStyle(color: GoYo.ink, fontSize: 14),
+                      decoration: _dec('Optional')),
+                ],
+              ),
+            ),
+          ],
+        ),
+        const SizedBox(height: 8),
+        Divider(height: 24, color: GoYo.line),
+
+        // 4. Phone number
+        _label('Phone number'),
+        Row(
+          crossAxisAlignment: CrossAxisAlignment.start,
+          children: [
+            Container(
+              width: 85,
+              padding: const EdgeInsets.symmetric(horizontal: 8),
+              decoration: BoxDecoration(
+                color: GoYo.bg,
+                borderRadius: BorderRadius.circular(14),
+              ),
+              child: DropdownButtonHideUnderline(
+                child: DropdownButton<String>(
+                  value: _selectedCountryCode,
+                  dropdownColor: GoYo.card,
+                  style: TextStyle(color: GoYo.ink, fontSize: 14),
+                  onChanged: (v) {
+                    if (v != null) {
+                      setState(() => _selectedCountryCode = v);
+                    }
+                  },
+                  items: _countryCodes.map((code) => DropdownMenuItem(
+                    value: code,
+                    child: Text(code),
+                  )).toList(),
+                ),
+              ),
+            ),
+            const SizedBox(width: 10),
+            Expanded(
+              child: TextField(
+                controller: _phone,
+                keyboardType: TextInputType.phone,
+                style: TextStyle(color: GoYo.ink, fontSize: 14),
+                decoration: _dec('Optional'),
+              ),
+            ),
+          ],
+        ),
+        const SizedBox(height: 8),
+        Divider(height: 24, color: GoYo.line),
+
+        // 5. Location
+        _label('Location'),
+        Container(
+          padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 8),
+          decoration: BoxDecoration(
+            color: GoYo.bg,
+            borderRadius: BorderRadius.circular(14),
+          ),
+          child: Row(
+            children: [
+              Icon(Icons.my_location_rounded,
+                  size: 17,
+                  color: _lat != null ? GoYo.tealDark : GoYo.textMuted),
+              const SizedBox(width: 10),
+              Expanded(
+                child: Text(
+                  _locationName.isNotEmpty
+                      ? _locationName
+                      : 'No location set yet',
+                  maxLines: 1,
+                  overflow: TextOverflow.ellipsis,
+                  style: TextStyle(
+                    fontSize: 13,
+                    fontWeight: FontWeight.w600,
+                    color:
+                        _locationName.isNotEmpty ? GoYo.ink : GoYo.textMuted,
+                  ),
+                ),
+              ),
+              TextButton.icon(
+                onPressed: _locating ? null : _useMyLocation,
+                icon: _locating
+                    ? const SizedBox(
+                        width: 13,
+                        height: 13,
+                        child: CircularProgressIndicator(
+                            strokeWidth: 2, color: GoYo.tealDark))
+                    : const Icon(Icons.gps_fixed_rounded,
+                        size: 15, color: GoYo.tealDark),
+                label: Text('Use my location',
+                    style: TextStyle(
+                        fontSize: 12,
+                        fontWeight: FontWeight.w800,
+                        color: GoYo.tealDark)),
+              ),
+            ],
+          ),
+        ),
+        const SizedBox(height: 8),
+        Divider(height: 24, color: GoYo.line),
+
+        // 6. DOB & Gender
+        _label(_calculatedAge != null
+            ? 'Date of Birth (Age: $_calculatedAge)'
+            : 'Date of Birth'),
+        GestureDetector(
+          onTap: () async {
+            final date = await showDatePicker(
+              context: context,
+              initialDate: _dob ??
+                  DateTime.now().subtract(const Duration(days: 18 * 365)),
+              firstDate: DateTime.now().subtract(const Duration(days: 100 * 365)),
+              lastDate: DateTime.now(),
+            );
+            if (date != null) {
+              setState(() => _dob = date);
+            }
+          },
+          child: Container(
+            padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 12),
+            decoration: BoxDecoration(
+              color: GoYo.bg,
+              borderRadius: BorderRadius.circular(14),
+            ),
+            child: Row(
+              mainAxisAlignment: MainAxisAlignment.spaceBetween,
+              children: [
+                Text(
+                  _dob != null
+                      ? "${_dob!.year.toString().padLeft(4, '0')}-${_dob!.month.toString().padLeft(2, '0')}-${_dob!.day.toString().padLeft(2, '0')}"
+                      : 'Select DOB',
+                  style: TextStyle(
+                    color: _dob != null ? GoYo.ink : GoYo.textMuted,
+                    fontSize: 14,
+                  ),
+                ),
+                Icon(Icons.calendar_today_rounded, size: 17, color: GoYo.textMuted),
+              ],
+            ),
+          ),
+        ),
+        const SizedBox(height: 8),
+        Divider(height: 24, color: GoYo.line),
+
+        _label('Gender'),
+        Container(
+          padding: const EdgeInsets.all(3),
+          decoration: BoxDecoration(
+            color: GoYo.bg,
+            borderRadius: BorderRadius.circular(12),
+          ),
+          child: Row(
+            children: [
+              for (final g in ['male', 'female', 'other'])
+                Expanded(
+                  child: GestureDetector(
+                    onTap: () => setState(() => _gender = g),
+                    child: Container(
+                      padding: const EdgeInsets.symmetric(vertical: 9),
+                      decoration: BoxDecoration(
+                        color: _gender == g
+                            ? GoYo.navy
+                            : Colors.transparent,
+                        borderRadius: BorderRadius.circular(10),
+                      ),
+                      child: Text(
+                        g[0].toUpperCase() + g.substring(1),
+                        textAlign: TextAlign.center,
+                        style: TextStyle(
+                          fontSize: 11.5,
+                          fontWeight: FontWeight.w700,
+                          color: _gender == g
+                              ? Colors.white
+                              : GoYo.textMuted,
+                        ),
+                      ),
+                    ),
+                  ),
+                ),
+            ],
+          ),
+        ),
+        const SizedBox(height: 10),
+        Row(
+          children: [
+            Icon(Icons.wc_rounded, size: 16, color: GoYo.textMuted),
+            const SizedBox(width: 8),
+            Expanded(
+              child: Text('Show my gender in Discover',
+                  style: TextStyle(
+                      fontSize: 12.5,
+                      fontWeight: FontWeight.w600,
+                      color: GoYo.ink)),
+            ),
+            Switch(
+              value: _showGender,
+              onChanged: (v) => setState(() => _showGender = v),
+              activeTrackColor: GoYo.tealDark,
+              activeThumbColor: Colors.white,
+            ),
+          ],
+        ),
+        const SizedBox(height: 8),
+        Divider(height: 24, color: GoYo.line),
+
+        // 7. About you
+        _label('About you'),
+        TextField(
+            controller: _bio,
+            maxLines: 3,
+            maxLength: 300,
+            style: TextStyle(color: GoYo.ink, fontSize: 14),
+            decoration: _dec('Where have you been? Where to next?')),
+        const SizedBox(height: 8),
+        Divider(height: 24, color: GoYo.line),
+
+        // 8. Travel interests
+        Row(
+          children: [
+            _label('Travel interests'),
+            const Spacer(),
+            Text('${_interests.length}/$_maxInterests',
+                style: TextStyle(
+                    fontSize: 11.5,
+                    fontWeight: FontWeight.w700,
+                    color: GoYo.textMuted)),
+          ],
+        ),
+        Text('Type an interest and press space or enter to save it.',
+            style: TextStyle(fontSize: 11.5, color: GoYo.textMuted)),
+        const SizedBox(height: 8),
+        Wrap(
+          spacing: 8,
+          runSpacing: 8,
+          children: [
+            ..._interests.map((i) => Chip(
+                  label: Text(i,
+                      style: TextStyle(
+                          fontSize: 11.5,
+                          fontWeight: FontWeight.w700,
+                          color: GoYo.ink)),
+                  backgroundColor: GoYo.teal.withValues(alpha: 0.15),
+                  side: BorderSide.none,
+                  deleteIcon:
+                      Icon(Icons.close_rounded, size: 14, color: GoYo.ink),
+                  onDeleted: () => setState(() => _interests.remove(i)),
+                )),
+            if (_interests.length < _maxInterests)
+              SizedBox(
+                width: 160,
+                child: TextField(
+                  controller: _interestInput,
+                  style: TextStyle(color: GoYo.ink, fontSize: 13),
+                  decoration: _dec('e.g. hiking'),
+                  onChanged: (v) {
+                    if (v.endsWith(' ')) _commitInterest(v);
+                  },
+                  onSubmitted: _commitInterest,
+                ),
+              ),
+          ],
+        ),
+        const SizedBox(height: 8),
+        Divider(height: 24, color: GoYo.line),
+        
+        // --- NEW FIELDS ---
+        
+        // 9. Job Title & Company/Work
+        _label('Job Title'),
+        TextField(
+          controller: _jobTitle,
+          style: TextStyle(color: GoYo.ink, fontSize: 14),
+          decoration: _dec('e.g. Engineer'),
+        ),
+        _visibleCheckbox(_showJobTitle, (v) => setState(() => _showJobTitle = v ?? true)),
+        const SizedBox(height: 8),
+        Divider(height: 24, color: GoYo.line),
+
+        _label('Company / Work'),
+        TextField(
+          controller: _work,
+          style: TextStyle(color: GoYo.ink, fontSize: 14),
+          decoration: _dec('e.g. Google'),
+        ),
+        _visibleCheckbox(_showWork, (v) => setState(() => _showWork = v ?? true)),
+        const SizedBox(height: 8),
+        Divider(height: 24, color: GoYo.line),
+        
+        // 10. Education Level & Ethnicity
+        _label('Education'),
+        DropdownButtonFormField<String>(
+          initialValue: _education,
+          decoration: _dec('Select education'),
+          dropdownColor: GoYo.card,
+          style: TextStyle(color: GoYo.ink, fontSize: 14),
+          onChanged: (v) => setState(() => _education = v),
+          items: ['High school', 'Undergraduate', 'Postgraduate', 'Doctorate', 'Prefer not to say']
+              .map((e) => DropdownMenuItem(value: e, child: Text(e)))
+              .toList(),
+        ),
+        _visibleCheckbox(_showEducation, (v) => setState(() => _showEducation = v ?? true)),
+        const SizedBox(height: 8),
+        Divider(height: 24, color: GoYo.line),
+
+        _label('Ethnicity'),
+        TextField(
+          controller: _ethnicity,
+          style: TextStyle(color: GoYo.ink, fontSize: 14),
+          decoration: _dec('e.g. Mixed'),
+        ),
+        _visibleCheckbox(_showEthnicity, (v) => setState(() => _showEthnicity = v ?? true)),
+        const SizedBox(height: 8),
+        Divider(height: 24, color: GoYo.line),
+        
+        // 11. Diet Preference
+        _label('Diet Preference'),
+        DropdownButtonFormField<String>(
+          initialValue: _diet,
+          decoration: _dec('Select diet preference'),
+          dropdownColor: GoYo.card,
+          style: TextStyle(color: GoYo.ink, fontSize: 14),
+          onChanged: (v) => setState(() => _diet = v),
+          items: ['Vegan', 'Vegetarian', 'Non-vegetarian', 'Halal', 'Kosher', 'Pescatarian', 'Other', 'Prefer not to say']
+              .map((e) => DropdownMenuItem(value: e, child: Text(e)))
+              .toList(),
+        ),
+        _visibleCheckbox(_showDiet, (v) => setState(() => _showDiet = v ?? true)),
+        const SizedBox(height: 8),
+        Divider(height: 24, color: GoYo.line),
+        
+        // 12. Languages Spoken Search Chip Input
+        _label('Languages Spoken'),
+        if (_languages.isNotEmpty) ...[
+          Wrap(
+            spacing: 8,
+            runSpacing: 8,
+            children: _languages.map((l) => Chip(
+              label: Text(l, style: TextStyle(fontSize: 11.5, fontWeight: FontWeight.w700, color: GoYo.ink)),
+              backgroundColor: GoYo.teal.withValues(alpha: 0.15),
+              side: BorderSide.none,
+              deleteIcon: Icon(Icons.close_rounded, size: 14, color: GoYo.ink),
+              onDeleted: () => setState(() => _languages.remove(l)),
+            )).toList(),
+          ),
+          const SizedBox(height: 8),
+        ],
+        TextField(
+          controller: _languageInput,
+          style: TextStyle(color: GoYo.ink, fontSize: 14),
+          decoration: _dec('Search or type languages...'),
+          onChanged: (val) {
+            if (val.endsWith(' ') || val.endsWith(',')) {
+              _commitLanguage(val);
+              return;
+            }
+            final query = val.trim().toLowerCase();
+            setState(() {
+              if (query.isEmpty) {
+                _languageSuggestions = [];
+              } else {
+                _languageSuggestions = _allLanguages
+                    .where((lang) =>
+                        lang.toLowerCase().contains(query) &&
+                        !_languages.contains(lang))
+                    .toList();
+              }
+            });
+          },
+          onSubmitted: _commitLanguage,
+        ),
+        if (_languageSuggestions.isNotEmpty) ...[
+          const SizedBox(height: 8),
+          Container(
+            constraints: const BoxConstraints(maxHeight: 150),
+            decoration: BoxDecoration(
+              color: GoYo.bg,
+              borderRadius: BorderRadius.circular(14),
+              border: Border.all(color: GoYo.line),
+            ),
+            child: ListView(
+              shrinkWrap: true,
+              padding: const EdgeInsets.symmetric(vertical: 4),
+              children: _languageSuggestions.map((lang) => ListTile(
+                dense: true,
+                title: Text(lang, style: TextStyle(color: GoYo.ink, fontWeight: FontWeight.w600)),
+                onTap: () {
+                  setState(() {
+                    _languages.add(lang);
+                    _languageInput.clear();
+                    _languageSuggestions = [];
+                  });
+                },
+              )).toList(),
+            ),
+          ),
+        ],
+        _visibleCheckbox(_showLanguages, (v) => setState(() => _showLanguages = v ?? true)),
+        const SizedBox(height: 8),
+        Divider(height: 24, color: GoYo.line),
+        
+        // 13. Habits (Drinking, Smoking, Drugs)
+        _label('Drinking'),
+        DropdownButtonFormField<String>(
+          initialValue: _drinking,
+          decoration: _dec('Drinking'),
+          dropdownColor: GoYo.card,
+          style: TextStyle(color: GoYo.ink, fontSize: 14),
+          onChanged: (v) => setState(() => _drinking = v ?? 'Prefer not to say'),
+          items: ['Never', 'Socially', 'Regularly', 'Prefer not to say']
+              .map((e) => DropdownMenuItem(value: e, child: Text(e)))
+              .toList(),
+        ),
+        _visibleCheckbox(_showDrinking, (v) => setState(() => _showDrinking = v ?? true)),
+        const SizedBox(height: 8),
+        Divider(height: 24, color: GoYo.line),
+
+        _label('Smoking'),
+        DropdownButtonFormField<String>(
+          initialValue: _smoking,
+          decoration: _dec('Smoking'),
+          dropdownColor: GoYo.card,
+          style: TextStyle(color: GoYo.ink, fontSize: 14),
+          onChanged: (v) => setState(() => _smoking = v ?? 'Prefer not to say'),
+          items: ['Never', 'Socially', 'Regularly', 'Prefer not to say']
+              .map((e) => DropdownMenuItem(value: e, child: Text(e)))
+              .toList(),
+        ),
+        _visibleCheckbox(_showSmoking, (v) => setState(() => _showSmoking = v ?? true)),
+        const SizedBox(height: 8),
+        Divider(height: 24, color: GoYo.line),
+
+        _label('Drugs'),
+        DropdownButtonFormField<String>(
+          initialValue: _drugs,
+          decoration: _dec('Drugs'),
+          dropdownColor: GoYo.card,
+          style: TextStyle(color: GoYo.ink, fontSize: 14),
+          onChanged: (v) => setState(() => _drugs = v ?? 'Prefer not to say'),
+          items: ['Never', 'Socially', 'Regularly', 'Prefer not to say']
+              .map((e) => DropdownMenuItem(value: e, child: Text(e)))
+              .toList(),
+        ),
+        _visibleCheckbox(_showDrugs, (v) => setState(() => _showDrugs = v ?? true)),
+        
+        const SizedBox(height: 24),
+        FilledButton.icon(
+          onPressed: _saving ? null : _save,
+          icon: _saving
+              ? const SizedBox(
+                  width: 16,
+                  height: 16,
+                  child: CircularProgressIndicator(
+                      strokeWidth: 2, color: GoYo.navy))
+              : const Icon(Icons.check_rounded, size: 18),
+          style: FilledButton.styleFrom(
+            backgroundColor: GoYo.teal,
+            foregroundColor: GoYo.navy,
+            padding: const EdgeInsets.symmetric(vertical: 14),
+            shape:
+                RoundedRectangleBorder(borderRadius: BorderRadius.circular(14)),
+          ),
+          label: Text(_saved == null ? 'Create profile' : 'Save changes',
+              style:
+                  const TextStyle(fontWeight: FontWeight.w800, fontSize: 14.5)),
+        ),
+      ],
+    );
+  }
+
+  Widget _mainImageSlot(String? url) {
+    return GestureDetector(
+      onTap: _uploadingMain ? null : _pickMainImage,
+      child: Column(
+        children: [
+          Container(
+            height: 110,
+            decoration: BoxDecoration(
+              color: GoYo.bg,
+              borderRadius: BorderRadius.circular(14),
+              border: Border.all(
+                  color: url == null || url.isEmpty ? GoYo.amber : GoYo.line,
+                  width: url == null || url.isEmpty ? 1.5 : 1),
+              image: url != null && url.isNotEmpty
+                  ? DecorationImage(
+                      image: NetworkImage('${ApiConfig.baseUrl}$url'),
+                      fit: BoxFit.cover)
+                  : null,
+            ),
+            child: _uploadingMain
+                ? const Center(
+                    child: SizedBox(
+                        width: 18,
+                        height: 18,
+                        child: CircularProgressIndicator(
+                            strokeWidth: 2, color: GoYo.tealDark)))
+                : (url == null || url.isEmpty
+                    ? Center(
+                        child: Icon(Icons.add_a_photo_rounded,
+                            size: 22, color: GoYo.textMuted))
+                    : null),
+          ),
+          const SizedBox(height: 4),
+          Text('Main · face required',
+              style: TextStyle(
+                  fontSize: 11,
+                  fontWeight: FontWeight.w700,
+                  color: GoYo.textMuted)),
+        ],
+      ),
+    );
+  }
+
+  /// Read-only: the account picture from the Profile page. Never uploaded
+  /// here — "no image" simply stays empty until they set one there.
+  Widget _dpPreviewSlot() {
+    final dp = _dpUrl;
+    final resolved =
+        dp == null || dp.isEmpty ? null : (dp.startsWith('http') ? dp : '${ApiConfig.baseUrl}$dp');
+    return Column(
+      children: [
+        Container(
+          height: 110,
+          decoration: BoxDecoration(
+            color: GoYo.bg,
+            borderRadius: BorderRadius.circular(14),
+            border: Border.all(color: GoYo.line),
+            image: resolved != null
+                ? DecorationImage(
+                    image: NetworkImage(resolved), fit: BoxFit.cover)
+                : null,
+          ),
+          child: resolved == null
+              ? Center(
+                  child: Text('No image',
+                      style: TextStyle(
+                          fontSize: 11.5,
+                          fontWeight: FontWeight.w600,
+                          color: GoYo.textMuted)))
+              : null,
+        ),
+        const SizedBox(height: 4),
+        Text('Profile picture',
+            style: TextStyle(
+                fontSize: 11,
+                fontWeight: FontWeight.w700,
+                color: GoYo.textMuted)),
+      ],
+    );
+  }
+}
+
+// ═══════════════════════════════════════════════════════════════════════════
+// Discover — high-velocity swipe deck with radius/age/gender filters
+// ═══════════════════════════════════════════════════════════════════════════
+class _DiscoverView extends StatefulWidget {
+  final String email;
+  final VoidCallback onMatchChat;
+
+  const _DiscoverView({required this.email, required this.onMatchChat});
+
+  @override
+  State<_DiscoverView> createState() => _DiscoverViewState();
+}
+
+class _DiscoverViewState extends State<_DiscoverView> {
+  List<Map<String, dynamic>> _profiles = [];
+  int _index = 0;
+  bool _loading = true;
+
+  Offset _drag = Offset.zero;
+  int _fling = 0; // -1 flying left, 1 flying right
+  String _flingAction = ''; // pass | like | star (drives the stamp)
+  bool _resolving = false;
+
+  /// Profiles passed this session, newest last — fuels the Undo button.
+  final List<Map<String, dynamic>> _passedHistory = [];
+
+  double _radiusKm = 100;
+  RangeValues _ageRange = const RangeValues(18, 80);
+  String _gender = 'any';
+
+  static const _swipeVelocity = 900.0; // px/s — the "high-velocity" trigger
+  static const _swipeDistance = 130.0;
+
+  @override
+  void initState() {
+    super.initState();
+    _loadFiltersAndFetch();
+  }
+
+  Future<void> _loadFiltersAndFetch() async {
+    final prefs = await SharedPreferences.getInstance();
+    _radiusKm = prefs.getDouble('connect_radius_km') ?? 100;
+    _ageRange = RangeValues(
+      (prefs.getInt('connect_min_age') ?? 18).toDouble(),
+      (prefs.getInt('connect_max_age') ?? 80).toDouble(),
+    );
+    _gender = prefs.getString('connect_gender') ?? 'any';
+    await _fetch();
+  }
+
+  Future<void> _fetch({bool recyclePassed = false}) async {
+    setState(() => _loading = true);
+    try {
+      final res = await http.get(Uri.parse(
+          '${ApiConfig.baseUrl}/api/connect/discover?email=${Uri.encodeComponent(widget.email)}'
+          '&radius_km=$_radiusKm&min_age=${_ageRange.start.round()}&max_age=${_ageRange.end.round()}'
+          '&gender=$_gender&limit=30&recycle_passed=$recyclePassed'));
+      if (res.statusCode == 200 && mounted) {
+        final body = jsonDecode(res.body);
+        setState(() {
+          _profiles = (body['profiles'] as List)
+              .map((e) => Map<String, dynamic>.from(e))
+              .toList();
+          _index = 0;
+          _drag = Offset.zero;
+          _fling = 0;
+        });
+      }
+    } catch (_) {
+    } finally {
+      if (mounted) setState(() => _loading = false);
+    }
+  }
+
+  Map<String, dynamic>? get _top =>
+      _index < _profiles.length ? _profiles[_index] : null;
+
+  /// Left = pass (next user), right = connect; star is a priority like that
+  /// also surfaces you at the top of their deck.
+  Future<void> _resolve(String action) async {
+    final target = _top;
+    if (target == null || _resolving) return;
+    _resolving = true;
+    setState(() {
+      _fling = action == 'pass' ? -1 : 1;
+      _flingAction = action;
+    });
+
+    Map<String, dynamic>? swipeResult;
+    try {
+      final res = await http.post(
+        Uri.parse('${ApiConfig.baseUrl}/api/connect/swipe'),
+        headers: {'Content-Type': 'application/json'},
+        body: jsonEncode({
+          'swiper_email': widget.email,
+          'target_email': target['email'],
+          'action': action,
+        }),
+      );
+      if (res.statusCode == 200) {
+        swipeResult = Map<String, dynamic>.from(jsonDecode(res.body));
+      }
+    } catch (_) {}
+
+    await Future.delayed(const Duration(milliseconds: 230));
+    if (!mounted) return;
+    setState(() {
+      if (action == 'pass') _passedHistory.add(target);
+      _index++;
+      _drag = Offset.zero;
+      _fling = 0;
+      _flingAction = '';
+    });
+    _resolving = false;
+
+    // Mutual opt-in confirmed server-side → celebrate.
+    if (action != 'pass' && swipeResult?['matched'] == true) {
+      _showLocalMatch(Map<String, dynamic>.from(swipeResult!['other'] ?? {}));
+    }
+  }
+
+  /// Take back the most recent pass — the profile returns to the deck.
+  Future<void> _undoPass() async {
+    if (_passedHistory.isEmpty) {
+      ScaffoldMessenger.of(context).showSnackBar(const SnackBar(
+          content: Text('Nothing to undo — you haven\'t passed anyone yet.')));
+      return;
+    }
+    final last = _passedHistory.removeLast();
+    try {
+      final res = await http.post(
+        Uri.parse('${ApiConfig.baseUrl}/api/connect/swipe/undo'),
+        headers: {'Content-Type': 'application/json'},
+        body: jsonEncode({
+          'swiper_email': widget.email,
+          'target_email': last['email'],
+        }),
+      );
+      if (!mounted) return;
+      if (res.statusCode == 200) {
+        setState(() {
+          _profiles.insert(_index.clamp(0, _profiles.length), last);
+          _drag = Offset.zero;
+        });
+        ScaffoldMessenger.of(context).showSnackBar(SnackBar(
+            content:
+                Text('${last['first_name'] ?? 'Profile'} is back in your deck.')));
+      }
+    } catch (e) {
+      if (mounted) {
+        ScaffoldMessenger.of(context)
+            .showSnackBar(SnackBar(content: Text('Undo failed: $e')));
+      }
+    }
+  }
+
+  /// One short hello (≤30 words) without connecting.
+  void _showIntroSheet() {
+    final target = _top;
+    if (target == null) return;
+    final controller = TextEditingController();
+    bool sending = false;
+
+    showModalBottomSheet(
+      context: context,
+      backgroundColor: GoYo.card,
+      isScrollControlled: true,
+      shape: const RoundedRectangleBorder(
+          borderRadius: BorderRadius.vertical(top: Radius.circular(24))),
+      builder: (ctx) => StatefulBuilder(
+        builder: (ctx, setSheet) {
+          final words = controller.text.trim().isEmpty
+              ? 0
+              : controller.text.trim().split(RegExp(r'\s+')).length;
+          final over = words > 30;
+          return Padding(
+            padding: EdgeInsets.fromLTRB(
+                24, 18, 24, 24 + MediaQuery.of(ctx).viewInsets.bottom),
+            child: Column(
+              mainAxisSize: MainAxisSize.min,
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                Row(
+                  children: [
+                    Icon(Icons.waving_hand_rounded,
+                        size: 18, color: GoYo.amber),
+                    const SizedBox(width: 8),
+                    Expanded(
+                      child: Text(
+                        'Say hi to ${target['first_name'] ?? 'them'}',
+                        style: GoogleFonts.inter(
+                            fontSize: 17,
+                            fontWeight: FontWeight.w800,
+                            color: GoYo.ink),
+                      ),
+                    ),
+                    Text(
+                      '$words/30',
+                      style: TextStyle(
+                        fontSize: 12,
+                        fontWeight: FontWeight.w800,
+                        color: over ? GoYo.danger : GoYo.textMuted,
+                      ),
+                    ),
+                  ],
+                ),
+                const SizedBox(height: 4),
+                Text(
+                  'One short message, no connection needed — max 30 words.',
+                  style: TextStyle(fontSize: 12, color: GoYo.textMuted),
+                ),
+                const SizedBox(height: 12),
+                TextField(
+                  controller: controller,
+                  autofocus: true,
+                  minLines: 2,
+                  maxLines: 4,
+                  onChanged: (_) => setSheet(() {}),
+                  style: TextStyle(fontSize: 14, color: GoYo.ink),
+                  decoration: InputDecoration(
+                    hintText: 'e.g. Your Kyoto photos are amazing — any tips?',
+                    hintStyle: TextStyle(fontSize: 13, color: GoYo.textMuted),
+                    filled: true,
+                    fillColor: GoYo.bg,
+                    border: OutlineInputBorder(
+                      borderRadius: BorderRadius.circular(14),
+                      borderSide: BorderSide.none,
+                    ),
+                  ),
+                ),
+                const SizedBox(height: 14),
+                SizedBox(
+                  width: double.infinity,
+                  child: FilledButton.icon(
+                    onPressed: words == 0 || over || sending
+                        ? null
+                        : () async {
+                            setSheet(() => sending = true);
+                            try {
+                              final res = await http.post(
+                                Uri.parse(
+                                    '${ApiConfig.baseUrl}/api/connect/intro'),
+                                headers: {
+                                  'Content-Type': 'application/json'
+                                },
+                                body: jsonEncode({
+                                  'sender_email': widget.email,
+                                  'target_email': target['email'],
+                                  'text': controller.text.trim(),
+                                }),
+                              );
+                              if (!ctx.mounted) return;
+                              if (res.statusCode == 200) {
+                                Navigator.pop(ctx);
+                                if (mounted) {
+                                  ScaffoldMessenger.of(context).showSnackBar(
+                                      SnackBar(
+                                          content: Text(
+                                              'Message sent to ${target['first_name'] ?? 'them'}!')));
+                                }
+                              } else {
+                                String detail = res.body;
+                                try {
+                                  detail = jsonDecode(res.body)['detail'] ??
+                                      res.body;
+                                } catch (_) {}
+                                setSheet(() => sending = false);
+                                ScaffoldMessenger.of(ctx).showSnackBar(
+                                    SnackBar(content: Text(detail)));
+                              }
+                            } catch (e) {
+                              if (ctx.mounted) {
+                                setSheet(() => sending = false);
+                                ScaffoldMessenger.of(ctx).showSnackBar(
+                                    SnackBar(
+                                        content: Text('Send failed: $e')));
+                              }
+                            }
+                          },
+                    icon: sending
+                        ? const SizedBox(
+                            width: 15,
+                            height: 15,
+                            child: CircularProgressIndicator(
+                                strokeWidth: 2, color: GoYo.navy))
+                        : const Icon(Icons.send_rounded, size: 17),
+                    style: FilledButton.styleFrom(
+                      backgroundColor: GoYo.teal,
+                      foregroundColor: GoYo.navy,
+                      padding: const EdgeInsets.symmetric(vertical: 13),
+                      shape: RoundedRectangleBorder(
+                          borderRadius: BorderRadius.circular(14)),
+                    ),
+                    label: const Text('Send message',
+                        style: TextStyle(fontWeight: FontWeight.w800)),
+                  ),
+                ),
+              ],
+            ),
+          );
+        },
+      ),
+    );
+  }
+
+  void _showLocalMatch(Map<String, dynamic> other) {
+    final img = (other['images'] ?? {})['main'] as String?;
+    showDialog(
+      context: context,
+      builder: (ctx) => AlertDialog(
+        backgroundColor: GoYo.card,
+        shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(24)),
+        content: Column(
+          mainAxisSize: MainAxisSize.min,
+          children: [
+            const Icon(Icons.celebration_rounded, size: 40, color: GoYo.amber),
+            const SizedBox(height: 10),
+            Text("It's a match!",
+                style: GoogleFonts.inter(
+                    fontSize: 20, fontWeight: FontWeight.w900, color: GoYo.ink)),
+            const SizedBox(height: 6),
+            Text(
+              '${other['display_name'] ?? 'They'} liked you back. Start planning together!',
+              textAlign: TextAlign.center,
+              style: TextStyle(fontSize: 13, color: GoYo.textMuted),
+            ),
+            const SizedBox(height: 14),
+            CircleAvatar(
+              radius: 42,
+              backgroundColor: GoYo.bg,
+              backgroundImage: img != null && img.isNotEmpty
+                  ? NetworkImage('${ApiConfig.baseUrl}$img')
+                  : null,
+              child: img == null || img.isEmpty
+                  ? Icon(Icons.person_rounded, size: 42, color: GoYo.textMuted)
+                  : null,
+            ),
+          ],
+        ),
+        actions: [
+          TextButton(
+            onPressed: () => Navigator.pop(ctx),
+            child:
+                Text('Keep swiping', style: TextStyle(color: GoYo.textMuted)),
+          ),
+          FilledButton(
+            style: FilledButton.styleFrom(
+                backgroundColor: GoYo.teal, foregroundColor: GoYo.navy),
+            onPressed: () {
+              Navigator.pop(ctx);
+              widget.onMatchChat();
+            },
+            child: const Text('Say hi',
+                style: TextStyle(fontWeight: FontWeight.w800)),
+          ),
+        ],
+      ),
+    );
+  }
+
+  Future<void> _reportTop() async {
+    final target = _top;
+    if (target == null) return;
+    final reason = await showModalBottomSheet<String>(
+      context: context,
+      backgroundColor: GoYo.card,
+      shape: const RoundedRectangleBorder(
+          borderRadius: BorderRadius.vertical(top: Radius.circular(24))),
+      builder: (ctx) => SafeArea(
+        child: Column(
+          mainAxisSize: MainAxisSize.min,
+          children: [
+            Padding(
+              padding: const EdgeInsets.all(16),
+              child: Text('Report ${target['display_name']}',
+                  style: GoogleFonts.inter(
+                      fontSize: 16,
+                      fontWeight: FontWeight.w800,
+                      color: GoYo.ink)),
+            ),
+            for (final r in [
+              'Scam or fake profile',
+              'Inappropriate content',
+              'Harassment',
+              'Other'
+            ])
+              ListTile(
+                leading: Icon(Icons.flag_rounded, size: 19, color: GoYo.danger),
+                title: Text(r,
+                    style: TextStyle(fontSize: 14, color: GoYo.ink)),
+                onTap: () => Navigator.pop(ctx, r),
+              ),
+            const SizedBox(height: 8),
+          ],
+        ),
+      ),
+    );
+    if (reason == null || !mounted) return;
+    try {
+      await http.post(
+        Uri.parse('${ApiConfig.baseUrl}/api/connect/report'),
+        headers: {'Content-Type': 'application/json'},
+        body: jsonEncode({
+          'reporter_email': widget.email,
+          'reported_email': target['email'],
+          'reason': reason,
+        }),
+      );
+    } catch (_) {}
+    if (!mounted) return;
+    ScaffoldMessenger.of(context).showSnackBar(const SnackBar(
+        content: Text('Report received — thanks for keeping GoYo safe.')));
+    // Reported profiles never reappear; skip past without a "pass" swipe.
+    setState(() {
+      _index++;
+      _drag = Offset.zero;
+    });
+  }
+
+  Future<void> _openFilters() async {
+    double radius = _radiusKm;
+    RangeValues ages = _ageRange;
+    String gender = _gender;
+    final applied = await showModalBottomSheet<bool>(
+      context: context,
+      backgroundColor: GoYo.card,
+      isScrollControlled: true,
+      shape: const RoundedRectangleBorder(
+          borderRadius: BorderRadius.vertical(top: Radius.circular(24))),
+      builder: (ctx) => StatefulBuilder(
+        builder: (ctx, setSheet) => SafeArea(
+          child: Padding(
+            padding: const EdgeInsets.fromLTRB(24, 18, 24, 24),
+            child: Column(
+              mainAxisSize: MainAxisSize.min,
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                Text('Discovery filters',
+                    style: GoogleFonts.inter(
+                        fontSize: 17,
+                        fontWeight: FontWeight.w800,
+                        color: GoYo.ink)),
+                const SizedBox(height: 16),
+                Text('Distance · ${radius.round()} km',
+                    style: TextStyle(
+                        fontSize: 13,
+                        fontWeight: FontWeight.w700,
+                        color: GoYo.ink)),
+                Slider(
+                  value: radius,
+                  min: 5,
+                  max: 500,
+                  activeColor: GoYo.tealDark,
+                  onChanged: (v) => setSheet(() => radius = v),
+                ),
+                Text(
+                    'Age · ${ages.start.round()}–${ages.end.round()}',
+                    style: TextStyle(
+                        fontSize: 13,
+                        fontWeight: FontWeight.w700,
+                        color: GoYo.ink)),
+                RangeSlider(
+                  values: ages,
+                  min: 18,
+                  max: 100,
+                  activeColor: GoYo.tealDark,
+                  onChanged: (v) => setSheet(() => ages = v),
+                ),
+                Text('Show me',
+                    style: TextStyle(
+                        fontSize: 13,
+                        fontWeight: FontWeight.w700,
+                        color: GoYo.ink)),
+                const SizedBox(height: 8),
+                Wrap(
+                  spacing: 8,
+                  children: [
+                    for (final g in ['any', 'male', 'female', 'other'])
+                      ChoiceChip(
+                        label: Text(g[0].toUpperCase() + g.substring(1)),
+                        selected: gender == g,
+                        selectedColor: GoYo.navy,
+                        backgroundColor: GoYo.bg,
+                        labelStyle: TextStyle(
+                            fontSize: 12,
+                            fontWeight: FontWeight.w700,
+                            color: gender == g ? Colors.white : GoYo.textMuted),
+                        onSelected: (_) => setSheet(() => gender = g),
+                      ),
+                  ],
+                ),
+                const SizedBox(height: 18),
+                SizedBox(
+                  width: double.infinity,
+                  child: FilledButton(
+                    style: FilledButton.styleFrom(
+                        backgroundColor: GoYo.teal,
+                        foregroundColor: GoYo.navy,
+                        padding: const EdgeInsets.symmetric(vertical: 13),
+                        shape: RoundedRectangleBorder(
+                            borderRadius: BorderRadius.circular(14))),
+                    onPressed: () {
+                      _radiusKm = radius;
+                      _ageRange = ages;
+                      _gender = gender;
+                      Navigator.pop(ctx, true);
+                    },
+                    child: const Text('Apply filters',
+                        style: TextStyle(fontWeight: FontWeight.w800)),
+                  ),
+                ),
+              ],
+            ),
+          ),
+        ),
+      ),
+    );
+    if (applied == true) {
+      final prefs = await SharedPreferences.getInstance();
+      await prefs.setDouble('connect_radius_km', _radiusKm);
+      await prefs.setInt('connect_min_age', _ageRange.start.round());
+      await prefs.setInt('connect_max_age', _ageRange.end.round());
+      await prefs.setString('connect_gender', _gender);
+      await _fetch();
+    }
+  }
+
+  /// Info block sits just above the bottom action circles (which sit above
+  /// the floating nav bar). Kept low so the photo has room to breathe.
+  static const double _cardBottomInset = 104;
+
+  @override
+  Widget build(BuildContext context) {
+    // How far the card is dragged right (like) or left (pass), 0→1 over the
+    // swipe threshold — drives the heart/pass buttons lighting up in step.
+    final dx = _drag.dx + _fling * 500.0;
+    final likeIntensity = (dx / _swipeDistance).clamp(0.0, 1.0);
+    final passIntensity = (-dx / _swipeDistance).clamp(0.0, 1.0);
+
+    return Stack(
+      children: [
+        // The card owns the whole page, edge to edge and down to the bottom.
+        Positioned.fill(
+          child: _loading
+              ? const Center(
+                  child: CircularProgressIndicator(color: GoYo.tealDark))
+              : _top == null
+                  ? _emptyDeck()
+                  : Stack(
+                      children: [
+                        if (_index + 1 < _profiles.length)
+                          Positioned.fill(
+                            child: _ProfileCard(
+                              profile: _profiles[_index + 1],
+                              onReport: null,
+                              bottomInset: _cardBottomInset,
+                              borderRadius: const BorderRadius.vertical(
+                                  top: Radius.circular(24)),
+                            ),
+                          ),
+                        Positioned.fill(child: _buildTopCard()),
+                      ],
+                    ),
+        ),
+        // Slim utility strip stays up top.
+        if (_top != null && !_loading)
+          Positioned(
+            top: 10,
+            left: 0,
+            right: 0,
+            child: _glassUtilityStrip(),
+          ),
+        // Reference-style action circles along the bottom of the card:
+        // undo · pass · star · connect · message. The pass and connect
+        // circles "light up" as the card is dragged left/right so the
+        // gesture and the buttons read as the same action.
+        if (_top != null && !_loading)
+          Positioned(
+            bottom: 22,
+            left: 0,
+            right: 0,
+            child: Padding(
+              padding: const EdgeInsets.symmetric(horizontal: 22),
+              child: Row(
+                mainAxisAlignment: MainAxisAlignment.spaceBetween,
+                children: [
+                  _glassAction(Icons.replay_rounded, Colors.white70,
+                      _undoPass,
+                      tooltip: 'Undo last pass'),
+                  _glassAction(Icons.close_rounded, Colors.white,
+                      () => _resolve('pass'),
+                      big: true, tooltip: 'Pass',
+                      highlight: passIntensity,
+                      highlightColor: GoYo.danger),
+                  _glassAction(Icons.star_rounded, const Color(0xFF8FB8FF),
+                      () => _resolve('star'),
+                      tooltip: 'Priority star'),
+                  _glassAction(Icons.favorite_rounded,
+                      const Color(0xFFFF4E5B), () => _resolve('like'),
+                      big: true, tooltip: 'Connect',
+                      highlight: likeIntensity),
+                  _glassAction(Icons.send_rounded, const Color(0xFF7EC8F8),
+                      _showIntroSheet,
+                      tooltip: 'Send a message (30 words)'),
+                ],
+              ),
+            ),
+          ),
+      ],
+    );
+  }
+
+  /// Dark frosted circle, straight from the reference design.
+  ///
+  /// [highlight] (0→1) lights the circle up: the fill and rim take on
+  /// [highlightColor] (defaults to [color]), the icon turns white and the
+  /// button gains a coloured glow + a slight bump in scale. Used to mirror
+  /// the swipe gesture on the pass/connect buttons.
+  Widget _glassAction(IconData icon, Color color, VoidCallback onTap,
+      {bool big = false,
+      String? tooltip,
+      double highlight = 0.0,
+      Color? highlightColor}) {
+    final size = big ? 62.0 : 52.0;
+    final hc = highlightColor ?? color;
+    final fill = Color.lerp(
+        Colors.black.withValues(alpha: 0.45), hc, highlight * 0.9)!;
+    final iconColor = Color.lerp(color, Colors.white, highlight)!;
+    return Tooltip(
+      message: tooltip ?? '',
+      child: GestureDetector(
+        onTap: onTap,
+        child: AnimatedScale(
+          scale: 1.0 + 0.14 * highlight,
+          duration: const Duration(milliseconds: 120),
+          curve: Curves.easeOut,
+          child: ClipOval(
+            child: BackdropFilter(
+              filter: ImageFilter.blur(sigmaX: 12, sigmaY: 12),
+              child: Container(
+                width: size,
+                height: size,
+                decoration: BoxDecoration(
+                  color: fill,
+                  shape: BoxShape.circle,
+                  border: Border.all(
+                    color: Color.lerp(
+                        Colors.white.withValues(alpha: 0.14), hc, highlight)!,
+                    width: 1 + highlight,
+                  ),
+                  boxShadow: highlight > 0
+                      ? [
+                          BoxShadow(
+                            color: hc.withValues(alpha: 0.55 * highlight),
+                            blurRadius: 18 * highlight,
+                            spreadRadius: 1.5 * highlight,
+                          ),
+                        ]
+                      : null,
+                ),
+                child: Icon(icon, size: big ? 30 : 22, color: iconColor),
+              ),
+            ),
+          ),
+        ),
+      ),
+    );
+  }
+
+  /// Deck counter + refresh + filters in a slim frosted strip.
+  Widget _glassUtilityStrip() {
+    return Center(
+      child: ClipRRect(
+        borderRadius: BorderRadius.circular(999),
+        child: BackdropFilter(
+          filter: ImageFilter.blur(sigmaX: 14, sigmaY: 14),
+          child: Container(
+            padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 4),
+            decoration: BoxDecoration(
+              color: (GoYo.dark ? const Color(0xFF161B28) : Colors.white)
+                  .withValues(alpha: 0.38),
+              borderRadius: BorderRadius.circular(999),
+              border: Border.all(
+                color:
+                    Colors.white.withValues(alpha: GoYo.dark ? 0.12 : 0.55),
+              ),
+            ),
+            child: Row(
+              mainAxisSize: MainAxisSize.min,
+              children: [
+                Text(
+                  '${_profiles.length - _index} nearby',
+                  style: TextStyle(
+                      fontSize: 11,
+                      fontWeight: FontWeight.w800,
+                      color: GoYo.ink),
+                ),
+                const SizedBox(width: 4),
+                IconButton(
+                  visualDensity: VisualDensity.compact,
+                  onPressed: _fetch,
+                  icon: Icon(Icons.refresh_rounded,
+                      size: 16, color: GoYo.textMuted),
+                ),
+                IconButton(
+                  visualDensity: VisualDensity.compact,
+                  onPressed: _openFilters,
+                  icon: Icon(Icons.tune_rounded,
+                      size: 16, color: GoYo.tealDark),
+                ),
+                IconButton(
+                  visualDensity: VisualDensity.compact,
+                  onPressed: _reportTop,
+                  icon: Icon(Icons.flag_rounded,
+                      size: 16, color: GoYo.danger),
+                ),
+              ],
+            ),
+          ),
+        ),
+      ),
+    );
+  }
+
+  Widget _buildTopCard() {
+    final dx = _drag.dx + _fling * 500.0;
+    final likeOpacity = (dx / _swipeDistance).clamp(0.0, 1.0);
+    final passOpacity = (-dx / _swipeDistance).clamp(0.0, 1.0);
+
+    return GestureDetector(
+      onPanUpdate: (d) {
+        if (_fling != 0) return;
+        setState(() => _drag += d.delta);
+      },
+      onPanEnd: (d) {
+        if (_fling != 0) return;
+        final vx = d.velocity.pixelsPerSecond.dx;
+        if (vx > _swipeVelocity || _drag.dx > _swipeDistance) {
+          _resolve('like'); // right = connect / friend request
+        } else if (vx < -_swipeVelocity || _drag.dx < -_swipeDistance) {
+          _resolve('pass'); // left = next user
+        } else {
+          setState(() => _drag = Offset.zero);
+        }
+      },
+      child: AnimatedContainer(
+        duration: _fling != 0
+            ? const Duration(milliseconds: 220)
+            : Duration.zero,
+        curve: Curves.easeOut,
+        transform: Matrix4.identity()
+          ..translateByDouble(dx, _drag.dy * 0.25, 0, 1)
+          ..rotateZ(dx * 0.0009),
+        transformAlignment: Alignment.center,
+        child: Stack(
+          children: [
+            Positioned.fill(
+              // Report lives in the glass utility strip now.
+              child: _ProfileCard(
+                profile: _top!,
+                onReport: null,
+                bottomInset: _cardBottomInset,
+                borderRadius:
+                    const BorderRadius.vertical(top: Radius.circular(24)),
+              ),
+            ),
+            // Swipe stamps (below the slim utility strip)
+            Positioned(
+              top: 70,
+              left: 22,
+              child: Opacity(
+                opacity: likeOpacity,
+                child: _flingAction == 'star'
+                    ? _stamp('STAR', GoYo.amber)
+                    : _stamp('CONNECT', GoYo.tealDark),
+              ),
+            ),
+            Positioned(
+              top: 70,
+              right: 22,
+              child: Opacity(
+                opacity: passOpacity,
+                child: _stamp('PASS', GoYo.danger),
+              ),
+            ),
+          ],
+        ),
+      ),
+    );
+  }
+
+  Widget _stamp(String text, Color color) => Transform.rotate(
+        angle: text == 'CONNECT' ? -0.3 : 0.3,
+        child: Container(
+          padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 6),
+          decoration: BoxDecoration(
+            border: Border.all(color: color, width: 3),
+            borderRadius: BorderRadius.circular(8),
+          ),
+          child: Text(text,
+              style: TextStyle(
+                  fontSize: 22, fontWeight: FontWeight.w900, color: color)),
+        ),
+      );
+
+  Widget _emptyDeck() {
+    return Center(
+      child: Column(
+        mainAxisAlignment: MainAxisAlignment.center,
+        children: [
+          Icon(Icons.travel_explore_rounded, size: 44, color: GoYo.textMuted),
+          const SizedBox(height: 12),
+          Text('No more travellers right now',
+              style: GoogleFonts.inter(
+                  fontSize: 16, fontWeight: FontWeight.w800, color: GoYo.ink)),
+          const SizedBox(height: 4),
+          Text(
+              'Refresh to see profiles you passed on,\nor widen your filters to meet more people.',
+              textAlign: TextAlign.center,
+              style: TextStyle(fontSize: 12.5, color: GoYo.textMuted)),
+          const SizedBox(height: 14),
+          FilledButton.icon(
+            onPressed: () => _fetch(recyclePassed: true),
+            style: FilledButton.styleFrom(
+              backgroundColor: GoYo.teal,
+              foregroundColor: GoYo.navy,
+              shape: RoundedRectangleBorder(
+                  borderRadius: BorderRadius.circular(12)),
+              padding:
+                  const EdgeInsets.symmetric(horizontal: 18, vertical: 11),
+            ),
+            icon: const Icon(Icons.replay_rounded, size: 17),
+            label: const Text('Refresh — show passed profiles',
+                style: TextStyle(fontWeight: FontWeight.w800)),
+          ),
+          const SizedBox(height: 8),
+          OutlinedButton.icon(
+            onPressed: _openFilters,
+            style: OutlinedButton.styleFrom(
+              foregroundColor: GoYo.ink,
+              side: BorderSide(color: GoYo.line, width: 1.5),
+              shape: RoundedRectangleBorder(
+                  borderRadius: BorderRadius.circular(12)),
+            ),
+            icon: const Icon(Icons.tune_rounded, size: 17),
+            label: const Text('Adjust filters',
+                style: TextStyle(fontWeight: FontWeight.w700)),
+          ),
+        ],
+      ),
+    );
+  }
+}
+
+class _ProfileCard extends StatelessWidget {
+  final Map<String, dynamic> profile;
+  final VoidCallback? onReport;
+
+  /// Space reserved below the info block — the discover deck lifts it above
+  /// the bottom action buttons and the floating nav bar.
+  final double bottomInset;
+  final BorderRadius? borderRadius;
+
+  const _ProfileCard({
+    required this.profile,
+    required this.onReport,
+    this.bottomInset = 16,
+    this.borderRadius,
+  });
+
+  @override
+  Widget build(BuildContext context) {
+    final images = Map<String, dynamic>.from(profile['images'] ?? {});
+    final main = images['main'] as String?;
+    final interests = (profile['interests'] as List? ?? []).cast<String>();
+
+    String? jobWork;
+    final jobTitle = profile['job_title']?.toString();
+    final work = profile['work']?.toString();
+    if (jobTitle != null && jobTitle.isNotEmpty && work != null && work.isNotEmpty) {
+      jobWork = "$jobTitle at $work";
+    } else if (jobTitle != null && jobTitle.isNotEmpty) {
+      jobWork = jobTitle;
+    } else if (work != null && work.isNotEmpty) {
+      jobWork = work;
+    }
+
+    return Container(
+      clipBehavior: Clip.antiAlias,
+      decoration: BoxDecoration(
+        color: GoYo.card,
+        borderRadius: borderRadius ?? BorderRadius.circular(26),
+        border: Border.all(color: GoYo.line),
+        boxShadow: GoYo.softShadow,
+      ),
+      child: Stack(
+        fit: StackFit.expand,
+        children: [
+          main != null && main.isNotEmpty
+              ? Image.network('${ApiConfig.baseUrl}$main',
+                  fit: BoxFit.cover,
+                  errorBuilder: (_, _, _) => _placeholder())
+              : _placeholder(),
+          // Legibility gradient
+          Positioned.fill(
+            child: DecoratedBox(
+              decoration: BoxDecoration(
+                gradient: LinearGradient(
+                  begin: Alignment.center,
+                  end: Alignment.bottomCenter,
+                  colors: [
+                    Colors.transparent,
+                    Colors.black.withValues(alpha: 0.75),
+                  ],
+                ),
+              ),
+            ),
+          ),
+          if (onReport != null)
+            Positioned(
+              top: 12,
+              right: 12,
+              child: GestureDetector(
+                onTap: onReport,
+                child: Container(
+                  padding: const EdgeInsets.all(8),
+                  decoration: BoxDecoration(
+                    color: Colors.black.withValues(alpha: 0.35),
+                    shape: BoxShape.circle,
+                  ),
+                  child: const Icon(Icons.flag_rounded,
+                      size: 17, color: Colors.white),
+                ),
+              ),
+            ),
+          Positioned(
+            left: 18,
+            right: 18,
+            bottom: bottomInset,
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                // Priority star: they boosted themselves to the top of
+                // your deck — show them you know.
+                if (profile['starred_you'] == true)
+                  Container(
+                    margin: const EdgeInsets.only(bottom: 8),
+                    padding: const EdgeInsets.symmetric(
+                        horizontal: 10, vertical: 5),
+                    decoration: BoxDecoration(
+                      color: GoYo.amber.withValues(alpha: 0.9),
+                      borderRadius: BorderRadius.circular(14),
+                    ),
+                    child: Row(
+                      mainAxisSize: MainAxisSize.min,
+                      children: [
+                        const Icon(Icons.star_rounded,
+                            size: 14, color: Colors.white),
+                        const SizedBox(width: 4),
+                        Text('Starred you',
+                            style: TextStyle(
+                                fontSize: 11,
+                                fontWeight: FontWeight.w900,
+                                color: Colors.white)),
+                      ],
+                    ),
+                  ),
+                Row(
+                  crossAxisAlignment: CrossAxisAlignment.center,
+                  children: [
+                    // dp comes from the account's Profile page; when never
+                    // uploaded there, the avatar simply shows a placeholder.
+                    CircleAvatar(
+                      radius: 19,
+                      backgroundColor:
+                          Colors.white.withValues(alpha: 0.25),
+                      backgroundImage: images['dp'] != null &&
+                              (images['dp'] as String).isNotEmpty
+                          ? NetworkImage(
+                              '${ApiConfig.baseUrl}${images['dp']}')
+                          : null,
+                      child: images['dp'] == null ||
+                              (images['dp'] as String).isEmpty
+                          ? const Icon(Icons.person_rounded,
+                              size: 20, color: Colors.white)
+                          : null,
+                    ),
+                    const SizedBox(width: 10),
+                    Flexible(
+                      child: Text(
+                        profile['first_name'] ?? profile['display_name'] ?? '',
+                        maxLines: 1,
+                        overflow: TextOverflow.ellipsis,
+                        style: GoogleFonts.inter(
+                            fontSize: 24,
+                            fontWeight: FontWeight.w900,
+                            color: Colors.white),
+                      ),
+                    ),
+                    const SizedBox(width: 8),
+                    Text('${profile['age'] ?? ''}',
+                        style: GoogleFonts.inter(
+                            fontSize: 20,
+                            fontWeight: FontWeight.w700,
+                            color: Colors.white.withValues(alpha: 0.85))),
+                  ],
+                ),
+                const SizedBox(height: 6),
+                Wrap(
+                  spacing: 6,
+                  runSpacing: 6,
+                  children: [
+                    // Only shown when the user opted in via show_gender.
+                    if (profile['gender'] != null)
+                      _pill(Icons.wc_rounded,
+                          '${profile['gender']}'.replaceRange(0, 1,
+                              '${profile['gender']}'[0].toUpperCase())),
+                    if (profile['distance_km'] != null)
+                      _pill(Icons.near_me_rounded,
+                          '${profile['distance_km']} km away'),
+                    if (profile['home_name'] != null &&
+                        (profile['home_name'] as String).isNotEmpty)
+                      _pill(Icons.home_rounded, profile['home_name']),
+                    if ((profile['shared_interests'] ?? 0) > 0)
+                      _pill(Icons.favorite_rounded,
+                          '${profile['shared_interests']} shared interests'),
+                    if (jobWork != null)
+                      _pill(Icons.work_rounded, jobWork),
+                    if (profile['education'] != null &&
+                        profile['education'].toString().isNotEmpty &&
+                        profile['education'].toString() != 'Prefer not to say')
+                      _pill(Icons.school_rounded, profile['education']),
+                    if (profile['languages'] != null &&
+                        (profile['languages'] as List).isNotEmpty)
+                      _pill(Icons.translate_rounded, (profile['languages'] as List).join(', ')),
+                    if (profile['ethnicity'] != null &&
+                        profile['ethnicity'].toString().isNotEmpty &&
+                        profile['ethnicity'].toString() != 'Prefer not to say')
+                      _pill(Icons.people_rounded, profile['ethnicity']),
+                    if (profile['diet'] != null &&
+                        profile['diet'].toString().isNotEmpty &&
+                        profile['diet'].toString() != 'Prefer not to say')
+                      _pill(Icons.restaurant_rounded, profile['diet']),
+                    if (profile['drinking'] != null &&
+                        profile['drinking'].toString().isNotEmpty &&
+                        profile['drinking'].toString() != 'Prefer not to say')
+                      _pill(Icons.local_bar_rounded, 'Drinks: ${profile['drinking']}'),
+                    if (profile['smoking'] != null &&
+                        profile['smoking'].toString().isNotEmpty &&
+                        profile['smoking'].toString() != 'Prefer not to say')
+                      _pill(Icons.smoking_rooms_rounded, 'Smokes: ${profile['smoking']}'),
+                    if (profile['drugs'] != null &&
+                        profile['drugs'].toString().isNotEmpty &&
+                        profile['drugs'].toString() != 'Prefer not to say')
+                      _pill(Icons.warning_rounded, 'Drugs: ${profile['drugs']}'),
+                  ],
+                ),
+                if ((profile['bio'] ?? '').toString().isNotEmpty) ...[
+                  const SizedBox(height: 8),
+                  Text(
+                    profile['bio'],
+                    maxLines: 2,
+                    overflow: TextOverflow.ellipsis,
+                    style: TextStyle(
+                        fontSize: 12.5,
+                        color: Colors.white.withValues(alpha: 0.9),
+                        height: 1.3),
+                  ),
+                ],
+                if (interests.isNotEmpty) ...[
+                  const SizedBox(height: 8),
+                  Wrap(
+                    spacing: 6,
+                    runSpacing: 6,
+                    children: interests
+                        .take(4)
+                        .map((i) => Container(
+                              padding: const EdgeInsets.symmetric(
+                                  horizontal: 9, vertical: 4),
+                              decoration: BoxDecoration(
+                                color: GoYo.teal.withValues(alpha: 0.25),
+                                borderRadius: BorderRadius.circular(12),
+                              ),
+                              child: Text(i,
+                                  style: const TextStyle(
+                                      fontSize: 10.5,
+                                      fontWeight: FontWeight.w800,
+                                      color: Colors.white)),
+                            ))
+                        .toList(),
+                  ),
+                ],
+              ],
+            ),
+          ),
+        ],
+      ),
+    );
+  }
+
+  Widget _placeholder() => Container(
+        color: GoYo.bg,
+        child: Center(
+            child:
+                Icon(Icons.person_rounded, size: 64, color: GoYo.textMuted)),
+      );
+
+  Widget _pill(IconData icon, String text) => Container(
+        padding: const EdgeInsets.symmetric(horizontal: 9, vertical: 4),
+        decoration: BoxDecoration(
+          color: Colors.black.withValues(alpha: 0.35),
+          borderRadius: BorderRadius.circular(12),
+        ),
+        child: Row(
+          mainAxisSize: MainAxisSize.min,
+          children: [
+            Icon(icon, size: 12, color: GoYo.teal),
+            const SizedBox(width: 4),
+            Text(text,
+                style: const TextStyle(
+                    fontSize: 10.5,
+                    fontWeight: FontWeight.w700,
+                    color: Colors.white)),
+          ],
+        ),
+      );
+}
+
+// ═══════════════════════════════════════════════════════════════════════════
+// Chats — matches list + real-time conversation
+// ═══════════════════════════════════════════════════════════════════════════
+class _ChatsView extends StatefulWidget {
+  final String email;
+
+  const _ChatsView({super.key, required this.email});
+
+  @override
+  State<_ChatsView> createState() => _ChatsViewState();
+}
+
+class _ChatsViewState extends State<_ChatsView> {
+  List<Map<String, dynamic>> _matches = [];
+  List<Map<String, dynamic>> _intros = [];
+  bool _loading = true;
+
+  @override
+  void initState() {
+    super.initState();
+    refresh();
+  }
+
+  Future<void> refresh() async {
+    try {
+      final res = await http.get(Uri.parse(
+          '${ApiConfig.baseUrl}/api/connect/matches/${Uri.encodeComponent(widget.email)}'));
+      final introRes = await http.get(Uri.parse(
+          '${ApiConfig.baseUrl}/api/connect/intros/${Uri.encodeComponent(widget.email)}'));
+      if (res.statusCode == 200 && mounted) {
+        final body = jsonDecode(res.body);
+        final intros = introRes.statusCode == 200
+            ? (jsonDecode(introRes.body)['intros'] as List)
+                .map((e) => Map<String, dynamic>.from(e))
+                .toList()
+            : _intros;
+        setState(() {
+          _matches = (body['matches'] as List)
+              .map((e) => Map<String, dynamic>.from(e))
+              .toList();
+          _intros = intros;
+          _loading = false;
+        });
+      }
+    } catch (_) {
+      if (mounted) setState(() => _loading = false);
+    }
+  }
+
+  /// Intro received without a connection: reader can connect back, pass,
+  /// or just dismiss it.
+  void _openIntro(Map<String, dynamic> intro) {
+    final sender = Map<String, dynamic>.from(intro['sender'] ?? {});
+    final dp = (sender['images'] ?? {})['dp'] ?? (sender['images'] ?? {})['main'];
+
+    Future<void> act(String action) async {
+      try {
+        Map<String, dynamic>? result;
+        if (action != 'dismiss') {
+          final res = await http.post(
+            Uri.parse('${ApiConfig.baseUrl}/api/connect/swipe'),
+            headers: {'Content-Type': 'application/json'},
+            body: jsonEncode({
+              'swiper_email': widget.email,
+              'target_email': sender['email'],
+              'action': action,
+            }),
+          );
+          if (res.statusCode == 200) {
+            result = Map<String, dynamic>.from(jsonDecode(res.body));
+          }
+        }
+        await http.post(Uri.parse(
+            '${ApiConfig.baseUrl}/api/connect/intros/${intro['id']}/dismiss?email=${Uri.encodeComponent(widget.email)}'));
+        if (!mounted) return;
+        refresh();
+        if (result?['matched'] == true) {
+          ScaffoldMessenger.of(context).showSnackBar(SnackBar(
+              content: Text(
+                  "It's a match with ${sender['first_name'] ?? 'them'}! Say hi from your chats.")));
+        }
+      } catch (_) {}
+    }
+
+    showModalBottomSheet(
+      context: context,
+      backgroundColor: GoYo.card,
+      shape: const RoundedRectangleBorder(
+          borderRadius: BorderRadius.vertical(top: Radius.circular(24))),
+      builder: (ctx) => SafeArea(
+        child: Padding(
+          padding: const EdgeInsets.fromLTRB(24, 18, 24, 24),
+          child: Column(
+            mainAxisSize: MainAxisSize.min,
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: [
+              Row(
+                children: [
+                  CircleAvatar(
+                    radius: 24,
+                    backgroundColor: GoYo.bg,
+                    backgroundImage: dp != null && (dp as String).isNotEmpty
+                        ? NetworkImage('${ApiConfig.baseUrl}$dp')
+                        : null,
+                    child: dp == null || dp.isEmpty
+                        ? Icon(Icons.person_rounded,
+                            size: 24, color: GoYo.textMuted)
+                        : null,
+                  ),
+                  const SizedBox(width: 12),
+                  Expanded(
+                    child: Column(
+                      crossAxisAlignment: CrossAxisAlignment.start,
+                      children: [
+                        Text(
+                          '${sender['first_name'] ?? 'Traveller'}, ${sender['age'] ?? ''}',
+                          style: GoogleFonts.inter(
+                              fontSize: 16,
+                              fontWeight: FontWeight.w800,
+                              color: GoYo.ink),
+                        ),
+                        Text(
+                          'sent you a message without connecting',
+                          style: TextStyle(
+                              fontSize: 11.5, color: GoYo.textMuted),
+                        ),
+                      ],
+                    ),
+                  ),
+                ],
+              ),
+              const SizedBox(height: 14),
+              Container(
+                width: double.infinity,
+                padding: const EdgeInsets.all(14),
+                decoration: BoxDecoration(
+                  color: GoYo.bg,
+                  borderRadius: BorderRadius.circular(14),
+                ),
+                child: Text(
+                  intro['text'] ?? '',
+                  style: TextStyle(
+                      fontSize: 14, color: GoYo.ink, height: 1.4),
+                ),
+              ),
+              const SizedBox(height: 16),
+              Row(
+                children: [
+                  Expanded(
+                    child: OutlinedButton(
+                      onPressed: () {
+                        Navigator.pop(ctx);
+                        act('pass');
+                      },
+                      style: OutlinedButton.styleFrom(
+                        foregroundColor: GoYo.danger,
+                        side: BorderSide(color: GoYo.line, width: 1.5),
+                        padding: const EdgeInsets.symmetric(vertical: 13),
+                        shape: RoundedRectangleBorder(
+                            borderRadius: BorderRadius.circular(14)),
+                      ),
+                      child: const Text('Pass',
+                          style: TextStyle(fontWeight: FontWeight.w700)),
+                    ),
+                  ),
+                  const SizedBox(width: 10),
+                  Expanded(
+                    flex: 2,
+                    child: FilledButton.icon(
+                      onPressed: () {
+                        Navigator.pop(ctx);
+                        act('like');
+                      },
+                      icon: const Icon(Icons.favorite_rounded, size: 17),
+                      style: FilledButton.styleFrom(
+                        backgroundColor: GoYo.teal,
+                        foregroundColor: GoYo.navy,
+                        padding: const EdgeInsets.symmetric(vertical: 13),
+                        shape: RoundedRectangleBorder(
+                            borderRadius: BorderRadius.circular(14)),
+                      ),
+                      label: const Text('Connect back',
+                          style: TextStyle(fontWeight: FontWeight.w800)),
+                    ),
+                  ),
+                ],
+              ),
+              Center(
+                child: TextButton(
+                  onPressed: () {
+                    Navigator.pop(ctx);
+                    act('dismiss');
+                  },
+                  child: Text('Just dismiss',
+                      style:
+                          TextStyle(fontSize: 12, color: GoYo.textMuted)),
+                ),
+              ),
+            ],
+          ),
+        ),
+      ),
+    );
+  }
+
+  Widget _introTile(Map<String, dynamic> intro) {
+    final sender = Map<String, dynamic>.from(intro['sender'] ?? {});
+    final dp = (sender['images'] ?? {})['dp'] ?? (sender['images'] ?? {})['main'];
+    return GestureDetector(
+      onTap: () => _openIntro(intro),
+      child: Container(
+        margin: const EdgeInsets.only(bottom: 8),
+        padding: const EdgeInsets.all(12),
+        decoration: BoxDecoration(
+          color: GoYo.amber.withValues(alpha: 0.1),
+          borderRadius: BorderRadius.circular(16),
+          border: Border.all(color: GoYo.amber.withValues(alpha: 0.45)),
+        ),
+        child: Row(
+          children: [
+            CircleAvatar(
+              radius: 22,
+              backgroundColor: GoYo.bg,
+              backgroundImage: dp != null && (dp as String).isNotEmpty
+                  ? NetworkImage('${ApiConfig.baseUrl}$dp')
+                  : null,
+              child: dp == null || dp.isEmpty
+                  ? Icon(Icons.person_rounded, size: 22, color: GoYo.textMuted)
+                  : null,
+            ),
+            const SizedBox(width: 12),
+            Expanded(
+              child: Column(
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [
+                  Text(sender['first_name'] ?? 'Traveller',
+                      style: TextStyle(
+                          fontSize: 13.5,
+                          fontWeight: FontWeight.w800,
+                          color: GoYo.ink)),
+                  const SizedBox(height: 2),
+                  Text(
+                    intro['text'] ?? '',
+                    maxLines: 1,
+                    overflow: TextOverflow.ellipsis,
+                    style: TextStyle(fontSize: 12, color: GoYo.textMuted),
+                  ),
+                ],
+              ),
+            ),
+            const Icon(Icons.waving_hand_rounded,
+                size: 17, color: GoYo.amber),
+          ],
+        ),
+      ),
+    );
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    if (_loading) {
+      return const Center(
+          child: CircularProgressIndicator(color: GoYo.tealDark));
+    }
+    if (_matches.isEmpty && _intros.isEmpty) {
+      return Center(
+        child: Column(
+          mainAxisAlignment: MainAxisAlignment.center,
+          children: [
+            Icon(Icons.chat_bubble_outline_rounded,
+                size: 44, color: GoYo.textMuted),
+            const SizedBox(height: 12),
+            Text('No matches yet',
+                style: GoogleFonts.inter(
+                    fontSize: 16, fontWeight: FontWeight.w800, color: GoYo.ink)),
+            const SizedBox(height: 4),
+            Text('When you and another traveller both swipe right,\nyour chat opens here.',
+                textAlign: TextAlign.center,
+                style: TextStyle(fontSize: 12.5, color: GoYo.textMuted)),
+          ],
+        ),
+      );
+    }
+    return RefreshIndicator(
+      onRefresh: refresh,
+      color: GoYo.tealDark,
+      child: ListView(
+        padding: const EdgeInsets.fromLTRB(20, 8, 20, 110),
+        children: [
+          if (_intros.isNotEmpty) ...[
+            Padding(
+              padding: const EdgeInsets.only(bottom: 8),
+              child: Text('Intro messages',
+                  style: GoogleFonts.inter(
+                      fontSize: 14,
+                      fontWeight: FontWeight.w800,
+                      color: GoYo.ink)),
+            ),
+            ..._intros.map(_introTile),
+            const SizedBox(height: 8),
+          ],
+          if (_matches.isNotEmpty && _intros.isNotEmpty)
+            Padding(
+              padding: const EdgeInsets.only(bottom: 8),
+              child: Text('Matches',
+                  style: GoogleFonts.inter(
+                      fontSize: 14,
+                      fontWeight: FontWeight.w800,
+                      color: GoYo.ink)),
+            ),
+          ..._matches.map((m) => Padding(
+                padding: const EdgeInsets.only(bottom: 8),
+                child: _matchTile(m),
+              )),
+        ],
+      ),
+    );
+  }
+
+  Widget _matchTile(Map<String, dynamic> m) {
+    final other = Map<String, dynamic>.from(m['other'] ?? {});
+          final img = (other['images'] ?? {})['profile'] ??
+              (other['images'] ?? {})['main'];
+          final last = m['last_message'];
+          final unread = m['unread'] ?? 0;
+          return GestureDetector(
+            onTap: () async {
+              await Navigator.push(
+                context,
+                MaterialPageRoute(
+                  builder: (_) => _ChatScreen(
+                      email: widget.email,
+                      matchId: m['match_id'],
+                      other: other),
+                ),
+              );
+              refresh();
+            },
+            child: Container(
+              padding: const EdgeInsets.all(12),
+              decoration: BoxDecoration(
+                color: GoYo.card,
+                borderRadius: BorderRadius.circular(16),
+                border: Border.all(color: GoYo.line),
+              ),
+              child: Row(
+                children: [
+                  CircleAvatar(
+                    radius: 24,
+                    backgroundColor: GoYo.bg,
+                    backgroundImage: img != null && (img as String).isNotEmpty
+                        ? NetworkImage('${ApiConfig.baseUrl}$img')
+                        : null,
+                    child: img == null || img.isEmpty
+                        ? Icon(Icons.person_rounded,
+                            size: 24, color: GoYo.textMuted)
+                        : null,
+                  ),
+                  const SizedBox(width: 12),
+                  Expanded(
+                    child: Column(
+                      crossAxisAlignment: CrossAxisAlignment.start,
+                      children: [
+                        Text(other['display_name'] ?? '',
+                            maxLines: 1,
+                            overflow: TextOverflow.ellipsis,
+                            style: TextStyle(
+                                fontSize: 14.5,
+                                fontWeight: FontWeight.w800,
+                                color: GoYo.ink)),
+                        const SizedBox(height: 2),
+                        Text(
+                          last != null
+                              ? '${last['sender'] == widget.email ? 'You: ' : ''}${last['text']}'
+                              : 'You matched — say hi!',
+                          maxLines: 1,
+                          overflow: TextOverflow.ellipsis,
+                          style: TextStyle(
+                              fontSize: 12,
+                              color: unread > 0 ? GoYo.ink : GoYo.textMuted,
+                              fontWeight: unread > 0
+                                  ? FontWeight.w700
+                                  : FontWeight.w400),
+                        ),
+                      ],
+                    ),
+                  ),
+                  if (unread > 0)
+                    Container(
+                      padding: const EdgeInsets.symmetric(
+                          horizontal: 8, vertical: 3),
+                      decoration: BoxDecoration(
+                        color: GoYo.teal,
+                        borderRadius: BorderRadius.circular(12),
+                      ),
+                      child: Text('$unread',
+                          style: TextStyle(
+                              fontSize: 11,
+                              fontWeight: FontWeight.w900,
+                              color: GoYo.navy)),
+                    ),
+                ],
+              ),
+            ),
+          );
+  }
+}
+
+class _ChatScreen extends StatefulWidget {
+  final String email;
+  final int matchId;
+  final Map<String, dynamic> other;
+
+  const _ChatScreen(
+      {required this.email, required this.matchId, required this.other});
+
+  @override
+  State<_ChatScreen> createState() => _ChatScreenState();
+}
+
+class _ChatScreenState extends State<_ChatScreen> {
+  final List<Map<String, dynamic>> _messages = [];
+  final TextEditingController _input = TextEditingController();
+  final ScrollController _scroll = ScrollController();
+  StreamSubscription? _sub;
+  bool _loading = true;
+  bool _sending = false;
+
+  @override
+  void initState() {
+    super.initState();
+    _fetch();
+    // Real-time delivery: append messages for this match as they arrive.
+    _sub = ConnectService.instance.events.listen((event) {
+      if (event['type'] == 'message' &&
+          event['match_id'] == widget.matchId &&
+          mounted) {
+        setState(() =>
+            _messages.add(Map<String, dynamic>.from(event['message'])));
+        _scrollToEnd();
+      }
+    });
+  }
+
+  @override
+  void dispose() {
+    _sub?.cancel();
+    _input.dispose();
+    _scroll.dispose();
+    super.dispose();
+  }
+
+  Future<void> _fetch() async {
+    try {
+      final res = await http.get(Uri.parse(
+          '${ApiConfig.baseUrl}/api/connect/chat/${widget.matchId}/messages?email=${Uri.encodeComponent(widget.email)}'));
+      if (res.statusCode == 200 && mounted) {
+        final body = jsonDecode(res.body);
+        setState(() {
+          _messages
+            ..clear()
+            ..addAll((body['messages'] as List)
+                .map((e) => Map<String, dynamic>.from(e)));
+          _loading = false;
+        });
+        _scrollToEnd();
+      }
+    } catch (_) {
+      if (mounted) setState(() => _loading = false);
+    }
+  }
+
+  void _scrollToEnd() {
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      if (_scroll.hasClients) {
+        _scroll.jumpTo(_scroll.position.maxScrollExtent);
+      }
+    });
+  }
+
+  Future<void> _send() async {
+    final text = _input.text.trim();
+    if (text.isEmpty || _sending) return;
+    setState(() => _sending = true);
+    try {
+      final res = await http.post(
+        Uri.parse(
+            '${ApiConfig.baseUrl}/api/connect/chat/${widget.matchId}/messages'),
+        headers: {'Content-Type': 'application/json'},
+        body: jsonEncode({'sender_email': widget.email, 'text': text}),
+      );
+      if (res.statusCode == 200 && mounted) {
+        _input.clear();
+        setState(() => _messages
+            .add(Map<String, dynamic>.from(jsonDecode(res.body))));
+        _scrollToEnd();
+      }
+    } catch (e) {
+      if (mounted) {
+        ScaffoldMessenger.of(context)
+            .showSnackBar(SnackBar(content: Text('Send failed: $e')));
+      }
+    } finally {
+      if (mounted) setState(() => _sending = false);
+    }
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final img = (widget.other['images'] ?? {})['profile'] ??
+        (widget.other['images'] ?? {})['main'];
+    return Scaffold(
+      backgroundColor: GoYo.bg,
+      appBar: AppBar(
+        backgroundColor: GoYo.card,
+        elevation: 0,
+        iconTheme: IconThemeData(color: GoYo.ink),
+        title: Row(
+          children: [
+            CircleAvatar(
+              radius: 17,
+              backgroundColor: GoYo.bg,
+              backgroundImage: img != null && (img as String).isNotEmpty
+                  ? NetworkImage('${ApiConfig.baseUrl}$img')
+                  : null,
+              child: img == null || img.isEmpty
+                  ? Icon(Icons.person_rounded, size: 18, color: GoYo.textMuted)
+                  : null,
+            ),
+            const SizedBox(width: 10),
+            Expanded(
+              child: Text(widget.other['display_name'] ?? 'Chat',
+                  maxLines: 1,
+                  overflow: TextOverflow.ellipsis,
+                  style: TextStyle(
+                      fontSize: 16,
+                      fontWeight: FontWeight.w800,
+                      color: GoYo.ink)),
+            ),
+          ],
+        ),
+        actions: [
+          // Matched users can open each other's full profile.
+          IconButton(
+            tooltip: 'View profile',
+            onPressed: () {
+              Navigator.push(
+                context,
+                MaterialPageRoute(
+                  builder: (_) => _MatchProfilePage(
+                      viewerEmail: widget.email,
+                      otherEmail: widget.other['email']),
+                ),
+              );
+            },
+            icon: Icon(Icons.account_circle_rounded,
+                size: 24, color: GoYo.tealDark),
+          ),
+        ],
+      ),
+      body: Column(
+        children: [
+          Expanded(
+            child: _loading
+                ? const Center(
+                    child: CircularProgressIndicator(color: GoYo.tealDark))
+                : ListView.builder(
+                    controller: _scroll,
+                    padding: const EdgeInsets.fromLTRB(16, 12, 16, 8),
+                    itemCount: _messages.length,
+                    itemBuilder: (_, i) {
+                      final m = _messages[i];
+                      final mine = m['sender'] == widget.email;
+                      return Align(
+                        alignment: mine
+                            ? Alignment.centerRight
+                            : Alignment.centerLeft,
+                        child: Container(
+                          margin: const EdgeInsets.symmetric(vertical: 3),
+                          padding: const EdgeInsets.symmetric(
+                              horizontal: 13, vertical: 9),
+                          constraints: BoxConstraints(
+                              maxWidth:
+                                  MediaQuery.of(context).size.width * 0.72),
+                          decoration: BoxDecoration(
+                            color: mine ? GoYo.navy : GoYo.card,
+                            borderRadius: BorderRadius.only(
+                              topLeft: const Radius.circular(16),
+                              topRight: const Radius.circular(16),
+                              bottomLeft: Radius.circular(mine ? 16 : 4),
+                              bottomRight: Radius.circular(mine ? 4 : 16),
+                            ),
+                            border: mine ? null : Border.all(color: GoYo.line),
+                          ),
+                          child: Column(
+                            crossAxisAlignment: CrossAxisAlignment.end,
+                            children: [
+                              Text(m['text'] ?? '',
+                                  style: TextStyle(
+                                      fontSize: 13.5,
+                                      height: 1.3,
+                                      color:
+                                          mine ? Colors.white : GoYo.ink)),
+                              const SizedBox(height: 2),
+                              Text(
+                                (m['created_at'] ?? '')
+                                    .toString()
+                                    .split(' ')
+                                    .last
+                                    .substring(0, 5),
+                                style: TextStyle(
+                                    fontSize: 9.5,
+                                    color: mine
+                                        ? Colors.white.withValues(alpha: 0.6)
+                                        : GoYo.textMuted),
+                              ),
+                            ],
+                          ),
+                        ),
+                      );
+                    },
+                  ),
+          ),
+          SafeArea(
+            child: Container(
+              padding: const EdgeInsets.fromLTRB(16, 8, 12, 12),
+              color: GoYo.card,
+              child: Row(
+                children: [
+                  Expanded(
+                    child: TextField(
+                      controller: _input,
+                      style: TextStyle(color: GoYo.ink, fontSize: 14),
+                      minLines: 1,
+                      maxLines: 4,
+                      decoration: InputDecoration(
+                        hintText: 'Message…',
+                        hintStyle:
+                            TextStyle(color: GoYo.textMuted, fontSize: 13.5),
+                        filled: true,
+                        fillColor: GoYo.bg,
+                        border: OutlineInputBorder(
+                          borderRadius: BorderRadius.circular(22),
+                          borderSide: BorderSide.none,
+                        ),
+                        contentPadding: const EdgeInsets.symmetric(
+                            horizontal: 16, vertical: 10),
+                      ),
+                      onSubmitted: (_) => _send(),
+                    ),
+                  ),
+                  const SizedBox(width: 8),
+                  GestureDetector(
+                    onTap: _send,
+                    child: Container(
+                      width: 42,
+                      height: 42,
+                      decoration: const BoxDecoration(
+                        color: GoYo.teal,
+                        shape: BoxShape.circle,
+                      ),
+                      child: _sending
+                          ? const Padding(
+                              padding: EdgeInsets.all(11),
+                              child: CircularProgressIndicator(
+                                  strokeWidth: 2, color: GoYo.navy))
+                          : Icon(Icons.send_rounded,
+                              size: 20, color: GoYo.navy),
+                    ),
+                  ),
+                ],
+              ),
+            ),
+          ),
+        ],
+      ),
+    );
+  }
+}
+
+// ═══════════════════════════════════════════════════════════════════════════
+// Match profile — basic details + contributions + traveled places
+// ═══════════════════════════════════════════════════════════════════════════
+class _MatchProfilePage extends StatefulWidget {
+  final String viewerEmail;
+  final String otherEmail;
+
+  const _MatchProfilePage(
+      {required this.viewerEmail, required this.otherEmail});
+
+  @override
+  State<_MatchProfilePage> createState() => _MatchProfilePageState();
+}
+
+class _MatchProfilePageState extends State<_MatchProfilePage> {
+  Map<String, dynamic>? _details;
+  bool _loading = true;
+  String? _error;
+
+  @override
+  void initState() {
+    super.initState();
+    _fetch();
+  }
+
+  Future<void> _fetch() async {
+    try {
+      final res = await http.get(Uri.parse(
+          '${ApiConfig.baseUrl}/api/connect/profile/${Uri.encodeComponent(widget.otherEmail)}/details'
+          '?viewer=${Uri.encodeComponent(widget.viewerEmail)}'));
+      if (!mounted) return;
+      if (res.statusCode == 200) {
+        setState(() {
+          _details = Map<String, dynamic>.from(jsonDecode(res.body));
+          _loading = false;
+        });
+      } else {
+        String detail = 'Could not load profile (${res.statusCode}).';
+        try {
+          detail = jsonDecode(res.body)['detail'] ?? detail;
+        } catch (_) {}
+        setState(() {
+          _error = detail;
+          _loading = false;
+        });
+      }
+    } catch (e) {
+      if (mounted) {
+        setState(() {
+          _error = 'Network error: $e';
+          _loading = false;
+        });
+      }
+    }
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    return Scaffold(
+      backgroundColor: GoYo.bg,
+      appBar: AppBar(
+        backgroundColor: GoYo.bg,
+        elevation: 0,
+        iconTheme: IconThemeData(color: GoYo.ink),
+        title: Text('Traveller profile',
+            style: TextStyle(
+                fontSize: 16, fontWeight: FontWeight.w800, color: GoYo.ink)),
+      ),
+      body: _loading
+          ? const Center(
+              child: CircularProgressIndicator(color: GoYo.tealDark))
+          : _error != null
+              ? Center(
+                  child: Padding(
+                    padding: const EdgeInsets.all(32),
+                    child: Text(_error!,
+                        textAlign: TextAlign.center,
+                        style:
+                            TextStyle(fontSize: 13, color: GoYo.textMuted)),
+                  ),
+                )
+              : _body(),
+    );
+  }
+
+  Widget _body() {
+    final d = _details!;
+    final images = Map<String, dynamic>.from(d['images'] ?? {});
+    final main = images['main'] as String?;
+    final dp = images['dp'] as String?;
+    final interests = (d['interests'] as List? ?? []).cast<String>();
+    final contributions = (d['contributions'] as List? ?? [])
+        .map((e) => Map<String, dynamic>.from(e))
+        .toList();
+    final traveled = (d['traveled_places'] as List? ?? []).cast<String>();
+
+    return ListView(
+      padding: const EdgeInsets.only(bottom: 40),
+      children: [
+        if (main != null && main.isNotEmpty)
+          ClipRRect(
+            borderRadius:
+                const BorderRadius.vertical(bottom: Radius.circular(24)),
+            child: Image.network('${ApiConfig.baseUrl}$main',
+                height: 260,
+                width: double.infinity,
+                fit: BoxFit.cover,
+                errorBuilder: (_, _, _) => const SizedBox.shrink()),
+          ),
+        Padding(
+          padding: const EdgeInsets.fromLTRB(20, 16, 20, 0),
+          child: Row(
+            children: [
+              CircleAvatar(
+                radius: 26,
+                backgroundColor: GoYo.bg,
+                backgroundImage: dp != null && dp.isNotEmpty
+                    ? NetworkImage('${ApiConfig.baseUrl}$dp')
+                    : null,
+                child: dp == null || dp.isEmpty
+                    ? Icon(Icons.person_rounded,
+                        size: 26, color: GoYo.textMuted)
+                    : null,
+              ),
+              const SizedBox(width: 12),
+              Expanded(
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: [
+                    Text(
+                      '${d['first_name'] ?? ''}, ${d['age'] ?? ''}',
+                      style: GoogleFonts.inter(
+                          fontSize: 20,
+                          fontWeight: FontWeight.w900,
+                          color: GoYo.ink),
+                    ),
+                    Text(
+                      [
+                        if (d['gender'] != null)
+                          '${d['gender']}'.replaceRange(0, 1,
+                              '${d['gender']}'[0].toUpperCase()),
+                        if ((d['home_name'] ?? '').toString().isNotEmpty)
+                          d['home_name'],
+                      ].join(' · '),
+                      style:
+                          TextStyle(fontSize: 12.5, color: GoYo.textMuted),
+                    ),
+                  ],
+                ),
+              ),
+            ],
+          ),
+        ),
+        if ((d['bio'] ?? '').toString().isNotEmpty)
+          Padding(
+            padding: const EdgeInsets.fromLTRB(20, 12, 20, 0),
+            child: Text(d['bio'],
+                style:
+                    TextStyle(fontSize: 13.5, color: GoYo.ink, height: 1.4)),
+          ),
+        _buildAboutMeDetails(d),
+        if (interests.isNotEmpty) ...[
+          _sectionTitle('Interests'),
+          Padding(
+            padding: const EdgeInsets.symmetric(horizontal: 20),
+            child: Wrap(
+              spacing: 8,
+              runSpacing: 8,
+              children: interests
+                  .map((i) => Container(
+                        padding: const EdgeInsets.symmetric(
+                            horizontal: 11, vertical: 6),
+                        decoration: BoxDecoration(
+                          color: GoYo.teal.withValues(alpha: 0.15),
+                          borderRadius: BorderRadius.circular(14),
+                        ),
+                        child: Text(i,
+                            style: TextStyle(
+                                fontSize: 12,
+                                fontWeight: FontWeight.w700,
+                                color: GoYo.ink)),
+                      ))
+                  .toList(),
+            ),
+          ),
+        ],
+        // Contributions: only shown when they actually added images/places.
+        if (contributions.isNotEmpty) ...[
+          _sectionTitle(
+              'Contributions · ${d['contribution_count'] ?? contributions.length}'),
+          SizedBox(
+            height: 130,
+            child: ListView.separated(
+              scrollDirection: Axis.horizontal,
+              padding: const EdgeInsets.symmetric(horizontal: 20),
+              itemCount: contributions.length,
+              separatorBuilder: (_, _) => const SizedBox(width: 10),
+              itemBuilder: (_, i) {
+                final c = contributions[i];
+                final img = c['image_url'] as String?;
+                return SizedBox(
+                  width: 120,
+                  child: Column(
+                    crossAxisAlignment: CrossAxisAlignment.start,
+                    children: [
+                      Expanded(
+                        child: ClipRRect(
+                          borderRadius: BorderRadius.circular(12),
+                          child: img != null && img.isNotEmpty
+                              ? Image.network('${ApiConfig.baseUrl}$img',
+                                  width: 120,
+                                  fit: BoxFit.cover,
+                                  errorBuilder: (_, _, _) => Container(
+                                      color: GoYo.bg,
+                                      child: Icon(Icons.landscape_rounded,
+                                          color: GoYo.textMuted)))
+                              : Container(
+                                  color: GoYo.bg,
+                                  child: Center(
+                                      child: Icon(Icons.landscape_rounded,
+                                          color: GoYo.textMuted))),
+                        ),
+                      ),
+                      const SizedBox(height: 4),
+                      Text(c['place_name'] ?? '',
+                          maxLines: 1,
+                          overflow: TextOverflow.ellipsis,
+                          style: TextStyle(
+                              fontSize: 11,
+                              fontWeight: FontWeight.w700,
+                              color: GoYo.ink)),
+                    ],
+                  ),
+                );
+              },
+            ),
+          ),
+        ],
+        if (traveled.isNotEmpty) ...[
+          _sectionTitle('Places travelled'),
+          Padding(
+            padding: const EdgeInsets.symmetric(horizontal: 20),
+            child: Wrap(
+              spacing: 8,
+              runSpacing: 8,
+              children: traveled
+                  .map((t) => Container(
+                        padding: const EdgeInsets.symmetric(
+                            horizontal: 11, vertical: 6),
+                        decoration: BoxDecoration(
+                          color: GoYo.card,
+                          borderRadius: BorderRadius.circular(14),
+                          border: Border.all(color: GoYo.line),
+                        ),
+                        child: Row(
+                          mainAxisSize: MainAxisSize.min,
+                          children: [
+                            Icon(Icons.where_to_vote_rounded,
+                                size: 13, color: GoYo.tealDark),
+                            const SizedBox(width: 5),
+                            Text(t,
+                                style: TextStyle(
+                                    fontSize: 12,
+                                    fontWeight: FontWeight.w700,
+                                    color: GoYo.ink)),
+                          ],
+                        ),
+                      ))
+                  .toList(),
+            ),
+          ),
+        ],
+        if ((d['member_since'] ?? '').toString().isNotEmpty)
+          Padding(
+            padding: const EdgeInsets.fromLTRB(20, 20, 20, 0),
+            child: Text('Connect member since ${d['member_since']}',
+                style: TextStyle(fontSize: 11, color: GoYo.textMuted)),
+          ),
+      ],
+    );
+  }
+
+  Widget _buildAboutMeDetails(Map<String, dynamic> d) {
+    final jobTitle = d['job_title']?.toString();
+    final work = d['work']?.toString();
+    String? jobWork;
+    if (jobTitle != null && jobTitle.isNotEmpty && work != null && work.isNotEmpty) {
+      jobWork = "$jobTitle at $work";
+    } else if (jobTitle != null && jobTitle.isNotEmpty) {
+      jobWork = jobTitle;
+    } else if (work != null && work.isNotEmpty) {
+      jobWork = work;
+    }
+
+    final education = d['education']?.toString();
+    final ethnicity = d['ethnicity']?.toString();
+    final diet = d['diet']?.toString();
+    final languages = d['languages'] as List?;
+    final drinking = d['drinking']?.toString();
+    final smoking = d['smoking']?.toString();
+    final drugs = d['drugs']?.toString();
+
+    final List<Widget> details = [];
+
+    void addDetail(IconData icon, String label, String value) {
+      if (value.isNotEmpty && value != 'Prefer not to say') {
+        details.add(
+          Padding(
+            padding: const EdgeInsets.symmetric(vertical: 6),
+            child: Row(
+              children: [
+                Icon(icon, size: 16, color: GoYo.tealDark),
+                const SizedBox(width: 10),
+                Text(
+                  "$label: ",
+                  style: TextStyle(
+                    fontSize: 13,
+                    fontWeight: FontWeight.w700,
+                    color: GoYo.textMuted,
+                  ),
+                ),
+                Expanded(
+                  child: Text(
+                    value,
+                    style: TextStyle(
+                      fontSize: 13,
+                      fontWeight: FontWeight.w600,
+                      color: GoYo.ink,
+                    ),
+                  ),
+                ),
+              ],
+            ),
+          ),
+        );
+      }
+    }
+
+    if (jobWork != null && jobWork.isNotEmpty) {
+      addDetail(Icons.work_rounded, 'Work', jobWork);
+    }
+    if (education != null && education.isNotEmpty) {
+      addDetail(Icons.school_rounded, 'Education', education);
+    }
+    if (ethnicity != null && ethnicity.isNotEmpty) {
+      addDetail(Icons.people_rounded, 'Ethnicity', ethnicity);
+    }
+    if (diet != null && diet.isNotEmpty) {
+      addDetail(Icons.restaurant_rounded, 'Diet', diet);
+    }
+    if (languages != null && languages.isNotEmpty) {
+      addDetail(Icons.translate_rounded, 'Languages', languages.join(', '));
+    }
+    if (drinking != null && drinking.isNotEmpty) {
+      addDetail(Icons.local_bar_rounded, 'Drinking', drinking);
+    }
+    if (smoking != null && smoking.isNotEmpty) {
+      addDetail(Icons.smoking_rooms_rounded, 'Smoking', smoking);
+    }
+    if (drugs != null && drugs.isNotEmpty) {
+      addDetail(Icons.warning_rounded, 'Drugs', drugs);
+    }
+
+    if (details.isEmpty) return const SizedBox.shrink();
+
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.start,
+      children: [
+        _sectionTitle('About me'),
+        Padding(
+          padding: const EdgeInsets.symmetric(horizontal: 20),
+          child: Container(
+            padding: const EdgeInsets.all(14),
+            decoration: BoxDecoration(
+              color: GoYo.card,
+              borderRadius: BorderRadius.circular(16),
+              border: Border.all(color: GoYo.line),
+            ),
+            child: Column(
+              children: details,
+            ),
+          ),
+        ),
+      ],
+    );
+  }
+
+  Widget _sectionTitle(String text) => Padding(
+        padding: const EdgeInsets.fromLTRB(20, 20, 20, 10),
+        child: Text(text,
+            style: GoogleFonts.inter(
+                fontSize: 14.5, fontWeight: FontWeight.w800, color: GoYo.ink)),
+      );
+}
+

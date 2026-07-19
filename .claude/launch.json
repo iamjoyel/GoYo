@@ -1,0 +1,26 @@
+{
+  "version": "0.0.1",
+  "configurations": [
+    {
+      "name": "admin-dashboard",
+      "runtimeExecutable": "npm",
+      "runtimeArgs": ["run", "dev", "--prefix", "admin_dashboard"],
+      "port": 5173,
+      "autoPort": true
+    },
+    {
+      "name": "goyo-website",
+      "runtimeExecutable": "npm",
+      "runtimeArgs": ["run", "dev"],
+      "cwd": "GoYo website/frontend",
+      "port": 5174
+    },
+    {
+      "name": "flutter-app",
+      "runtimeExecutable": "flutter",
+      "runtimeArgs": ["run", "-d", "web-server", "--web-port", "5175"],
+      "cwd": "flutter_app",
+      "port": 5175
+    }
+  ]
+}

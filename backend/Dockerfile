@@ -1,0 +1,22 @@
+# GoYo backend — production image.
+# Build:  docker build -t goyo-backend backend/
+# Run:    docker run -p 8000:8000 -v goyo-data:/app/data goyo-backend
+FROM python:3.13-slim
+
+# opencv-python-headless needs libglib even without a display.
+RUN apt-get update \
+    && apt-get install -y --no-install-recommends libglib2.0-0 \
+    && rm -rf /var/lib/apt/lists/*
+
+WORKDIR /app
+COPY requirements.txt .
+RUN pip install --no-cache-dir -r requirements.txt
+
+COPY main.py .
+
+# goyo.db / uploads / coin_secret.key land in the working directory —
+# mount a volume over /app/data and run from there to persist state.
+EXPOSE 8000
+
+# WAL-mode SQLite (enabled at startup) makes multi-worker safe.
+CMD ["uvicorn", "main:app", "--host", "0.0.0.0", "--port", "8000", "--workers", "2"]

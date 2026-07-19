@@ -1,0 +1,45 @@
+# ── Secrets ─────────────────────────────────────────────────────────────────
+# HMAC signing key for the sealed GoYo-coins ledger. Never commit this —
+# losing or leaking it invalidates every coin signature. Back it up securely.
+backend/coin_secret.key
+
+# ── Backend runtime data / artifacts ────────────────────────────────────────
+backend/goyo.db
+backend/goyo.db.bak
+backend/goyo.db-wal
+backend/goyo.db-shm
+backend/uploads/
+backend/venv/
+**/__pycache__/
+*.pyc
+
+# ── Node (admin dashboard + website) ────────────────────────────────────────
+**/node_modules/
+**/dist/
+
+# ── Flutter / Android / iOS build artifacts ─────────────────────────────────
+flutter_app/build/
+flutter_app/.dart_tool/
+flutter_app/.flutter-plugins*
+flutter_app/android/.gradle/
+flutter_app/android/build/
+flutter_app/android/local.properties
+flutter_app/android/app/.cxx/
+flutter_app/ios/Flutter/ephemeral/
+flutter_app/ios/Pods/
+flutter_app/linux/flutter/ephemeral/
+flutter_app/macos/Flutter/ephemeral/
+flutter_app/windows/flutter/ephemeral/
+*.apk
+*.aab
+
+# ── IDE / tooling ───────────────────────────────────────────────────────────
+.idea/
+.vscode/
+*.iml
+.claude/settings.local.json
+.claude/scheduled_tasks.lock
+
+# ── OS noise ────────────────────────────────────────────────────────────────
+Thumbs.db
+.DS_Store

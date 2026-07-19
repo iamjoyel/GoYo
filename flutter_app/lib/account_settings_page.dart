@@ -1,0 +1,248 @@
+import 'package:flutter/material.dart';
+import 'package:google_fonts/google_fonts.dart';
+import 'app_theme.dart';
+import 'placeholder_page.dart';
+import 'personal_info_page.dart';
+import 'login_security_page.dart';
+import 'notification_settings_page.dart';
+import 'services/proximity_alert_service.dart';
+
+class AccountSettingsPage extends StatefulWidget {
+  const AccountSettingsPage({super.key});
+
+  @override
+  State<AccountSettingsPage> createState() => _AccountSettingsPageState();
+}
+
+class _AccountSettingsPageState extends State<AccountSettingsPage> {
+  bool _proximityAlerts = true;
+
+  @override
+  void initState() {
+    super.initState();
+    ProximityAlertService.instance.isEnabled().then((value) {
+      if (mounted) setState(() => _proximityAlerts = value);
+    });
+  }
+
+  void _toggleProximityAlerts(bool value) {
+    setState(() => _proximityAlerts = value);
+    ProximityAlertService.instance.setEnabled(value);
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    return Scaffold(
+      backgroundColor: GoYo.bg,
+      body: SafeArea(
+        child: ListView(
+          padding: const EdgeInsets.all(20.0),
+          children: [
+            Row(
+              children: [
+                GestureDetector(
+                  onTap: () => Navigator.pop(context),
+                  child: Container(
+                    width: 42,
+                    height: 42,
+                    decoration: BoxDecoration(
+                      color: GoYo.card,
+                      borderRadius: BorderRadius.circular(14),
+                      border: Border.all(color: GoYo.line),
+                    ),
+                    child: Icon(Icons.arrow_back_rounded,
+                        color: GoYo.ink, size: 20),
+                  ),
+                ),
+                const SizedBox(width: 14),
+                Text(
+                  'Account settings',
+                  style: GoogleFonts.inter(
+                    fontSize: 22,
+                    fontWeight: FontWeight.w800,
+                    color: GoYo.ink,
+                    letterSpacing: -0.4,
+                  ),
+                ),
+              ],
+            ),
+            const SizedBox(height: 24),
+            Container(
+              decoration: BoxDecoration(
+                color: GoYo.card,
+                borderRadius: BorderRadius.circular(18),
+                border: Border.all(color: GoYo.line),
+                boxShadow: GoYo.softShadow,
+              ),
+              child: Column(
+                children: [
+                  _item(
+                    context,
+                    Icons.person_rounded,
+                    'Personal information',
+                    'Name, address and phone number',
+                    const PersonalInfoPage(),
+                  ),
+                  _divider(),
+                  _item(
+                    context,
+                    Icons.lock_rounded,
+                    'Login and security',
+                    'Password and account protection',
+                    const LoginSecurityPage(),
+                  ),
+                  _divider(),
+                  _item(
+                    context,
+                    Icons.notifications_rounded,
+                    'Notifications',
+                    'In-app, device, email and offers',
+                    const NotificationSettingsPage(),
+                  ),
+                  _divider(),
+                  _switchItem(
+                    Icons.vibration_rounded,
+                    'Nearby spot alerts',
+                    'Vibrate when you\'re within 100 m of a spot on today\'s itinerary',
+                    _proximityAlerts,
+                    _toggleProximityAlerts,
+                  ),
+                  _divider(),
+                  _item(
+                    context,
+                    Icons.credit_card_rounded,
+                    'Payments',
+                    'Cards and payment methods',
+                    null,
+                  ),
+                  _divider(),
+                  _item(
+                    context,
+                    Icons.accessibility_new_rounded,
+                    'Accessibility',
+                    'Display and interaction options',
+                    null,
+                  ),
+                ],
+              ),
+            ),
+            const SizedBox(height: 32),
+            Center(
+              child: Text(
+                'GoYo · Version 1.0.0',
+                style: TextStyle(fontSize: 12, color: GoYo.textMuted),
+              ),
+            ),
+          ],
+        ),
+      ),
+    );
+  }
+
+  Widget _divider() => Padding(
+        padding: const EdgeInsets.only(left: 62),
+        child: Container(height: 1, color: GoYo.line),
+      );
+
+  Widget _switchItem(IconData icon, String title, String subtitle,
+      bool value, ValueChanged<bool> onChanged) {
+    return Padding(
+      padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 12),
+      child: Row(
+        children: [
+          Container(
+            width: 38,
+            height: 38,
+            decoration: BoxDecoration(
+              color: GoYo.teal.withValues(alpha: 0.13),
+              borderRadius: BorderRadius.circular(11),
+            ),
+            child: Icon(icon, size: 19, color: GoYo.tealDark),
+          ),
+          const SizedBox(width: 12),
+          Expanded(
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                Text(
+                  title,
+                  style: TextStyle(
+                    fontSize: 14.5,
+                    fontWeight: FontWeight.w700,
+                    color: GoYo.ink,
+                  ),
+                ),
+                const SizedBox(height: 1),
+                Text(
+                  subtitle,
+                  style: TextStyle(fontSize: 12, color: GoYo.textMuted),
+                ),
+              ],
+            ),
+          ),
+          const SizedBox(width: 8),
+          Switch(
+            value: value,
+            onChanged: onChanged,
+            activeTrackColor: GoYo.tealDark,
+            activeThumbColor: Colors.white,
+          ),
+        ],
+      ),
+    );
+  }
+
+  Widget _item(BuildContext context, IconData icon, String title,
+      String subtitle, Widget? targetPage) {
+    return InkWell(
+      onTap: () {
+        Navigator.push(
+          context,
+          MaterialPageRoute(
+            builder: (context) => targetPage ?? PlaceholderPage(title: title),
+          ),
+        );
+      },
+      borderRadius: BorderRadius.circular(18),
+      child: Padding(
+        padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 12),
+        child: Row(
+          children: [
+            Container(
+              width: 38,
+              height: 38,
+              decoration: BoxDecoration(
+                color: GoYo.teal.withValues(alpha: 0.13),
+                borderRadius: BorderRadius.circular(11),
+              ),
+              child: Icon(icon, size: 19, color: GoYo.tealDark),
+            ),
+            const SizedBox(width: 12),
+            Expanded(
+              child: Column(
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [
+                  Text(
+                    title,
+                    style: TextStyle(
+                      fontSize: 14.5,
+                      fontWeight: FontWeight.w700,
+                      color: GoYo.ink,
+                    ),
+                  ),
+                  const SizedBox(height: 1),
+                  Text(
+                    subtitle,
+                    style: TextStyle(fontSize: 12, color: GoYo.textMuted),
+                  ),
+                ],
+              ),
+            ),
+            Icon(Icons.chevron_right_rounded,
+                size: 20, color: GoYo.textMuted),
+          ],
+        ),
+      ),
+    );
+  }
+}

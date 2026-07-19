@@ -1,0 +1,3360 @@
+import 'dart:convert';
+import 'package:flutter/material.dart';
+import 'package:google_fonts/google_fonts.dart';
+import 'services/secure_http.dart' as http;  // pinned client (SSL pinning + sanitizers)
+import 'package:shared_preferences/shared_preferences.dart';
+import 'api_config.dart';
+import 'app_theme.dart';
+import 'models/place_model.dart';
+import 'models/itinerary_state.dart';
+import 'services/api_cache.dart';
+import 'services/app_sync.dart';
+import 'services/proximity_alert_service.dart';
+import 'services/guest_store.dart';
+import 'services/local_itinerary_store.dart';
+import 'itinerary_wizard.dart';
+import 'itinerary_map_page.dart';
+import 'explore_page.dart' show matchesTokenPrefixSearch;
+import 'widgets/place_sheet.dart';
+import 'package:url_launcher/url_launcher.dart';
+
+/// How the page is presented:
+/// - [itinerary]: the trip planner, shown in the bottom-nav Itinerary tab.
+/// - [savedSpots]: the saved-places grid, pushed from the Profile page.
+enum SavedPageMode { itinerary, savedSpots }
+
+class SavedPage extends StatefulWidget {
+  final SavedPageMode mode;
+  final VoidCallback? onBrowseMap;
+  final VoidCallback? onPlanTrip;
+  final VoidCallback? onBack;
+
+  const SavedPage({
+    super.key,
+    this.mode = SavedPageMode.itinerary,
+    this.onBrowseMap,
+    this.onPlanTrip,
+    this.onBack,
+  });
+
+  @override
+  State<SavedPage> createState() => _SavedPageState();
+}
+
+class _SavedPageState extends State<SavedPage> {
+  List<PlaceModel> _savedPlaces = [];
+  bool _isLoading = true;
+  // The user's star ratings, shown/edited by the shared spot sheet.
+  final Map<int, double> _userRatings = {};
+  List<CategoryModel> _allCategories = [];
+  String? _userEmail;
+  // Device-local save id for the plan on screen (null = not saved locally).
+  int? _localSaveId;
+
+  // Saved-spots search (token prefix, same matcher as the Explore page).
+  final TextEditingController _savedSearchController = TextEditingController();
+  String _savedSearchQuery = '';
+
+  DateTime? get _startDate => ItineraryGlobalState.instance.startDate;
+  set _startDate(DateTime? val) => ItineraryGlobalState.instance.startDate = val;
+
+  DateTime? get _endDate => ItineraryGlobalState.instance.endDate;
+  set _endDate(DateTime? val) => ItineraryGlobalState.instance.endDate = val;
+
+  TimeOfDay get _startTime => ItineraryGlobalState.instance.startTime;
+
+  TimeOfDay get _endTime => ItineraryGlobalState.instance.endTime;
+
+  TextEditingController get _stayController => ItineraryGlobalState.instance.stayController;
+
+  double get _stayLat => ItineraryGlobalState.instance.stayLat;
+  double get _stayLon => ItineraryGlobalState.instance.stayLon;
+  TextEditingController get _endController => ItineraryGlobalState.instance.endController;
+
+  double? get _endLat => ItineraryGlobalState.instance.endLat;
+  double? get _endLon => ItineraryGlobalState.instance.endLon;
+  String get _budgetLevel => ItineraryGlobalState.instance.budgetLevel;
+
+  Set<String> get _interests => ItineraryGlobalState.instance.interests;
+
+  bool get _includeMeals => ItineraryGlobalState.instance.includeMeals;
+
+  Set<int> get _completedDays => ItineraryGlobalState.instance.completedDays;
+
+  int? get _activeHistoryId => ItineraryGlobalState.instance.activeHistoryId;
+  set _activeHistoryId(int? val) =>
+      ItineraryGlobalState.instance.activeHistoryId = val;
+
+  TextEditingController get _quickLocationController =>
+      ItineraryGlobalState.instance.quickLocationController;
+
+  String get _tripType => ItineraryGlobalState.instance.tripType;
+
+  String get _pace => ItineraryGlobalState.instance.pace;
+
+  String get _travelMode => ItineraryGlobalState.instance.travelMode;
+
+  Set<int> get _selectedItineraryPlaceIds => ItineraryGlobalState.instance.selectedItineraryPlaceIds;
+
+  Set<int> get _mustSeePlaceIds => ItineraryGlobalState.instance.mustSeePlaceIds;
+
+  bool get _isBuildingItinerary => ItineraryGlobalState.instance.isBuildingItinerary;
+  set _isBuildingItinerary(bool val) => ItineraryGlobalState.instance.isBuildingItinerary = val;
+
+  ItineraryPlan? get _builtPlan => ItineraryGlobalState.instance.builtPlan;
+  set _builtPlan(ItineraryPlan? val) => ItineraryGlobalState.instance.builtPlan = val;
+
+  Map<String, dynamic>? get _lastPayload => ItineraryGlobalState.instance.lastPayload;
+  set _lastPayload(Map<String, dynamic>? val) => ItineraryGlobalState.instance.lastPayload = val;
+
+  int get _selectedDayIndex => ItineraryGlobalState.instance.selectedDayIndex;
+  set _selectedDayIndex(int val) => ItineraryGlobalState.instance.selectedDayIndex = val;
+
+  bool get _hasUnsavedReorder => ItineraryGlobalState.instance.hasUnsavedReorder;
+  set _hasUnsavedReorder(bool val) => ItineraryGlobalState.instance.hasUnsavedReorder = val;
+
+  String _formatDateRange(DateTime? start, DateTime? end) {
+    if (start == null || end == null) return 'Select Date';
+    final months = ['Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun', 'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec'];
+    final startMonth = months[start.month - 1];
+    final endMonth = months[end.month - 1];
+    
+    if (start.year == end.year) {
+      if (start.month == end.month) {
+        return '$startMonth ${start.day} - ${end.day}, ${start.year}';
+      } else {
+        return '$startMonth ${start.day} - $endMonth ${end.day}, ${start.year}';
+      }
+    } else {
+      return '$startMonth ${start.day}, ${start.year} - $endMonth ${end.day}, ${end.year}';
+    }
+  }
+
+  Future<void> _selectDateRange(BuildContext context) async {
+    final DateTimeRange? picked = await showDateRangePicker(
+      context: context,
+      initialDateRange: _startDate != null && _endDate != null
+          ? DateTimeRange(start: _startDate!, end: _endDate!)
+          : null,
+      firstDate: DateTime.now(),
+      lastDate: DateTime(2100),
+      builder: (context, child) {
+        return Theme(
+          data: Theme.of(context).copyWith(
+            colorScheme: GoYo.dark
+                ? const ColorScheme.dark(
+                    primary: GoYo.teal,
+                    onPrimary: GoYo.navy,
+                    surface: Color(0xFF161B28),
+                  )
+                : const ColorScheme.light(
+                    primary: GoYo.teal,
+                    onPrimary: GoYo.navy,
+                    onSurface: GoYo.navy,
+                  ),
+          ),
+          child: child ?? const SizedBox.shrink(),
+        );
+      },
+    );
+    if (picked != null) {
+      setState(() {
+        _startDate = picked.start;
+        _endDate = picked.end;
+      });
+      if (_builtPlan != null) _rebuildTripItinerary();
+    }
+  }
+
+  PlaceModel? _findPlace(int? placeId) {
+    if (placeId == null) return null;
+    try {
+      return _savedPlaces.firstWhere((p) => p.id == placeId);
+    } catch (_) {
+      return null;
+    }
+  }
+
+  Future<void> _launchNavigation(double lat, double lon) async {
+    final url = Uri.parse('https://www.google.com/maps/search/?api=1&query=$lat,$lon');
+    if (await canLaunchUrl(url)) {
+      await launchUrl(url, mode: LaunchMode.externalApplication);
+    }
+  }
+
+  /// THE one spot popup: the shared Explore sheet (image, rating, save,
+  /// photos, server-verified slide-to-complete, navigate). When opened from
+  /// a timeline spot, [day]+[leg] link a successful completion back to the
+  /// itinerary strike.
+  void _openSpotSheet(PlaceModel place, {ItineraryDay? day, ItineraryLeg? leg}) {
+    showPlaceSheet(
+      context,
+      place,
+      PlaceSheetDeps.standalone(
+        context: context,
+        userEmail: _userEmail ?? '',
+        savedPlaceIds: _savedPlaces.map((p) => p.id).toSet(),
+        userRatings: _userRatings,
+        onChanged: () {
+          if (day != null &&
+              leg != null &&
+              leg.placeId != null &&
+              ProgressSync.instance.completedPlaceIds.contains(leg.placeId)) {
+            _markSpotDone(day, leg);
+          }
+          if (mounted) setState(() {});
+        },
+      ),
+    );
+  }
+
+  /// Quick-build spots may not be in the saved list; the leg carries enough
+  /// data for the sheet, and the real place id keeps rating/photos/claims
+  /// wired to the right endpoints.
+  PlaceModel? _placeFromLeg(ItineraryLeg leg) {
+    if (leg.placeId == null || leg.latitude == null || leg.longitude == null) {
+      return null;
+    }
+    return PlaceModel(
+      id: leg.placeId!,
+      latitude: leg.latitude!,
+      longitude: leg.longitude!,
+      placeName: leg.name ?? 'Spot',
+      imageUrl: leg.imageUrl,
+      categories: leg.categories,
+    );
+  }
+
+  String _formatDuration(int? minutes) {
+    if (minutes == null) return '1 hr 00 mins';
+    final hrs = minutes ~/ 60;
+    final mins = minutes % 60;
+    if (hrs == 0) return '$mins mins';
+    final hrStr = hrs == 1 ? 'hr' : 'hrs';
+    if (mins == 0) return '$hrs $hrStr 00 mins';
+    return '$hrs $hrStr $mins mins';
+  }
+
+  IconData getTravelIcon(String? mode) {
+    switch (mode?.toLowerCase()) {
+      case 'walking':
+      case 'walk':
+        return Icons.directions_walk;
+      case 'cycling':
+      case 'bike':
+        return Icons.directions_bike;
+      case 'bus':
+        return Icons.directions_bus;
+      case 'train':
+        return Icons.directions_railway;
+      case 'driving':
+      case 'drive':
+      default:
+        return Icons.directions_car;
+    }
+  }
+
+  String formatTravelMode(String? mode) {
+    switch (mode?.toLowerCase()) {
+      case 'walking':
+      case 'walk':
+        return 'walk';
+      case 'cycling':
+      case 'bike':
+        return 'cycle';
+      case 'bus':
+        return 'bus';
+      case 'train':
+        return 'train';
+      case 'driving':
+      case 'drive':
+      default:
+        return 'Drive';
+    }
+  }
+
+  String _formatTime(TimeOfDay time) {
+    final h = time.hour.toString().padLeft(2, '0');
+    final m = time.minute.toString().padLeft(2, '0');
+    return '$h:$m';
+  }
+
+  // ── Quick build ────────────────────────────────────────────────────────
+
+  Future<void> _quickBuildItinerary() async {
+    final location = _quickLocationController.text.trim();
+    if (location.isEmpty || _startDate == null || _endDate == null) return;
+    setState(() => _isBuildingItinerary = true);
+
+    final startStr = '${_startDate!.year}-${_startDate!.month.toString().padLeft(2, '0')}-${_startDate!.day.toString().padLeft(2, '0')}T${_formatTime(_startTime)}:00';
+    final endStr = '${_endDate!.year}-${_endDate!.month.toString().padLeft(2, '0')}-${_endDate!.day.toString().padLeft(2, '0')}T${_formatTime(_endTime)}:00';
+
+    // Guests have no server-side saved list — send the device one instead.
+    final guestSavedIds = _userEmail == null
+        ? (await GuestStore.savedPlaceIds()).toList()
+        : const <int>[];
+
+    final payload = {
+      'location': location,
+      'start_datetime': startStr,
+      'end_datetime': endStr,
+      if (_userEmail != null) 'email': _userEmail,
+      if (guestSavedIds.isNotEmpty) 'saved_place_ids': guestSavedIds,
+      'touring_window_start': _formatTime(_startTime),
+      'touring_window_end': _formatTime(_endTime),
+      'trip_type': _tripType,
+      'pace_preference': _pace,
+      'travel_mode': _travelMode,
+      'budget_level': _budgetLevel,
+      'interests': _interests.toList(),
+      'include_meals': _includeMeals,
+    };
+
+    try {
+      final res = await http.post(
+        Uri.parse('${ApiConfig.baseUrl}/api/app/itinerary/quick-build'),
+        headers: {'Content-Type': 'application/json'},
+        body: jsonEncode(payload),
+      );
+      if (!mounted) return;
+      if (res.statusCode == 200) {
+        final body = jsonDecode(res.body);
+        final plan = ItineraryPlan.fromJson(body);
+        // The echoed build request lets reorder/rebuild go through /build.
+        final buildPayload = body['payload'] != null
+            ? Map<String, dynamic>.from(body['payload'])
+            : null;
+        final auto = body['auto_selected'] ?? {};
+        final savedSpots = (auto['saved'] as List? ?? []);
+        final suggestedSpots = (auto['suggested'] as List? ?? []);
+
+        setState(() {
+          _builtPlan = plan;
+          _lastPayload = buildPayload;
+          _selectedDayIndex = 0;
+          _hasUnsavedReorder = false;
+          _completedDays.clear();
+          _activeHistoryId = null;
+          // Reflect the auto-picked spots in the manual selector too, so
+          // Regenerate and reordering keep working on the same trip.
+          _selectedItineraryPlaceIds
+            ..clear()
+            ..addAll(savedSpots.map((s) => s['id'] as int))
+            ..addAll(suggestedSpots.map((s) => s['id'] as int));
+          _mustSeePlaceIds
+            ..clear()
+            ..addAll(savedSpots.map((s) => s['id'] as int));
+          _localSaveId = null;
+        });
+        ProximityAlertService.instance.syncWithPlan();
+        _autoSaveToHistory(
+            quickDestination: body['resolved_location'] ?? location);
+        ScaffoldMessenger.of(context).showSnackBar(SnackBar(
+          content: Text(
+              'Trip to ${body['resolved_location'] ?? location}: ${savedSpots.length} saved + ${suggestedSpots.length} suggested spots'),
+        ));
+      } else {
+        String detail = res.body;
+        try {
+          detail = jsonDecode(res.body)['detail'] ?? res.body;
+        } catch (_) {}
+        ScaffoldMessenger.of(context)
+            .showSnackBar(SnackBar(content: Text(detail)));
+      }
+    } catch (e) {
+      if (mounted) {
+        ScaffoldMessenger.of(context)
+            .showSnackBar(SnackBar(content: Text('Network error: $e')));
+      }
+    } finally {
+      if (mounted) setState(() => _isBuildingItinerary = false);
+    }
+  }
+
+  // ── Day completion ─────────────────────────────────────────────────────
+
+  void _toggleDayComplete(int dayIndex) {
+    setState(() {
+      if (!_completedDays.add(dayIndex)) {
+        _completedDays.remove(dayIndex);
+      }
+    });
+    _syncCompletedDays();
+  }
+
+  Future<void> _syncCompletedDays() async {
+    // Keep the locally saved copy's ticks in step too.
+    if (_localSaveId != null) {
+      await LocalItineraryStore.updateCompletedDays(
+          _localSaveId!, _completedDays.toList());
+    }
+    final id = _activeHistoryId;
+    if (id == null) return;
+    if (id < 0) {
+      // Negative ids are device-local guest records.
+      await GuestStore.updateCompletedDays(id, _completedDays.toList());
+      return;
+    }
+    try {
+      await http.put(
+        Uri.parse('${ApiConfig.baseUrl}/api/app/itineraries/$id/completed-days'),
+        headers: {'Content-Type': 'application/json'},
+        body: jsonEncode({'completed_days': _completedDays.toList()}),
+      );
+      await ApiCache.instance.invalidate('/itineraries');
+    } catch (e) {
+      debugPrint('Error syncing completed days: $e');
+    }
+  }
+
+  // ── Spot completion (shared with the full view) ────────────────────────
+
+  Set<String> get _completedSpots =>
+      ItineraryGlobalState.instance.completedSpots;
+
+  String _spotKey(int dayIndex, ItineraryLeg leg) =>
+      '$dayIndex:${leg.placeId ?? leg.name}';
+
+  /// Only spots the user personally marked visited count as done —
+  /// completing a whole day does NOT strike its spots.
+  bool _isSpotDone(int dayIndex, ItineraryLeg leg) =>
+      _completedSpots.contains(_spotKey(dayIndex, leg));
+
+  List<ItineraryLeg> _daySpotLegs(ItineraryDay day) =>
+      day.legs.where((l) => l.type == 'spot').toList();
+
+  void _markSpotDone(ItineraryDay day, ItineraryLeg leg) {
+    _completedSpots.add(_spotKey(day.dayIndex, leg));
+    ItineraryGlobalState.instance.persistCompletedSpots();
+    // Last spot marked — the whole day is done.
+    final allDone = _daySpotLegs(day)
+        .every((l) => _completedSpots.contains(_spotKey(day.dayIndex, l)));
+    if (allDone && !_completedDays.contains(day.dayIndex)) {
+      _toggleDayComplete(day.dayIndex);
+    }
+    if (mounted) setState(() {});
+  }
+
+  // ── Itinerary history (max 10) ─────────────────────────────────────────
+
+  String _autoHistoryName({String? quickDestination}) {
+    final dates = _startDate != null && _endDate != null
+        ? _formatDateRange(_startDate, _endDate)
+        : '';
+    if (quickDestination != null && quickDestination.isNotEmpty) {
+      return ['Quick build · $quickDestination', if (dates.isNotEmpty) dates]
+          .join(' · ');
+    }
+    final stayName = _stayController.text.trim();
+    return [
+      stayName.isNotEmpty ? 'Trip · $stayName' : 'My trip',
+      if (dates.isNotEmpty) dates,
+    ].join(' · ');
+  }
+
+  /// Every successful build (quick or normal) lands in History
+  /// automatically; the log rolls at 10, dropping the oldest.
+  Future<void> _autoSaveToHistory({String? quickDestination}) async {
+    if (_builtPlan == null) return;
+    final name = _autoHistoryName(quickDestination: quickDestination);
+
+    if (_userEmail == null) {
+      final rec = await GuestStore.addHistory(
+        name: name,
+        payload: _lastPayload ?? {},
+        plan: _builtPlan!.toJson(),
+        evictOldest: true,
+      );
+      if (mounted && rec != null) {
+        setState(() => _activeHistoryId = rec['id'] as int);
+      }
+      return;
+    }
+    try {
+      final res = await http.post(
+        Uri.parse(
+            '${ApiConfig.baseUrl}/api/app/users/$_userEmail/itineraries?evict_oldest=true'),
+        headers: {'Content-Type': 'application/json'},
+        body: jsonEncode({
+          'name': name,
+          'payload': _lastPayload ?? {},
+          'plan': _builtPlan!.toJson(),
+        }),
+      );
+      if (mounted && res.statusCode == 200) {
+        setState(() => _activeHistoryId = jsonDecode(res.body)['id']);
+        await ApiCache.instance.invalidate('/itineraries');
+      }
+    } catch (e) {
+      debugPrint('Auto history save failed: $e');
+    }
+  }
+
+  /// The Save button: keeps the itinerary on this device so it opens
+  /// without internet — separate from the rolling History log.
+  Future<void> _saveCurrentLocally() async {
+    if (_builtPlan == null) return;
+
+    final nameController =
+        TextEditingController(text: _autoHistoryName());
+    final name = await showDialog<String>(
+      context: context,
+      builder: (ctx) => AlertDialog(
+        backgroundColor: GoYo.card,
+        shape:
+            RoundedRectangleBorder(borderRadius: BorderRadius.circular(20)),
+        title: Text('Save itinerary',
+            style: TextStyle(
+                fontSize: 17, fontWeight: FontWeight.w800, color: GoYo.ink)),
+        content: Column(
+          mainAxisSize: MainAxisSize.min,
+          crossAxisAlignment: CrossAxisAlignment.start,
+          children: [
+            TextField(
+              controller: nameController,
+              autofocus: true,
+              style: TextStyle(fontSize: 14, color: GoYo.ink),
+              decoration: InputDecoration(
+                hintText: 'Itinerary name',
+                hintStyle: TextStyle(color: GoYo.textMuted),
+                filled: true,
+                fillColor: GoYo.bg,
+                border: OutlineInputBorder(
+                  borderRadius: BorderRadius.circular(12),
+                  borderSide: BorderSide.none,
+                ),
+              ),
+            ),
+            const SizedBox(height: 8),
+            Text(
+              'Saved on this device — opens without internet.',
+              style: TextStyle(fontSize: 11.5, color: GoYo.textMuted),
+            ),
+          ],
+        ),
+        actions: [
+          TextButton(
+            onPressed: () => Navigator.pop(ctx),
+            child: Text('Cancel', style: TextStyle(color: GoYo.textMuted)),
+          ),
+          FilledButton(
+            onPressed: () => Navigator.pop(ctx, nameController.text.trim()),
+            style: FilledButton.styleFrom(
+                backgroundColor: GoYo.teal, foregroundColor: GoYo.navy),
+            child: const Text('Save',
+                style: TextStyle(fontWeight: FontWeight.w800)),
+          ),
+        ],
+      ),
+    );
+    if (name == null || name.isEmpty) return;
+
+    final rec = await LocalItineraryStore.save(
+      name: name,
+      payload: _lastPayload ?? {},
+      plan: _builtPlan!.toJson(),
+      completedDays: _completedDays.toList(),
+    );
+    if (!mounted) return;
+    setState(() => _localSaveId = rec['id'] as int);
+    ScaffoldMessenger.of(context).showSnackBar(const SnackBar(
+        content: Text('Saved on this device — available offline.')));
+  }
+
+  /// Guided questionnaire flow ("Generate itinerary"). With [edit] it opens
+  /// on the point-by-point answers overview instead of page one.
+  Future<void> _openWizard({bool edit = false}) async {
+    final built = await Navigator.push<bool>(
+      context,
+      MaterialPageRoute(
+        builder: (_) => ItineraryWizardPage(
+          savedPlaces: _savedPlaces,
+          categories: _allCategories,
+          editMode: edit && _builtPlan != null,
+        ),
+      ),
+    );
+    if (built == true && mounted) {
+      setState(() => _localSaveId = null);
+      ProximityAlertService.instance.syncWithPlan();
+      await _autoSaveToHistory();
+    }
+  }
+
+  /// Quick build in a bottom sheet — same one-tap flow as before.
+  void _showQuickBuildSheet() {
+    showModalBottomSheet(
+      context: context,
+      backgroundColor: GoYo.card,
+      isScrollControlled: true,
+      shape: const RoundedRectangleBorder(
+          borderRadius: BorderRadius.vertical(top: Radius.circular(24))),
+      builder: (ctx) => StatefulBuilder(
+        builder: (ctx, setSheet) => SafeArea(
+          child: Padding(
+            padding: EdgeInsets.fromLTRB(
+                24, 18, 24, 24 + MediaQuery.of(ctx).viewInsets.bottom),
+            child: Column(
+              mainAxisSize: MainAxisSize.min,
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                Row(
+                  children: [
+                    const Icon(Icons.bolt_rounded,
+                        size: 20, color: GoYo.amber),
+                    const SizedBox(width: 8),
+                    Text('Quick build',
+                        style: GoogleFonts.inter(
+                            fontSize: 17,
+                            fontWeight: FontWeight.w800,
+                            color: GoYo.ink)),
+                  ],
+                ),
+                const SizedBox(height: 4),
+                Text(
+                  'Nearest saved spots are picked automatically, topped up with the best-rated places nearby.',
+                  style: TextStyle(
+                      fontSize: 12, color: GoYo.textMuted, height: 1.35),
+                ),
+                const SizedBox(height: 14),
+                Container(
+                  decoration: BoxDecoration(
+                    color: GoYo.bg,
+                    borderRadius: BorderRadius.circular(14),
+                  ),
+                  padding: const EdgeInsets.symmetric(horizontal: 12),
+                  child: Row(
+                    children: [
+                      const Icon(Icons.travel_explore_rounded,
+                          size: 18, color: GoYo.tealDark),
+                      const SizedBox(width: 8),
+                      Expanded(
+                        child: TextField(
+                          controller: _quickLocationController,
+                          onChanged: (_) => setSheet(() {}),
+                          style: TextStyle(
+                              fontSize: 13.5,
+                              fontWeight: FontWeight.w600,
+                              color: GoYo.ink),
+                          decoration: InputDecoration(
+                            hintText: 'Where to? e.g. Edinburgh',
+                            hintStyle: TextStyle(
+                                fontSize: 13,
+                                color: GoYo.textMuted,
+                                fontWeight: FontWeight.w400),
+                            border: InputBorder.none,
+                            isCollapsed: true,
+                            contentPadding:
+                                EdgeInsets.symmetric(vertical: 13),
+                          ),
+                        ),
+                      ),
+                    ],
+                  ),
+                ),
+                const SizedBox(height: 10),
+                GestureDetector(
+                  onTap: () async {
+                    await _selectDateRange(context);
+                    setSheet(() {});
+                  },
+                  child: Container(
+                    padding: const EdgeInsets.all(13),
+                    decoration: BoxDecoration(
+                      color: GoYo.teal.withValues(alpha: 0.12),
+                      borderRadius: BorderRadius.circular(14),
+                    ),
+                    child: Row(
+                      children: [
+                        const Icon(Icons.calendar_month_rounded,
+                            size: 16, color: GoYo.tealDark),
+                        const SizedBox(width: 8),
+                        Text(
+                          _startDate != null && _endDate != null
+                              ? _formatDateRange(_startDate, _endDate)
+                              : 'Select dates',
+                          style: TextStyle(
+                              fontSize: 12.5,
+                              fontWeight: FontWeight.w700,
+                              color: GoYo.ink),
+                        ),
+                      ],
+                    ),
+                  ),
+                ),
+                const SizedBox(height: 14),
+                SizedBox(
+                  width: double.infinity,
+                  child: FilledButton.icon(
+                    onPressed: _quickLocationController.text
+                                .trim()
+                                .isNotEmpty &&
+                            _startDate != null &&
+                            _endDate != null
+                        ? () {
+                            Navigator.pop(ctx);
+                            _quickBuildItinerary();
+                          }
+                        : null,
+                    icon: const Icon(Icons.bolt_rounded, size: 18),
+                    style: FilledButton.styleFrom(
+                      backgroundColor: GoYo.navy,
+                      foregroundColor: GoYo.teal,
+                      disabledBackgroundColor: GoYo.line,
+                      disabledForegroundColor: GoYo.textMuted,
+                      shape: RoundedRectangleBorder(
+                          borderRadius: BorderRadius.circular(14)),
+                      padding: const EdgeInsets.symmetric(vertical: 13),
+                    ),
+                    label: const Text('Build my trip in one tap',
+                        style: TextStyle(
+                            fontWeight: FontWeight.w800, fontSize: 14)),
+                  ),
+                ),
+              ],
+            ),
+          ),
+        ),
+      ),
+    );
+  }
+
+  /// Saved itineraries — device-local, opens offline.
+  Future<void> _showSavedSheet() async {
+    final records = await LocalItineraryStore.list();
+    if (!mounted) return;
+
+    showModalBottomSheet(
+      context: context,
+      backgroundColor: GoYo.card,
+      isScrollControlled: true,
+      shape: const RoundedRectangleBorder(
+          borderRadius: BorderRadius.vertical(top: Radius.circular(24))),
+      builder: (ctx) => StatefulBuilder(
+        builder: (ctx, setSheetState) => SafeArea(
+          child: Padding(
+            padding: const EdgeInsets.fromLTRB(20, 16, 20, 20),
+            child: Column(
+              mainAxisSize: MainAxisSize.min,
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                Row(
+                  children: [
+                    Icon(Icons.bookmark_rounded,
+                        size: 20, color: GoYo.tealDark),
+                    const SizedBox(width: 8),
+                    Text('Saved itineraries',
+                        style: GoogleFonts.inter(
+                            fontSize: 17,
+                            fontWeight: FontWeight.w800,
+                            color: GoYo.ink)),
+                    const SizedBox(width: 8),
+                    Container(
+                      padding: const EdgeInsets.symmetric(
+                          horizontal: 8, vertical: 3),
+                      decoration: BoxDecoration(
+                        color: GoYo.bg,
+                        borderRadius: BorderRadius.circular(10),
+                      ),
+                      child: Text('offline',
+                          style: TextStyle(
+                              fontSize: 10.5,
+                              fontWeight: FontWeight.w800,
+                              color: GoYo.tealDark)),
+                    ),
+                    const Spacer(),
+                    if (records.isNotEmpty)
+                      TextButton.icon(
+                        onPressed: () async {
+                          await LocalItineraryStore.clear();
+                          setSheetState(() => records.clear());
+                          if (mounted) {
+                            setState(() => _localSaveId = null);
+                          }
+                        },
+                        icon: Icon(Icons.delete_sweep_rounded,
+                            size: 16, color: GoYo.danger),
+                        label: Text('Clear all',
+                            style: TextStyle(
+                                fontSize: 12,
+                                fontWeight: FontWeight.w700,
+                                color: GoYo.danger)),
+                      ),
+                  ],
+                ),
+                const SizedBox(height: 6),
+                if (records.isEmpty)
+                  Padding(
+                    padding: const EdgeInsets.symmetric(vertical: 30),
+                    child: Center(
+                      child: Text(
+                        'Nothing saved yet.\nBuild a trip and tap Save to keep it on this device.',
+                        textAlign: TextAlign.center,
+                        style: TextStyle(
+                            color: GoYo.textMuted,
+                            fontSize: 13,
+                            height: 1.4),
+                      ),
+                    ),
+                  )
+                else
+                  ConstrainedBox(
+                    constraints: BoxConstraints(
+                        maxHeight: MediaQuery.of(ctx).size.height * 0.55),
+                    child: ListView.separated(
+                      shrinkWrap: true,
+                      itemCount: records.length,
+                      separatorBuilder: (_, _) => const SizedBox(height: 8),
+                      itemBuilder: (_, i) {
+                        final rec = records[i];
+                        final plan = rec['plan'] ?? {};
+                        final days = (plan['days'] as List? ?? []);
+                        int spotCount = 0;
+                        for (final d in days) {
+                          spotCount += ((d['legs'] as List? ?? [])
+                              .where((l) => l['type'] == 'spot')
+                              .length);
+                        }
+                        final isActive = rec['id'] == _localSaveId;
+                        return GestureDetector(
+                          onTap: () {
+                            Navigator.pop(ctx);
+                            _loadHistoryItinerary(rec, fromLocal: true);
+                          },
+                          child: Container(
+                            padding: const EdgeInsets.all(12),
+                            decoration: BoxDecoration(
+                              color: GoYo.bg,
+                              borderRadius: BorderRadius.circular(14),
+                              border: Border.all(
+                                  color:
+                                      isActive ? GoYo.teal : GoYo.line,
+                                  width: isActive ? 1.5 : 1),
+                            ),
+                            child: Row(
+                              children: [
+                                Container(
+                                  width: 40,
+                                  height: 40,
+                                  decoration: BoxDecoration(
+                                    color:
+                                        GoYo.teal.withValues(alpha: 0.13),
+                                    borderRadius:
+                                        BorderRadius.circular(12),
+                                  ),
+                                  child: const Icon(
+                                      Icons.offline_pin_rounded,
+                                      size: 20,
+                                      color: GoYo.tealDark),
+                                ),
+                                const SizedBox(width: 12),
+                                Expanded(
+                                  child: Column(
+                                    crossAxisAlignment:
+                                        CrossAxisAlignment.start,
+                                    children: [
+                                      Text(
+                                        rec['name'] ?? 'Itinerary',
+                                        maxLines: 1,
+                                        overflow: TextOverflow.ellipsis,
+                                        style: TextStyle(
+                                            fontSize: 13.5,
+                                            fontWeight: FontWeight.w800,
+                                            color: GoYo.ink),
+                                      ),
+                                      const SizedBox(height: 2),
+                                      Text(
+                                        '${days.length} day${days.length == 1 ? '' : 's'} · $spotCount spots · ${rec['created_at'] ?? ''}',
+                                        maxLines: 1,
+                                        overflow: TextOverflow.ellipsis,
+                                        style: TextStyle(
+                                            fontSize: 11,
+                                            color: GoYo.textMuted),
+                                      ),
+                                    ],
+                                  ),
+                                ),
+                                IconButton(
+                                  onPressed: () async {
+                                    await LocalItineraryStore.delete(
+                                        rec['id']);
+                                    setSheetState(() =>
+                                        records.removeAt(i));
+                                    if (mounted &&
+                                        _localSaveId == rec['id']) {
+                                      setState(
+                                          () => _localSaveId = null);
+                                    }
+                                  },
+                                  icon: Icon(
+                                      Icons.delete_outline_rounded,
+                                      size: 19,
+                                      color: GoYo.danger),
+                                ),
+                              ],
+                            ),
+                          ),
+                        );
+                      },
+                    ),
+                  ),
+              ],
+            ),
+          ),
+        ),
+      ),
+    );
+  }
+
+  // ── Planner header widgets ────────────────────────────────────────────
+
+  Widget _creationTile({
+    required IconData icon,
+    required Color iconColor,
+    required String title,
+    required String subtitle,
+    required VoidCallback onTap,
+  }) {
+    return GestureDetector(
+      onTap: onTap,
+      child: Container(
+        padding: const EdgeInsets.all(14),
+        decoration: BoxDecoration(
+          color: GoYo.card,
+          borderRadius: BorderRadius.circular(18),
+          border: Border.all(color: GoYo.line),
+          boxShadow: GoYo.softShadow,
+        ),
+        child: Column(
+          crossAxisAlignment: CrossAxisAlignment.start,
+          children: [
+            Container(
+              width: 36,
+              height: 36,
+              decoration: BoxDecoration(
+                color: iconColor.withValues(alpha: 0.13),
+                borderRadius: BorderRadius.circular(11),
+              ),
+              child: Icon(icon, size: 19, color: iconColor),
+            ),
+            const SizedBox(height: 10),
+            Text(title,
+                style: TextStyle(
+                    fontSize: 13.5,
+                    fontWeight: FontWeight.w800,
+                    color: GoYo.ink)),
+            const SizedBox(height: 2),
+            Text(subtitle,
+                maxLines: 1,
+                overflow: TextOverflow.ellipsis,
+                style: TextStyle(fontSize: 11, color: GoYo.textMuted)),
+          ],
+        ),
+      ),
+    );
+  }
+
+  Widget _shortcutButton({
+    required IconData icon,
+    required String label,
+    required VoidCallback onTap,
+  }) {
+    return GestureDetector(
+      onTap: onTap,
+      child: Container(
+        padding: const EdgeInsets.symmetric(vertical: 11),
+        decoration: BoxDecoration(
+          color: GoYo.bg,
+          borderRadius: BorderRadius.circular(14),
+          border: Border.all(color: GoYo.line),
+        ),
+        child: Row(
+          mainAxisAlignment: MainAxisAlignment.center,
+          children: [
+            Icon(icon, size: 16, color: GoYo.tealDark),
+            const SizedBox(width: 7),
+            Text(label,
+                style: TextStyle(
+                    fontSize: 12.5,
+                    fontWeight: FontWeight.w800,
+                    color: GoYo.ink)),
+          ],
+        ),
+      ),
+    );
+  }
+
+  Widget _planAction(IconData icon, String label, VoidCallback onTap,
+      {bool highlighted = false}) {
+    return GestureDetector(
+      onTap: onTap,
+      child: Container(
+        padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 8),
+        decoration: BoxDecoration(
+          color: highlighted
+              ? GoYo.teal.withValues(alpha: 0.15)
+              : GoYo.card,
+          borderRadius: BorderRadius.circular(12),
+          border:
+              Border.all(color: highlighted ? GoYo.tealDark : GoYo.line),
+        ),
+        child: Row(
+          mainAxisSize: MainAxisSize.min,
+          children: [
+            Icon(icon, size: 15, color: GoYo.tealDark),
+            const SizedBox(width: 5),
+            Text(label,
+                style: TextStyle(
+                    fontSize: 11.5,
+                    fontWeight: FontWeight.w700,
+                    color: GoYo.ink)),
+          ],
+        ),
+      ),
+    );
+  }
+
+  void _loadHistoryItinerary(Map<String, dynamic> rec,
+      {bool fromLocal = false}) {
+    final plan = ItineraryPlan.fromJson(
+        Map<String, dynamic>.from(rec['plan'] ?? {}));
+    final payload = rec['payload'] != null
+        ? Map<String, dynamic>.from(rec['payload'])
+        : null;
+
+    setState(() {
+      _builtPlan = plan;
+      _lastPayload = payload;
+      _selectedDayIndex = 0;
+      _hasUnsavedReorder = false;
+      _completedDays
+        ..clear()
+        ..addAll((rec['completed_days'] as List? ?? []).cast<int>());
+      _activeHistoryId = fromLocal ? null : rec['id'];
+      _localSaveId = fromLocal ? rec['id'] : null;
+      // Restore trip dates so rebuild/reorder keep working.
+      try {
+        final s = payload?['start_datetime'] as String?;
+        final e = payload?['end_datetime'] as String?;
+        if (s != null) _startDate = DateTime.parse(s.split('T')[0]);
+        if (e != null) _endDate = DateTime.parse(e.split('T')[0]);
+      } catch (_) {}
+    });
+    ProximityAlertService.instance.syncWithPlan();
+  }
+
+  Future<void> _showHistorySheet() async {
+    List<Map<String, dynamic>> records = [];
+    int maxCount = 10;
+    if (_userEmail == null) {
+      // Guest history lives on this device.
+      records = await GuestStore.history();
+      maxCount = GuestStore.maxHistory;
+    } else {
+      try {
+        // Opened all the time — serve from the persisted cache so the sheet
+        // appears instantly; mutations below invalidate it.
+        final cached = await ApiCache.instance.get(
+          Uri.parse(
+              '${ApiConfig.baseUrl}/api/app/users/$_userEmail/itineraries'),
+          ttl: const Duration(minutes: 5),
+          persist: true,
+        );
+        if (cached != null) {
+          final body = jsonDecode(cached);
+          maxCount = body['max'] ?? 10;
+          records = (body['itineraries'] as List? ?? [])
+              .map((e) => Map<String, dynamic>.from(e))
+              .toList();
+        }
+      } catch (e) {
+        if (mounted) {
+          ScaffoldMessenger.of(context)
+              .showSnackBar(SnackBar(content: Text('Network error: $e')));
+        }
+        return;
+      }
+    }
+    if (!mounted) return;
+
+    showModalBottomSheet(
+      context: context,
+      backgroundColor: GoYo.card,
+      isScrollControlled: true,
+      shape: const RoundedRectangleBorder(
+          borderRadius: BorderRadius.vertical(top: Radius.circular(24))),
+      builder: (ctx) => StatefulBuilder(
+        builder: (ctx, setSheetState) {
+          Future<void> deleteRecord(int id) async {
+            if (id < 0) {
+              await GuestStore.deleteHistory(id);
+              setSheetState(() => records.removeWhere((r) => r['id'] == id));
+              if (_activeHistoryId == id) {
+                setState(() => _activeHistoryId = null);
+              }
+              return;
+            }
+            try {
+              final res = await http.delete(
+                  Uri.parse('${ApiConfig.baseUrl}/api/app/itineraries/$id'));
+              if (res.statusCode == 200) {
+                await ApiCache.instance.invalidate('/itineraries');
+                setSheetState(
+                    () => records.removeWhere((r) => r['id'] == id));
+                if (_activeHistoryId == id) {
+                  setState(() => _activeHistoryId = null);
+                }
+              }
+            } catch (_) {}
+          }
+
+          Future<void> clearAll() async {
+            if (_userEmail == null) {
+              await GuestStore.clearHistory();
+              setSheetState(() => records.clear());
+              setState(() => _activeHistoryId = null);
+              return;
+            }
+            try {
+              final res = await http.delete(Uri.parse(
+                  '${ApiConfig.baseUrl}/api/app/users/$_userEmail/itineraries'));
+              if (res.statusCode == 200) {
+                await ApiCache.instance.invalidate('/itineraries');
+                setSheetState(() => records.clear());
+                setState(() => _activeHistoryId = null);
+              }
+            } catch (_) {}
+          }
+
+          return SafeArea(
+            child: Padding(
+              padding: const EdgeInsets.fromLTRB(20, 16, 20, 20),
+              child: Column(
+                mainAxisSize: MainAxisSize.min,
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [
+                  Row(
+                    children: [
+                      Icon(Icons.history_rounded,
+                          size: 20, color: GoYo.tealDark),
+                      const SizedBox(width: 8),
+                      Text(
+                        'Itinerary history',
+                        style: GoogleFonts.inter(
+                          fontSize: 17,
+                          fontWeight: FontWeight.w800,
+                          color: GoYo.ink,
+                        ),
+                      ),
+                      const SizedBox(width: 8),
+                      Container(
+                        padding: const EdgeInsets.symmetric(
+                            horizontal: 8, vertical: 3),
+                        decoration: BoxDecoration(
+                          color: GoYo.bg,
+                          borderRadius: BorderRadius.circular(10),
+                        ),
+                        child: Text(
+                          '${records.length}/$maxCount',
+                          style: TextStyle(
+                            fontSize: 11.5,
+                            fontWeight: FontWeight.w800,
+                            color: GoYo.textMuted,
+                          ),
+                        ),
+                      ),
+                      const Spacer(),
+                      if (records.isNotEmpty)
+                        TextButton.icon(
+                          onPressed: clearAll,
+                          icon: Icon(Icons.delete_sweep_rounded,
+                              size: 16, color: GoYo.danger),
+                          label: Text('Clear all',
+                              style: TextStyle(
+                                  fontSize: 12,
+                                  fontWeight: FontWeight.w700,
+                                  color: GoYo.danger)),
+                        ),
+                    ],
+                  ),
+                  const SizedBox(height: 6),
+                  if (records.isEmpty)
+                    Padding(
+                      padding: const EdgeInsets.symmetric(vertical: 30),
+                      child: Center(
+                        child: Text(
+                          'No saved itineraries yet.\nBuild a trip and tap Save to keep it here.',
+                          textAlign: TextAlign.center,
+                          style: TextStyle(
+                              color: GoYo.textMuted,
+                              fontSize: 13,
+                              height: 1.4),
+                        ),
+                      ),
+                    )
+                  else
+                    ConstrainedBox(
+                      constraints: BoxConstraints(
+                          maxHeight:
+                              MediaQuery.of(ctx).size.height * 0.55),
+                      child: ListView.separated(
+                        shrinkWrap: true,
+                        itemCount: records.length,
+                        separatorBuilder: (_, _) =>
+                            const SizedBox(height: 8),
+                        itemBuilder: (_, i) {
+                          final rec = records[i];
+                          final plan = rec['plan'] ?? {};
+                          final days = (plan['days'] as List? ?? []);
+                          int spotCount = 0;
+                          for (final d in days) {
+                            spotCount += ((d['legs'] as List? ?? [])
+                                .where((l) => l['type'] == 'spot')
+                                .length);
+                          }
+                          final completed =
+                              (rec['completed_days'] as List? ?? []).length;
+                          final isActive = rec['id'] == _activeHistoryId;
+
+                          return GestureDetector(
+                            onTap: () {
+                              Navigator.pop(ctx);
+                              _loadHistoryItinerary(rec);
+                            },
+                            child: Container(
+                              padding: const EdgeInsets.all(12),
+                              decoration: BoxDecoration(
+                                color: GoYo.bg,
+                                borderRadius: BorderRadius.circular(14),
+                                border: Border.all(
+                                    color:
+                                        isActive ? GoYo.teal : GoYo.line,
+                                    width: isActive ? 1.5 : 1),
+                              ),
+                              child: Row(
+                                children: [
+                                  Container(
+                                    width: 40,
+                                    height: 40,
+                                    decoration: BoxDecoration(
+                                      color:
+                                          GoYo.teal.withValues(alpha: 0.13),
+                                      borderRadius:
+                                          BorderRadius.circular(12),
+                                    ),
+                                    child: const Icon(Icons.route_rounded,
+                                        size: 20, color: GoYo.tealDark),
+                                  ),
+                                  const SizedBox(width: 12),
+                                  Expanded(
+                                    child: Column(
+                                      crossAxisAlignment:
+                                          CrossAxisAlignment.start,
+                                      children: [
+                                        Text(
+                                          rec['name'] ?? 'Itinerary',
+                                          maxLines: 1,
+                                          overflow: TextOverflow.ellipsis,
+                                          style: TextStyle(
+                                            fontSize: 13.5,
+                                            fontWeight: FontWeight.w800,
+                                            color: GoYo.ink,
+                                          ),
+                                        ),
+                                        const SizedBox(height: 2),
+                                        Text(
+                                          '${days.length} day${days.length == 1 ? '' : 's'} · $spotCount spots'
+                                          '${completed > 0 ? ' · $completed/${days.length} done' : ''}'
+                                          ' · ${rec['created_at'] ?? ''}',
+                                          maxLines: 1,
+                                          overflow: TextOverflow.ellipsis,
+                                          style: TextStyle(
+                                              fontSize: 11,
+                                              color: GoYo.textMuted),
+                                        ),
+                                      ],
+                                    ),
+                                  ),
+                                  IconButton(
+                                    onPressed: () =>
+                                        deleteRecord(rec['id']),
+                                    icon: Icon(Icons.delete_outline_rounded,
+                                        size: 19, color: GoYo.danger),
+                                  ),
+                                ],
+                              ),
+                            ),
+                          );
+                        },
+                      ),
+                    ),
+                ],
+              ),
+            ),
+          );
+        },
+      ),
+    );
+  }
+
+  @override
+  void initState() {
+    super.initState();
+    _fetchSavedPlaces();
+    _fetchCategories();
+    // Per-spot "visited" marks survive restarts (device-local).
+    ItineraryGlobalState.instance.loadCompletedSpots().then((_) {
+      if (mounted) setState(() {});
+    });
+    // Live updates: refresh the grid + itinerary picker the moment a spot
+    // is saved or unsaved anywhere else in the app.
+    SavedSpotsSync.instance.addListener(_onSavedSpotsSync);
+  }
+
+  void _onSavedSpotsSync() {
+    if (mounted) _fetchSavedPlaces();
+  }
+
+  Future<void> _fetchCategories() async {
+    try {
+      // Same persisted cache entry the Explore page uses.
+      final body = await ApiCache.instance.get(
+        Uri.parse('${ApiConfig.baseUrl}/api/app/categories'),
+        ttl: const Duration(hours: 6),
+        persist: true,
+      );
+      if (body != null && mounted) {
+        final List<dynamic> data = jsonDecode(body);
+        setState(() {
+          _allCategories =
+              data.map((e) => CategoryModel.fromJson(e)).toList();
+        });
+      }
+    } catch (e) {
+      debugPrint('Error fetching categories: $e');
+    }
+  }
+
+  @override
+  void dispose() {
+    SavedSpotsSync.instance.removeListener(_onSavedSpotsSync);
+    _savedSearchController.dispose();
+    super.dispose();
+  }
+
+  Future<void> _fetchSavedPlaces() async {
+    setState(() => _isLoading = true);
+    try {
+      final prefs = await SharedPreferences.getInstance();
+      final email = prefs.getString('user_email');
+      _userEmail = email;
+
+      // Fetch all places — cached (shared with Explore/wizard) so revisits
+      // of the itinerary tab don't re-download the whole list.
+      final placesBody = await ApiCache.instance.get(
+        Uri.parse('${ApiConfig.baseUrl}/api/app/places'),
+        ttl: const Duration(minutes: 2),
+        persist: true,
+      );
+
+      // Saved ids: from the account, or from the device for guests.
+      Set<int> savedIds;
+      if (email == null) {
+        savedIds = await GuestStore.savedPlaceIds();
+      } else {
+        final savedRes = await http.get(Uri.parse('${ApiConfig.baseUrl}/api/app/users/$email/saved-places'));
+        if (savedRes.statusCode != 200) {
+          setState(() => _isLoading = false);
+          return;
+        }
+        savedIds = (jsonDecode(savedRes.body) as List).cast<int>().toSet();
+      }
+
+      // The user's star ratings power the shared spot sheet.
+      if (email != null) {
+        try {
+          final ratingsRes = await http.get(Uri.parse(
+              '${ApiConfig.baseUrl}/api/app/users/$email/ratings'));
+          if (ratingsRes.statusCode == 200) {
+            _userRatings
+              ..clear()
+              ..addEntries([
+                for (final r in jsonDecode(ratingsRes.body) as List)
+                  MapEntry(
+                      r['place_id'] as int, (r['rating'] as num).toDouble()),
+              ]);
+          }
+        } catch (_) {}
+      }
+
+      if (placesBody != null) {
+        final List<dynamic> placesData = jsonDecode(placesBody);
+
+        final allPlaces = placesData.map((e) => PlaceModel.fromJson(e)).toList();
+
+        setState(() {
+          _savedPlaces = allPlaces.where((p) => savedIds.contains(p.id)).toList();
+          // Spots start unselected — the user picks the ones they want.
+          // Drop selections for places that are no longer saved.
+          _selectedItineraryPlaceIds.removeWhere((id) => !savedIds.contains(id));
+          _mustSeePlaceIds.removeWhere((id) => !savedIds.contains(id));
+        });
+      }
+    } catch (e) {
+      debugPrint('Error fetching saved places: $e');
+    } finally {
+      setState(() => _isLoading = false);
+    }
+  }
+
+  Future<void> _clearAllSaved() async {
+    final prefs = await SharedPreferences.getInstance();
+    final email = prefs.getString('user_email');
+    if (email == null) {
+      await GuestStore.clearSavedPlaces();
+      setState(() {
+        _savedPlaces.clear();
+      });
+      SavedSpotsSync.instance.bump(); // sync explore bookmarks + profile count
+      return;
+    }
+
+    try {
+      final res = await http.delete(Uri.parse('${ApiConfig.baseUrl}/api/app/users/$email/saved-places/clear'));
+      if (res.statusCode == 200) {
+        setState(() {
+          _savedPlaces.clear();
+        });
+        SavedSpotsSync.instance.bump(); // sync explore bookmarks + profile count
+      }
+    } catch (e) {
+      debugPrint('Error clearing saved places: $e');
+    }
+  }
+
+  Future<void> _unsavePlace(int placeId) async {
+    final prefs = await SharedPreferences.getInstance();
+    final email = prefs.getString('user_email');
+    if (email == null) {
+      await GuestStore.removeSavedPlace(placeId);
+      setState(() {
+        _savedPlaces.removeWhere((p) => p.id == placeId);
+      });
+      SavedSpotsSync.instance.bump(); // sync explore bookmarks + profile count
+      return;
+    }
+    try {
+      final res = await http.delete(Uri.parse('${ApiConfig.baseUrl}/api/app/users/$email/saved-places/$placeId'));
+      if (res.statusCode == 200) {
+        setState(() {
+          _savedPlaces.removeWhere((p) => p.id == placeId);
+        });
+        SavedSpotsSync.instance.bump(); // sync explore bookmarks + profile count
+      }
+    } catch (e) {
+      debugPrint('Error unsaving place: $e');
+    }
+  }
+
+  Widget _buildSavedGrid() {
+    if (_isLoading) {
+      return const Center(
+          child: CircularProgressIndicator(color: GoYo.tealDark));
+    }
+    if (_savedPlaces.isEmpty) {
+      return Center(
+        child: Column(
+          mainAxisAlignment: MainAxisAlignment.center,
+          children: [
+            Container(
+              width: 84,
+              height: 84,
+              decoration: BoxDecoration(
+                color: GoYo.teal.withValues(alpha: 0.13),
+                shape: BoxShape.circle,
+              ),
+              child: const Icon(Icons.bookmark_border_rounded,
+                  size: 38, color: GoYo.tealDark),
+            ),
+            const SizedBox(height: 18),
+            Text(
+              'No saved spots yet',
+              style: GoogleFonts.inter(
+                fontSize: 18,
+                fontWeight: FontWeight.w800,
+                color: GoYo.ink,
+              ),
+            ),
+            const SizedBox(height: 6),
+            Text(
+              'Bookmark places on the map and\nthey will show up here.',
+              textAlign: TextAlign.center,
+              style: TextStyle(color: GoYo.textMuted, fontSize: 13.5, height: 1.4),
+            ),
+            const SizedBox(height: 20),
+            FilledButton.icon(
+              onPressed: widget.onBrowseMap,
+              style: FilledButton.styleFrom(
+                backgroundColor: GoYo.navy,
+                foregroundColor: Colors.white,
+                shape: RoundedRectangleBorder(
+                    borderRadius: BorderRadius.circular(14)),
+                padding:
+                    const EdgeInsets.symmetric(horizontal: 24, vertical: 13),
+              ),
+              icon: const Icon(Icons.explore_rounded, size: 18),
+              label: const Text('Browse the map',
+                  style: TextStyle(fontWeight: FontWeight.w700, fontSize: 14.5)),
+            ),
+          ],
+        ),
+      );
+    }
+    final visiblePlaces = _savedPlaces
+        .where((p) => matchesTokenPrefixSearch(p, _savedSearchQuery))
+        .toList();
+
+    if (visiblePlaces.isEmpty) {
+      return Center(
+        child: Column(
+          mainAxisAlignment: MainAxisAlignment.center,
+          children: [
+            Icon(Icons.search_off_rounded, size: 40, color: GoYo.textMuted),
+            const SizedBox(height: 12),
+            Text(
+              'No saved spots match "${_savedSearchQuery.trim()}".',
+              style: TextStyle(color: GoYo.textMuted, fontSize: 13.5),
+            ),
+          ],
+        ),
+      );
+    }
+
+    return GridView.builder(
+      padding: const EdgeInsets.fromLTRB(20, 4, 20, 110),
+      gridDelegate: const SliverGridDelegateWithMaxCrossAxisExtent(
+        maxCrossAxisExtent: 220,
+        crossAxisSpacing: 14,
+        mainAxisSpacing: 14,
+        childAspectRatio: 0.68,
+      ),
+      itemCount: visiblePlaces.length,
+      itemBuilder: (context, index) {
+        return _buildPlaceCardGrid(visiblePlaces[index]);
+      },
+    );
+  }
+
+  Widget _buildPlaceCardGrid(PlaceModel place) {
+    return GestureDetector(
+      onTap: () => _openSpotSheet(place),
+      child: Container(
+        decoration: BoxDecoration(
+          color: GoYo.card,
+          borderRadius: BorderRadius.circular(20),
+          border: Border.all(color: GoYo.line),
+          boxShadow: GoYo.softShadow,
+        ),
+        clipBehavior: Clip.antiAlias,
+        child: Column(
+          crossAxisAlignment: CrossAxisAlignment.stretch,
+          children: [
+            Expanded(
+              flex: 5,
+              child: Stack(
+                fit: StackFit.expand,
+                children: [
+                  place.imageUrl != null && place.imageUrl!.isNotEmpty
+                      ? Image.network(
+                          '${ApiConfig.baseUrl}${place.imageUrl}',
+                          fit: BoxFit.cover,
+                          errorBuilder: (_, _, _) => Container(
+                            color: GoYo.bg,
+                            child: Icon(Icons.landscape_rounded,
+                                color: GoYo.textMuted, size: 34),
+                          ),
+                        )
+                      : Container(
+                          color: GoYo.bg,
+                          child: Icon(Icons.landscape_rounded,
+                              color: GoYo.textMuted, size: 34),
+                        ),
+                  if (place.rating > 0)
+                    Positioned(
+                      top: 8,
+                      left: 8,
+                      child: Container(
+                        padding: const EdgeInsets.symmetric(
+                            horizontal: 7, vertical: 3),
+                        decoration: BoxDecoration(
+                          color: GoYo.card.withValues(alpha: 0.92),
+                          borderRadius: BorderRadius.circular(20),
+                        ),
+                        child: Row(
+                          mainAxisSize: MainAxisSize.min,
+                          children: [
+                            const Icon(Icons.star_rounded,
+                                color: GoYo.amber, size: 13),
+                            const SizedBox(width: 2),
+                            Text(
+                              place.rating.toStringAsFixed(1),
+                              style: TextStyle(
+                                fontSize: 11,
+                                fontWeight: FontWeight.w800,
+                                color: GoYo.ink,
+                              ),
+                            ),
+                          ],
+                        ),
+                      ),
+                    ),
+                  Positioned(
+                    top: 6,
+                    right: 6,
+                    child: GestureDetector(
+                      onTap: () => _unsavePlace(place.id),
+                      child: Container(
+                        width: 32,
+                        height: 32,
+                        decoration: const BoxDecoration(
+                          color: GoYo.teal,
+                          shape: BoxShape.circle,
+                        ),
+                        child: Icon(Icons.bookmark_rounded,
+                            color: GoYo.navy, size: 16),
+                      ),
+                    ),
+                  ),
+                ],
+              ),
+            ),
+            Expanded(
+              flex: 4,
+              child: Padding(
+                padding: const EdgeInsets.all(11.0),
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  mainAxisAlignment: MainAxisAlignment.spaceBetween,
+                  children: [
+                    Column(
+                      crossAxisAlignment: CrossAxisAlignment.start,
+                      children: [
+                        Text(
+                          place.placeName,
+                          style: GoogleFonts.inter(
+                            fontWeight: FontWeight.w800,
+                            fontSize: 15,
+                            color: GoYo.ink,
+                            letterSpacing: -0.2,
+                          ),
+                          maxLines: 1,
+                          overflow: TextOverflow.ellipsis,
+                        ),
+                        const SizedBox(height: 2),
+                        Text(
+                          (place.categories ?? []).isNotEmpty
+                              ? place.categories!.map((c) => c.name).join(' · ')
+                              : (place.description?.isNotEmpty == true
+                                  ? place.description!
+                                  : 'Saved location'),
+                          style: TextStyle(
+                              color: GoYo.textMuted, fontSize: 11.5),
+                          maxLines: 1,
+                          overflow: TextOverflow.ellipsis,
+                        ),
+                      ],
+                    ),
+                    SizedBox(
+                      width: double.infinity,
+                      child: FilledButton.icon(
+                        onPressed: () =>
+                            _launchNavigation(place.latitude, place.longitude),
+                        style: FilledButton.styleFrom(
+                          backgroundColor: GoYo.teal,
+                          foregroundColor: GoYo.navy,
+                          elevation: 0,
+                          shape: RoundedRectangleBorder(
+                              borderRadius: BorderRadius.circular(12)),
+                          padding: const EdgeInsets.symmetric(vertical: 8),
+                          minimumSize: const Size(0, 34),
+                        ),
+                        icon: const Icon(Icons.navigation_rounded, size: 15),
+                        label: const Text('Navigate',
+                            style: TextStyle(
+                                fontWeight: FontWeight.w800, fontSize: 13)),
+                      ),
+                    ),
+                  ],
+                ),
+              ),
+            ),
+          ],
+        ),
+      ),
+    );
+  }
+
+  // ── Trip preference helpers ──────────────────────────────────────────
+
+  Widget _buildItineraryTab() {
+    return SingleChildScrollView(
+      padding: const EdgeInsets.only(bottom: 110),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.stretch,
+        children: [
+          // ── Planner header: two ways to create + saved/history shortcuts ──
+          Padding(
+            padding: const EdgeInsets.fromLTRB(20, 4, 20, 0),
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                if (_builtPlan == null) ...[
+                  Text(
+                    'Plan your next trip',
+                    style: GoogleFonts.inter(
+                      fontSize: 22,
+                      fontWeight: FontWeight.w900,
+                      color: GoYo.ink,
+                      letterSpacing: -0.4,
+                    ),
+                  ),
+                  const SizedBox(height: 4),
+                  Text(
+                    'Build it in one tap, or answer a few questions for a tailored plan.',
+                    style: TextStyle(
+                        fontSize: 12.5, color: GoYo.textMuted, height: 1.35),
+                  ),
+                  const SizedBox(height: 14),
+                ],
+                Row(
+                  children: [
+                    Expanded(
+                      child: _creationTile(
+                        icon: Icons.bolt_rounded,
+                        iconColor: GoYo.amber,
+                        title: 'Quick build',
+                        subtitle: 'Destination + dates',
+                        onTap: _showQuickBuildSheet,
+                      ),
+                    ),
+                    const SizedBox(width: 12),
+                    Expanded(
+                      child: _creationTile(
+                        icon: Icons.auto_awesome_rounded,
+                        iconColor: GoYo.tealDark,
+                        title: 'Generate itinerary',
+                        subtitle: 'Guided questionnaire',
+                        onTap: _openWizard,
+                      ),
+                    ),
+                  ],
+                ),
+                const SizedBox(height: 10),
+                Row(
+                  children: [
+                    Expanded(
+                      child: _shortcutButton(
+                        icon: Icons.bookmark_rounded,
+                        label: 'Saved',
+                        onTap: _showSavedSheet,
+                      ),
+                    ),
+                    const SizedBox(width: 10),
+                    Expanded(
+                      child: _shortcutButton(
+                        icon: Icons.history_rounded,
+                        label: 'History',
+                        onTap: _showHistorySheet,
+                      ),
+                    ),
+                  ],
+                ),
+                if (_isBuildingItinerary && _builtPlan == null) ...[
+                  const SizedBox(height: 14),
+                  Container(
+                    padding: const EdgeInsets.symmetric(
+                        horizontal: 14, vertical: 12),
+                    decoration: BoxDecoration(
+                      color: GoYo.teal.withValues(alpha: 0.12),
+                      borderRadius: BorderRadius.circular(14),
+                    ),
+                    child: Row(
+                      children: [
+                        const SizedBox(
+                          width: 14,
+                          height: 14,
+                          child: CircularProgressIndicator(
+                              strokeWidth: 2, color: GoYo.tealDark),
+                        ),
+                        const SizedBox(width: 10),
+                        Text(
+                          'Building your trip…',
+                          style: TextStyle(
+                              fontSize: 12.5,
+                              fontWeight: FontWeight.w700,
+                              color: GoYo.ink),
+                        ),
+                      ],
+                    ),
+                  ),
+                ],
+              ],
+            ),
+          ),
+
+          // ── Result: the itinerary gets the rest of the page ──
+          if (_builtPlan != null) ...[
+            Padding(
+              padding: const EdgeInsets.fromLTRB(20, 16, 20, 10),
+              child: Row(
+                children: [
+                  Container(
+                    width: 4,
+                    height: 18,
+                    decoration: BoxDecoration(
+                      color: GoYo.teal,
+                      borderRadius: BorderRadius.circular(2),
+                    ),
+                  ),
+                  const SizedBox(width: 10),
+                  Expanded(
+                    child: Text(
+                      'Your trip',
+                      maxLines: 1,
+                      overflow: TextOverflow.ellipsis,
+                      style: GoogleFonts.inter(
+                        fontSize: 18,
+                        fontWeight: FontWeight.w800,
+                        color: GoYo.ink,
+                        letterSpacing: -0.3,
+                      ),
+                    ),
+                  ),
+                  _planAction(
+                    _localSaveId != null
+                        ? Icons.bookmark_added_rounded
+                        : Icons.bookmark_add_outlined,
+                    _localSaveId != null ? 'Saved' : 'Save',
+                    _saveCurrentLocally,
+                    highlighted: _localSaveId != null,
+                  ),
+                  const SizedBox(width: 8),
+                  _planAction(
+                      Icons.edit_rounded, 'Edit', () => _openWizard(edit: true)),
+                  const SizedBox(width: 8),
+                  // The map is the full-trip view now that the timeline
+                  // itself handles visits, travel legs and completion.
+                  _planAction(Icons.map_rounded, 'Full', () {
+                    Navigator.of(context).push(
+                      MaterialPageRoute(
+                        builder: (_) => ItineraryMapPage(
+                          plan: _builtPlan!,
+                          userEmail: _userEmail ?? '',
+                          completedPlaceIds:
+                              ProgressSync.instance.completedPlaceIds,
+                          completedDays: _completedDays,
+                        ),
+                      ),
+                    );
+                  }),
+                ],
+              ),
+            ),
+            if (_builtPlan!.warning != null)
+              Container(
+                margin: const EdgeInsets.fromLTRB(20, 0, 20, 10),
+                padding: const EdgeInsets.all(12),
+                decoration: BoxDecoration(
+                  color: GoYo.amber.withValues(alpha: 0.13),
+                  borderRadius: BorderRadius.circular(14),
+                  border:
+                      Border.all(color: GoYo.amber.withValues(alpha: 0.5)),
+                ),
+                child: Row(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: [
+                    const Icon(Icons.warning_amber_rounded,
+                        size: 18, color: GoYo.amber),
+                    const SizedBox(width: 10),
+                    Expanded(
+                      child: Text(
+                        _builtPlan!.warning!,
+                        style: TextStyle(
+                          fontSize: 12,
+                          fontWeight: FontWeight.w600,
+                          color: GoYo.ink,
+                          height: 1.35,
+                        ),
+                      ),
+                    ),
+                  ],
+                ),
+              ),
+            if (_builtPlan!.summary != null)
+              _buildTripSummaryCard(_builtPlan!.summary!),
+            _buildTimelineDayTabs(),
+            if (_isBuildingItinerary)
+              Container(
+                margin: const EdgeInsets.fromLTRB(20, 8, 20, 0),
+                padding:
+                    const EdgeInsets.symmetric(horizontal: 14, vertical: 9),
+                decoration: BoxDecoration(
+                  color: GoYo.teal.withValues(alpha: 0.12),
+                  borderRadius: BorderRadius.circular(12),
+                ),
+                child: Row(
+                  children: [
+                    SizedBox(
+                      width: 13,
+                      height: 13,
+                      child: CircularProgressIndicator(
+                          strokeWidth: 2, color: GoYo.tealDark),
+                    ),
+                    SizedBox(width: 10),
+                    Text(
+                      'Recalculating route times…',
+                      style: TextStyle(
+                        fontSize: 12,
+                        fontWeight: FontWeight.w700,
+                        color: GoYo.ink,
+                      ),
+                    ),
+                  ],
+                ),
+              ),
+            Padding(
+              padding: EdgeInsets.fromLTRB(20, 8, 20, 4),
+              child: Text(
+                'Hold & drag to reorder · swipe left to remove · drop on a day tab to move',
+                style: TextStyle(fontSize: 11, color: GoYo.textMuted),
+              ),
+            ),
+            if (_builtPlan!.days.isEmpty)
+              Center(
+                child: Padding(
+                  padding: EdgeInsets.all(40),
+                  child: Text('No route legs generated.',
+                      style: TextStyle(color: GoYo.textMuted)),
+                ),
+              )
+            else
+              Builder(
+                builder: (context) {
+                  final safeIndex = (_selectedDayIndex >= 0 &&
+                          _selectedDayIndex < _builtPlan!.days.length)
+                      ? _selectedDayIndex
+                      : 0;
+                  final currentDay = _builtPlan!.days[safeIndex];
+                  final startStay = currentDay.legs.isNotEmpty &&
+                          currentDay.legs.first.type == 'stay'
+                      ? currentDay.legs.first
+                      : null;
+                  final endStay = currentDay.legs.length > 1 &&
+                          currentDay.legs.last.type == 'stay'
+                      ? currentDay.legs.last
+                      : null;
+                  final spotLegs = currentDay.legs
+                      .where((l) => l.type == 'spot')
+                      .toList();
+                  final travelLegs = currentDay.legs
+                      .where((l) => l.type == 'travel')
+                      .toList();
+
+                  int totalDayMins = 0;
+                  for (final l in currentDay.legs) {
+                    totalDayMins +=
+                        (l.visitDurationMinutes ?? 0) + (l.durationMinutes ?? 0);
+                  }
+
+                  // Meal legs sit between spots in the leg sequence; map
+                  // each lunch to the spot it follows, dinner to the day end.
+                  // Free-time (spontaneous discovery) blocks come after the
+                  // last visit, before the return leg.
+                  final mealsAfterSpot = <int, List<ItineraryLeg>>{};
+                  ItineraryLeg? dinnerLeg;
+                  ItineraryLeg? freeLeg;
+                  int mealSpotIdx = -1;
+                  for (final l in currentDay.legs) {
+                    if (l.type == 'spot') mealSpotIdx++;
+                    if (l.type == 'free') freeLeg = l;
+                    if (l.type == 'meal') {
+                      if (l.meal == 'dinner') {
+                        dinnerLeg = l;
+                      } else {
+                        (mealsAfterSpot[mealSpotIdx] ??= []).add(l);
+                      }
+                    }
+                  }
+
+                  final dayNum = currentDay.dayIndex;
+                  final isDayDone = _completedDays.contains(dayNum);
+
+                  return Column(
+                    crossAxisAlignment: CrossAxisAlignment.stretch,
+                    children: [
+                      Padding(
+                        padding: const EdgeInsets.fromLTRB(20, 6, 20, 4),
+                        child: GestureDetector(
+                          onTap: () => _toggleDayComplete(dayNum),
+                          child: Container(
+                            padding: const EdgeInsets.symmetric(
+                                horizontal: 12, vertical: 10),
+                            decoration: BoxDecoration(
+                              color: isDayDone
+                                  ? GoYo.tealDark.withValues(alpha: 0.12)
+                                  : GoYo.card,
+                              borderRadius: BorderRadius.circular(14),
+                              border: Border.all(
+                                  color:
+                                      isDayDone ? GoYo.tealDark : GoYo.line),
+                            ),
+                            child: Row(
+                              children: [
+                                Icon(
+                                  isDayDone
+                                      ? Icons.check_circle_rounded
+                                      : Icons.radio_button_unchecked_rounded,
+                                  size: 18,
+                                  color: isDayDone
+                                      ? GoYo.tealDark
+                                      : GoYo.textMuted,
+                                ),
+                                const SizedBox(width: 8),
+                                Expanded(
+                                  child: Text(
+                                    isDayDone
+                                        ? 'Day $dayNum completed — nice one!'
+                                        : 'Mark day $dayNum as complete',
+                                    style: TextStyle(
+                                      fontSize: 12.5,
+                                      fontWeight: FontWeight.w700,
+                                      color: isDayDone
+                                          ? GoYo.tealDark
+                                          : GoYo.ink,
+                                    ),
+                                  ),
+                                ),
+                                if (isDayDone)
+                                  Text(
+                                    'undo',
+                                    style: TextStyle(
+                                      fontSize: 11,
+                                      fontWeight: FontWeight.w700,
+                                      color: GoYo.textMuted,
+                                    ),
+                                  ),
+                              ],
+                            ),
+                          ),
+                        ),
+                      ),
+                      if (startStay != null)
+                        _buildTimelineStayCard(startStay, true, totalDayMins),
+                      // Leaving-base leg: travel method · distance · time,
+                      // same as the full view's first connector.
+                      if (spotLegs.isNotEmpty && travelLegs.isNotEmpty)
+                        _buildTimelineTravelBadge(travelLegs.first),
+                      ReorderableListView.builder(
+                        padding: const EdgeInsets.only(top: 4, bottom: 4),
+                        shrinkWrap: true,
+                        physics: const NeverScrollableScrollPhysics(),
+                        buildDefaultDragHandles: false,
+                        itemCount: spotLegs.length,
+                        onReorder: (oldIdx, newIdx) =>
+                            _onReorderSpots(oldIdx, newIdx, spotLegs),
+                        itemBuilder: (context, idx) {
+                          final spot = spotLegs[idx];
+                          final nextTravelIdx = idx + 1;
+                          final travelToNext = nextTravelIdx < travelLegs.length
+                              ? travelLegs[nextTravelIdx]
+                              : null;
+                          final spotNumber = idx + 1;
+
+                          return ReorderableDelayedDragStartListener(
+                            key: ValueKey(
+                                'spot_${spot.placeId ?? spot.name}_$idx'),
+                            index: idx,
+                            child: Column(
+                              crossAxisAlignment: CrossAxisAlignment.start,
+                              children: [
+                                _buildTimelineSpotCard(
+                                    currentDay, spot, spotNumber, idx),
+                                ...(mealsAfterSpot[idx] ?? [])
+                                    .map(_buildMealBadge),
+                                if (travelToNext != null &&
+                                    idx < spotLegs.length - 1)
+                                  _buildTimelineTravelBadge(travelToNext),
+                              ],
+                            ),
+                          );
+                        },
+                      ),
+                      if (freeLeg != null) _buildFreeTimeBadge(freeLeg),
+                      if (dinnerLeg != null) _buildMealBadge(dinnerLeg),
+                      // Return-to-base leg (last travel leg), like the
+                      // full view's closing connector.
+                      if (endStay != null &&
+                          spotLegs.isNotEmpty &&
+                          travelLegs.length > spotLegs.length)
+                        _buildTimelineTravelBadge(travelLegs.last),
+                      if (endStay != null)
+                        _buildTimelineStayCard(endStay, false, totalDayMins),
+                    ],
+                  );
+                },
+              ),
+          ] else ...[
+            Padding(
+              padding: const EdgeInsets.symmetric(vertical: 30),
+              child: Column(
+                children: [
+                  Container(
+                    width: 76,
+                    height: 76,
+                    decoration: BoxDecoration(
+                      color: GoYo.teal.withValues(alpha: 0.13),
+                      shape: BoxShape.circle,
+                    ),
+                    child: const Icon(Icons.auto_awesome_rounded,
+                        size: 34, color: GoYo.tealDark),
+                  ),
+                  const SizedBox(height: 14),
+                  Text(
+                    'Ready to plan your trip?',
+                    style: GoogleFonts.inter(
+                      fontSize: 16,
+                      fontWeight: FontWeight.w800,
+                      color: GoYo.ink,
+                    ),
+                  ),
+                  const SizedBox(height: 4),
+                  Text(
+                    'Quick build gets you a trip in one tap.\nGenerate itinerary asks a few questions and tailors every day to you.',
+                    textAlign: TextAlign.center,
+                    style: TextStyle(
+                        fontSize: 12.5, color: GoYo.textMuted, height: 1.4),
+                  ),
+                ],
+              ),
+            ),
+          ],
+        ],
+      ),
+    );
+  }
+
+  Future<void> _rebuildTripItinerary() async {
+    if (_builtPlan == null || _lastPayload == null || _startDate == null || _endDate == null) return;
+    setState(() => _isBuildingItinerary = true);
+
+    final startStr = '${_startDate!.year}-${_startDate!.month.toString().padLeft(2,'0')}-${_startDate!.day.toString().padLeft(2,'0')}T${_formatTime(_startTime)}:00';
+    final endStr = '${_endDate!.year}-${_endDate!.month.toString().padLeft(2,'0')}-${_endDate!.day.toString().padLeft(2,'0')}T${_formatTime(_endTime)}:00';
+
+    _lastPayload!['start_datetime'] = startStr;
+    _lastPayload!['end_datetime'] = endStr;
+    _lastPayload!['touring_window_start'] = _formatTime(_startTime);
+    _lastPayload!['touring_window_end'] = _formatTime(_endTime);
+    _lastPayload!['stay_location'] = {
+      'lat': _stayLat,
+      'lon': _stayLon,
+      'name': _stayController.text.isNotEmpty ? _stayController.text : 'Base Hotel',
+    };
+    if (_endLat != null && _endLon != null) {
+      _lastPayload!['end_location'] = {
+        'lat': _endLat,
+        'lon': _endLon,
+        'name': _endController.text.isNotEmpty ? _endController.text : 'Ending Point',
+      };
+    } else {
+      _lastPayload!.remove('end_location');
+    }
+    _lastPayload!['pace_preference'] = _pace;
+    _lastPayload!['travel_mode'] = _travelMode;
+    _lastPayload!['respect_order'] = true;
+    _lastPayload!['interests'] = _interests.toList();
+    _lastPayload!['budget_level'] = _budgetLevel;
+    _lastPayload!['include_meals'] = _includeMeals;
+
+    try {
+      final res = await http.post(
+        Uri.parse('${ApiConfig.baseUrl}/api/app/itinerary/build'),
+        headers: {'Content-Type': 'application/json'},
+        body: jsonEncode(_lastPayload),
+      );
+      if (res.statusCode == 200) {
+        final plan = ItineraryPlan.fromJson(jsonDecode(res.body));
+        setState(() {
+          _builtPlan = plan;
+          _hasUnsavedReorder = false;
+          if (_selectedDayIndex >= _builtPlan!.days.length) _selectedDayIndex = 0;
+        });
+        if (mounted) ScaffoldMessenger.of(context).showSnackBar(const SnackBar(content: Text('Itinerary recalculated & times updated!')));
+      } else {
+        if (mounted) ScaffoldMessenger.of(context).showSnackBar(SnackBar(content: Text('Error: ${res.body}')));
+      }
+    } catch (e) {
+      if (mounted) ScaffoldMessenger.of(context).showSnackBar(SnackBar(content: Text('Error: $e')));
+    } finally {
+      if (mounted) setState(() => _isBuildingItinerary = false);
+    }
+  }
+
+  void _onReorderSpots(int oldIndex, int newIndex, List<ItineraryLeg> spotLegs) {
+    if (_builtPlan == null) return;
+    if (oldIndex < newIndex) newIndex -= 1;
+    if (oldIndex < 0 || oldIndex >= spotLegs.length || newIndex < 0 || newIndex > spotLegs.length) return;
+    final movedSpot = spotLegs.removeAt(oldIndex);
+    spotLegs.insert(newIndex, movedSpot);
+
+    final safeIndex = (_selectedDayIndex >= 0 && _selectedDayIndex < _builtPlan!.days.length) ? _selectedDayIndex : 0;
+    final currentDay = _builtPlan!.days[safeIndex];
+    final startStay = currentDay.legs.isNotEmpty && currentDay.legs.first.type == 'stay' ? currentDay.legs.first : null;
+    final endStay = currentDay.legs.length > 1 && currentDay.legs.last.type == 'stay' ? currentDay.legs.last : null;
+    final travelLegs = currentDay.legs.where((l) => l.type == 'travel').toList();
+
+    final newLegs = <ItineraryLeg>[];
+    if (startStay != null) newLegs.add(startStay);
+    for (int i = 0; i < spotLegs.length; i++) {
+      if (i < travelLegs.length) newLegs.add(travelLegs[i]);
+      newLegs.add(spotLegs[i]);
+    }
+    if (spotLegs.length < travelLegs.length) newLegs.add(travelLegs.last);
+    if (endStay != null) newLegs.add(endStay);
+
+    final newDays = <ItineraryDay>[];
+    for (int d = 0; d < _builtPlan!.days.length; d++) {
+      if (d == _selectedDayIndex) {
+        newDays.add(ItineraryDay(dayIndex: currentDay.dayIndex, date: currentDay.date, legs: newLegs));
+      } else {
+        newDays.add(_builtPlan!.days[d]);
+      }
+    }
+
+    if (_lastPayload != null) {
+      final newPlaceIdsOrder = <Map<String, dynamic>>[];
+      final rawList = (_lastPayload?['place_ids'] as List?) ?? [];
+      for (final day in newDays) {
+        for (final l in day.legs) {
+          if (l.type == 'spot' && l.placeId != null) {
+            Map<String, dynamic> existingMap = {'id': l.placeId, 'is_must_see': _mustSeePlaceIds.contains(l.placeId)};
+            for (final item in rawList) {
+              if (item is Map && item['id'] == l.placeId) {
+                existingMap = Map<String, dynamic>.from(item);
+                break;
+              } else if (item == l.placeId) {
+                break;
+              }
+            }
+            newPlaceIdsOrder.add(existingMap);
+          }
+        }
+      }
+      _lastPayload!['place_ids'] = newPlaceIdsOrder;
+    }
+
+    setState(() {
+      _builtPlan = ItineraryPlan(days: newDays);
+      _hasUnsavedReorder = true;
+    });
+    Future.delayed(const Duration(milliseconds: 350), () {
+      if (mounted && _hasUnsavedReorder) {
+        _rebuildTripItinerary();
+      }
+    });
+  }
+
+  String _formatDayTabDate(String isoDate) {
+    final parsed = DateTime.tryParse(isoDate);
+    if (parsed == null) return isoDate;
+    const months = ['Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun', 'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec'];
+    return '${months[parsed.month - 1]} ${parsed.day}';
+  }
+
+  Widget _buildTimelineDayTabs() {
+    if (_builtPlan == null || _builtPlan!.days.isEmpty) {
+      return const SizedBox.shrink();
+    }
+    return SizedBox(
+      height: 58,
+      child: ListView.separated(
+        scrollDirection: Axis.horizontal,
+        padding: const EdgeInsets.symmetric(horizontal: 20),
+        itemCount: _builtPlan!.days.length,
+        separatorBuilder: (_, _) => const SizedBox(width: 8),
+        itemBuilder: (context, index) {
+          final day = _builtPlan!.days[index];
+          final isSelected = _selectedDayIndex == index;
+          return DragTarget<Object>(
+            onWillAcceptWithDetails: (details) {
+              final data = details.data;
+              if (data is ItineraryLeg) {
+                return data.type == 'spot' && index != _selectedDayIndex;
+              }
+              return false;
+            },
+            onAcceptWithDetails: (details) {
+              final data = details.data;
+              if (data is ItineraryLeg) {
+                _moveLegToDay(data, _selectedDayIndex, index);
+              }
+            },
+            builder: (context, candidateData, rejectedData) {
+              final isOver = candidateData.isNotEmpty;
+              return GestureDetector(
+                onTap: () => setState(() => _selectedDayIndex = index),
+                child: AnimatedContainer(
+                  duration: const Duration(milliseconds: 150),
+                  padding:
+                      const EdgeInsets.symmetric(horizontal: 18, vertical: 8),
+                  decoration: BoxDecoration(
+                    color: isOver
+                        ? GoYo.teal.withValues(alpha: 0.3)
+                        : (isSelected ? GoYo.navy : GoYo.card),
+                    borderRadius: BorderRadius.circular(16),
+                    border: Border.all(
+                      color: isOver
+                          ? GoYo.tealDark
+                          : (isSelected ? GoYo.navy : GoYo.line),
+                      width: isOver ? 2.0 : 1.0,
+                    ),
+                    boxShadow: isSelected ? null : GoYo.softShadow,
+                  ),
+                  child: Column(
+                    mainAxisAlignment: MainAxisAlignment.center,
+                    children: [
+                      Row(
+                        mainAxisSize: MainAxisSize.min,
+                        children: [
+                          if (_completedDays.contains(day.dayIndex)) ...[
+                            Icon(
+                              Icons.check_circle_rounded,
+                              size: 12,
+                              color: isSelected ? GoYo.teal : GoYo.tealDark,
+                            ),
+                            const SizedBox(width: 4),
+                          ],
+                          Text(
+                            'Day ${day.dayIndex}',
+                            style: TextStyle(
+                              color: isOver
+                                  ? GoYo.ink
+                                  : (isSelected ? GoYo.teal : GoYo.ink),
+                              fontWeight: FontWeight.w800,
+                              fontSize: 13,
+                            ),
+                          ),
+                        ],
+                      ),
+                      Text(
+                        _formatDayTabDate(day.date),
+                        style: TextStyle(
+                          color: isOver
+                              ? GoYo.ink
+                              : (isSelected
+                                  ? Colors.white.withValues(alpha: 0.75)
+                                  : GoYo.textMuted),
+                          fontWeight: FontWeight.w600,
+                          fontSize: 10.5,
+                        ),
+                      ),
+                    ],
+                  ),
+                ),
+              );
+            },
+          );
+        },
+      ),
+    );
+  }
+
+  Widget _summaryStatChip(IconData icon, String label) {
+    return Container(
+      padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 6),
+      decoration: BoxDecoration(
+        color: GoYo.bg,
+        borderRadius: BorderRadius.circular(10),
+      ),
+      child: Row(
+        mainAxisSize: MainAxisSize.min,
+        children: [
+          Icon(icon, size: 13, color: GoYo.tealDark),
+          const SizedBox(width: 5),
+          Text(
+            label,
+            style: TextStyle(
+              fontSize: 11.5,
+              fontWeight: FontWeight.w700,
+              color: GoYo.ink,
+            ),
+          ),
+        ],
+      ),
+    );
+  }
+
+  Widget _buildTripSummaryCard(Map<String, dynamic> summary) {
+    final cost = summary['estimated_cost'] as Map<String, dynamic>?;
+    final travelMins = summary['total_travel_minutes'] as int? ?? 0;
+    final visitMins = summary['total_visit_minutes'] as int? ?? 0;
+
+    return Container(
+      margin: const EdgeInsets.fromLTRB(20, 0, 20, 10),
+      padding: const EdgeInsets.all(14),
+      decoration: BoxDecoration(
+        color: GoYo.card,
+        borderRadius: BorderRadius.circular(16),
+        border: Border.all(color: GoYo.line),
+      ),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          Row(
+            children: [
+              const Icon(Icons.insights_rounded,
+                  size: 16, color: GoYo.tealDark),
+              const SizedBox(width: 6),
+              Text(
+                'Trip summary',
+                style: TextStyle(
+                  fontSize: 12.5,
+                  fontWeight: FontWeight.w800,
+                  color: GoYo.ink,
+                ),
+              ),
+              const Spacer(),
+              if (cost != null)
+                Text(
+                  'est £${(cost['total'] as num? ?? 0).toStringAsFixed(0)} pp',
+                  style: TextStyle(
+                    fontSize: 12.5,
+                    fontWeight: FontWeight.w800,
+                    color: GoYo.tealDark,
+                  ),
+                ),
+            ],
+          ),
+          const SizedBox(height: 10),
+          Wrap(
+            spacing: 8,
+            runSpacing: 8,
+            children: [
+              _summaryStatChip(Icons.place_rounded,
+                  '${summary['spots_scheduled'] ?? 0} spots'),
+              _summaryStatChip(Icons.route_rounded,
+                  '${summary['total_distance_km'] ?? 0} km'),
+              _summaryStatChip(
+                  Icons.schedule_rounded, '${_formatDuration(travelMins)} travel'),
+              _summaryStatChip(Icons.hourglass_bottom_rounded,
+                  '${_formatDuration(visitMins)} visiting'),
+              if ((summary['meals_included'] as int? ?? 0) > 0)
+                _summaryStatChip(Icons.restaurant_rounded,
+                    '${summary['meals_included']} meals'),
+              if ((summary['spots_unscheduled'] as int? ?? 0) > 0)
+                _summaryStatChip(Icons.error_outline_rounded,
+                    '${summary['spots_unscheduled']} left out'),
+            ],
+          ),
+          if (cost != null) ...[
+            const SizedBox(height: 8),
+            Text(
+              'Est. food £${(cost['food'] as num? ?? 0).toStringAsFixed(0)} · attractions £${(cost['attractions'] as num? ?? 0).toStringAsFixed(0)} · transport £${(cost['transport'] as num? ?? 0).toStringAsFixed(0)} — per person, rough guide.',
+              style: TextStyle(fontSize: 10.5, color: GoYo.textMuted),
+            ),
+          ],
+        ],
+      ),
+    );
+  }
+
+  /// The deliberately unplanned 30% of a flexible day.
+  Widget _buildFreeTimeBadge(ItineraryLeg leg) {
+    final timeStr = _formatTime12Hour(leg.arrivalTime);
+    final mins = leg.durationMinutes ?? 0;
+    return Padding(
+      padding: const EdgeInsets.only(left: 20, right: 20, top: 2, bottom: 2),
+      child: Row(
+        children: [
+          SizedBox(
+            width: 20,
+            height: 32,
+            child: Center(child: Container(width: 2, color: GoYo.line)),
+          ),
+          const SizedBox(width: 14),
+          Flexible(
+            child: Container(
+              padding:
+                  const EdgeInsets.symmetric(horizontal: 12, vertical: 6),
+              decoration: BoxDecoration(
+                color: GoYo.tealDark.withValues(alpha: 0.1),
+                borderRadius: BorderRadius.circular(20),
+                border: Border.all(
+                    color: GoYo.tealDark.withValues(alpha: 0.35)),
+              ),
+              child: Row(
+                mainAxisSize: MainAxisSize.min,
+                children: [
+                  Icon(Icons.explore_rounded, size: 14, color: GoYo.tealDark),
+                  const SizedBox(width: 6),
+                  Flexible(
+                    child: Text(
+                      'Open time · $timeStr · ${_formatDuration(mins)} — spontaneous discovery',
+                      overflow: TextOverflow.ellipsis,
+                      style: TextStyle(
+                        fontSize: 11.5,
+                        fontWeight: FontWeight.w700,
+                        color: GoYo.ink,
+                      ),
+                    ),
+                  ),
+                ],
+              ),
+            ),
+          ),
+        ],
+      ),
+    );
+  }
+
+  Widget _buildMealBadge(ItineraryLeg mealLeg) {
+    final timeStr = _formatTime12Hour(mealLeg.arrivalTime);
+    return Padding(
+      padding: const EdgeInsets.only(left: 20, right: 20, top: 2, bottom: 2),
+      child: Row(
+        children: [
+          SizedBox(
+            width: 20,
+            height: 32,
+            child: Center(child: Container(width: 2, color: GoYo.line)),
+          ),
+          const SizedBox(width: 14),
+          // Flexible bounds the pill to the leftover row width so a long meal
+          // name ellipsizes instead of overflowing the timeline row.
+          Flexible(
+            child: Container(
+              padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 6),
+              decoration: BoxDecoration(
+                color: GoYo.amber.withValues(alpha: 0.14),
+                borderRadius: BorderRadius.circular(20),
+              ),
+              child: Row(
+                mainAxisSize: MainAxisSize.min,
+                children: [
+                  Icon(
+                    mealLeg.meal == 'dinner'
+                        ? Icons.dinner_dining_rounded
+                        : Icons.lunch_dining_rounded,
+                    size: 14,
+                    color: GoYo.amber,
+                  ),
+                  const SizedBox(width: 6),
+                  Flexible(
+                    child: Text(
+                      '${mealLeg.name ?? 'Meal'} · $timeStr · ${mealLeg.durationMinutes ?? 60} min',
+                      overflow: TextOverflow.ellipsis,
+                      style: TextStyle(
+                        fontSize: 11.5,
+                        fontWeight: FontWeight.w700,
+                        color: GoYo.ink,
+                      ),
+                    ),
+                  ),
+                ],
+              ),
+            ),
+          ),
+        ],
+      ),
+    );
+  }
+
+  Widget _buildTimelineTravelBadge(ItineraryLeg travelLeg) {
+    final icon = getTravelIcon(travelLeg.mode);
+    final modeName = formatTravelMode(travelLeg.mode).toLowerCase();
+    final distanceStr = travelLeg.distanceKm != null
+        ? '${travelLeg.distanceKm!.toStringAsFixed(1)} km'
+        : null;
+    final durationStr = travelLeg.durationMinutes != null
+        ? '${travelLeg.durationMinutes} min'
+        : null;
+    final parts = [distanceStr, durationStr].whereType<String>().join(' · ');
+
+    return Padding(
+      padding: const EdgeInsets.only(left: 20, right: 20, top: 2, bottom: 2),
+      child: Row(
+        children: [
+          // Continue the timeline rail
+          SizedBox(
+            width: 20,
+            height: 32,
+            child: Center(child: Container(width: 2, color: GoYo.line)),
+          ),
+          const SizedBox(width: 14),
+          Flexible(
+            child: Container(
+            padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 6),
+            decoration: BoxDecoration(
+              color: GoYo.teal.withValues(alpha: 0.1),
+              borderRadius: BorderRadius.circular(20),
+            ),
+            child: Row(
+              mainAxisSize: MainAxisSize.min,
+              children: [
+                Icon(icon, size: 14, color: GoYo.tealDark),
+                const SizedBox(width: 6),
+                Flexible(
+                  child: Text(
+                    parts.isEmpty ? modeName : '$parts $modeName',
+                    overflow: TextOverflow.ellipsis,
+                    style: TextStyle(
+                      fontSize: 11.5,
+                      fontWeight: FontWeight.w700,
+                      color: GoYo.ink,
+                    ),
+                  ),
+                ),
+                if (travelLeg.note != null) ...[
+                  const SizedBox(width: 6),
+                  Container(
+                    padding: const EdgeInsets.symmetric(
+                        horizontal: 6, vertical: 2),
+                    decoration: BoxDecoration(
+                      color: GoYo.tealDark.withValues(alpha: 0.14),
+                      borderRadius: BorderRadius.circular(8),
+                    ),
+                    child: Text(
+                      'walkable',
+                      style: TextStyle(
+                        fontSize: 9.5,
+                        fontWeight: FontWeight.w800,
+                        color: GoYo.tealDark,
+                      ),
+                    ),
+                  ),
+                ],
+              ],
+            ),
+            ),
+          ),
+        ],
+      ),
+    );
+  }
+
+  String _formatTime12Hour(String? timeStr) {
+    if (timeStr == null || timeStr.isEmpty) return '10:00 am';
+    if (timeStr.toLowerCase().contains('am') || timeStr.toLowerCase().contains('pm')) {
+      return timeStr;
+    }
+    final parts = timeStr.split(':');
+    if (parts.length >= 2) {
+      final hour = int.tryParse(parts[0]);
+      final min = int.tryParse(parts[1]);
+      if (hour != null && min != null) {
+        final period = hour >= 12 ? 'pm' : 'am';
+        int displayHour = hour % 12;
+        if (displayHour == 0) displayHour = 12;
+        final minStr = min.toString().padLeft(2, '0');
+        return '$displayHour:$minStr $period';
+      }
+    }
+    return timeStr;
+  }
+
+  Widget _buildTimelineStayCard(ItineraryLeg stayLeg, bool isStart, [int? totalDayMins]) {
+    final timeStr = _formatTime12Hour(
+      isStart ? (stayLeg.departureTime ?? '10:00') : (stayLeg.arrivalTime ?? '18:00'),
+    );
+
+    String titleStr = 'Your base';
+    if (stayLeg.name != null &&
+        stayLeg.name!.isNotEmpty &&
+        stayLeg.name != 'Base Accommodation' &&
+        stayLeg.name != 'Base Hotel' &&
+        !stayLeg.name!.startsWith('Map Base')) {
+      titleStr = stayLeg.name!;
+    }
+
+    final hrs = (totalDayMins ?? 0) ~/ 60;
+    final mins = (totalDayMins ?? 0) % 60;
+    final dayTotalStr =
+        !isStart && totalDayMins != null && totalDayMins > 0
+            ? 'Full day · ${hrs}h ${mins.toString().padLeft(2, '0')}m'
+            : null;
+
+    return Container(
+      margin: const EdgeInsets.symmetric(vertical: 6, horizontal: 20),
+      padding: const EdgeInsets.all(14),
+      decoration: BoxDecoration(
+        gradient: const LinearGradient(
+          begin: Alignment.topLeft,
+          end: Alignment.bottomRight,
+          colors: [GoYo.navy, Color(0xFF1D2E5C)],
+        ),
+        borderRadius: BorderRadius.circular(18),
+      ),
+      child: Row(
+        children: [
+          Container(
+            width: 42,
+            height: 42,
+            decoration: BoxDecoration(
+              color: GoYo.teal.withValues(alpha: 0.18),
+              borderRadius: BorderRadius.circular(13),
+            ),
+            child: Icon(
+              isStart ? Icons.flag_rounded : Icons.night_shelter_rounded,
+              color: GoYo.teal,
+              size: 21,
+            ),
+          ),
+          const SizedBox(width: 12),
+          Expanded(
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                Text(
+                  isStart ? 'START FROM' : 'RETURN TO',
+                  style: TextStyle(
+                    fontSize: 9.5,
+                    fontWeight: FontWeight.w800,
+                    letterSpacing: 1,
+                    color: Colors.white.withValues(alpha: 0.55),
+                  ),
+                ),
+                const SizedBox(height: 2),
+                Text(
+                  titleStr,
+                  style: GoogleFonts.inter(
+                    fontSize: 15.5,
+                    fontWeight: FontWeight.w800,
+                    color: Colors.white,
+                    letterSpacing: -0.2,
+                  ),
+                  maxLines: 1,
+                  overflow: TextOverflow.ellipsis,
+                ),
+              ],
+            ),
+          ),
+          Column(
+            crossAxisAlignment: CrossAxisAlignment.end,
+            children: [
+              Container(
+                padding:
+                    const EdgeInsets.symmetric(horizontal: 9, vertical: 4),
+                decoration: BoxDecoration(
+                  color: GoYo.teal,
+                  borderRadius: BorderRadius.circular(20),
+                ),
+                child: Text(
+                  timeStr,
+                  style: TextStyle(
+                    fontSize: 11.5,
+                    fontWeight: FontWeight.w800,
+                    color: GoYo.navy,
+                  ),
+                ),
+              ),
+              if (dayTotalStr != null) ...[
+                const SizedBox(height: 4),
+                Text(
+                  dayTotalStr,
+                  style: TextStyle(
+                    fontSize: 10,
+                    fontWeight: FontWeight.w600,
+                    color: Colors.white.withValues(alpha: 0.6),
+                  ),
+                ),
+              ],
+            ],
+          ),
+        ],
+      ),
+    );
+  }
+
+  Widget _buildTimelineSpotCard(
+      ItineraryDay day, ItineraryLeg spotLeg, int spotNumber, int idx) {
+    final durationStr = _formatDuration(spotLeg.visitDurationMinutes);
+    final arrival = _formatTime12Hour(spotLeg.arrivalTime);
+    final done = _isSpotDone(day.dayIndex, spotLeg);
+
+    final cardContent = Container(
+      padding: const EdgeInsets.all(10),
+      decoration: BoxDecoration(
+        color: GoYo.card,
+        borderRadius: BorderRadius.circular(18),
+        border: Border.all(color: GoYo.line),
+        boxShadow: GoYo.softShadow,
+      ),
+      child: Row(
+        children: [
+          ClipRRect(
+            borderRadius: BorderRadius.circular(13),
+            child: spotLeg.imageUrl != null && spotLeg.imageUrl!.isNotEmpty
+                ? Image.network(
+                    '${ApiConfig.baseUrl}${spotLeg.imageUrl}',
+                    width: 78,
+                    height: 78,
+                    fit: BoxFit.cover,
+                    errorBuilder: (_, _, _) => Container(
+                      width: 78,
+                      height: 78,
+                      color: GoYo.bg,
+                      child: Icon(Icons.landscape_rounded,
+                          color: GoYo.textMuted, size: 26),
+                    ),
+                  )
+                : Container(
+                    width: 78,
+                    height: 78,
+                    color: GoYo.bg,
+                    child: Icon(Icons.landscape_rounded,
+                        color: GoYo.textMuted, size: 26),
+                  ),
+          ),
+          const SizedBox(width: 12),
+          Expanded(
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                Row(
+                  children: [
+                    Container(
+                      padding: const EdgeInsets.symmetric(
+                          horizontal: 7, vertical: 2),
+                      decoration: BoxDecoration(
+                        color: GoYo.teal.withValues(alpha: 0.13),
+                        borderRadius: BorderRadius.circular(8),
+                      ),
+                      child: Text(
+                        arrival,
+                        style: const TextStyle(
+                          fontSize: 10.5,
+                          fontWeight: FontWeight.w800,
+                          color: GoYo.tealDark,
+                        ),
+                      ),
+                    ),
+                    const SizedBox(width: 6),
+                    Flexible(
+                      child: Text(
+                        durationStr,
+                        maxLines: 1,
+                        overflow: TextOverflow.ellipsis,
+                        style: TextStyle(
+                          fontSize: 10.5,
+                          fontWeight: FontWeight.w600,
+                          color: GoYo.textMuted,
+                        ),
+                      ),
+                    ),
+                  ],
+                ),
+                const SizedBox(height: 4),
+                Text(
+                  spotLeg.name ?? 'Spot',
+                  maxLines: 1,
+                  overflow: TextOverflow.ellipsis,
+                  style: GoogleFonts.inter(
+                    fontSize: 15,
+                    fontWeight: FontWeight.w800,
+                    color: GoYo.ink,
+                    letterSpacing: -0.2,
+                    // Visited spots strike through, like the full view.
+                    decoration: done
+                        ? TextDecoration.lineThrough
+                        : TextDecoration.none,
+                    decorationColor: GoYo.tealDark,
+                    decorationThickness: 2.2,
+                  ),
+                ),
+                if (spotLeg.categories != null &&
+                    spotLeg.categories!.isNotEmpty &&
+                    spotLeg.categories!.first.name.isNotEmpty) ...[
+                  const SizedBox(height: 2),
+                  Text(
+                    spotLeg.categories!.map((c) => c.name).join(' · '),
+                    maxLines: 1,
+                    overflow: TextOverflow.ellipsis,
+                    style: TextStyle(
+                      fontSize: 11,
+                      fontWeight: FontWeight.w600,
+                      color: GoYo.textMuted,
+                    ),
+                  ),
+                ],
+              ],
+            ),
+          ),
+          if (done) ...[
+            Icon(Icons.check_circle_rounded, size: 18, color: GoYo.tealDark),
+            const SizedBox(width: 4),
+          ],
+          Icon(Icons.drag_indicator_rounded,
+              size: 18, color: GoYo.line),
+        ],
+      ),
+    );
+
+    final interactiveCard = Dismissible(
+      key: ValueKey('dismiss_spot_${spotLeg.placeId ?? spotLeg.name}_$idx'),
+      direction: DismissDirection.endToStart,
+      background: Container(
+        alignment: Alignment.centerRight,
+        padding: const EdgeInsets.only(right: 22),
+        decoration: BoxDecoration(
+          color: GoYo.danger,
+          borderRadius: BorderRadius.circular(18),
+        ),
+        child:
+            const Icon(Icons.delete_rounded, color: Colors.white, size: 24),
+      ),
+      onDismissed: (direction) {
+        setState(() {
+          if (spotLeg.placeId != null) {
+            _selectedItineraryPlaceIds.remove(spotLeg.placeId);
+            _mustSeePlaceIds.remove(spotLeg.placeId);
+          }
+          if (_lastPayload != null && _lastPayload!['place_ids'] is List) {
+            (_lastPayload!['place_ids'] as List).removeWhere(
+                (x) => x is Map ? x['id'] == spotLeg.placeId : x == spotLeg.placeId);
+          }
+        });
+        _rebuildTripItinerary();
+      },
+      child: GestureDetector(
+        onTap: () {
+          final place = _findPlace(spotLeg.placeId) ?? _placeFromLeg(spotLeg);
+          if (place == null) return;
+          _openSpotSheet(place, day: day, leg: spotLeg);
+        },
+        child: Opacity(opacity: done ? 0.62 : 1, child: cardContent),
+      ),
+    );
+
+    return Padding(
+      padding: const EdgeInsets.symmetric(horizontal: 20.0, vertical: 6.0),
+      child: IntrinsicHeight(
+        child: Row(
+          crossAxisAlignment: CrossAxisAlignment.stretch,
+          children: [
+            SizedBox(
+              width: 20,
+              child: Stack(
+                alignment: Alignment.topCenter,
+                children: [
+                  Align(
+                    alignment: Alignment.center,
+                    child: Container(width: 2, color: GoYo.line),
+                  ),
+                  Padding(
+                    padding: const EdgeInsets.only(top: 32.0),
+                    child: Container(
+                      width: 20,
+                      height: 20,
+                      decoration: BoxDecoration(
+                        color: done ? GoYo.tealDark : GoYo.navy,
+                        shape: BoxShape.circle,
+                        border: Border.all(color: Colors.white, width: 2),
+                      ),
+                      child: Center(
+                        child: done
+                            ? const Icon(Icons.check_rounded,
+                                size: 12, color: Colors.white)
+                            : Text(
+                                '$spotNumber',
+                                style: const TextStyle(
+                                  fontSize: 9.5,
+                                  fontWeight: FontWeight.w800,
+                                  color: GoYo.teal,
+                                ),
+                              ),
+                      ),
+                    ),
+                  ),
+                ],
+              ),
+            ),
+            const SizedBox(width: 14),
+            Expanded(child: interactiveCard),
+          ],
+        ),
+      ),
+    );
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    if (widget.mode == SavedPageMode.savedSpots) {
+      return _buildSavedSpotsScaffold(context);
+    }
+    return Scaffold(
+      backgroundColor: GoYo.bg,
+      body: SafeArea(
+        bottom: false,
+        child: Column(
+          crossAxisAlignment: CrossAxisAlignment.start,
+          children: [
+            Padding(
+              padding: const EdgeInsets.fromLTRB(20, 16, 20, 12),
+              child: Row(
+                children: [
+                  const Icon(Icons.route_rounded,
+                      color: Color(0xFF17BBAE), size: 24),
+                  const SizedBox(width: 10),
+                  Text(
+                    'Itinerary',
+                    style: TextStyle(
+                      fontSize: 24,
+                      fontWeight: FontWeight.w800,
+                      color: GoYo.ink,
+                      letterSpacing: -0.5,
+                    ),
+                  ),
+                  const Spacer(),
+                  Container(
+                    padding: const EdgeInsets.symmetric(
+                        horizontal: 10, vertical: 4),
+                    decoration: BoxDecoration(
+                      color: GoYo.bg,
+                      borderRadius: BorderRadius.circular(20),
+                    ),
+                    child: Text(
+                      '${_savedPlaces.length} saved spots',
+                      style: TextStyle(
+                        fontSize: 12,
+                        fontWeight: FontWeight.w700,
+                        color: GoYo.textMuted,
+                      ),
+                    ),
+                  ),
+                ],
+              ),
+            ),
+            Expanded(child: _buildItineraryTab()),
+          ],
+        ),
+      ),
+    );
+  }
+
+  /// Standalone saved-spots page, shown as an overlay from the Profile page
+  /// (the bottom navigation stays visible underneath).
+  Widget _buildSavedSpotsScaffold(BuildContext context) {
+    return Container(
+      color: GoYo.bg,
+      child: SafeArea(
+        bottom: false,
+        child: Column(
+          crossAxisAlignment: CrossAxisAlignment.start,
+          children: [
+            Padding(
+              padding: const EdgeInsets.fromLTRB(20, 16, 20, 14),
+              child: Row(
+                children: [
+                  GestureDetector(
+                    onTap: widget.onBack ?? () => Navigator.pop(context),
+                    child: Container(
+                      width: 42,
+                      height: 42,
+                      decoration: BoxDecoration(
+                        color: GoYo.card,
+                        borderRadius: BorderRadius.circular(14),
+                        border: Border.all(color: GoYo.line),
+                        boxShadow: GoYo.softShadow,
+                      ),
+                      child: Icon(Icons.arrow_back_rounded,
+                          color: GoYo.ink, size: 20),
+                    ),
+                  ),
+                  const SizedBox(width: 14),
+                  Text(
+                    'Saved spots',
+                    style: GoogleFonts.inter(
+                      fontSize: 22,
+                      fontWeight: FontWeight.w800,
+                      color: GoYo.ink,
+                      letterSpacing: -0.4,
+                    ),
+                  ),
+                  const SizedBox(width: 10),
+                  Container(
+                    padding:
+                        const EdgeInsets.symmetric(horizontal: 10, vertical: 3),
+                    decoration: BoxDecoration(
+                      color: GoYo.teal.withValues(alpha: 0.15),
+                      borderRadius: BorderRadius.circular(20),
+                    ),
+                    child: Text(
+                      '${_savedPlaces.length}',
+                      style: const TextStyle(
+                        fontSize: 13,
+                        fontWeight: FontWeight.w800,
+                        color: GoYo.tealDark,
+                      ),
+                    ),
+                  ),
+                  const Spacer(),
+                  if (_savedPlaces.isNotEmpty)
+                    GestureDetector(
+                      onTap: () => _confirmClearAll(context),
+                      child: Container(
+                        width: 42,
+                        height: 42,
+                        decoration: BoxDecoration(
+                          color: GoYo.dangerTint,
+                          borderRadius: BorderRadius.circular(14),
+                        ),
+                        child: Icon(Icons.delete_sweep_rounded,
+                            color: GoYo.danger, size: 20),
+                      ),
+                    ),
+                ],
+              ),
+            ),
+            if (_savedPlaces.isNotEmpty)
+              Padding(
+                padding: const EdgeInsets.fromLTRB(20, 0, 20, 12),
+                child: Container(
+                  padding: const EdgeInsets.symmetric(horizontal: 14),
+                  decoration: BoxDecoration(
+                    color: GoYo.card,
+                    borderRadius: BorderRadius.circular(14),
+                    border: Border.all(color: GoYo.line),
+                    boxShadow: GoYo.softShadow,
+                  ),
+                  child: Row(
+                    children: [
+                      Icon(Icons.search_rounded,
+                          size: 18, color: GoYo.tealDark),
+                      const SizedBox(width: 8),
+                      Expanded(
+                        child: TextField(
+                          controller: _savedSearchController,
+                          onChanged: (value) =>
+                              setState(() => _savedSearchQuery = value),
+                          style: TextStyle(
+                            fontSize: 14,
+                            fontWeight: FontWeight.w600,
+                            color: GoYo.ink,
+                          ),
+                          decoration: InputDecoration(
+                            hintText: 'Search your saved spots…',
+                            hintStyle: TextStyle(
+                              fontSize: 13.5,
+                              color: GoYo.textMuted,
+                              fontWeight: FontWeight.w400,
+                            ),
+                            border: InputBorder.none,
+                            isCollapsed: true,
+                            contentPadding:
+                                const EdgeInsets.symmetric(vertical: 13),
+                          ),
+                        ),
+                      ),
+                      if (_savedSearchQuery.isNotEmpty)
+                        GestureDetector(
+                          onTap: () {
+                            _savedSearchController.clear();
+                            setState(() => _savedSearchQuery = '');
+                          },
+                          child: Container(
+                            width: 24,
+                            height: 24,
+                            decoration: BoxDecoration(
+                              color: GoYo.bg,
+                              shape: BoxShape.circle,
+                            ),
+                            child: Icon(Icons.close_rounded,
+                                size: 15, color: GoYo.ink),
+                          ),
+                        ),
+                    ],
+                  ),
+                ),
+              ),
+            if (_savedPlaces.isNotEmpty)
+              Padding(
+                padding: const EdgeInsets.fromLTRB(20, 0, 20, 14),
+                child: SizedBox(
+                  width: double.infinity,
+                  child: FilledButton.icon(
+                    onPressed: () {
+                      // "With these spots": pre-select everything saved so
+                      // the planner starts ready to generate.
+                      setState(() {
+                        _selectedItineraryPlaceIds
+                          ..clear()
+                          ..addAll(_savedPlaces.map((p) => p.id));
+                      });
+                      widget.onPlanTrip?.call();
+                    },
+                    style: FilledButton.styleFrom(
+                      backgroundColor: GoYo.teal,
+                      foregroundColor: GoYo.navy,
+                      padding: const EdgeInsets.symmetric(vertical: 14),
+                      shape: RoundedRectangleBorder(
+                          borderRadius: BorderRadius.circular(16)),
+                    ),
+                    icon: const Icon(Icons.route_rounded, size: 19),
+                    label: const Text(
+                      'Plan a trip with these spots',
+                      style:
+                          TextStyle(fontWeight: FontWeight.w800, fontSize: 15),
+                    ),
+                  ),
+                ),
+              ),
+            Expanded(child: _buildSavedGrid()),
+          ],
+        ),
+      ),
+    );
+  }
+
+  void _confirmClearAll(BuildContext context) {
+    showModalBottomSheet(
+      context: context,
+      backgroundColor: Colors.transparent,
+      builder: (ctx) => Container(
+        padding: const EdgeInsets.fromLTRB(24, 14, 24, 30),
+        decoration: BoxDecoration(
+          color: GoYo.card,
+          borderRadius: BorderRadius.vertical(top: Radius.circular(26)),
+        ),
+        child: Column(
+          mainAxisSize: MainAxisSize.min,
+          children: [
+            Container(
+              width: 42,
+              height: 4,
+              decoration: BoxDecoration(
+                color: GoYo.line,
+                borderRadius: BorderRadius.circular(2),
+              ),
+            ),
+            const SizedBox(height: 20),
+            Container(
+              width: 52,
+              height: 52,
+              decoration: BoxDecoration(
+                color: GoYo.dangerTint,
+                shape: BoxShape.circle,
+              ),
+              child: Icon(Icons.delete_sweep_rounded,
+                  color: GoYo.danger, size: 24),
+            ),
+            const SizedBox(height: 14),
+            Text(
+              'Clear all saved spots?',
+              style: GoogleFonts.inter(
+                fontSize: 18,
+                fontWeight: FontWeight.w800,
+                color: GoYo.ink,
+              ),
+            ),
+            const SizedBox(height: 6),
+            Text(
+              'This removes every place from your saved list. You can always save them again from the map.',
+              textAlign: TextAlign.center,
+              style: TextStyle(fontSize: 13.5, color: GoYo.textMuted),
+            ),
+            const SizedBox(height: 20),
+            Row(
+              children: [
+                Expanded(
+                  child: OutlinedButton(
+                    onPressed: () => Navigator.pop(ctx),
+                    style: OutlinedButton.styleFrom(
+                      foregroundColor: GoYo.ink,
+                      side: BorderSide(color: GoYo.line, width: 1.5),
+                      padding: const EdgeInsets.symmetric(vertical: 14),
+                      shape: RoundedRectangleBorder(
+                          borderRadius: BorderRadius.circular(14)),
+                    ),
+                    child: const Text('Keep them',
+                        style: TextStyle(fontWeight: FontWeight.w700)),
+                  ),
+                ),
+                const SizedBox(width: 12),
+                Expanded(
+                  child: FilledButton(
+                    onPressed: () {
+                      Navigator.pop(ctx);
+                      _clearAllSaved();
+                    },
+                    style: FilledButton.styleFrom(
+                      backgroundColor: GoYo.danger,
+                      padding: const EdgeInsets.symmetric(vertical: 14),
+                      shape: RoundedRectangleBorder(
+                          borderRadius: BorderRadius.circular(14)),
+                    ),
+                    child: const Text('Clear all',
+                        style: TextStyle(fontWeight: FontWeight.w700)),
+                  ),
+                ),
+              ],
+            ),
+          ],
+        ),
+      ),
+    );
+  }
+
+  void _moveLegToDay(ItineraryLeg spotLeg, int fromDayIdx, int toDayIdx) {
+    if (_builtPlan == null || _lastPayload == null) return;
+    if (fromDayIdx == toDayIdx) return;
+
+    final fromDay = _builtPlan!.days[fromDayIdx];
+    final fromLegs = List<ItineraryLeg>.from(fromDay.legs);
+    fromLegs.removeWhere((l) => l.type == 'spot' && l.placeId == spotLeg.placeId);
+
+    final toDay = _builtPlan!.days[toDayIdx];
+    final toLegs = List<ItineraryLeg>.from(toDay.legs);
+    if (toLegs.isNotEmpty && toLegs.last.type == 'stay') {
+      toLegs.insert(toLegs.length - 1, spotLeg);
+    } else {
+      toLegs.add(spotLeg);
+    }
+
+    final newDays = <ItineraryDay>[];
+    for (int d = 0; d < _builtPlan!.days.length; d++) {
+      if (d == fromDayIdx) {
+        newDays.add(ItineraryDay(dayIndex: fromDay.dayIndex, date: fromDay.date, legs: fromLegs));
+      } else if (d == toDayIdx) {
+        newDays.add(ItineraryDay(dayIndex: toDay.dayIndex, date: toDay.date, legs: toLegs));
+      } else {
+        newDays.add(_builtPlan!.days[d]);
+      }
+    }
+
+    final newPlaceIdsOrder = <Map<String, dynamic>>[];
+    for (final day in newDays) {
+      for (final l in day.legs) {
+        if (l.type == 'spot' && l.placeId != null) {
+          final existing = ((_lastPayload?['place_ids'] as List?) ?? []).firstWhere(
+            (x) => x['id'] == l.placeId,
+            orElse: () => {'id': l.placeId, 'is_must_see': false},
+          );
+          newPlaceIdsOrder.add(Map<String, dynamic>.from(existing));
+        }
+      }
+    }
+    _lastPayload!['place_ids'] = newPlaceIdsOrder;
+
+    setState(() {
+      _builtPlan = ItineraryPlan(days: newDays);
+      _hasUnsavedReorder = true;
+    });
+
+    Future.delayed(const Duration(milliseconds: 100), () {
+      if (mounted) _rebuildTripItinerary();
+    });
+
+    ScaffoldMessenger.of(context).showSnackBar(
+      SnackBar(content: Text('Moved "${spotLeg.name}" to Day ${toDayIdx + 1}')),
+    );
+  }
+}

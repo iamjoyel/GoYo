@@ -1,0 +1,119 @@
+import 'package:flutter/material.dart';
+import 'package:shared_preferences/shared_preferences.dart';
+import 'place_model.dart';
+
+class ItineraryGlobalState {
+  static final ItineraryGlobalState instance = ItineraryGlobalState._internal();
+  ItineraryGlobalState._internal();
+
+  int currentTab = 0; // 0 for Saved, 1 for Itinerary
+
+  DateTime? startDate;
+  DateTime? endDate;
+  TimeOfDay startTime = const TimeOfDay(hour: 9, minute: 0);
+  TimeOfDay endTime = const TimeOfDay(hour: 18, minute: 0);
+  final TextEditingController stayController = TextEditingController(text: "Edinburgh Base");
+  double stayLat = 55.95;
+  double stayLon = -3.20;
+  // Optional ending point — null means the trip ends back at the stay base.
+  final TextEditingController endController = TextEditingController();
+  double? endLat;
+  double? endLon;
+  String tripType = 'round_trip';
+  String pace = 'relaxed';
+  String travelMode = 'driving';
+  // Personalisation collected by the builder.
+  String budgetLevel = 'medium'; // low | medium | high
+  final Set<String> interests = {};
+  bool includeMeals = true;
+  final Set<int> selectedItineraryPlaceIds = {};
+  final Set<int> mustSeePlaceIds = {};
+  // "Random places" (wizard question 8): on generate, GoYo fills the trip
+  // with the best-rated spots from the whole map — saved or not.
+  bool autoPickSpots = false;
+  String itinerarySearchQuery = '';
+  bool isBuildingItinerary = false;
+  ItineraryPlan? builtPlan;
+  Map<String, dynamic>? lastPayload;
+  int selectedDayIndex = 0;
+  bool hasUnsavedReorder = false;
+  // Day-completion ticks for the current plan; persisted to history when the
+  // plan was saved/loaded there (activeHistoryId != null).
+  final Set<int> completedDays = {};
+  // Per-spot completion within the current plan, keyed "dayIndex:placeId".
+  // Device-local: survives restarts via SharedPreferences.
+  final Set<String> completedSpots = {};
+  int? activeHistoryId;
+
+  static const _spotsPrefKey = 'itinerary_completed_spots';
+
+  Future<void> loadCompletedSpots() async {
+    final prefs = await SharedPreferences.getInstance();
+    completedSpots
+      ..clear()
+      ..addAll(prefs.getStringList(_spotsPrefKey) ?? []);
+  }
+
+  Future<void> persistCompletedSpots() async {
+    final prefs = await SharedPreferences.getInstance();
+    await prefs.setStringList(_spotsPrefKey, completedSpots.toList());
+  }
+  // Quick build inputs.
+  final TextEditingController quickLocationController = TextEditingController();
+  // Questionnaire preferences (normal itinerary creation wizard).
+  String party = 'solo'; // solo | couple | family | group
+  final Set<String> travelNeeds = {}; // mobility / dietary flags
+  final Set<String> environments = {}; // outdoors | city | beach | historical
+  String accommodation = 'hotel'; // hotel | hostel | rental | lodge
+  bool structured = false; // false = flexible (70/30 split), true = rigid
+  // Per-day plan data (index = day number - 1, sized to the selected dates):
+  // each day gets its own touring window and start/end locations. A null
+  // location means "use the base".
+  final List<TimeOfDay> dayStartTimes = [];
+  final List<TimeOfDay> dayEndTimes = [];
+  final List<Map<String, dynamic>?> dayStartLocs = [];
+  final List<Map<String, dynamic>?> dayEndLocs = [];
+
+  void clear() {
+    currentTab = 0;
+    startDate = null;
+    endDate = null;
+    startTime = const TimeOfDay(hour: 9, minute: 0);
+    endTime = const TimeOfDay(hour: 18, minute: 0);
+    stayController.text = "Edinburgh Base";
+    stayLat = 55.95;
+    stayLon = -3.20;
+    endController.text = '';
+    endLat = null;
+    endLon = null;
+    tripType = 'round_trip';
+    pace = 'relaxed';
+    travelMode = 'driving';
+    budgetLevel = 'medium';
+    interests.clear();
+    includeMeals = true;
+    selectedItineraryPlaceIds.clear();
+    mustSeePlaceIds.clear();
+    autoPickSpots = false;
+    itinerarySearchQuery = '';
+    isBuildingItinerary = false;
+    builtPlan = null;
+    lastPayload = null;
+    selectedDayIndex = 0;
+    hasUnsavedReorder = false;
+    completedDays.clear();
+    completedSpots.clear();
+    persistCompletedSpots();
+    activeHistoryId = null;
+    quickLocationController.text = '';
+    party = 'solo';
+    travelNeeds.clear();
+    environments.clear();
+    accommodation = 'hotel';
+    structured = false;
+    dayStartTimes.clear();
+    dayEndTimes.clear();
+    dayStartLocs.clear();
+    dayEndLocs.clear();
+  }
+}

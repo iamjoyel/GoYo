@@ -1,0 +1,10 @@
+venv/
+__pycache__/
+*.pyc
+goyo.db
+goyo.db-wal
+goyo.db-shm
+goyo.db.bak
+coin_secret.key
+uploads/
+test_itinerary_engine.py

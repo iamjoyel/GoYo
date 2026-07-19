@@ -1,0 +1,87 @@
+import 'dart:async';
+import 'dart:convert';
+
+import 'package:flutter/foundation.dart';
+import 'package:web_socket_channel/web_socket_channel.dart';
+
+import '../api_config.dart';
+
+/// Live events pushed by the Connect backend over `/ws/connect/{email}`:
+/// `{"type": "match", ...}` and `{"type": "message", ...}`.
+///
+/// This is the in-app stand-in for push notifications: while the app is
+/// open, match and message alerts arrive instantly here; anything missed
+/// while offline is recoverable from `/api/connect/notifications`. (True
+/// OS-level push needs an FCM/APNs project and is a deployment concern.)
+class ConnectService {
+  ConnectService._();
+
+  static final ConnectService instance = ConnectService._();
+
+  WebSocketChannel? _channel;
+  String? _email;
+  Timer? _reconnectTimer;
+
+  final _events = StreamController<Map<String, dynamic>>.broadcast();
+
+  /// All live events (match + message) for pages that want them.
+  Stream<Map<String, dynamic>> get events => _events.stream;
+
+  /// Unread chat messages across all matches — drives the Chats tab badge.
+  final ValueNotifier<int> unreadCount = ValueNotifier<int>(0);
+
+  bool get isConnected => _channel != null;
+
+  /// Opens (or re-targets) the live connection for [email].
+  void connect(String email) {
+    if (_email == email && _channel != null) return;
+    disconnect();
+    _email = email;
+    _open();
+  }
+
+  void _open() {
+    final email = _email;
+    if (email == null) return;
+    final base = ApiConfig.baseUrl
+        .replaceFirst('https://', 'wss://')
+        .replaceFirst('http://', 'ws://');
+    try {
+      final channel =
+          WebSocketChannel.connect(Uri.parse('$base/ws/connect/$email'));
+      _channel = channel;
+      channel.stream.listen(
+        (raw) {
+          try {
+            final data = Map<String, dynamic>.from(jsonDecode(raw));
+            if (data['type'] == 'message') {
+              unreadCount.value = unreadCount.value + 1;
+            }
+            _events.add(data);
+          } catch (_) {}
+        },
+        onDone: _scheduleReconnect,
+        onError: (_) => _scheduleReconnect(),
+      );
+    } catch (e) {
+      debugPrint('Connect WS error: $e');
+      _scheduleReconnect();
+    }
+  }
+
+  void _scheduleReconnect() {
+    _channel = null;
+    if (_email == null) return;
+    _reconnectTimer?.cancel();
+    _reconnectTimer = Timer(const Duration(seconds: 5), _open);
+  }
+
+  void disconnect() {
+    _reconnectTimer?.cancel();
+    _reconnectTimer = null;
+    _channel?.sink.close();
+    _channel = null;
+    _email = null;
+    unreadCount.value = 0;
+  }
+}

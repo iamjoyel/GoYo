@@ -1,0 +1,201 @@
+import axios from 'axios';
+
+export const API_ORIGIN = 'http://localhost:8000';
+const ADMIN = `${API_ORIGIN}/api/admin`;
+
+/** Resolve a backend-relative image path (e.g. /uploads/x.jpg) to a full URL. */
+export const imageUrl = (path?: string | null) => {
+  if (!path) return '';
+  return path.startsWith('http') ? path : `${API_ORIGIN}${path}`;
+};
+
+export interface AdminUser {
+  id: number;
+  user_name: string;
+  email: string;
+  role: string;
+  status: string;
+  joined: string;
+  profile_image_url?: string | null;
+}
+
+export interface Highlight {
+  id: number;
+  title: string;
+  active: boolean;
+  image_url?: string | null;
+  // Highlights are picked from the added spots; tapping one in the app
+  // opens this place on the Explore map.
+  place_id?: number | null;
+}
+
+export interface Destination {
+  id: number;
+  title: string;
+  price: string;
+  image_url?: string | null;
+}
+
+export interface HomeConfig {
+  hero_title: string;
+  hero_subtitle: string;
+  hero_image?: string;
+  categories: string[];
+  // Top Destinations source: 'manual' (curated below) or 'auto' (the app
+  // shows each traveller the top 5 rated spots in their own country).
+  dest_mode?: 'manual' | 'auto';
+}
+
+export interface Category {
+  id: number;
+  name: string;
+  icon_name: string;
+  default_spending_minutes?: number;
+  points?: number;
+}
+
+export interface Place {
+  id: number;
+  latitude: number;
+  longitude: number;
+  place_name: string;
+  image_url?: string | null;
+  description?: string | null;
+  rating: number;
+  num_ratings: number;
+  // Review workflow: user submissions arrive 'pending'; approving makes
+  // them public, rejecting hides them and voids their completion points.
+  status?: 'approved' | 'pending' | 'rejected';
+  rejection_reason?: string | null;
+  created_by?: string | null;
+  categories: Category[];
+}
+
+export interface PlacePayload {
+  place_name: string;
+  latitude: number;
+  longitude: number;
+  description?: string | null;
+  image_url?: string | null;
+  category_ids: number[];
+}
+
+export interface DeletionRequest {
+  id: number;
+  user: string;
+  email: string;
+  reason: string;
+  date: string;
+  status: string;
+}
+
+export interface CoinRow {
+  rank: number;
+  user_name: string;
+  email: string;
+  coins: number;           // wallet balance (earned from levels)
+  level: number;           // levels paid out so far
+  status: string;
+  awaiting_coins: boolean; // payout pending — the vault was empty
+  verified: boolean;
+  updated_at: string | null;
+}
+
+export interface CoinsResponse {
+  coins: CoinRow[];
+  vault: number;           // available coins in the main vault (admin-only)
+  total_minted: number;    // lifetime supply (100 per account created)
+  vault_verified: boolean;
+  awaiting_count: number;
+  signup_grant: number;
+}
+
+export interface StatsResponse {
+  stats: { label: string; value: string }[];
+  overview: {
+    active_users: number;
+    total_users: number;
+    active_highlights: number;
+    total_highlights: number;
+    total_categories: number;
+  };
+  recentUsers: AdminUser[];
+}
+
+export const api = {
+  // Auth
+  login: (email: string, password: string) =>
+    axios.post<AdminUser>(`${API_ORIGIN}/api/auth/login`, { email, password }).then(res => res.data),
+  register: (user_name: string, email: string, password: string) =>
+    axios.post<AdminUser>(`${API_ORIGIN}/api/auth/register`, { user_name, email, password }).then(res => res.data),
+  resetPassword: (email: string, new_password: string) =>
+    axios.post(`${API_ORIGIN}/api/auth/reset-password`, { email, new_password }).then(res => res.data),
+
+  // Dashboard
+  getStats: () => axios.get<StatsResponse>(`${ADMIN}/stats`).then(res => res.data),
+
+  // GoYo coins (sealed ledger — admin-only view)
+  getCoins: () => axios.get<CoinsResponse>(`${ADMIN}/coins`).then(res => res.data),
+
+  // Users
+  getUsers: () => axios.get<AdminUser[]>(`${ADMIN}/users`).then(res => res.data),
+  updateUserStatus: (id: number, status: string) =>
+    axios.put<AdminUser>(`${ADMIN}/users/${id}/status`, { status }).then(res => res.data),
+  updateUserRole: (id: number, role: string) =>
+    axios.put<AdminUser>(`${ADMIN}/users/${id}/role`, { role }).then(res => res.data),
+  deleteUser: (id: number) => axios.delete(`${ADMIN}/users/${id}`).then(res => res.data),
+
+  // Deletion requests
+  getDeletionRequests: () => axios.get<DeletionRequest[]>(`${ADMIN}/deletion-requests`).then(res => res.data),
+  updateDeletionRequestStatus: (id: number, status: string) =>
+    axios.put(`${ADMIN}/deletion-requests/${id}/status?status=${status}`).then(res => res.data),
+
+  // Highlights
+  getHighlights: () => axios.get<Highlight[]>(`${ADMIN}/content/highlights`).then(res => res.data),
+  toggleHighlight: (id: number) => axios.post(`${ADMIN}/content/highlights/${id}/toggle`).then(res => res.data),
+  createHighlight: (data: Partial<Highlight>) => axios.post<Highlight>(`${ADMIN}/content/highlights`, data).then(res => res.data),
+  updateHighlight: (id: number, data: Partial<Highlight>) =>
+    axios.put<Highlight>(`${ADMIN}/content/highlights/${id}`, data).then(res => res.data),
+  deleteHighlight: (id: number) => axios.delete(`${ADMIN}/content/highlights/${id}`).then(res => res.data),
+
+  // Home config
+  getConfig: () => axios.get<HomeConfig>(`${ADMIN}/content/config`).then(res => res.data),
+  saveConfig: (data: HomeConfig) => axios.put(`${ADMIN}/content/config`, data).then(res => res.data),
+
+  // Destinations
+  getDestinations: () => axios.get<Destination[]>(`${ADMIN}/content/destinations`).then(res => res.data),
+  createDestination: (data: Partial<Destination>) =>
+    axios.post<Destination>(`${ADMIN}/content/destinations`, data).then(res => res.data),
+  updateDestination: (id: number, data: Partial<Destination>) =>
+    axios.put<Destination>(`${ADMIN}/content/destinations/${id}`, data).then(res => res.data),
+  deleteDestination: (id: number) => axios.delete(`${ADMIN}/content/destinations/${id}`).then(res => res.data),
+
+  // Places & categories
+  getPlaces: () => axios.get<Place[]>(`${ADMIN}/places`).then(res => res.data),
+  createPlace: (data: PlacePayload) => axios.post<Place>(`${ADMIN}/places`, data).then(res => res.data),
+  updatePlace: (id: number, data: PlacePayload) => axios.put<Place>(`${ADMIN}/places/${id}`, data).then(res => res.data),
+  reviewPlace: (id: number, status: 'approved' | 'rejected' | 'pending', rejection_reason?: string) =>
+    axios.put<Place>(`${ADMIN}/places/${id}/status`, { status, rejection_reason }).then(res => res.data),
+  deletePlace: (id: number) => axios.delete(`${ADMIN}/places/${id}`).then(res => res.data),
+  getCategories: () => axios.get<Category[]>(`${API_ORIGIN}/api/app/categories`).then(res => res.data),
+  updateCategory: (id: number, data: { default_spending_minutes?: number; points?: number }) =>
+    axios.put<Category>(`${ADMIN}/categories/${id}`, data).then(res => res.data),
+
+  // Uploads
+  uploadImage: (file: File) => {
+    const formData = new FormData();
+    formData.append('file', file);
+    return axios.post<{ url: string }>(`${ADMIN}/upload`, formData).then(res => res.data);
+  },
+};
+
+/** Extract a readable message from an unknown (usually axios) error. */
+export const errorMessage = (err: unknown, fallback = 'Something went wrong') => {
+  if (axios.isAxiosError(err)) {
+    const detail = err.response?.data?.detail;
+    if (typeof detail === 'string') return detail;
+    return err.message || fallback;
+  }
+  if (err instanceof Error) return err.message;
+  return fallback;
+};

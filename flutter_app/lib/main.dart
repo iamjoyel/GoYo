@@ -1,0 +1,614 @@
+import 'dart:ui';
+import 'package:flutter/material.dart';
+import 'package:flutter/services.dart';
+import 'package:google_fonts/google_fonts.dart';
+import 'package:shared_preferences/shared_preferences.dart';
+import 'api_config.dart';
+import 'app_theme.dart';
+import 'home_page.dart';
+import 'explore_page.dart';
+import 'profile_page.dart';
+import 'login_page.dart';
+import 'saved_page.dart';
+import 'connect_page.dart';
+import 'models/itinerary_state.dart';
+import 'services/app_sync.dart';
+import 'services/auth_service.dart';
+import 'services/proximity_alert_service.dart';
+import 'services/settings_service.dart';
+
+void main() async {
+  WidgetsFlutterBinding.ensureInitialized();
+  await ThemeController.instance.load();
+  runApp(const GoYoApp());
+}
+
+class MyCustomScrollBehavior extends MaterialScrollBehavior {
+  const MyCustomScrollBehavior();
+
+  @override
+  Set<PointerDeviceKind> get dragDevices => {
+        PointerDeviceKind.touch,
+        PointerDeviceKind.mouse,
+        PointerDeviceKind.trackpad,
+        PointerDeviceKind.stylus,
+      };
+}
+
+class GoYoApp extends StatelessWidget {
+  const GoYoApp({super.key});
+
+  @override
+  Widget build(BuildContext context) {
+    // Rebuild the whole tree when the light/dark switch flips; the GoYo
+    // color tokens are read during build, so a rebuild restyles every page.
+    return ValueListenableBuilder<bool>(
+      valueListenable: ThemeController.instance,
+      builder: (context, dark, _) {
+        final base = ThemeData(
+          useMaterial3: true,
+          brightness: dark ? Brightness.dark : Brightness.light,
+          scaffoldBackgroundColor: GoYo.bg,
+          colorScheme: ColorScheme.fromSeed(
+            seedColor: GoYo.teal,
+            brightness: dark ? Brightness.dark : Brightness.light,
+          ),
+        );
+        return MaterialApp(
+          title: 'GoYo App',
+          debugShowCheckedModeBanner: false,
+          scrollBehavior: const MyCustomScrollBehavior(),
+          theme: base.copyWith(
+            textTheme: GoogleFonts.interTextTheme(base.textTheme),
+          ),
+          // Passing `dark` makes this a fresh widget on every toggle so the
+          // whole shell re-builds with the new palette (state is preserved).
+          home: MainScreen(dark: dark),
+        );
+      },
+    );
+  }
+}
+
+class MainScreen extends StatefulWidget {
+  final bool dark;
+  const MainScreen({super.key, this.dark = false});
+
+  @override
+  State<MainScreen> createState() => _MainScreenState();
+}
+
+class _MainScreenState extends State<MainScreen> {
+  int _selectedIndex = 0;
+  bool _isAuthenticated = false;
+  bool _isLoadingAuth = true;
+  // Logged-in profile photo shown as the Profile tab icon in the nav bar
+  // (empty → grey placeholder avatar). Kept fresh on every tab switch so a
+  // newly uploaded photo appears without restarting the shell.
+  String _profileImageUrl = '';
+  // Shows the saved-spots / itinerary pages as overlays inside the shell so
+  // the bottom navigation stays visible (the nav slot they used to occupy
+  // now hosts the Connect tab).
+  bool _showSavedSpots = false;
+  bool _showItinerary = false;
+
+  @override
+  void initState() {
+    super.initState();
+    _checkAuth();
+  }
+
+  Future<void> _checkAuth() async {
+    final prefs = await SharedPreferences.getInstance();
+    final email = prefs.getString('user_email');
+    setState(() {
+      _isAuthenticated = email != null && email.isNotEmpty;
+      _isLoadingAuth = false;
+    });
+    await _refreshProfilePhoto();
+    // Log this app-open in the device history (once per launch).
+    if (_isAuthenticated) {
+      SettingsService.instance.recordLoginEvent();
+    }
+  }
+
+  Future<void> _refreshProfilePhoto() async {
+    final prefs = await SharedPreferences.getInstance();
+    var url = prefs.getString('profile_image_url') ?? '';
+    if (url.startsWith('/')) url = '${ApiConfig.baseUrl}$url';
+    if (mounted && url != _profileImageUrl) {
+      setState(() => _profileImageUrl = url);
+    }
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    if (_isLoadingAuth) {
+      return const Scaffold(
+        body: Center(
+          child: CircularProgressIndicator(color: Color(0xFF4EE2D6)),
+        ),
+      );
+    }
+
+    return PopScope(
+      canPop: !_showSavedSpots && !_showItinerary,
+      onPopInvokedWithResult: (didPop, _) {
+        if (!didPop && (_showSavedSpots || _showItinerary)) {
+          setState(() {
+            _showSavedSpots = false;
+            _showItinerary = false;
+          });
+        }
+      },
+      child: Scaffold(
+        extendBody: true,
+        body: _buildBody(),
+        bottomNavigationBar: _LiquidGlassNavBar(
+          items: _navItems,
+          selectedIndex: _selectedIndex,
+          profileImageUrl: _profileImageUrl,
+          onSelect: (i) {
+            _refreshProfilePhoto();
+            setState(() {
+              _showSavedSpots = false;
+              _showItinerary = false;
+              _selectedIndex = i;
+            });
+          },
+        ),
+      ),
+    );
+  }
+
+  Widget _buildBody() {
+    return Stack(
+      children: [
+        // Hide the tab layer from touch and assistive tech while the
+        // saved-spots overlay is on top.
+        ExcludeSemantics(
+          excluding: _showSavedSpots || _showItinerary,
+          child: IgnorePointer(
+            ignoring: _showSavedSpots || _showItinerary,
+            child: _buildTabs(),
+          ),
+        ),
+        if (_showSavedSpots)
+          SavedPage(
+            mode: SavedPageMode.savedSpots,
+            onBack: () => setState(() => _showSavedSpots = false),
+            onPlanTrip: () => setState(() {
+              _showSavedSpots = false;
+              _showItinerary = true;
+            }),
+            onBrowseMap: () => setState(() {
+              _showSavedSpots = false;
+              _selectedIndex = 1;
+            }),
+          ),
+        if (_showItinerary)
+          SavedPage(
+            onBack: () => setState(() => _showItinerary = false),
+            onBrowseMap: () => setState(() {
+              _showItinerary = false;
+              _selectedIndex = 1;
+            }),
+          ),
+      ],
+    );
+  }
+
+  Widget _buildTabs() {
+    return IndexedStack(
+      index: _selectedIndex,
+      children: [
+        HomePage(
+          onExploreTap: () => setState(() => _selectedIndex = 1),
+          onOpenItinerary: () => setState(() => _showItinerary = true),
+        ),
+        // Non-const so theme toggles rebuild the tab with the new palette.
+        ExplorePage(),
+        // Connect: swipe-to-match traveller discovery + chat. Needs an
+        // account; guests get an invite plus a shortcut to trip planning
+        // (itinerary lives on as an overlay — see _showItinerary).
+        ConnectPage(
+          onOpenTrips: () => setState(() => _showItinerary = true),
+        ),
+        !_isAuthenticated
+            ? LoginPage()
+            : ProfilePage(
+                onOpenSaved: () => setState(() => _showSavedSpots = true),
+                onOpenItinerary: () => setState(() => _showItinerary = true),
+                onLogout: () {
+                  ItineraryGlobalState.instance.clear();
+                  ProgressSync.instance.clear();
+                  AuthService.instance.signOut();
+                  ProximityAlertService.instance.syncWithPlan();
+                  final navigator = Navigator.of(context, rootNavigator: true);
+                  SharedPreferences.getInstance().then((prefs) {
+                    prefs.clear().then((_) {
+                      navigator.pushAndRemoveUntil(
+                        MaterialPageRoute(builder: (context) => const MainScreen()),
+                        (route) => false,
+                      );
+                    });
+                  });
+                },
+              ),
+      ],
+    );
+  }
+
+  static const _navItems = [
+    (Icons.home_outlined, Icons.home_rounded, 'Home'),
+    (Icons.explore_outlined, Icons.explore_rounded, 'Explore'),
+    (Icons.people_outline_rounded, Icons.people_rounded, 'Connect'),
+    (Icons.person_outline_rounded, Icons.person_rounded, 'Profile'),
+  ];
+
+}
+
+/// Transparent liquid-glass navigation bar (reference design): a barely-there
+/// frosted pill with thin outlined icons, and a luminous glowing capsule on
+/// the active tab showing its icon + label.
+///
+/// Interactions:
+/// - Tap a tab to switch.
+/// - **Press & hold, then drag**: the glowing capsule detaches and follows
+///   your finger along the bar (with a haptic tick per tab it crosses);
+///   release over a tab to switch to it.
+class _LiquidGlassNavBar extends StatefulWidget {
+  final List<(IconData, IconData, String)> items;
+  final int selectedIndex;
+  final ValueChanged<int> onSelect;
+
+  /// Logged-in profile photo for the Profile slot; empty shows the grey
+  /// placeholder avatar instead of a person icon.
+  final String profileImageUrl;
+
+  const _LiquidGlassNavBar({
+    required this.items,
+    required this.selectedIndex,
+    required this.onSelect,
+    this.profileImageUrl = '',
+  });
+
+  @override
+  State<_LiquidGlassNavBar> createState() => _LiquidGlassNavBarState();
+}
+
+class _LiquidGlassNavBarState extends State<_LiquidGlassNavBar> {
+  static const double _height = 66;
+  static const double _capsuleInset = 6;
+
+  bool _dragging = false;
+  double _dragX = 0; // finger x within the bar while dragging
+  int _hoverIndex = 0;
+
+  int _slotAt(double x, double width) {
+    final slot = width / widget.items.length;
+    return (x ~/ slot).clamp(0, widget.items.length - 1);
+  }
+
+  /// Circular avatar for the Profile slot: the logged-in photo, or a grey
+  /// placeholder head when no photo has been uploaded.
+  Widget _profileAvatar(double size) {
+    final url = widget.profileImageUrl;
+    return Container(
+      width: size,
+      height: size,
+      decoration: BoxDecoration(
+        shape: BoxShape.circle,
+        border: Border.all(
+          color: Colors.white.withValues(alpha: GoYo.dark ? 0.35 : 0.9),
+          width: 1.2,
+        ),
+      ),
+      child: ClipOval(
+        child: url.isNotEmpty
+            ? Image.network(
+                url,
+                fit: BoxFit.cover,
+                errorBuilder: (_, _, _) => _greyHead(size),
+              )
+            : _greyHead(size),
+      ),
+    );
+  }
+
+  Widget _greyHead(double size) => Container(
+        color: const Color(0xFF9AA3B2),
+        alignment: Alignment.center,
+        child: Icon(Icons.person_rounded,
+            size: size * 0.62, color: Colors.white),
+      );
+
+  @override
+  Widget build(BuildContext context) {
+    final dark = GoYo.dark;
+    const teal = Color(0xFF4EE2D6);
+    const tealDark = Color(0xFF17BBAE);
+
+    return SafeArea(
+      minimum: const EdgeInsets.fromLTRB(14, 0, 14, 12),
+      child: ClipRRect(
+        borderRadius: BorderRadius.circular(_height / 2),
+        child: BackdropFilter(
+          filter: ImageFilter.blur(sigmaX: 24, sigmaY: 24),
+          child: Container(
+            height: _height,
+            decoration: BoxDecoration(
+              // Water-clear glass: barely any fill, just blur, a bright
+              // rim and a specular sheen (added below).
+              color: dark
+                  ? const Color(0xFF161B28).withValues(alpha: 0.26)
+                  : Colors.white.withValues(alpha: 0.26),
+              borderRadius: BorderRadius.circular(_height / 2),
+              border: Border.all(
+                color: Colors.white.withValues(alpha: dark ? 0.18 : 0.8),
+                width: 1.3,
+              ),
+              boxShadow: [
+                BoxShadow(
+                  color: dark
+                      ? Colors.black.withValues(alpha: 0.4)
+                      : const Color(0xFF0F1B3B).withValues(alpha: 0.10),
+                  blurRadius: 26,
+                  offset: const Offset(0, 10),
+                ),
+              ],
+            ),
+            child: LayoutBuilder(
+              builder: (context, constraints) {
+                final width = constraints.maxWidth;
+                final slotWidth = width / widget.items.length;
+                final activeIndex =
+                    _dragging ? _hoverIndex : widget.selectedIndex;
+
+                final capsuleWidth = slotWidth - _capsuleInset;
+                final restingLeft =
+                    widget.selectedIndex * slotWidth + _capsuleInset / 2;
+                final draggingLeft = (_dragX - capsuleWidth / 2)
+                    .clamp(0.0, width - capsuleWidth);
+
+                return GestureDetector(
+                  behavior: HitTestBehavior.opaque,
+                  // Plain taps switch instantly.
+                  onTapUp: (d) =>
+                      widget.onSelect(_slotAt(d.localPosition.dx, width)),
+                  // No hold delay: the droplet lifts the moment a drag
+                  // starts and glides with the finger.
+                  onPanDown: (d) {
+                    HapticFeedback.selectionClick();
+                    setState(() {
+                      _dragging = true;
+                      _dragX = d.localPosition.dx;
+                      _hoverIndex = _slotAt(d.localPosition.dx, width);
+                    });
+                  },
+                  onPanUpdate: (d) {
+                    final hover = _slotAt(
+                        d.localPosition.dx.clamp(0.0, width - 0.1), width);
+                    if (hover != _hoverIndex) {
+                      HapticFeedback.selectionClick();
+                    }
+                    setState(() {
+                      _dragX = d.localPosition.dx.clamp(0.0, width);
+                      _hoverIndex = hover;
+                    });
+                  },
+                  onPanEnd: (_) {
+                    final target = _hoverIndex;
+                    setState(() => _dragging = false);
+                    widget.onSelect(target);
+                  },
+                  // The pan loses to the tap recognizer on a plain tap —
+                  // just retract the droplet, onTapUp does the selecting.
+                  onPanCancel: () => setState(() => _dragging = false),
+                  child: Stack(
+                    children: [
+                      // Specular sheen along the top edge — the "wet"
+                      // highlight of a water surface.
+                      Positioned.fill(
+                        child: IgnorePointer(
+                          child: DecoratedBox(
+                            decoration: BoxDecoration(
+                              borderRadius:
+                                  BorderRadius.circular(_height / 2),
+                              gradient: LinearGradient(
+                                begin: Alignment.topCenter,
+                                end: Alignment.bottomCenter,
+                                colors: [
+                                  Colors.white
+                                      .withValues(alpha: dark ? 0.10 : 0.30),
+                                  Colors.white.withValues(alpha: 0.0),
+                                ],
+                                stops: const [0.0, 0.55],
+                              ),
+                            ),
+                          ),
+                        ),
+                      ),
+                      // Thin outlined icons in even slots. While dragging
+                      // they ALL stay visible so the droplet lens has
+                      // something to magnify; at rest the selected one
+                      // hides beneath its glowing capsule.
+                      Row(
+                        children:
+                            List.generate(widget.items.length, (index) {
+                          final (outlined, _, label) = widget.items[index];
+                          final hidden = !_dragging &&
+                              index == widget.selectedIndex;
+                          return Expanded(
+                            child: Semantics(
+                              label: label,
+                              button: true,
+                              selected: index == widget.selectedIndex,
+                              child: Opacity(
+                                opacity: hidden ? 0 : 1,
+                                child: Center(
+                                  child: label == 'Profile'
+                                      ? _profileAvatar(27)
+                                      : Icon(
+                                          outlined,
+                                          size: 23,
+                                          color: GoYo.ink
+                                              .withValues(alpha: 0.62),
+                                        ),
+                                ),
+                              ),
+                            ),
+                          );
+                        }),
+                      ),
+                      // Resting state: the luminous labelled capsule.
+                      if (!_dragging)
+                        AnimatedPositioned(
+                          duration: const Duration(milliseconds: 260),
+                          curve: Curves.easeOutCubic,
+                          left: restingLeft,
+                          top: _capsuleInset,
+                          bottom: _capsuleInset,
+                          width: capsuleWidth,
+                          child: _GlowCapsule(
+                            item: widget.items[activeIndex],
+                            dark: dark,
+                            teal: teal,
+                            tealDark: tealDark,
+                            avatar: widget.items[activeIndex].$3 == 'Profile'
+                                ? _profileAvatar(24)
+                                : null,
+                          ),
+                        ),
+                      // Dragging state: a water droplet — a real magnifier
+                      // lens that zooms whatever tab it glides over, with
+                      // a glassy rim and soft glow.
+                      if (_dragging)
+                        Positioned(
+                          left: draggingLeft,
+                          top: 3,
+                          width: capsuleWidth,
+                          height: _height - 6,
+                          child: IgnorePointer(
+                            child: Stack(
+                              fit: StackFit.expand,
+                              children: [
+                                RawMagnifier(
+                                  size: Size(capsuleWidth, _height - 6),
+                                  magnificationScale: 1.35,
+                                  decoration: MagnifierDecoration(
+                                    shape: RoundedRectangleBorder(
+                                      borderRadius:
+                                          BorderRadius.circular(30),
+                                      side: BorderSide(
+                                        color: Colors.white.withValues(
+                                            alpha: dark ? 0.45 : 0.9),
+                                        width: 1.4,
+                                      ),
+                                    ),
+                                    shadows: [
+                                      BoxShadow(
+                                        color:
+                                            teal.withValues(alpha: 0.45),
+                                        blurRadius: 18,
+                                        offset: const Offset(0, 4),
+                                      ),
+                                    ],
+                                  ),
+                                ),
+                                // Droplet sheen: a curved highlight so the
+                                // lens reads as water, not just zoom.
+                                DecoratedBox(
+                                  decoration: BoxDecoration(
+                                    borderRadius:
+                                        BorderRadius.circular(30),
+                                    gradient: LinearGradient(
+                                      begin: Alignment.topLeft,
+                                      end: Alignment.bottomRight,
+                                      colors: [
+                                        Colors.white
+                                            .withValues(alpha: 0.28),
+                                        Colors.white.withValues(alpha: 0),
+                                        teal.withValues(alpha: 0.10),
+                                      ],
+                                      stops: const [0.0, 0.45, 1.0],
+                                    ),
+                                  ),
+                                ),
+                              ],
+                            ),
+                          ),
+                        ),
+                    ],
+                  ),
+                );
+              },
+            ),
+          ),
+        ),
+      ),
+    );
+  }
+}
+
+/// The luminous active-tab capsule: soft teal glass with an outer glow,
+/// filled icon + label.
+class _GlowCapsule extends StatelessWidget {
+  final (IconData, IconData, String) item;
+  final bool dark;
+  final Color teal;
+  final Color tealDark;
+
+  /// Replaces the filled icon — used for the Profile tab's photo avatar.
+  final Widget? avatar;
+
+  const _GlowCapsule({
+    required this.item,
+    required this.dark,
+    required this.teal,
+    required this.tealDark,
+    this.avatar,
+  });
+
+  @override
+  Widget build(BuildContext context) {
+    final (_, filled, label) = item;
+    return Container(
+      decoration: BoxDecoration(
+        color: teal.withValues(alpha: dark ? 0.24 : 0.28),
+        borderRadius: BorderRadius.circular(27),
+        border: Border.all(
+          color: Colors.white.withValues(alpha: dark ? 0.30 : 0.95),
+          width: 1.2,
+        ),
+        boxShadow: [
+          BoxShadow(
+            color: teal.withValues(alpha: 0.40),
+            blurRadius: 16,
+            offset: const Offset(0, 3),
+          ),
+        ],
+      ),
+      child: Row(
+        mainAxisAlignment: MainAxisAlignment.center,
+        children: [
+          avatar ?? Icon(filled, size: 21, color: dark ? teal : tealDark),
+          const SizedBox(width: 6),
+          Flexible(
+            child: Text(
+              label,
+              maxLines: 1,
+              overflow: TextOverflow.ellipsis,
+              style: TextStyle(
+                fontSize: 12.5,
+                fontWeight: FontWeight.w800,
+                color: dark ? teal : tealDark,
+              ),
+            ),
+          ),
+        ],
+      ),
+    );
+  }
+}
+

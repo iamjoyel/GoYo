@@ -1,0 +1,211 @@
+/// Security layer for all network + form input.
+///
+/// This is a drop-in replacement for `package:http/http.dart`: every file
+/// that did `import 'package:http/http.dart' as http;` now imports this
+/// instead, so `http.get`, `http.post`, `http.Response`,
+/// `http.MultipartRequest`, etc. keep working — but every request goes
+/// through a single client with **SSL certificate pinning**.
+///
+/// It also exposes [InputSanitizer] / [UsernameInputFormatter] so form
+/// fields validate and clean input before it ever leaves the device.
+library;
+
+import 'dart:convert';
+import 'dart:io';
+
+import 'package:crypto/crypto.dart';
+import 'package:flutter/services.dart';
+import 'package:http/http.dart' as http;
+import 'package:http/io_client.dart';
+
+// Re-export the http API so call sites keep `http.Response`,
+// `http.MultipartRequest`, `http.MultipartFile`, etc. The request verbs are
+// hidden and re-implemented below so they route through the pinned client.
+export 'package:http/http.dart'
+    hide get, post, put, delete, patch, head, read, readBytes;
+
+/// SHA-256 fingerprints of the leaf (or intermediate) certificates we trust
+/// for the production HTTPS host. Pinning is enforced only for `https://`
+/// requests whose host has an entry here; anything else (the local
+/// `http://127.0.0.1:8000` dev backend) is passed through untouched, so the
+/// pin is dormant in development and active in production.
+///
+/// To pin the production API, add the certificate fingerprint(s). Obtain one
+/// with `openssl s_client -connect api.goyo.app:443` piped into
+/// `openssl x509 -noout -fingerprint -sha256`, then paste the
+/// colon-separated hex below (case-insensitive). Keep two
+/// (leaf + backup) so cert rotation doesn't lock users out.
+const Map<String, List<String>> _pinnedSha256 = {
+  // 'api.goyo.app': [
+  //   'AA:BB:CC:...:FF',
+  // ],
+};
+
+/// The one HTTP client the whole app uses. Public so the few multipart
+/// upload sites can do `http.pinnedClient.send(request)` (a bare
+/// `request.send()` would bypass pinning by spinning up its own client).
+final http.Client pinnedClient = _buildPinnedClient();
+
+http.Client _buildPinnedClient() {
+  // withTrustedRoots stays on so ordinary TLS validation (expiry, chain,
+  // hostname) still runs; the pin is an *additional* check on top.
+  final inner = HttpClient()
+    ..badCertificateCallback = (cert, host, port) => false; // never accept invalid certs
+
+  final client = IOClient(inner);
+  return _PinningClient(client);
+}
+
+/// Wraps an [IOClient] and verifies the server certificate fingerprint for
+/// pinned hosts on every request.
+class _PinningClient extends http.BaseClient {
+  final IOClient _inner;
+  _PinningClient(this._inner);
+
+  bool _isPinnedHost(Uri url) =>
+      url.scheme == 'https' && _pinnedSha256.containsKey(url.host);
+
+  @override
+  Future<http.StreamedResponse> send(http.BaseRequest request) async {
+    if (_isPinnedHost(request.url)) {
+      await _verifyPin(request.url);
+    }
+    return _inner.send(request);
+  }
+
+  /// Opens a raw TLS connection and checks the leaf certificate's SHA-256
+  /// against the allowlist before the real request is allowed to proceed.
+  Future<void> _verifyPin(Uri url) async {
+    final allowed = _pinnedSha256[url.host]!
+        .map((f) => f.replaceAll(':', '').toLowerCase())
+        .toSet();
+    final probe = HttpClient();
+    try {
+      X509Certificate? seen;
+      probe.badCertificateCallback = (cert, host, port) {
+        seen = cert;
+        return false; // don't trust here; validity is enforced on the real send
+      };
+      try {
+        final req = await probe
+            .getUrl(Uri(scheme: 'https', host: url.host, port: url.port, path: '/'));
+        final resp = await req.close();
+        seen = resp.certificate ?? seen;
+        await resp.drain<void>();
+      } on HandshakeException {
+        // Invalid chain — `seen` was captured in the callback above.
+      }
+      final cert = seen;
+      if (cert == null) {
+        throw const CertificatePinException('No server certificate presented');
+      }
+      final fingerprint = sha256.convert(cert.der).toString().toLowerCase();
+      if (!allowed.contains(fingerprint)) {
+        throw CertificatePinException(
+            'Certificate for ${url.host} is not pinned (got $fingerprint)');
+      }
+    } finally {
+      probe.close(force: true);
+    }
+  }
+
+  @override
+  void close() => _inner.close();
+}
+
+/// Thrown when a pinned host presents a certificate we don't recognise —
+/// treated as a hard network failure (possible man-in-the-middle).
+class CertificatePinException implements Exception {
+  final String message;
+  const CertificatePinException(this.message);
+  @override
+  String toString() => 'CertificatePinException: $message';
+}
+
+// ── Pinned request verbs (mirror package:http top-level functions) ───────────
+
+Future<http.Response> get(Uri url, {Map<String, String>? headers}) =>
+    pinnedClient.get(url, headers: headers);
+
+Future<http.Response> post(Uri url,
+        {Map<String, String>? headers, Object? body, Encoding? encoding}) =>
+    pinnedClient.post(url, headers: headers, body: body, encoding: encoding);
+
+Future<http.Response> put(Uri url,
+        {Map<String, String>? headers, Object? body, Encoding? encoding}) =>
+    pinnedClient.put(url, headers: headers, body: body, encoding: encoding);
+
+Future<http.Response> delete(Uri url,
+        {Map<String, String>? headers, Object? body, Encoding? encoding}) =>
+    pinnedClient.delete(url, headers: headers, body: body, encoding: encoding);
+
+Future<http.Response> patch(Uri url,
+        {Map<String, String>? headers, Object? body, Encoding? encoding}) =>
+    pinnedClient.patch(url, headers: headers, body: body, encoding: encoding);
+
+// ── Client-side input sanitization / validation ─────────────────────────────
+
+/// Cleans and validates user input before it is sent to the backend (which
+/// sanitizes again — defence in depth).
+class InputSanitizer {
+  static final RegExp _scriptTag =
+      RegExp(r'<\s*/?\s*script\b[^>]*>?', caseSensitive: false, dotAll: true);
+  static final RegExp _control = RegExp(r'[\x00-\x08\x0b\x0c\x0e-\x1f\x7f]');
+  static final RegExp _username = RegExp(r'^[A-Za-z0-9_]{3,30}$');
+  static final RegExp _email =
+      RegExp(r'^[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\.[A-Za-z]{2,}$');
+
+  /// Strip `<script>` tags and control characters from free text.
+  static String clean(String value) {
+    var out = value.replaceAll(_control, '');
+    while (true) {
+      final stripped = out.replaceAll(_scriptTag, '');
+      if (stripped == out) return out;
+      out = stripped;
+    }
+  }
+
+  /// username: letters, numbers and `_` only (3–30 chars).
+  static bool isValidUsername(String value) => _username.hasMatch(value.trim());
+
+  static bool isValidEmail(String value) =>
+      _email.hasMatch(value.trim().toLowerCase());
+}
+
+/// TextField formatter that only lets a username's allowed characters
+/// (letters, numbers, `_`) be typed at all — a space or symbol just won't
+/// appear. Attach with `inputFormatters: [UsernameInputFormatter()]`.
+class UsernameInputFormatter extends TextInputFormatter {
+  final _allowed = RegExp(r'[A-Za-z0-9_]');
+
+  @override
+  TextEditingValue formatEditUpdate(
+      TextEditingValue oldValue, TextEditingValue newValue) {
+    final filtered =
+        newValue.text.split('').where((c) => _allowed.hasMatch(c)).join();
+    if (filtered == newValue.text) return newValue;
+    // Keep the caret sensible after stripping disallowed characters.
+    return TextEditingValue(
+      text: filtered,
+      selection: TextSelection.collapsed(offset: filtered.length),
+    );
+  }
+}
+
+/// Formatter that blocks the `<` and `>` characters (so a `script` tag can
+/// never be typed into a plain text field) while leaving normal punctuation
+/// alone. Use for names/addresses/bios.
+class NoMarkupInputFormatter extends TextInputFormatter {
+  final _markup = RegExp(r'[<>]');
+
+  @override
+  TextEditingValue formatEditUpdate(
+      TextEditingValue oldValue, TextEditingValue newValue) {
+    if (!_markup.hasMatch(newValue.text)) return newValue;
+    final filtered = newValue.text.replaceAll(_markup, '');
+    return TextEditingValue(
+      text: filtered,
+      selection: TextSelection.collapsed(offset: filtered.length),
+    );
+  }
+}

@@ -1,0 +1,51 @@
+import { useEffect, useState } from 'react';
+import { BrowserRouter, Routes, Route } from 'react-router-dom';
+import { Layout } from './components/Layout';
+import { ToastProvider } from './components/Toast';
+import { Dashboard } from './pages/Dashboard';
+import { Users } from './pages/Users';
+import { Coins } from './pages/Coins';
+import { DeletionRequests } from './pages/DeletionRequests';
+import { ContentManager } from './pages/ContentManager';
+import { Locations } from './pages/Locations';
+import { Settings } from './pages/Settings';
+import Login from './pages/Login';
+import { auth } from './auth';
+
+function App() {
+  const [session, setSession] = useState(auth.get());
+
+  useEffect(() => {
+    const handleLogout = () => setSession(null);
+    window.addEventListener('admin_logout', handleLogout);
+    return () => window.removeEventListener('admin_logout', handleLogout);
+  }, []);
+
+  if (!session) {
+    return (
+      <ToastProvider>
+        <Login onLogin={() => setSession(auth.get())} />
+      </ToastProvider>
+    );
+  }
+
+  return (
+    <ToastProvider>
+      <BrowserRouter>
+        <Routes>
+          <Route path="/" element={<Layout />}>
+            <Route index element={<Dashboard />} />
+            <Route path="users" element={<Users />} />
+            <Route path="coins" element={<Coins />} />
+            <Route path="deletion-requests" element={<DeletionRequests />} />
+            <Route path="content" element={<ContentManager />} />
+            <Route path="locations" element={<Locations />} />
+            <Route path="settings" element={<Settings />} />
+          </Route>
+        </Routes>
+      </BrowserRouter>
+    </ToastProvider>
+  );
+}
+
+export default App;

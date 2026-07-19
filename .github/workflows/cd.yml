@@ -1,0 +1,111 @@
+name: CD · Release
+
+# Deploys on version tags: `git tag v1.0.0 && git push origin v1.0.0`
+#  - Android APK + both web bundles attached to a GitHub Release
+#  - Backend Docker image pushed to GitHub Container Registry (ghcr.io)
+# No extra secrets needed — everything uses the built-in GITHUB_TOKEN.
+
+on:
+  push:
+    tags: ['v*']
+
+permissions:
+  contents: write   # create the release
+  packages: write   # push to ghcr.io
+
+jobs:
+  android-apk:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: subosito/flutter-action@v2
+        with:
+          channel: stable
+          flutter-version: 3.41.6
+          cache: true
+      - name: Build release APK
+        working-directory: flutter_app
+        run: |
+          flutter pub get
+          flutter build apk --release
+      - uses: actions/upload-artifact@v4
+        with:
+          name: goyo-apk
+          path: flutter_app/build/app/outputs/flutter-apk/app-release.apk
+
+  web-bundles:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+      - name: Build admin dashboard
+        working-directory: admin_dashboard
+        run: |
+          npm ci
+          npm run build
+          cd dist && zip -r ../../admin-dashboard-dist.zip .
+      - name: Build marketing website
+        working-directory: GoYo website/frontend
+        run: |
+          npm ci
+          npm run build
+          cd dist && zip -r "../../../website-dist.zip" .
+      - uses: actions/upload-artifact@v4
+        with:
+          name: web-bundles
+          path: |
+            admin-dashboard-dist.zip
+            website-dist.zip
+
+  backend-image:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: docker/login-action@v3
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+      - name: Build and push image
+        working-directory: backend
+        run: |
+          IMAGE=ghcr.io/${{ github.repository_owner }}/goyo-backend
+          IMAGE=$(echo "$IMAGE" | tr '[:upper:]' '[:lower:]')
+          docker build -t "$IMAGE:${{ github.ref_name }}" -t "$IMAGE:latest" .
+          docker push "$IMAGE:${{ github.ref_name }}"
+          docker push "$IMAGE:latest"
+
+  release:
+    needs: [android-apk, web-bundles, backend-image]
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          merge-multiple: true
+      - uses: softprops/action-gh-release@v2
+        with:
+          files: |
+            app-release.apk
+            admin-dashboard-dist.zip
+            website-dist.zip
+          generate_release_notes: true
+
+  # ── Server deploy (opt-in) ─────────────────────────────────────────────
+  # Uncomment and add DEPLOY_HOST / DEPLOY_USER / DEPLOY_SSH_KEY secrets to
+  # pull + restart the backend container on your server automatically.
+  # deploy:
+  #   needs: backend-image
+  #   runs-on: ubuntu-latest
+  #   steps:
+  #     - uses: appleboy/ssh-action@v1
+  #       with:
+  #         host: ${{ secrets.DEPLOY_HOST }}
+  #         username: ${{ secrets.DEPLOY_USER }}
+  #         key: ${{ secrets.DEPLOY_SSH_KEY }}
+  #         script: |
+  #           docker pull ghcr.io/${{ github.repository_owner }}/goyo-backend:latest
+  #           docker stop goyo-backend || true && docker rm goyo-backend || true
+  #           docker run -d --name goyo-backend --restart unless-stopped \
+  #             -p 8000:8000 -v goyo-data:/app goyo-backend:latest

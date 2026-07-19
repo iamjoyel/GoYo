@@ -1,0 +1,1989 @@
+import 'dart:async';
+import 'package:flutter/material.dart';
+import 'package:flutter_map/flutter_map.dart';
+import 'package:geolocator/geolocator.dart';
+import 'package:google_fonts/google_fonts.dart';
+import 'package:image_picker/image_picker.dart';
+import 'package:latlong2/latlong.dart' hide Path;
+import 'services/secure_http.dart' as http;  // pinned client (SSL pinning + sanitizers)
+import 'dart:convert';
+import 'package:shared_preferences/shared_preferences.dart';
+import 'package:url_launcher/url_launcher.dart';
+import 'api_config.dart';
+import 'app_theme.dart';
+import 'models/place_model.dart';
+import 'services/api_cache.dart';
+import 'services/app_sync.dart';
+import 'services/guest_store.dart';
+import 'widgets/place_sheet.dart';
+import 'widgets/slide_to_complete.dart' show showStandCloserPopup;
+
+/// Parsed payload of GET /api/app/places/search — the spots contained in the
+/// searched area, already sorted by the server (rating desc, distance to the
+/// area centre as tiebreak).
+class NearbySearchResult {
+  final String label;
+  final double? centerLat;
+  final double? centerLon;
+  final LatLngBounds? bounds;
+  final List<PlaceModel> places;
+  final Map<int, double> distances;
+
+  NearbySearchResult({
+    required this.label,
+    required this.centerLat,
+    required this.centerLon,
+    required this.bounds,
+    required this.places,
+    required this.distances,
+  });
+
+  factory NearbySearchResult.fromJson(
+      Map<String, dynamic> data, String fallbackLabel) {
+    final results = (data['results'] as List? ?? []);
+    final resolved = (data['resolved_location'] as Map?) ?? {};
+    final label =
+        (resolved['name'] ?? fallbackLabel).toString().split(',').first.trim();
+
+    LatLngBounds? bounds;
+    final bbox = resolved['bounding_box'] as Map?;
+    if (bbox != null) {
+      final south = (bbox['south'] as num?)?.toDouble();
+      final north = (bbox['north'] as num?)?.toDouble();
+      final west = (bbox['west'] as num?)?.toDouble();
+      final east = (bbox['east'] as num?)?.toDouble();
+      if (south != null && north != null && west != null && east != null) {
+        bounds = LatLngBounds(LatLng(south, west), LatLng(north, east));
+      }
+    }
+
+    return NearbySearchResult(
+      label: label.isNotEmpty ? label : fallbackLabel,
+      centerLat: (resolved['latitude'] as num?)?.toDouble(),
+      centerLon: (resolved['longitude'] as num?)?.toDouble(),
+      bounds: bounds,
+      places: results
+          .map((r) => PlaceModel.fromJson(r as Map<String, dynamic>))
+          .toList(),
+      distances: {
+        for (final r in results)
+          (r['id'] as int):
+              ((r['distance']?['value'] ?? 0) as num).toDouble(),
+      },
+    );
+  }
+}
+
+final RegExp _tokenSeparator = RegExp(r'[\s,\-/]+');
+
+/// Token prefix search: the query is split into tokens and every query token
+/// must be a prefix of at least one token of the place's name or one of its
+/// category names. E.g. "edi cas" matches "Edinburgh Castle", and "water"
+/// matches anything in the Waterfall category. Case-insensitive.
+bool matchesTokenPrefixSearch(PlaceModel place, String query) {
+  final trimmed = query.trim().toLowerCase();
+  if (trimmed.isEmpty) return true;
+
+  final queryTokens = trimmed.split(_tokenSeparator).where((t) => t.isNotEmpty);
+
+  final placeTokens = <String>[
+    ...place.placeName.toLowerCase().split(_tokenSeparator),
+    ...?place.categories
+        ?.expand((c) => c.name.toLowerCase().split(_tokenSeparator)),
+  ].where((t) => t.isNotEmpty).toList();
+
+  return queryTokens.every((qt) => placeTokens.any((pt) => pt.startsWith(qt)));
+}
+
+class ExplorePage extends StatefulWidget {
+  const ExplorePage({super.key});
+
+  @override
+  State<ExplorePage> createState() => _ExplorePageState();
+}
+
+class _ExplorePageState extends State<ExplorePage>
+    with SingleTickerProviderStateMixin, WidgetsBindingObserver {
+  final MapController _mapController = MapController();
+  final DraggableScrollableController _sheetController =
+      DraggableScrollableController();
+
+  late final AnimationController _slideController;
+  late final Animation<double> _slideAnimation;
+  final TextEditingController _searchController = TextEditingController();
+  String _searchQuery = '';
+  List<PlaceModel> _places = [];
+  List<CategoryModel> _categories = [];
+  CategoryModel? _selectedCategory;
+  String _currentUserEmail = "";
+  final Set<int> _savedPlaceIds = {};
+  // This user's own submitted ratings (place_id -> stars).
+  final Map<int, double> _userRatings = {};
+  // Places this user has completed (visited in real life).
+  final Set<int> _completedPlaceIds = {};
+  int _userLevel = 0;
+  Timer? _refreshTimer;
+
+  // "Near a location" search mode — results come pre-filtered (10-mile
+  // radius) and pre-sorted (rating desc, distance tiebreak) from the server.
+  bool _nearbyActive = false;
+  bool _nearbyLoading = false;
+  String _nearbyLabel = '';
+  List<PlaceModel> _nearbyPlaces = [];
+  Map<int, double> _nearbyDistancesMi = {};
+
+  // Minimum-rating filter from the search bar (0 = any rating).
+  double _minRating = 0;
+
+  // Top-Places list pagination: build cards in pages of [_listPageSize]
+  // instead of all at once — big lists stay smooth. Resets on any filter
+  // change; "Show more" reveals the next page.
+  static const int _listPageSize = 20;
+  int _listVisible = 20;
+  void _resetListWindow() => _listVisible = _listPageSize;
+
+  bool _matchesFilters(PlaceModel place) {
+    final isCategoryMatch = _selectedCategory == null ||
+        (place.categories?.any((c) => c.id == _selectedCategory!.id) ?? false);
+    final isRatingMatch = _minRating == 0 || place.rating >= _minRating;
+    if (_nearbyActive) {
+      // Radius filtering already happened server-side; the search text is
+      // the location name, not a place-name filter.
+      return _nearbyDistancesMi.containsKey(place.id) &&
+          isCategoryMatch &&
+          isRatingMatch;
+    }
+    final isSearchMatch = matchesTokenPrefixSearch(place, _searchQuery);
+    return isSearchMatch && isCategoryMatch && isRatingMatch;
+  }
+
+  Future<void> _searchNearby(String query) async {
+    final trimmed = query.trim();
+    if (trimmed.isEmpty) return;
+    setState(() => _nearbyLoading = true);
+    try {
+      final response = await http.get(Uri.parse(
+        '${ApiConfig.baseUrl}/api/app/places/search'
+        '?location=${Uri.encodeQueryComponent(trimmed)}',
+      ));
+      if (!mounted) return;
+      if (response.statusCode == 200) {
+        final parsed = NearbySearchResult.fromJson(
+            json.decode(response.body) as Map<String, dynamic>, trimmed);
+        setState(() {
+          _nearbyActive = true;
+          _resetListWindow();
+          _nearbyLabel = parsed.label;
+          _nearbyPlaces = parsed.places;
+          _nearbyDistancesMi = parsed.distances;
+        });
+        if (parsed.bounds != null) {
+          // Frame the whole searched area on the map.
+          _mapController.fitCamera(
+            CameraFit.bounds(
+              bounds: parsed.bounds!,
+              padding: const EdgeInsets.fromLTRB(50, 160, 50, 320),
+            ),
+          );
+        } else if (parsed.centerLat != null && parsed.centerLon != null) {
+          _mapController.move(
+              LatLng(parsed.centerLat!, parsed.centerLon!), 11);
+        }
+        if (parsed.places.isEmpty) {
+          _showSnack('No spots in ${parsed.label} yet.');
+        }
+      } else if (response.statusCode == 404) {
+        _showSnack("Couldn't find \"$trimmed\" — try a city or address.");
+      } else {
+        _showSnack('Location search failed. Please try again.');
+      }
+    } catch (e) {
+      debugPrint('Nearby search error: $e');
+      _showSnack('Location search failed. Check your connection.');
+    } finally {
+      if (mounted) setState(() => _nearbyLoading = false);
+    }
+  }
+
+  void _clearNearby() {
+    setState(() {
+      _nearbyActive = false;
+      _nearbyLabel = '';
+      _nearbyPlaces = [];
+      _nearbyDistancesMi = {};
+      _resetListWindow();
+    });
+  }
+
+  @override
+  void initState() {
+    super.initState();
+
+    _slideController = AnimationController(
+      vsync: this,
+      duration: const Duration(milliseconds: 250),
+    );
+    _slideAnimation = CurvedAnimation(
+      parent: _slideController,
+      curve: Easing.legacyDecelerate,
+    );
+    _slideController.forward();
+
+    WidgetsBinding.instance.addObserver(this);
+    // Live updates: react instantly when another page changes saved spots.
+    SavedSpotsSync.instance.addListener(_onSavedSpotsSync);
+    // Deep links from the home page (highlight/destination taps, chips).
+    ExploreFocus.instance.addListener(_consumeExploreFocus);
+    _fetchCategories();
+    _fetchPlaces();
+    _loadUserData();
+    _startAutoRefresh();
+  }
+
+  void _onSavedSpotsSync() {
+    if (mounted) _fetchSavedPlaces();
+  }
+
+  /// Fulfil a pending home-page request: jump to a spot (map + sheet) or
+  /// pre-select a category. Requests stay pending until the data needed to
+  /// honour them (places/categories) has loaded.
+  void _consumeExploreFocus() {
+    if (!mounted) return;
+    final focus = ExploreFocus.instance;
+
+    if (focus.pendingPlaceId != null && _places.isNotEmpty) {
+      final id = focus.pendingPlaceId!;
+      final match = _places.where((p) => p.id == id).toList();
+      if (match.isNotEmpty) {
+        focus.takePlace();
+        final place = match.first;
+        setState(() {
+          // Clear filters that could hide the spot.
+          _searchQuery = '';
+          _searchController.clear();
+          _selectedCategory = null;
+          _clearNearby();
+        });
+        _mapController.move(LatLng(place.latitude, place.longitude), 15);
+        WidgetsBinding.instance.addPostFrameCallback((_) {
+          if (mounted) _showPlaceSheet(place);
+        });
+      } else {
+        // Unknown id (deleted/rejected spot) — drop the request.
+        focus.takePlace();
+      }
+    }
+
+    if (focus.pendingCategory != null && _categories.isNotEmpty) {
+      // Plural-insensitive: the home chips are free text ("Mountains"),
+      // the map categories come from the DB ("Mountain").
+      String norm(String s) {
+        var v = s.toLowerCase().trim();
+        if (v.endsWith('s')) v = v.substring(0, v.length - 1);
+        return v;
+      }
+
+      final name = norm(focus.takeCategory()!);
+      final match = _categories.where((c) => norm(c.name) == name).toList();
+      setState(() {
+        _selectedCategory = match.isNotEmpty ? match.first : null;
+      });
+    }
+  }
+
+  @override
+  void dispose() {
+    _refreshTimer?.cancel();
+    _refreshTimer = null;
+    ExploreFocus.instance.removeListener(_consumeExploreFocus);
+    SavedSpotsSync.instance.removeListener(_onSavedSpotsSync);
+    WidgetsBinding.instance.removeObserver(this);
+    _slideController.dispose();
+    _searchController.dispose();
+    super.dispose();
+  }
+
+  Future<void> _loadUserData() async {
+    try {
+      final prefs = await SharedPreferences.getInstance();
+      final email = prefs.getString('user_email') ?? '';
+      if (!mounted) return;
+      setState(() {
+        _currentUserEmail = email;
+      });
+      _fetchSavedPlaces();
+      _fetchUserRatings();
+      _fetchProgress();
+    } catch (e) {
+      debugPrint("Error loading user data: $e");
+    }
+  }
+
+  Future<void> _fetchSavedPlaces() async {
+    try {
+      if (_currentUserEmail.isEmpty) {
+        // Guest: saved spots live on this device only.
+        final ids = await GuestStore.savedPlaceIds();
+        if (!mounted) return;
+        setState(() {
+          _savedPlaceIds
+            ..clear()
+            ..addAll(ids);
+        });
+        return;
+      }
+      final response = await http.get(
+        Uri.parse(
+          '${ApiConfig.baseUrl}/api/app/users/$_currentUserEmail/saved-places',
+        ),
+      );
+      if (response.statusCode == 200 && mounted) {
+        final List<dynamic> data = json.decode(response.body);
+        setState(() {
+          _savedPlaceIds.clear();
+          _savedPlaceIds.addAll(data.cast<int>());
+        });
+      }
+    } catch (e) {
+      debugPrint("Error fetching saved places: $e");
+    }
+  }
+
+  Future<void> _fetchCategories() async {
+    try {
+      // Categories barely change — a long persisted cache makes the filter
+      // chips appear instantly on every launch.
+      final body = await ApiCache.instance.get(
+        Uri.parse('${ApiConfig.baseUrl}/api/app/categories'),
+        ttl: const Duration(hours: 6),
+        persist: true,
+      );
+      if (body != null && mounted) {
+        final List<dynamic> data = json.decode(body);
+        setState(() {
+          _categories =
+              data.map((json) => CategoryModel.fromJson(json)).toList();
+        });
+      }
+    } catch (e) {
+      debugPrint("Error fetching categories: $e");
+    }
+  }
+
+  void _applyPlaces(String body) {
+    if (!mounted) return;
+    final List<dynamic> data = json.decode(body);
+    setState(() {
+      _places = data.map((json) => PlaceModel.fromJson(json)).toList();
+    });
+  }
+
+  Future<void> _fetchPlaces({bool force = false}) async {
+    try {
+      // Sending the email brings back the user's own pending submissions,
+      // which show on their map (amber pins) while awaiting review.
+      final emailParam = _currentUserEmail.isNotEmpty
+          ? '?email=${Uri.encodeComponent(_currentUserEmail)}'
+          : '';
+      // Stale-while-revalidate: the map paints from cache immediately;
+      // a background refresh (past half-TTL) updates the pins in place.
+      final body = await ApiCache.instance.get(
+        Uri.parse('${ApiConfig.baseUrl}/api/app/places$emailParam'),
+        ttl: const Duration(minutes: 2),
+        persist: true,
+        force: force,
+        onRefresh: _applyPlaces,
+      );
+      if (body != null && mounted) {
+        _applyPlaces(body);
+        // A home-page deep link may have arrived before places loaded.
+        _consumeExploreFocus();
+      }
+    } catch (e) {
+      debugPrint("Error fetching places: $e");
+    }
+  }
+
+  @override
+  void didChangeAppLifecycleState(AppLifecycleState state) {
+    if (state == AppLifecycleState.resumed) {
+      _fetchPlaces();
+      _fetchSavedPlaces();
+    }
+  }
+
+  void _startAutoRefresh() {
+    _refreshTimer = Timer.periodic(const Duration(seconds: 30), (_) {
+      if (mounted) {
+        _fetchPlaces();
+      }
+    });
+  }
+
+  void _showSnack(String message) {
+    if (!mounted) return;
+    ScaffoldMessenger.of(context).showSnackBar(
+      SnackBar(
+        content: Text(message),
+        behavior: SnackBarBehavior.floating,
+        backgroundColor: GoYo.navy,
+        shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(12)),
+        margin: const EdgeInsets.fromLTRB(20, 0, 20, 20),
+      ),
+    );
+  }
+
+  void _recenterMap() {
+    final matches = _places.where(_matchesFilters).toList();
+    final targets = matches.isNotEmpty ? matches : _places;
+    if (targets.isEmpty) {
+      _mapController.move(const LatLng(54.5, -2.0), 6.0);
+      return;
+    }
+    if (targets.length == 1) {
+      _mapController.move(
+          LatLng(targets.first.latitude, targets.first.longitude), 12.0);
+      return;
+    }
+    final bounds = LatLngBounds.fromPoints(
+      targets.map((p) => LatLng(p.latitude, p.longitude)).toList(),
+    );
+    _mapController.fitCamera(
+      CameraFit.bounds(
+        bounds: bounds,
+        padding: const EdgeInsets.fromLTRB(60, 160, 60, 320),
+      ),
+    );
+  }
+
+  void _zoom(double delta) {
+    final camera = _mapController.camera;
+    _mapController.move(camera.center, camera.zoom + delta);
+  }
+
+  Future<void> _handleMapLongPress(
+    TapPosition tapPosition,
+    LatLng point,
+  ) async {
+    _showSnack('Fetching location details…');
+
+    String placeName = "Unknown Location";
+    try {
+      final url = Uri.parse(
+        'https://nominatim.openstreetmap.org/reverse?format=json&lat=${point.latitude}&lon=${point.longitude}&zoom=18&addressdetails=1',
+      );
+      final response = await http.get(
+        url,
+        headers: {'User-Agent': 'GoYoApp/1.0'},
+      );
+      if (response.statusCode == 200) {
+        final data = json.decode(response.body);
+        if (data['display_name'] != null) {
+          placeName = data['display_name'].split(',').first;
+        }
+      }
+    } catch (e) {
+      debugPrint("Reverse geocoding error: $e");
+    }
+
+    if (!mounted) return;
+    ScaffoldMessenger.of(context).hideCurrentSnackBar();
+
+    if (_currentUserEmail.isEmpty) {
+      _showSnack('Sign in to add new places.');
+      return;
+    }
+
+    final nameCtrl = TextEditingController(text: placeName);
+    final latCtrl =
+        TextEditingController(text: point.latitude.toStringAsFixed(4));
+    final lonCtrl =
+        TextEditingController(text: point.longitude.toStringAsFixed(4));
+    final descCtrl = TextEditingController();
+    int? categoryId;
+    String? imageUrl;
+    bool uploading = false;
+    bool submitting = false;
+
+    InputDecoration dec(String hint) => InputDecoration(
+          hintText: hint,
+          hintStyle: TextStyle(fontSize: 13, color: GoYo.textMuted),
+          filled: true,
+          fillColor: GoYo.bg,
+          border: OutlineInputBorder(
+            borderRadius: BorderRadius.circular(12),
+            borderSide: BorderSide.none,
+          ),
+          contentPadding:
+              const EdgeInsets.symmetric(horizontal: 12, vertical: 11),
+        );
+
+    Widget label(String text) => Padding(
+          padding: const EdgeInsets.only(top: 12, bottom: 6),
+          child: Text(text,
+              style: GoogleFonts.inter(
+                  fontSize: 12.5,
+                  fontWeight: FontWeight.w800,
+                  color: GoYo.ink)),
+        );
+
+    showModalBottomSheet(
+      context: context,
+      backgroundColor: Colors.transparent,
+      isScrollControlled: true,
+      builder: (ctx) => StatefulBuilder(
+        builder: (ctx, setSheet) => Container(
+          padding: EdgeInsets.fromLTRB(
+              24, 14, 24, 20 + MediaQuery.of(ctx).viewInsets.bottom),
+          decoration: BoxDecoration(
+            color: GoYo.card,
+            borderRadius: BorderRadius.vertical(top: Radius.circular(26)),
+          ),
+          child: SingleChildScrollView(
+            child: Column(
+              mainAxisSize: MainAxisSize.min,
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                Center(
+                  child: Container(
+                    width: 42,
+                    height: 4,
+                    decoration: BoxDecoration(
+                      color: GoYo.line,
+                      borderRadius: BorderRadius.circular(2),
+                    ),
+                  ),
+                ),
+                const SizedBox(height: 16),
+                Row(
+                  children: [
+                    Container(
+                      width: 40,
+                      height: 40,
+                      decoration: BoxDecoration(
+                        color: GoYo.teal.withValues(alpha: 0.15),
+                        borderRadius: BorderRadius.circular(12),
+                      ),
+                      child: const Icon(Icons.add_location_alt_rounded,
+                          color: GoYo.tealDark, size: 21),
+                    ),
+                    const SizedBox(width: 12),
+                    Expanded(
+                      child: Column(
+                        crossAxisAlignment: CrossAxisAlignment.start,
+                        children: [
+                          Text(
+                            'Add a new place',
+                            style: GoogleFonts.inter(
+                              fontSize: 17,
+                              fontWeight: FontWeight.w800,
+                              color: GoYo.ink,
+                            ),
+                          ),
+                          Text(
+                            'Reviewed by an admin before going public',
+                            style: TextStyle(
+                                fontSize: 11.5, color: GoYo.textMuted),
+                          ),
+                        ],
+                      ),
+                    ),
+                  ],
+                ),
+                label('Name'),
+                TextField(
+                  controller: nameCtrl,
+                  style: TextStyle(fontSize: 13.5, color: GoYo.ink),
+                  decoration: dec('What is this place called?'),
+                ),
+                label('Coordinates'),
+                Row(
+                  children: [
+                    Expanded(
+                      child: TextField(
+                        controller: latCtrl,
+                        keyboardType: const TextInputType.numberWithOptions(
+                            decimal: true, signed: true),
+                        style: TextStyle(fontSize: 13.5, color: GoYo.ink),
+                        decoration: dec('Latitude'),
+                      ),
+                    ),
+                    const SizedBox(width: 10),
+                    Expanded(
+                      child: TextField(
+                        controller: lonCtrl,
+                        keyboardType: const TextInputType.numberWithOptions(
+                            decimal: true, signed: true),
+                        style: TextStyle(fontSize: 13.5, color: GoYo.ink),
+                        decoration: dec('Longitude'),
+                      ),
+                    ),
+                  ],
+                ),
+                label('Category'),
+                SizedBox(
+                  height: 38,
+                  child: ListView(
+                    scrollDirection: Axis.horizontal,
+                    children: _categories.map((c) {
+                      final selected = categoryId == c.id;
+                      return Padding(
+                        padding: const EdgeInsets.only(right: 8),
+                        child: ChoiceChip(
+                          label: Text(c.name),
+                          selected: selected,
+                          selectedColor: GoYo.navy,
+                          backgroundColor: GoYo.bg,
+                          labelStyle: TextStyle(
+                            fontSize: 12,
+                            fontWeight: FontWeight.w700,
+                            color: selected ? Colors.white : GoYo.textMuted,
+                          ),
+                          onSelected: (_) => setSheet(
+                              () => categoryId = selected ? null : c.id),
+                        ),
+                      );
+                    }).toList(),
+                  ),
+                ),
+                label('Description'),
+                TextField(
+                  controller: descCtrl,
+                  minLines: 2,
+                  maxLines: 3,
+                  maxLength: 300,
+                  style: TextStyle(fontSize: 13.5, color: GoYo.ink),
+                  decoration: dec('What makes it worth visiting?'),
+                ),
+                label('Photo'),
+                GestureDetector(
+                  onTap: uploading
+                      ? null
+                      : () async {
+                          final picked = await ImagePicker().pickImage(
+                              source: ImageSource.gallery,
+                              maxWidth: 1400,
+                              imageQuality: 85);
+                          if (picked == null) return;
+                          setSheet(() => uploading = true);
+                          try {
+                            final req = http.MultipartRequest(
+                              'POST',
+                              Uri.parse(
+                                  '${ApiConfig.baseUrl}/api/admin/upload'),
+                            );
+                            final bytes = await picked.readAsBytes();
+                            req.files.add(http.MultipartFile.fromBytes(
+                                'file', bytes,
+                                filename: picked.name));
+                            final res = await http.Response.fromStream(
+                                await http.pinnedClient.send(req));
+                            if (res.statusCode == 200) {
+                              imageUrl = json.decode(res.body)['url'];
+                            }
+                          } catch (_) {}
+                          setSheet(() => uploading = false);
+                        },
+                  child: Container(
+                    height: 90,
+                    width: double.infinity,
+                    decoration: BoxDecoration(
+                      color: GoYo.bg,
+                      borderRadius: BorderRadius.circular(12),
+                      border: Border.all(color: GoYo.line),
+                      image: imageUrl != null
+                          ? DecorationImage(
+                              image: NetworkImage(
+                                  '${ApiConfig.baseUrl}$imageUrl'),
+                              fit: BoxFit.cover)
+                          : null,
+                    ),
+                    child: uploading
+                        ? const Center(
+                            child: SizedBox(
+                                width: 18,
+                                height: 18,
+                                child: CircularProgressIndicator(
+                                    strokeWidth: 2, color: GoYo.tealDark)))
+                        : (imageUrl == null
+                            ? Center(
+                                child: Row(
+                                  mainAxisSize: MainAxisSize.min,
+                                  children: [
+                                    Icon(Icons.add_a_photo_rounded,
+                                        size: 18, color: GoYo.textMuted),
+                                    const SizedBox(width: 8),
+                                    Text('Add a photo (optional)',
+                                        style: TextStyle(
+                                            fontSize: 12.5,
+                                            color: GoYo.textMuted)),
+                                  ],
+                                ),
+                              )
+                            : null),
+                  ),
+                ),
+                const SizedBox(height: 16),
+                Row(
+                  children: [
+                    Expanded(
+                      child: OutlinedButton(
+                        onPressed: () => Navigator.pop(ctx),
+                        style: OutlinedButton.styleFrom(
+                          foregroundColor: GoYo.ink,
+                          side: BorderSide(color: GoYo.line, width: 1.5),
+                          padding: const EdgeInsets.symmetric(vertical: 14),
+                          shape: RoundedRectangleBorder(
+                              borderRadius: BorderRadius.circular(14)),
+                        ),
+                        child: const Text('Cancel',
+                            style: TextStyle(fontWeight: FontWeight.w700)),
+                      ),
+                    ),
+                    const SizedBox(width: 12),
+                    Expanded(
+                      flex: 2,
+                      child: FilledButton(
+                        onPressed: submitting
+                            ? null
+                            : () {
+                                final lat =
+                                    double.tryParse(latCtrl.text.trim());
+                                final lon =
+                                    double.tryParse(lonCtrl.text.trim());
+                                if (nameCtrl.text.trim().isEmpty) {
+                                  _showSnack('Give the place a name.');
+                                  return;
+                                }
+                                if (lat == null ||
+                                    lon == null ||
+                                    lat < -90 ||
+                                    lat > 90 ||
+                                    lon < -180 ||
+                                    lon > 180) {
+                                  _showSnack('Enter valid coordinates.');
+                                  return;
+                                }
+                                setSheet(() => submitting = true);
+                                Navigator.pop(ctx);
+                                _submitPlace(
+                                  lat: lat,
+                                  lon: lon,
+                                  name: nameCtrl.text.trim(),
+                                  categoryId: categoryId,
+                                  description: descCtrl.text.trim(),
+                                  imageUrl: imageUrl,
+                                );
+                              },
+                        style: FilledButton.styleFrom(
+                          backgroundColor: GoYo.teal,
+                          foregroundColor: GoYo.navy,
+                          padding: const EdgeInsets.symmetric(vertical: 14),
+                          shape: RoundedRectangleBorder(
+                              borderRadius: BorderRadius.circular(14)),
+                        ),
+                        child: const Text('Submit for review',
+                            style: TextStyle(fontWeight: FontWeight.w700)),
+                      ),
+                    ),
+                  ],
+                ),
+              ],
+            ),
+          ),
+        ),
+      ),
+    );
+  }
+
+  Future<void> _submitPlace({
+    required double lat,
+    required double lon,
+    required String name,
+    int? categoryId,
+    String? description,
+    String? imageUrl,
+  }) async {
+    try {
+      final response = await http.post(
+        Uri.parse('${ApiConfig.baseUrl}/api/app/places'),
+        headers: {'Content-Type': 'application/json'},
+        body: json.encode({
+          'latitude': lat,
+          'longitude': lon,
+          'place_name': name,
+          if (categoryId != null) 'category_ids': [categoryId],
+          if (description != null && description.isNotEmpty)
+            'description': description,
+          if (imageUrl != null && imageUrl.isNotEmpty) 'image_url': imageUrl,
+          'created_by': _currentUserEmail,
+        }),
+      );
+      if (response.statusCode == 200) {
+        _showSnack(
+            'Submitted for review! It shows on your map until the admin decides.');
+        _fetchPlaces(force: true);
+      } else {
+        final error = json.decode(response.body);
+        _showSnack(error['detail'] ?? 'Failed to add spot');
+      }
+    } catch (e) {
+      _showSnack('Error adding spot');
+    }
+  }
+
+  Future<void> _fetchUserRatings() async {
+    if (_currentUserEmail.isEmpty) return;
+    try {
+      final response = await http.get(
+        Uri.parse(
+          '${ApiConfig.baseUrl}/api/app/users/$_currentUserEmail/ratings',
+        ),
+      );
+      if (response.statusCode == 200 && mounted) {
+        final List<dynamic> data = json.decode(response.body);
+        setState(() {
+          _userRatings
+            ..clear()
+            ..addEntries(data.map((r) => MapEntry(
+                r['place_id'] as int, (r['rating'] as num).toDouble())));
+        });
+      }
+    } catch (e) {
+      debugPrint("Error fetching user ratings: $e");
+    }
+  }
+
+  /// Submits this user's rating; returns the place with the new average.
+  Future<PlaceModel?> _ratePlace(int placeId, double rating) async {
+    if (_currentUserEmail.isEmpty) {
+      _showSnack('Sign in to rate places');
+      return null;
+    }
+    try {
+      final response = await http.post(
+        Uri.parse(
+          '${ApiConfig.baseUrl}/api/app/places/$placeId/rate'
+          '?rating=$rating&user_email=${Uri.encodeQueryComponent(_currentUserEmail)}',
+        ),
+      );
+      if (response.statusCode == 200) {
+        setState(() => _userRatings[placeId] = rating);
+        _fetchPlaces(force: true);
+        return PlaceModel.fromJson(json.decode(response.body));
+      }
+    } catch (e) {
+      debugPrint("Error rating place: $e");
+    }
+    return null;
+  }
+
+  // ── Gamified completion ────────────────────────────────────────────────
+
+  Future<void> _fetchProgress() async {
+    if (_currentUserEmail.isEmpty) return;
+    try {
+      final response = await http.get(
+        Uri.parse('${ApiConfig.baseUrl}/api/app/users/$_currentUserEmail/progress'),
+      );
+      if (response.statusCode == 200 && mounted) {
+        final data = json.decode(response.body);
+        setState(() {
+          _userLevel = data['level'] ?? 0;
+          _completedPlaceIds
+            ..clear()
+            ..addAll((data['completed_place_ids'] as List? ?? []).cast<int>());
+        });
+        // Share the fresh progression app-wide (profile bar, etc.).
+        ProgressSync.instance.apply(data);
+      }
+    } catch (e) {
+      debugPrint("Error fetching progress: $e");
+    }
+  }
+
+  /// Sends raw coordinates to the server, which alone decides whether the
+  /// completion is legit (radius + anti-spoofing). Returns the claim payload
+  /// on success, or null (with a user-facing snack) on rejection.
+  Future<Map<String, dynamic>?> _claimVisit(PlaceModel place) async {
+    if (_currentUserEmail.isEmpty) {
+      _showSnack('Sign in to complete spots');
+      return null;
+    }
+    Position pos;
+    try {
+      if (!await Geolocator.isLocationServiceEnabled()) {
+        _showSnack('Turn on location services to complete spots');
+        return null;
+      }
+      var permission = await Geolocator.checkPermission();
+      if (permission == LocationPermission.denied) {
+        permission = await Geolocator.requestPermission();
+      }
+      if (permission == LocationPermission.denied ||
+          permission == LocationPermission.deniedForever) {
+        _showSnack('Location permission is needed to verify your visit');
+        return null;
+      }
+      pos = await Geolocator.getCurrentPosition(
+        locationSettings: const LocationSettings(
+          accuracy: LocationAccuracy.high,
+          timeLimit: Duration(seconds: 12),
+        ),
+      );
+    } catch (e) {
+      _showSnack('Could not get a GPS fix — try again outdoors');
+      return null;
+    }
+
+    try {
+      final response = await http.post(
+        Uri.parse('${ApiConfig.baseUrl}/api/app/places/${place.id}/visit'),
+        headers: {'Content-Type': 'application/json'},
+        body: json.encode({
+          'user_email': _currentUserEmail,
+          'lat': pos.latitude,
+          'lon': pos.longitude,
+          'accuracy_m': pos.accuracy,
+        }),
+      );
+      final data = json.decode(response.body);
+      if (response.statusCode == 200) {
+        setState(() {
+          _completedPlaceIds.add(place.id);
+          _userLevel = data['level'] ?? _userLevel;
+        });
+        // The claim response carries the new totals — push them app-wide
+        // immediately so the profile XP bar rises without any refetch.
+        ProgressSync.instance.apply(data);
+        return data;
+      }
+      final detail = (data['detail'] ?? '') as String;
+      if (detail.contains('get within')) {
+        // Too far from the spot: popup instead of a snack, so the
+        // "stand within 150 meters" rule is unmissable.
+        if (mounted) {
+          await showStandCloserPopup(context,
+              distanceLine: '${detail.split(' — ').first}.');
+        }
+      } else {
+        _showSnack(detail.isNotEmpty ? detail : 'Could not complete this spot');
+      }
+    } catch (e) {
+      _showSnack('Network error — try again');
+    }
+    return null;
+  }
+
+  Future<List<Map<String, dynamic>>> _fetchPlacePhotos(int placeId) async {
+    try {
+      final response = await http.get(
+        Uri.parse('${ApiConfig.baseUrl}/api/app/places/$placeId/photos'),
+      );
+      if (response.statusCode == 200) {
+        return (json.decode(response.body) as List).cast<Map<String, dynamic>>();
+      }
+    } catch (e) {
+      debugPrint("Error fetching photos: $e");
+    }
+    return [];
+  }
+
+  /// Picks an image and uploads it as a visit photo (server enforces 3/user).
+  Future<bool> _uploadVisitPhoto(int placeId) async {
+    try {
+      final picked = await ImagePicker().pickImage(
+        source: ImageSource.gallery,
+        maxWidth: 1600,
+        imageQuality: 85,
+      );
+      if (picked == null) return false;
+      final request = http.MultipartRequest(
+        'POST',
+        Uri.parse('${ApiConfig.baseUrl}/api/app/places/$placeId/photos'),
+      )
+        ..fields['user_email'] = _currentUserEmail
+        ..files.add(await http.MultipartFile.fromPath('file', picked.path));
+      final response = await http.pinnedClient.send(request);
+      if (response.statusCode == 200) {
+        _showSnack('Photo added!');
+        return true;
+      }
+      final body = json.decode(await response.stream.bytesToString());
+      _showSnack(body['detail'] ?? 'Could not upload photo');
+    } catch (e) {
+      _showSnack('Photo upload failed');
+    }
+    return false;
+  }
+
+  Future<void> _toggleSavePlace(int placeId, bool shouldUnsave) async {
+    if (_currentUserEmail.isEmpty) {
+      // Guest: keep the saved list on the device.
+      if (shouldUnsave) {
+        await GuestStore.removeSavedPlace(placeId);
+      } else {
+        await GuestStore.addSavedPlace(placeId);
+      }
+      _fetchSavedPlaces();
+      SavedSpotsSync.instance.bump(); // update Saved/Itinerary pages instantly
+      return;
+    }
+    try {
+      final url =
+          '${ApiConfig.baseUrl}/api/app/users/$_currentUserEmail/saved-places/$placeId';
+      final response = shouldUnsave
+          ? await http.delete(Uri.parse(url))
+          : await http.post(Uri.parse(url));
+      if (response.statusCode == 200) {
+        _fetchSavedPlaces();
+        SavedSpotsSync.instance.bump(); // update Saved/Itinerary pages instantly
+      }
+    } catch (e) {
+      debugPrint("Error toggling save place: $e");
+    }
+  }
+
+  void _showPlaceSheet(PlaceModel place) {
+    // The spot popup lives in widgets/place_sheet.dart and is shared with
+    // the itinerary route map — one popup, one set of rules.
+    showPlaceSheet(
+      context,
+      place,
+      PlaceSheetDeps(
+        userEmail: _currentUserEmail,
+        savedPlaceIds: _savedPlaceIds,
+        completedPlaceIds: _completedPlaceIds,
+        userRatings: _userRatings,
+        userLevel: () => _userLevel,
+        fetchPhotos: _fetchPlacePhotos,
+        uploadPhoto: _uploadVisitPhoto,
+        ratePlace: _ratePlace,
+        claimVisit: _claimVisit,
+        toggleSave: _toggleSavePlace,
+        showSnack: _showSnack,
+        onChanged: () => setState(() {}),
+      ),
+    );
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    return Scaffold(
+      body: Stack(
+        children: [
+          // 1. Map (classic style tiles)
+          FlutterMap(
+            mapController: _mapController,
+            options: MapOptions(
+              initialCenter: const LatLng(54.5, -2.0),
+              initialZoom: 6.0,
+              minZoom: 4.0,
+              maxZoom: 18.0,
+              onLongPress: _handleMapLongPress,
+              onPositionChanged: (position, hasGesture) {
+                if (hasGesture && _sheetController.isAttached) {
+                  // Panning the map tucks the sheet down to its peek — never
+                  // fully behind the nav bar — so it stays grabbable.
+                  if (_sheetController.size > 0.22) {
+                    _sheetController.animateTo(
+                      0.2,
+                      duration: const Duration(milliseconds: 300),
+                      curve: Curves.easeOut,
+                    );
+                  }
+                }
+              },
+            ),
+            children: [
+              // Full-colour OpenStreetMap tiles in BOTH themes — blue
+              // ocean, green parks, tinted roads, like the classic
+              // Google-map look. No dark-mode inversion filter.
+              TileLayer(
+                urlTemplate: 'https://tile.openstreetmap.org/{z}/{x}/{y}.png',
+                userAgentPackageName: 'com.goyoapp.app',
+              ),
+              RichAttributionWidget(
+                alignment: AttributionAlignment.bottomLeft,
+                attributions: [
+                  TextSourceAttribution(
+                    'OpenStreetMap contributors',
+                    onTap: () => launchUrl(
+                      Uri.parse('https://www.openstreetmap.org/copyright'),
+                    ),
+                  ),
+                ],
+              ),
+              MarkerLayer(
+                markers: _places.map((place) {
+                  final isMatch = _matchesFilters(place);
+                  final isSaved = _savedPlaceIds.contains(place.id);
+                  final imageUrl =
+                      place.imageUrl != null && place.imageUrl!.isNotEmpty
+                          ? '${ApiConfig.baseUrl}${place.imageUrl}'
+                          : null;
+                  return Marker(
+                    point: LatLng(place.latitude, place.longitude),
+                    width: 46,
+                    height: 54,
+                    alignment: Alignment.topCenter,
+                    child: GestureDetector(
+                      onTap: () => _showPlaceSheet(place),
+                      onLongPress: () => _showPlaceSheet(place),
+                      child: _MapPin(
+                        saved: isSaved,
+                        dimmed: !isMatch,
+                        imageUrl: imageUrl,
+                        pending: place.isPending,
+                      ),
+                    ),
+                  );
+                }).toList(),
+              ),
+            ],
+          ),
+
+          // 2. Search bar + category chips
+          Positioned(
+            top: 0,
+            left: 0,
+            right: 0,
+            child: SafeArea(
+              bottom: false,
+              child: Column(
+                children: [
+                  Padding(
+                    padding: const EdgeInsets.fromLTRB(20, 10, 20, 0),
+                    child: _buildSearchBar(),
+                  ),
+                  const SizedBox(height: 12),
+                  _buildCategoryChips(),
+                ],
+              ),
+            ),
+          ),
+
+          // 3. Map action buttons
+          Positioned(
+            right: 16,
+            top: 160,
+            child: Column(
+              children: [
+                _mapButton(Icons.my_location_rounded, 'Recenter', _recenterMap),
+                const SizedBox(height: 10),
+                _mapButton(Icons.add_rounded, 'Zoom in', () => _zoom(1)),
+                const SizedBox(height: 10),
+                _mapButton(Icons.remove_rounded, 'Zoom out', () => _zoom(-1)),
+              ],
+            ),
+          ),
+
+          // 4. Draggable places sheet
+          AnimatedBuilder(
+            animation: _slideAnimation,
+            builder: (context, child) {
+              return FractionalTranslation(
+                translation: Offset(0.0, 1.0 - _slideAnimation.value),
+                child: child,
+              );
+            },
+            child: DraggableScrollableSheet(
+              controller: _sheetController,
+              initialChildSize: 0.4,
+              // Peek height keeps the drag handle + title above the floating
+              // nav bar so the sheet can always be grabbed and pulled back up.
+              minChildSize: 0.2,
+              maxChildSize: 1.0,
+              snap: true,
+              snapSizes: const [0.4],
+              builder:
+                  (BuildContext context, ScrollController scrollController) {
+                // In nearby mode the server already filtered to the radius and
+                // sorted by rating (distance tiebreak) — keep its order.
+                final displayPlaces = _nearbyActive
+                    ? _nearbyPlaces.where(_matchesFilters).toList()
+                    : (_places.where(_matchesFilters).toList()
+                      ..sort((a, b) {
+                        final cmp = b.rating.compareTo(a.rating);
+                        if (cmp == 0) {
+                          return b.numRatings.compareTo(a.numRatings);
+                        }
+                        return cmp;
+                      }));
+
+                return Container(
+                  decoration: BoxDecoration(
+                    color: GoYo.card,
+                    borderRadius: const BorderRadius.vertical(
+                      top: Radius.circular(26),
+                    ),
+                    boxShadow: [
+                      BoxShadow(
+                        color: GoYo.navy.withValues(alpha: 0.18),
+                        blurRadius: 20,
+                        offset: const Offset(0, -6),
+                      ),
+                    ],
+                  ),
+                  child: RefreshIndicator(
+                    color: GoYo.tealDark,
+                    onRefresh: () => _fetchPlaces(force: true),
+                    child: ListView(
+                      controller: scrollController,
+                      physics: const AlwaysScrollableScrollPhysics(),
+                      // Bottom inset clears the floating nav bar so the last
+                      // places aren't hidden behind it when fully expanded.
+                      padding: const EdgeInsets.fromLTRB(20, 0, 20, 110),
+                      children: [
+                        GestureDetector(
+                          onTap: () {
+                            if (_sheetController.isAttached &&
+                                _sheetController.size < 0.4) {
+                              _sheetController.animateTo(
+                                0.4,
+                                duration: const Duration(milliseconds: 300),
+                                curve: Curves.easeOut,
+                              );
+                            }
+                          },
+                          behavior: HitTestBehavior.opaque,
+                          child: Column(
+                            children: [
+                              const SizedBox(height: 10),
+                              Center(
+                                child: Container(
+                                  width: 42,
+                                  height: 4,
+                                  decoration: BoxDecoration(
+                                    color: GoYo.line,
+                                    borderRadius: BorderRadius.circular(2),
+                                  ),
+                                ),
+                              ),
+                              const SizedBox(height: 16),
+                              Row(
+                                children: [
+                                  Container(
+                                    width: 4,
+                                    height: 18,
+                                    decoration: BoxDecoration(
+                                      color: GoYo.teal,
+                                      borderRadius: BorderRadius.circular(2),
+                                    ),
+                                  ),
+                                  const SizedBox(width: 10),
+                                  Expanded(
+                                    child: Text(
+                                      _nearbyActive
+                                          ? 'In $_nearbyLabel'
+                                          : 'Top Places to Visit',
+                                      maxLines: 1,
+                                      overflow: TextOverflow.ellipsis,
+                                      style: GoogleFonts.inter(
+                                        fontSize: 17,
+                                        fontWeight: FontWeight.w800,
+                                        color: GoYo.ink,
+                                        letterSpacing: -0.3,
+                                      ),
+                                    ),
+                                  ),
+                                  if (_nearbyActive) ...[
+                                    Container(
+                                      margin: const EdgeInsets.only(right: 6),
+                                      padding: const EdgeInsets.symmetric(
+                                          horizontal: 8, vertical: 4),
+                                      decoration: BoxDecoration(
+                                        color:
+                                            GoYo.teal.withValues(alpha: 0.15),
+                                        borderRadius:
+                                            BorderRadius.circular(20),
+                                      ),
+                                      child: const Text(
+                                        'Top rated',
+                                        style: TextStyle(
+                                          fontSize: 11,
+                                          fontWeight: FontWeight.w800,
+                                          color: GoYo.tealDark,
+                                        ),
+                                      ),
+                                    ),
+                                  ],
+                                  Container(
+                                    padding: const EdgeInsets.symmetric(
+                                        horizontal: 10, vertical: 4),
+                                    decoration: BoxDecoration(
+                                      color: GoYo.bg,
+                                      borderRadius: BorderRadius.circular(20),
+                                    ),
+                                    child: Text(
+                                      '${displayPlaces.length} spots',
+                                      style: TextStyle(
+                                        fontSize: 12,
+                                        fontWeight: FontWeight.w700,
+                                        color: GoYo.textMuted,
+                                      ),
+                                    ),
+                                  ),
+                                ],
+                              ),
+                              const SizedBox(height: 16),
+                            ],
+                          ),
+                        ),
+                        if (displayPlaces.isEmpty)
+                          Padding(
+                            padding: const EdgeInsets.symmetric(vertical: 40),
+                            child: Column(
+                              children: [
+                                Icon(Icons.search_off_rounded,
+                                    size: 44, color: GoYo.textMuted),
+                                const SizedBox(height: 12),
+                                Text(
+                                  _nearbyActive
+                                      ? 'No spots in $_nearbyLabel yet.'
+                                      : (_places.isEmpty
+                                          ? 'No places on the map yet.'
+                                          : 'No places match your search.'),
+                                  style:
+                                      TextStyle(color: GoYo.textMuted),
+                                ),
+                              ],
+                            ),
+                          )
+                        else ...[
+                          ...displayPlaces
+                              .take(_listVisible)
+                              .map((place) => _buildPlaceCard(place)),
+                          if (displayPlaces.length > _listVisible)
+                            GestureDetector(
+                              onTap: () => setState(
+                                  () => _listVisible += _listPageSize),
+                              child: Container(
+                                margin: const EdgeInsets.only(top: 6),
+                                padding:
+                                    const EdgeInsets.symmetric(vertical: 12),
+                                decoration: BoxDecoration(
+                                  color: GoYo.teal.withValues(alpha: 0.12),
+                                  borderRadius: BorderRadius.circular(14),
+                                ),
+                                child: Center(
+                                  child: Text(
+                                    'Show more '
+                                    '(${displayPlaces.length - _listVisible} left)',
+                                    style: const TextStyle(
+                                      fontSize: 13,
+                                      fontWeight: FontWeight.w800,
+                                      color: GoYo.tealDark,
+                                    ),
+                                  ),
+                                ),
+                              ),
+                            ),
+                        ],
+                        const SizedBox(height: 100),
+                      ],
+                    ),
+                  ),
+                );
+              },
+            ),
+          ),
+        ],
+      ),
+    );
+  }
+
+  /// Rating filter picker for the search bar: any / 3★ / 4★ / 4.5★ & up.
+  void _showRatingFilterSheet() {
+    const options = [0.0, 3.0, 4.0, 4.5];
+    showModalBottomSheet(
+      context: context,
+      backgroundColor: Colors.transparent,
+      builder: (ctx) => Container(
+        decoration: BoxDecoration(
+          color: GoYo.card,
+          borderRadius: const BorderRadius.vertical(top: Radius.circular(24)),
+        ),
+        padding: const EdgeInsets.fromLTRB(20, 10, 20, 22),
+        child: SafeArea(
+          top: false,
+          child: Column(
+            mainAxisSize: MainAxisSize.min,
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: [
+              Center(
+                child: Container(
+                  width: 40,
+                  height: 4,
+                  margin: const EdgeInsets.only(bottom: 14),
+                  decoration: BoxDecoration(
+                    color: GoYo.line,
+                    borderRadius: BorderRadius.circular(2),
+                  ),
+                ),
+              ),
+              Text(
+                'Filter by rating',
+                style: GoogleFonts.inter(
+                  fontSize: 17,
+                  fontWeight: FontWeight.w800,
+                  color: GoYo.ink,
+                ),
+              ),
+              const SizedBox(height: 10),
+              for (final opt in options)
+                InkWell(
+                  borderRadius: BorderRadius.circular(14),
+                  onTap: () {
+                    setState(() {
+                      _minRating = opt;
+                      _resetListWindow();
+                    });
+                    Navigator.pop(ctx);
+                  },
+                  child: Container(
+                    padding: const EdgeInsets.symmetric(
+                        horizontal: 12, vertical: 12),
+                    margin: const EdgeInsets.only(bottom: 4),
+                    decoration: BoxDecoration(
+                      color: _minRating == opt
+                          ? GoYo.teal.withValues(alpha: 0.14)
+                          : Colors.transparent,
+                      borderRadius: BorderRadius.circular(14),
+                    ),
+                    child: Row(
+                      children: [
+                        if (opt == 0)
+                          Icon(Icons.star_border_rounded,
+                              size: 20, color: GoYo.textMuted)
+                        else
+                          const Icon(Icons.star_rounded,
+                              size: 20, color: Colors.amber),
+                        const SizedBox(width: 10),
+                        Expanded(
+                          child: Text(
+                            opt == 0
+                                ? 'Any rating'
+                                : '${opt.toStringAsFixed(opt % 1 == 0 ? 0 : 1)} stars & up',
+                            style: TextStyle(
+                              fontSize: 14.5,
+                              fontWeight: FontWeight.w700,
+                              color: GoYo.ink,
+                            ),
+                          ),
+                        ),
+                        if (_minRating == opt)
+                          const Icon(Icons.check_circle_rounded,
+                              size: 20, color: GoYo.tealDark),
+                      ],
+                    ),
+                  ),
+                ),
+            ],
+          ),
+        ),
+      ),
+    );
+  }
+
+  Widget _buildSearchBar() {
+    return Container(
+      height: 54,
+      decoration: BoxDecoration(
+        color: GoYo.card,
+        borderRadius: BorderRadius.circular(18),
+        boxShadow: [
+          BoxShadow(
+            color: GoYo.navy.withValues(alpha: 0.12),
+            blurRadius: 16,
+            offset: const Offset(0, 4),
+          ),
+        ],
+      ),
+      padding: const EdgeInsets.symmetric(horizontal: 16),
+      child: Row(
+        children: [
+          const Icon(Icons.search_rounded, color: GoYo.tealDark, size: 22),
+          const SizedBox(width: 10),
+          Expanded(
+            child: TextField(
+              controller: _searchController,
+              textInputAction: TextInputAction.search,
+              onChanged: (value) {
+                setState(() {
+                  _searchQuery = value;
+                  _resetListWindow();
+                  if (_nearbyActive) _clearNearby();
+                });
+              },
+              onSubmitted: _searchNearby,
+              decoration: InputDecoration(
+                hintText: 'Search places, or a city + enter…',
+                border: InputBorder.none,
+                isCollapsed: true,
+                hintStyle: TextStyle(
+                  color: GoYo.textMuted,
+                  fontWeight: FontWeight.w500,
+                  fontSize: 14.5,
+                ),
+              ),
+              style: TextStyle(
+                fontWeight: FontWeight.w600,
+                fontSize: 14.5,
+                color: GoYo.ink,
+              ),
+            ),
+          ),
+          // Rating filter: tinted when active, shows the chosen minimum.
+          GestureDetector(
+            onTap: _showRatingFilterSheet,
+            child: Container(
+              padding:
+                  const EdgeInsets.symmetric(horizontal: 8, vertical: 5),
+              decoration: BoxDecoration(
+                color: _minRating > 0
+                    ? GoYo.teal.withValues(alpha: 0.16)
+                    : Colors.transparent,
+                borderRadius: BorderRadius.circular(10),
+              ),
+              child: Row(
+                mainAxisSize: MainAxisSize.min,
+                children: [
+                  Icon(Icons.tune_rounded,
+                      size: 20,
+                      color:
+                          _minRating > 0 ? GoYo.tealDark : GoYo.textMuted),
+                  if (_minRating > 0) ...[
+                    const SizedBox(width: 4),
+                    Text(
+                      '${_minRating.toStringAsFixed(_minRating % 1 == 0 ? 0 : 1)}★+',
+                      style: const TextStyle(
+                        fontSize: 12,
+                        fontWeight: FontWeight.w800,
+                        color: GoYo.tealDark,
+                      ),
+                    ),
+                  ],
+                ],
+              ),
+            ),
+          ),
+          const SizedBox(width: 6),
+          if (_nearbyLoading)
+            const SizedBox(
+              width: 18,
+              height: 18,
+              child:
+                  CircularProgressIndicator(strokeWidth: 2, color: GoYo.tealDark),
+            )
+          else if (_searchQuery.isNotEmpty || _nearbyActive)
+            GestureDetector(
+              onTap: () {
+                _searchController.clear();
+                setState(() => _searchQuery = '');
+                _clearNearby();
+              },
+              child: Container(
+                width: 26,
+                height: 26,
+                decoration: BoxDecoration(
+                  color: GoYo.bg,
+                  shape: BoxShape.circle,
+                ),
+                child:
+                    Icon(Icons.close_rounded, size: 16, color: GoYo.ink),
+              ),
+            ),
+        ],
+      ),
+    );
+  }
+
+  Widget _buildCategoryChips() {
+    if (_categories.isEmpty) return const SizedBox.shrink();
+    return SizedBox(
+      height: 38,
+      child: ListView.separated(
+        scrollDirection: Axis.horizontal,
+        padding: const EdgeInsets.symmetric(horizontal: 20),
+        itemCount: _categories.length + 1,
+        separatorBuilder: (_, _) => const SizedBox(width: 8),
+        itemBuilder: (context, index) {
+          final isAll = index == 0;
+          final cat = isAll ? null : _categories[index - 1];
+          final selected =
+              isAll ? _selectedCategory == null : _selectedCategory?.id == cat!.id;
+          return Semantics(
+            label: isAll ? 'All categories' : 'Filter: ${cat!.name}',
+            button: true,
+            selected: selected,
+            child: GestureDetector(
+              // Tapping the active category again clears back to "All".
+              onTap: () => setState(() {
+                _selectedCategory = (selected || isAll) ? null : cat;
+                _resetListWindow();
+              }),
+              child: AnimatedContainer(
+                duration: const Duration(milliseconds: 180),
+                padding: const EdgeInsets.symmetric(horizontal: 15),
+                alignment: Alignment.center,
+                decoration: BoxDecoration(
+                  color: selected ? GoYo.navy : GoYo.card,
+                  borderRadius: BorderRadius.circular(30),
+                  boxShadow: [
+                    BoxShadow(
+                      color: GoYo.navy.withValues(alpha: 0.1),
+                      blurRadius: 10,
+                      offset: const Offset(0, 3),
+                    ),
+                  ],
+                ),
+                child: Text(
+                  isAll ? 'All' : cat!.name,
+                  style: TextStyle(
+                    fontSize: 13,
+                    fontWeight: FontWeight.w700,
+                    color: selected ? GoYo.teal : GoYo.ink,
+                  ),
+                ),
+              ),
+            ),
+          );
+        },
+      ),
+    );
+  }
+
+  Widget _mapButton(IconData icon, String tooltip, VoidCallback onTap) {
+    return Tooltip(
+      message: tooltip,
+      child: GestureDetector(
+        onTap: onTap,
+        child: Container(
+          width: 44,
+          height: 44,
+          decoration: BoxDecoration(
+            color: GoYo.card,
+            borderRadius: BorderRadius.circular(14),
+            boxShadow: [
+              BoxShadow(
+                color: GoYo.navy.withValues(alpha: 0.14),
+                blurRadius: 12,
+                offset: const Offset(0, 4),
+              ),
+            ],
+          ),
+          child: Icon(icon, color: GoYo.ink, size: 21),
+        ),
+      ),
+    );
+  }
+
+  Widget _buildPlaceCard(PlaceModel place) {
+    final isSaved = _savedPlaceIds.contains(place.id);
+    final distanceMi = _nearbyActive ? _nearbyDistancesMi[place.id] : null;
+    return GestureDetector(
+      onTap: () => _showPlaceSheet(place),
+      child: Container(
+        margin: const EdgeInsets.only(bottom: 18),
+        child: Stack(
+          children: [
+            ClipRRect(
+              borderRadius: BorderRadius.circular(20),
+              child: place.imageUrl != null && place.imageUrl!.isNotEmpty
+                  ? Image.network(
+                      '${ApiConfig.baseUrl}${place.imageUrl}',
+                      height: 190,
+                      width: double.infinity,
+                      fit: BoxFit.cover,
+                      errorBuilder: (_, _, _) => Container(
+                        height: 190,
+                        color: GoYo.bg,
+                        child: Icon(Icons.landscape_rounded,
+                            size: 44, color: GoYo.textMuted),
+                      ),
+                    )
+                  : Container(
+                      height: 190,
+                      width: double.infinity,
+                      color: GoYo.bg,
+                      child: Icon(Icons.landscape_rounded,
+                          size: 44, color: GoYo.textMuted),
+                    ),
+            ),
+            Positioned.fill(
+              child: DecoratedBox(
+                decoration: BoxDecoration(
+                  borderRadius: BorderRadius.circular(20),
+                  gradient: LinearGradient(
+                    begin: Alignment.center,
+                    end: Alignment.bottomCenter,
+                    colors: [
+                      Colors.transparent,
+                      GoYo.navy.withValues(alpha: 0.82),
+                    ],
+                  ),
+                ),
+              ),
+            ),
+            // Rating + distance pills (top-left)
+            Positioned(
+              top: 12,
+              left: 12,
+              child: Row(
+                children: [
+                  if (place.rating > 0)
+                    Container(
+                      margin: const EdgeInsets.only(right: 6),
+                      padding: const EdgeInsets.symmetric(
+                          horizontal: 9, vertical: 5),
+                      decoration: BoxDecoration(
+                        color: GoYo.card.withValues(alpha: 0.92),
+                        borderRadius: BorderRadius.circular(20),
+                      ),
+                      child: Row(
+                        mainAxisSize: MainAxisSize.min,
+                        children: [
+                          const Icon(Icons.star_rounded,
+                              color: GoYo.amber, size: 15),
+                          const SizedBox(width: 3),
+                          Text(
+                            place.rating.toStringAsFixed(1),
+                            style: TextStyle(
+                              fontSize: 12,
+                              fontWeight: FontWeight.w800,
+                              color: GoYo.ink,
+                            ),
+                          ),
+                        ],
+                      ),
+                    ),
+                  if (distanceMi != null)
+                    Container(
+                      padding: const EdgeInsets.symmetric(
+                          horizontal: 9, vertical: 5),
+                      decoration: BoxDecoration(
+                        color: GoYo.teal.withValues(alpha: 0.92),
+                        borderRadius: BorderRadius.circular(20),
+                      ),
+                      child: Row(
+                        mainAxisSize: MainAxisSize.min,
+                        children: [
+                          Icon(Icons.near_me_rounded,
+                              color: GoYo.ink, size: 13),
+                          const SizedBox(width: 3),
+                          Text(
+                            '${distanceMi.toStringAsFixed(1)} mi',
+                            style: TextStyle(
+                              fontSize: 12,
+                              fontWeight: FontWeight.w800,
+                              color: GoYo.ink,
+                            ),
+                          ),
+                        ],
+                      ),
+                    ),
+                ],
+              ),
+            ),
+            // Save button (top-right)
+            Positioned(
+              top: 10,
+              right: 10,
+              child: GestureDetector(
+                onTap: () {
+                  final nextSaved = !isSaved;
+                  setState(() {
+                    if (nextSaved) {
+                      _savedPlaceIds.add(place.id);
+                    } else {
+                      _savedPlaceIds.remove(place.id);
+                    }
+                  });
+                  _toggleSavePlace(place.id, !nextSaved);
+                },
+                child: Container(
+                  width: 38,
+                  height: 38,
+                  decoration: BoxDecoration(
+                    color: isSaved
+                        ? GoYo.teal
+                        : Colors.black.withValues(alpha: 0.35),
+                    shape: BoxShape.circle,
+                  ),
+                  child: Icon(
+                    isSaved
+                        ? Icons.bookmark_rounded
+                        : Icons.bookmark_outline_rounded,
+                    color: isSaved ? GoYo.navy : Colors.white,
+                    size: 19,
+                  ),
+                ),
+              ),
+            ),
+            // Title + categories (bottom)
+            Positioned(
+              left: 14,
+              right: 14,
+              bottom: 12,
+              child: Column(
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [
+                  Text(
+                    place.placeName,
+                    maxLines: 1,
+                    overflow: TextOverflow.ellipsis,
+                    style: GoogleFonts.inter(
+                      color: Colors.white,
+                      fontSize: 17,
+                      fontWeight: FontWeight.w800,
+                      letterSpacing: -0.3,
+                    ),
+                  ),
+                  if ((place.categories ?? []).isNotEmpty) ...[
+                    const SizedBox(height: 6),
+                    Wrap(
+                      spacing: 6,
+                      children: place.categories!.take(3).map((c) {
+                        return Container(
+                          padding: const EdgeInsets.symmetric(
+                              horizontal: 8, vertical: 3),
+                          decoration: BoxDecoration(
+                            color: Colors.white.withValues(alpha: 0.18),
+                            borderRadius: BorderRadius.circular(20),
+                          ),
+                          child: Text(
+                            c.name,
+                            style: const TextStyle(
+                              fontSize: 10.5,
+                              fontWeight: FontWeight.w700,
+                              color: Colors.white,
+                            ),
+                          ),
+                        );
+                      }).toList(),
+                    ),
+                  ],
+                ],
+              ),
+            ),
+          ],
+        ),
+      ),
+    );
+  }
+}
+
+/// Modern map pin.
+/// Unsaved spots show the place photo inside the pin head (falling back to a
+/// navy icon pin when there is no image). Once saved, the pin switches to the
+/// teal bookmark style. Dimmed when filtered out by search/category.
+class _MapPin extends StatelessWidget {
+  final bool saved;
+  final bool dimmed;
+  final String? imageUrl;
+
+  /// Awaiting admin review — amber pin, visible only to the submitter.
+  final bool pending;
+
+  const _MapPin(
+      {required this.saved,
+      required this.dimmed,
+      this.imageUrl,
+      this.pending = false});
+
+  @override
+  Widget build(BuildContext context) {
+    final color = pending ? GoYo.amber : (saved ? GoYo.tealDark : GoYo.navy);
+
+    Widget head;
+    if (saved) {
+      head = const Icon(
+        Icons.bookmark_rounded,
+        color: Colors.white,
+        size: 18,
+      );
+    } else if (imageUrl != null) {
+      head = ClipOval(
+        child: Image.network(
+          imageUrl!,
+          width: 38,
+          height: 38,
+          fit: BoxFit.cover,
+          errorBuilder: (_, _, _) => const Icon(
+            Icons.place_rounded,
+            color: GoYo.teal,
+            size: 18,
+          ),
+        ),
+      );
+    } else {
+      head = const Icon(
+        Icons.place_rounded,
+        color: GoYo.teal,
+        size: 18,
+      );
+    }
+
+    final pin = Column(
+      mainAxisSize: MainAxisSize.min,
+      children: [
+        Container(
+          width: 38,
+          height: 38,
+          decoration: BoxDecoration(
+            color: color,
+            shape: BoxShape.circle,
+            border: Border.all(color: Colors.white, width: 2.5),
+            boxShadow: [
+              BoxShadow(
+                color: GoYo.navy.withValues(alpha: 0.35),
+                blurRadius: 6,
+                offset: const Offset(0, 3),
+              ),
+            ],
+          ),
+          clipBehavior: Clip.antiAlias,
+          child: head,
+        ),
+        CustomPaint(
+          size: const Size(12, 8),
+          painter: _PinTailPainter(color: color),
+        ),
+      ],
+    );
+
+    if (dimmed) {
+      return Opacity(opacity: 0.3, child: pin);
+    }
+    return pin;
+  }
+}
+
+class _PinTailPainter extends CustomPainter {
+  final Color color;
+  const _PinTailPainter({required this.color});
+
+  @override
+  void paint(Canvas canvas, Size size) {
+    final paint = Paint()..color = color;
+    final path = Path()
+      ..moveTo(0, 0)
+      ..lineTo(size.width, 0)
+      ..lineTo(size.width / 2, size.height)
+      ..close();
+    canvas.drawPath(path, paint);
+    // white outline on the sides for continuity with the ring
+    final border = Paint()
+      ..color = Colors.white
+      ..style = PaintingStyle.stroke
+      ..strokeWidth = 2;
+    canvas.drawLine(Offset(0, 0), Offset(size.width / 2, size.height), border);
+    canvas.drawLine(
+        Offset(size.width, 0), Offset(size.width / 2, size.height), border);
+  }
+
+  @override
+  bool shouldRepaint(covariant _PinTailPainter oldDelegate) =>
+      oldDelegate.color != color;
+}
