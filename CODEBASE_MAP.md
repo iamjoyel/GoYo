@@ -2,7 +2,7 @@
 
 > **Purpose:** Single-file orientation guide for any AI model or developer.
 > Read this first to find any file, route, model, or feature without searching.
-> Root: `O:\GoYo App` · Not a git repository · Last verified: 2026-07-19.
+> Root: `O:\GoYo App` · Git repo (branch `main`, no remote yet) · Last verified: 2026-07-19.
 
 GoYo is a travel app: explore places on a map, build multi-day road-trip
 itineraries, earn XP/levels/coins by visiting spots, and meet fellow
@@ -44,6 +44,17 @@ travellers ("Connect"). Four components, one shared backend.
 **Other root files:** `GoYo_App_Technical_Audit.pdf` (security audit),
 `skills-lock.json`, `.agents/skills/` (frontend-design, web-artifacts-builder),
 `GoYo website/project_documentation.md` (website docs).
+
+**CI/CD (`.github/workflows/`, added 2026-07-19):** path-filtered CI per
+component — `ci-backend.yml` (py3.13, `pytest test_itinerary_engine.py`,
+Docker build), `ci-flutter.yml` (Flutter 3.41.6: analyze + test + debug APK),
+`ci-admin.yml` / `ci-website.yml` (Node 22: `npm ci`, lint, build). CD
+(`cd.yml`) fires on `v*` tags: release APK + zipped admin/website dists →
+GitHub Release, backend image → `ghcr.io/<owner>/goyo-backend` (built-in
+GITHUB_TOKEN only); commented SSH deploy job needs DEPLOY_* secrets.
+Backend deps pinned in `backend/requirements.txt` (+`-dev.txt` adds pytest);
+`backend/Dockerfile` runs uvicorn with 2 workers. To activate: create a
+GitHub repo and `git push -u origin main` (e.g. `gh repo create`).
 
 ---
 
