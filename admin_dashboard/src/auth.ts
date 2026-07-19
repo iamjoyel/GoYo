@@ -2,6 +2,8 @@ export interface AdminSession {
   user_name: string;
   email: string;
   role: string;
+  /** Bearer token for /api/admin/* — issued by the backend at login. */
+  token: string;
 }
 
 const KEY = 'admin_session';

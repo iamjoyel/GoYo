@@ -24,7 +24,6 @@ import urllib.parse
 import json as pyjson
 from datetime import datetime, timedelta
 import jwt
-import requests as http_requests
 from google.oauth2 import id_token
 from google.auth.transport import requests as google_requests
 
@@ -158,6 +157,28 @@ def save_upload_image(file: UploadFile) -> str:
         raise HTTPException(
             status_code=400,
             detail="Unsupported image type — use JPEG, PNG, GIF or WebP")
+
+    # Cost control: photos display at phone sizes — cap the long edge at
+    # 1600 px and re-encode, cutting storage and bandwidth several-fold.
+    # (GIFs skipped: resizing would drop their animation frames.)
+    if kind in ("jpg", "png", "webp"):
+        try:
+            from io import BytesIO
+            from PIL import Image as _Img
+            img = _Img.open(BytesIO(data))
+            img.load()
+            if max(img.size) > 1600:
+                img.thumbnail((1600, 1600))
+                fmt = {"jpg": "JPEG", "png": "PNG", "webp": "WEBP"}[kind]
+                if fmt == "JPEG" and img.mode not in ("RGB", "L"):
+                    img = img.convert("RGB")
+                out = BytesIO()
+                img.save(out, fmt,
+                         **({"optimize": True} if fmt == "PNG"
+                            else {"quality": 85}))
+                data = out.getvalue()
+        except Exception:
+            pass  # unreadable pixels: keep the original (already validated)
 
     os.makedirs("uploads", exist_ok=True)
     file_name = f"{uuid.uuid4()}.{kind}"
@@ -501,7 +522,57 @@ with engine.connect() as _conn:
         _conn.execute(text("ALTER TABLE users ADD COLUMN referral_code VARCHAR"))
     _conn.commit()
 
+class AccessGuardMiddleware(BaseHTTPMiddleware):
+    """Server-side access control:
+
+    - /api/admin/*  requires `Authorization: Bearer <session token>` from an
+      Active Admin account (the dashboard gets its token at login) — the
+      client-side login gate alone is not a security boundary.
+    - /api/auth/*   is rate-limited per IP (brute-force + abuse-cost guard).
+    """
+    _AUTH_LIMIT = 15          # requests per window per IP
+    _AUTH_WINDOW_S = 60.0
+    _auth_hits: dict = {}     # ip -> [timestamps]
+
+    async def dispatch(self, request, call_next):
+        path = request.url.path
+        if request.method != "OPTIONS":
+            if path.startswith("/api/auth/"):
+                ip = request.client.host if request.client else "?"
+                now = time.time()
+                hits = [t for t in self._auth_hits.get(ip, [])
+                        if now - t < self._AUTH_WINDOW_S]
+                if len(hits) >= self._AUTH_LIMIT:
+                    return JSONResponse(
+                        status_code=429,
+                        content={"detail": "Too many attempts — try again in a minute"})
+                hits.append(now)
+                if len(self._auth_hits) > 10000:   # cap memory under abuse
+                    self._auth_hits.clear()
+                self._auth_hits[ip] = hits
+            elif path.startswith("/api/admin"):
+                authz = request.headers.get("authorization", "")
+                token = authz[7:] if authz.lower().startswith("bearer ") else ""
+                email = decode_session_token(token) if token else None
+                ok = False
+                if email:
+                    db = SessionLocal()
+                    try:
+                        u = db.query(User).filter(User.email == email).first()
+                        ok = bool(u and u.role == "Admin" and u.status == "Active")
+                    finally:
+                        db.close()
+                if not ok:
+                    return JSONResponse(
+                        status_code=401,
+                        content={"detail": "Admin authorization required"})
+        return await call_next(request)
+
 app = FastAPI(title="GoYo App API")
+
+# Innermost middleware (added first): CORS must wrap it so browsers can
+# read its 401/429 responses.
+app.add_middleware(AccessGuardMiddleware)
 
 @app.get("/")
 def root():
@@ -519,10 +590,16 @@ class CachedStaticFiles(StaticFiles):
 
 app.mount("/uploads", CachedStaticFiles(directory="uploads"), name="uploads")
 
-# Configure CORS
+# CORS: only the known local frontends (admin 5173, website 5174, flutter
+# web preview 5175). Native mobile apps don't send Origin, so they're
+# unaffected. Extend via GOYO_CORS_ORIGINS (comma-separated) when deploying.
+_cors_origins = [
+    o for base in ("http://localhost", "http://127.0.0.1")
+    for o in (f"{base}:5173", f"{base}:5174", f"{base}:5175")
+] + [o for o in os.getenv("GOYO_CORS_ORIGINS", "").split(",") if o]
 app.add_middleware(
     CORSMiddleware,
-    allow_origins=["*"],
+    allow_origins=_cors_origins,
     allow_credentials=True,
     allow_methods=["*"],
     allow_headers=["*"],
@@ -558,6 +635,9 @@ class UserSchema(BaseModel):
     phone_no: Optional[str] = None
     dob: Optional[str] = None
     gender: Optional[str] = None
+    # Session token — only populated by /api/auth/login (the admin
+    # dashboard sends it back as its Bearer credential).
+    token: Optional[str] = None
     class Config:
         from_attributes = True
 
@@ -941,7 +1021,9 @@ def login_user(credentials: LoginSchema, db: Session = Depends(get_db)):
 
     # Signing back into a soft-deleted account restores/recycles it.
     _reactivate_on_signin(db, user)
-    return user
+    out = UserSchema.from_orm(user).dict()
+    out["token"] = create_session_token(user.email)
+    return out
 
 @app.post("/api/auth/reset-password")
 def reset_password(data: PasswordResetSchema, db: Session = Depends(get_db)):

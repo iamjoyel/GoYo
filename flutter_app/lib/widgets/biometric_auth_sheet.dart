@@ -139,7 +139,8 @@ class _BiometricAuthSheetState extends State<BiometricAuthSheet> with SingleTick
                         height: 100 * _pulseAnimation.value,
                         decoration: BoxDecoration(
                           shape: BoxShape.circle,
-                          color: const Color(0xFF4EE2D6).withOpacity(0.15),
+                          color: const Color(0xFF4EE2D6)
+                              .withValues(alpha: 0.15),
                         ),
                       );
                     },
@@ -151,7 +152,7 @@ class _BiometricAuthSheetState extends State<BiometricAuthSheet> with SingleTick
                     shape: BoxShape.circle,
                     color: _isSuccess 
                         ? Colors.green.shade50 
-                        : const Color(0xFF4EE2D6).withOpacity(0.1),
+                        : const Color(0xFF4EE2D6).withValues(alpha: 0.1),
                     border: Border.all(
                       color: _isSuccess 
                           ? Colors.green 

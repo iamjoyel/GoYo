@@ -315,7 +315,7 @@ class _LoginSecurityPageState extends State<LoginSecurityPage> {
             Switch.adaptive(
               value: _passkeyEnabled,
               activeThumbColor: const Color(0xFF4EE2D6),
-              activeTrackColor: const Color(0xFF4EE2D6).withOpacity(0.5),
+              activeTrackColor: const Color(0xFF4EE2D6).withValues(alpha: 0.5),
               onChanged: (value) {
                 if (value) {
                   _enablePasskey();

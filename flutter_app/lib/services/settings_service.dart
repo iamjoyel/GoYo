@@ -167,8 +167,8 @@ class SettingsService {
         body: jsonEncode({
           'email': email,
           'device_name': await deviceName(),
-          if (lat != null) 'lat': lat,
-          if (lon != null) 'lon': lon,
+          'lat': ?lat,
+          'lon': ?lon,
         }),
       );
     } catch (_) {}

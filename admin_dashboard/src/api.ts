@@ -1,7 +1,32 @@
 import axios from 'axios';
+import { auth } from './auth';
 
 export const API_ORIGIN = 'http://localhost:8000';
 const ADMIN = `${API_ORIGIN}/api/admin`;
+
+// Every admin call carries the session's Bearer token — the backend now
+// rejects /api/admin/* without it. A 401 means the token expired or the
+// account lost admin rights: drop the session and show the login screen.
+axios.interceptors.request.use(config => {
+  const token = auth.get()?.token;
+  if (token && config.url?.startsWith(API_ORIGIN)) {
+    config.headers.Authorization = `Bearer ${token}`;
+  }
+  return config;
+});
+axios.interceptors.response.use(
+  res => res,
+  err => {
+    if (
+      axios.isAxiosError(err) &&
+      err.response?.status === 401 &&
+      err.config?.url?.includes('/api/admin')
+    ) {
+      auth.logout();
+    }
+    return Promise.reject(err);
+  },
+);
 
 /** Resolve a backend-relative image path (e.g. /uploads/x.jpg) to a full URL. */
 export const imageUrl = (path?: string | null) => {
@@ -17,6 +42,8 @@ export interface AdminUser {
   status: string;
   joined: string;
   profile_image_url?: string | null;
+  /** Only present on the /api/auth/login response. */
+  token?: string | null;
 }
 
 export interface Highlight {

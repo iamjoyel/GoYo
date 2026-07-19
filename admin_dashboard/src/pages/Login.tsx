@@ -24,7 +24,12 @@ export default function Login({ onLogin }: LoginProps) {
         setError('This account does not have admin access.');
         return;
       }
-      auth.save({ user_name: user.user_name, email: user.email, role: user.role });
+      auth.save({
+        user_name: user.user_name,
+        email: user.email,
+        role: user.role,
+        token: user.token ?? '',
+      });
       onLogin();
     } catch (err) {
       setError(errorMessage(err, 'Network error. Make sure the backend is running.'));
