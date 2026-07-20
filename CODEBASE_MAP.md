@@ -168,8 +168,13 @@ sign_in_with_apple, web_socket_channel, shared_preferences, image_picker, crypto
   `Highlight`, `Destination`, `HomeConfig`, `Category`, `Place`); `imageUrl()` helper.
 - `pages/`: `Locations.tsx` 591 (place CRUD + review approve/reject),
   `ContentManager.tsx` 482 (highlights/destinations/home config),
-  `Users.tsx` 283, `Coins.tsx` 196 (leaderboard + vault), `Dashboard.tsx` 138,
-  `Settings.tsx` 132, `DeletionRequests.tsx` 130, `Login.tsx` 92.
+  `Users.tsx` 283, `Coins.tsx` 196 (leaderboard + vault),
+  `Dashboard.tsx` (live: **real-time "Online Now"** from WS presence +
+  "Active (24h)" from login events, pulsing badge, polls `/api/admin/stats`
+  every 15 s), `Settings.tsx` 132, `DeletionRequests.tsx` 130, `Login.tsx` 92.
+- Backend `delete_upload(url)` (main.py) removes the old local image on any
+  replace/delete (places, avatars, Connect photos, highlights, destinations,
+  visit photos) — no orphaned uploads.
 - `components/`: Layout, Sidebar, Topbar, Modal, ConfirmDialog,
   Toast + toast-context (`error`/`success` used everywhere).
 - Styling in `src/index.css`.
