@@ -3,6 +3,13 @@
 # losing or leaking it invalidates every coin signature. Back it up securely.
 backend/coin_secret.key
 
+# Environment files with real secrets (DB URL, JWT secret, OAuth IDs).
+# .env.example (committed) documents the keys; real values stay local.
+.env
+*.env
+!.env.example
+!*.env.example
+
 # ── Backend runtime data / artifacts ────────────────────────────────────────
 backend/goyo.db
 backend/goyo.db.bak

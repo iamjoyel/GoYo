@@ -41,6 +41,14 @@ travellers ("Connect"). Four components, one shared backend.
 `goyo.db` (SQLite), `uploads/` (user/admin images, UUID filenames),
 `coin_secret.key` (HMAC key sealing the coin ledger), `venv/`.
 
+**Production config (2026-07-20):** env-driven via `backend/.env.example` —
+`GOYO_DATABASE_URL` (default SQLite; Postgres for prod), `GOYO_JWT_SECRET`
+(warns at startup if the dev default is used), `GOYO_SEED_SAMPLE` (0 = no
+demo data), `GOYO_CORS_ORIGINS`, `GOOGLE/APPLE_CLIENT_IDS`, `WEB_CONCURRENCY`.
+`backend/production_init.py --yes` wipes demo data to a clean launch state
+(admin + 1 test user, categories kept, coins reset, uploads emptied).
+Full go-live steps in `PRODUCTION_CHECKLIST.md` (root).
+
 **Other root files:** `GoYo_App_Technical_Audit.pdf` (security audit),
 `skills-lock.json`, `.agents/skills/` (frontend-design, web-artifacts-builder),
 `GoYo website/project_documentation.md` (website docs).
@@ -194,6 +202,11 @@ run `detect_changes` if results look stale.
 ## 7. Known gotchas / current state
 
 - **Not a git repo** — no history; this file is the source of orientation.
+- **DB is cleansed to a launch-ready state** (2026-07-20): 2 users
+  (`admin@goyo.com`/`admin` — CHANGE before launch — and `test@goyo.com`/
+  `test1234`), 0 places, categories kept, coins reset. Run with
+  `GOYO_SEED_SAMPLE=0` to keep it clean; `GOYO_SEED_SAMPLE=1` (default)
+  restores demo data on a fresh DB.
 - OAuth sign-in is code-complete but needs real client IDs in
   `flutter_app/lib/services/auth_config.dart` (+ platform config) to run on device.
 - Coin ledger rows are HMAC-sealed (`backend/coin_secret.key`); hand-editing

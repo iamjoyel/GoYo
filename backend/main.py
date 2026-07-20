@@ -27,12 +27,20 @@ import jwt
 from google.oauth2 import id_token
 from google.auth.transport import requests as google_requests
 
-# Database configuration
-SQLALCHEMY_DATABASE_URL = "sqlite:///./goyo.db"
+# Database configuration.
+#   Local/dev  -> defaults to the bundled SQLite file.
+#   Production -> set GOYO_DATABASE_URL to a managed Postgres instance, e.g.
+#     postgresql+psycopg2://user:pass@host:5432/goyo
+# NEVER point production at the same database used for tests/dev.
+SQLALCHEMY_DATABASE_URL = os.getenv("GOYO_DATABASE_URL", "sqlite:///./goyo.db")
 
-engine = create_engine(
-    SQLALCHEMY_DATABASE_URL, connect_args={"check_same_thread": False}
+# check_same_thread is a SQLite-only argument; omit it for other backends.
+_engine_kwargs = (
+    {"connect_args": {"check_same_thread": False}}
+    if SQLALCHEMY_DATABASE_URL.startswith("sqlite")
+    else {"pool_pre_ping": True}
 )
+engine = create_engine(SQLALCHEMY_DATABASE_URL, **_engine_kwargs)
 SessionLocal = sessionmaker(autocommit=False, autoflush=False, bind=engine)
 Base = declarative_base()
 
@@ -469,13 +477,18 @@ class SavedItinerary(Base):
 # Create tables
 Base.metadata.create_all(bind=engine)
 
+# SQLite-only startup tuning + in-place schema migrations. A production
+# Postgres backend gets its full schema from create_all() above and should
+# use a real migration tool (Alembic) — so this whole block is skipped there.
+_IS_SQLITE = SQLALCHEMY_DATABASE_URL.startswith("sqlite")
 # Spatial index for radius searches. On SQLite a composite B-tree over
 # (latitude, longitude) lets the bounding-box prefilter run on the index;
 # swap for PostGIS geometry / H3 cells when moving to a spatial database.
 with engine.connect() as _conn:
-    # WAL lets concurrent readers proceed while a write is in flight —
-    # the prerequisite for running multiple uvicorn workers on one file.
-    _conn.execute(text("PRAGMA journal_mode=WAL"))
+    if _IS_SQLITE:
+      # WAL lets concurrent readers proceed while a write is in flight —
+      # the prerequisite for running multiple uvicorn workers on one file.
+      _conn.execute(text("PRAGMA journal_mode=WAL"))
     _conn.execute(text(
         "CREATE INDEX IF NOT EXISTS ix_places_lat_lon ON places (latitude, longitude)"
     ))
@@ -486,40 +499,42 @@ with engine.connect() as _conn:
         "CREATE INDEX IF NOT EXISTS ix_place_visits_user ON place_visits (user_email)"))
     _conn.execute(text(
         "CREATE INDEX IF NOT EXISTS ix_saved_itineraries_user ON saved_itineraries (user_email)"))
-    # Lightweight migration: add categories.points for pre-existing databases.
-    _cols = [r[1] for r in _conn.execute(text("PRAGMA table_info(categories)"))]
-    if "points" not in _cols:
-        _conn.execute(text("ALTER TABLE categories ADD COLUMN points INTEGER DEFAULT 10"))
-    # Review workflow columns (existing rows default to approved).
-    _pcols = [r[1] for r in _conn.execute(text("PRAGMA table_info(places)"))]
-    if "status" not in _pcols:
-        _conn.execute(text("ALTER TABLE places ADD COLUMN status VARCHAR DEFAULT 'approved'"))
-    if "created_at" not in _pcols:
-        _conn.execute(text("ALTER TABLE places ADD COLUMN created_at VARCHAR"))
-    # Highlights link to a spot on the map.
-    _hcols = [r[1] for r in _conn.execute(text("PRAGMA table_info(highlights)"))]
-    if "place_id" not in _hcols:
-        _conn.execute(text("ALTER TABLE highlights ADD COLUMN place_id INTEGER"))
-    # Username-change tracking + notification preferences on users.
-    _ucols = [r[1] for r in _conn.execute(text("PRAGMA table_info(users)"))]
-    if "user_name_changed_at" not in _ucols:
-        _conn.execute(text("ALTER TABLE users ADD COLUMN user_name_changed_at VARCHAR"))
-    for _pref in ("notif_in_app", "notif_device", "notif_email", "notif_offers"):
-        if _pref not in _ucols:
-            _conn.execute(text(f"ALTER TABLE users ADD COLUMN {_pref} BOOLEAN DEFAULT 1"))
-    # Coin economy: wallet + global-vault columns.
-    _ccols = [r[1] for r in _conn.execute(text("PRAGMA table_info(user_coins)"))]
-    if _ccols and "granted" not in _ccols:
-        _conn.execute(text("ALTER TABLE user_coins ADD COLUMN granted INTEGER DEFAULT 0"))
-    if _ccols and "awaiting_coins" not in _ccols:
-        _conn.execute(text("ALTER TABLE user_coins ADD COLUMN awaiting_coins BOOLEAN DEFAULT 0"))
-    if _ccols and "paid_levels" not in _ccols:
-        _conn.execute(text("ALTER TABLE user_coins ADD COLUMN paid_levels INTEGER DEFAULT 0"))
-    _dcols = [r[1] for r in _conn.execute(text("PRAGMA table_info(deleted_accounts)"))]
-    if _dcols and "paid_levels_at_deletion" not in _dcols:
-        _conn.execute(text("ALTER TABLE deleted_accounts ADD COLUMN paid_levels_at_deletion INTEGER DEFAULT 0"))
-    if "referral_code" not in _ucols:
-        _conn.execute(text("ALTER TABLE users ADD COLUMN referral_code VARCHAR"))
+    # In-place column migrations for pre-existing SQLite databases only
+    # (Postgres schemas come fully-formed from create_all / Alembic).
+    if _IS_SQLITE:
+        _cols = [r[1] for r in _conn.execute(text("PRAGMA table_info(categories)"))]
+        if "points" not in _cols:
+            _conn.execute(text("ALTER TABLE categories ADD COLUMN points INTEGER DEFAULT 10"))
+        # Review workflow columns (existing rows default to approved).
+        _pcols = [r[1] for r in _conn.execute(text("PRAGMA table_info(places)"))]
+        if "status" not in _pcols:
+            _conn.execute(text("ALTER TABLE places ADD COLUMN status VARCHAR DEFAULT 'approved'"))
+        if "created_at" not in _pcols:
+            _conn.execute(text("ALTER TABLE places ADD COLUMN created_at VARCHAR"))
+        # Highlights link to a spot on the map.
+        _hcols = [r[1] for r in _conn.execute(text("PRAGMA table_info(highlights)"))]
+        if "place_id" not in _hcols:
+            _conn.execute(text("ALTER TABLE highlights ADD COLUMN place_id INTEGER"))
+        # Username-change tracking + notification preferences on users.
+        _ucols = [r[1] for r in _conn.execute(text("PRAGMA table_info(users)"))]
+        if "user_name_changed_at" not in _ucols:
+            _conn.execute(text("ALTER TABLE users ADD COLUMN user_name_changed_at VARCHAR"))
+        for _pref in ("notif_in_app", "notif_device", "notif_email", "notif_offers"):
+            if _pref not in _ucols:
+                _conn.execute(text(f"ALTER TABLE users ADD COLUMN {_pref} BOOLEAN DEFAULT 1"))
+        # Coin economy: wallet + global-vault columns.
+        _ccols = [r[1] for r in _conn.execute(text("PRAGMA table_info(user_coins)"))]
+        if _ccols and "granted" not in _ccols:
+            _conn.execute(text("ALTER TABLE user_coins ADD COLUMN granted INTEGER DEFAULT 0"))
+        if _ccols and "awaiting_coins" not in _ccols:
+            _conn.execute(text("ALTER TABLE user_coins ADD COLUMN awaiting_coins BOOLEAN DEFAULT 0"))
+        if _ccols and "paid_levels" not in _ccols:
+            _conn.execute(text("ALTER TABLE user_coins ADD COLUMN paid_levels INTEGER DEFAULT 0"))
+        _dcols = [r[1] for r in _conn.execute(text("PRAGMA table_info(deleted_accounts)"))]
+        if _dcols and "paid_levels_at_deletion" not in _dcols:
+            _conn.execute(text("ALTER TABLE deleted_accounts ADD COLUMN paid_levels_at_deletion INTEGER DEFAULT 0"))
+        if "referral_code" not in _ucols:
+            _conn.execute(text("ALTER TABLE users ADD COLUMN referral_code VARCHAR"))
     _conn.commit()
 
 class AccessGuardMiddleware(BaseHTTPMiddleware):
@@ -660,8 +675,16 @@ class AuthResponse(BaseModel):
     session_token: str
     user: UserSchema
 
-# JWT Token Configuration and Helpers
-JWT_SECRET_KEY = "goyo_secret_key_for_jwt_session_tokens"
+# JWT Token Configuration and Helpers.
+# The signing secret protects every session token (including admin auth) —
+# it MUST be a strong random value from the environment in production. The
+# baked-in default is for local dev only; a public deploy that keeps it
+# lets anyone forge admin sessions.
+_JWT_DEV_DEFAULT = "goyo_secret_key_for_jwt_session_tokens"
+JWT_SECRET_KEY = os.getenv("GOYO_JWT_SECRET", _JWT_DEV_DEFAULT)
+if JWT_SECRET_KEY == _JWT_DEV_DEFAULT:
+    print("WARNING: using the default JWT secret — set GOYO_JWT_SECRET "
+          "before exposing this server publicly.")
 JWT_ALGORITHM = "HS256"
 
 def create_session_token(email: str) -> str:
@@ -905,57 +928,89 @@ class PlaceCreateSchema(BaseModel):
     category_ids: List[int] = []
     created_by: Optional[str] = None  # contributor email (app users)
 
+# Whether to seed demo/sample content. Default ON for local dev; set
+# GOYO_SEED_SAMPLE=0 in production so a restart never re-creates sample
+# users, placeholder destinations/highlights or fake deletion requests.
+SEED_SAMPLE_DATA = os.getenv("GOYO_SEED_SAMPLE", "1") not in ("0", "false", "False")
+
+# Categories are functional reference data the app can't run without
+# (places, itinerary engine, explore filters all key off them), so they are
+# seeded in EVERY environment when the table is empty.
+_DEFAULT_CATEGORIES = [
+    ("Beach", 120), ("Mountain", 180), ("Waterfall", 60), ("Palace", 90),
+    ("Restaurant", 90), ("Cafe", 45), ("Bar", 90), ("Hotel", 0),
+    ("Hostel", 0), ("Campsite", 0),
+]
+
 # Seed Initial Data
 def seed_data():
     db = SessionLocal()
-    if db.query(User).count() == 0:
-        admin_pw = get_password_hash("admin")
-        default_pw = get_password_hash("password123")
-        
-        users = [
-            User(user_name='goyo_admin', email='admin@goyo.com', password=admin_pw, role='Admin', status='Active', joined='Oct 20, 2024'),
-            User(user_name='alice_s', email='alice@example.com', password=default_pw, role='User', status='Active', joined='Oct 24, 2024'),
-            User(user_name='bob_j', email='bob@example.com', password=default_pw, role='Host', status='Active', joined='Oct 23, 2024'),
-            User(user_name='charlie_d', email='charlie@example.com', password=default_pw, role='User', status='Suspended', joined='Oct 22, 2024'),
-            User(user_name='evan_w', email='evan@example.com', password=default_pw, role='Host', status='Pending', joined='Oct 19, 2024'),
-        ]
-        db.add_all(users)
+    try:
+        # Essential everywhere: the category catalogue.
+        if db.query(Category).count() == 0:
+            db.add_all([
+                Category(name=n, icon_name=n.lower(), points=10,
+                         default_spending_minutes=m)
+                for n, m in _DEFAULT_CATEGORIES
+            ])
+            db.commit()
+
+        # Essential everywhere: minimal home-screen config (no placeholder
+        # images — the admin fills real content in).
+        _essential_config = {
+            'hero_title': 'Discover Your Next Adventure',
+            'hero_subtitle': 'Find and plan trips to the best local spots.',
+            'categories': 'Beach,Mountain,City',
+            'dest_mode': 'auto',
+        }
+        for _k, _v in _essential_config.items():
+            if not db.query(AppConfig).filter(AppConfig.key == _k).first():
+                db.add(AppConfig(key=_k, value=_v))
+        # App-update notice shown once per device in the notification centre.
+        if not db.query(AppConfig).filter(AppConfig.key == 'app_update_id').first():
+            db.add_all([
+                AppConfig(key='app_update_id', value='2026-07-connect'),
+                AppConfig(key='app_update_title', value='GoYo just got better!'),
+                AppConfig(key='app_update_body',
+                          value='Meet travellers in the new Connect tab, plan trips with the guided wizard, and take your itineraries offline.'),
+            ])
         db.commit()
-    if db.query(DeletionRequest).count() == 0:
-        db.add_all([
-            DeletionRequest(user_name='John Doe', email='john@example.com', reason='Privacy concerns', date='Oct 24, 2024', status='Pending'),
-            DeletionRequest(user_name='Jane Smith', email='jane@example.com', reason='No longer using the app', date='Oct 23, 2024', status='Pending'),
-            DeletionRequest(user_name='Mike Johnson', email='mike@example.com', reason='Found a better alternative', date='Oct 22, 2024', status='Approved'),
-        ])
-    if db.query(Destination).count() == 0:
-        db.add_all([
-            Destination(title='SANTORINI, GREECE', price='From $1,200', image_url='https://picsum.photos/seed/santorini/300/200'),
-            Destination(title='TOKYO, JAPAN', price='From $1,650', image_url='https://picsum.photos/seed/tokyo/300/200'),
-            Destination(title='MARRAKECH, MOROCCO', price='From $900', image_url='https://picsum.photos/seed/marrakech/300/200'),
-        ])
-    if db.query(Highlight).count() == 0:
-        db.add_all([
-            Highlight(title='Summer in Santorini', active=True, image_url='https://picsum.photos/seed/phiphi/1200/800'),
-            Highlight(title='Kyoto Temples', active=True, image_url='https://picsum.photos/seed/kyoto/1200/800'),
-            Highlight(title='Swiss Alps Adventure', active=False, image_url='https://picsum.photos/seed/swiss/1200/800'),
-        ])
-    if db.query(AppConfig).count() == 0:
-        db.add_all([
-            AppConfig(key='hero_title', value='Discover Your Next Adventure'),
-            AppConfig(key='hero_subtitle', value='Join millions of travelers sharing their best experiences.'),
-            AppConfig(key='categories', value='Beach,Mountains,City'),
-            AppConfig(key='hero_image', value='https://picsum.photos/seed/hero/800/600')
-        ])
-    # App-update notice shown once per device in the notification centre.
-    if not db.query(AppConfig).filter(AppConfig.key == 'app_update_id').first():
-        db.add_all([
-            AppConfig(key='app_update_id', value='2026-07-connect'),
-            AppConfig(key='app_update_title', value='GoYo just got better!'),
-            AppConfig(key='app_update_body',
-                      value='Meet travellers in the new Connect tab, plan trips with the guided wizard, and take your itineraries offline.'),
-        ])
-    db.commit()
-    db.close()
+
+        if not SEED_SAMPLE_DATA:
+            return  # production: no demo users / placeholder content
+
+        if db.query(User).count() == 0:
+            admin_pw = get_password_hash("admin")
+            default_pw = get_password_hash("password123")
+            db.add_all([
+                User(user_name='goyo_admin', email='admin@goyo.com', password=admin_pw, role='Admin', status='Active', joined='Oct 20, 2024'),
+                User(user_name='alice_s', email='alice@example.com', password=default_pw, role='User', status='Active', joined='Oct 24, 2024'),
+                User(user_name='bob_j', email='bob@example.com', password=default_pw, role='Host', status='Active', joined='Oct 23, 2024'),
+                User(user_name='charlie_d', email='charlie@example.com', password=default_pw, role='User', status='Suspended', joined='Oct 22, 2024'),
+                User(user_name='evan_w', email='evan@example.com', password=default_pw, role='Host', status='Pending', joined='Oct 19, 2024'),
+            ])
+            db.commit()
+        if db.query(DeletionRequest).count() == 0:
+            db.add_all([
+                DeletionRequest(user_name='John Doe', email='john@example.com', reason='Privacy concerns', date='Oct 24, 2024', status='Pending'),
+                DeletionRequest(user_name='Jane Smith', email='jane@example.com', reason='No longer using the app', date='Oct 23, 2024', status='Pending'),
+                DeletionRequest(user_name='Mike Johnson', email='mike@example.com', reason='Found a better alternative', date='Oct 22, 2024', status='Approved'),
+            ])
+        if db.query(Destination).count() == 0:
+            db.add_all([
+                Destination(title='SANTORINI, GREECE', price='From $1,200', image_url='https://picsum.photos/seed/santorini/300/200'),
+                Destination(title='TOKYO, JAPAN', price='From $1,650', image_url='https://picsum.photos/seed/tokyo/300/200'),
+                Destination(title='MARRAKECH, MOROCCO', price='From $900', image_url='https://picsum.photos/seed/marrakech/300/200'),
+            ])
+        if db.query(Highlight).count() == 0:
+            db.add_all([
+                Highlight(title='Summer in Santorini', active=True, image_url='https://picsum.photos/seed/phiphi/1200/800'),
+                Highlight(title='Kyoto Temples', active=True, image_url='https://picsum.photos/seed/kyoto/1200/800'),
+                Highlight(title='Swiss Alps Adventure', active=False, image_url='https://picsum.photos/seed/swiss/1200/800'),
+            ])
+        db.commit()
+    finally:
+        db.close()
 
 
 # Auth Endpoints
