@@ -142,9 +142,12 @@ export interface StatsResponse {
   overview: {
     active_users: number;
     total_users: number;
+    online_now: number;
+    active_24h: number;
     active_highlights: number;
     total_highlights: number;
     total_categories: number;
+    total_destinations: number;
   };
   recentUsers: AdminUser[];
 }

@@ -194,6 +194,23 @@ def save_upload_image(file: UploadFile) -> str:
         buffer.write(data)
     return f"/uploads/{file_name}"
 
+
+def delete_upload(url: Optional[str]):
+    """Delete a locally-stored upload when its owner is replaced or removed,
+    so changed/edited images don't pile up as orphans. No-op for external
+    URLs (http…, OAuth avatars) and missing files; never raises."""
+    if not url or not isinstance(url, str) or not url.startswith("/uploads/"):
+        return
+    name = os.path.basename(url)
+    if not name or name in (".", ".."):
+        return
+    try:
+        path = os.path.join("uploads", name)
+        if os.path.isfile(path):
+            os.remove(path)
+    except OSError:
+        pass
+
 class SanitizationMiddleware(BaseHTTPMiddleware):
     """Scrubs every request channel and hardens every response.
 
@@ -1169,19 +1186,32 @@ def get_stats(db: Session = Depends(get_db)):
     total_categories = db.query(Category).count()
     recent_users = db.query(User).order_by(User.id.desc()).limit(5).all()
 
+    # Live presence: emails holding an open WebSocket right now, and users
+    # seen (login event) in the last 24h. online_now excludes stale rows.
+    online_emails = set(_connect_ws.online_emails)
+    valid_emails = {e for (e,) in db.query(User.email).all()}
+    online_now = len(online_emails & valid_emails)
+    cutoff_24h = (datetime.now() - timedelta(hours=24)).isoformat()
+    active_24h = (db.query(LoginEvent.user_email)
+                  .filter(LoginEvent.created_at >= cutoff_24h)
+                  .distinct().count())
+
     return {
         "stats": [
+            {"label": "Online Now", "value": str(online_now)},
             {"label": "Total Users", "value": str(total_users)},
-            {"label": "Pending Deletions", "value": str(pending_deletions)},
             {"label": "Map Locations", "value": str(total_places)},
-            {"label": "Destinations", "value": str(total_destinations)},
+            {"label": "Pending Deletions", "value": str(pending_deletions)},
         ],
         "overview": {
             "active_users": active_users,
             "total_users": total_users,
+            "online_now": online_now,
+            "active_24h": active_24h,
             "active_highlights": active_highlights,
             "total_highlights": total_highlights,
             "total_categories": total_categories,
+            "total_destinations": total_destinations,
         },
         "recentUsers": recent_users
     }
@@ -1285,10 +1315,13 @@ def update_highlight(hl_id: int, hl: HighlightCreateSchema, db: Session = Depend
     db_hl = db.query(Highlight).filter(Highlight.id == hl_id).first()
     if not db_hl:
         raise HTTPException(status_code=404, detail="Not found")
+    old_img = db_hl.image_url
     for k, v in _apply_highlight_place(hl.model_dump(), db).items():
         setattr(db_hl, k, v)
     db.commit()
     db.refresh(db_hl)
+    if old_img and old_img != db_hl.image_url:
+        delete_upload(old_img)   # the replaced image is now an orphan
     return db_hl
 
 @app.delete("/api/admin/content/highlights/{hl_id}")
@@ -1296,8 +1329,10 @@ def delete_highlight(hl_id: int, db: Session = Depends(get_db)):
     db_hl = db.query(Highlight).filter(Highlight.id == hl_id).first()
     if not db_hl:
         raise HTTPException(status_code=404, detail="Not found")
+    old_img = db_hl.image_url
     db.delete(db_hl)
     db.commit()
+    delete_upload(old_img)
     return {"status": "success"}
 
 @app.post("/api/admin/content/highlights/{hl_id}/toggle")
@@ -1326,10 +1361,13 @@ def update_destination(dest_id: int, dest: DestinationCreateSchema, db: Session 
     db_dest = db.query(Destination).filter(Destination.id == dest_id).first()
     if not db_dest:
         raise HTTPException(status_code=404, detail="Not found")
+    old_img = db_dest.image_url
     for k, v in dest.model_dump().items():
         setattr(db_dest, k, v)
     db.commit()
     db.refresh(db_dest)
+    if old_img and old_img != db_dest.image_url:
+        delete_upload(old_img)
     return db_dest
 
 @app.delete("/api/admin/content/destinations/{dest_id}")
@@ -1337,8 +1375,10 @@ def delete_destination(dest_id: int, db: Session = Depends(get_db)):
     db_dest = db.query(Destination).filter(Destination.id == dest_id).first()
     if not db_dest:
         raise HTTPException(status_code=404, detail="Not found")
+    old_img = db_dest.image_url
     db.delete(db_dest)
     db.commit()
+    delete_upload(old_img)
     return {"status": "success"}
 
 # App Config
@@ -1705,9 +1745,11 @@ def upload_profile_image(email: str = Form(...), file: UploadFile = File(...), d
     if not user:
         raise HTTPException(status_code=404, detail="User not found")
 
+    old_img = user.profile_image_url
     user.profile_image_url = save_upload_image(file)
     db.commit()
     db.refresh(user)
+    delete_upload(old_img)   # remove the previous avatar
     return {"url": user.profile_image_url}
 
 # Places Endpoints
@@ -2752,7 +2794,8 @@ def update_admin_place(place_id: int, place: PlaceCreateSchema, db: Session = De
     
     place.latitude = round(place.latitude, 4)
     place.longitude = round(place.longitude, 4)
-        
+
+    old_img = db_place.image_url
     # rating / num_ratings are derived from user ratings, never set directly
     for k, v in place.model_dump(exclude={"category_ids", "rating", "num_ratings"}).items():
         setattr(db_place, k, v)
@@ -2760,6 +2803,8 @@ def update_admin_place(place_id: int, place: PlaceCreateSchema, db: Session = De
         db_place.categories = db.query(Category).filter(Category.id.in_(place.category_ids)).all()
     db.commit()
     db.refresh(db_place)
+    if old_img and old_img != db_place.image_url:
+        delete_upload(old_img)   # the edited-out image is now an orphan
     _invalidate_places_cache()
     return db_place
 
@@ -2768,10 +2813,18 @@ def delete_admin_place(place_id: int, db: Session = Depends(get_db)):
     db_place = db.query(Place).filter(Place.id == place_id).first()
     if not db_place:
         raise HTTPException(status_code=404, detail="Not found")
-    # SQLite doesn't enforce FK cascades by default; clean up ratings explicitly.
+    old_img = db_place.image_url
+    # SQLite doesn't enforce FK cascades by default; clean up ratings + the
+    # place's own image and any traveller visit photos of it.
     db.query(PlaceRating).filter(PlaceRating.place_id == place_id).delete()
+    visit_imgs = [vp.image_url for vp in
+                  db.query(VisitPhoto).filter(VisitPhoto.place_id == place_id).all()]
+    db.query(VisitPhoto).filter(VisitPhoto.place_id == place_id).delete()
     db.delete(db_place)
     db.commit()
+    delete_upload(old_img)
+    for _img in visit_imgs:
+        delete_upload(_img)
     _invalidate_places_cache()
     return {"status": "success"}
 
@@ -3943,12 +3996,14 @@ def upload_connect_image(email: str, category: str, file: UploadFile = File(...)
             _apply_trust_penalty(db, p, TRUST_DUPLICATE_IMAGE_PENALTY)
 
     if category == "main":
-        p.main_image_url = url
+        old_img, p.main_image_url = p.main_image_url, url
     elif category == "profile":
-        p.profile_image_url = url
+        old_img, p.profile_image_url = p.profile_image_url, url
     else:
-        p.traveler_image_url = url
+        old_img, p.traveler_image_url = p.traveler_image_url, url
     db.commit()
+    if old_img and old_img != url:
+        delete_upload(old_img)   # replaced Connect photo
     return {"url": url, "category": category}
 
 # ── Discovery: spatial radius + age + gender + interest-weighted ranking ─────
@@ -4478,6 +4533,17 @@ class _ConnectWSManager:
             conns.remove(ws)
         if not conns:
             self._sockets.pop(email, None)
+
+    @property
+    def online_emails(self) -> list:
+        """Emails with at least one live socket — real-time presence.
+        (Per-process: with multiple workers, sum across them for a global
+        count, or move presence to Redis.)"""
+        return [e for e, conns in self._sockets.items() if conns]
+
+    @property
+    def online_count(self) -> int:
+        return len(self.online_emails)
 
     async def send(self, email: str, payload: dict):
         for ws in list(self._sockets.get(email, [])):

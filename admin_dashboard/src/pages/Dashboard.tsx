@@ -1,12 +1,13 @@
 import { useEffect, useState } from 'react';
-import { Users as UsersIcon, UserX, MapPin, Plane } from 'lucide-react';
+import { Radio, Users as UsersIcon, UserX, MapPin } from 'lucide-react';
 import { useNavigate } from 'react-router-dom';
 import { api } from '../api';
 import type { StatsResponse } from '../api';
 
-const ICONS = [<UsersIcon size={20} />, <UserX size={20} />, <MapPin size={20} />, <Plane size={20} />];
-const COLORS = ['var(--accent-hover)', 'var(--danger)', 'var(--success)', 'var(--warning)'];
-const TINTS = ['var(--accent-tint)', 'var(--danger-tint)', 'var(--success-tint)', 'var(--warning-tint)'];
+// Order matches the backend stats array: Online / Users / Locations / Deletions.
+const ICONS = [<Radio size={20} />, <UsersIcon size={20} />, <MapPin size={20} />, <UserX size={20} />];
+const COLORS = ['var(--success)', 'var(--accent-hover)', 'var(--warning)', 'var(--danger)'];
+const TINTS = ['var(--success-tint)', 'var(--accent-tint)', 'var(--warning-tint)', 'var(--danger-tint)'];
 
 export function Dashboard() {
   const [data, setData] = useState<StatsResponse | null>(null);
@@ -14,9 +15,15 @@ export function Dashboard() {
   const navigate = useNavigate();
 
   useEffect(() => {
-    api.getStats()
-      .then(setData)
-      .catch(() => setError('Could not load dashboard data. Is the backend running?'));
+    let active = true;
+    const load = () =>
+      api.getStats()
+        .then(d => { if (active) { setData(d); setError(''); } })
+        .catch(() => { if (active) setError('Could not load dashboard data. Is the backend running?'); });
+    load();
+    // Poll so the dashboard stays live (online count, users, etc.).
+    const timer = setInterval(load, 15000);
+    return () => { active = false; clearInterval(timer); };
   }, []);
 
   if (error) return <div className="panel"><div className="empty-state">{error}</div></div>;
@@ -25,13 +32,22 @@ export function Dashboard() {
   const ov = data.overview || {};
   const activeUserPct = ov.total_users ? Math.round((ov.active_users / ov.total_users) * 100) : 0;
   const activeHlPct = ov.total_highlights ? Math.round((ov.active_highlights / ov.total_highlights) * 100) : 0;
+  const online24Pct = ov.total_users ? Math.round(((ov.active_24h || 0) / ov.total_users) * 100) : 0;
 
   return (
     <div>
-      <div className="page-header">
+      <style>{`
+        @keyframes goyo-pulse { 0%,100% { opacity: 1; transform: scale(1); } 50% { opacity: .45; transform: scale(.82); } }
+        .live-dot { width: 9px; height: 9px; border-radius: 50%; background: var(--success); display: inline-block; animation: goyo-pulse 1.6s ease-in-out infinite; box-shadow: 0 0 0 3px var(--success-tint); }
+      `}</style>
+      <div className="page-header" style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 12, flexWrap: 'wrap' }}>
         <div>
           <h1>Dashboard</h1>
           <p>Live overview of the GoYo platform.</p>
+        </div>
+        <div style={{ display: 'flex', alignItems: 'center', gap: 8, padding: '8px 14px', borderRadius: 999, background: 'var(--success-tint)', color: 'var(--success)', fontWeight: 700, fontSize: 13 }}>
+          <span className="live-dot" />
+          {ov.online_now || 0} online now
         </div>
       </div>
 
@@ -97,6 +113,24 @@ export function Dashboard() {
         <div className="panel">
           <div className="panel-head"><h2>Platform Health</h2></div>
           <div className="panel-body">
+            <div className="meter">
+              <div className="meter-top">
+                <span><span className="live-dot" style={{ marginRight: 6 }} />Online now</span>
+                <span>{ov.online_now || 0} / {ov.total_users}</span>
+              </div>
+              <div className="meter-bar">
+                <div className="meter-fill" style={{ width: `${ov.total_users ? Math.round(((ov.online_now || 0) / ov.total_users) * 100) : 0}%`, background: 'var(--success)' }} />
+              </div>
+            </div>
+            <div className="meter">
+              <div className="meter-top">
+                <span>Active (24h)</span>
+                <span>{ov.active_24h || 0} / {ov.total_users}</span>
+              </div>
+              <div className="meter-bar">
+                <div className="meter-fill" style={{ width: `${online24Pct}%`, background: 'var(--accent-hover)' }} />
+              </div>
+            </div>
             <div className="meter">
               <div className="meter-top">
                 <span>Active users</span>
