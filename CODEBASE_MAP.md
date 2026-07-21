@@ -161,9 +161,15 @@ sign_in_with_apple, web_socket_channel, shared_preferences, image_picker, crypto
 
 ## 4. Admin dashboard — `admin_dashboard/src/`
 
-- `main.tsx` → `App.tsx`: login gate (`auth.ts`, sessionStorage) then routes:
-  `/` Dashboard · `/users` · `/coins` · `/deletion-requests` · `/content`
-  (ContentManager) · `/locations` · `/settings`.
+- `main.tsx` → `App.tsx`: login gate (`auth.ts`, localStorage + Bearer token) then routes:
+  `/` Dashboard · `/analytics` · `/users` · `/coins` · `/deletion-requests` ·
+  `/content` (ContentManager) · `/locations` · `/settings`.
+- **Analytics page** (`pages/Analytics.tsx` + `components/Charts.tsx`): daily
+  report from real data via `GET /api/admin/analytics` + `/api/admin/audit` —
+  KPIs, 14-day activity area chart, donuts (roles/status/categories), device
+  & Connect bar lists, live performance card (MetricsMiddleware), 24h security
+  card, issues-reported + audit-log tables; auto-refreshes. Charts are
+  hand-built SVG (no charting dependency).
 - `api.ts` (201) — **all** backend calls + TS interfaces (`AdminUser`,
   `Highlight`, `Destination`, `HomeConfig`, `Category`, `Place`); `imageUrl()` helper.
 - `pages/`: `Locations.tsx` 591 (place CRUD + review approve/reject),
