@@ -19,6 +19,7 @@ import uuid
 import math
 import secrets
 import time
+from collections import Counter, deque
 import urllib.request
 import urllib.parse
 import json as pyjson
@@ -323,6 +324,19 @@ class LoginEvent(Base):
     ip_address = Column(String, nullable=True)
     created_at = Column(String)                # ISO timestamp (server clock)
 
+class AuditLog(Base):
+    """Security/admin audit trail: who did what, when. Append-only; surfaced
+    on the admin analytics page. Severity: info | warning | critical."""
+    __tablename__ = "audit_logs"
+    id = Column(Integer, primary_key=True, index=True)
+    created_at = Column(String, index=True)    # ISO timestamp
+    actor = Column(String, index=True)         # acting email (or 'system')
+    action = Column(String, index=True)        # e.g. admin_login, user_role_change
+    target = Column(String, nullable=True)     # affected entity
+    detail = Column(String, nullable=True)
+    ip_address = Column(String, nullable=True)
+    severity = Column(String, default="info")
+
 class UserCoin(Base):
     """A traveller's WALLET in the GoYo-coin economy.
 
@@ -595,10 +609,48 @@ class AccessGuardMiddleware(BaseHTTPMiddleware):
                     finally:
                         db.close()
                 if not ok:
+                    ip = request.client.host if request.client else None
+                    _audit(email or "unknown", "admin_auth_denied",
+                           target=path, ip=ip, severity="warning")
                     return JSONResponse(
                         status_code=401,
                         content={"detail": "Admin authorization required"})
+                # Hand the verified admin identity to downstream handlers.
+                request.state.admin_email = email
         return await call_next(request)
+
+# ── Live performance metrics (in-process, per-worker) ────────────────────────
+# Real request throughput / latency / error-rate since startup, powering the
+# admin analytics "performance" card. Per-process: with WEB_CONCURRENCY>1 each
+# worker keeps its own — aggregate externally (Prometheus) for a global view.
+_METRICS = {
+    "start": time.time(),
+    "requests": 0,
+    "errors": 0,
+    "latency_sum_ms": 0.0,
+    "recent": deque(maxlen=1000),   # request unix-times, for req/min
+    "hourly": {},                   # "YYYY-MM-DDTHH:00" -> count (last ~48h)
+}
+
+class MetricsMiddleware(BaseHTTPMiddleware):
+    async def dispatch(self, request, call_next):
+        t0 = time.time()
+        response = await call_next(request)
+        try:
+            ms = (time.time() - t0) * 1000.0
+            _METRICS["requests"] += 1
+            _METRICS["latency_sum_ms"] += ms
+            if response.status_code >= 400:
+                _METRICS["errors"] += 1
+            _METRICS["recent"].append(time.time())
+            hr = datetime.now().strftime("%Y-%m-%dT%H:00")
+            _METRICS["hourly"][hr] = _METRICS["hourly"].get(hr, 0) + 1
+            if len(_METRICS["hourly"]) > 48:
+                for k in sorted(_METRICS["hourly"])[:-48]:
+                    _METRICS["hourly"].pop(k, None)
+        except Exception:
+            pass
+        return response
 
 app = FastAPI(title="GoYo App API")
 
@@ -644,6 +696,9 @@ app.add_middleware(SanitizationMiddleware)
 # Compress list-heavy JSON responses (places, connect feeds) on the wire.
 app.add_middleware(GZipMiddleware, minimum_size=1024)
 
+# Outermost: measure true end-to-end latency of every request.
+app.add_middleware(MetricsMiddleware)
+
 # Dependency
 def get_db():
     db = SessionLocal()
@@ -651,6 +706,26 @@ def get_db():
         yield db
     finally:
         db.close()
+
+def _audit(actor: str, action: str, target: Optional[str] = None,
+           detail: Optional[str] = None, ip: Optional[str] = None,
+           severity: str = "info"):
+    """Fire-and-forget audit record on its own session so it never affects
+    the caller's transaction and never raises into the request path."""
+    try:
+        db = SessionLocal()
+        db.add(AuditLog(created_at=datetime.now().isoformat(),
+                        actor=(actor or "system"), action=action,
+                        target=target, detail=detail, ip_address=ip,
+                        severity=severity))
+        db.commit()
+        db.close()
+    except Exception:
+        pass
+
+def admin_actor(request: Request) -> str:
+    """The verified admin email stamped on request.state by AccessGuard."""
+    return getattr(request.state, "admin_email", "admin")
 
 # Pydantic Schemas
 class UserSchema(BaseModel):
@@ -1080,12 +1155,17 @@ def register_user(user: RegisterSchema, db: Session = Depends(get_db)):
     return new_user
 
 @app.post("/api/auth/login", response_model=UserSchema)
-def login_user(credentials: LoginSchema, db: Session = Depends(get_db)):
+def login_user(credentials: LoginSchema, request: Request,
+               db: Session = Depends(get_db)):
+    ip = request.client.host if request.client else None
     user = db.query(User).filter(User.email == credentials.email).first()
     if not user:
         raise HTTPException(status_code=401, detail="Invalid email or password")
-    
+
     if not verify_password(credentials.password, user.password):
+        # Audit failed sign-ins for privileged accounts (credential attacks).
+        if user.role == "Admin":
+            _audit(user.email, "admin_login_failed", ip=ip, severity="warning")
         raise HTTPException(status_code=401, detail="Invalid email or password")
 
     if user.status == "Suspended":
@@ -1093,6 +1173,8 @@ def login_user(credentials: LoginSchema, db: Session = Depends(get_db)):
 
     # Signing back into a soft-deleted account restores/recycles it.
     _reactivate_on_signin(db, user)
+    if user.role == "Admin":
+        _audit(user.email, "admin_login", ip=ip, severity="info")
     out = UserSchema.from_orm(user).dict()
     out["token"] = create_session_token(user.email)
     return out
@@ -1216,6 +1298,118 @@ def get_stats(db: Session = Depends(get_db)):
         "recentUsers": recent_users
     }
 
+def _series_by_day(timestamps, days):
+    """Count ISO timestamps into a fixed list of YYYY-MM-DD day buckets."""
+    c = Counter(ts[:10] for ts in timestamps if ts and len(ts) >= 10)
+    return [{"date": d, "count": c.get(d, 0)} for d in days]
+
+@app.get("/api/admin/analytics")
+def get_analytics(db: Session = Depends(get_db)):
+    """Aggregated real usage/engagement/health for the daily report — every
+    number is derived from stored data (no estimates)."""
+    now = datetime.now()
+    days = [(now - timedelta(days=i)).strftime("%Y-%m-%d") for i in range(13, -1, -1)]
+    today = now.strftime("%Y-%m-%d")
+
+    # ── Usage & engagement (from ISO-timestamped events) ──
+    login_ts = [r[0] for r in db.query(LoginEvent.created_at).all()]
+    visit_ts = [r[0] for r in db.query(PlaceVisit.visited_at).all()]
+    sessions_by_day = _series_by_day(login_ts, days)
+    visits_by_day = _series_by_day(visit_ts, days)
+    dau = {}
+    for email, ts in db.query(LoginEvent.user_email, LoginEvent.created_at).all():
+        if ts and len(ts) >= 10:
+            dau.setdefault(ts[:10], set()).add(email)
+    dau_by_day = [{"date": d, "count": len(dau.get(d, set()))} for d in days]
+
+    # ── Categorical breakdowns (pies) ──
+    def pie(rows):
+        return [{"label": k or "—", "value": v} for k, v in Counter(rows).most_common()]
+    users_by_role = pie([r[0] for r in db.query(User.role).all()])
+    users_by_status = pie([r[0] for r in db.query(User.status).all()])
+    places_by_status = pie([r[0] for r in db.query(Place.status).all()])
+    cat_counts = Counter()
+    for (name,) in db.query(Category.name).join(Category.places).all():
+        cat_counts[name] += 1
+    places_by_category = [{"label": k, "value": v} for k, v in cat_counts.most_common()]
+    devices = pie([r[0] for r in db.query(LoginEvent.device_name).all()])[:6]
+
+    # ── Issues reported (real user-submitted signals) ──
+    reports = (db.query(ConnectReport)
+               .order_by(ConnectReport.id.desc()).limit(20).all())
+    issues = [{"reporter": r.reporter_email, "reported": r.reported_email,
+               "reason": r.reason, "date": r.created_at, "status": r.status}
+              for r in reports]
+
+    # ── Connect activity ──
+    connect = {
+        "profiles": db.query(ConnectProfile).count(),
+        "matches": db.query(ConnectMatch).count(),
+        "messages": db.query(ConnectMessage).count(),
+        "reports": db.query(ConnectReport).count(),
+    }
+
+    # ── Performance (live, this worker, since startup) ──
+    uptime = max(1.0, time.time() - _METRICS["start"])
+    reqs = _METRICS["requests"]
+    now_t = time.time()
+    rpm = sum(1 for t in _METRICS["recent"] if now_t - t <= 60)
+    perf = {
+        "uptime_seconds": int(uptime),
+        "requests": reqs,
+        "errors": _METRICS["errors"],
+        "error_rate": round(_METRICS["errors"] / reqs * 100, 2) if reqs else 0.0,
+        "avg_latency_ms": round(_METRICS["latency_sum_ms"] / reqs, 1) if reqs else 0.0,
+        "requests_per_min": rpm,
+        "requests_by_hour": [{"hour": h, "count": _METRICS["hourly"][h]}
+                             for h in sorted(_METRICS["hourly"])],
+    }
+
+    # ── Security summary (from the audit trail) ──
+    cutoff_24h = (now - timedelta(hours=24)).isoformat()
+    sec = {
+        "auth_denied_24h": db.query(AuditLog).filter(
+            AuditLog.action == "admin_auth_denied",
+            AuditLog.created_at >= cutoff_24h).count(),
+        "admin_login_failed_24h": db.query(AuditLog).filter(
+            AuditLog.action == "admin_login_failed",
+            AuditLog.created_at >= cutoff_24h).count(),
+        "critical_events_24h": db.query(AuditLog).filter(
+            AuditLog.severity == "critical",
+            AuditLog.created_at >= cutoff_24h).count(),
+    }
+
+    return {
+        "kpis": {
+            "sessions_today": sum(1 for ts in login_ts if ts[:10] == today),
+            "dau_today": len(dau.get(today, set())),
+            "visits_today": sum(1 for ts in visit_ts if ts and ts[:10] == today),
+            "total_users": db.query(User).count(),
+            "total_places": db.query(Place).count(),
+            "issues_total": connect["reports"],
+        },
+        "sessions_by_day": sessions_by_day,
+        "dau_by_day": dau_by_day,
+        "visits_by_day": visits_by_day,
+        "users_by_role": users_by_role,
+        "users_by_status": users_by_status,
+        "places_by_status": places_by_status,
+        "places_by_category": places_by_category,
+        "devices": devices,
+        "connect": connect,
+        "issues": issues,
+        "performance": perf,
+        "security": sec,
+    }
+
+@app.get("/api/admin/audit")
+def get_audit_log(limit: int = 100, db: Session = Depends(get_db)):
+    rows = (db.query(AuditLog).order_by(AuditLog.id.desc())
+            .limit(min(max(limit, 1), 500)).all())
+    return [{"id": r.id, "time": r.created_at, "actor": r.actor,
+             "action": r.action, "target": r.target, "detail": r.detail,
+             "ip": r.ip_address, "severity": r.severity} for r in rows]
+
 @app.get("/api/admin/users", response_model=List[UserSchema])
 def get_users(db: Session = Depends(get_db)):
     return db.query(User).all()
@@ -1227,7 +1421,9 @@ class UserRoleSchema(BaseModel):
     role: str
 
 @app.put("/api/admin/users/{user_id}/status", response_model=UserSchema)
-def update_user_status(user_id: int, data: UserStatusSchema, db: Session = Depends(get_db)):
+def update_user_status(user_id: int, data: UserStatusSchema,
+                       actor: str = Depends(admin_actor),
+                       db: Session = Depends(get_db)):
     if data.status not in ["Active", "Suspended", "Pending"]:
         raise HTTPException(status_code=400, detail="Invalid status")
     user = db.query(User).filter(User.id == user_id).first()
@@ -1235,13 +1431,19 @@ def update_user_status(user_id: int, data: UserStatusSchema, db: Session = Depen
         raise HTTPException(status_code=404, detail="User not found")
     if user.role == "Admin" and data.status != "Active":
         raise HTTPException(status_code=400, detail="Admin accounts cannot be suspended")
+    old = user.status
     user.status = data.status
     db.commit()
     db.refresh(user)
+    _audit(actor, "user_status_change", target=user.email,
+           detail=f"{old} -> {data.status}",
+           severity="warning" if data.status == "Suspended" else "info")
     return user
 
 @app.put("/api/admin/users/{user_id}/role", response_model=UserSchema)
-def update_user_role(user_id: int, data: UserRoleSchema, db: Session = Depends(get_db)):
+def update_user_role(user_id: int, data: UserRoleSchema,
+                     actor: str = Depends(admin_actor),
+                     db: Session = Depends(get_db)):
     if data.role not in ["User", "Host", "Admin"]:
         raise HTTPException(status_code=400, detail="Invalid role")
     user = db.query(User).filter(User.id == user_id).first()
@@ -1251,13 +1453,18 @@ def update_user_role(user_id: int, data: UserRoleSchema, db: Session = Depends(g
         admin_count = db.query(User).filter(User.role == "Admin").count()
         if admin_count <= 1:
             raise HTTPException(status_code=400, detail="Cannot demote the last admin")
+    old = user.role
     user.role = data.role
     db.commit()
     db.refresh(user)
+    _audit(actor, "user_role_change", target=user.email,
+           detail=f"{old} -> {data.role}",
+           severity="critical" if data.role == "Admin" else "warning")
     return user
 
 @app.delete("/api/admin/users/{user_id}")
-def delete_user(user_id: int, db: Session = Depends(get_db)):
+def delete_user(user_id: int, actor: str = Depends(admin_actor),
+                db: Session = Depends(get_db)):
     user = db.query(User).filter(User.id == user_id).first()
     if not user:
         raise HTTPException(status_code=404, detail="User not found")
@@ -1267,6 +1474,7 @@ def delete_user(user_id: int, db: Session = Depends(get_db)):
     # 5 years (restorable within 30 days). Matches the app's own flow.
     if user.status != "Deleted":
         _soft_delete_account(db, user)
+    _audit(actor, "user_delete", target=user.email, severity="warning")
     return {"status": "success"}
 
 @app.get("/api/admin/deletion-requests")
@@ -1275,12 +1483,16 @@ def get_deletion_requests(db: Session = Depends(get_db)):
     return [{"id": r.id, "user": r.user_name, "email": r.email, "reason": r.reason, "date": r.date, "status": r.status} for r in reqs]
 
 @app.put("/api/admin/deletion-requests/{req_id}/status")
-def update_deletion_request(req_id: int, status: str, db: Session = Depends(get_db)):
+def update_deletion_request(req_id: int, status: str,
+                            actor: str = Depends(admin_actor),
+                            db: Session = Depends(get_db)):
     req = db.query(DeletionRequest).filter(DeletionRequest.id == req_id).first()
     if not req:
         raise HTTPException(status_code=404, detail="Request not found")
     req.status = status
     db.commit()
+    _audit(actor, "deletion_request_update", target=req.email,
+           detail=f"-> {status}")
     return {"status": "success"}
 
 # Highlights CRUD
@@ -2833,7 +3045,9 @@ class PlaceReviewSchema(BaseModel):
     rejection_reason: Optional[str] = None
 
 @app.put("/api/admin/places/{place_id}/status", response_model=PlaceSchema)
-async def review_admin_place(place_id: int, data: PlaceReviewSchema, db: Session = Depends(get_db)):
+async def review_admin_place(place_id: int, data: PlaceReviewSchema,
+                             actor: str = Depends(admin_actor),
+                             db: Session = Depends(get_db)):
     """Review decision for a user-submitted place. Approving makes it
     public; rejecting hides it everywhere and voids any completion points
     earned while it was pending (user_progress skips rejected places)."""
@@ -2871,6 +3085,8 @@ async def review_admin_place(place_id: int, data: PlaceReviewSchema, db: Session
     db.commit()
     db.refresh(db_place)
     _invalidate_places_cache()   # approval/rejection changes the public list
+    _audit(actor, f"place_{data.status}", target=db_place.place_name,
+           detail=data.rejection_reason if data.status == "rejected" else None)
     return db_place
 
 # Itinerary Calculation Engine

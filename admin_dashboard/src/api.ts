@@ -152,6 +152,34 @@ export interface StatsResponse {
   recentUsers: AdminUser[];
 }
 
+export interface Slice { label: string; value: number }
+export interface DayPoint { date: string; count: number }
+export interface AuditEntry {
+  id: number; time: string; actor: string; action: string;
+  target?: string | null; detail?: string | null; ip?: string | null; severity: string;
+}
+export interface Analytics {
+  kpis: {
+    sessions_today: number; dau_today: number; visits_today: number;
+    total_users: number; total_places: number; issues_total: number;
+  };
+  sessions_by_day: DayPoint[];
+  dau_by_day: DayPoint[];
+  visits_by_day: DayPoint[];
+  users_by_role: Slice[];
+  users_by_status: Slice[];
+  places_by_status: Slice[];
+  places_by_category: Slice[];
+  devices: Slice[];
+  connect: { profiles: number; matches: number; messages: number; reports: number };
+  issues: { reporter: string; reported: string; reason: string; date: string; status: string }[];
+  performance: {
+    uptime_seconds: number; requests: number; errors: number; error_rate: number;
+    avg_latency_ms: number; requests_per_min: number; requests_by_hour: { hour: string; count: number }[];
+  };
+  security: { auth_denied_24h: number; admin_login_failed_24h: number; critical_events_24h: number };
+}
+
 export const api = {
   // Auth
   login: (email: string, password: string) =>
@@ -163,6 +191,8 @@ export const api = {
 
   // Dashboard
   getStats: () => axios.get<StatsResponse>(`${ADMIN}/stats`).then(res => res.data),
+  getAnalytics: () => axios.get<Analytics>(`${ADMIN}/analytics`).then(res => res.data),
+  getAudit: (limit = 100) => axios.get<AuditEntry[]>(`${ADMIN}/audit?limit=${limit}`).then(res => res.data),
 
   // GoYo coins (sealed ledger — admin-only view)
   getCoins: () => axios.get<CoinsResponse>(`${ADMIN}/coins`).then(res => res.data),

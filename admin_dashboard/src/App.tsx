@@ -3,6 +3,7 @@ import { BrowserRouter, Routes, Route } from 'react-router-dom';
 import { Layout } from './components/Layout';
 import { ToastProvider } from './components/Toast';
 import { Dashboard } from './pages/Dashboard';
+import { Analytics } from './pages/Analytics';
 import { Users } from './pages/Users';
 import { Coins } from './pages/Coins';
 import { DeletionRequests } from './pages/DeletionRequests';
@@ -35,6 +36,7 @@ function App() {
         <Routes>
           <Route path="/" element={<Layout />}>
             <Route index element={<Dashboard />} />
+            <Route path="analytics" element={<Analytics />} />
             <Route path="users" element={<Users />} />
             <Route path="coins" element={<Coins />} />
             <Route path="deletion-requests" element={<DeletionRequests />} />

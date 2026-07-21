@@ -1,4 +1,4 @@
-import { LayoutDashboard, Users, UserX, FileText, MapPin, Settings, LogOut, X, Coins } from 'lucide-react';
+import { LayoutDashboard, BarChart3, Users, UserX, FileText, MapPin, Settings, LogOut, X, Coins } from 'lucide-react';
 import { NavLink } from 'react-router-dom';
 import { auth } from '../auth';
 
@@ -9,6 +9,7 @@ interface SidebarProps {
 
 const mainNav = [
   { name: 'Dashboard', icon: <LayoutDashboard size={18} />, path: '/' },
+  { name: 'Analytics', icon: <BarChart3 size={18} />, path: '/analytics' },
   { name: 'Users', icon: <Users size={18} />, path: '/users' },
   { name: 'GoYo Coins', icon: <Coins size={18} />, path: '/coins' },
   { name: 'Deletion Requests', icon: <UserX size={18} />, path: '/deletion-requests' },
