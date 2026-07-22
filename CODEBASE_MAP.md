@@ -132,7 +132,12 @@ Pages (root of `lib/`):
 | `api_config.dart` | 17 | Backend base URL |
 | `coming_soon_page.dart`, `placeholder_page.dart` | ~95 | Stubs |
 
-`lib/services/`: `api_cache.dart` (**TTL + stale-while-revalidate GET cache**,
+`lib/services/`: `offline_visit_queue.dart` (**store-and-forward offline
+spot completion** — local 150 m/200 m geofence eval vs the cached place
+targets using satellite GPS, persistent claim queue in SharedPreferences,
+connectivity_plus-triggered sync worker + 60 s fallback; backend accepts the
+queued `captured_at` as the true visit time),
+`api_cache.dart` (**TTL + stale-while-revalidate GET cache**,
 memory + SharedPreferences; used by Explore places/categories, home feed, and
 saved-itinerary history — mutations call `ApiCache.instance.invalidate(...)`),
 `auth_service.dart` (login/session), `auth_config.dart`
