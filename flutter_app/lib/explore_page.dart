@@ -134,6 +134,8 @@ class _ExplorePageState extends State<ExplorePage>
 
   // Minimum-rating filter from the search bar (0 = any rating).
   double _minRating = 0;
+  // Entry-cost filter from the search bar: 'any' | 'free' | 'paid'.
+  String _costFilter = 'any';
 
   // Top-Places list pagination: build cards in pages of [_listPageSize]
   // instead of all at once — big lists stay smooth. Resets on any filter
@@ -146,15 +148,18 @@ class _ExplorePageState extends State<ExplorePage>
     final isCategoryMatch = _selectedCategory == null ||
         (place.categories?.any((c) => c.id == _selectedCategory!.id) ?? false);
     final isRatingMatch = _minRating == 0 || place.rating >= _minRating;
+    final isCostMatch =
+        _costFilter == 'any' || (_costFilter == 'paid') == place.isPaid;
     if (_nearbyActive) {
       // Radius filtering already happened server-side; the search text is
       // the location name, not a place-name filter.
       return _nearbyDistancesMi.containsKey(place.id) &&
           isCategoryMatch &&
-          isRatingMatch;
+          isRatingMatch &&
+          isCostMatch;
     }
     final isSearchMatch = matchesTokenPrefixSearch(place, _searchQuery);
-    return isSearchMatch && isCategoryMatch && isRatingMatch;
+    return isSearchMatch && isCategoryMatch && isRatingMatch && isCostMatch;
   }
 
   Future<void> _searchNearby(String query) async {
@@ -1541,91 +1546,191 @@ class _ExplorePageState extends State<ExplorePage>
 
   /// Rating filter picker for the search bar: any / 3★ / 4★ / 4.5★ & up.
   void _showRatingFilterSheet() {
-    const options = [0.0, 3.0, 4.0, 4.5];
+    const ratingOptions = [0.0, 3.0, 4.0, 4.5];
+    const costOptions = [
+      ('any', 'Any cost', Icons.all_inclusive_rounded),
+      ('free', 'Free entry', Icons.money_off_rounded),
+      ('paid', 'Paid entry', Icons.attach_money_rounded),
+    ];
     showModalBottomSheet(
       context: context,
       backgroundColor: Colors.transparent,
-      builder: (ctx) => Container(
-        decoration: BoxDecoration(
-          color: GoYo.card,
-          borderRadius: const BorderRadius.vertical(top: Radius.circular(24)),
-        ),
-        padding: const EdgeInsets.fromLTRB(20, 10, 20, 22),
-        child: SafeArea(
-          top: false,
-          child: Column(
-            mainAxisSize: MainAxisSize.min,
-            crossAxisAlignment: CrossAxisAlignment.start,
-            children: [
-              Center(
-                child: Container(
-                  width: 40,
-                  height: 4,
-                  margin: const EdgeInsets.only(bottom: 14),
-                  decoration: BoxDecoration(
-                    color: GoYo.line,
-                    borderRadius: BorderRadius.circular(2),
+      builder: (ctx) => StatefulBuilder(
+        builder: (ctx, setSheet) => Container(
+          decoration: BoxDecoration(
+            color: GoYo.card,
+            borderRadius:
+                const BorderRadius.vertical(top: Radius.circular(24)),
+          ),
+          padding: const EdgeInsets.fromLTRB(20, 10, 20, 22),
+          child: SafeArea(
+            top: false,
+            child: Column(
+              mainAxisSize: MainAxisSize.min,
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                Center(
+                  child: Container(
+                    width: 40,
+                    height: 4,
+                    margin: const EdgeInsets.only(bottom: 14),
+                    decoration: BoxDecoration(
+                      color: GoYo.line,
+                      borderRadius: BorderRadius.circular(2),
+                    ),
                   ),
                 ),
-              ),
-              Text(
-                'Filter by rating',
-                style: GoogleFonts.inter(
-                  fontSize: 17,
-                  fontWeight: FontWeight.w800,
-                  color: GoYo.ink,
-                ),
-              ),
-              const SizedBox(height: 10),
-              for (final opt in options)
-                InkWell(
-                  borderRadius: BorderRadius.circular(14),
-                  onTap: () {
-                    setState(() {
-                      _minRating = opt;
-                      _resetListWindow();
-                    });
-                    Navigator.pop(ctx);
-                  },
-                  child: Container(
-                    padding: const EdgeInsets.symmetric(
-                        horizontal: 12, vertical: 12),
-                    margin: const EdgeInsets.only(bottom: 4),
-                    decoration: BoxDecoration(
-                      color: _minRating == opt
-                          ? GoYo.teal.withValues(alpha: 0.14)
-                          : Colors.transparent,
-                      borderRadius: BorderRadius.circular(14),
+                Row(
+                  children: [
+                    Expanded(
+                      child: Text(
+                        'Filters',
+                        style: GoogleFonts.inter(
+                          fontSize: 17,
+                          fontWeight: FontWeight.w800,
+                          color: GoYo.ink,
+                        ),
+                      ),
                     ),
-                    child: Row(
-                      children: [
-                        if (opt == 0)
-                          Icon(Icons.star_border_rounded,
-                              size: 20, color: GoYo.textMuted)
-                        else
-                          const Icon(Icons.star_rounded,
-                              size: 20, color: Colors.amber),
-                        const SizedBox(width: 10),
-                        Expanded(
-                          child: Text(
-                            opt == 0
-                                ? 'Any rating'
-                                : '${opt.toStringAsFixed(opt % 1 == 0 ? 0 : 1)} stars & up',
+                    if (_minRating > 0 || _costFilter != 'any')
+                      TextButton(
+                        onPressed: () {
+                          setState(() {
+                            _minRating = 0;
+                            _costFilter = 'any';
+                            _resetListWindow();
+                          });
+                          setSheet(() {});
+                        },
+                        child: Text('Clear all',
                             style: TextStyle(
-                              fontSize: 14.5,
-                              fontWeight: FontWeight.w700,
-                              color: GoYo.ink,
+                                fontSize: 12.5,
+                                fontWeight: FontWeight.w800,
+                                color: GoYo.tealDark)),
+                      ),
+                  ],
+                ),
+                const SizedBox(height: 6),
+                Text('MINIMUM RATING',
+                    style: TextStyle(
+                        fontSize: 11,
+                        fontWeight: FontWeight.w800,
+                        letterSpacing: 0.6,
+                        color: GoYo.textMuted)),
+                const SizedBox(height: 6),
+                for (final opt in ratingOptions)
+                  InkWell(
+                    borderRadius: BorderRadius.circular(14),
+                    onTap: () {
+                      setState(() {
+                        _minRating = opt;
+                        _resetListWindow();
+                      });
+                      setSheet(() {});
+                    },
+                    child: Container(
+                      padding: const EdgeInsets.symmetric(
+                          horizontal: 12, vertical: 11),
+                      margin: const EdgeInsets.only(bottom: 4),
+                      decoration: BoxDecoration(
+                        color: _minRating == opt
+                            ? GoYo.teal.withValues(alpha: 0.14)
+                            : Colors.transparent,
+                        borderRadius: BorderRadius.circular(14),
+                      ),
+                      child: Row(
+                        children: [
+                          if (opt == 0)
+                            Icon(Icons.star_border_rounded,
+                                size: 20, color: GoYo.textMuted)
+                          else
+                            const Icon(Icons.star_rounded,
+                                size: 20, color: Colors.amber),
+                          const SizedBox(width: 10),
+                          Expanded(
+                            child: Text(
+                              opt == 0
+                                  ? 'Any rating'
+                                  : '${opt.toStringAsFixed(opt % 1 == 0 ? 0 : 1)} stars & up',
+                              style: TextStyle(
+                                fontSize: 14.5,
+                                fontWeight: FontWeight.w700,
+                                color: GoYo.ink,
+                              ),
+                            ),
+                          ),
+                          if (_minRating == opt)
+                            const Icon(Icons.check_circle_rounded,
+                                size: 20, color: GoYo.tealDark),
+                        ],
+                      ),
+                    ),
+                  ),
+                const SizedBox(height: 12),
+                Text('ENTRY COST',
+                    style: TextStyle(
+                        fontSize: 11,
+                        fontWeight: FontWeight.w800,
+                        letterSpacing: 0.6,
+                        color: GoYo.textMuted)),
+                const SizedBox(height: 8),
+                Row(
+                  children: [
+                    for (final (value, label, icon) in costOptions) ...[
+                      Expanded(
+                        child: InkWell(
+                          borderRadius: BorderRadius.circular(14),
+                          onTap: () {
+                            setState(() {
+                              _costFilter = value;
+                              _resetListWindow();
+                            });
+                            setSheet(() {});
+                          },
+                          child: Container(
+                            padding:
+                                const EdgeInsets.symmetric(vertical: 11),
+                            decoration: BoxDecoration(
+                              color: _costFilter == value
+                                  ? GoYo.teal.withValues(alpha: 0.14)
+                                  : GoYo.bg,
+                              borderRadius: BorderRadius.circular(14),
+                              border: Border.all(
+                                color: _costFilter == value
+                                    ? GoYo.tealDark
+                                    : GoYo.line,
+                                width: _costFilter == value ? 1.4 : 1,
+                              ),
+                            ),
+                            child: Column(
+                              children: [
+                                Icon(icon,
+                                    size: 19,
+                                    color: _costFilter == value
+                                        ? GoYo.tealDark
+                                        : GoYo.textMuted),
+                                const SizedBox(height: 3),
+                                Text(
+                                  label,
+                                  style: TextStyle(
+                                    fontSize: 11.5,
+                                    fontWeight: FontWeight.w800,
+                                    color: _costFilter == value
+                                        ? GoYo.tealDark
+                                        : GoYo.ink,
+                                  ),
+                                ),
+                              ],
                             ),
                           ),
                         ),
-                        if (_minRating == opt)
-                          const Icon(Icons.check_circle_rounded,
-                              size: 20, color: GoYo.tealDark),
-                      ],
-                    ),
-                  ),
+                      ),
+                      if (value != 'paid') const SizedBox(width: 8),
+                    ],
+                  ],
                 ),
-            ],
+              ],
+            ),
           ),
         ),
       ),
@@ -1680,40 +1785,50 @@ class _ExplorePageState extends State<ExplorePage>
               ),
             ),
           ),
-          // Rating filter: tinted when active, shows the chosen minimum.
-          GestureDetector(
-            onTap: _showRatingFilterSheet,
-            child: Container(
-              padding:
-                  const EdgeInsets.symmetric(horizontal: 8, vertical: 5),
-              decoration: BoxDecoration(
-                color: _minRating > 0
-                    ? GoYo.teal.withValues(alpha: 0.16)
-                    : Colors.transparent,
-                borderRadius: BorderRadius.circular(10),
-              ),
-              child: Row(
-                mainAxisSize: MainAxisSize.min,
-                children: [
-                  Icon(Icons.tune_rounded,
-                      size: 20,
-                      color:
-                          _minRating > 0 ? GoYo.tealDark : GoYo.textMuted),
-                  if (_minRating > 0) ...[
-                    const SizedBox(width: 4),
-                    Text(
-                      '${_minRating.toStringAsFixed(_minRating % 1 == 0 ? 0 : 1)}★+',
-                      style: const TextStyle(
-                        fontSize: 12,
-                        fontWeight: FontWeight.w800,
-                        color: GoYo.tealDark,
+          // Filters (rating + entry cost): tinted when active, shows the
+          // chosen minimum and/or Free/Paid.
+          Builder(builder: (context) {
+            final filterActive = _minRating > 0 || _costFilter != 'any';
+            final labelParts = <String>[
+              if (_minRating > 0)
+                '${_minRating.toStringAsFixed(_minRating % 1 == 0 ? 0 : 1)}★+',
+              if (_costFilter == 'free') 'Free',
+              if (_costFilter == 'paid') 'Paid',
+            ];
+            return GestureDetector(
+              onTap: _showRatingFilterSheet,
+              child: Container(
+                padding:
+                    const EdgeInsets.symmetric(horizontal: 8, vertical: 5),
+                decoration: BoxDecoration(
+                  color: filterActive
+                      ? GoYo.teal.withValues(alpha: 0.16)
+                      : Colors.transparent,
+                  borderRadius: BorderRadius.circular(10),
+                ),
+                child: Row(
+                  mainAxisSize: MainAxisSize.min,
+                  children: [
+                    Icon(Icons.tune_rounded,
+                        size: 20,
+                        color:
+                            filterActive ? GoYo.tealDark : GoYo.textMuted),
+                    if (labelParts.isNotEmpty) ...[
+                      const SizedBox(width: 4),
+                      Text(
+                        labelParts.join(' · '),
+                        style: const TextStyle(
+                          fontSize: 12,
+                          fontWeight: FontWeight.w800,
+                          color: GoYo.tealDark,
+                        ),
                       ),
-                    ),
+                    ],
                   ],
-                ],
+                ),
               ),
-            ),
-          ),
+            );
+          }),
           const SizedBox(width: 6),
           if (_nearbyLoading)
             const SizedBox(
