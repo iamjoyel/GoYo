@@ -96,6 +96,14 @@ export interface Place {
   rejection_reason?: string | null;
   created_by?: string | null;
   is_paid?: boolean;
+  // Opening hours (all optional). Times are "HH:MM" 24-hour strings;
+  // is_24_hours overrides them with "Open 24 hours".
+  opening_time?: string | null;
+  closing_time?: string | null;
+  is_24_hours?: boolean;
+  // Optional admin seed baseline for the average rating (e.g. 4.5 from 122).
+  seed_rating?: number;
+  seed_count?: number;
   categories: Category[];
 }
 
@@ -106,6 +114,11 @@ export interface PlacePayload {
   description?: string | null;
   image_url?: string | null;
   is_paid: boolean;
+  opening_time?: string | null;
+  closing_time?: string | null;
+  is_24_hours: boolean;
+  seed_rating?: number | null;
+  seed_count?: number | null;
   category_ids: number[];
 }
 

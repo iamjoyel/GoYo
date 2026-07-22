@@ -5,7 +5,7 @@ from fastapi.middleware.gzip import GZipMiddleware
 from fastapi.staticfiles import StaticFiles
 from starlette.middleware.base import BaseHTTPMiddleware
 import re
-from pydantic import BaseModel
+from pydantic import BaseModel, model_validator
 from sqlalchemy import create_engine, Column, Integer, String, Boolean, Float, UniqueConstraint, ForeignKey, Table, text, func
 from sqlalchemy.ext.declarative import declarative_base
 from sqlalchemy.orm import sessionmaker, Session, relationship
@@ -446,8 +446,15 @@ class Place(Base):
     place_name = Column(String)
     image_url = Column(String, nullable=True)
     description = Column(String, nullable=True)
+    # rating / num_ratings are DERIVED (never set directly): a blend of the
+    # optional admin seed below and every real user rating.
     rating = Column(Float, default=0.0)
     num_ratings = Column(Integer, default=0)
+    # Optional starting/"seed" rating an admin can set (e.g. 4.5 from 122
+    # people). It's a fixed baseline — only genuine user ratings move the
+    # displayed average afterwards.
+    seed_rating = Column(Float, default=0.0)
+    seed_count = Column(Integer, default=0)
     created_by = Column(String, nullable=True, index=True)  # contributor email
     rejection_reason = Column(String, nullable=True)
     # Review workflow: user submissions start 'pending' (visible only to the
@@ -457,6 +464,12 @@ class Place(Base):
     created_at = Column(String, nullable=True)
     # Entry cost shown on the spot sheet: False = Free, True = Paid.
     is_paid = Column(Boolean, default=False)
+    # Opening hours shown on the spot sheet — all optional. Times are stored
+    # as "HH:MM" 24-hour strings; is_24_hours overrides them with an
+    # "Open 24 hours" line. When nothing is set, no hours row is shown.
+    opening_time = Column(String, nullable=True)
+    closing_time = Column(String, nullable=True)
+    is_24_hours = Column(Boolean, default=False)
     categories = relationship("Category", secondary=place_categories, backref="places")
     __table_args__ = (UniqueConstraint('latitude', 'longitude', name='_lat_lon_uc'),)
 
@@ -546,6 +559,17 @@ with engine.connect() as _conn:
             _conn.execute(text("ALTER TABLE places ADD COLUMN created_at VARCHAR"))
         if "is_paid" not in _pcols:
             _conn.execute(text("ALTER TABLE places ADD COLUMN is_paid BOOLEAN DEFAULT 0"))
+        if "seed_rating" not in _pcols:
+            _conn.execute(text("ALTER TABLE places ADD COLUMN seed_rating FLOAT DEFAULT 0"))
+        if "seed_count" not in _pcols:
+            _conn.execute(text("ALTER TABLE places ADD COLUMN seed_count INTEGER DEFAULT 0"))
+        # Opening-hours columns (all optional, added post-launch).
+        if "opening_time" not in _pcols:
+            _conn.execute(text("ALTER TABLE places ADD COLUMN opening_time VARCHAR"))
+        if "closing_time" not in _pcols:
+            _conn.execute(text("ALTER TABLE places ADD COLUMN closing_time VARCHAR"))
+        if "is_24_hours" not in _pcols:
+            _conn.execute(text("ALTER TABLE places ADD COLUMN is_24_hours BOOLEAN DEFAULT 0"))
         # Highlights link to a spot on the map.
         _hcols = [r[1] for r in _conn.execute(text("PRAGMA table_info(highlights)"))]
         if "place_id" not in _hcols:
@@ -1010,6 +1034,12 @@ class PlaceSchema(BaseModel):
     created_by: Optional[str] = None
     rejection_reason: Optional[str] = None
     is_paid: Optional[bool] = False
+    opening_time: Optional[str] = None
+    closing_time: Optional[str] = None
+    is_24_hours: Optional[bool] = False
+    # Admin seed baseline (surfaced so the edit form can repopulate it).
+    seed_rating: Optional[float] = 0.0
+    seed_count: Optional[int] = 0
     categories: List[CategorySchema] = []
     class Config:
         from_attributes = True
@@ -1023,8 +1053,38 @@ class PlaceCreateSchema(BaseModel):
     rating: Optional[float] = 0.0
     num_ratings: Optional[int] = 0
     is_paid: bool = False
+    # Optional admin seed rating (0–5) and how many "people" it represents.
+    seed_rating: Optional[float] = None
+    seed_count: Optional[int] = None
+    # Opening hours (all optional, "HH:MM" 24-hour strings). When
+    # is_24_hours is set the two time fields are cleared server-side.
+    opening_time: Optional[str] = None
+    closing_time: Optional[str] = None
+    is_24_hours: bool = False
     category_ids: List[int] = []
     created_by: Optional[str] = None  # contributor email (app users)
+
+    @model_validator(mode="after")
+    def _normalize_hours(self):
+        def _clean(t: Optional[str]) -> Optional[str]:
+            t = (t or "").strip()
+            return t or None
+        if self.is_24_hours:
+            # "Open 24 hours" is self-contained — drop any stray times.
+            self.opening_time = None
+            self.closing_time = None
+        else:
+            self.opening_time = _clean(self.opening_time)
+            self.closing_time = _clean(self.closing_time)
+        # Seed rating only counts when both a value and a count are given;
+        # clamp to sane ranges so it can't skew the blend.
+        if self.seed_rating is None or self.seed_count is None or self.seed_count <= 0:
+            self.seed_rating = 0.0
+            self.seed_count = 0
+        else:
+            self.seed_rating = max(0.0, min(5.0, float(self.seed_rating)))
+            self.seed_count = max(0, int(self.seed_count))
+        return self
 
 # Whether to seed demo/sample content. Default ON for local dev; set
 # GOYO_SEED_SAMPLE=0 in production so a restart never re-creates sample
@@ -2346,6 +2406,9 @@ def search_places_in_area(location: str, unit: str = "mi", db: Session = Depends
                 "rating": p.rating or 0.0,
                 "num_ratings": p.num_ratings or 0,
                 "is_paid": bool(p.is_paid),
+                "opening_time": p.opening_time,
+                "closing_time": p.closing_time,
+                "is_24_hours": bool(p.is_24_hours),
                 "categories": [
                     {"id": c.id, "name": c.name, "icon_name": c.icon_name}
                     for c in p.categories
@@ -2361,14 +2424,22 @@ def search_places_in_area(location: str, unit: str = "mi", db: Session = Depends
     }
 
 def recalc_place_rating(db: Session, place: Place):
-    """Derive Place.rating / num_ratings from the per-user ratings table."""
-    avg, count = (
-        db.query(func.avg(PlaceRating.rating), func.count(PlaceRating.id))
+    """Derive Place.rating / num_ratings from the OPTIONAL admin seed blended
+    with every real user rating. The seed is a fixed baseline (e.g. 4.5 from
+    122 people); each genuine rating shifts the average and bumps the count,
+    so the displayed number only ever moves because of real people."""
+    total, count = (
+        db.query(func.sum(PlaceRating.rating), func.count(PlaceRating.id))
         .filter(PlaceRating.place_id == place.id)
         .first()
     )
-    place.rating = round(avg, 2) if avg is not None else 0.0
-    place.num_ratings = count or 0
+    real_sum = float(total or 0.0)
+    real_count = int(count or 0)
+    seed_count = int(place.seed_count or 0)
+    seed_sum = float(place.seed_rating or 0.0) * seed_count
+    denom = real_count + seed_count
+    place.rating = round((real_sum + seed_sum) / denom, 2) if denom > 0 else 0.0
+    place.num_ratings = denom
     _invalidate_places_cache()
 
 @app.post("/api/app/places/{place_id}/rate", response_model=PlaceSchema)
@@ -3072,13 +3143,15 @@ def create_admin_place(place: PlaceCreateSchema, db: Session = Depends(get_db)):
     if existing:
         raise HTTPException(status_code=400, detail="Location already exists")
         
-    # rating / num_ratings are derived from user ratings, never set directly
+    # rating / num_ratings are derived (seed blended with real ratings)
     db_place = Place(**place.model_dump(exclude={"category_ids", "rating", "num_ratings"}))
     if place.category_ids:
         db_place.categories = db.query(Category).filter(Category.id.in_(place.category_ids)).all()
     db.add(db_place)
     db.commit()
     db.refresh(db_place)
+    recalc_place_rating(db, db_place)   # reflect the seed immediately
+    db.commit()
     _invalidate_places_cache()
     return db_place
 
@@ -3092,11 +3165,12 @@ def update_admin_place(place_id: int, place: PlaceCreateSchema, db: Session = De
     place.longitude = round(place.longitude, 4)
 
     old_img = db_place.image_url
-    # rating / num_ratings are derived from user ratings, never set directly
+    # rating / num_ratings are derived (seed blended with real ratings)
     for k, v in place.model_dump(exclude={"category_ids", "rating", "num_ratings"}).items():
         setattr(db_place, k, v)
     if place.category_ids is not None:
         db_place.categories = db.query(Category).filter(Category.id.in_(place.category_ids)).all()
+    recalc_place_rating(db, db_place)   # re-blend seed with any real ratings
     db.commit()
     db.refresh(db_place)
     if old_img and old_img != db_place.image_url:

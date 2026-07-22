@@ -504,6 +504,13 @@ class _ExplorePageState extends State<ExplorePage>
     String? imageUrl;
     bool uploading = false;
     bool submitting = false;
+    bool isPaid = false;
+    bool is24Hours = false;
+    String? openTime; // "HH:MM"
+    String? closeTime; // "HH:MM"
+
+    String fmtTime(TimeOfDay t) =>
+        '${t.hour.toString().padLeft(2, '0')}:${t.minute.toString().padLeft(2, '0')}';
 
     InputDecoration dec(String hint) => InputDecoration(
           hintText: hint,
@@ -646,6 +653,131 @@ class _ExplorePageState extends State<ExplorePage>
                     }).toList(),
                   ),
                 ),
+                label('Entry cost'),
+                Row(
+                  children: [false, true].map((paid) {
+                    final selected = isPaid == paid;
+                    return Padding(
+                      padding: const EdgeInsets.only(right: 8),
+                      child: ChoiceChip(
+                        label: Text(paid ? 'Paid' : 'Free'),
+                        selected: selected,
+                        selectedColor:
+                            paid ? GoYo.amber : const Color(0xFF16A34A),
+                        backgroundColor: GoYo.bg,
+                        labelStyle: TextStyle(
+                          fontSize: 12,
+                          fontWeight: FontWeight.w700,
+                          color: selected ? Colors.white : GoYo.textMuted,
+                        ),
+                        onSelected: (_) => setSheet(() => isPaid = paid),
+                      ),
+                    );
+                  }).toList(),
+                ),
+                label('Opening hours (optional)'),
+                Row(
+                  children: [
+                    SizedBox(
+                      height: 26,
+                      width: 44,
+                      child: FittedBox(
+                        fit: BoxFit.fill,
+                        child: Switch(
+                          value: is24Hours,
+                          activeThumbColor: GoYo.teal,
+                          onChanged: (v) => setSheet(() => is24Hours = v),
+                        ),
+                      ),
+                    ),
+                    const SizedBox(width: 10),
+                    Text('Open 24 hours',
+                        style: TextStyle(
+                            fontSize: 13,
+                            fontWeight: FontWeight.w700,
+                            color: GoYo.ink)),
+                  ],
+                ),
+                if (!is24Hours) ...[
+                  const SizedBox(height: 8),
+                  Row(
+                    children: [
+                      Expanded(
+                        child: GestureDetector(
+                          onTap: () async {
+                            final picked = await showTimePicker(
+                                context: ctx, initialTime: TimeOfDay.now());
+                            if (picked != null) {
+                              setSheet(() => openTime = fmtTime(picked));
+                            }
+                          },
+                          child: Container(
+                            padding: const EdgeInsets.symmetric(
+                                horizontal: 12, vertical: 13),
+                            decoration: BoxDecoration(
+                              color: GoYo.bg,
+                              borderRadius: BorderRadius.circular(12),
+                            ),
+                            child: Row(
+                              children: [
+                                Icon(Icons.schedule_rounded,
+                                    size: 16, color: GoYo.textMuted),
+                                const SizedBox(width: 8),
+                                Text(
+                                  openTime ?? 'Opens',
+                                  style: TextStyle(
+                                    fontSize: 13.5,
+                                    fontWeight: FontWeight.w600,
+                                    color: openTime == null
+                                        ? GoYo.textMuted
+                                        : GoYo.ink,
+                                  ),
+                                ),
+                              ],
+                            ),
+                          ),
+                        ),
+                      ),
+                      const SizedBox(width: 10),
+                      Expanded(
+                        child: GestureDetector(
+                          onTap: () async {
+                            final picked = await showTimePicker(
+                                context: ctx, initialTime: TimeOfDay.now());
+                            if (picked != null) {
+                              setSheet(() => closeTime = fmtTime(picked));
+                            }
+                          },
+                          child: Container(
+                            padding: const EdgeInsets.symmetric(
+                                horizontal: 12, vertical: 13),
+                            decoration: BoxDecoration(
+                              color: GoYo.bg,
+                              borderRadius: BorderRadius.circular(12),
+                            ),
+                            child: Row(
+                              children: [
+                                Icon(Icons.schedule_rounded,
+                                    size: 16, color: GoYo.textMuted),
+                                const SizedBox(width: 8),
+                                Text(
+                                  closeTime ?? 'Closes',
+                                  style: TextStyle(
+                                    fontSize: 13.5,
+                                    fontWeight: FontWeight.w600,
+                                    color: closeTime == null
+                                        ? GoYo.textMuted
+                                        : GoYo.ink,
+                                  ),
+                                ),
+                              ],
+                            ),
+                          ),
+                        ),
+                      ),
+                    ],
+                  ),
+                ],
                 label('Description'),
                 TextField(
                   controller: descCtrl,
@@ -773,6 +905,10 @@ class _ExplorePageState extends State<ExplorePage>
                                   categoryId: categoryId,
                                   description: descCtrl.text.trim(),
                                   imageUrl: imageUrl,
+                                  isPaid: isPaid,
+                                  is24Hours: is24Hours,
+                                  openingTime: is24Hours ? null : openTime,
+                                  closingTime: is24Hours ? null : closeTime,
                                 );
                               },
                         style: FilledButton.styleFrom(
@@ -803,6 +939,10 @@ class _ExplorePageState extends State<ExplorePage>
     int? categoryId,
     String? description,
     String? imageUrl,
+    bool isPaid = false,
+    bool is24Hours = false,
+    String? openingTime,
+    String? closingTime,
   }) async {
     try {
       final response = await http.post(
@@ -816,6 +956,12 @@ class _ExplorePageState extends State<ExplorePage>
           if (description != null && description.isNotEmpty)
             'description': description,
           if (imageUrl != null && imageUrl.isNotEmpty) 'image_url': imageUrl,
+          'is_paid': isPaid,
+          'is_24_hours': is24Hours,
+          if (openingTime != null && openingTime.isNotEmpty)
+            'opening_time': openingTime,
+          if (closingTime != null && closingTime.isNotEmpty)
+            'closing_time': closingTime,
           'created_by': _currentUserEmail,
         }),
       );

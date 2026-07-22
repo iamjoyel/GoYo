@@ -53,6 +53,12 @@ class PlaceModel {
   /// badge on the spot sheet.
   final bool isPaid;
 
+  /// Opening hours (all optional). [openingTime]/[closingTime] are "HH:MM"
+  /// 24-hour strings; [is24Hours] overrides them with "Open 24 hours".
+  final String? openingTime;
+  final String? closingTime;
+  final bool is24Hours;
+
   PlaceModel({
     required this.id,
     required this.latitude,
@@ -65,9 +71,24 @@ class PlaceModel {
     this.categories,
     this.status = 'approved',
     this.isPaid = false,
+    this.openingTime,
+    this.closingTime,
+    this.is24Hours = false,
   });
 
   bool get isPending => status == 'pending';
+
+  /// The human-readable opening-hours line for the spot sheet, or null when
+  /// no hours are set (so the row can be hidden entirely).
+  String? get hoursLabel {
+    if (is24Hours) return 'Open 24 hours';
+    final o = openingTime?.trim() ?? '';
+    final c = closingTime?.trim() ?? '';
+    if (o.isNotEmpty && c.isNotEmpty) return '$o – $c';
+    if (o.isNotEmpty) return 'Opens $o';
+    if (c.isNotEmpty) return 'Closes $c';
+    return null;
+  }
 
   factory PlaceModel.fromJson(Map<String, dynamic> json) {
     return PlaceModel(
@@ -84,6 +105,9 @@ class PlaceModel {
           : null,
       status: json['status'] ?? 'approved',
       isPaid: json['is_paid'] ?? false,
+      openingTime: json['opening_time'],
+      closingTime: json['closing_time'],
+      is24Hours: json['is_24_hours'] ?? false,
     );
   }
 
@@ -98,6 +122,9 @@ class PlaceModel {
       'rating': rating,
       'num_ratings': numRatings,
       'is_paid': isPaid,
+      'opening_time': openingTime,
+      'closing_time': closingTime,
+      'is_24_hours': is24Hours,
       'categories': categories?.map((c) => c.toJson()).toList(),
     };
   }

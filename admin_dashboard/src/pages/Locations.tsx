@@ -15,8 +15,14 @@ interface PlaceForm {
   description?: string | null;
   image_url?: string | null;
   is_paid: boolean;
+  opening_time: string;
+  closing_time: string;
+  is_24_hours: boolean;
+  // Optional admin seed rating baseline (blended with real ratings).
+  seed_rating: string | number;
+  seed_count: string | number;
   category_ids: number[];
-  // Read-only: computed from user ratings on the backend.
+  // Read-only: computed (seed blended with user ratings) on the backend.
   rating?: number;
   num_ratings?: number;
 }
@@ -28,6 +34,11 @@ const EMPTY_FORM: PlaceForm = {
   description: '',
   image_url: '',
   is_paid: false,
+  opening_time: '',
+  closing_time: '',
+  is_24_hours: false,
+  seed_rating: '',
+  seed_count: '',
   category_ids: [],
 };
 
@@ -147,6 +158,11 @@ export function Locations() {
         description: place.description || '',
         image_url: place.image_url || '',
         is_paid: place.is_paid ?? false,
+        opening_time: place.opening_time || '',
+        closing_time: place.closing_time || '',
+        is_24_hours: place.is_24_hours ?? false,
+        seed_rating: place.seed_rating ? place.seed_rating : '',
+        seed_count: place.seed_count ? place.seed_count : '',
         category_ids: place.categories?.map(c => c.id) || [],
         rating: place.rating,
         num_ratings: place.num_ratings,
@@ -165,6 +181,11 @@ export function Locations() {
       description: placeForm.description || '',
       image_url: placeForm.image_url || '',
       is_paid: placeForm.is_paid,
+      is_24_hours: placeForm.is_24_hours,
+      opening_time: placeForm.is_24_hours ? null : (placeForm.opening_time || null),
+      closing_time: placeForm.is_24_hours ? null : (placeForm.closing_time || null),
+      seed_rating: String(placeForm.seed_rating).trim() ? parseFloat(String(placeForm.seed_rating)) : null,
+      seed_count: String(placeForm.seed_count).trim() ? parseInt(String(placeForm.seed_count)) : null,
       category_ids: placeForm.category_ids,
     };
 
@@ -458,25 +479,128 @@ export function Locations() {
           </div>
         )}
         <div className="field">
+          <label>Starting rating (optional)</label>
+          <div style={{ display: 'flex', gap: 8, alignItems: 'center', flexWrap: 'wrap' }}>
+            <input type="number" min="0" max="5" step="0.1" className="input" style={{ width: 90 }}
+              value={placeForm.seed_rating} placeholder="4.5"
+              onChange={e => setPlaceForm({ ...placeForm, seed_rating: e.target.value })} />
+            <span style={{ color: 'var(--muted)', fontSize: '0.82rem' }}>avg from</span>
+            <input type="number" min="0" step="1" className="input" style={{ width: 90 }}
+              value={placeForm.seed_count} placeholder="122"
+              onChange={e => setPlaceForm({ ...placeForm, seed_count: e.target.value })} />
+            <span style={{ color: 'var(--muted)', fontSize: '0.82rem' }}>people</span>
+          </div>
+          <span style={{ fontSize: '0.75rem', color: 'var(--muted)', marginTop: 4, display: 'block' }}>
+            A baseline average shown until real users rate. Leave blank for none — real
+            ratings then blend in and are the only thing that moves the average from here.
+          </span>
+        </div>
+        <div className="field">
           <label>Entry cost</label>
-          <div style={{ display: 'flex', gap: 8 }}>
-            {([['free', 'Free', false], ['paid', 'Paid', true]] as const).map(([key, label, paid]) => {
-              const active = placeForm.is_paid === paid;
-              return (
-                <button
-                  key={key}
-                  type="button"
-                  className={`btn ${active ? 'btn-primary' : 'btn-ghost'}`}
-                  style={{ flex: 1, justifyContent: 'center', ...(active && paid ? { background: 'var(--warning)', borderColor: 'var(--warning)' } : {}) }}
-                  onClick={() => setPlaceForm({ ...placeForm, is_paid: paid })}
-                >
-                  {label}
-                </button>
-              );
-            })}
+          <div style={{ display: 'flex', alignItems: 'center', gap: 12 }}>
+            <button
+              type="button"
+              role="switch"
+              aria-checked={placeForm.is_paid}
+              aria-label="Toggle paid entry"
+              onClick={() => setPlaceForm({ ...placeForm, is_paid: !placeForm.is_paid })}
+              style={{
+                position: 'relative',
+                width: 46,
+                height: 26,
+                flex: '0 0 auto',
+                padding: 0,
+                borderRadius: 999,
+                cursor: 'pointer',
+                border: '1px solid ' + (placeForm.is_paid ? 'var(--warning)' : 'var(--border-strong)'),
+                background: placeForm.is_paid ? 'var(--warning)' : 'var(--surface-3)',
+                transition: 'background 0.15s ease, border-color 0.15s ease',
+              }}
+            >
+              <span
+                style={{
+                  position: 'absolute',
+                  top: 2,
+                  left: placeForm.is_paid ? 22 : 2,
+                  width: 20,
+                  height: 20,
+                  borderRadius: '50%',
+                  background: '#fff',
+                  transition: 'left 0.15s ease',
+                }}
+              />
+            </button>
+            <span style={{ fontWeight: 600, color: placeForm.is_paid ? 'var(--warning)' : 'var(--muted)' }}>
+              {placeForm.is_paid ? 'Paid' : 'Free'}
+            </span>
           </div>
           <span style={{ fontSize: '0.75rem', color: 'var(--muted)', marginTop: 4, display: 'block' }}>
             Shown as a badge on the spot's popup in the app.
+          </span>
+        </div>
+        <div className="field">
+          <label>Opening hours <span style={{ color: 'var(--muted)', fontWeight: 400 }}>(optional)</span></label>
+          <div style={{ display: 'flex', alignItems: 'center', gap: 12, marginBottom: placeForm.is_24_hours ? 0 : 10 }}>
+            <button
+              type="button"
+              role="switch"
+              aria-checked={placeForm.is_24_hours}
+              aria-label="Toggle open 24 hours"
+              onClick={() => setPlaceForm({ ...placeForm, is_24_hours: !placeForm.is_24_hours })}
+              style={{
+                position: 'relative',
+                width: 46,
+                height: 26,
+                flex: '0 0 auto',
+                padding: 0,
+                borderRadius: 999,
+                cursor: 'pointer',
+                border: '1px solid ' + (placeForm.is_24_hours ? 'var(--accent)' : 'var(--border-strong)'),
+                background: placeForm.is_24_hours ? 'var(--accent)' : 'var(--surface-3)',
+                transition: 'background 0.15s ease, border-color 0.15s ease',
+              }}
+            >
+              <span
+                style={{
+                  position: 'absolute',
+                  top: 2,
+                  left: placeForm.is_24_hours ? 22 : 2,
+                  width: 20,
+                  height: 20,
+                  borderRadius: '50%',
+                  background: '#fff',
+                  transition: 'left 0.15s ease',
+                }}
+              />
+            </button>
+            <span style={{ fontWeight: 600, color: placeForm.is_24_hours ? 'var(--accent-hover)' : 'var(--muted)' }}>
+              Open 24 hours
+            </span>
+          </div>
+          {!placeForm.is_24_hours && (
+            <div style={{ display: 'flex', gap: 10 }}>
+              <div style={{ flex: 1 }}>
+                <span style={{ fontSize: '0.72rem', color: 'var(--muted)', display: 'block', marginBottom: 4 }}>Opens</span>
+                <input
+                  type="time"
+                  className="input"
+                  value={placeForm.opening_time}
+                  onChange={e => setPlaceForm({ ...placeForm, opening_time: e.target.value })}
+                />
+              </div>
+              <div style={{ flex: 1 }}>
+                <span style={{ fontSize: '0.72rem', color: 'var(--muted)', display: 'block', marginBottom: 4 }}>Closes</span>
+                <input
+                  type="time"
+                  className="input"
+                  value={placeForm.closing_time}
+                  onChange={e => setPlaceForm({ ...placeForm, closing_time: e.target.value })}
+                />
+              </div>
+            </div>
+          )}
+          <span style={{ fontSize: '0.75rem', color: 'var(--muted)', marginTop: 4, display: 'block' }}>
+            Shown on the spot's popup in the app. Leave blank to hide.
           </span>
         </div>
         <div className="field">

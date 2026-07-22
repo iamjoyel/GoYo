@@ -632,6 +632,30 @@ void showPlaceSheet(
                     ),
                   ],
                 ),
+                // ── Opening hours (hidden when the admin left them blank)
+                if (place.hoursLabel != null) ...[
+                  const SizedBox(height: 12),
+                  Row(
+                    children: [
+                      Icon(
+                        place.is24Hours
+                            ? Icons.access_time_filled_rounded
+                            : Icons.schedule_rounded,
+                        size: 17,
+                        color: GoYo.tealDark,
+                      ),
+                      const SizedBox(width: 7),
+                      Text(
+                        place.hoursLabel!,
+                        style: TextStyle(
+                          fontSize: 13.5,
+                          fontWeight: FontWeight.w700,
+                          color: GoYo.ink,
+                        ),
+                      ),
+                    ],
+                  ),
+                ],
                 if (place.description != null &&
                     place.description!.isNotEmpty) ...[
                   const SizedBox(height: 14),
