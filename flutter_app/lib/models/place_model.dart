@@ -49,6 +49,10 @@ class PlaceModel {
   /// visible only to the submitter), 'rejected' (hidden).
   final String status;
 
+  /// Entry cost, set by the admin: true = Paid, false = Free. Shown as a
+  /// badge on the spot sheet.
+  final bool isPaid;
+
   PlaceModel({
     required this.id,
     required this.latitude,
@@ -60,6 +64,7 @@ class PlaceModel {
     this.numRatings = 0,
     this.categories,
     this.status = 'approved',
+    this.isPaid = false,
   });
 
   bool get isPending => status == 'pending';
@@ -78,6 +83,7 @@ class PlaceModel {
           ? (json['categories'] as List).map((i) => CategoryModel.fromJson(i)).toList()
           : null,
       status: json['status'] ?? 'approved',
+      isPaid: json['is_paid'] ?? false,
     );
   }
 
@@ -91,6 +97,7 @@ class PlaceModel {
       'description': description,
       'rating': rating,
       'num_ratings': numRatings,
+      'is_paid': isPaid,
       'categories': categories?.map((c) => c.toJson()).toList(),
     };
   }

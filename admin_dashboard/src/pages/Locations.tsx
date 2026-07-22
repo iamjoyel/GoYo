@@ -14,6 +14,7 @@ interface PlaceForm {
   longitude: string | number;
   description?: string | null;
   image_url?: string | null;
+  is_paid: boolean;
   category_ids: number[];
   // Read-only: computed from user ratings on the backend.
   rating?: number;
@@ -26,6 +27,7 @@ const EMPTY_FORM: PlaceForm = {
   longitude: '',
   description: '',
   image_url: '',
+  is_paid: false,
   category_ids: [],
 };
 
@@ -144,6 +146,7 @@ export function Locations() {
         longitude: place.longitude,
         description: place.description || '',
         image_url: place.image_url || '',
+        is_paid: place.is_paid ?? false,
         category_ids: place.categories?.map(c => c.id) || [],
         rating: place.rating,
         num_ratings: place.num_ratings,
@@ -161,6 +164,7 @@ export function Locations() {
       longitude: parseFloat(String(placeForm.longitude)),
       description: placeForm.description || '',
       image_url: placeForm.image_url || '',
+      is_paid: placeForm.is_paid,
       category_ids: placeForm.category_ids,
     };
 
@@ -453,6 +457,28 @@ export function Locations() {
             </div>
           </div>
         )}
+        <div className="field">
+          <label>Entry cost</label>
+          <div style={{ display: 'flex', gap: 8 }}>
+            {([['free', 'Free', false], ['paid', 'Paid', true]] as const).map(([key, label, paid]) => {
+              const active = placeForm.is_paid === paid;
+              return (
+                <button
+                  key={key}
+                  type="button"
+                  className={`btn ${active ? 'btn-primary' : 'btn-ghost'}`}
+                  style={{ flex: 1, justifyContent: 'center', ...(active && paid ? { background: 'var(--warning)', borderColor: 'var(--warning)' } : {}) }}
+                  onClick={() => setPlaceForm({ ...placeForm, is_paid: paid })}
+                >
+                  {label}
+                </button>
+              );
+            })}
+          </div>
+          <span style={{ fontSize: '0.75rem', color: 'var(--muted)', marginTop: 4, display: 'block' }}>
+            Shown as a badge on the spot's popup in the app.
+          </span>
+        </div>
         <div className="field">
           <label>Categories</label>
           <select

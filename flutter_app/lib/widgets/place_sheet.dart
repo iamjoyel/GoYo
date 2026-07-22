@@ -416,6 +416,42 @@ void showPlaceSheet(
                                         ],
                                       ),
                                     ),
+                                  // Entry cost badge — Free or Paid.
+                                  Container(
+                                    margin: const EdgeInsets.only(bottom: 6),
+                                    padding: const EdgeInsets.symmetric(
+                                      horizontal: 9,
+                                      vertical: 4,
+                                    ),
+                                    decoration: BoxDecoration(
+                                      color: place.isPaid
+                                          ? GoYo.amber
+                                          : const Color(0xFF16A34A),
+                                      borderRadius: BorderRadius.circular(10),
+                                    ),
+                                    child: Row(
+                                      mainAxisSize: MainAxisSize.min,
+                                      children: [
+                                        Icon(
+                                          place.isPaid
+                                              ? Icons.payments_rounded
+                                              : Icons.money_off_rounded,
+                                          size: 12,
+                                          color: Colors.white,
+                                        ),
+                                        const SizedBox(width: 4),
+                                        Text(
+                                          place.isPaid ? 'Paid' : 'Free',
+                                          style: const TextStyle(
+                                            fontSize: 10.5,
+                                            fontWeight: FontWeight.w900,
+                                            color: Colors.white,
+                                            letterSpacing: 0.3,
+                                          ),
+                                        ),
+                                      ],
+                                    ),
+                                  ),
                                   Text(
                                     place.placeName,
                                     maxLines: 2,

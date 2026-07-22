@@ -455,6 +455,8 @@ class Place(Base):
     # ('rejected' → hidden, completion points no longer count).
     status = Column(String, default="approved")
     created_at = Column(String, nullable=True)
+    # Entry cost shown on the spot sheet: False = Free, True = Paid.
+    is_paid = Column(Boolean, default=False)
     categories = relationship("Category", secondary=place_categories, backref="places")
     __table_args__ = (UniqueConstraint('latitude', 'longitude', name='_lat_lon_uc'),)
 
@@ -542,6 +544,8 @@ with engine.connect() as _conn:
             _conn.execute(text("ALTER TABLE places ADD COLUMN status VARCHAR DEFAULT 'approved'"))
         if "created_at" not in _pcols:
             _conn.execute(text("ALTER TABLE places ADD COLUMN created_at VARCHAR"))
+        if "is_paid" not in _pcols:
+            _conn.execute(text("ALTER TABLE places ADD COLUMN is_paid BOOLEAN DEFAULT 0"))
         # Highlights link to a spot on the map.
         _hcols = [r[1] for r in _conn.execute(text("PRAGMA table_info(highlights)"))]
         if "place_id" not in _hcols:
@@ -1005,6 +1009,7 @@ class PlaceSchema(BaseModel):
     status: Optional[str] = "approved"
     created_by: Optional[str] = None
     rejection_reason: Optional[str] = None
+    is_paid: Optional[bool] = False
     categories: List[CategorySchema] = []
     class Config:
         from_attributes = True
@@ -1017,6 +1022,7 @@ class PlaceCreateSchema(BaseModel):
     description: Optional[str] = None
     rating: Optional[float] = 0.0
     num_ratings: Optional[int] = 0
+    is_paid: bool = False
     category_ids: List[int] = []
     created_by: Optional[str] = None  # contributor email (app users)
 
@@ -2339,6 +2345,7 @@ def search_places_in_area(location: str, unit: str = "mi", db: Session = Depends
                 "description": p.description,
                 "rating": p.rating or 0.0,
                 "num_ratings": p.num_ratings or 0,
+                "is_paid": bool(p.is_paid),
                 "categories": [
                     {"id": c.id, "name": c.name, "icon_name": c.icon_name}
                     for c in p.categories

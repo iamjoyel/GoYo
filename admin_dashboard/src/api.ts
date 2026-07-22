@@ -95,6 +95,7 @@ export interface Place {
   status?: 'approved' | 'pending' | 'rejected';
   rejection_reason?: string | null;
   created_by?: string | null;
+  is_paid?: boolean;
   categories: Category[];
 }
 
@@ -104,6 +105,7 @@ export interface PlacePayload {
   longitude: number;
   description?: string | null;
   image_url?: string | null;
+  is_paid: boolean;
   category_ids: number[];
 }
 
