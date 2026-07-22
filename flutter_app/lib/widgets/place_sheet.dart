@@ -11,6 +11,7 @@ import '../api_config.dart';
 import '../app_theme.dart';
 import '../models/place_model.dart';
 import '../services/app_sync.dart';
+import '../services/offline_visit_queue.dart';
 import '../services/secure_http.dart' as http;
 import 'celebration_overlay.dart';
 import 'slide_to_complete.dart';
@@ -196,10 +197,28 @@ class PlaceSheetDeps {
           } else {
             snack(detail.isNotEmpty ? detail : 'Could not complete this spot');
           }
+          return null;
         } catch (_) {
-          snack('Network error — please try again');
+          // No network (hill top, dead zone): store-and-forward. GPS came
+          // from satellites, the geofence is the cached place — evaluate
+          // locally, queue the timestamped claim, sync when back online.
+          final offline = await OfflineVisitQueue.instance.handleOffline(
+              place: place, email: userEmail, pos: pos);
+          final status = offline['status'];
+          if (status == 'queued_offline') {
+            onChanged?.call();
+            return offline; // sheet shows the offline confirmation
+          }
+          if (status == 'too_far' && context.mounted) {
+            await showStandCloserPopup(
+              context,
+              distanceLine: 'You are ${offline['distance_m']} m away.',
+            );
+          } else if (status == 'weak_gps') {
+            snack('GPS signal too weak — move to open sky and retry');
+          }
+          return null;
         }
-        return null;
       },
       toggleSave: (placeId, shouldUnsave) async {
         if (userEmail.isEmpty) return;
@@ -699,6 +718,16 @@ void showPlaceSheet(
                               if (!ctx.mounted) return false;
                               setSheetState(() => claiming = false);
                               if (result == null) return false;
+                              if (result['status'] == 'queued_offline') {
+                                // Verified offline against the cached
+                                // geofence with satellite GPS; XP arrives
+                                // when the queued claim syncs.
+                                setSheetState(() {});
+                                deps.showSnack(
+                                    'Spot completed offline! Your XP will '
+                                    'be added when you\'re back online.');
+                                return true;
+                              }
                               final newLevel =
                                   (result['level'] ?? prevLevel) as int;
                               setSheetState(() {});

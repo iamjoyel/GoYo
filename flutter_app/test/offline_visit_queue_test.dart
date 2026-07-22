@@ -1,0 +1,92 @@
+import 'package:flutter_test/flutter_test.dart';
+import 'package:geolocator/geolocator.dart';
+import 'package:shared_preferences/shared_preferences.dart';
+
+import 'package:flutter_app/models/place_model.dart';
+import 'package:flutter_app/services/offline_visit_queue.dart';
+
+Position _pos(double lat, double lon, {double accuracy = 10}) => Position(
+      latitude: lat,
+      longitude: lon,
+      timestamp: DateTime.now(),
+      accuracy: accuracy,
+      altitude: 0,
+      altitudeAccuracy: 0,
+      heading: 0,
+      headingAccuracy: 0,
+      speed: 0,
+      speedAccuracy: 0,
+    );
+
+PlaceModel _place(int id, double lat, double lon, {List<String>? cats}) =>
+    PlaceModel(
+      id: id,
+      latitude: lat,
+      longitude: lon,
+      placeName: 'Spot $id',
+      categories: [
+        for (final (i, name) in (cats ?? const <String>[]).indexed)
+          CategoryModel(id: i + 1, name: name, iconName: name.toLowerCase()),
+      ],
+    );
+
+void main() {
+  TestWidgetsFlutterBinding.ensureInitialized();
+
+  setUp(() {
+    SharedPreferences.setMockInitialValues({});
+  });
+
+  test('completion radius mirrors the server rings', () {
+    expect(OfflineVisitQueue.completionRadiusM(_place(1, 0, 0)), 150);
+    expect(
+        OfflineVisitQueue.completionRadiusM(
+            _place(2, 0, 0, cats: ['Mountain'])),
+        200);
+    expect(
+        OfflineVisitQueue.completionRadiusM(_place(3, 0, 0, cats: ['Cafe'])),
+        150);
+  });
+
+  test('within the geofence: claim is queued with a timestamp', () async {
+    final q = OfflineVisitQueue.instance;
+    // ~100 m north of the target — inside the 150 m ring.
+    final res = await q.handleOffline(
+      place: _place(42, 51.5000, -0.1200),
+      email: 't@t.com',
+      pos: _pos(51.5009, -0.1200),
+    );
+    expect(res['status'], 'queued_offline');
+    expect(q.pendingPlaceIds, contains(42));
+
+    // Duplicate slide while still offline: no double entry.
+    final res2 = await q.handleOffline(
+      place: _place(42, 51.5000, -0.1200),
+      email: 't@t.com',
+      pos: _pos(51.5009, -0.1200),
+    );
+    expect(res2['status'], 'queued_offline');
+    expect(res2['queued'], 1);
+  });
+
+  test('outside the geofence: rejected with the live distance', () async {
+    // ~1.1 km away — far outside the ring.
+    final res = await OfflineVisitQueue.instance.handleOffline(
+      place: _place(7, 51.5000, -0.1200),
+      email: 't@t.com',
+      pos: _pos(51.5100, -0.1200),
+    );
+    expect(res['status'], 'too_far');
+    expect(res['distance_m'], greaterThan(1000));
+    expect(OfflineVisitQueue.instance.pendingPlaceIds, isNot(contains(7)));
+  });
+
+  test('weak GPS fix cannot fake presence', () async {
+    final res = await OfflineVisitQueue.instance.handleOffline(
+      place: _place(9, 51.5000, -0.1200),
+      email: 't@t.com',
+      pos: _pos(51.5000, -0.1200, accuracy: 400),
+    );
+    expect(res['status'], 'weak_gps');
+  });
+}

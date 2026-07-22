@@ -1,6 +1,7 @@
 import 'package:flutter/foundation.dart';
 
 import 'coin_vault.dart';
+import 'offline_visit_queue.dart';
 
 /// App-wide live-update signals.
 ///
@@ -85,7 +86,10 @@ class ProgressSync extends ChangeNotifier {
     if (ids is List) {
       completedPlaceIds
         ..clear()
-        ..addAll(ids.cast<int>());
+        ..addAll(ids.cast<int>())
+        // Spots completed offline and still awaiting sync stay marked —
+        // a server refresh must not un-tick them.
+        ..addAll(OfflineVisitQueue.instance.pendingPlaceIds);
     }
     // The opaque coin vault (if present) is hashed and stored on-device;
     // the balance itself is never exposed to the app.
@@ -96,6 +100,9 @@ class ProgressSync extends ChangeNotifier {
     hasData = true;
     notifyListeners();
   }
+
+  /// Public poke for out-of-band changes (offline queue marks/unmarks).
+  void notify() => notifyListeners();
 
   /// Reset on logout so the next account starts clean.
   void clear() {

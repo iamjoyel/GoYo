@@ -23,7 +23,7 @@ from collections import Counter, deque
 import urllib.request
 import urllib.parse
 import json as pyjson
-from datetime import datetime, timedelta
+from datetime import datetime, timedelta, timezone as dt_timezone
 import jwt
 from google.oauth2 import id_token
 from google.auth.transport import requests as google_requests
@@ -2887,6 +2887,10 @@ class VisitClaimSchema(BaseModel):
     lat: float          # raw client coordinates — server decides everything else
     lon: float
     accuracy_m: Optional[float] = None
+    # Store-and-forward: when a claim was validated offline (hill top, no
+    # signal) and synced later, this is the ISO UTC time the user was
+    # actually AT the spot. Clamped server-side; absent = claimed live.
+    captured_at: Optional[str] = None
 
 @app.post("/api/app/places/{place_id}/visit")
 def claim_place_visit(place_id: int, claim: VisitClaimSchema, db: Session = Depends(get_db)):
@@ -2916,8 +2920,24 @@ def claim_place_visit(place_id: int, claim: VisitClaimSchema, db: Session = Depe
             detail=f"You are {int(dist_m)} m away — get within {int(radius)} m to complete this spot",
         )
 
-    # 2. Anti-cheat: impossible travel since the user's previous claim.
+    # 2. Effective visit time. Offline (store-and-forward) claims carry the
+    # moment the user actually stood at the spot; clamp it to a sane window
+    # (no future stamps, max 7 days old) or fall back to "now".
     now = datetime.utcnow()
+    visit_time = now
+    if claim.captured_at:
+        try:
+            t = datetime.fromisoformat(claim.captured_at.replace("Z", "+00:00"))
+            if t.tzinfo is not None:
+                t = t.astimezone(dt_timezone.utc).replace(tzinfo=None)
+            if now - timedelta(days=7) <= t <= now + timedelta(minutes=5):
+                visit_time = t
+        except (ValueError, TypeError):
+            pass  # bad stamp: treat as a live claim
+
+    # 3. Anti-cheat: impossible travel between this and the previous claim.
+    # abs() so late-synced offline claims that arrive out of order are
+    # compared by real elapsed time, not sync order.
     last = (
         db.query(PlaceVisit)
         .filter(PlaceVisit.user_email == email)
@@ -2927,7 +2947,7 @@ def claim_place_visit(place_id: int, claim: VisitClaimSchema, db: Session = Depe
     if last and last.visited_at:
         try:
             last_time = datetime.fromisoformat(last.visited_at)
-            hours = max((now - last_time).total_seconds(), 1.0) / 3600.0
+            hours = max(abs((visit_time - last_time).total_seconds()), 1.0) / 3600.0
             travel_km = calculate_haversine_km(last.lat, last.lon, claim.lat, claim.lon)
             if travel_km / hours > MAX_TRAVEL_SPEED_KMH:
                 raise HTTPException(
@@ -2941,7 +2961,7 @@ def claim_place_visit(place_id: int, claim: VisitClaimSchema, db: Session = Depe
     db.add(PlaceVisit(
         user_email=email,
         place_id=place_id,
-        visited_at=now.isoformat(),
+        visited_at=visit_time.isoformat(),
         lat=claim.lat,
         lon=claim.lon,
         points_awarded=points,

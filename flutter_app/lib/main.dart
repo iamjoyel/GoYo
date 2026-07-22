@@ -14,12 +14,16 @@ import 'connect_page.dart';
 import 'models/itinerary_state.dart';
 import 'services/app_sync.dart';
 import 'services/auth_service.dart';
+import 'services/offline_visit_queue.dart';
 import 'services/proximity_alert_service.dart';
 import 'services/settings_service.dart';
 
 void main() async {
   WidgetsFlutterBinding.ensureInitialized();
   await ThemeController.instance.load();
+  // Store-and-forward worker: syncs offline spot completions the moment
+  // connectivity returns (and retries on a slow fallback tick).
+  OfflineVisitQueue.instance.init();
   runApp(const GoYoApp());
 }
 

@@ -15,6 +15,7 @@ import 'models/place_model.dart';
 import 'services/api_cache.dart';
 import 'services/app_sync.dart';
 import 'services/guest_store.dart';
+import 'services/offline_visit_queue.dart';
 import 'widgets/place_sheet.dart';
 import 'widgets/slide_to_complete.dart' show showStandCloserPopup;
 
@@ -1121,7 +1122,22 @@ class _ExplorePageState extends State<ExplorePage>
         _showSnack(detail.isNotEmpty ? detail : 'Could not complete this spot');
       }
     } catch (e) {
-      _showSnack('Network error — try again');
+      // No network (hill top, dead zone): store-and-forward. The GPS fix
+      // came from satellites; evaluate the cached geofence locally, queue
+      // the timestamped claim, and sync automatically when back online.
+      final offline = await OfflineVisitQueue.instance.handleOffline(
+          place: place, email: _currentUserEmail, pos: pos);
+      final status = offline['status'];
+      if (status == 'queued_offline') {
+        setState(() => _completedPlaceIds.add(place.id));
+        return offline; // sheet shows the offline confirmation
+      }
+      if (status == 'too_far' && mounted) {
+        await showStandCloserPopup(context,
+            distanceLine: 'You are ${offline['distance_m']} m away.');
+      } else if (status == 'weak_gps') {
+        _showSnack('GPS signal too weak — move to open sky and retry');
+      }
     }
     return null;
   }
