@@ -237,9 +237,14 @@ export const api = {
   reviewPlace: (id: number, status: 'approved' | 'rejected' | 'pending', rejection_reason?: string) =>
     axios.put<Place>(`${ADMIN}/places/${id}/status`, { status, rejection_reason }).then(res => res.data),
   deletePlace: (id: number) => axios.delete(`${ADMIN}/places/${id}`).then(res => res.data),
-  getCategories: () => axios.get<Category[]>(`${API_ORIGIN}/api/app/categories`).then(res => res.data),
-  updateCategory: (id: number, data: { default_spending_minutes?: number; points?: number }) =>
+  // Admin-only, uncached — the panel edits categories and must see them fresh.
+  getCategories: () => axios.get<Category[]>(`${ADMIN}/categories`).then(res => res.data),
+  createCategory: (data: { name: string; icon_name?: string; default_spending_minutes?: number; points?: number }) =>
+    axios.post<Category>(`${ADMIN}/categories`, data).then(res => res.data),
+  updateCategory: (id: number, data: { name?: string; icon_name?: string; default_spending_minutes?: number; points?: number }) =>
     axios.put<Category>(`${ADMIN}/categories/${id}`, data).then(res => res.data),
+  deleteCategory: (id: number) =>
+    axios.delete<{ status: string; unlinked_places: number }>(`${ADMIN}/categories/${id}`).then(res => res.data),
 
   // Uploads
   uploadImage: (file: File) => {

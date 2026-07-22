@@ -2951,20 +2951,75 @@ def unsave_user_place(email: str, place_id: int, db: Session = Depends(get_db)):
 
 @app.get("/api/app/categories", response_model=List[CategorySchema])
 def get_categories(response: Response, db: Session = Depends(get_db)):
-    # Categories rarely change — let clients keep them for 5 minutes.
+    # Categories rarely change — let app clients keep them for 5 minutes.
     response.headers["Cache-Control"] = "public, max-age=300"
     return db.query(Category).all()
 
+@app.get("/api/admin/categories", response_model=List[CategorySchema])
+def get_admin_categories(response: Response, db: Session = Depends(get_db)):
+    # The admin panel must always see the current list (it edits it), so no
+    # caching here — unlike the public /api/app/categories endpoint.
+    response.headers["Cache-Control"] = "no-store"
+    return db.query(Category).order_by(Category.id).all()
+
 class CategoryUpdateSchema(BaseModel):
+    name: Optional[str] = None
+    icon_name: Optional[str] = None
     default_spending_minutes: Optional[int] = None
     points: Optional[int] = None
 
+class CategoryCreateSchema(BaseModel):
+    name: str
+    icon_name: Optional[str] = None
+    default_spending_minutes: int = 60
+    points: int = 10
+
+def _clean_category_name(raw: str) -> str:
+    name = sanitize_text(raw or "").strip()
+    if not (1 <= len(name) <= 40):
+        raise HTTPException(status_code=400, detail="Category name must be 1–40 characters")
+    return name
+
+@app.post("/api/admin/categories", response_model=CategorySchema)
+def create_category(data: CategoryCreateSchema,
+                    actor: str = Depends(admin_actor),
+                    db: Session = Depends(get_db)):
+    name = _clean_category_name(data.name)
+    if db.query(Category).filter(func.lower(Category.name) == name.lower()).first():
+        raise HTTPException(status_code=400, detail="A category with that name already exists")
+    if data.points < 0 or data.default_spending_minutes < 0:
+        raise HTTPException(status_code=400, detail="Points and minutes cannot be negative")
+    icon = sanitize_text(data.icon_name or "").strip() or name.lower().replace(" ", "_")
+    cat = Category(name=name, icon_name=icon,
+                   default_spending_minutes=data.default_spending_minutes,
+                   points=data.points)
+    db.add(cat)
+    db.commit()
+    db.refresh(cat)
+    _invalidate_places_cache()
+    _audit(actor, "category_create", target=name)
+    return cat
+
 @app.put("/api/admin/categories/{category_id}", response_model=CategorySchema)
-def update_category(category_id: int, data: CategoryUpdateSchema, db: Session = Depends(get_db)):
+def update_category(category_id: int, data: CategoryUpdateSchema,
+                    actor: str = Depends(admin_actor),
+                    db: Session = Depends(get_db)):
     cat = db.query(Category).filter(Category.id == category_id).first()
     if not cat:
         raise HTTPException(status_code=404, detail="Category not found")
+    if data.name is not None:
+        new_name = _clean_category_name(data.name)
+        clash = (db.query(Category)
+                 .filter(func.lower(Category.name) == new_name.lower(),
+                         Category.id != category_id).first())
+        if clash:
+            raise HTTPException(status_code=400, detail="Another category already uses that name")
+        cat.name = new_name
+    if data.icon_name is not None:
+        cat.icon_name = sanitize_text(data.icon_name).strip() or cat.icon_name
     if data.default_spending_minutes is not None:
+        if data.default_spending_minutes < 0:
+            raise HTTPException(status_code=400, detail="Minutes cannot be negative")
         cat.default_spending_minutes = data.default_spending_minutes
     if data.points is not None:
         if data.points < 0:
@@ -2973,7 +3028,29 @@ def update_category(category_id: int, data: CategoryUpdateSchema, db: Session = 
     db.commit()
     db.refresh(cat)
     _invalidate_places_cache()   # categories are embedded in place payloads
+    _audit(actor, "category_update", target=cat.name)
     return cat
+
+@app.delete("/api/admin/categories/{category_id}")
+def delete_category(category_id: int, actor: str = Depends(admin_actor),
+                    db: Session = Depends(get_db)):
+    cat = db.query(Category).filter(Category.id == category_id).first()
+    if not cat:
+        raise HTTPException(status_code=404, detail="Category not found")
+    # Unlink from every place first (SQLite has no cascade on the M2M table),
+    # so no place is left pointing at a category that no longer exists.
+    used_by = db.execute(
+        text("SELECT COUNT(*) FROM place_categories WHERE category_id=:cid"),
+        {"cid": category_id}).scalar() or 0
+    db.execute(text("DELETE FROM place_categories WHERE category_id=:cid"),
+               {"cid": category_id})
+    name = cat.name
+    db.delete(cat)
+    db.commit()
+    _invalidate_places_cache()
+    _audit(actor, "category_delete", target=name,
+           detail=f"unlinked from {used_by} place(s)", severity="warning")
+    return {"status": "success", "unlinked_places": used_by}
 
 @app.get("/api/admin/places", response_model=List[PlaceSchema])
 def get_admin_places(db: Session = Depends(get_db)):

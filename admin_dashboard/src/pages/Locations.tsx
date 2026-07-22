@@ -42,7 +42,10 @@ export function Locations() {
   const [saving, setSaving] = useState(false);
 
   const [catModal, setCatModal] = useState(false);
-  const [catEditing, setCatEditing] = useState<Record<number, { minutes: number; points: number }>>({});
+  const [catEditing, setCatEditing] = useState<Record<number, { name: string; minutes: number; points: number }>>({});
+  const [newCat, setNewCat] = useState({ name: '', icon_name: '', minutes: 60, points: 10 });
+  const [catBusy, setCatBusy] = useState(false);
+  const [catConfirmDel, setCatConfirmDel] = useState<number | null>(null);
 
   const [deleteTarget, setDeleteTarget] = useState<Place | null>(null);
 
@@ -195,17 +198,59 @@ export function Locations() {
       });
   };
 
-  const saveCategoryTimes = () => {
-    const updates = Object.entries(catEditing).map(([id, v]) =>
-      api.updateCategory(parseInt(id), { default_spending_minutes: v.minutes, points: v.points })
-    );
-    Promise.all(updates)
+  const openCategoryManager = () => {
+    const initial: Record<number, { name: string; minutes: number; points: number }> = {};
+    categories.forEach(c => {
+      initial[c.id] = { name: c.name, minutes: c.default_spending_minutes ?? 60, points: c.points ?? 10 };
+    });
+    setCatEditing(initial);
+    setNewCat({ name: '', icon_name: '', minutes: 60, points: 10 });
+    setCatConfirmDel(null);
+    setCatModal(true);
+  };
+
+  const addCategory = () => {
+    const name = newCat.name.trim();
+    if (!name) { toast.error('Enter a category name'); return; }
+    setCatBusy(true);
+    api.createCategory({
+      name,
+      icon_name: newCat.icon_name.trim() || undefined,
+      default_spending_minutes: newCat.minutes,
+      points: newCat.points,
+    })
       .then(() => {
-        toast.success('Category settings updated');
-        setCatModal(false);
+        toast.success(`Category "${name}" added`);
+        setNewCat({ name: '', icon_name: '', minutes: 60, points: 10 });
         fetchCategories();
       })
-      .catch(err => toast.error(errorMessage(err, 'Error updating categories')));
+      .catch(err => toast.error(errorMessage(err, 'Could not add category')))
+      .finally(() => setCatBusy(false));
+  };
+
+  const saveCategory = (id: number) => {
+    const v = catEditing[id];
+    if (!v || !v.name.trim()) { toast.error('Category name is required'); return; }
+    setCatBusy(true);
+    api.updateCategory(id, { name: v.name.trim(), default_spending_minutes: v.minutes, points: v.points })
+      .then(() => { toast.success('Category saved'); fetchCategories(); })
+      .catch(err => toast.error(errorMessage(err, 'Could not save category')))
+      .finally(() => setCatBusy(false));
+  };
+
+  const removeCategory = (id: number) => {
+    setCatBusy(true);
+    api.deleteCategory(id)
+      .then(res => {
+        toast.success(res.unlinked_places > 0
+          ? `Category deleted (removed from ${res.unlinked_places} place${res.unlinked_places === 1 ? '' : 's'})`
+          : 'Category deleted');
+        setCatConfirmDel(null);
+        fetchCategories();
+        fetchPlaces();
+      })
+      .catch(err => toast.error(errorMessage(err, 'Could not delete category')))
+      .finally(() => setCatBusy(false));
   };
 
   return (
@@ -216,18 +261,8 @@ export function Locations() {
           <p>Manage the places, coordinates, and categories shown on the explorer map.</p>
         </div>
         <div className="page-actions">
-          <button
-            className="btn btn-ghost"
-            onClick={() => {
-              const initial: Record<number, { minutes: number; points: number }> = {};
-              categories.forEach(c => {
-                initial[c.id] = { minutes: c.default_spending_minutes ?? 60, points: c.points ?? 10 };
-              });
-              setCatEditing(initial);
-              setCatModal(true);
-            }}
-          >
-            <Clock size={16} /> Category settings
+          <button className="btn btn-ghost" onClick={openCategoryManager}>
+            <Clock size={16} /> Manage categories
           </button>
           <button className="btn btn-primary" onClick={() => openPlace()}>
             <Plus size={16} /> Add location
@@ -471,72 +506,83 @@ export function Locations() {
         </div>
       </Modal>
 
-      {/* Category settings modal: visit duration + completion XP */}
+      {/* Category manager: add / rename / retime / delete */}
       <Modal
         isOpen={catModal}
         onClose={() => setCatModal(false)}
-        title="Category settings"
-        footer={
-          <>
-            <button className="btn btn-ghost" onClick={() => setCatModal(false)}>Cancel</button>
-            <button className="btn btn-primary" onClick={saveCategoryTimes}>Save settings</button>
-          </>
-        }
+        title="Manage categories"
+        footer={<button className="btn btn-ghost" onClick={() => setCatModal(false)}>Done</button>}
       >
-        <p style={{ fontSize: '0.85rem', marginBottom: 16 }}>
-          Per category: the default visit time (used by the itinerary builder) and the XP
-          awarded when a traveler completes a location of that category.
+        <p style={{ fontSize: '0.85rem', marginBottom: 14, marginTop: 0, color: 'var(--muted)' }}>
+          Categories tag places on the map. Each has a default visit time (used by the
+          itinerary builder) and the XP a traveller earns for completing a place of that type.
         </p>
-        <div style={{ maxHeight: 340, overflowY: 'auto', display: 'flex', flexDirection: 'column', gap: 8 }}>
-          {categories.map(cat => (
-            <div
-              key={cat.id}
-              style={{
-                display: 'flex',
-                justifyContent: 'space-between',
-                alignItems: 'center',
-                padding: '8px 12px',
-                background: 'var(--surface-3)',
-                borderRadius: 'var(--radius-sm)',
-              }}
-            >
-              <span style={{ fontWeight: 600, fontSize: '0.875rem' }}>{cat.name}</span>
-              <div style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
-                <input
-                  type="number"
-                  min="0"
-                  step="5"
-                  className="input"
-                  style={{ width: 74, textAlign: 'center', padding: '6px 8px' }}
-                  value={catEditing[cat.id]?.minutes ?? cat.default_spending_minutes ?? 60}
-                  onChange={e => setCatEditing({
-                    ...catEditing,
-                    [cat.id]: {
-                      minutes: parseInt(e.target.value) || 0,
-                      points: catEditing[cat.id]?.points ?? cat.points ?? 10,
-                    },
-                  })}
-                />
-                <span style={{ fontSize: '0.78rem', color: 'var(--muted)' }}>min</span>
-                <input
-                  type="number"
-                  min="0"
-                  step="5"
-                  className="input"
-                  style={{ width: 74, textAlign: 'center', padding: '6px 8px' }}
-                  value={catEditing[cat.id]?.points ?? cat.points ?? 10}
-                  onChange={e => setCatEditing({
-                    ...catEditing,
-                    [cat.id]: {
-                      minutes: catEditing[cat.id]?.minutes ?? cat.default_spending_minutes ?? 60,
-                      points: parseInt(e.target.value) || 0,
-                    },
-                  })}
-                />
-                <span style={{ fontSize: '0.78rem', color: 'var(--warning)', fontWeight: 600 }}>XP</span>
+
+        {/* Add new */}
+        <div style={{ padding: 12, background: 'var(--surface-3)', borderRadius: 'var(--radius-sm)', marginBottom: 16 }}>
+          <div style={{ fontWeight: 700, fontSize: '0.8rem', marginBottom: 8 }}>Add a category</div>
+          <div style={{ display: 'grid', gridTemplateColumns: '1fr 70px 70px auto', gap: 8, alignItems: 'center' }}>
+            <input className="input" placeholder="Name (e.g. Museum)" value={newCat.name}
+              style={{ padding: '7px 10px' }}
+              onChange={e => setNewCat({ ...newCat, name: e.target.value })}
+              onKeyDown={e => { if (e.key === 'Enter' && !catBusy) addCategory(); }} />
+            <input className="input" type="number" min="0" step="5" title="Default visit minutes"
+              style={{ width: 70, textAlign: 'center', padding: '7px 6px' }}
+              value={newCat.minutes} onChange={e => setNewCat({ ...newCat, minutes: parseInt(e.target.value) || 0 })} />
+            <input className="input" type="number" min="0" step="5" title="XP awarded"
+              style={{ width: 70, textAlign: 'center', padding: '7px 6px' }}
+              value={newCat.points} onChange={e => setNewCat({ ...newCat, points: parseInt(e.target.value) || 0 })} />
+            <button className="btn btn-primary" onClick={addCategory} disabled={catBusy || !newCat.name.trim()}>
+              <Plus size={15} /> Add
+            </button>
+          </div>
+          <div style={{ display: 'flex', gap: 6, fontSize: '0.7rem', color: 'var(--muted)', marginTop: 5, paddingLeft: 2 }}>
+            <span style={{ flex: 1 }}>name</span><span style={{ width: 70, textAlign: 'center' }}>min</span>
+            <span style={{ width: 70, textAlign: 'center' }}>XP</span><span style={{ width: 62 }} />
+          </div>
+        </div>
+
+        {/* Existing */}
+        <div style={{ fontWeight: 700, fontSize: '0.8rem', marginBottom: 8 }}>
+          Existing categories ({categories.length})
+        </div>
+        <div style={{ maxHeight: 320, overflowY: 'auto', display: 'flex', flexDirection: 'column', gap: 8 }}>
+          {categories.length === 0 && (
+            <div className="empty-state" style={{ padding: 20, fontSize: 13 }}>No categories yet — add one above.</div>
+          )}
+          {categories.map(cat => {
+            const e = catEditing[cat.id] ?? { name: cat.name, minutes: cat.default_spending_minutes ?? 60, points: cat.points ?? 10 };
+            const dirty = e.name !== cat.name || e.minutes !== (cat.default_spending_minutes ?? 60) || e.points !== (cat.points ?? 10);
+            return (
+              <div key={cat.id} style={{ padding: '8px 10px', background: 'var(--surface-3)', borderRadius: 'var(--radius-sm)' }}>
+                <div style={{ display: 'grid', gridTemplateColumns: '1fr 70px 70px auto', gap: 8, alignItems: 'center' }}>
+                  <input className="input" style={{ padding: '7px 10px' }} value={e.name}
+                    onChange={ev => setCatEditing({ ...catEditing, [cat.id]: { ...e, name: ev.target.value } })} />
+                  <input className="input" type="number" min="0" step="5" style={{ width: 70, textAlign: 'center', padding: '7px 6px' }}
+                    value={e.minutes} onChange={ev => setCatEditing({ ...catEditing, [cat.id]: { ...e, minutes: parseInt(ev.target.value) || 0 } })} />
+                  <input className="input" type="number" min="0" step="5" style={{ width: 70, textAlign: 'center', padding: '7px 6px' }}
+                    value={e.points} onChange={ev => setCatEditing({ ...catEditing, [cat.id]: { ...e, points: parseInt(ev.target.value) || 0 } })} />
+                  <div style={{ display: 'flex', gap: 6 }}>
+                    <button className="btn btn-primary btn-sm" onClick={() => saveCategory(cat.id)} disabled={catBusy || !dirty} title="Save changes">
+                      Save
+                    </button>
+                    <button className="icon-btn" onClick={() => setCatConfirmDel(catConfirmDel === cat.id ? null : cat.id)}
+                      title="Delete category" style={{ color: 'var(--danger)' }}>
+                      <Trash2 size={15} />
+                    </button>
+                  </div>
+                </div>
+                {catConfirmDel === cat.id && (
+                  <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'flex-end', gap: 8, marginTop: 8, fontSize: '0.8rem' }}>
+                    <span style={{ color: 'var(--muted)' }}>Delete "{cat.name}"? It will be removed from any places using it.</span>
+                    <button className="btn btn-ghost btn-sm" onClick={() => setCatConfirmDel(null)} disabled={catBusy}>Cancel</button>
+                    <button className="btn btn-sm" style={{ background: 'var(--danger)', borderColor: 'var(--danger)', color: '#fff' }}
+                      onClick={() => removeCategory(cat.id)} disabled={catBusy}>Delete</button>
+                  </div>
+                )}
               </div>
-            </div>
-          ))}
+            );
+          })}
         </div>
       </Modal>
 
