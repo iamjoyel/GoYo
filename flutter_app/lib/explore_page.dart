@@ -53,7 +53,11 @@ class NearbySearchResult {
       final north = (bbox['north'] as num?)?.toDouble();
       final west = (bbox['west'] as num?)?.toDouble();
       final east = (bbox['east'] as num?)?.toDouble();
-      if (south != null && north != null && west != null && east != null) {
+      // Only accept a sane, non-degenerate box: fitting a zero-size or
+      // non-finite bounds poisons the map camera with NaN coordinates.
+      if (south != null && north != null && west != null && east != null &&
+          south.isFinite && north.isFinite && west.isFinite && east.isFinite &&
+          (north - south).abs() > 1e-6 && (east - west).abs() > 1e-6) {
         bounds = LatLngBounds(LatLng(south, west), LatLng(north, east));
       }
     }
@@ -184,16 +188,22 @@ class _ExplorePageState extends State<ExplorePage>
           _nearbyDistancesMi = parsed.distances;
         });
         if (parsed.bounds != null) {
-          // Frame the whole searched area on the map.
+          // Frame the whole searched area on the map. maxZoom caps the fit
+          // for tiny areas so the zoom can never run away to infinity.
           _mapController.fitCamera(
             CameraFit.bounds(
               bounds: parsed.bounds!,
               padding: const EdgeInsets.fromLTRB(50, 160, 50, 320),
+              maxZoom: 16,
             ),
           );
-        } else if (parsed.centerLat != null && parsed.centerLon != null) {
+        } else if (parsed.centerLat != null &&
+            parsed.centerLon != null &&
+            parsed.centerLat!.isFinite &&
+            parsed.centerLon!.isFinite) {
+          // Point-like result (an address): centre on it instead of fitting.
           _mapController.move(
-              LatLng(parsed.centerLat!, parsed.centerLon!), 11);
+              LatLng(parsed.centerLat!, parsed.centerLon!), 13);
         }
         if (parsed.places.isEmpty) {
           _showSnack('No spots in ${parsed.label} yet.');
@@ -454,10 +464,18 @@ class _ExplorePageState extends State<ExplorePage>
     final bounds = LatLngBounds.fromPoints(
       targets.map((p) => LatLng(p.latitude, p.longitude)).toList(),
     );
+    // Degenerate bounds (all spots at ~the same point) would blow the fit
+    // up to an infinite zoom — centre on the point instead.
+    if ((bounds.north - bounds.south).abs() < 1e-6 &&
+        (bounds.east - bounds.west).abs() < 1e-6) {
+      _mapController.move(bounds.center, 14.0);
+      return;
+    }
     _mapController.fitCamera(
       CameraFit.bounds(
         bounds: bounds,
         padding: const EdgeInsets.fromLTRB(60, 160, 60, 320),
+        maxZoom: 16,
       ),
     );
   }
