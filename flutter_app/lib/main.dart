@@ -13,6 +13,7 @@ import 'saved_page.dart';
 import 'connect_page.dart';
 import 'models/itinerary_state.dart';
 import 'services/app_sync.dart';
+import 'services/app_icon_service.dart';
 import 'services/auth_service.dart';
 import 'services/offline_visit_queue.dart';
 import 'services/proximity_alert_service.dart';
@@ -24,6 +25,8 @@ void main() async {
   // Store-and-forward worker: syncs offline spot completions the moment
   // connectivity returns (and retries on a slow fallback tick).
   OfflineVisitQueue.instance.init();
+  // Launcher icon follows the system theme (dark -> black icon).
+  AppIconService.instance.start();
   runApp(const GoYoApp());
 }
 
@@ -59,7 +62,7 @@ class GoYoApp extends StatelessWidget {
           ),
         );
         return MaterialApp(
-          title: 'GoYo App',
+          title: 'GoYo',
           debugShowCheckedModeBanner: false,
           scrollBehavior: const MyCustomScrollBehavior(),
           theme: base.copyWith(
