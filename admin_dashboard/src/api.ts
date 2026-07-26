@@ -1,7 +1,10 @@
 import axios from 'axios';
 import { auth } from './auth';
 
-export const API_ORIGIN = 'http://localhost:8000';
+// Backend origin. The production build sets VITE_API_ORIGIN (e.g.
+// https://api.goyonders.com); falls back to the local dev backend when unset.
+export const API_ORIGIN =
+  (import.meta.env.VITE_API_ORIGIN as string | undefined) || 'http://localhost:8000';
 const ADMIN = `${API_ORIGIN}/api/admin`;
 
 // Every admin call carries the session's Bearer token — the backend now

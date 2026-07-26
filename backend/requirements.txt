@@ -11,3 +11,7 @@ python-multipart==0.0.32
 pillow==12.3.0
 opencv-python-headless==4.13.0.92
 numpy==2.5.1
+# Production: managed Postgres driver + Cloudflare R2 (S3) client + .env loader.
+psycopg2-binary==2.9.10
+boto3==1.35.99
+python-dotenv==1.0.1

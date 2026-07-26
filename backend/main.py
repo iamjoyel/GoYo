@@ -28,6 +28,15 @@ import jwt
 from google.oauth2 import id_token
 from google.auth.transport import requests as google_requests
 
+# Load a local .env (gitignored) if present, so `python main.py` picks up
+# secrets/config in dev. In production the process manager/container injects
+# the same variables directly — load_dotenv is a no-op when there's no file.
+try:
+    from dotenv import load_dotenv
+    load_dotenv()
+except ImportError:
+    pass
+
 # Database configuration.
 #   Local/dev  -> defaults to the bundled SQLite file.
 #   Production -> set GOYO_DATABASE_URL to a managed Postgres instance, e.g.
@@ -145,6 +154,41 @@ _IMAGE_MAGIC = {
 }
 MAX_UPLOAD_BYTES = 8 * 1024 * 1024  # 8 MB
 
+# ── Media storage backend ────────────────────────────────────────────────
+# Cloudflare R2 (S3-compatible) when all five vars are set, else local disk.
+# Every upload flows through save_upload_image / delete_upload, and the DB
+# ALWAYS stores a relative "/uploads/<key>" path. In R2 mode that path is a
+# redirect to GOYO_R2_PUBLIC_BASE/<key> (see the route near the app mount),
+# so the Flutter app and admin panel need no changes to switch backends.
+R2_ENDPOINT = os.getenv("GOYO_R2_ENDPOINT", "").strip()
+R2_ACCESS_KEY_ID = os.getenv("GOYO_R2_ACCESS_KEY_ID", "").strip()
+R2_SECRET_ACCESS_KEY = os.getenv("GOYO_R2_SECRET_ACCESS_KEY", "").strip()
+R2_BUCKET = os.getenv("GOYO_R2_BUCKET", "").strip()
+R2_PUBLIC_BASE = os.getenv("GOYO_R2_PUBLIC_BASE", "").strip().rstrip("/")
+_USE_R2 = all([R2_ENDPOINT, R2_ACCESS_KEY_ID, R2_SECRET_ACCESS_KEY,
+               R2_BUCKET, R2_PUBLIC_BASE])
+
+_MIME_BY_KIND = {"jpg": "image/jpeg", "png": "image/png",
+                 "gif": "image/gif", "webp": "image/webp"}
+
+_r2 = None
+def _r2_client():
+    """Lazily build the boto3 S3 client for R2. Kept out of module import so
+    dev/local runs never need boto3 installed."""
+    global _r2
+    if _r2 is None:
+        import boto3
+        from botocore.config import Config as _BotoConfig
+        _r2 = boto3.client(
+            "s3",
+            endpoint_url=R2_ENDPOINT,
+            aws_access_key_id=R2_ACCESS_KEY_ID,
+            aws_secret_access_key=R2_SECRET_ACCESS_KEY,
+            region_name="auto",
+            config=_BotoConfig(signature_version="s3v4"),
+        )
+    return _r2
+
 def save_upload_image(file: UploadFile) -> str:
     """Validate an uploaded image and store it under a random name.
     Returns the public /uploads/… URL."""
@@ -189,21 +233,36 @@ def save_upload_image(file: UploadFile) -> str:
         except Exception:
             pass  # unreadable pixels: keep the original (already validated)
 
-    os.makedirs("uploads", exist_ok=True)
     file_name = f"{uuid.uuid4()}.{kind}"
-    with open(os.path.join("uploads", file_name), "wb") as buffer:
-        buffer.write(data)
+    if _USE_R2:
+        _r2_client().put_object(
+            Bucket=R2_BUCKET,
+            Key=file_name,
+            Body=data,
+            ContentType=_MIME_BY_KIND.get(kind, "application/octet-stream"),
+            CacheControl="public, max-age=31536000, immutable",
+        )
+    else:
+        os.makedirs("uploads", exist_ok=True)
+        with open(os.path.join("uploads", file_name), "wb") as buffer:
+            buffer.write(data)
     return f"/uploads/{file_name}"
 
 
 def delete_upload(url: Optional[str]):
-    """Delete a locally-stored upload when its owner is replaced or removed,
-    so changed/edited images don't pile up as orphans. No-op for external
-    URLs (http…, OAuth avatars) and missing files; never raises."""
+    """Delete an upload (R2 object or local file) when its owner is replaced
+    or removed, so changed/edited images don't pile up as orphans. No-op for
+    external URLs (http…, OAuth avatars) and missing files; never raises."""
     if not url or not isinstance(url, str) or not url.startswith("/uploads/"):
         return
     name = os.path.basename(url)
     if not name or name in (".", ".."):
+        return
+    if _USE_R2:
+        try:
+            _r2_client().delete_object(Bucket=R2_BUCKET, Key=name)
+        except Exception:
+            pass  # already gone / transient — orphan cleanup, never fatal
         return
     try:
         path = os.path.join("uploads", name)
@@ -690,17 +749,26 @@ app.add_middleware(AccessGuardMiddleware)
 def root():
     return RedirectResponse(url="/docs")
 
-if not os.path.exists("uploads"):
-    os.makedirs("uploads")
+if _USE_R2:
+    # Media lives in Cloudflare R2. The DB stores a stable /uploads/<key>
+    # path; redirect it to the public bucket URL, which serves the bytes over
+    # Cloudflare's CDN (egress is free on R2). Switching PUBLIC_BASE from the
+    # r2.dev URL to a custom domain later needs no data change.
+    @app.get("/uploads/{key:path}")
+    def serve_upload(key: str):
+        return RedirectResponse(url=f"{R2_PUBLIC_BASE}/{key}", status_code=302)
+else:
+    if not os.path.exists("uploads"):
+        os.makedirs("uploads")
 
-class CachedStaticFiles(StaticFiles):
-    """Uploads use immutable UUID filenames — clients may cache forever."""
-    def file_response(self, *args, **kwargs):
-        resp = super().file_response(*args, **kwargs)
-        resp.headers["Cache-Control"] = "public, max-age=31536000, immutable"
-        return resp
+    class CachedStaticFiles(StaticFiles):
+        """Uploads use immutable UUID filenames — clients may cache forever."""
+        def file_response(self, *args, **kwargs):
+            resp = super().file_response(*args, **kwargs)
+            resp.headers["Cache-Control"] = "public, max-age=31536000, immutable"
+            return resp
 
-app.mount("/uploads", CachedStaticFiles(directory="uploads"), name="uploads")
+    app.mount("/uploads", CachedStaticFiles(directory="uploads"), name="uploads")
 
 # CORS: only the known local frontends (admin 5173, website 5174, flutter
 # web preview 5175). Native mobile apps don't send Origin, so they're
@@ -4986,9 +5054,19 @@ def backfill_coin_economy():
         migrated = db.query(AppConfig).filter(AppConfig.key == "coin_model").first()
         if not migrated or migrated.value != "vault":
             vault_total = 0
+            # `granted` is a legacy (v1) column that only ever existed on
+            # SQLite deployments (added via ALTER). Fresh Postgres DBs never
+            # had the old per-user-grant model, so skip the read entirely —
+            # there is nothing to migrate — and just set the flag below.
+            from sqlalchemy import inspect as _sa_inspect
+            _has_granted = any(
+                c["name"] == "granted"
+                for c in _sa_inspect(engine).get_columns("user_coins")
+            )
             # Old per-user grants (and the old admin reserve) → the vault.
             legacy = db.execute(text(
-                "SELECT user_email, coins, granted FROM user_coins")).fetchall()
+                "SELECT user_email, coins, granted FROM user_coins")).fetchall() \
+                if _has_granted else []
             for lr in legacy:
                 lr_email, lr_coins, lr_granted = lr[0], lr[1] or 0, lr[2] or 0
                 row = db.query(UserCoin).filter(
