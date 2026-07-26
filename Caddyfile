@@ -1,0 +1,7 @@
+# Caddy auto-provisions and renews a Let's Encrypt certificate for this domain,
+# then reverse-proxies to the backend container. Requires ports 80+443 open and
+# api.goyonders.com pointing at this VM (Cloudflare "DNS only" / grey cloud so
+# the ACME HTTP challenge reaches Caddy).
+api.goyonders.com {
+	reverse_proxy backend:8000
+}

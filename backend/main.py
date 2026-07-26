@@ -2611,8 +2611,13 @@ ADMIN_EMAIL = "admin@goyo.com"  # excluded from the leaderboard
 _COIN_KEY_FILE = "coin_secret.key"
 
 def _load_coin_secret() -> bytes:
-    """Server-side signing key, generated once and persisted so restarts
-    don't invalidate every seal. Keep the file out of version control."""
+    """Server-side signing key for the coin ledger seals. In production set
+    GOYO_COIN_SECRET (a stable value kept out of version control) so the app
+    is stateless — restarts and multiple hosts share one key and no seal
+    breaks. Local dev falls back to a generated, gitignored key file."""
+    env_secret = os.getenv("GOYO_COIN_SECRET", "").strip()
+    if len(env_secret) >= 32:
+        return env_secret.encode("utf-8")
     if os.path.exists(_COIN_KEY_FILE):
         with open(_COIN_KEY_FILE, "rb") as f:
             key = f.read().strip()

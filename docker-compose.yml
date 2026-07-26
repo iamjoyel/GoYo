@@ -1,0 +1,28 @@
+# GoYo backend + Caddy (auto-HTTPS reverse proxy).
+# The backend is stateless — data lives in Supabase (Postgres) and Cloudflare
+# R2, secrets come from backend/.env — so there is nothing on the host to back
+# up. Bring it up with:  docker compose up -d --build
+services:
+  backend:
+    build: ./backend
+    env_file: ./backend/.env
+    restart: unless-stopped
+    expose:
+      - "8000"          # internal only; Caddy is the public entrypoint
+
+  caddy:
+    image: caddy:2
+    restart: unless-stopped
+    ports:
+      - "80:80"
+      - "443:443"
+    volumes:
+      - ./Caddyfile:/etc/caddy/Caddyfile:ro
+      - caddy_data:/data       # persists issued TLS certificates
+      - caddy_config:/config
+    depends_on:
+      - backend
+
+volumes:
+  caddy_data:
+  caddy_config:
