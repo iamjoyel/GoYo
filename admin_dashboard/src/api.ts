@@ -206,6 +206,13 @@ export const api = {
     axios.post<AdminUser>(`${API_ORIGIN}/api/auth/register`, { user_name, email, password }).then(res => res.data),
   resetPassword: (email: string, new_password: string) =>
     axios.post(`${API_ORIGIN}/api/auth/reset-password`, { email, new_password }).then(res => res.data),
+  // Email-code sign-in
+  requestCode: (email: string) =>
+    axios.post<{ status: string; message: string }>(`${API_ORIGIN}/api/auth/request-code`, { email }).then(res => res.data),
+  verifyCode: (email: string, code: string) =>
+    axios.post<AdminUser>(`${API_ORIGIN}/api/auth/verify-code`, { email, code }).then(res => res.data),
+  changeLoginEmail: (new_email: string) =>
+    axios.put<{ status: string; email: string; token: string }>(`${ADMIN}/login-email`, { new_email }).then(res => res.data),
 
   // Dashboard
   getStats: () => axios.get<StatsResponse>(`${ADMIN}/stats`).then(res => res.data),

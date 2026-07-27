@@ -1,6 +1,6 @@
 import { useState } from 'react';
 import axios from 'axios';
-import { KeyRound, ShieldCheck, LogOut } from 'lucide-react';
+import { KeyRound, ShieldCheck, LogOut, Mail } from 'lucide-react';
 import { api, errorMessage } from '../api';
 import { auth } from '../auth';
 import { useToast } from '../components/toast-context';
@@ -13,6 +13,33 @@ export function Settings() {
   const [password, setPassword] = useState('');
   const [confirm, setConfirm] = useState('');
   const [saving, setSaving] = useState(false);
+
+  const [loginEmail, setLoginEmail] = useState(session?.email ?? '');
+  const [savingEmail, setSavingEmail] = useState(false);
+
+  const changeLoginEmail = async () => {
+    if (!session) return;
+    const next = loginEmail.trim().toLowerCase();
+    if (!next.includes('@') || !next.split('@')[1]?.includes('.')) {
+      toast.error('Enter a valid email address');
+      return;
+    }
+    if (next === session.email) {
+      toast.error('That is already your login email');
+      return;
+    }
+    setSavingEmail(true);
+    try {
+      const res = await api.changeLoginEmail(next);
+      // The email is the session identity, so re-save with the fresh token.
+      auth.save({ user_name: session.user_name, email: res.email, role: session.role, token: res.token });
+      toast.success('Login email updated — codes now go to ' + res.email);
+    } catch (err) {
+      toast.error(errorMessage(err, 'Failed to update login email'));
+    } finally {
+      setSavingEmail(false);
+    }
+  };
 
   const changePassword = async () => {
     if (!session) return;
@@ -123,6 +150,32 @@ export function Settings() {
             </div>
             <button className="btn btn-primary" style={{ width: '100%' }} onClick={changePassword} disabled={saving}>
               {saving ? 'Updating…' : 'Update password'}
+            </button>
+          </div>
+        </div>
+
+        <div className="panel">
+          <div className="panel-head">
+            <h2 style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
+              <Mail size={18} style={{ color: 'var(--accent-hover)' }} /> Login email
+            </h2>
+          </div>
+          <div className="panel-body">
+            <p style={{ color: 'var(--muted)', fontSize: '0.85rem', marginBottom: 14 }}>
+              The address you sign in with — sign-in codes are emailed here.
+            </p>
+            <div className="field">
+              <label>Email address</label>
+              <input
+                type="email"
+                className="input"
+                value={loginEmail}
+                onChange={e => setLoginEmail(e.target.value)}
+                autoComplete="email"
+              />
+            </div>
+            <button className="btn btn-primary" style={{ width: '100%' }} onClick={changeLoginEmail} disabled={savingEmail}>
+              {savingEmail ? 'Updating…' : 'Update login email'}
             </button>
           </div>
         </div>

@@ -667,6 +667,22 @@ tbody tr:last-child td { border-bottom: none; }
   margin-bottom: 16px;
 }
 
+.link-btn {
+  background: none;
+  border: none;
+  padding: 0;
+  cursor: pointer;
+  color: var(--accent-hover);
+  font: inherit;
+  font-size: 0.85rem;
+  font-weight: 600;
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+}
+.link-btn:hover { text-decoration: underline; }
+.link-btn:disabled { opacity: 0.5; cursor: default; text-decoration: none; }
+
 /* ---------- Progress (dashboard overview) ---------- */
 .meter { margin-bottom: 18px; }
 .meter-top { display: flex; justify-content: space-between; font-size: 0.8rem; margin-bottom: 6px; }

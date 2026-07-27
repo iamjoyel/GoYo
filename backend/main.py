@@ -497,6 +497,18 @@ class AppConfig(Base):
     key = Column(String, unique=True, index=True)
     value = Column(String)
 
+class LoginCode(Base):
+    """A short-lived email sign-in code for admin login. DB-backed (not
+    in-memory) so it works across the multiple uvicorn workers. The code is
+    stored hashed; only the mailbox owner who received it holds the plaintext."""
+    __tablename__ = "login_codes"
+    id = Column(Integer, primary_key=True, index=True)
+    email = Column(String, index=True)
+    code_hash = Column(String)
+    expires_at = Column(String)     # ISO timestamp
+    attempts = Column(Integer, default=0)
+    created_at = Column(String)     # ISO timestamp (for the resend cooldown)
+
 class Place(Base):
     __tablename__ = "places"
     id = Column(Integer, primary_key=True, index=True)
@@ -889,6 +901,39 @@ def decode_session_token(token: str) -> Optional[str]:
         return payload.get("sub")
     except jwt.PyJWTError:
         return None
+
+# ── Transactional email (Resend) + email-code admin login ───────────────────
+# Codes are emailed via Resend when GOYO_RESEND_API_KEY is set. Without a key,
+# the code is logged to the server console (dev fallback) so the flow stays
+# testable before the provider is wired up. The code is NEVER returned in an
+# HTTP response.
+RESEND_API_KEY = os.getenv("GOYO_RESEND_API_KEY", "").strip()
+RESEND_FROM = os.getenv("GOYO_RESEND_FROM", "GoYo <login@goyonders.com>").strip()
+LOGIN_CODE_TTL_MIN = 10           # a code is valid for this long
+LOGIN_CODE_COOLDOWN_S = 60        # min seconds between code requests per email
+LOGIN_CODE_MAX_ATTEMPTS = 5       # wrong tries before a code is burned
+
+def send_email(to: str, subject: str, html: str) -> bool:
+    """Send one transactional email through Resend. Returns True on success,
+    False if no key is set or the API call fails (caller handles the fallback)."""
+    if not RESEND_API_KEY:
+        return False
+    try:
+        r = requests.post(
+            "https://api.resend.com/emails",
+            headers={"Authorization": f"Bearer {RESEND_API_KEY}",
+                     "Content-Type": "application/json"},
+            json={"from": RESEND_FROM, "to": [to],
+                  "subject": subject, "html": html},
+            timeout=15,
+        )
+        if r.status_code in (200, 201):
+            return True
+        print(f"[email] Resend rejected send to {to}: {r.status_code} {r.text[:200]}")
+        return False
+    except Exception as e:
+        print(f"[email] Resend send failed: {e}")
+        return False
 
 # ── Social sign-in (Google / Apple) configuration ───────────────────────────
 # The server NEVER trusts the client's claimed identity: the mobile app only
@@ -1313,6 +1358,101 @@ def login_user(credentials: LoginSchema, request: Request,
     out["token"] = create_session_token(user.email)
     return out
 
+class RequestCodeSchema(BaseModel):
+    email: str
+
+class VerifyCodeSchema(BaseModel):
+    email: str
+    code: str
+
+@app.post("/api/auth/request-code")
+def request_login_code(data: RequestCodeSchema, request: Request,
+                       db: Session = Depends(get_db)):
+    """Email a 6-digit sign-in code to an admin address. Always returns a
+    generic 200 (never reveals whether the address can sign in), and is
+    rate-limited per email so it can't be used to spam a mailbox."""
+    email = (data.email or "").strip().lower()
+    generic = {"status": "ok",
+               "message": "If that address can sign in, a code is on its way."}
+    user = db.query(User).filter(User.email == email).first()
+    # Only admins use the code login — silently no-op for everyone else.
+    if not user or user.role != "Admin" or user.status == "Suspended":
+        return generic
+
+    now = datetime.utcnow()
+    recent = (db.query(LoginCode).filter(LoginCode.email == email)
+              .order_by(LoginCode.id.desc()).first())
+    if recent and recent.created_at:
+        try:
+            if (now - datetime.fromisoformat(recent.created_at)).total_seconds() \
+                    < LOGIN_CODE_COOLDOWN_S:
+                return generic   # within cooldown: pretend we sent
+        except ValueError:
+            pass
+
+    code = f"{secrets.randbelow(1_000_000):06d}"
+    db.query(LoginCode).filter(LoginCode.email == email).delete()
+    db.add(LoginCode(
+        email=email, code_hash=get_password_hash(code),
+        expires_at=(now + timedelta(minutes=LOGIN_CODE_TTL_MIN)).isoformat(),
+        attempts=0, created_at=now.isoformat()))
+    db.commit()
+
+    html = (
+        "<div style='font-family:system-ui,Arial,sans-serif;max-width:420px'>"
+        "<p>Your GoYo admin sign-in code:</p>"
+        f"<p style='font-size:30px;font-weight:800;letter-spacing:6px;"
+        f"color:#0f766e'>{code}</p>"
+        f"<p style='color:#555'>It expires in {LOGIN_CODE_TTL_MIN} minutes. "
+        "If you didn't request this, you can ignore this email.</p></div>"
+    )
+    if not send_email(email, "Your GoYo admin sign-in code", html):
+        # No provider configured (or send failed): log the code so the flow is
+        # still testable in dev. Never exposed over HTTP.
+        print(f"[login-code] {email} -> {code}  (email not sent; dev fallback)")
+    ip = request.client.host if request.client else None
+    _audit(email, "admin_code_requested", ip=ip, severity="info")
+    return generic
+
+@app.post("/api/auth/verify-code", response_model=UserSchema)
+def verify_login_code(data: VerifyCodeSchema, request: Request,
+                      db: Session = Depends(get_db)):
+    """Exchange a valid emailed code for an admin session token."""
+    email = (data.email or "").strip().lower()
+    code = (data.code or "").strip()
+    ip = request.client.host if request.client else None
+    invalid = HTTPException(status_code=401, detail="Invalid or expired code")
+
+    rec = (db.query(LoginCode).filter(LoginCode.email == email)
+           .order_by(LoginCode.id.desc()).first())
+    if not rec:
+        raise invalid
+    try:
+        expired = datetime.utcnow() > datetime.fromisoformat(rec.expires_at)
+    except ValueError:
+        expired = True
+    if expired or (rec.attempts or 0) >= LOGIN_CODE_MAX_ATTEMPTS:
+        db.delete(rec); db.commit()
+        raise invalid
+    if not verify_password(code, rec.code_hash):
+        rec.attempts = (rec.attempts or 0) + 1
+        db.commit()
+        _audit(email, "admin_code_failed", ip=ip, severity="warning")
+        raise invalid
+
+    user = db.query(User).filter(User.email == email).first()
+    if not user or user.role != "Admin" or user.status == "Suspended":
+        db.delete(rec); db.commit()
+        raise invalid
+    # Success — burn every code for this email and issue a session.
+    db.query(LoginCode).filter(LoginCode.email == email).delete()
+    db.commit()
+    _reactivate_on_signin(db, user)
+    _audit(email, "admin_login", ip=ip, severity="info")
+    out = UserSchema.from_orm(user).dict()
+    out["token"] = create_session_token(user.email)
+    return out
+
 @app.post("/api/auth/reset-password")
 def reset_password(data: PasswordResetSchema, db: Session = Depends(get_db)):
     user = db.query(User).filter(User.email == data.email).first()
@@ -1321,6 +1461,31 @@ def reset_password(data: PasswordResetSchema, db: Session = Depends(get_db)):
     user.password = get_password_hash(data.new_password)
     db.commit()
     return {"status": "success", "message": "Password reset successful"}
+
+class AdminEmailSchema(BaseModel):
+    new_email: str
+
+@app.put("/api/admin/login-email")
+def change_admin_login_email(data: AdminEmailSchema,
+                             actor: str = Depends(admin_actor),
+                             db: Session = Depends(get_db)):
+    """Change the signed-in admin's login email (where sign-in codes go).
+    Returns a fresh token, since the email is the session identity."""
+    new_email = (data.new_email or "").strip().lower()
+    domain = new_email.split("@")[-1] if "@" in new_email else ""
+    if "@" not in new_email or "." not in domain or len(new_email) < 6:
+        raise HTTPException(status_code=400, detail="Enter a valid email address")
+    user = db.query(User).filter(User.email == actor).first()
+    if not user or user.role != "Admin":
+        raise HTTPException(status_code=403, detail="Admins only")
+    if new_email != actor and db.query(User).filter(User.email == new_email).first():
+        raise HTTPException(status_code=400, detail="That email is already in use")
+    user.email = new_email
+    db.query(LoginCode).filter(LoginCode.email == actor).delete()  # old address
+    db.commit()
+    _audit(new_email, "admin_login_email_changed", severity="info")
+    return {"status": "ok", "email": new_email,
+            "token": create_session_token(new_email)}
 
 @app.post("/api/auth/google", response_model=AuthResponse)
 def auth_google(req: GoogleAuthRequest, db: Session = Depends(get_db)):
