@@ -1,3 +1,7 @@
+// The apps are not on the stores yet. Flip LAUNCHED to true (and confirm the
+// URLs below are the real listing links) once they are live — the badges then
+// become clickable download links automatically.
+const LAUNCHED = false
 const APP_STORE_URL = 'https://apps.apple.com/app/goyo'
 const PLAY_STORE_URL = 'https://play.google.com/store/apps/details?id=com.goyo.app'
 
@@ -35,35 +39,55 @@ function PlayGlyph() {
   )
 }
 
+function Badge({ href, label, name, glyph }) {
+  const content = (
+    <>
+      {glyph}
+      <span className="store-badge-text">
+        <small>{LAUNCHED ? label : 'Coming soon to'}</small>
+        <strong>{name}</strong>
+      </span>
+    </>
+  )
+  if (LAUNCHED) {
+    return (
+      <a
+        className="store-badge"
+        href={href}
+        target="_blank"
+        rel="noreferrer"
+        aria-label={`${label} ${name}`}
+      >
+        {content}
+      </a>
+    )
+  }
+  return (
+    <div
+      className="store-badge store-badge--soon"
+      role="img"
+      aria-label={`${name} — coming soon`}
+    >
+      {content}
+    </div>
+  )
+}
+
 export default function StoreBadges({ variant = 'dark' }) {
   return (
     <div className={`store-badges store-badges--${variant}`}>
-      <a
-        className="store-badge"
+      <Badge
         href={APP_STORE_URL}
-        target="_blank"
-        rel="noreferrer"
-        aria-label="Download GoYo on the App Store"
-      >
-        <AppleGlyph />
-        <span className="store-badge-text">
-          <small>Download on the</small>
-          <strong>App Store</strong>
-        </span>
-      </a>
-      <a
-        className="store-badge"
+        label="Download on the"
+        name="App Store"
+        glyph={<AppleGlyph />}
+      />
+      <Badge
         href={PLAY_STORE_URL}
-        target="_blank"
-        rel="noreferrer"
-        aria-label="Get GoYo on Google Play"
-      >
-        <PlayGlyph />
-        <span className="store-badge-text">
-          <small>Get it on</small>
-          <strong>Google Play</strong>
-        </span>
-      </a>
+        label="Get it on"
+        name="Google Play"
+        glyph={<PlayGlyph />}
+      />
     </div>
   )
 }
