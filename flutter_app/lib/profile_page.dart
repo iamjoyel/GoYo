@@ -12,6 +12,7 @@ import 'placeholder_page.dart';
 import 'coming_soon_page.dart';
 import 'account_settings_page.dart';
 import 'refer_friend_page.dart';
+import 'legal_pages.dart';
 
 class ProfilePage extends StatefulWidget {
   final VoidCallback onLogout;
@@ -550,17 +551,24 @@ class _ProfilePageState extends State<ProfilePage> {
                   'FAQs and contact us',
                   () => _openInfo('Get help'),
                 ),
+              ]),
+              const SizedBox(height: 20),
+
+              // ── Legal ──
+              _sectionLabel('Legal'),
+              const SizedBox(height: 10),
+              _menuCard([
                 _menuItem(
-                  Icons.privacy_tip_rounded,
-                  'Privacy',
-                  'How we handle your data',
-                  () => _openInfo('Privacy'),
+                  Icons.description_rounded,
+                  'Terms of Service',
+                  'The rules for using GoYo',
+                  () => _openLegal(LegalDoc.terms),
                 ),
                 _menuItem(
-                  Icons.menu_book_rounded,
-                  'Legal',
-                  'Terms and licenses',
-                  () => _openInfo('Legal'),
+                  Icons.privacy_tip_rounded,
+                  'Privacy Policy',
+                  'How we handle your data',
+                  () => _openLegal(LegalDoc.privacy),
                 ),
               ]),
               const SizedBox(height: 24),
@@ -772,6 +780,15 @@ class _ProfilePageState extends State<ProfilePage> {
       context,
       MaterialPageRoute(
         builder: (context) => PlaceholderPage(title: title),
+      ),
+    );
+  }
+
+  void _openLegal(LegalDoc doc) {
+    Navigator.push(
+      context,
+      MaterialPageRoute(
+        builder: (context) => LegalDocumentPage(doc: doc),
       ),
     );
   }
