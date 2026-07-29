@@ -1,0 +1,221 @@
+// Structured legal content for the marketing site. Kept in sync (wording-wise)
+// with the in-app documents in flutter_app/lib/legal_pages.dart.
+//
+// A document is { title, subtitle, blocks }. Each block is one of:
+//   { type: 'section', text }   → numbered top-level heading
+//   { type: 'sub',     text }   → bold sub-heading
+//   { type: 'p',       text }   → paragraph
+//   { type: 'bullets', items }  → bulleted list
+
+export const EFFECTIVE_DATE = 'July 28, 2026'
+export const CONTACT_EMAIL = 'support@goyonders.com'
+export const PRIVACY_EMAIL = 'privacy@goyonders.com'
+
+export const privacyPolicy = {
+  id: 'privacy',
+  title: 'Privacy Policy',
+  subtitle:
+    'This Privacy Policy explains what information GoYo (“GoYo”, “we”, “us”, or “our”) collects when you use the GoYo mobile application and related services (the “Service”), how and why we collect it, how we use and share it, and the choices and rights you have. Please read it carefully. By creating an account or using the Service, you acknowledge that you have read and understood this Privacy Policy.',
+  blocks: [
+    { type: 'section', text: '1. Who We Are' },
+    { type: 'p', text: 'GoYo is a travel application that lets you explore places on a map, build multi-day road-trip itineraries, check in to and rate places you visit, earn experience points (XP), levels and virtual GoYo Coins, and connect with fellow travellers through our “Connect” feature. GoYo is the data controller responsible for your personal information. If you have any questions, you can reach us at ' + PRIVACY_EMAIL + '.' },
+
+    { type: 'section', text: '2. Information We Collect' },
+    { type: 'p', text: 'We collect the categories of personal data set out below. We have tried to be as detailed as possible so there is no misunderstanding about what we hold.' },
+    { type: 'sub', text: 'a) Information you provide directly' },
+    { type: 'bullets', items: [
+      'Account and identity data: your email address, your password (which we store only in a securely hashed form and never in plain text), and your chosen username.',
+      'Profile and personal details: your legal first and last name, date of birth, gender, phone number, and postal or mailing address, where you choose to add them.',
+      'Profile photo and images: your profile picture, photos you upload when you check in to a place, and the photos you add to your Connect profile.',
+      'Connect (traveller matching) data: your display name, age, gender, a short bio, your interests, your “home” location and its label, and any content you exchange — including the messages you send in Connect chats and any reports you file about other users.',
+      'Content you create: places or spots you add to the map (including their coordinates and descriptions), ratings and reviews, saved places, and itineraries you build.',
+      'Communications: the contents of messages you send us when you request help or support, and information you submit in account-deletion requests (including any reason you provide).',
+    ] },
+    { type: 'sub', text: 'b) Information we collect automatically (back-end / invisible collection)' },
+    { type: 'p', text: 'When you use the Service, some information is collected automatically by our servers and app, even if you do not actively type it in:' },
+    { type: 'bullets', items: [
+      'IP address — collected each time your app or device connects to our servers.',
+      'Approximate location derived from your IP address (for example, the city and country), which we record alongside sign-in events for security.',
+      'Precise device location (GPS) — collected, with your device-level permission, when you use location features such as checking in to a place (we verify you are within roughly 150 metres of the spot) or setting your Connect home location. You can turn this off in your device settings, though some features will not work without it.',
+      'Device and technical data: your device name and model, app version, operating system, and session/authentication tokens.',
+      'Login and activity data: sign-in timestamps, the device used, usage of features, spots you complete, and your XP, levels, GoYo Coins and referral activity.',
+      'Local storage: we store some data on your device (for example cached content, offline check-in queues, session tokens and your preferences) so the app works reliably and offline.',
+    ] },
+    { type: 'sub', text: 'c) Information we receive from third parties' },
+    { type: 'bullets', items: [
+      'Sign-in providers: if you sign in with Google or Apple, we receive basic profile information from them, such as your name, email address and profile picture, in accordance with the permissions you grant.',
+      'Mapping and location services: when we turn map coordinates into readable place names (reverse geocoding) and calculate routes, coordinates are processed by our mapping providers (see “How We Share Your Information”).',
+    ] },
+    { type: 'sub', text: 'd) Payment and financial information' },
+    { type: 'p', text: 'GoYo does not currently sell subscriptions or process payments inside the app, and GoYo Coins are a virtual, in-app reward with no cash value that cannot be purchased or redeemed for money. We therefore do not currently collect bank account numbers, credit or debit card numbers, or other financial account details. If we introduce paid features or a wallet in the future, payments will be handled by trusted third-party payment processors, and your full card or bank details will be provided to and processed by those processors rather than stored by GoYo. We will update this Policy and, where required, ask for your consent before any such processing begins.' },
+    { type: 'sub', text: 'e) Sensitive information and safety processing' },
+    { type: 'p', text: 'To keep the Connect community safe, when you upload Connect photos we generate and store a technical “fingerprint” (a perceptual hash) of the image and run automated checks — including a check for the presence of a face and a filter for prohibited language in text you submit. We use these signals, together with an internal trust score, to detect duplicate, fake, abusive or inappropriate content. These checks are used only for moderation and safety and are not used to identify you to advertisers.' },
+
+    { type: 'section', text: '3. How We Collect Your Information' },
+    { type: 'p', text: 'We collect information in three main ways:' },
+    { type: 'bullets', items: [
+      'Directly from you — when you register, edit your profile, add a place, upload a photo, build an itinerary, set up a Connect profile, send a Connect message, use the referral feature, contact support, or submit a deletion request.',
+      'Automatically — through our servers and app, which record technical and log data such as your IP address, approximate location from your IP, device information, session tokens and usage, as described above.',
+      'From third parties — such as Google or Apple when you choose to sign in with them, and our mapping providers when coordinates are converted into place names and routes.',
+    ] },
+
+    { type: 'section', text: '4. How We Use Your Information' },
+    { type: 'p', text: 'We use the information we collect for the following purposes:' },
+    { type: 'bullets', items: [
+      'To provide and operate the Service — to create and manage your account, show maps and places, build and save itineraries, verify and record check-ins, run the Connect matching and messaging features, and maintain the XP, levels, coins and referral systems.',
+      'To notify you about important updates — including changes to the Service, security alerts, account or transaction notices, and responses to your requests.',
+      'To contact you for marketing — for example, to tell you about offers, new features and content that may interest you. You control these communications through your notification preferences and can opt out at any time; we will always respect your choices.',
+      'To improve our content and the Service — to understand how features are used, fix problems, develop new features, and make the app more useful and reliable.',
+      'To display and measure ads and services — GoYo does not currently show third-party targeted advertising. If we introduce advertising or measurement in the future, we will use information to display, limit and measure the performance of such ads and services, and we will update this Policy and honour applicable consent requirements before doing so.',
+      'For safety, moderation and security — to detect and prevent fraud, abuse, spam, fake accounts, tampering and prohibited content, to review reports, to secure your account (for example by recording sign-in events and device history), and to enforce our Terms of Service.',
+      'To comply with the law — to meet legal obligations and respond to lawful requests from public authorities.',
+    ] },
+
+    { type: 'section', text: '5. Legal Bases for Processing (EEA/UK Users)' },
+    { type: 'p', text: 'If you are in the European Economic Area or the United Kingdom, we rely on the following legal bases: performance of our contract with you (to provide the Service); your consent (for example, for device location access and certain marketing, which you can withdraw at any time); our legitimate interests (such as securing the Service, preventing abuse, and improving our features); and compliance with legal obligations.' },
+
+    { type: 'section', text: '6. How We Share Your Information' },
+    { type: 'p', text: 'We do not sell your personal information. We share it only in the limited ways described here:' },
+    { type: 'sub', text: 'Service providers (sub-processors)' },
+    { type: 'p', text: 'We use trusted third parties to run the Service. They may process your data only on our instructions and to provide services to us:' },
+    { type: 'bullets', items: [
+      'Supabase — hosts our database, which stores your account and profile data.',
+      'Cloudflare R2 — stores the photos and images you upload.',
+      'Resend — sends our transactional emails, such as sign-in verification codes.',
+      'Google and Apple — provide optional sign-in.',
+      'OpenStreetMap / Nominatim — reverse-geocode coordinates into place names. Map data © OpenStreetMap contributors.',
+      'OSRM — calculates routes between places for your itineraries.',
+      'Oracle Cloud — provides the server infrastructure that runs our back-end.',
+    ] },
+    { type: 'sub', text: 'Other travellers' },
+    { type: 'p', text: 'Information you choose to make public — such as your Connect profile, places you add, ratings, and messages you send to a match — is shared with the other users it is intended for, according to the visibility settings you choose.' },
+    { type: 'sub', text: 'Analytics and advertising partners' },
+    { type: 'p', text: 'We may share limited, and where possible aggregated or de-identified, information with analytics providers to understand and improve the Service, and — if we introduce advertising in the future — with advertising partners to display and measure ads. Where the law requires consent for such sharing, we will obtain it first.' },
+    { type: 'sub', text: 'Legal and safety' },
+    { type: 'p', text: 'We may disclose information if we believe in good faith that it is necessary to comply with a law, regulation, legal process or governmental request; to enforce our Terms; or to protect the rights, property or safety of GoYo, our users or the public.' },
+    { type: 'sub', text: 'Business transfers' },
+    { type: 'p', text: 'If GoYo is involved in a merger, acquisition, financing or sale of assets, your information may be transferred as part of that transaction. We will notify you of any change in ownership or use of your personal information.' },
+
+    { type: 'section', text: '7. Cookies and Similar Technologies' },
+    { type: 'p', text: 'The GoYo mobile app does not use advertising cookies. It uses on-device local storage and session tokens to keep you signed in, remember your preferences, cache content and support offline use. Our marketing website may use a small number of essential cookies needed to make the site work. Where non-essential cookies or similar technologies are used, we will ask for your consent as required by law.' },
+
+    { type: 'section', text: "8. Children's Privacy (COPPA and Similar Laws)" },
+    { type: 'p', text: 'GoYo is not directed to, and is not intended for, children under the age of 13, and we do not knowingly collect personal information from children under 13. In line with the U.S. Children’s Online Privacy Protection Act (COPPA) and similar laws elsewhere, if we learn that we have collected personal information from a child under 13 without the required parental consent, we will delete that information as quickly as possible.' },
+    { type: 'p', text: 'Because Connect is a social feature that allows adults to meet and message one another, you must be at least 18 years old to create or use a Connect profile. Where local law sets a higher minimum age for consent to data processing (for example, 16 in parts of the European Union), that higher age applies to use of the Service.' },
+    { type: 'p', text: 'If you are a parent or guardian and believe your child has provided us with personal information, please contact us at ' + PRIVACY_EMAIL + ' so we can remove it.' },
+
+    { type: 'section', text: '9. Data Retention' },
+    { type: 'p', text: 'We keep your personal information for as long as your account is active and as long as needed to provide the Service. When you ask us to delete your account, your account is first deactivated and enters a 30-day window during which it can be restored. After that window, your personal data is removed from active use.' },
+    { type: 'p', text: 'We may retain a minimal record of a deleted account (such as the email and limited coin-integrity data) for up to 5 years to prevent fraud and abuse, protect the integrity of the coin system, and comply with legal obligations, after which the email is treated as new again. We also retain security logs, such as sign-in events, for a limited period to protect the Service. We keep backups for a limited time as part of routine operations.' },
+
+    { type: 'section', text: '10. Your Rights and Choices' },
+    { type: 'p', text: 'Depending on where you live, you may have some or all of the following rights over your personal information:' },
+    { type: 'bullets', items: [
+      'Access — request a copy of the personal data we hold about you.',
+      'Correction — update or correct your information, much of which you can edit directly in the app.',
+      'Deletion — request deletion of your account and personal data, from Account Settings in the app.',
+      'Objection and restriction — object to, or ask us to restrict, certain processing.',
+      'Portability — request a copy of certain data in a portable format.',
+      'Opt out of marketing — turn off marketing and other notifications at any time through your notification preferences.',
+      'Withdraw consent — withdraw consent you have given (for example, device location access) at any time, without affecting processing already carried out.',
+    ] },
+    { type: 'p', text: 'If you are a California resident, you have rights under the CCPA/CPRA, including the right to know, delete, and correct your personal information, and the right to opt out of any “sale” or “sharing” of personal information (note that we do not sell your personal information). You will not be discriminated against for exercising your rights. To exercise any right, use the in-app tools or contact us at ' + PRIVACY_EMAIL + '. We may need to verify your identity before acting on your request.' },
+
+    { type: 'section', text: '11. Data Security' },
+    { type: 'p', text: 'We take reasonable technical and organisational measures to protect your information. These include storing passwords only in hashed form, encrypting data in transit, pinning our servers’ certificates in the app, sanitising and validating input to block malicious content, screening and re-encoding uploaded images, cryptographically sealing sensitive ledgers to detect tampering, restricting administrative access with authenticated sessions, and rate-limiting sign-in attempts. No method of transmission or storage is completely secure, so we cannot guarantee absolute security, but we work continually to protect your data.' },
+
+    { type: 'section', text: '12. International Data Transfers' },
+    { type: 'p', text: 'GoYo and our service providers may store and process your information in countries other than the one in which you live, including countries whose data-protection laws differ from yours. Where required, we put appropriate safeguards in place for such transfers.' },
+
+    { type: 'section', text: '13. Third-Party Links and Services' },
+    { type: 'p', text: 'The Service may hand off to or link to third-party services — for example, opening a location in an external maps application. Those services are governed by their own privacy policies, and we are not responsible for their practices. We encourage you to review them.' },
+
+    { type: 'section', text: '14. Changes to This Privacy Policy' },
+    { type: 'p', text: 'We may update this Privacy Policy from time to time. When we make material changes, we will update the “Last updated” date above and, where appropriate, notify you in the app or by email. Your continued use of the Service after an update means you accept the revised Policy.' },
+
+    { type: 'section', text: '15. Contact Us' },
+    { type: 'p', text: 'If you have questions, concerns or requests about this Privacy Policy or your personal information, contact us at ' + PRIVACY_EMAIL + ' (privacy matters) or ' + CONTACT_EMAIL + ' (general support).' },
+  ],
+}
+
+export const termsOfService = {
+  id: 'terms',
+  title: 'Terms of Service',
+  subtitle:
+    'These Terms of Service (“Terms”) are a legal agreement between you and GoYo (“GoYo”, “we”, “us”, or “our”) governing your use of the GoYo mobile application and related services (the “Service”). Please read them carefully. By creating an account or using the Service, you agree to these Terms and to our Privacy Policy. If you do not agree, please do not use the Service.',
+  blocks: [
+    { type: 'section', text: '1. Acceptance of These Terms' },
+    { type: 'p', text: 'By downloading, accessing or using the Service, you confirm that you accept these Terms and agree to comply with them. If you are using the Service on behalf of another person, you represent that you are authorised to accept these Terms on their behalf.' },
+
+    { type: 'section', text: '2. Eligibility and Age Requirements' },
+    { type: 'p', text: 'You must be at least 13 years old to use GoYo. If you are under the age of majority where you live, you may use the Service only with the involvement of a parent or guardian. Some features have a higher age requirement: you must be at least 18 years old to create or use a Connect profile. Where local law requires a higher minimum age for consent to data processing, that higher age applies. By using the Service you represent that you meet these requirements.' },
+
+    { type: 'section', text: '3. Your Account' },
+    { type: 'bullets', items: [
+      'You must provide accurate and complete information when you register and keep it up to date.',
+      'You are responsible for keeping your login credentials secure and for all activity that happens under your account.',
+      'You may not share your account, create an account for someone else without permission, or maintain multiple accounts to abuse features such as coins or referrals.',
+      'Notify us promptly at ' + CONTACT_EMAIL + ' if you suspect unauthorised use of your account.',
+    ] },
+
+    { type: 'section', text: '4. Acceptable Use and Prohibited Conduct' },
+    { type: 'p', text: 'You agree to use the Service lawfully and respectfully. You must not:' },
+    { type: 'bullets', items: [
+      'Harass, threaten, bully, defame or impersonate any person, or post hateful, sexually explicit, violent or otherwise objectionable content.',
+      'Upload content that is illegal, infringes others’ rights, or that you do not have the right to share.',
+      'Submit false, misleading or fake information, including fake places, fake check-ins, fake ratings or manipulated photos.',
+      'Attempt to tamper with, reverse-engineer, defeat or game the coins, XP, levels, referral or check-in systems, or GoYo’s security or moderation measures.',
+      'Scrape, harvest or collect data about other users, or access the Service through unauthorised automated means.',
+      'Interfere with, disrupt, overload or attempt to gain unauthorised access to the Service or its systems.',
+      'Use the Service for spam, solicitation, or any commercial purpose we have not authorised.',
+    ] },
+    { type: 'p', text: 'We may remove content and suspend or terminate accounts that violate these rules.' },
+
+    { type: 'section', text: '5. User Content and Your License to GoYo' },
+    { type: 'p', text: 'You retain ownership of the content you create or upload, such as places, photos, reviews, itineraries and messages (“User Content”). By submitting User Content, you grant GoYo a worldwide, non-exclusive, royalty-free licence to host, store, reproduce, adapt, publish and display that content solely for the purpose of operating, providing and promoting the Service. You represent that you have the rights necessary to grant this licence and that your User Content does not violate any law or third-party right. You are solely responsible for your User Content, and we may review, moderate or remove it at our discretion.' },
+
+    { type: 'section', text: '6. Community Features and Connect Safety' },
+    { type: 'p', text: 'Connect lets adult travellers discover and message one another. You must be 18 or older to use it, and you agree to treat other users with respect and to follow our community rules. You can report or block users, and we use automated and manual moderation to help keep the community safe.' },
+    { type: 'p', text: 'Important safety notice: GoYo does not conduct background checks on users and cannot guarantee the identity, intentions or conduct of anyone you meet through the Service. You are solely responsible for your interactions with other users. Always exercise caution, meet in public places, and take sensible precautions when meeting anyone in person. GoYo is not responsible for the conduct of any user, online or offline.' },
+
+    { type: 'section', text: '7. GoYo Coins, XP, and Virtual Items' },
+    { type: 'bullets', items: [
+      'GoYo Coins, XP and levels are virtual, in-app items that you earn through activity in the Service. They have no monetary value.',
+      'Virtual items are not your property, cannot be bought, sold, transferred, cashed out or exchanged for money or anything of value, and are personal to your account.',
+      'We may adjust, revoke, expire, reset or discontinue virtual items and the rules for earning them at any time, including where we detect abuse, error or tampering.',
+      'Attempting to manipulate or forge balances is a breach of these Terms and may result in loss of virtual items and account termination.',
+    ] },
+
+    { type: 'section', text: '8. Location-Based Features and Check-Ins' },
+    { type: 'p', text: 'Some features rely on your device location, including checking in to places within a set distance. Location data can be inaccurate, and the availability of a feature does not guarantee it will work everywhere. Always follow local laws and use good judgement — never use the app in a way that is unsafe or distracts you while driving or travelling. You are responsible for your own safety and for complying with local rules at the places you visit.' },
+
+    { type: 'section', text: '9. Third-Party Services and Map Data' },
+    { type: 'p', text: 'The Service integrates third-party services, including map data from OpenStreetMap (Map data © OpenStreetMap contributors), routing, sign-in from Google and Apple, and external navigation apps. Your use of those services may be subject to their own terms and policies. We are not responsible for third-party services or content, and their inclusion does not imply endorsement.' },
+
+    { type: 'section', text: '10. Intellectual Property' },
+    { type: 'p', text: 'The Service, including the GoYo name, logo, software, design and content we provide (excluding User Content), is owned by GoYo or its licensors and is protected by intellectual-property laws. We grant you a limited, personal, non-exclusive, non-transferable, revocable licence to use the Service for its intended purpose. You may not copy, modify, distribute, sell or create derivative works from the Service except as expressly permitted.' },
+
+    { type: 'section', text: '11. Disclaimers' },
+    { type: 'p', text: 'The Service is provided “as is” and “as available” without warranties of any kind, whether express or implied, including any implied warranties of merchantability, fitness for a particular purpose and non-infringement. We do not warrant that the Service will be uninterrupted, secure or error-free, or that place information, ratings, routes, distances or location features are accurate, complete or current. You use the Service, and travel, at your own risk.' },
+
+    { type: 'section', text: '12. Limitation of Liability' },
+    { type: 'p', text: 'To the maximum extent permitted by law, GoYo and its officers, employees and partners will not be liable for any indirect, incidental, special, consequential or punitive damages, or any loss of data, profits, goodwill or other intangible losses, arising out of or relating to your use of (or inability to use) the Service. To the extent liability cannot be excluded, our total liability to you for all claims relating to the Service is limited to the greater of the amount you paid us (if any) in the 12 months before the claim, or USD 50. Some jurisdictions do not allow certain limitations, so some of these may not apply to you.' },
+
+    { type: 'section', text: '13. Indemnification' },
+    { type: 'p', text: 'You agree to indemnify and hold harmless GoYo from and against any claims, damages, losses and expenses (including reasonable legal fees) arising out of or connected with your User Content, your use of the Service, your violation of these Terms, or your violation of any law or the rights of another person.' },
+
+    { type: 'section', text: '14. Suspension and Termination' },
+    { type: 'p', text: 'You may stop using the Service and delete your account at any time from Account Settings. We may suspend or terminate your access, remove content, or limit features if you breach these Terms, if we are required to by law, or to protect the Service or other users. Provisions that by their nature should survive termination — such as ownership, disclaimers, limitation of liability and indemnification — will continue to apply.' },
+
+    { type: 'section', text: '15. Changes to the Service and These Terms' },
+    { type: 'p', text: 'We are continually improving the Service and may add, change or remove features at any time. We may also update these Terms from time to time. When we make material changes, we will update the “Last updated” date and, where appropriate, notify you in the app or by email. Your continued use of the Service after an update means you accept the revised Terms.' },
+
+    { type: 'section', text: '16. Governing Law and Dispute Resolution' },
+    { type: 'p', text: 'These Terms are governed by the laws of England and Wales, without regard to conflict-of-laws principles, and you agree to the exclusive jurisdiction of the courts of England and Wales for any dispute, except where mandatory local law gives you the right to bring proceedings in your own country. We encourage you to contact us first at ' + CONTACT_EMAIL + ' so we can try to resolve any concern informally.' },
+
+    { type: 'section', text: '17. Contact Us' },
+    { type: 'p', text: 'If you have any questions about these Terms, contact us at ' + CONTACT_EMAIL + '.' },
+  ],
+}
+
+export const legalDocs = { privacy: privacyPolicy, terms: termsOfService }

@@ -366,6 +366,18 @@ class _ItineraryMapPageState extends State<ItineraryMapPage> {
                 // Full-colour tiles in both themes (no dark inversion) —
                 // ocean, land and roads keep their real map colours.
                 tiles,
+                // OpenStreetMap tile-usage policy requires visible attribution.
+                RichAttributionWidget(
+                  alignment: AttributionAlignment.bottomLeft,
+                  attributions: [
+                    TextSourceAttribution(
+                      'OpenStreetMap contributors',
+                      onTap: () => launchUrl(
+                        Uri.parse('https://www.openstreetmap.org/copyright'),
+                      ),
+                    ),
+                  ],
+                ),
                 // Road-following green route for each visible day.
                 PolylineLayer(
                   polylines: [

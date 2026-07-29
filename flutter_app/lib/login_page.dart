@@ -12,6 +12,7 @@ import 'widgets/biometric_auth_sheet.dart';
 import 'services/auth_service.dart';
 import 'services/guest_store.dart';
 import 'services/settings_service.dart';
+import 'legal_pages.dart';
 
 class LoginPage extends StatefulWidget {
   const LoginPage({super.key});
@@ -482,8 +483,24 @@ class _LoginPageState extends State<LoginPage> {
                           ),
                         ),
                         const SizedBox(height: 18),
-                        Text(
-                          'By continuing you agree to our Terms of Service\nand Privacy Policy.',
+                        Text.rich(
+                          TextSpan(
+                            text: 'By continuing you agree to our ',
+                            children: [
+                              WidgetSpan(
+                                alignment: PlaceholderAlignment.middle,
+                                child: _legalLink('Terms of Service',
+                                    () => _openLegal(LegalDoc.terms)),
+                              ),
+                              const TextSpan(text: ' and '),
+                              WidgetSpan(
+                                alignment: PlaceholderAlignment.middle,
+                                child: _legalLink('Privacy Policy',
+                                    () => _openLegal(LegalDoc.privacy)),
+                              ),
+                              const TextSpan(text: '.'),
+                            ],
+                          ),
                           textAlign: TextAlign.center,
                           style: TextStyle(
                             fontSize: 11.5,
@@ -500,6 +517,31 @@ class _LoginPageState extends State<LoginPage> {
           ),
         ],
       ),
+    );
+  }
+
+  /// Tappable underlined link used inside the "By continuing…" caption.
+  Widget _legalLink(String label, VoidCallback onTap) {
+    return GestureDetector(
+      onTap: onTap,
+      child: Text(
+        label,
+        style: TextStyle(
+          fontSize: 11.5,
+          height: 1.4,
+          color: GoYo.tealDark,
+          fontWeight: FontWeight.w700,
+          decoration: TextDecoration.underline,
+          decorationColor: GoYo.tealDark,
+        ),
+      ),
+    );
+  }
+
+  void _openLegal(LegalDoc doc) {
+    Navigator.push(
+      context,
+      MaterialPageRoute(builder: (_) => LegalDocumentPage(doc: doc)),
     );
   }
 

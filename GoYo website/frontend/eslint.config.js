@@ -23,7 +23,13 @@ export default defineConfig([
       },
     },
     rules: {
-      'no-unused-vars': ['error', { varsIgnorePattern: '^[A-Z_]' }],
+      // Uppercase-prefixed vars AND destructured args are components referenced
+      // only in JSX (e.g. `{ Icon }` → `<Icon />`); the base no-unused-vars rule
+      // doesn't see JSX element usage, so ignore that naming convention.
+      'no-unused-vars': [
+        'error',
+        { varsIgnorePattern: '^[A-Z_]', argsIgnorePattern: '^[A-Z_]' },
+      ],
     },
   },
 ])

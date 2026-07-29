@@ -4,6 +4,7 @@ import 'dart:math' as math;
 import 'package:flutter/material.dart';
 import 'package:flutter_map/flutter_map.dart';
 import 'package:google_fonts/google_fonts.dart';
+import 'package:url_launcher/url_launcher.dart';
 import 'services/secure_http.dart' as http;  // pinned client (SSL pinning + sanitizers)
 import 'package:latlong2/latlong.dart';
 
@@ -291,6 +292,19 @@ class _ItineraryWizardPageState extends State<ItineraryWizardPage> {
                                 'https://tile.openstreetmap.org/{z}/{x}/{y}.png',
                             userAgentPackageName: 'com.goyoapp.app',
                           ),
+                        // OSM attribution (required by the tile-usage policy).
+                        RichAttributionWidget(
+                          alignment: AttributionAlignment.bottomLeft,
+                          attributions: [
+                            TextSourceAttribution(
+                              'OpenStreetMap contributors',
+                              onTap: () => launchUrl(
+                                Uri.parse(
+                                    'https://www.openstreetmap.org/copyright'),
+                              ),
+                            ),
+                          ],
+                        ),
                         MarkerLayer(markers: [
                           Marker(
                             point: picked,

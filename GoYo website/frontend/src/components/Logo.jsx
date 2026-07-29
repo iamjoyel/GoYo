@@ -1,4 +1,9 @@
+import { useId } from 'react'
+
+// The GoYo brand mark: a teal map-pin with a white 4-point sparkle — matching
+// the app icon and favicons. (Replaces the earlier off-brand navy-square mark.)
 export function LogoMark({ size = 30 }) {
+  const gid = useId()
   return (
     <svg
       width={size}
@@ -7,22 +12,36 @@ export function LogoMark({ size = 30 }) {
       aria-hidden="true"
       focusable="false"
     >
-      <rect width="64" height="64" rx="15" fill="#0F1B3B" />
+      <defs>
+        <linearGradient id={gid} x1="32" y1="12" x2="32" y2="52" gradientUnits="userSpaceOnUse">
+          <stop offset="0" stopColor="#4EE2D6" />
+          <stop offset="1" stopColor="#17BBAE" />
+        </linearGradient>
+      </defs>
       <path
         d="M32 12c-8.6 0-15.5 6.9-15.5 15.4 0 10.9 12.5 21.9 14.6 23.6a1.4 1.4 0 0 0 1.8 0c2.1-1.7 14.6-12.7 14.6-23.6C47.5 18.9 40.6 12 32 12z"
-        fill="#4EE2D6"
+        fill={`url(#${gid})`}
       />
-      <circle cx="32" cy="27.5" r="6.2" fill="#0F1B3B" />
-      <circle cx="32" cy="27.5" r="2.6" fill="#FFB020" />
+      <path
+        d="M32 19c.7 5.6 2.9 7.8 8.5 8.5-5.6.7-7.8 2.9-8.5 8.5-.7-5.6-2.9-7.8-8.5-8.5 5.6-.7 7.8-2.9 8.5-8.5z"
+        fill="#fff"
+      />
     </svg>
   )
 }
 
-export default function Logo({ size = 30 }) {
+// The primary lockup used in the nav and footer: the real GoYo wordmark
+// artwork (teal "GoYo" whose final letter is the pin+sparkle). `size` is the
+// rendered height in px.
+export default function Logo({ size = 26 }) {
   return (
     <span className="logo">
-      <LogoMark size={size} />
-      <span className="logo-word">GoYo</span>
+      <img
+        src="/goyo-wordmark.png"
+        alt="GoYo"
+        className="logo-wordmark"
+        style={{ height: size }}
+      />
     </span>
   )
 }
