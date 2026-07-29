@@ -1059,3 +1059,126 @@ p {
     transition-duration: 0.01s;
   }
 }
+
+/* ─── Content pages (FAQ / How it works / About) ─── */
+
+.nav--solid {
+  background: rgba(11, 14, 20, 0.92);
+  backdrop-filter: blur(12px);
+  -webkit-backdrop-filter: blur(12px);
+  border-bottom: 1px solid rgba(39, 46, 65, 0.6);
+}
+
+.page-main {
+  max-width: 760px;
+  margin: 0 auto;
+  padding: 132px 24px 96px;
+}
+
+.prose h1 {
+  font-family: var(--font-display);
+  font-size: clamp(2rem, 5vw, 3rem);
+  font-weight: 800;
+  line-height: 1.12;
+  letter-spacing: -0.02em;
+  color: var(--ink);
+  margin-bottom: 18px;
+}
+
+.prose-lead {
+  font-size: 1.12rem;
+  line-height: 1.7;
+  color: var(--muted);
+  margin-bottom: 40px;
+  max-width: 60ch;
+}
+
+.prose h2 {
+  font-family: var(--font-display);
+  font-size: 1.3rem;
+  font-weight: 700;
+  color: var(--ink);
+  margin: 34px 0 10px;
+}
+
+.prose p {
+  font-size: 1rem;
+  line-height: 1.75;
+  color: rgba(232, 236, 245, 0.82);
+}
+
+.faq-item {
+  padding: 22px 0;
+  border-top: 1px solid var(--line);
+}
+
+.faq-item h2 {
+  margin-top: 0;
+}
+
+.step-item {
+  display: flex;
+  gap: 20px;
+  padding: 24px 0;
+  border-top: 1px solid var(--line);
+}
+
+.step-num {
+  font-size: 1.4rem;
+  font-weight: 600;
+  color: var(--teal);
+  line-height: 1;
+  flex-shrink: 0;
+}
+
+.step-item h2 {
+  margin-top: 0;
+}
+
+.prose-cta {
+  margin-top: 48px;
+  padding-top: 28px;
+  border-top: 1px solid var(--line);
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 14px;
+}
+
+.prose-cta p {
+  width: 100%;
+  color: var(--ink);
+  font-weight: 600;
+  margin-bottom: 4px;
+}
+
+.btn-primary,
+.btn-ghost {
+  display: inline-flex;
+  align-items: center;
+  padding: 12px 22px;
+  border-radius: 12px;
+  font-weight: 700;
+  font-size: 0.95rem;
+  transition: transform 0.2s ease, background 0.2s ease, border-color 0.2s ease;
+}
+
+.btn-primary {
+  background: var(--teal);
+  color: #052b26;
+}
+
+.btn-primary:hover {
+  transform: translateY(-2px);
+  background: #63f0e5;
+}
+
+.btn-ghost {
+  border: 1px solid var(--line);
+  color: var(--ink);
+}
+
+.btn-ghost:hover {
+  border-color: rgba(78, 226, 214, 0.6);
+  color: var(--teal);
+}

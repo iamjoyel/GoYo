@@ -9,9 +9,11 @@ export default function Footer({ onOpenLegal }) {
           <p>Explore. Plan. Connect.</p>
         </div>
         <nav className="footer-links" aria-label="Footer">
-          <a href="#experience">Experience</a>
-          <a href="#features">Features</a>
-          <a href="#download">Download</a>
+          <a href="/#experience">Experience</a>
+          <a href="/#features">Features</a>
+          <a href="/how-it-works">How it works</a>
+          <a href="/faq">FAQ</a>
+          <a href="/about">About</a>
           <button
             type="button"
             className="footer-linkbtn"
