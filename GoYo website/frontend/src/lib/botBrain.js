@@ -1,8 +1,8 @@
 // Rule-based FAQ brain for Yondr, the site's travel bot.
 // Advanced questions fall through to a "contact us" reply with a mail link.
 
-// Placeholder — point at the real support inbox later.
-export const CONTACT_MAIL_URL = 'mailto:hello@goyo.app'
+// Support inbox surfaced when a question falls through to "contact us".
+export const CONTACT_MAIL_URL = 'mailto:contact@goyonders.com'
 
 const FALLBACK = {
   reply:
