@@ -13,6 +13,22 @@ import 'api_config.dart';
 import 'app_theme.dart';
 import 'services/connect_service.dart';
 
+/// Ethnicity options — shared by the profile editor and the discovery filter,
+/// so a selected filter reliably matches what profiles store.
+const List<String> kEthnicityOptions = [
+  'Asian',
+  'Black / African',
+  'East Asian',
+  'Hispanic / Latino',
+  'Middle Eastern',
+  'Mixed',
+  'Native American',
+  'Pacific Islander',
+  'South Asian',
+  'White / Caucasian',
+  'Other',
+];
+
 /// Connect tab: meet fellow travellers.
 ///
 /// Two sub-pages — Discover (swipe-based user discovery with a
@@ -1331,10 +1347,19 @@ class _ProfileSetupFormState extends State<_ProfileSetupForm> {
         Divider(height: 24, color: GoYo.line),
 
         _label('Ethnicity'),
-        TextField(
-          controller: _ethnicity,
+        DropdownButtonFormField<String>(
+          initialValue:
+              kEthnicityOptions.contains(_ethnicity.text) ? _ethnicity.text : null,
+          decoration: _dec('Select ethnicity'),
+          dropdownColor: GoYo.card,
           style: TextStyle(color: GoYo.ink, fontSize: 14),
-          decoration: _dec('e.g. Mixed'),
+          isExpanded: true,
+          hint: Text('Prefer not to say',
+              style: TextStyle(color: GoYo.textMuted, fontSize: 14)),
+          onChanged: (v) => setState(() => _ethnicity.text = v ?? ''),
+          items: kEthnicityOptions
+              .map((e) => DropdownMenuItem(value: e, child: Text(e)))
+              .toList(),
         ),
         _visibleCheckbox(_showEthnicity, (v) => setState(() => _showEthnicity = v ?? true)),
         const SizedBox(height: 8),
@@ -1606,6 +1631,14 @@ class _DiscoverViewState extends State<_DiscoverView> {
   double _radiusKm = 100;
   RangeValues _ageRange = const RangeValues(18, 80);
   String _gender = 'any';
+  // My neighbourhood: distance origin. null lat/lon = use my saved home area.
+  double? _fromLat;
+  double? _fromLon;
+  String _fromLabel = 'My home area';
+  // Empty = open to all; otherwise the set of allowed ethnicities.
+  Set<String> _ethnicities = {};
+  String _smokingPref = 'any'; // any | user | non
+  String _drinkingPref = 'any';
 
   static const _swipeVelocity = 900.0; // px/s — the "high-velocity" trigger
   static const _swipeDistance = 130.0;
@@ -1624,16 +1657,30 @@ class _DiscoverViewState extends State<_DiscoverView> {
       (prefs.getInt('connect_max_age') ?? 80).toDouble(),
     );
     _gender = prefs.getString('connect_gender') ?? 'any';
+    _fromLat = prefs.getDouble('connect_from_lat');
+    _fromLon = prefs.getDouble('connect_from_lon');
+    _fromLabel = prefs.getString('connect_from_label') ?? 'My home area';
+    _ethnicities =
+        (prefs.getStringList('connect_ethnicities') ?? const []).toSet();
+    _smokingPref = prefs.getString('connect_smoking') ?? 'any';
+    _drinkingPref = prefs.getString('connect_drinking') ?? 'any';
     await _fetch();
   }
 
   Future<void> _fetch({bool recyclePassed = false}) async {
     setState(() => _loading = true);
     try {
+      final neighbourhood = (_fromLat != null && _fromLon != null)
+          ? '&from_lat=$_fromLat&from_lon=$_fromLon'
+          : '';
+      final ethn = _ethnicities.isNotEmpty
+          ? '&ethnicity=${Uri.encodeComponent(_ethnicities.join(','))}'
+          : '';
       final res = await http.get(Uri.parse(
           '${ApiConfig.baseUrl}/api/connect/discover?email=${Uri.encodeComponent(widget.email)}'
           '&radius_km=$_radiusKm&min_age=${_ageRange.start.round()}&max_age=${_ageRange.end.round()}'
-          '&gender=$_gender&limit=30&recycle_passed=$recyclePassed'));
+          '&gender=$_gender&limit=30&recycle_passed=$recyclePassed'
+          '$neighbourhood$ethn&smoking=$_smokingPref&drinking=$_drinkingPref'));
       if (res.statusCode == 200 && mounted) {
         final body = jsonDecode(res.body);
         setState(() {
@@ -1996,10 +2043,24 @@ class _DiscoverViewState extends State<_DiscoverView> {
     });
   }
 
+  void _showSnack(String m) {
+    if (!mounted) return;
+    ScaffoldMessenger.of(context).showSnackBar(SnackBar(content: Text(m)));
+  }
+
   Future<void> _openFilters() async {
     double radius = _radiusKm;
     RangeValues ages = _ageRange;
     String gender = _gender;
+    double? fromLat = _fromLat;
+    double? fromLon = _fromLon;
+    String fromLabel = _fromLabel;
+    final ethnicities = {..._ethnicities};
+    String smoking = _smokingPref;
+    String drinking = _drinkingPref;
+    final searchCtrl = TextEditingController();
+    bool searching = false;
+
     final applied = await showModalBottomSheet<bool>(
       context: context,
       backgroundColor: GoYo.card,
@@ -2007,99 +2068,340 @@ class _DiscoverViewState extends State<_DiscoverView> {
       shape: const RoundedRectangleBorder(
           borderRadius: BorderRadius.vertical(top: Radius.circular(24))),
       builder: (ctx) => StatefulBuilder(
-        builder: (ctx, setSheet) => SafeArea(
-          child: Padding(
-            padding: const EdgeInsets.fromLTRB(24, 18, 24, 24),
-            child: Column(
-              mainAxisSize: MainAxisSize.min,
-              crossAxisAlignment: CrossAxisAlignment.start,
-              children: [
-                Text('Discovery filters',
-                    style: GoogleFonts.inter(
-                        fontSize: 17,
+        builder: (ctx, setSheet) {
+          Widget head(String t) => Padding(
+                padding: const EdgeInsets.only(top: 18, bottom: 8),
+                child: Text(t,
+                    style: TextStyle(
+                        fontSize: 13,
                         fontWeight: FontWeight.w800,
                         color: GoYo.ink)),
-                const SizedBox(height: 16),
-                Text('Distance · ${radius.round()} km',
-                    style: TextStyle(
-                        fontSize: 13,
-                        fontWeight: FontWeight.w700,
-                        color: GoYo.ink)),
-                Slider(
-                  value: radius,
-                  min: 5,
-                  max: 500,
-                  activeColor: GoYo.tealDark,
-                  onChanged: (v) => setSheet(() => radius = v),
-                ),
-                Text(
-                    'Age · ${ages.start.round()}–${ages.end.round()}',
-                    style: TextStyle(
-                        fontSize: 13,
-                        fontWeight: FontWeight.w700,
-                        color: GoYo.ink)),
-                RangeSlider(
-                  values: ages,
-                  min: 18,
-                  max: 100,
-                  activeColor: GoYo.tealDark,
-                  onChanged: (v) => setSheet(() => ages = v),
-                ),
-                Text('Show me',
-                    style: TextStyle(
-                        fontSize: 13,
-                        fontWeight: FontWeight.w700,
-                        color: GoYo.ink)),
-                const SizedBox(height: 8),
-                Wrap(
-                  spacing: 8,
+              );
+
+          // A 3-way "Open to all / Uses / Doesn't" habit selector.
+          Widget habit(String current, void Function(String) onPick) => Wrap(
+                spacing: 8,
+                children: [
+                  for (final o in const [
+                    ['any', 'Open to all'],
+                    ['user', 'Uses'],
+                    ['non', "Doesn't"],
+                  ])
+                    ChoiceChip(
+                      label: Text(o[1]),
+                      selected: current == o[0],
+                      selectedColor: GoYo.navy,
+                      backgroundColor: GoYo.bg,
+                      labelStyle: TextStyle(
+                          fontSize: 12,
+                          fontWeight: FontWeight.w700,
+                          color: current == o[0]
+                              ? Colors.white
+                              : GoYo.textMuted),
+                      onSelected: (_) => onPick(o[0]),
+                    ),
+                ],
+              );
+
+          Future<void> useLiveLocation() async {
+            try {
+              if (!await Geolocator.isLocationServiceEnabled()) {
+                _showSnack('Turn on location services first');
+                return;
+              }
+              var perm = await Geolocator.checkPermission();
+              if (perm == LocationPermission.denied) {
+                perm = await Geolocator.requestPermission();
+              }
+              if (perm == LocationPermission.denied ||
+                  perm == LocationPermission.deniedForever) {
+                _showSnack('Location permission is needed for this');
+                return;
+              }
+              final pos = await Geolocator.getCurrentPosition();
+              setSheet(() {
+                fromLat = pos.latitude;
+                fromLon = pos.longitude;
+                fromLabel = 'My live location';
+              });
+            } catch (_) {
+              _showSnack('Could not get your location');
+            }
+          }
+
+          Future<void> searchLocation() async {
+            final q = searchCtrl.text.trim();
+            if (q.length < 2) return;
+            setSheet(() => searching = true);
+            try {
+              final r = await http.get(Uri.parse(
+                  '${ApiConfig.baseUrl}/api/app/geocode?q=${Uri.encodeQueryComponent(q)}'));
+              if (r.statusCode == 200) {
+                final d = jsonDecode(r.body);
+                setSheet(() {
+                  fromLat = (d['latitude'] as num).toDouble();
+                  fromLon = (d['longitude'] as num).toDouble();
+                  fromLabel = (d['name'] as String).split(',').first.trim();
+                });
+              } else {
+                _showSnack('Couldn\'t find "$q"');
+              }
+            } catch (_) {
+              _showSnack('Search failed — check your connection');
+            } finally {
+              setSheet(() => searching = false);
+            }
+          }
+
+          return SafeArea(
+            child: ConstrainedBox(
+              constraints: BoxConstraints(
+                  maxHeight: MediaQuery.of(ctx).size.height * 0.85),
+              child: SingleChildScrollView(
+                padding: const EdgeInsets.fromLTRB(24, 18, 24, 24),
+                child: Column(
+                  mainAxisSize: MainAxisSize.min,
+                  crossAxisAlignment: CrossAxisAlignment.start,
                   children: [
-                    for (final g in ['any', 'male', 'female', 'other'])
-                      ChoiceChip(
-                        label: Text(g[0].toUpperCase() + g.substring(1)),
-                        selected: gender == g,
-                        selectedColor: GoYo.navy,
-                        backgroundColor: GoYo.bg,
-                        labelStyle: TextStyle(
-                            fontSize: 12,
-                            fontWeight: FontWeight.w700,
-                            color: gender == g ? Colors.white : GoYo.textMuted),
-                        onSelected: (_) => setSheet(() => gender = g),
+                    Text('Discovery filters',
+                        style: GoogleFonts.inter(
+                            fontSize: 17,
+                            fontWeight: FontWeight.w800,
+                            color: GoYo.ink)),
+
+                    // ── My neighbourhood ──────────────────────────────────
+                    head('My neighbourhood'),
+                    Container(
+                      padding: const EdgeInsets.symmetric(
+                          horizontal: 12, vertical: 10),
+                      decoration: BoxDecoration(
+                        color: GoYo.bg,
+                        borderRadius: BorderRadius.circular(12),
                       ),
+                      child: Row(
+                        children: [
+                          Icon(Icons.place_rounded,
+                              size: 17, color: GoYo.tealDark),
+                          const SizedBox(width: 8),
+                          Expanded(
+                            child: Text(fromLabel,
+                                maxLines: 1,
+                                overflow: TextOverflow.ellipsis,
+                                style: TextStyle(
+                                    fontSize: 13,
+                                    fontWeight: FontWeight.w700,
+                                    color: GoYo.ink)),
+                          ),
+                          if (fromLat != null)
+                            GestureDetector(
+                              onTap: () => setSheet(() {
+                                fromLat = null;
+                                fromLon = null;
+                                fromLabel = 'My home area';
+                              }),
+                              child: Text('Reset',
+                                  style: TextStyle(
+                                      fontSize: 12.5,
+                                      fontWeight: FontWeight.w700,
+                                      color: GoYo.tealDark)),
+                            ),
+                        ],
+                      ),
+                    ),
+                    const SizedBox(height: 8),
+                    Row(
+                      children: [
+                        OutlinedButton.icon(
+                          onPressed: useLiveLocation,
+                          icon: const Icon(Icons.my_location_rounded, size: 16),
+                          label: const Text('Live location'),
+                          style: OutlinedButton.styleFrom(
+                            foregroundColor: GoYo.tealDark,
+                            side: BorderSide(
+                                color: GoYo.teal.withValues(alpha: 0.6)),
+                            shape: RoundedRectangleBorder(
+                                borderRadius: BorderRadius.circular(12)),
+                          ),
+                        ),
+                      ],
+                    ),
+                    const SizedBox(height: 8),
+                    TextField(
+                      controller: searchCtrl,
+                      style: TextStyle(fontSize: 13.5, color: GoYo.ink),
+                      textInputAction: TextInputAction.search,
+                      onSubmitted: (_) => searchLocation(),
+                      decoration: InputDecoration(
+                        hintText: 'Search a city or area…',
+                        hintStyle:
+                            TextStyle(fontSize: 13, color: GoYo.textMuted),
+                        filled: true,
+                        fillColor: GoYo.bg,
+                        border: OutlineInputBorder(
+                          borderRadius: BorderRadius.circular(12),
+                          borderSide: BorderSide.none,
+                        ),
+                        contentPadding: const EdgeInsets.symmetric(
+                            horizontal: 12, vertical: 11),
+                        suffixIcon: searching
+                            ? const Padding(
+                                padding: EdgeInsets.all(12),
+                                child: SizedBox(
+                                    width: 16,
+                                    height: 16,
+                                    child: CircularProgressIndicator(
+                                        strokeWidth: 2,
+                                        color: GoYo.tealDark)))
+                            : IconButton(
+                                icon: Icon(Icons.search_rounded,
+                                    color: GoYo.tealDark),
+                                onPressed: searchLocation,
+                              ),
+                      ),
+                    ),
+
+                    // ── Distance ─────────────────────────────────────────
+                    head('Distance · ${radius.round()} km'),
+                    Slider(
+                      value: radius,
+                      min: 5,
+                      max: 500,
+                      activeColor: GoYo.tealDark,
+                      onChanged: (v) => setSheet(() => radius = v),
+                    ),
+
+                    // ── Age ──────────────────────────────────────────────
+                    head('Age · ${ages.start.round()}–${ages.end.round()}'),
+                    RangeSlider(
+                      values: ages,
+                      min: 18,
+                      max: 100,
+                      activeColor: GoYo.tealDark,
+                      onChanged: (v) => setSheet(() => ages = v),
+                    ),
+
+                    // ── Gender ───────────────────────────────────────────
+                    head('Show me'),
+                    Wrap(
+                      spacing: 8,
+                      children: [
+                        for (final g in ['any', 'male', 'female', 'other'])
+                          ChoiceChip(
+                            label:
+                                Text(g[0].toUpperCase() + g.substring(1)),
+                            selected: gender == g,
+                            selectedColor: GoYo.navy,
+                            backgroundColor: GoYo.bg,
+                            labelStyle: TextStyle(
+                                fontSize: 12,
+                                fontWeight: FontWeight.w700,
+                                color: gender == g
+                                    ? Colors.white
+                                    : GoYo.textMuted),
+                            onSelected: (_) => setSheet(() => gender = g),
+                          ),
+                      ],
+                    ),
+
+                    // ── Ethnicity ────────────────────────────────────────
+                    head('Ethnicity'),
+                    Wrap(
+                      spacing: 8,
+                      runSpacing: 8,
+                      children: [
+                        for (final e in kEthnicityOptions)
+                          FilterChip(
+                            label: Text(e),
+                            selected: ethnicities.contains(e),
+                            selectedColor: GoYo.teal.withValues(alpha: 0.22),
+                            checkmarkColor: GoYo.tealDark,
+                            backgroundColor: GoYo.bg,
+                            side: BorderSide(
+                                color: ethnicities.contains(e)
+                                    ? GoYo.teal
+                                    : GoYo.line),
+                            labelStyle: TextStyle(
+                                fontSize: 12,
+                                fontWeight: FontWeight.w600,
+                                color: ethnicities.contains(e)
+                                    ? GoYo.tealDark
+                                    : GoYo.textMuted),
+                            onSelected: (sel) => setSheet(() =>
+                                sel ? ethnicities.add(e) : ethnicities.remove(e)),
+                          ),
+                      ],
+                    ),
+                    Padding(
+                      padding: const EdgeInsets.only(top: 6),
+                      child: Text(
+                        ethnicities.isEmpty
+                            ? 'No selection = open to all'
+                            : '${ethnicities.length} selected',
+                        style: TextStyle(
+                            fontSize: 11.5, color: GoYo.textMuted),
+                      ),
+                    ),
+
+                    // ── Smoking / Drinking ───────────────────────────────
+                    head('Smoking'),
+                    habit(smoking, (v) => setSheet(() => smoking = v)),
+                    head('Drinking'),
+                    habit(drinking, (v) => setSheet(() => drinking = v)),
+
+                    const SizedBox(height: 20),
+                    SizedBox(
+                      width: double.infinity,
+                      child: FilledButton(
+                        style: FilledButton.styleFrom(
+                            backgroundColor: GoYo.teal,
+                            foregroundColor: GoYo.navy,
+                            padding:
+                                const EdgeInsets.symmetric(vertical: 13),
+                            shape: RoundedRectangleBorder(
+                                borderRadius: BorderRadius.circular(14))),
+                        onPressed: () {
+                          _radiusKm = radius;
+                          _ageRange = ages;
+                          _gender = gender;
+                          _fromLat = fromLat;
+                          _fromLon = fromLon;
+                          _fromLabel = fromLabel;
+                          _ethnicities = ethnicities;
+                          _smokingPref = smoking;
+                          _drinkingPref = drinking;
+                          Navigator.pop(ctx, true);
+                        },
+                        child: const Text('Apply filters',
+                            style: TextStyle(fontWeight: FontWeight.w800)),
+                      ),
+                    ),
                   ],
                 ),
-                const SizedBox(height: 18),
-                SizedBox(
-                  width: double.infinity,
-                  child: FilledButton(
-                    style: FilledButton.styleFrom(
-                        backgroundColor: GoYo.teal,
-                        foregroundColor: GoYo.navy,
-                        padding: const EdgeInsets.symmetric(vertical: 13),
-                        shape: RoundedRectangleBorder(
-                            borderRadius: BorderRadius.circular(14))),
-                    onPressed: () {
-                      _radiusKm = radius;
-                      _ageRange = ages;
-                      _gender = gender;
-                      Navigator.pop(ctx, true);
-                    },
-                    child: const Text('Apply filters',
-                        style: TextStyle(fontWeight: FontWeight.w800)),
-                  ),
-                ),
-              ],
+              ),
             ),
-          ),
-        ),
+          );
+        },
       ),
     );
+    searchCtrl.dispose();
     if (applied == true) {
       final prefs = await SharedPreferences.getInstance();
       await prefs.setDouble('connect_radius_km', _radiusKm);
       await prefs.setInt('connect_min_age', _ageRange.start.round());
       await prefs.setInt('connect_max_age', _ageRange.end.round());
       await prefs.setString('connect_gender', _gender);
+      if (_fromLat != null && _fromLon != null) {
+        await prefs.setDouble('connect_from_lat', _fromLat!);
+        await prefs.setDouble('connect_from_lon', _fromLon!);
+      } else {
+        await prefs.remove('connect_from_lat');
+        await prefs.remove('connect_from_lon');
+      }
+      await prefs.setString('connect_from_label', _fromLabel);
+      await prefs.setStringList(
+          'connect_ethnicities', _ethnicities.toList());
+      await prefs.setString('connect_smoking', _smokingPref);
+      await prefs.setString('connect_drinking', _drinkingPref);
       await _fetch();
     }
   }

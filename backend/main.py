@@ -4639,7 +4639,37 @@ def upload_connect_image(email: str, category: str, file: UploadFile = File(...)
         delete_upload(old_img)   # replaced Connect photo
     return {"url": url, "category": category}
 
+@app.get("/api/app/geocode")
+def app_geocode(q: str):
+    """Resolve a place/area name to a coordinate — powers the Connect
+    'my neighbourhood' search (and any searchable-location field)."""
+    q = (q or "").strip()
+    if len(q) < 2:
+        raise HTTPException(status_code=400, detail="Type at least 2 characters")
+    cands = geocode_area_candidates(q)
+    if not cands:
+        raise HTTPException(status_code=404, detail=f'Couldn\'t find "{q}"')
+    top = cands[0]
+    return {"name": top["name"], "latitude": top["lat"], "longitude": top["lon"]}
+
 # ── Discovery: spatial radius + age + gender + interest-weighted ranking ─────
+# Smoking/drinking are stored as Never|Socially|Regularly|Prefer not to say.
+# The discovery filter buckets them: "user" = Socially/Regularly, "non" = Never;
+# "Prefer not to say" matches neither when a specific bucket is requested.
+_HABIT_USER = {"socially", "regularly"}
+_HABIT_NON = {"never"}
+
+def _habit_ok(value: str, want: str) -> bool:
+    want = (want or "any").lower()
+    if want == "any":
+        return True
+    v = (value or "").strip().lower()
+    if want == "user":
+        return v in _HABIT_USER
+    if want == "non":
+        return v in _HABIT_NON
+    return True
+
 @app.get("/api/connect/discover")
 def connect_discover(
     email: str,
@@ -4647,12 +4677,30 @@ def connect_discover(
     min_age: int = 18,
     max_age: int = 100,
     gender: str = "any",
+    # My neighbourhood: distance is measured from here when both are given,
+    # otherwise from the requester's saved home. Live/searched location is
+    # resolved to lat/lon on the client (see /api/app/geocode).
+    from_lat: Optional[float] = None,
+    from_lon: Optional[float] = None,
+    # Comma-separated allowed ethnicities; empty/"any" = open to all.
+    ethnicity: str = "",
+    smoking: str = "any",    # any | user | non
+    drinking: str = "any",   # any | user | non
     limit: int = 25,
     recycle_passed: bool = False,
     db: Session = Depends(get_db),
 ):
     me = _get_profile_or_404(db, email)
     my_interests = {i.lower() for i in (me.interests or "").split(",") if i}
+
+    # Distance origin: chosen neighbourhood centre, else my saved home.
+    center_lat = from_lat if from_lat is not None else me.home_lat
+    center_lon = from_lon if from_lon is not None else me.home_lon
+
+    wanted_ethnicities = {
+        e.strip().lower() for e in (ethnicity or "").split(",")
+        if e.strip() and e.strip().lower() != "any"
+    }
 
     # Likes/stars stay excluded forever; passes come back when the deck runs
     # dry and the user refreshes with recycle_passed.
@@ -4692,11 +4740,23 @@ def connect_discover(
             continue
         if gender != "any" and c.gender != gender:
             continue
+        # Ethnicity / smoking / drinking preferences.
+        if wanted_ethnicities and (c.ethnicity or "").strip().lower() not in wanted_ethnicities:
+            continue
+        if not _habit_ok(c.smoking, smoking):
+            continue
+        if not _habit_ok(c.drinking, drinking):
+            continue
         if c.home_lat is None or c.home_lon is None:
             continue
-        dist = calculate_haversine_km(me.home_lat, me.home_lon, c.home_lat, c.home_lon)
-        if dist > radius_km:
-            continue
+        # Distance from the chosen neighbourhood (or my home). If no origin is
+        # known, distance filtering is skipped rather than crashing.
+        if center_lat is None or center_lon is None:
+            dist = 0.0
+        else:
+            dist = calculate_haversine_km(center_lat, center_lon, c.home_lat, c.home_lon)
+            if dist > radius_km:
+                continue
         shared = len(my_interests & {i.lower() for i in (c.interests or "").split(",") if i})
         # Rank: closer is better, each shared interest is worth ~4 km of
         # distance; trust breaks ties so consistently good actors surface.
