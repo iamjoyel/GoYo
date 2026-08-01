@@ -1,5 +1,7 @@
 import 'dart:async';
+import 'dart:collection';
 import 'dart:convert';
+import 'dart:math';
 import 'dart:typed_data';
 
 import 'package:bluetooth_low_energy/bluetooth_low_energy.dart';
@@ -30,6 +32,17 @@ class ChatMessage {
   final bool mine;
   final DateTime at;
   ChatMessage(this.text, this.mine, this.at);
+}
+
+/// A broadcast that floods the mesh (Phase 2): reaches everyone nearby, relayed
+/// hop-by-hop beyond direct Bluetooth range.
+class BroadcastMsg {
+  final String id;
+  final String from;
+  final String text;
+  final DateTime at;
+  final bool mine;
+  BroadcastMsg(this.id, this.from, this.text, this.at, this.mine);
 }
 
 /// A live 1:1 offline chat over a single Bluetooth link. Either we connected to
@@ -67,6 +80,9 @@ class MeshService {
 
   static const int _pktHandshake = 0;
   static const int _pktMessage = 1;
+  static const int _pktBroadcast = 2; // Phase 2: flooded, multi-hop
+  static const int _broadcastTtl = 5; // max hops a broadcast travels
+  static const int _maxLinks = 4; // relay links to hold at once (BLE limit)
 
   final CentralManager _central = CentralManager();
   final PeripheralManager _peripheral = PeripheralManager();
@@ -76,14 +92,23 @@ class MeshService {
   final ValueNotifier<List<NearbyPeer>> peers = ValueNotifier(const []);
   final ValueNotifier<List<MeshChat>> chats = ValueNotifier(const []);
 
+  /// The flooded broadcast feed (Phase 2), newest last.
+  final ValueNotifier<List<BroadcastMsg>> broadcasts = ValueNotifier(const []);
+
   String _myName = 'GoYo traveller';
   GATTCharacteristic? _localChar; // our hosted message characteristic
   final Map<String, NearbyPeer> _peers = {};
   final Map<String, Peripheral> _discovered = {}; // peer uuid → Peripheral
-  final Map<String, MeshChat> _chats = {};
+  final Map<String, MeshChat> _chats = {}; // active links (also used for relay)
+
+  // Relay dedup: remember recently-seen broadcast ids (bounded LRU).
+  final Set<String> _seen = {};
+  final Queue<String> _seenOrder = Queue<String>();
+  final Random _rng = Random.secure();
 
   final List<StreamSubscription> _subs = [];
   Timer? _pruneTimer;
+  Timer? _meshTimer;
 
   // ── Lifecycle ──────────────────────────────────────────────────────────────
   Future<bool> enable(String displayName) async {
@@ -144,6 +169,9 @@ class MeshService {
       await _central.startDiscovery(serviceUUIDs: [_serviceUuid]);
       _pruneTimer =
           Timer.periodic(const Duration(seconds: 5), (_) => _prune());
+      // Hold relay links to nearby peers so broadcasts can multi-hop.
+      _meshTimer =
+          Timer.periodic(const Duration(seconds: 8), (_) => _ensureLinks());
       enabled.value = true;
       status.value = 'On — visible to nearby GoYo travellers';
       return true;
@@ -168,11 +196,16 @@ class MeshService {
     _subs.clear();
     _pruneTimer?.cancel();
     _pruneTimer = null;
+    _meshTimer?.cancel();
+    _meshTimer = null;
     _peers.clear();
     _discovered.clear();
     _chats.clear();
+    _seen.clear();
+    _seenOrder.clear();
     peers.value = const [];
     chats.value = const [];
+    broadcasts.value = const [];
     _localChar = null;
     enabled.value = false;
     status.value = 'Off';
@@ -203,15 +236,14 @@ class MeshService {
     peers.value = list;
   }
 
-  // ── Starting a chat (we are the central / initiator) ─────────────────────────
-  Future<MeshChat?> startChat(NearbyPeer peer) async {
+  // ── Links (we are the central / initiator) ───────────────────────────────────
+  /// Ensure a live encrypted link to a peer (connect + discover + handshake).
+  /// Used both to open a chat and to hold background relay links for broadcasts.
+  Future<MeshChat?> _ensureLink(NearbyPeer peer) async {
     final existing = _chats[peer.id];
     if (existing != null) return existing;
     final peripheral = _discovered[peer.id];
-    if (peripheral == null) {
-      status.value = 'That traveller just went out of range';
-      return null;
-    }
+    if (peripheral == null) return null;
     final chat = MeshChat(peer.id, peer.name, true, peripheral);
     _chats[peer.id] = chat;
     _publishChats();
@@ -225,12 +257,71 @@ class MeshService {
         await _central.requestMTU(peripheral, mtu: 512);
       } catch (_) {}
       await _central.setCharacteristicNotifyState(peripheral, ch, state: true);
-      // Kick off the handshake with our public key.
-      await _sendPacket(chat, await _handshakeBytes());
+      await _sendPacket(chat, await _handshakeBytes()); // start the handshake
     } catch (_) {
-      status.value = 'Could not connect to ${peer.name}';
+      _chats.remove(peer.id); // linking failed — let it retry later
+      _publishChats();
+      return null;
     }
     return chat;
+  }
+
+  /// Open (or reuse) a 1:1 chat with a nearby peer.
+  Future<MeshChat?> startChat(NearbyPeer peer) async {
+    final chat = await _ensureLink(peer);
+    if (chat == null) status.value = 'Could not connect to ${peer.name}';
+    return chat;
+  }
+
+  /// Keep relay links open to nearby peers so broadcasts can multi-hop.
+  Future<void> _ensureLinks() async {
+    if (!enabled.value) return;
+    for (final peer in _peers.values.toList()) {
+      if (_chats.length >= _maxLinks) break;
+      if (_chats.containsKey(peer.id)) continue;
+      await _ensureLink(peer);
+    }
+  }
+
+  // ── Broadcast + relay (Phase 2 mesh) ─────────────────────────────────────────
+  /// Send a message that floods the whole nearby mesh, hop by hop.
+  Future<void> broadcast(String text) async {
+    final t = text.trim();
+    if (t.isEmpty) return;
+    final id = _newId();
+    _markSeen(id);
+    _addBroadcast(BroadcastMsg(id, _myName, t, DateTime.now(), true));
+    await _flood(id, _broadcastTtl, _myName, t, exclude: null);
+  }
+
+  /// Forward a broadcast over every ready link except where it came from.
+  Future<void> _flood(String id, int ttl, String from, String text,
+      {String? exclude}) async {
+    final payload =
+        jsonEncode({'id': id, 'ttl': ttl, 'from': from, 'text': text});
+    for (final chat in _chats.values.toList()) {
+      if (!chat.ready || chat.key == null || chat.id == exclude) continue;
+      final sealed = await MeshCrypto.seal(chat.key!, payload);
+      final pkt = Uint8List(1 + sealed.length)
+        ..[0] = _pktBroadcast
+        ..setRange(1, 1 + sealed.length, sealed);
+      await _sendPacket(chat, pkt);
+    }
+  }
+
+  String _newId() => List.generate(
+      8, (_) => _rng.nextInt(256).toRadixString(16).padLeft(2, '0')).join();
+
+  void _markSeen(String id) {
+    _seen.add(id);
+    _seenOrder.add(id);
+    if (_seenOrder.length > 300) _seen.remove(_seenOrder.removeFirst());
+  }
+
+  void _addBroadcast(BroadcastMsg m) {
+    final list = [...broadcasts.value, m];
+    if (list.length > 200) list.removeRange(0, list.length - 200);
+    broadcasts.value = list;
   }
 
   // ── Sending a message ────────────────────────────────────────────────────────
@@ -336,6 +427,22 @@ class MeshService {
       try {
         final text = await MeshCrypto.open(chat.key!, payload);
         chat.add(ChatMessage(text, false, DateTime.now()));
+      } catch (_) {/* undecryptable — ignore */}
+    } else if (type == _pktBroadcast && chat.key != null) {
+      // Flooded broadcast: dedup, show, then relay onward with TTL-1.
+      try {
+        final j = jsonDecode(await MeshCrypto.open(chat.key!, payload))
+            as Map<String, dynamic>;
+        final id = j['id'] as String;
+        if (_seen.contains(id)) return; // already relayed — drop
+        _markSeen(id);
+        final from = j['from'] as String;
+        final text = j['text'] as String;
+        final ttl = j['ttl'] as int;
+        _addBroadcast(BroadcastMsg(id, from, text, DateTime.now(), false));
+        if (ttl > 1) {
+          await _flood(id, ttl - 1, from, text, exclude: chat.id);
+        }
       } catch (_) {/* undecryptable — ignore */}
     }
   }

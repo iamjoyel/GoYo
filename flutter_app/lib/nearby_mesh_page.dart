@@ -2,6 +2,7 @@ import 'package:flutter/material.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 
 import 'app_theme.dart';
+import 'nearby_broadcast_page.dart';
 import 'nearby_chat_page.dart';
 import 'services/mesh_service.dart';
 
@@ -194,6 +195,44 @@ class _NearbyMeshPageState extends State<NearbyMeshPage> {
                       ),
                     ),
                   ),
+                ],
+              ),
+            ),
+          ),
+          const SizedBox(height: 16),
+
+          // Nearby Broadcast — flood a message to everyone in the mesh.
+          GestureDetector(
+            onTap: () => Navigator.push(
+              context,
+              MaterialPageRoute(builder: (_) => const NearbyBroadcastPage()),
+            ),
+            child: Container(
+              padding: const EdgeInsets.all(14),
+              decoration: BoxDecoration(
+                color: GoYo.card,
+                borderRadius: BorderRadius.circular(16),
+                border: Border.all(color: GoYo.line),
+              ),
+              child: Row(
+                children: [
+                  Icon(Icons.campaign_rounded, color: GoYo.tealDark),
+                  const SizedBox(width: 12),
+                  Expanded(
+                    child: Column(
+                      crossAxisAlignment: CrossAxisAlignment.start,
+                      children: [
+                        Text('Nearby Broadcast',
+                            style: TextStyle(
+                                fontWeight: FontWeight.w800, color: GoYo.ink)),
+                        const SizedBox(height: 2),
+                        Text('Message everyone nearby — relayed beyond direct range',
+                            style: TextStyle(
+                                fontSize: 12, color: GoYo.textMuted)),
+                      ],
+                    ),
+                  ),
+                  Icon(Icons.chevron_right_rounded, color: GoYo.textMuted),
                 ],
               ),
             ),
