@@ -2048,6 +2048,225 @@ class _DiscoverViewState extends State<_DiscoverView> {
     ScaffoldMessenger.of(context).showSnackBar(SnackBar(content: Text(m)));
   }
 
+  /// Like a specific traveller (used by the Nearby list). Returns true if it
+  /// produced a mutual match (a celebration is shown in that case).
+  Future<bool> _likeEmail(String targetEmail) async {
+    try {
+      final res = await http.post(
+        Uri.parse('${ApiConfig.baseUrl}/api/connect/swipe'),
+        headers: {'Content-Type': 'application/json'},
+        body: jsonEncode({
+          'swiper_email': widget.email,
+          'target_email': targetEmail,
+          'action': 'like',
+        }),
+      );
+      if (res.statusCode == 200) {
+        final r = Map<String, dynamic>.from(jsonDecode(res.body));
+        if (r['matched'] == true) {
+          _showLocalMatch(Map<String, dynamic>.from(r['other'] ?? {}));
+          return true;
+        }
+      }
+    } catch (_) {}
+    return false;
+  }
+
+  /// "Find nearby people" — uses live GPS to list travellers closest to you
+  /// right now, sorted by distance, each likeable in one tap.
+  Future<void> _openNearby() async {
+    double lat, lon;
+    try {
+      if (!await Geolocator.isLocationServiceEnabled()) {
+        _showSnack('Turn on location services to find people near you');
+        return;
+      }
+      var perm = await Geolocator.checkPermission();
+      if (perm == LocationPermission.denied) {
+        perm = await Geolocator.requestPermission();
+      }
+      if (perm == LocationPermission.denied ||
+          perm == LocationPermission.deniedForever) {
+        _showSnack('Location permission is needed to find nearby travellers');
+        return;
+      }
+      final pos = await Geolocator.getCurrentPosition();
+      lat = pos.latitude;
+      lon = pos.longitude;
+    } catch (_) {
+      _showSnack('Could not get your location');
+      return;
+    }
+
+    List<Map<String, dynamic>> people = [];
+    try {
+      final res = await http.get(Uri.parse(
+          '${ApiConfig.baseUrl}/api/connect/nearby?email=${Uri.encodeComponent(widget.email)}'
+          '&lat=$lat&lon=$lon&radius_km=25&limit=60'));
+      if (res.statusCode == 200) {
+        people = (jsonDecode(res.body)['profiles'] as List)
+            .map((e) => Map<String, dynamic>.from(e))
+            .toList();
+      }
+    } catch (_) {
+      _showSnack("Couldn't load nearby travellers");
+      return;
+    }
+    if (!mounted) return;
+
+    await showModalBottomSheet(
+      context: context,
+      backgroundColor: GoYo.card,
+      isScrollControlled: true,
+      shape: const RoundedRectangleBorder(
+          borderRadius: BorderRadius.vertical(top: Radius.circular(24))),
+      builder: (ctx) => StatefulBuilder(
+        builder: (ctx, setSheet) => SafeArea(
+          child: ConstrainedBox(
+            constraints: BoxConstraints(
+                maxHeight: MediaQuery.of(ctx).size.height * 0.8),
+            child: Padding(
+              padding: const EdgeInsets.fromLTRB(20, 16, 20, 10),
+              child: Column(
+                mainAxisSize: MainAxisSize.min,
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [
+                  Row(
+                    children: [
+                      Icon(Icons.near_me_rounded,
+                          color: GoYo.tealDark, size: 20),
+                      const SizedBox(width: 8),
+                      Text('Nearby travellers',
+                          style: GoogleFonts.inter(
+                              fontSize: 17,
+                              fontWeight: FontWeight.w800,
+                              color: GoYo.ink)),
+                      const Spacer(),
+                      Text('${people.length}',
+                          style: TextStyle(
+                              fontSize: 13,
+                              fontWeight: FontWeight.w800,
+                              color: GoYo.textMuted)),
+                    ],
+                  ),
+                  const SizedBox(height: 4),
+                  Text('Within 25 km of where you are now',
+                      style: TextStyle(fontSize: 12, color: GoYo.textMuted)),
+                  const SizedBox(height: 12),
+                  if (people.isEmpty)
+                    Padding(
+                      padding: const EdgeInsets.symmetric(vertical: 44),
+                      child: Center(
+                        child: Column(
+                          children: [
+                            Icon(Icons.explore_off_rounded,
+                                size: 40, color: GoYo.textMuted),
+                            const SizedBox(height: 10),
+                            Text('No travellers within 25 km yet',
+                                style: TextStyle(
+                                    color: GoYo.textMuted,
+                                    fontWeight: FontWeight.w600)),
+                            const SizedBox(height: 4),
+                            Text('Check back as more people join near you',
+                                style: TextStyle(
+                                    fontSize: 12, color: GoYo.textMuted)),
+                          ],
+                        ),
+                      ),
+                    )
+                  else
+                    Flexible(
+                      child: ListView.separated(
+                        shrinkWrap: true,
+                        itemCount: people.length,
+                        separatorBuilder: (_, _) =>
+                            Divider(height: 18, color: GoYo.line),
+                        itemBuilder: (_, i) {
+                          final p = people[i];
+                          final images =
+                              Map<String, dynamic>.from(p['images'] ?? {});
+                          final img = images['dp'] ?? images['main'];
+                          final name = p['first_name'] ??
+                              p['display_name'] ??
+                              'Traveller';
+                          return Row(
+                            children: [
+                              CircleAvatar(
+                                radius: 26,
+                                backgroundColor: GoYo.bg,
+                                backgroundImage: img != null
+                                    ? NetworkImage('${ApiConfig.baseUrl}$img')
+                                    : null,
+                                child: img == null
+                                    ? Icon(Icons.person_rounded,
+                                        color: GoYo.textMuted)
+                                    : null,
+                              ),
+                              const SizedBox(width: 12),
+                              Expanded(
+                                child: Column(
+                                  crossAxisAlignment:
+                                      CrossAxisAlignment.start,
+                                  children: [
+                                    Text(
+                                      '$name${p['age'] != null ? ', ${p['age']}' : ''}',
+                                      style: TextStyle(
+                                          fontSize: 15,
+                                          fontWeight: FontWeight.w800,
+                                          color: GoYo.ink),
+                                    ),
+                                    const SizedBox(height: 2),
+                                    Row(
+                                      children: [
+                                        Icon(Icons.near_me_rounded,
+                                            size: 12, color: GoYo.tealDark),
+                                        const SizedBox(width: 3),
+                                        Text('${p['distance_km']} km away',
+                                            style: TextStyle(
+                                                fontSize: 12.5,
+                                                fontWeight: FontWeight.w600,
+                                                color: GoYo.textMuted)),
+                                      ],
+                                    ),
+                                  ],
+                                ),
+                              ),
+                              GestureDetector(
+                                onTap: () async {
+                                  final nm = name;
+                                  final matched =
+                                      await _likeEmail(p['email']);
+                                  if (!ctx.mounted) return;
+                                  setSheet(() => people.removeAt(i));
+                                  if (!matched) {
+                                    _showSnack(
+                                        "Liked $nm — you'll match if they like you back");
+                                  }
+                                },
+                                child: Container(
+                                  width: 44,
+                                  height: 44,
+                                  decoration: const BoxDecoration(
+                                      color: GoYo.teal,
+                                      shape: BoxShape.circle),
+                                  child: const Icon(Icons.favorite_rounded,
+                                      color: Colors.white, size: 20),
+                                ),
+                              ),
+                            ],
+                          );
+                        },
+                      ),
+                    ),
+                ],
+              ),
+            ),
+          ),
+        ),
+      ),
+    );
+  }
+
   Future<void> _openFilters() async {
     double radius = _radiusKm;
     RangeValues ages = _ageRange;
@@ -2582,6 +2801,13 @@ class _DiscoverViewState extends State<_DiscoverView> {
                   onPressed: _fetch,
                   icon: Icon(Icons.refresh_rounded,
                       size: 16, color: GoYo.textMuted),
+                ),
+                IconButton(
+                  visualDensity: VisualDensity.compact,
+                  tooltip: 'Nearby',
+                  onPressed: _openNearby,
+                  icon: Icon(Icons.near_me_rounded,
+                      size: 16, color: GoYo.tealDark),
                 ),
                 IconButton(
                   visualDensity: VisualDensity.compact,

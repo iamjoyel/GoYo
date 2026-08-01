@@ -4773,6 +4773,54 @@ def connect_discover(
     results.sort(key=lambda t: t[0])
     return {"count": len(results), "profiles": [e for _, e in results[:limit]]}
 
+# ── Nearby: people closest to a live coordinate ──────────────────────────────
+@app.get("/api/connect/nearby")
+def connect_nearby(
+    email: str,
+    lat: float,
+    lon: float,
+    radius_km: float = 25.0,
+    limit: int = 50,
+    db: Session = Depends(get_db),
+):
+    """Travellers physically nearest a live coordinate, closest first — powers
+    the Connect 'Nearby' view. The client fills (lat, lon) from GPS; distance
+    is to each person's saved home area (we never track anyone live)."""
+    me = _get_profile_or_404(db, email)
+    swiped = {
+        s.target_email
+        for s in db.query(SwipeAction).filter(SwipeAction.swiper_email == email).all()
+        if s.action in ("like", "star")
+    }
+    reported = {
+        r.reported_email
+        for r in db.query(ConnectReport)
+        .filter(ConnectReport.reporter_email == email).all()
+    }
+    candidates = (
+        db.query(ConnectProfile)
+        .filter(
+            ConnectProfile.user_email != email,
+            ConnectProfile.discoverable == True,
+            ConnectProfile.shadowbanned == False,
+        )
+        .all()
+    )
+    out = []
+    for c in candidates:
+        if c.user_email in swiped or c.user_email in reported:
+            continue
+        if c.home_lat is None or c.home_lon is None:
+            continue
+        dist = calculate_haversine_km(lat, lon, c.home_lat, c.home_lon)
+        if dist > radius_km:
+            continue
+        entry = _public_profile(db, c, for_discover=True)
+        entry["distance_km"] = round(dist, 1)
+        out.append((dist, entry))
+    out.sort(key=lambda t: t[0])
+    return {"count": len(out), "profiles": [e for _, e in out[:limit]]}
+
 # ── Full profile details (matched travellers only) ───────────────────────────
 @app.get("/api/connect/profile/{email}/details")
 def connect_profile_details(email: str, viewer: str, db: Session = Depends(get_db)):
