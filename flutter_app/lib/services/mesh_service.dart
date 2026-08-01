@@ -45,22 +45,68 @@ class BroadcastMsg {
   BroadcastMsg(this.id, this.from, this.text, this.at, this.mine);
 }
 
+/// Anything the chat screen can talk to — a direct BLE link (MeshChat) or a
+/// routed, multi-hop conversation with a person by node id (RoutedChat).
+abstract class ChatTarget {
+  String get name;
+  bool get encrypted;
+  bool get routed;
+  ValueNotifier<List<ChatMessage>> get messages;
+  void send(String text);
+}
+
+/// A person known on the mesh (learned from a flooded identity announce). They
+/// may be a direct neighbour or several hops away.
+class MeshPerson {
+  final String nodeId;
+  final String name;
+  final bool direct; // a directly-adjacent BLE peer (vs multi-hop only)
+  MeshPerson(this.nodeId, this.name, this.direct);
+}
+
+/// A routed (multi-hop) conversation addressed to a person's node id. Messages
+/// are end-to-end encrypted to that person and flooded across the mesh, so they
+/// work even when the person isn't in direct Bluetooth range.
+class RoutedChat implements ChatTarget {
+  final String nodeId;
+  @override
+  String name;
+  @override
+  final ValueNotifier<List<ChatMessage>> messages = ValueNotifier(const []);
+  RoutedChat(this.nodeId, this.name);
+  @override
+  bool get encrypted => true;
+  @override
+  bool get routed => true;
+  @override
+  void send(String text) => MeshService.instance.sendRouted(nodeId, text);
+  void add(ChatMessage m) => messages.value = [...messages.value, m];
+}
+
 /// A live 1:1 offline chat over a single Bluetooth link. Either we connected to
 /// them (we're the BLE "central") or they connected to us (we're the
 /// "peripheral") — each side plays one role for the link, so no cross-role
 /// identity matching is needed.
-class MeshChat {
+class MeshChat implements ChatTarget {
   final String id;
+  @override
   String name;
   final bool weInitiated; // true: we're central; false: we're peripheral
   Object peerHandle; // Peripheral (central role) or Central (peripheral role)
   GATTCharacteristic? remoteChar; // the peer's message char (central role)
   SecretKey? key;
   bool ready = false; // handshake finished → messages can flow
+  @override
   final ValueNotifier<List<ChatMessage>> messages = ValueNotifier(const []);
   final List<String> outbox = []; // texts queued until the handshake completes
   MeshChat(this.id, this.name, this.weInitiated, this.peerHandle);
 
+  @override
+  bool get encrypted => true;
+  @override
+  bool get routed => false;
+  @override
+  void send(String text) => MeshService.instance.sendMessage(this, text);
   void add(ChatMessage m) => messages.value = [...messages.value, m];
 }
 
@@ -81,7 +127,9 @@ class MeshService {
   static const int _pktHandshake = 0;
   static const int _pktMessage = 1;
   static const int _pktBroadcast = 2; // Phase 2: flooded, multi-hop
-  static const int _broadcastTtl = 5; // max hops a broadcast travels
+  static const int _pktAddressed = 3; // routed 1:1, E2E to a node id, flooded
+  static const int _pktAnnounce = 4; // identity announce (builds the directory)
+  static const int _broadcastTtl = 5; // max hops a flooded packet travels
   static const int _maxLinks = 4; // relay links to hold at once (BLE limit)
 
   final CentralManager _central = CentralManager();
@@ -94,6 +142,19 @@ class MeshService {
 
   /// The flooded broadcast feed (Phase 2), newest last.
   final ValueNotifier<List<BroadcastMsg>> broadcasts = ValueNotifier(const []);
+
+  /// People known on the mesh (adjacent or multi-hop) and routed chats.
+  final ValueNotifier<List<MeshPerson>> people = ValueNotifier(const []);
+  final ValueNotifier<List<RoutedChat>> routedChats = ValueNotifier(const []);
+
+  /// A rolling diagnostics log so a field test with real devices is observable.
+  final ValueNotifier<List<String>> log = ValueNotifier(const []);
+
+  String _myNodeId = '';
+  final Map<String, MeshPerson> _directory = {}; // nodeId → person
+  final Map<String, Uint8List> _pubKeys = {}; // nodeId → identity public key
+  final Map<String, RoutedChat> _routed = {}; // nodeId → routed chat
+  Timer? _announceTimer;
 
   String _myName = 'GoYo traveller';
   GATTCharacteristic? _localChar; // our hosted message characteristic
@@ -172,8 +233,18 @@ class MeshService {
       // Hold relay links to nearby peers so broadcasts can multi-hop.
       _meshTimer =
           Timer.periodic(const Duration(seconds: 8), (_) => _ensureLinks());
+
+      // Identity + directory: announce ourselves so others can address us.
+      _myNodeId = await MeshCrypto.nodeId();
+      _pubKeys[_myNodeId] = await MeshCrypto.publicKey();
+      _directory[_myNodeId] = MeshPerson(_myNodeId, _myName, true);
+      _announceTimer =
+          Timer.periodic(const Duration(seconds: 15), (_) => _announce());
+      unawaited(_announce());
+
       enabled.value = true;
       status.value = 'On — visible to nearby GoYo travellers';
+      _log('ON as "$_myName" · node $_myNodeId');
       return true;
     } catch (_) {
       status.value = "Couldn't start Bluetooth";
@@ -198,14 +269,22 @@ class MeshService {
     _pruneTimer = null;
     _meshTimer?.cancel();
     _meshTimer = null;
+    _announceTimer?.cancel();
+    _announceTimer = null;
     _peers.clear();
     _discovered.clear();
     _chats.clear();
     _seen.clear();
     _seenOrder.clear();
+    _directory.clear();
+    _pubKeys.clear();
+    _routed.clear();
+    _myNodeId = '';
     peers.value = const [];
     chats.value = const [];
     broadcasts.value = const [];
+    people.value = const [];
+    routedChats.value = const [];
     _localChar = null;
     enabled.value = false;
     status.value = 'Off';
@@ -283,7 +362,7 @@ class MeshService {
     }
   }
 
-  // ── Broadcast + relay (Phase 2 mesh) ─────────────────────────────────────────
+  // ── Broadcast, routing + relay (Phase 2 mesh) ────────────────────────────────
   /// Send a message that floods the whole nearby mesh, hop by hop.
   Future<void> broadcast(String text) async {
     final t = text.trim();
@@ -291,19 +370,69 @@ class MeshService {
     final id = _newId();
     _markSeen(id);
     _addBroadcast(BroadcastMsg(id, _myName, t, DateTime.now(), true));
-    await _flood(id, _broadcastTtl, _myName, t, exclude: null);
+    _log('broadcast "$t"');
+    await _floodPacket(_pktBroadcast,
+        {'id': id, 'ttl': _broadcastTtl, 'from': _myName, 'text': t});
   }
 
-  /// Forward a broadcast over every ready link except where it came from.
-  Future<void> _flood(String id, int ttl, String from, String text,
+  /// Open (or reuse) a routed, multi-hop chat with a person by node id.
+  RoutedChat startRoutedChat(String nodeId) {
+    final existing = _routed[nodeId];
+    if (existing != null) return existing;
+    final chat = RoutedChat(nodeId, _directory[nodeId]?.name ?? 'Traveller');
+    _routed[nodeId] = chat;
+    _publishRouted();
+    return chat;
+  }
+
+  /// Send an end-to-end encrypted message to a person, routed across the mesh
+  /// (works beyond direct range as long as a relay path exists).
+  Future<void> sendRouted(String nodeId, String text) async {
+    final t = text.trim();
+    if (t.isEmpty) return;
+    final chat = _routed[nodeId] ?? startRoutedChat(nodeId);
+    chat.add(ChatMessage(t, true, DateTime.now()));
+    final pub = _pubKeys[nodeId];
+    if (pub == null) {
+      _log('no key for $nodeId yet — waiting on their announce');
+      return;
+    }
+    final key = await MeshCrypto.sessionKey(pub);
+    final blob = await MeshCrypto.seal(key, t);
+    final id = _newId();
+    _markSeen(id);
+    _log('routed → $nodeId');
+    await _floodPacket(_pktAddressed, {
+      'id': id,
+      'ttl': _broadcastTtl,
+      'from': _myNodeId,
+      'to': nodeId,
+      'blob': base64Encode(blob),
+    });
+  }
+
+  /// Announce our identity so the mesh learns how to address + encrypt to us.
+  Future<void> _announce() async {
+    if (!enabled.value) return;
+    await _floodPacket(_pktAnnounce, {
+      'id': _newId(),
+      'ttl': _broadcastTtl,
+      'node': _myNodeId,
+      'name': _myName,
+      'pub': base64Encode(_pubKeys[_myNodeId] ?? await MeshCrypto.publicKey()),
+    });
+  }
+
+  /// Forward a flooded packet over every ready link except its source. Each hop
+  /// is sealed with that link's session key.
+  Future<void> _floodPacket(int type, Map<String, dynamic> json,
       {String? exclude}) async {
-    final payload =
-        jsonEncode({'id': id, 'ttl': ttl, 'from': from, 'text': text});
+    final payload = jsonEncode(json);
     for (final chat in _chats.values.toList()) {
       if (!chat.ready || chat.key == null || chat.id == exclude) continue;
       final sealed = await MeshCrypto.seal(chat.key!, payload);
       final pkt = Uint8List(1 + sealed.length)
-        ..[0] = _pktBroadcast
+        ..[0] = type
         ..setRange(1, 1 + sealed.length, sealed);
       await _sendPacket(chat, pkt);
     }
@@ -322,6 +451,21 @@ class MeshService {
     final list = [...broadcasts.value, m];
     if (list.length > 200) list.removeRange(0, list.length - 200);
     broadcasts.value = list;
+  }
+
+  void _publishPeople() {
+    final list = _directory.values.where((p) => p.nodeId != _myNodeId).toList()
+      ..sort((a, b) => a.name.compareTo(b.name));
+    people.value = list;
+  }
+
+  void _publishRouted() => routedChats.value = _routed.values.toList();
+
+  void _log(String line) {
+    final ts = DateTime.now().toIso8601String().substring(11, 19);
+    final list = [...log.value, '$ts  $line'];
+    if (list.length > 200) list.removeRange(0, list.length - 200);
+    log.value = list;
   }
 
   // ── Sending a message ────────────────────────────────────────────────────────
@@ -428,22 +572,57 @@ class MeshService {
         final text = await MeshCrypto.open(chat.key!, payload);
         chat.add(ChatMessage(text, false, DateTime.now()));
       } catch (_) {/* undecryptable — ignore */}
-    } else if (type == _pktBroadcast && chat.key != null) {
-      // Flooded broadcast: dedup, show, then relay onward with TTL-1.
+    } else if ((type == _pktBroadcast ||
+            type == _pktAddressed ||
+            type == _pktAnnounce) &&
+        chat.key != null) {
+      // Flooded packet: open the link seal, then dedup / deliver / relay.
       try {
         final j = jsonDecode(await MeshCrypto.open(chat.key!, payload))
             as Map<String, dynamic>;
-        final id = j['id'] as String;
-        if (_seen.contains(id)) return; // already relayed — drop
-        _markSeen(id);
-        final from = j['from'] as String;
-        final text = j['text'] as String;
-        final ttl = j['ttl'] as int;
-        _addBroadcast(BroadcastMsg(id, from, text, DateTime.now(), false));
-        if (ttl > 1) {
-          await _flood(id, ttl - 1, from, text, exclude: chat.id);
-        }
+        await _handleFlood(type, j, chat.id);
       } catch (_) {/* undecryptable — ignore */}
+    }
+  }
+
+  Future<void> _handleFlood(
+      int type, Map<String, dynamic> j, String fromLinkId) async {
+    final id = j['id'] as String;
+    if (_seen.contains(id)) return; // already seen — drop (dedup)
+    _markSeen(id);
+    final ttl = j['ttl'] as int;
+    var relay = ttl > 1;
+
+    if (type == _pktBroadcast) {
+      _addBroadcast(BroadcastMsg(
+          id, j['from'] as String, j['text'] as String, DateTime.now(), false));
+    } else if (type == _pktAnnounce) {
+      final node = j['node'] as String;
+      if (node != _myNodeId) {
+        _pubKeys[node] = base64Decode(j['pub'] as String);
+        final direct = ttl == _broadcastTtl; // undecremented = a direct neighbour
+        _directory[node] = MeshPerson(node, j['name'] as String, direct);
+        _publishPeople();
+      }
+    } else if (type == _pktAddressed) {
+      if (j['to'] as String == _myNodeId) {
+        relay = false; // it's for us — deliver, don't forward further
+        final from = j['from'] as String;
+        final pub = _pubKeys[from];
+        if (pub != null) {
+          try {
+            final key = await MeshCrypto.sessionKey(pub);
+            final text =
+                await MeshCrypto.open(key, base64Decode(j['blob'] as String));
+            startRoutedChat(from).add(ChatMessage(text, false, DateTime.now()));
+            _log('routed msg from $from');
+          } catch (_) {/* can't decrypt — not really for us */}
+        }
+      }
+    }
+
+    if (relay) {
+      await _floodPacket(type, {...j, 'ttl': ttl - 1}, exclude: fromLinkId);
     }
   }
 

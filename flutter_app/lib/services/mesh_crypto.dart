@@ -16,10 +16,22 @@ class MeshCrypto {
   static Future<SimpleKeyPair> _keyPair() async =>
       _pair ??= await _x.newKeyPair();
 
-  /// Our public key bytes, sent in the handshake.
+  /// Our public key bytes, sent in the handshake / identity announce.
   static Future<Uint8List> publicKey() async {
     final pk = await (await _keyPair()).extractPublicKey();
     return Uint8List.fromList(pk.bytes);
+  }
+
+  /// A short stable-per-run node id derived from our public key. Used to
+  /// address routed (multi-hop) messages to a specific person.
+  static String? _nodeId;
+  static Future<String> nodeId() async {
+    if (_nodeId != null) return _nodeId!;
+    final digest = await Sha256().hash(await publicKey());
+    return _nodeId = digest.bytes
+        .take(6)
+        .map((b) => b.toRadixString(16).padLeft(2, '0'))
+        .join();
   }
 
   /// Derive the shared session key from the peer's public key.

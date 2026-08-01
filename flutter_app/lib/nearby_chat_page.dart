@@ -3,9 +3,10 @@ import 'package:flutter/material.dart';
 import 'app_theme.dart';
 import 'services/mesh_service.dart';
 
-/// A 1:1 offline nearby chat over Bluetooth (end-to-end encrypted).
+/// A 1:1 offline nearby chat (end-to-end encrypted) — works for both a direct
+/// Bluetooth link and a routed, multi-hop conversation.
 class NearbyChatPage extends StatefulWidget {
-  final MeshChat chat;
+  final ChatTarget chat;
   const NearbyChatPage({super.key, required this.chat});
 
   @override
@@ -16,12 +17,12 @@ class _NearbyChatPageState extends State<NearbyChatPage> {
   final _input = TextEditingController();
   final _scroll = ScrollController();
 
-  MeshChat get chat => widget.chat;
+  ChatTarget get chat => widget.chat;
 
   void _send() {
     final t = _input.text.trim();
     if (t.isEmpty) return;
-    MeshService.instance.sendMessage(chat, t);
+    chat.send(t);
     _input.clear();
     WidgetsBinding.instance.addPostFrameCallback((_) {
       if (_scroll.hasClients) {
@@ -52,7 +53,10 @@ class _NearbyChatPageState extends State<NearbyChatPage> {
               children: [
                 Icon(Icons.lock_rounded, size: 11, color: GoYo.tealDark),
                 const SizedBox(width: 3),
-                Text('Offline · end-to-end encrypted',
+                Text(
+                    chat.routed
+                        ? 'Offline · encrypted · via mesh relay'
+                        : 'Offline · end-to-end encrypted',
                     style: TextStyle(fontSize: 11, color: GoYo.textMuted)),
               ],
             ),

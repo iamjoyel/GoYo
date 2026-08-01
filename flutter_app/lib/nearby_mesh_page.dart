@@ -61,6 +61,12 @@ class _NearbyMeshPageState extends State<NearbyMeshPage> {
         MaterialPageRoute(builder: (_) => NearbyChatPage(chat: chat)));
   }
 
+  void _openRouted(MeshPerson person) {
+    final chat = _mesh.startRoutedChat(person.nodeId);
+    Navigator.push(context,
+        MaterialPageRoute(builder: (_) => NearbyChatPage(chat: chat)));
+  }
+
   @override
   Widget build(BuildContext context) {
     return Scaffold(
@@ -365,12 +371,111 @@ class _NearbyMeshPageState extends State<NearbyMeshPage> {
               );
             },
           ),
-          const SizedBox(height: 16),
-          Text(
-            'Messaging nearby people over Bluetooth is the next step — this turns '
-            'on discovery so phones can find each other offline.',
-            style: TextStyle(fontSize: 11.5, color: GoYo.textMuted, height: 1.4),
+          const SizedBox(height: 20),
+
+          // People known across the mesh (adjacent or multi-hop) — routed chat.
+          ValueListenableBuilder<List<MeshPerson>>(
+            valueListenable: _mesh.people,
+            builder: (_, mesh, _) {
+              if (mesh.isEmpty) return const SizedBox.shrink();
+              return Column(
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [
+                  Text('People on the mesh',
+                      style: TextStyle(
+                          fontSize: 13,
+                          fontWeight: FontWeight.w800,
+                          color: GoYo.ink)),
+                  const SizedBox(height: 8),
+                  for (final p in mesh)
+                    GestureDetector(
+                      onTap: () => _openRouted(p),
+                      child: Container(
+                        margin: const EdgeInsets.only(bottom: 8),
+                        padding: const EdgeInsets.all(12),
+                        decoration: BoxDecoration(
+                          color: GoYo.card,
+                          borderRadius: BorderRadius.circular(14),
+                          border: Border.all(color: GoYo.line),
+                        ),
+                        child: Row(
+                          children: [
+                            CircleAvatar(
+                              radius: 20,
+                              backgroundColor:
+                                  GoYo.teal.withValues(alpha: 0.12),
+                              child: Icon(Icons.hub_rounded,
+                                  size: 18, color: GoYo.tealDark),
+                            ),
+                            const SizedBox(width: 12),
+                            Expanded(
+                              child: Column(
+                                crossAxisAlignment: CrossAxisAlignment.start,
+                                children: [
+                                  Text(p.name,
+                                      style: TextStyle(
+                                          fontWeight: FontWeight.w800,
+                                          color: GoYo.ink)),
+                                  const SizedBox(height: 2),
+                                  Text(
+                                      p.direct
+                                          ? 'Direct · tap to message'
+                                          : 'Via relay · tap to message',
+                                      style: TextStyle(
+                                          fontSize: 12,
+                                          color: GoYo.textMuted)),
+                                ],
+                              ),
+                            ),
+                            Icon(Icons.chat_bubble_outline_rounded,
+                                color: GoYo.tealDark, size: 18),
+                          ],
+                        ),
+                      ),
+                    ),
+                  const SizedBox(height: 8),
+                ],
+              );
+            },
           ),
+
+          // Diagnostics log — makes a real two/three-phone field test observable.
+          ValueListenableBuilder<List<String>>(
+            valueListenable: _mesh.log,
+            builder: (_, lines, _) {
+              if (lines.isEmpty) return const SizedBox.shrink();
+              return Theme(
+                data: Theme.of(context)
+                    .copyWith(dividerColor: Colors.transparent),
+                child: ExpansionTile(
+                  tilePadding: EdgeInsets.zero,
+                  title: Text('Diagnostics (${lines.length})',
+                      style: TextStyle(
+                          fontSize: 13,
+                          fontWeight: FontWeight.w800,
+                          color: GoYo.ink)),
+                  children: [
+                    Container(
+                      width: double.infinity,
+                      padding: const EdgeInsets.all(10),
+                      decoration: BoxDecoration(
+                        color: GoYo.card,
+                        borderRadius: BorderRadius.circular(10),
+                        border: Border.all(color: GoYo.line),
+                      ),
+                      child: Text(lines.reversed.take(40).join('\n'),
+                          style: TextStyle(
+                              fontSize: 11,
+                              color: GoYo.textMuted,
+                              fontFamily: 'monospace',
+                              height: 1.5)),
+                    ),
+                  ],
+                ),
+              );
+            },
+          ),
+          const SizedBox(height: 8),
         ],
       ),
     );
