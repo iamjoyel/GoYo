@@ -8,9 +8,11 @@ import 'package:bluetooth_low_energy/bluetooth_low_energy.dart';
 import 'package:cryptography/cryptography.dart' show SecretKey;
 import 'package:flutter/foundation.dart';
 import 'package:permission_handler/permission_handler.dart';
+import 'package:shared_preferences/shared_preferences.dart';
 
 import 'mesh_crypto.dart';
 import 'mesh_frames.dart';
+import 'mesh_routes.dart';
 import 'offline_store.dart';
 
 /// A GoYo device seen nearby over Bluetooth.
@@ -180,6 +182,8 @@ class MeshService {
   final Map<String, MeshPerson> _directory = {}; // nodeId → person
   final Map<String, Uint8List> _pubKeys = {}; // nodeId → identity public key
   final Map<String, RoutedChat> _routed = {}; // nodeId → routed chat
+  final RouteTable _routes = RouteTable(); // destNodeId → next-hop link
+  int _announceSeq = 0; // our persisted, ever-climbing announce sequence
   Timer? _announceTimer;
 
   String _myName = 'GoYo traveller';
@@ -268,6 +272,8 @@ class MeshService {
       _myNodeId = await MeshCrypto.nodeId();
       _pubKeys[_myNodeId] = await MeshCrypto.publicKey();
       _directory[_myNodeId] = MeshPerson(_myNodeId, _myName, true);
+      final prefs = await SharedPreferences.getInstance();
+      _announceSeq = prefs.getInt('mesh_announce_seq') ?? 0;
       _announceTimer =
           Timer.periodic(const Duration(seconds: 15), (_) => _announce());
       unawaited(_announce());
@@ -310,6 +316,7 @@ class MeshService {
     _directory.clear();
     _pubKeys.clear();
     _routed.clear();
+    _routes.clear();
     _myNodeId = '';
     peers.value = const [];
     chats.value = const [];
@@ -341,6 +348,8 @@ class MeshService {
     // Drop half-assembled packets whose fragments stopped arriving.
     final rcut = DateTime.now().subtract(const Duration(seconds: 12));
     _reasm.removeWhere((_, r) => r.at.isBefore(rcut));
+    // Age out routes we haven't re-heard (announces re-flood every 15s).
+    _routes.expire(DateTime.now(), const Duration(seconds: 60));
   }
 
   void _publishPeers() {
@@ -373,6 +382,7 @@ class MeshService {
       await _sendPacket(chat, await _handshakeBytes()); // start the handshake
     } catch (_) {
       _chats.remove(peer.id); // linking failed — let it retry later
+      _routes.dropLink(peer.id); // routes via this link fall back to flooding
       _publishChats();
       return null;
     }
@@ -439,7 +449,7 @@ class MeshService {
     final id = _newId();
     _markSeen(id);
     _log('routed → $nodeId');
-    await _floodPacket(_pktAddressed, {
+    await _forwardAddressed({
       'id': id,
       'ttl': _broadcastTtl,
       'from': _myNodeId,
@@ -448,7 +458,9 @@ class MeshService {
     });
   }
 
-  /// Announce our identity so the mesh learns how to address + encrypt to us.
+  /// Announce our identity so the mesh learns how to address + encrypt to us —
+  /// and, via the link it arrives on, how to *route* to us. Carries a
+  /// monotonic sequence so peers can tell a fresh route from a stale one.
   Future<void> _announce() async {
     if (!enabled.value) return;
     await _floodPacket(_pktAnnounce, {
@@ -456,8 +468,19 @@ class MeshService {
       'ttl': _broadcastTtl,
       'node': _myNodeId,
       'name': _myName,
+      'seq': await _nextAnnounceSeq(),
       'pub': base64Encode(_pubKeys[_myNodeId] ?? await MeshCrypto.publicKey()),
     });
+  }
+
+  /// Next announce sequence — PERSISTED so it keeps climbing across restarts.
+  /// Our node id is stable, so a fresh post-restart announce must not look
+  /// older than what peers already hold, or routes to us would go dark.
+  Future<int> _nextAnnounceSeq() async {
+    _announceSeq++;
+    final prefs = await SharedPreferences.getInstance();
+    await prefs.setInt('mesh_announce_seq', _announceSeq);
+    return _announceSeq;
   }
 
   /// Forward a flooded packet over every ready link except its source. Each hop
@@ -466,13 +489,39 @@ class MeshService {
       {String? exclude}) async {
     final payload = jsonEncode(json);
     for (final chat in _chats.values.toList()) {
-      if (!chat.ready || chat.key == null || chat.id == exclude) continue;
-      final sealed = await MeshCrypto.seal(chat.key!, payload);
-      final pkt = Uint8List(1 + sealed.length)
-        ..[0] = type
-        ..setRange(1, 1 + sealed.length, sealed);
-      await _sendPacket(chat, pkt);
+      if (chat.id == exclude) continue;
+      await _sendSealed(chat, type, payload);
     }
+  }
+
+  /// Seal one already-encoded payload for a single link and send it.
+  Future<void> _sendSealed(MeshChat chat, int type, String payload) async {
+    if (!chat.ready || chat.key == null) return;
+    final sealed = await MeshCrypto.seal(chat.key!, payload);
+    final pkt = Uint8List(1 + sealed.length)
+      ..[0] = type
+      ..setRange(1, 1 + sealed.length, sealed);
+    await _sendPacket(chat, pkt);
+  }
+
+  /// Route an addressed packet toward its target: unicast on the next-hop link
+  /// from the routing table if we have a live one, else fall back to flooding.
+  /// Delivery never depends on the route being right — a wrong/missing route
+  /// just floods, exactly like before directed routing existed.
+  Future<void> _forwardAddressed(Map<String, dynamic> j,
+      {String? exclude}) async {
+    final dest = j['to'] as String;
+    final via = _routes.nextHop(dest);
+    if (via != null && via != exclude) {
+      final chat = _chats[via];
+      if (chat != null && chat.ready && chat.key != null) {
+        await _sendSealed(chat, _pktAddressed, jsonEncode(j));
+        _log('unicast → $dest via $via');
+        return;
+      }
+    }
+    _log('no route → flooding $dest');
+    await _floodPacket(_pktAddressed, j, exclude: exclude);
   }
 
   String _newId() => List.generate(
@@ -734,9 +783,14 @@ class MeshService {
       final node = j['node'] as String;
       if (node != _myNodeId) {
         _pubKeys[node] = base64Decode(j['pub'] as String);
-        final direct = ttl == _broadcastTtl; // undecremented = a direct neighbour
-        _directory[node] = MeshPerson(node, j['name'] as String, direct);
+        final hops = _broadcastTtl - ttl; // 0 = heard undecremented = adjacent
+        _directory[node] = MeshPerson(node, j['name'] as String, hops == 0);
         _publishPeople();
+        // The link this announce arrived on is the next hop back toward `node`.
+        final seq = j['seq'] as int? ?? 0;
+        if (_routes.observe(node, seq, hops, fromLinkId, DateTime.now())) {
+          _log('route: $node via $fromLinkId (${hops}h)');
+        }
       }
     } else if (type == _pktAddressed) {
       if (j['to'] as String == _myNodeId) {
@@ -759,7 +813,12 @@ class MeshService {
     }
 
     if (relay) {
-      await _floodPacket(type, {...j, 'ttl': ttl - 1}, exclude: fromLinkId);
+      final fwd = {...j, 'ttl': ttl - 1};
+      if (type == _pktAddressed) {
+        await _forwardAddressed(fwd, exclude: fromLinkId);
+      } else {
+        await _floodPacket(type, fwd, exclude: fromLinkId);
+      }
     }
   }
 
