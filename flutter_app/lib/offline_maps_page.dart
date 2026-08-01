@@ -6,6 +6,7 @@ import 'package:latlong2/latlong.dart';
 
 import 'api_config.dart';
 import 'app_theme.dart';
+import 'services/offline_router.dart';
 import 'services/offline_store.dart';
 import 'services/secure_http.dart' as http;
 import 'services/tile_cache.dart';
@@ -23,9 +24,11 @@ class OfflineMapsPage extends StatefulWidget {
 class _OfflineMapsPageState extends State<OfflineMapsPage> {
   final _map = MapController();
   List<OfflineArea> _areas = [];
+  Set<String> _routable = {}; // area ids that have a downloaded road graph
   int _cacheBytes = 0;
   bool _downloading = false;
   double _progress = 0;
+  String? _phase; // e.g. "Fetching roads…" — shown instead of a percentage
   bool _cancel = false;
 
   @override
@@ -37,10 +40,15 @@ class _OfflineMapsPageState extends State<OfflineMapsPage> {
   Future<void> _refresh() async {
     final areas = await OfflineStore.instance.getAreas();
     final size = await TileCache.instance.cacheSizeBytes();
+    final routable = <String>{};
+    for (final a in areas) {
+      if (await OfflineStore.instance.hasRoadGraph(a.id)) routable.add(a.id);
+    }
     if (mounted) {
       setState(() {
         _areas = areas;
         _cacheBytes = size;
+        _routable = routable;
       });
     }
   }
@@ -107,15 +115,18 @@ class _OfflineMapsPageState extends State<OfflineMapsPage> {
     setState(() {
       _downloading = true;
       _progress = 0;
+      _phase = null;
       _cancel = false;
     });
+
+    final id = OfflineArea.idFor(b.south, b.north, b.west, b.east);
+    final bbox = 'south=${b.south}&north=${b.north}&west=${b.west}&east=${b.east}';
 
     // 1) Fetch the spots inside the box first (small + fast).
     List<Map<String, dynamic>> places = [];
     try {
       final res = await http.get(Uri.parse(
-          '${ApiConfig.baseUrl}/api/app/places/in-bounds'
-          '?south=${b.south}&north=${b.north}&west=${b.west}&east=${b.east}'));
+          '${ApiConfig.baseUrl}/api/app/places/in-bounds?$bbox'));
       if (res.statusCode == 200) {
         places = (jsonDecode(res.body) as List)
             .map((e) => Map<String, dynamic>.from(e))
@@ -138,8 +149,38 @@ class _OfflineMapsPageState extends State<OfflineMapsPage> {
       },
     );
 
+    // 2b) Road graph for offline routing (best effort — the area may be too
+    // large, or the backend may not reach OSM; we just skip routing if so).
+    int roadEdges = 0;
+    if (!_cancel) {
+      if (mounted) setState(() => _phase = 'Fetching roads…');
+      try {
+        final res = await http
+            .get(Uri.parse('${ApiConfig.baseUrl}/api/app/road-graph?$bbox'));
+        if (res.statusCode == 200) {
+          final g = jsonDecode(res.body) as Map<String, dynamic>;
+          final nodes = (g['nodes'] as List)
+              .map((n) => RoadNode((n[0] as num).toInt(),
+                  (n[1] as num).toDouble(), (n[2] as num).toDouble()))
+              .toList();
+          final edges = (g['edges'] as List).map((e) {
+            final poly = (e[4] as List)
+                .map((c) =>
+                    LatLng((c[0] as num).toDouble(), (c[1] as num).toDouble()))
+                .toList();
+            return RoadEdge((e[0] as num).toInt(), (e[1] as num).toInt(),
+                (e[2] as num).toDouble(), (e[3] as num).toInt() == 1, poly);
+          }).toList();
+          if (edges.isNotEmpty) {
+            await OfflineStore.instance.saveRoadGraph(id, nodes, edges);
+            roadEdges = edges.length;
+          }
+        }
+      } catch (_) {}
+      if (mounted) setState(() => _phase = null);
+    }
+
     // 3) Record the area.
-    final id = OfflineArea.idFor(b.south, b.north, b.west, b.east);
     await OfflineStore.instance.saveArea(
       OfflineArea(
         id: id,
@@ -159,13 +200,17 @@ class _OfflineMapsPageState extends State<OfflineMapsPage> {
     );
 
     if (!mounted) return;
-    setState(() => _downloading = false);
+    setState(() {
+      _downloading = false;
+      _phase = null;
+    });
     await _refresh();
     if (mounted) {
+      final roads = roadEdges > 0 ? ' + roads for offline routing' : '';
       ScaffoldMessenger.of(context).showSnackBar(SnackBar(
           content: Text(_cancel
               ? 'Download stopped'
-              : 'Saved ${result.tiles} tiles + ${places.length} spots for offline use')));
+              : 'Saved ${result.tiles} tiles + ${places.length} spots$roads')));
     }
   }
 
@@ -238,11 +283,15 @@ class _OfflineMapsPageState extends State<OfflineMapsPage> {
                               width: 46,
                               height: 46,
                               child: CircularProgressIndicator(
-                                  value: _progress == 0 ? null : _progress,
+                                  value: (_phase != null || _progress == 0)
+                                      ? null
+                                      : _progress,
                                   color: GoYo.teal),
                             ),
                             const SizedBox(height: 12),
-                            Text('Downloading ${(_progress * 100).round()}%',
+                            Text(
+                                _phase ??
+                                    'Downloading ${(_progress * 100).round()}%',
                                 style: const TextStyle(
                                     color: Colors.white,
                                     fontWeight: FontWeight.w700)),
@@ -323,7 +372,8 @@ class _OfflineMapsPageState extends State<OfflineMapsPage> {
                                           color: GoYo.ink)),
                                   const SizedBox(height: 2),
                                   Text(
-                                      '${a.placeCount} spots · ${a.tileCount} tiles · ${_fmtSize(a.sizeBytes)}',
+                                      '${a.placeCount} spots · ${a.tileCount} tiles · ${_fmtSize(a.sizeBytes)}'
+                                      '${_routable.contains(a.id) ? ' · routable' : ''}',
                                       style: TextStyle(
                                           fontSize: 12, color: GoYo.textMuted)),
                                 ],

@@ -10,6 +10,8 @@ import 'api_config.dart';
 import 'app_theme.dart';
 import 'models/place_model.dart';
 import 'services/app_sync.dart';
+import 'services/offline_router.dart';
+import 'services/offline_store.dart';
 import 'services/secure_http.dart' as http;
 import 'widgets/place_sheet.dart';
 
@@ -125,15 +127,59 @@ class _ItineraryMapPageState extends State<ItineraryMapPage> {
       final route = _routes[day.dayIndex];
       if (route == null || route.stops.length < 2) continue;
       final osrm = await _osrmRoute(route.stops);
-      if (osrm != null && mounted) {
+      final result = osrm ?? await _offlineRoute(route.stops);
+      if (result != null && mounted) {
         setState(() {
-          route.geometry = osrm.$1;
-          route.distanceKm = osrm.$2;
-          route.durationMin = osrm.$3;
+          route.geometry = result.$1;
+          route.distanceKm = result.$2;
+          route.durationMin = result.$3;
         });
       }
     }
     if (mounted) setState(() => _routing = false);
+  }
+
+  /// Offline fallback for [_osrmRoute]: route each leg over a downloaded road
+  /// graph (A*), stitching the legs. Returns null if no leg could be routed
+  /// offline, so the caller keeps the straight-line seed. Routers are cached
+  /// per area so a multi-leg day loads each graph once.
+  Future<(List<LatLng>, double, int)?> _offlineRoute(
+      List<_RouteStop> stops) async {
+    final store = OfflineStore.instance;
+    final cache = <String, OfflineRouter>{};
+    final geom = <LatLng>[];
+    var totalM = 0.0;
+    var totalSec = 0;
+    var routedAny = false;
+
+    for (var i = 0; i + 1 < stops.length; i++) {
+      final a = stops[i].point, b = stops[i + 1].point;
+      final areaId = await store.areaCoveringGraph(a.latitude, a.longitude);
+      RouteResult? res;
+      if (areaId != null) {
+        var router = cache[areaId];
+        if (router == null) {
+          final (nodes, edges) = await store.loadRoadGraph(areaId);
+          router = OfflineRouter(nodes, edges);
+          cache[areaId] = router;
+        }
+        res = router.route(a, b);
+      }
+      if (res != null) {
+        routedAny = true;
+        if (geom.isNotEmpty && res.geometry.isNotEmpty) geom.removeLast();
+        geom.addAll(res.geometry);
+        totalM += res.distanceM;
+        totalSec += res.seconds;
+      } else {
+        // This leg isn't offline-routable — draw it straight.
+        if (geom.isEmpty) geom.add(a);
+        geom.add(b);
+        totalM += _haversineKm(a, b) * 1000;
+      }
+    }
+    if (!routedAny) return null;
+    return (geom, totalM / 1000.0, (totalSec / 60).round());
   }
 
   double _haversineKm(LatLng a, LatLng b) {
