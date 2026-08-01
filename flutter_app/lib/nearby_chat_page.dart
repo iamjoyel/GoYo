@@ -1,0 +1,169 @@
+import 'package:flutter/material.dart';
+
+import 'app_theme.dart';
+import 'services/mesh_service.dart';
+
+/// A 1:1 offline nearby chat over Bluetooth (end-to-end encrypted).
+class NearbyChatPage extends StatefulWidget {
+  final MeshChat chat;
+  const NearbyChatPage({super.key, required this.chat});
+
+  @override
+  State<NearbyChatPage> createState() => _NearbyChatPageState();
+}
+
+class _NearbyChatPageState extends State<NearbyChatPage> {
+  final _input = TextEditingController();
+  final _scroll = ScrollController();
+
+  MeshChat get chat => widget.chat;
+
+  void _send() {
+    final t = _input.text.trim();
+    if (t.isEmpty) return;
+    MeshService.instance.sendMessage(chat, t);
+    _input.clear();
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      if (_scroll.hasClients) {
+        _scroll.animateTo(_scroll.position.maxScrollExtent,
+            duration: const Duration(milliseconds: 200), curve: Curves.easeOut);
+      }
+    });
+  }
+
+  @override
+  void dispose() {
+    _input.dispose();
+    _scroll.dispose();
+    super.dispose();
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    return Scaffold(
+      backgroundColor: GoYo.bg,
+      appBar: AppBar(
+        backgroundColor: GoYo.card,
+        title: Column(
+          crossAxisAlignment: CrossAxisAlignment.start,
+          children: [
+            Text(chat.name, style: const TextStyle(fontSize: 16)),
+            Row(
+              children: [
+                Icon(Icons.lock_rounded, size: 11, color: GoYo.tealDark),
+                const SizedBox(width: 3),
+                Text('Offline · end-to-end encrypted',
+                    style: TextStyle(fontSize: 11, color: GoYo.textMuted)),
+              ],
+            ),
+          ],
+        ),
+      ),
+      body: Column(
+        children: [
+          Expanded(
+            child: ValueListenableBuilder<List<ChatMessage>>(
+              valueListenable: chat.messages,
+              builder: (_, msgs, _) {
+                if (msgs.isEmpty) {
+                  return Center(
+                    child: Padding(
+                      padding: const EdgeInsets.all(28),
+                      child: Column(
+                        mainAxisSize: MainAxisSize.min,
+                        children: [
+                          Icon(Icons.bluetooth_connected_rounded,
+                              size: 40, color: GoYo.textMuted),
+                          const SizedBox(height: 10),
+                          Text('Say hi to ${chat.name} — over Bluetooth, no signal needed.',
+                              textAlign: TextAlign.center,
+                              style: TextStyle(
+                                  color: GoYo.textMuted,
+                                  fontWeight: FontWeight.w600)),
+                        ],
+                      ),
+                    ),
+                  );
+                }
+                return ListView.builder(
+                  controller: _scroll,
+                  padding: const EdgeInsets.all(14),
+                  itemCount: msgs.length,
+                  itemBuilder: (_, i) {
+                    final m = msgs[i];
+                    return Align(
+                      alignment:
+                          m.mine ? Alignment.centerRight : Alignment.centerLeft,
+                      child: Container(
+                        margin: const EdgeInsets.only(bottom: 8),
+                        padding: const EdgeInsets.symmetric(
+                            horizontal: 14, vertical: 10),
+                        constraints: BoxConstraints(
+                            maxWidth: MediaQuery.of(context).size.width * 0.72),
+                        decoration: BoxDecoration(
+                          color: m.mine ? GoYo.teal : GoYo.card,
+                          borderRadius: BorderRadius.circular(16),
+                          border: m.mine ? null : Border.all(color: GoYo.line),
+                        ),
+                        child: Text(
+                          m.text,
+                          style: TextStyle(
+                              color: m.mine ? GoYo.navy : GoYo.ink,
+                              fontSize: 14),
+                        ),
+                      ),
+                    );
+                  },
+                );
+              },
+            ),
+          ),
+          SafeArea(
+            top: false,
+            child: Padding(
+              padding: const EdgeInsets.fromLTRB(12, 6, 12, 10),
+              child: Row(
+                children: [
+                  Expanded(
+                    child: TextField(
+                      controller: _input,
+                      style: TextStyle(color: GoYo.ink),
+                      minLines: 1,
+                      maxLines: 4,
+                      textInputAction: TextInputAction.send,
+                      onSubmitted: (_) => _send(),
+                      decoration: InputDecoration(
+                        hintText: 'Message…',
+                        hintStyle: TextStyle(color: GoYo.textMuted),
+                        filled: true,
+                        fillColor: GoYo.card,
+                        border: OutlineInputBorder(
+                          borderRadius: BorderRadius.circular(22),
+                          borderSide: BorderSide.none,
+                        ),
+                        contentPadding: const EdgeInsets.symmetric(
+                            horizontal: 16, vertical: 10),
+                      ),
+                    ),
+                  ),
+                  const SizedBox(width: 8),
+                  GestureDetector(
+                    onTap: _send,
+                    child: Container(
+                      width: 46,
+                      height: 46,
+                      decoration: const BoxDecoration(
+                          color: GoYo.teal, shape: BoxShape.circle),
+                      child: const Icon(Icons.send_rounded,
+                          color: GoYo.navy, size: 20),
+                    ),
+                  ),
+                ],
+              ),
+            ),
+          ),
+        ],
+      ),
+    );
+  }
+}

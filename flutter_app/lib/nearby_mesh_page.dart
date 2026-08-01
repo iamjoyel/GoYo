@@ -2,6 +2,7 @@ import 'package:flutter/material.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 
 import 'app_theme.dart';
+import 'nearby_chat_page.dart';
 import 'services/mesh_service.dart';
 
 /// Offline Nearby Chat (Phase 1a): a toggle that requests Bluetooth permission,
@@ -44,6 +45,19 @@ class _NearbyMeshPageState extends State<NearbyMeshPage> {
       await _mesh.disable();
     }
     if (mounted) setState(() => _busy = false);
+  }
+
+  Future<void> _openChat(NearbyPeer peer) async {
+    final chat = await _mesh.startChat(peer);
+    if (chat != null && mounted) {
+      Navigator.push(context,
+          MaterialPageRoute(builder: (_) => NearbyChatPage(chat: chat)));
+    }
+  }
+
+  void _openExistingChat(MeshChat chat) {
+    Navigator.push(context,
+        MaterialPageRoute(builder: (_) => NearbyChatPage(chat: chat)));
   }
 
   @override
@@ -186,6 +200,54 @@ class _NearbyMeshPageState extends State<NearbyMeshPage> {
           ),
           const SizedBox(height: 20),
 
+          // Active chats (includes ones started by people who messaged you).
+          ValueListenableBuilder<List<MeshChat>>(
+            valueListenable: _mesh.chats,
+            builder: (_, chats, _) {
+              if (chats.isEmpty) return const SizedBox.shrink();
+              return Column(
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [
+                  Text('Chats',
+                      style: TextStyle(
+                          fontSize: 13,
+                          fontWeight: FontWeight.w800,
+                          color: GoYo.ink)),
+                  const SizedBox(height: 8),
+                  for (final c in chats)
+                    GestureDetector(
+                      onTap: () => _openExistingChat(c),
+                      child: Container(
+                        margin: const EdgeInsets.only(bottom: 8),
+                        padding: const EdgeInsets.all(12),
+                        decoration: BoxDecoration(
+                          color: GoYo.card,
+                          borderRadius: BorderRadius.circular(14),
+                          border: Border.all(
+                              color: GoYo.teal.withValues(alpha: 0.4)),
+                        ),
+                        child: Row(
+                          children: [
+                            Icon(Icons.chat_rounded, color: GoYo.tealDark),
+                            const SizedBox(width: 12),
+                            Expanded(
+                              child: Text(c.name,
+                                  style: TextStyle(
+                                      fontWeight: FontWeight.w800,
+                                      color: GoYo.ink)),
+                            ),
+                            Icon(Icons.lock_rounded,
+                                size: 14, color: GoYo.tealDark),
+                          ],
+                        ),
+                      ),
+                    ),
+                  const SizedBox(height: 16),
+                ],
+              );
+            },
+          ),
+
           Text('Nearby GoYo travellers',
               style: TextStyle(
                   fontSize: 13, fontWeight: FontWeight.w800, color: GoYo.ink)),
@@ -218,41 +280,46 @@ class _NearbyMeshPageState extends State<NearbyMeshPage> {
               return Column(
                 children: [
                   for (final p in peers)
-                    Container(
-                      margin: const EdgeInsets.only(bottom: 8),
-                      padding: const EdgeInsets.all(12),
-                      decoration: BoxDecoration(
-                        color: GoYo.card,
-                        borderRadius: BorderRadius.circular(14),
-                        border: Border.all(color: GoYo.line),
-                      ),
-                      child: Row(
-                        children: [
-                          CircleAvatar(
-                            radius: 22,
-                            backgroundColor: GoYo.teal.withValues(alpha: 0.15),
-                            child: Icon(Icons.person_rounded,
-                                color: GoYo.tealDark),
-                          ),
-                          const SizedBox(width: 12),
-                          Expanded(
-                            child: Column(
-                              crossAxisAlignment: CrossAxisAlignment.start,
-                              children: [
-                                Text(p.name,
-                                    style: TextStyle(
-                                        fontWeight: FontWeight.w800,
-                                        color: GoYo.ink)),
-                                const SizedBox(height: 2),
-                                Text('${p.proximity} · signal ${p.rssi} dBm',
-                                    style: TextStyle(
-                                        fontSize: 12, color: GoYo.textMuted)),
-                              ],
+                    GestureDetector(
+                      onTap: () => _openChat(p),
+                      child: Container(
+                        margin: const EdgeInsets.only(bottom: 8),
+                        padding: const EdgeInsets.all(12),
+                        decoration: BoxDecoration(
+                          color: GoYo.card,
+                          borderRadius: BorderRadius.circular(14),
+                          border: Border.all(color: GoYo.line),
+                        ),
+                        child: Row(
+                          children: [
+                            CircleAvatar(
+                              radius: 22,
+                              backgroundColor:
+                                  GoYo.teal.withValues(alpha: 0.15),
+                              child: Icon(Icons.person_rounded,
+                                  color: GoYo.tealDark),
                             ),
-                          ),
-                          Icon(Icons.bluetooth_connected_rounded,
-                              color: GoYo.tealDark, size: 18),
-                        ],
+                            const SizedBox(width: 12),
+                            Expanded(
+                              child: Column(
+                                crossAxisAlignment: CrossAxisAlignment.start,
+                                children: [
+                                  Text(p.name,
+                                      style: TextStyle(
+                                          fontWeight: FontWeight.w800,
+                                          color: GoYo.ink)),
+                                  const SizedBox(height: 2),
+                                  Text('${p.proximity} · tap to chat',
+                                      style: TextStyle(
+                                          fontSize: 12,
+                                          color: GoYo.textMuted)),
+                                ],
+                              ),
+                            ),
+                            Icon(Icons.chat_bubble_outline_rounded,
+                                color: GoYo.tealDark, size: 18),
+                          ],
+                        ),
                       ),
                     ),
                 ],
