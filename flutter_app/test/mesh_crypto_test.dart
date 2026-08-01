@@ -3,11 +3,16 @@ import 'dart:convert';
 import 'package:cryptography/cryptography.dart';
 import 'package:flutter_app/services/mesh_crypto.dart';
 import 'package:flutter_test/flutter_test.dart';
+import 'package:shared_preferences/shared_preferences.dart';
 
 /// Verifies the mesh's end-to-end crypto + addressed-message scheme in
 /// isolation — the part that doesn't need two phones. The BLE radio transport
 /// and multi-hop relay still require a real device field test.
 void main() {
+  // The persistent identity uses SharedPreferences; give it a mock.
+  TestWidgetsFlutterBinding.ensureInitialized();
+  SharedPreferences.setMockInitialValues({});
+
   final x = X25519();
   final hkdf = Hkdf(hmac: Hmac.sha256(), outputLength: 32);
 
@@ -59,5 +64,14 @@ void main() {
     final blob = await MeshCrypto.seal(key, 'authentic');
     blob[blob.length - 1] ^= 0xFF; // flip a byte of the ciphertext
     await expectLater(MeshCrypto.open(key, blob), throwsA(anything));
+  });
+
+  test('identity is persisted so the node id is stable across restarts',
+      () async {
+    final id = await MeshCrypto.nodeId();
+    final prefs = await SharedPreferences.getInstance();
+    // The 32-byte seed is saved → the same keypair + node id return next run.
+    expect(prefs.getString('mesh_identity_seed'), isNotNull);
+    expect(id, await MeshCrypto.nodeId());
   });
 }

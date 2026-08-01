@@ -79,7 +79,7 @@ class OfflineStore {
     final dir = await getApplicationDocumentsDirectory();
     _db = await openDatabase(
       p.join(dir.path, 'goyo_offline.db'),
-      version: 1,
+      version: 2,
       onCreate: (db, _) async {
         await db.execute('''
           CREATE TABLE offline_areas(
@@ -96,9 +96,23 @@ class OfflineStore {
           )''');
         await db.execute(
             'CREATE INDEX ix_offline_places_area ON offline_places(area_id)');
+        await _createMeshTable(db);
+      },
+      onUpgrade: (db, oldV, newV) async {
+        if (oldV < 2) await _createMeshTable(db);
       },
     );
     return _db!;
+  }
+
+  Future<void> _createMeshTable(Database db) async {
+    await db.execute('''
+      CREATE TABLE mesh_messages(
+        id INTEGER PRIMARY KEY AUTOINCREMENT,
+        peer_node TEXT, peer_name TEXT, text TEXT, mine INTEGER, at TEXT
+      )''');
+    await db.execute(
+        'CREATE INDEX ix_mesh_messages_node ON mesh_messages(peer_node)');
   }
 
   /// Persist an area and the places it contains (called after a download).
@@ -157,5 +171,41 @@ class OfflineStore {
     final db = await _database;
     await db.delete('offline_places', where: 'area_id = ?', whereArgs: [id]);
     await db.delete('offline_areas', where: 'id = ?', whereArgs: [id]);
+  }
+
+  // ── Nearby-chat history (durable, keyed by the peer's stable node id) ────────
+  Future<void> saveMeshMessage(String peerNode, String peerName, String text,
+      bool mine, String at) async {
+    final db = await _database;
+    await db.insert('mesh_messages', {
+      'peer_node': peerNode,
+      'peer_name': peerName,
+      'text': text,
+      'mine': mine ? 1 : 0,
+      'at': at,
+    });
+  }
+
+  Future<List<Map<String, dynamic>>> meshHistory(String peerNode) async {
+    final db = await _database;
+    return db.query('mesh_messages',
+        where: 'peer_node = ?', whereArgs: [peerNode], orderBy: 'id ASC');
+  }
+
+  /// One row per past conversation (latest message) — for a recent-chats list.
+  Future<List<Map<String, dynamic>>> meshThreads() async {
+    final db = await _database;
+    return db.rawQuery('''
+      SELECT peer_node, peer_name, text AS last_text, at AS last_at, mine
+      FROM mesh_messages m
+      WHERE id = (SELECT MAX(id) FROM mesh_messages WHERE peer_node = m.peer_node)
+      ORDER BY id DESC
+    ''');
+  }
+
+  Future<void> deleteMeshThread(String peerNode) async {
+    final db = await _database;
+    await db
+        .delete('mesh_messages', where: 'peer_node = ?', whereArgs: [peerNode]);
   }
 }

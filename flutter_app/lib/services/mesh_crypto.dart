@@ -1,20 +1,35 @@
 import 'dart:convert';
+import 'dart:math';
 import 'dart:typed_data';
 
 import 'package:cryptography/cryptography.dart';
+import 'package:shared_preferences/shared_preferences.dart';
 
-/// End-to-end encryption for offline nearby chat. Each device makes an ephemeral
-/// X25519 key pair per app run; a handshake exchanges public keys, both sides
-/// derive the same shared key (HKDF-SHA256), and messages are sealed with
-/// ChaCha20-Poly1305. Ephemeral keys mean a captured session can't be decrypted
-/// later even if the phone is compromised.
+/// End-to-end encryption for offline nearby chat. The device keeps a PERSISTENT
+/// X25519 identity (a 32-byte seed saved on-device) so its node id is stable
+/// across app runs — which is what lets durable message history reconnect a
+/// conversation with the same person. A handshake exchanges public keys, both
+/// sides derive the same shared key (HKDF-SHA256), and messages are sealed with
+/// ChaCha20-Poly1305.
 class MeshCrypto {
   static final _x = X25519();
   static final _cipher = Chacha20.poly1305Aead();
   static SimpleKeyPair? _pair;
 
-  static Future<SimpleKeyPair> _keyPair() async =>
-      _pair ??= await _x.newKeyPair();
+  static Future<SimpleKeyPair> _keyPair() async {
+    if (_pair != null) return _pair!;
+    final prefs = await SharedPreferences.getInstance();
+    final saved = prefs.getString('mesh_identity_seed');
+    final List<int> seed;
+    if (saved != null) {
+      seed = base64Decode(saved);
+    } else {
+      final r = Random.secure();
+      seed = List<int>.generate(32, (_) => r.nextInt(256));
+      await prefs.setString('mesh_identity_seed', base64Encode(seed));
+    }
+    return _pair = await _x.newKeyPairFromSeed(seed);
+  }
 
   /// Our public key bytes, sent in the handshake / identity announce.
   static Future<Uint8List> publicKey() async {
@@ -22,17 +37,19 @@ class MeshCrypto {
     return Uint8List.fromList(pk.bytes);
   }
 
-  /// A short stable-per-run node id derived from our public key. Used to
-  /// address routed (multi-hop) messages to a specific person.
-  static String? _nodeId;
-  static Future<String> nodeId() async {
-    if (_nodeId != null) return _nodeId!;
-    final digest = await Sha256().hash(await publicKey());
-    return _nodeId = digest.bytes
+  /// A short node id derived from a public key — stable across runs (identity
+  /// is persistent). Used to address routed messages and to key chat history.
+  static Future<String> nodeIdFor(List<int> publicKeyBytes) async {
+    final digest = await Sha256().hash(publicKeyBytes);
+    return digest.bytes
         .take(6)
         .map((b) => b.toRadixString(16).padLeft(2, '0'))
         .join();
   }
+
+  static String? _nodeId;
+  static Future<String> nodeId() async =>
+      _nodeId ??= await nodeIdFor(await publicKey());
 
   /// Derive the shared session key from the peer's public key.
   static Future<SecretKey> sessionKey(Uint8List peerPublicKey) async {

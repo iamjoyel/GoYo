@@ -24,10 +24,18 @@ class _NearbyMeshPageState extends State<NearbyMeshPage> {
   @override
   void initState() {
     super.initState();
+    _mesh.loadThreads(); // durable history — even before Bluetooth is on
     SharedPreferences.getInstance().then((p) {
       final n = p.getString('mesh_nickname');
       if (n != null && n.isNotEmpty && mounted) _nickCtrl.text = n;
     });
+  }
+
+  void _openThread(MeshThread t) {
+    final chat = _mesh.startRoutedChat(t.nodeId);
+    if (chat.name == 'Traveller') chat.name = t.name;
+    Navigator.push(context,
+        MaterialPageRoute(builder: (_) => NearbyChatPage(chat: chat)));
   }
 
   @override
@@ -244,6 +252,69 @@ class _NearbyMeshPageState extends State<NearbyMeshPage> {
             ),
           ),
           const SizedBox(height: 20),
+
+          // Recent conversations — durable, reopen anytime (even offline).
+          ValueListenableBuilder<List<MeshThread>>(
+            valueListenable: _mesh.recentThreads,
+            builder: (_, threads, _) {
+              if (threads.isEmpty) return const SizedBox.shrink();
+              return Column(
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [
+                  Text('Recent conversations',
+                      style: TextStyle(
+                          fontSize: 13,
+                          fontWeight: FontWeight.w800,
+                          color: GoYo.ink)),
+                  const SizedBox(height: 8),
+                  for (final t in threads)
+                    GestureDetector(
+                      onTap: () => _openThread(t),
+                      child: Container(
+                        margin: const EdgeInsets.only(bottom: 8),
+                        padding: const EdgeInsets.all(12),
+                        decoration: BoxDecoration(
+                          color: GoYo.card,
+                          borderRadius: BorderRadius.circular(14),
+                          border: Border.all(color: GoYo.line),
+                        ),
+                        child: Row(
+                          children: [
+                            CircleAvatar(
+                              radius: 20,
+                              backgroundColor:
+                                  GoYo.teal.withValues(alpha: 0.12),
+                              child: Icon(Icons.history_rounded,
+                                  size: 18, color: GoYo.tealDark),
+                            ),
+                            const SizedBox(width: 12),
+                            Expanded(
+                              child: Column(
+                                crossAxisAlignment: CrossAxisAlignment.start,
+                                children: [
+                                  Text(t.name,
+                                      style: TextStyle(
+                                          fontWeight: FontWeight.w800,
+                                          color: GoYo.ink)),
+                                  const SizedBox(height: 2),
+                                  Text(t.lastText,
+                                      maxLines: 1,
+                                      overflow: TextOverflow.ellipsis,
+                                      style: TextStyle(
+                                          fontSize: 12,
+                                          color: GoYo.textMuted)),
+                                ],
+                              ),
+                            ),
+                          ],
+                        ),
+                      ),
+                    ),
+                  const SizedBox(height: 20),
+                ],
+              );
+            },
+          ),
 
           // Active chats (includes ones started by people who messaged you).
           ValueListenableBuilder<List<MeshChat>>(

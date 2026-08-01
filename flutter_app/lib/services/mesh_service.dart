@@ -10,6 +10,7 @@ import 'package:flutter/foundation.dart';
 import 'package:permission_handler/permission_handler.dart';
 
 import 'mesh_crypto.dart';
+import 'offline_store.dart';
 
 /// A GoYo device seen nearby over Bluetooth.
 class NearbyPeer {
@@ -64,6 +65,15 @@ class MeshPerson {
   MeshPerson(this.nodeId, this.name, this.direct);
 }
 
+/// A saved conversation (durable) — its latest message, for a recent-chats list.
+class MeshThread {
+  final String nodeId;
+  final String name;
+  final String lastText;
+  final String lastAt;
+  MeshThread(this.nodeId, this.name, this.lastText, this.lastAt);
+}
+
 /// A routed (multi-hop) conversation addressed to a person's node id. Messages
 /// are end-to-end encrypted to that person and flooded across the mesh, so they
 /// work even when the person isn't in direct Bluetooth range.
@@ -95,6 +105,7 @@ class MeshChat implements ChatTarget {
   Object peerHandle; // Peripheral (central role) or Central (peripheral role)
   GATTCharacteristic? remoteChar; // the peer's message char (central role)
   SecretKey? key;
+  String? peerNodeId; // the peer's stable identity (from the handshake key)
   bool ready = false; // handshake finished → messages can flow
   @override
   final ValueNotifier<List<ChatMessage>> messages = ValueNotifier(const []);
@@ -146,6 +157,9 @@ class MeshService {
   /// People known on the mesh (adjacent or multi-hop) and routed chats.
   final ValueNotifier<List<MeshPerson>> people = ValueNotifier(const []);
   final ValueNotifier<List<RoutedChat>> routedChats = ValueNotifier(const []);
+
+  /// Durable past conversations (from on-device history), newest first.
+  final ValueNotifier<List<MeshThread>> recentThreads = ValueNotifier(const []);
 
   /// A rolling diagnostics log so a field test with real devices is observable.
   final ValueNotifier<List<String>> log = ValueNotifier(const []);
@@ -382,6 +396,7 @@ class MeshService {
     final chat = RoutedChat(nodeId, _directory[nodeId]?.name ?? 'Traveller');
     _routed[nodeId] = chat;
     _publishRouted();
+    unawaited(_hydrate(chat, nodeId)); // pull past history for this person
     return chat;
   }
 
@@ -391,7 +406,9 @@ class MeshService {
     final t = text.trim();
     if (t.isEmpty) return;
     final chat = _routed[nodeId] ?? startRoutedChat(nodeId);
-    chat.add(ChatMessage(t, true, DateTime.now()));
+    final mine = ChatMessage(t, true, DateTime.now());
+    chat.add(mine);
+    unawaited(_persist(nodeId, chat.name, mine));
     final pub = _pubKeys[nodeId];
     if (pub == null) {
       _log('no key for $nodeId yet — waiting on their announce');
@@ -461,6 +478,43 @@ class MeshService {
 
   void _publishRouted() => routedChats.value = _routed.values.toList();
 
+  // ── Durable history ──────────────────────────────────────────────────────────
+  /// Load saved conversations (call on open, even before enabling Bluetooth).
+  Future<void> loadThreads() => _refreshThreads();
+
+  Future<void> _refreshThreads() async {
+    final rows = await OfflineStore.instance.meshThreads();
+    recentThreads.value = rows
+        .map((r) => MeshThread(
+              r['peer_node'] as String,
+              (r['peer_name'] as String?) ?? 'Traveller',
+              (r['last_text'] as String?) ?? '',
+              (r['last_at'] as String?) ?? '',
+            ))
+        .toList();
+  }
+
+  Future<void> _persist(String? node, String name, ChatMessage m) async {
+    if (node == null || node.isEmpty) return;
+    await OfflineStore.instance
+        .saveMeshMessage(node, name, m.text, m.mine, m.at.toIso8601String());
+    unawaited(_refreshThreads());
+  }
+
+  Future<void> _hydrate(ChatTarget target, String node) async {
+    final rows = await OfflineStore.instance.meshHistory(node);
+    if (rows.isEmpty) return;
+    final history = rows
+        .map((r) => ChatMessage(
+              r['text'] as String,
+              (r['mine'] as int) == 1,
+              DateTime.tryParse(r['at'] as String? ?? '') ?? DateTime.now(),
+            ))
+        .toList();
+    // Prepend stored history before anything already shown this session.
+    target.messages.value = [...history, ...target.messages.value];
+  }
+
   void _log(String line) {
     final ts = DateTime.now().toIso8601String().substring(11, 19);
     final list = [...log.value, '$ts  $line'];
@@ -472,7 +526,9 @@ class MeshService {
   Future<void> sendMessage(MeshChat chat, String text) async {
     final t = text.trim();
     if (t.isEmpty) return;
-    chat.add(ChatMessage(t, true, DateTime.now()));
+    final m = ChatMessage(t, true, DateTime.now());
+    chat.add(m);
+    unawaited(_persist(chat.peerNodeId, chat.name, m));
     if (!chat.ready || chat.key == null) {
       chat.outbox.add(t); // send once the handshake finishes
       return;
@@ -555,7 +611,9 @@ class MeshService {
       final pub = payload.sublist(1 + nameLen);
       chat.name = name;
       chat.key = await MeshCrypto.sessionKey(Uint8List.fromList(pub));
+      chat.peerNodeId = await MeshCrypto.nodeIdFor(pub);
       chat.ready = true;
+      await _hydrate(chat, chat.peerNodeId!); // pull past history for this person
       // If they initiated, reply with our handshake so they can derive the key.
       if (!chat.weInitiated) {
         await _sendPacket(chat, await _handshakeBytes());
@@ -570,7 +628,9 @@ class MeshService {
     } else if (type == _pktMessage && chat.key != null) {
       try {
         final text = await MeshCrypto.open(chat.key!, payload);
-        chat.add(ChatMessage(text, false, DateTime.now()));
+        final m = ChatMessage(text, false, DateTime.now());
+        chat.add(m);
+        unawaited(_persist(chat.peerNodeId, chat.name, m));
       } catch (_) {/* undecryptable — ignore */}
     } else if ((type == _pktBroadcast ||
             type == _pktAddressed ||
@@ -614,7 +674,10 @@ class MeshService {
             final key = await MeshCrypto.sessionKey(pub);
             final text =
                 await MeshCrypto.open(key, base64Decode(j['blob'] as String));
-            startRoutedChat(from).add(ChatMessage(text, false, DateTime.now()));
+            final rc = startRoutedChat(from);
+            final m = ChatMessage(text, false, DateTime.now());
+            rc.add(m);
+            unawaited(_persist(from, rc.name, m));
             _log('routed msg from $from');
           } catch (_) {/* can't decrypt — not really for us */}
         }
