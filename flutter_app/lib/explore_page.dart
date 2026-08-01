@@ -12,10 +12,13 @@ import 'package:url_launcher/url_launcher.dart';
 import 'api_config.dart';
 import 'app_theme.dart';
 import 'models/place_model.dart';
+import 'offline_maps_page.dart';
 import 'services/api_cache.dart';
 import 'services/app_sync.dart';
 import 'services/guest_store.dart';
+import 'services/offline_store.dart';
 import 'services/offline_visit_queue.dart';
+import 'services/tile_cache.dart';
 import 'widgets/place_sheet.dart';
 import 'widgets/slide_to_complete.dart' show showStandCloserPopup;
 
@@ -418,6 +421,23 @@ class _ExplorePageState extends State<ExplorePage>
     } catch (e) {
       debugPrint("Error fetching places: $e");
     }
+    // Offline fallback: if the network gave us nothing, show spots from any
+    // area the traveller downloaded for offline use.
+    if (mounted && _places.isEmpty) {
+      await _loadOfflinePlaces();
+    }
+  }
+
+  Future<void> _loadOfflinePlaces() async {
+    try {
+      final rows = await OfflineStore.instance.allPlacesJson();
+      if (rows.isNotEmpty && mounted) {
+        setState(() {
+          _places = rows.map((j) => PlaceModel.fromJson(j)).toList();
+        });
+        _consumeExploreFocus();
+      }
+    } catch (_) {}
   }
 
   @override
@@ -1287,6 +1307,9 @@ class _ExplorePageState extends State<ExplorePage>
               TileLayer(
                 urlTemplate: 'https://tile.openstreetmap.org/{z}/{x}/{y}.png',
                 userAgentPackageName: 'com.goyoapp.app',
+                // Disk-cache tiles as they're viewed and serve downloaded
+                // areas offline.
+                tileProvider: DiskCacheTileProvider(),
               ),
               RichAttributionWidget(
                 alignment: AttributionAlignment.bottomLeft,
@@ -1359,6 +1382,15 @@ class _ExplorePageState extends State<ExplorePage>
                 _mapButton(Icons.add_rounded, 'Zoom in', () => _zoom(1)),
                 const SizedBox(height: 10),
                 _mapButton(Icons.remove_rounded, 'Zoom out', () => _zoom(-1)),
+                const SizedBox(height: 10),
+                _mapButton(Icons.download_for_offline_rounded, 'Offline maps',
+                    () async {
+                  await Navigator.push(
+                    context,
+                    MaterialPageRoute(builder: (_) => const OfflineMapsPage()),
+                  );
+                  if (mounted) _fetchPlaces();
+                }),
               ],
             ),
           ),

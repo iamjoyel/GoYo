@@ -2317,6 +2317,23 @@ def get_app_places(request: Request, response: Response,
         return body[offset:offset + limit]
     return body[offset:] if offset else body
 
+@app.get("/api/app/places/in-bounds", response_model=List[PlaceSchema])
+def places_in_bounds(south: float, north: float, west: float, east: float,
+                     db: Session = Depends(get_db)):
+    """Approved places inside a bounding box — powers 'download this area for
+    offline use'. Ordered by rating so the best spots come first if capped."""
+    rows = (
+        db.query(Place)
+        .filter(
+            Place.status == "approved",
+            Place.latitude.between(south, north),
+            Place.longitude.between(west, east),
+        )
+        .order_by(Place.rating.desc())
+        .all()
+    )
+    return rows
+
 @app.post("/api/app/places", response_model=PlaceSchema)
 def save_app_place(place: PlaceCreateSchema, db: Session = Depends(get_db)):
     """User submission: goes into review as 'pending'. Users can only add —
