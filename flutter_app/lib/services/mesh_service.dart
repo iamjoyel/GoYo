@@ -10,6 +10,7 @@ import 'package:flutter/foundation.dart';
 import 'package:permission_handler/permission_handler.dart';
 
 import 'mesh_crypto.dart';
+import 'mesh_frames.dart';
 import 'offline_store.dart';
 
 /// A GoYo device seen nearby over Bluetooth.
@@ -106,6 +107,7 @@ class MeshChat implements ChatTarget {
   GATTCharacteristic? remoteChar; // the peer's message char (central role)
   SecretKey? key;
   String? peerNodeId; // the peer's stable identity (from the handshake key)
+  int mtu = 23; // negotiated ATT MTU for this link (drives fragment size)
   bool ready = false; // handshake finished → messages can flow
   @override
   final ValueNotifier<List<ChatMessage>> messages = ValueNotifier(const []);
@@ -121,9 +123,19 @@ class MeshChat implements ChatTarget {
   void add(ChatMessage m) => messages.value = [...messages.value, m];
 }
 
+/// Reassembly buffer for a fragmented packet arriving over a link.
+class _Reasm {
+  final int count;
+  int received = 0;
+  DateTime at = DateTime.now();
+  final List<Uint8List?> parts;
+  _Reasm(this.count) : parts = List<Uint8List?>.filled(count, null);
+}
+
 /// Phase 1b of the offline BLE mesh: discover nearby GoYo phones (Phase 1a) AND
 /// exchange **end-to-end encrypted** text with them over a direct Bluetooth
-/// link — no internet. Multi-hop relay is Phase 2.
+/// link — no internet. Multi-hop relay is Phase 2. Packets larger than a link's
+/// MTU are fragmented on send and reassembled on receive.
 ///
 /// NOTE: peer-to-peer BLE can only be validated with two physical devices.
 class MeshService {
@@ -180,6 +192,10 @@ class MeshService {
   final Set<String> _seen = {};
   final Queue<String> _seenOrder = Queue<String>();
   final Random _rng = Random.secure();
+
+  // Fragmentation: outgoing frame sequence + inbound reassembly buffers.
+  int _txSeq = 0;
+  final Map<String, _Reasm> _reasm = {};
 
   final List<StreamSubscription> _subs = [];
   Timer? _pruneTimer;
@@ -290,6 +306,7 @@ class MeshService {
     _chats.clear();
     _seen.clear();
     _seenOrder.clear();
+    _reasm.clear();
     _directory.clear();
     _pubKeys.clear();
     _routed.clear();
@@ -321,6 +338,9 @@ class MeshService {
     final before = _peers.length;
     _peers.removeWhere((_, p) => p.seen.isBefore(cutoff));
     if (_peers.length != before) _publishPeers();
+    // Drop half-assembled packets whose fragments stopped arriving.
+    final rcut = DateTime.now().subtract(const Duration(seconds: 12));
+    _reasm.removeWhere((_, r) => r.at.isBefore(rcut));
   }
 
   void _publishPeers() {
@@ -347,7 +367,7 @@ class MeshService {
       final ch = svc.characteristics.firstWhere((c) => c.uuid == _charUuid);
       chat.remoteChar = ch;
       try {
-        await _central.requestMTU(peripheral, mtu: 512);
+        chat.mtu = await _central.requestMTU(peripheral, mtu: 512);
       } catch (_) {}
       await _central.setCharacteristicNotifyState(peripheral, ch, state: true);
       await _sendPacket(chat, await _handshakeBytes()); // start the handshake
@@ -555,8 +575,33 @@ class MeshService {
     return b.toBytes();
   }
 
-  /// Send raw bytes on the chat's link, using the right BLE role.
+  /// Send a packet on the chat's link, fragmenting it to fit the link's MTU.
   Future<void> _sendPacket(MeshChat chat, Uint8List bytes) async {
+    final available = await _linkPayload(chat);
+    final fragData = (available - MeshFrames.headerLen).clamp(16, 500);
+    for (final frame in MeshFrames.split(bytes, fragData, _nextSeq())) {
+      await _writeFrame(chat, frame);
+    }
+  }
+
+  int _nextSeq() => _txSeq = (_txSeq + 1) & 0xFFFF;
+
+  /// Usable bytes we can put in one BLE write/notify on this link.
+  Future<int> _linkPayload(MeshChat chat) async {
+    if (chat.weInitiated) {
+      return (chat.mtu - 3).clamp(20, 512); // minus the 3-byte ATT header
+    }
+    try {
+      final n =
+          await _peripheral.getMaximumNotifyLength(chat.peerHandle as Central);
+      return n.clamp(20, 512);
+    } catch (_) {
+      return 20;
+    }
+  }
+
+  /// Write one raw frame over the link, using the right BLE role.
+  Future<void> _writeFrame(MeshChat chat, Uint8List frame) async {
     try {
       if (chat.weInitiated) {
         final ch = chat.remoteChar;
@@ -564,7 +609,7 @@ class MeshService {
         await _central.writeCharacteristic(
           chat.peerHandle as Peripheral,
           ch,
-          value: bytes,
+          value: frame,
           type: GATTCharacteristicWriteType.withResponse,
         );
       } else {
@@ -573,10 +618,39 @@ class MeshService {
         await _peripheral.notifyCharacteristic(
           chat.peerHandle as Central,
           ch,
-          value: bytes,
+          value: frame,
         );
       }
     } catch (_) {}
+  }
+
+  /// Reassemble fragments, then hand the complete packet to _handlePacket.
+  void _onFrame(MeshChat chat, Uint8List frame) {
+    if (frame.length < MeshFrames.headerLen) return;
+    final seq = MeshFrames.seqOf(frame);
+    final idx = MeshFrames.indexOf(frame);
+    final count = MeshFrames.countOf(frame);
+    final data = MeshFrames.dataOf(frame);
+    if (count <= 1) {
+      _handlePacket(chat, data);
+      return;
+    }
+    final key = '${chat.id}:$seq';
+    final r = _reasm.putIfAbsent(key, () => _Reasm(count));
+    if (idx < r.parts.length && r.parts[idx] == null) {
+      r.parts[idx] = data;
+      r.received++;
+      r.at = DateTime.now();
+    }
+    if (r.received >= r.count) {
+      _reasm.remove(key);
+      final b = BytesBuilder();
+      for (final p in r.parts) {
+        if (p == null) return; // missing fragment — drop the whole packet
+        b.add(p);
+      }
+      _handlePacket(chat, b.toBytes());
+    }
   }
 
   // ── Receiving ────────────────────────────────────────────────────────────────
@@ -585,7 +659,7 @@ class MeshService {
     if (e.characteristic.uuid != _charUuid) return;
     final id = e.peripheral.uuid.toString();
     final chat = _chats[id];
-    if (chat != null) _handlePacket(chat, e.value);
+    if (chat != null) _onFrame(chat, e.value);
   }
 
   // As peripheral: a central wrote to us (maybe a new chat).
@@ -595,7 +669,7 @@ class MeshService {
     var chat = _chats[id];
     chat ??= _chats[id] = MeshChat(id, 'Nearby traveller', false, e.central);
     _publishChats();
-    _handlePacket(chat, e.request.value);
+    _onFrame(chat, e.request.value);
     // Acknowledge the write.
     _peripheral.respondWriteRequest(e.request).catchError((_) {});
   }
