@@ -11,6 +11,7 @@ import 'package:shared_preferences/shared_preferences.dart';
 
 import 'api_config.dart';
 import 'app_theme.dart';
+import 'nearby_mesh_page.dart';
 import 'services/connect_service.dart';
 
 /// Ethnicity options — shared by the profile editor and the discovery filter,
@@ -232,6 +233,25 @@ class _ConnectPageState extends State<ConnectPage> {
                         color: GoYo.ink,
                         letterSpacing: -0.5)),
                 const Spacer(),
+                GestureDetector(
+                  onTap: () => Navigator.push(
+                    context,
+                    MaterialPageRoute(
+                        builder: (_) => const NearbyMeshPage()),
+                  ),
+                  child: Container(
+                    width: 38,
+                    height: 38,
+                    margin: const EdgeInsets.only(right: 10),
+                    decoration: BoxDecoration(
+                      color: GoYo.card,
+                      borderRadius: BorderRadius.circular(12),
+                      border: Border.all(color: GoYo.line),
+                    ),
+                    child: Icon(Icons.bluetooth_searching_rounded,
+                        size: 20, color: GoYo.tealDark),
+                  ),
+                ),
                 GestureDetector(
                   onTap: _openProfileEditor,
                   child: Container(

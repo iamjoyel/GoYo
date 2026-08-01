@@ -1,0 +1,272 @@
+import 'package:flutter/material.dart';
+import 'package:shared_preferences/shared_preferences.dart';
+
+import 'app_theme.dart';
+import 'services/mesh_service.dart';
+
+/// Offline Nearby Chat (Phase 1a): a toggle that requests Bluetooth permission,
+/// then makes this phone discoverable to — and discovers — other GoYo phones in
+/// range, with no internet. Messaging lands in the next phase.
+class NearbyMeshPage extends StatefulWidget {
+  const NearbyMeshPage({super.key});
+
+  @override
+  State<NearbyMeshPage> createState() => _NearbyMeshPageState();
+}
+
+class _NearbyMeshPageState extends State<NearbyMeshPage> {
+  final _mesh = MeshService.instance;
+  final _nickCtrl = TextEditingController(text: 'GoYo traveller');
+  bool _busy = false;
+
+  @override
+  void initState() {
+    super.initState();
+    SharedPreferences.getInstance().then((p) {
+      final n = p.getString('mesh_nickname');
+      if (n != null && n.isNotEmpty && mounted) _nickCtrl.text = n;
+    });
+  }
+
+  @override
+  void dispose() {
+    _nickCtrl.dispose();
+    super.dispose();
+  }
+
+  Future<void> _toggle(bool on) async {
+    setState(() => _busy = true);
+    if (on) {
+      final nick = _nickCtrl.text.trim();
+      (await SharedPreferences.getInstance()).setString('mesh_nickname', nick);
+      await _mesh.enable(nick);
+    } else {
+      await _mesh.disable();
+    }
+    if (mounted) setState(() => _busy = false);
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    return Scaffold(
+      backgroundColor: GoYo.bg,
+      appBar: AppBar(
+        backgroundColor: GoYo.card,
+        title: const Text('Offline nearby'),
+      ),
+      body: ListView(
+        padding: const EdgeInsets.all(16),
+        children: [
+          // What this is.
+          Container(
+            padding: const EdgeInsets.all(14),
+            decoration: BoxDecoration(
+              color: GoYo.teal.withValues(alpha: 0.1),
+              borderRadius: BorderRadius.circular(16),
+              border: Border.all(color: GoYo.teal.withValues(alpha: 0.3)),
+            ),
+            child: Row(
+              children: [
+                Icon(Icons.bluetooth_searching_rounded,
+                    color: GoYo.tealDark, size: 26),
+                const SizedBox(width: 12),
+                Expanded(
+                  child: Text(
+                    'Find and (soon) message travellers physically near you over '
+                    'Bluetooth — even with no internet or signal.',
+                    style: TextStyle(fontSize: 13, color: GoYo.ink, height: 1.4),
+                  ),
+                ),
+              ],
+            ),
+          ),
+          const SizedBox(height: 16),
+
+          // Nickname others will see.
+          Text('Nickname nearby people see',
+              style: TextStyle(
+                  fontSize: 12.5,
+                  fontWeight: FontWeight.w800,
+                  color: GoYo.ink)),
+          const SizedBox(height: 6),
+          TextField(
+            controller: _nickCtrl,
+            style: TextStyle(color: GoYo.ink, fontSize: 14),
+            decoration: InputDecoration(
+              filled: true,
+              fillColor: GoYo.card,
+              border: OutlineInputBorder(
+                borderRadius: BorderRadius.circular(12),
+                borderSide: BorderSide.none,
+              ),
+              contentPadding:
+                  const EdgeInsets.symmetric(horizontal: 12, vertical: 12),
+            ),
+          ),
+          const SizedBox(height: 16),
+
+          // The toggle + status.
+          ValueListenableBuilder<bool>(
+            valueListenable: _mesh.enabled,
+            builder: (_, enabled, _) => Container(
+              padding: const EdgeInsets.all(14),
+              decoration: BoxDecoration(
+                color: GoYo.card,
+                borderRadius: BorderRadius.circular(16),
+                border: Border.all(color: GoYo.line),
+              ),
+              child: Column(
+                children: [
+                  Row(
+                    children: [
+                      Expanded(
+                        child: Column(
+                          crossAxisAlignment: CrossAxisAlignment.start,
+                          children: [
+                            Text('Offline Nearby Chat',
+                                style: TextStyle(
+                                    fontSize: 15,
+                                    fontWeight: FontWeight.w800,
+                                    color: GoYo.ink)),
+                            const SizedBox(height: 2),
+                            Text('Uses Bluetooth — asks permission when on',
+                                style: TextStyle(
+                                    fontSize: 12, color: GoYo.textMuted)),
+                          ],
+                        ),
+                      ),
+                      if (_busy)
+                        const SizedBox(
+                            width: 22,
+                            height: 22,
+                            child: CircularProgressIndicator(
+                                strokeWidth: 2, color: GoYo.tealDark))
+                      else
+                        Switch(
+                          value: enabled,
+                          activeColor: GoYo.teal,
+                          onChanged: _toggle,
+                        ),
+                    ],
+                  ),
+                  const SizedBox(height: 6),
+                  ValueListenableBuilder<String>(
+                    valueListenable: _mesh.status,
+                    builder: (_, status, _) => Align(
+                      alignment: Alignment.centerLeft,
+                      child: Row(
+                        children: [
+                          Icon(
+                            enabled
+                                ? Icons.check_circle_rounded
+                                : Icons.circle_outlined,
+                            size: 14,
+                            color: enabled ? GoYo.tealDark : GoYo.textMuted,
+                          ),
+                          const SizedBox(width: 6),
+                          Expanded(
+                            child: Text(status,
+                                style: TextStyle(
+                                    fontSize: 12.5,
+                                    color: GoYo.textMuted,
+                                    fontWeight: FontWeight.w600)),
+                          ),
+                          if (status.contains('Settings'))
+                            TextButton(
+                              onPressed: _mesh.openSettings,
+                              child: const Text('Open settings'),
+                            ),
+                        ],
+                      ),
+                    ),
+                  ),
+                ],
+              ),
+            ),
+          ),
+          const SizedBox(height: 20),
+
+          Text('Nearby GoYo travellers',
+              style: TextStyle(
+                  fontSize: 13, fontWeight: FontWeight.w800, color: GoYo.ink)),
+          const SizedBox(height: 8),
+          ValueListenableBuilder<List<NearbyPeer>>(
+            valueListenable: _mesh.peers,
+            builder: (_, peers, _) {
+              if (peers.isEmpty) {
+                return Padding(
+                  padding: const EdgeInsets.symmetric(vertical: 28),
+                  child: Center(
+                    child: Column(
+                      children: [
+                        Icon(Icons.radar_rounded,
+                            size: 38, color: GoYo.textMuted),
+                        const SizedBox(height: 10),
+                        Text(
+                            _mesh.enabled.value
+                                ? 'Scanning… no GoYo devices in range yet'
+                                : 'Turn it on to scan for people nearby',
+                            style: TextStyle(
+                                color: GoYo.textMuted,
+                                fontWeight: FontWeight.w600),
+                            textAlign: TextAlign.center),
+                      ],
+                    ),
+                  ),
+                );
+              }
+              return Column(
+                children: [
+                  for (final p in peers)
+                    Container(
+                      margin: const EdgeInsets.only(bottom: 8),
+                      padding: const EdgeInsets.all(12),
+                      decoration: BoxDecoration(
+                        color: GoYo.card,
+                        borderRadius: BorderRadius.circular(14),
+                        border: Border.all(color: GoYo.line),
+                      ),
+                      child: Row(
+                        children: [
+                          CircleAvatar(
+                            radius: 22,
+                            backgroundColor: GoYo.teal.withValues(alpha: 0.15),
+                            child: Icon(Icons.person_rounded,
+                                color: GoYo.tealDark),
+                          ),
+                          const SizedBox(width: 12),
+                          Expanded(
+                            child: Column(
+                              crossAxisAlignment: CrossAxisAlignment.start,
+                              children: [
+                                Text(p.name,
+                                    style: TextStyle(
+                                        fontWeight: FontWeight.w800,
+                                        color: GoYo.ink)),
+                                const SizedBox(height: 2),
+                                Text('${p.proximity} · signal ${p.rssi} dBm',
+                                    style: TextStyle(
+                                        fontSize: 12, color: GoYo.textMuted)),
+                              ],
+                            ),
+                          ),
+                          Icon(Icons.bluetooth_connected_rounded,
+                              color: GoYo.tealDark, size: 18),
+                        ],
+                      ),
+                    ),
+                ],
+              );
+            },
+          ),
+          const SizedBox(height: 16),
+          Text(
+            'Messaging nearby people over Bluetooth is the next step — this turns '
+            'on discovery so phones can find each other offline.',
+            style: TextStyle(fontSize: 11.5, color: GoYo.textMuted, height: 1.4),
+          ),
+        ],
+      ),
+    );
+  }
+}

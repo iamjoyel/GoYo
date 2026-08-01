@@ -28,7 +28,11 @@
 	<true/>
 	<key>NSLocationWhenInUseUsageDescription</key>
 	<string>GoYo uses your location to alert you when you arrive near a spot on today's itinerary.</string>
-	<key>UIApplicationSceneManifest</key>
+		<key>NSBluetoothAlwaysUsageDescription</key>
+	<string>GoYo uses Bluetooth to find and message nearby travellers when you're offline.</string>
+	<key>NSBluetoothPeripheralUsageDescription</key>
+	<string>GoYo uses Bluetooth to let nearby travellers reach you when you're offline.</string>
+<key>UIApplicationSceneManifest</key>
 	<dict>
 		<key>UIApplicationSupportsMultipleScenes</key>
 		<false/>
