@@ -18,6 +18,8 @@ export default defineConfig({
         faq: 'faq.html',
         'how-it-works': 'how-it-works.html',
         about: 'about.html',
+        privacy: 'privacy.html',
+        terms: 'terms.html',
       },
     },
   },

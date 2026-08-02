@@ -3,7 +3,7 @@
 // become clickable download links automatically.
 const LAUNCHED = false
 const APP_STORE_URL = 'https://apps.apple.com/app/goyo'
-const PLAY_STORE_URL = 'https://play.google.com/store/apps/details?id=com.goyo.app'
+const PLAY_STORE_URL = 'https://play.google.com/store/apps/details?id=com.goyonders.goyo'
 
 function AppleGlyph() {
   return (

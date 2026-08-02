@@ -1,6 +1,6 @@
 import Logo from './Logo.jsx'
 
-export default function Footer({ onOpenLegal }) {
+export default function Footer() {
   return (
     <footer className="footer">
       <div className="footer-inner">
@@ -14,20 +14,8 @@ export default function Footer({ onOpenLegal }) {
           <a href="/how-it-works">How it works</a>
           <a href="/faq">FAQ</a>
           <a href="/about">About</a>
-          <button
-            type="button"
-            className="footer-linkbtn"
-            onClick={() => onOpenLegal('privacy')}
-          >
-            Privacy Policy
-          </button>
-          <button
-            type="button"
-            className="footer-linkbtn"
-            onClick={() => onOpenLegal('terms')}
-          >
-            Terms of Service
-          </button>
+          <a href="/privacy">Privacy Policy</a>
+          <a href="/terms">Terms of Service</a>
         </nav>
         <div className="footer-meta">
           <p className="footer-note">© 2026 GoYo · Made for the road.</p>

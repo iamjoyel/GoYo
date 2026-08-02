@@ -1,7 +1,5 @@
-import { useState } from 'react'
 import Logo from '../components/Logo.jsx'
 import Footer from '../components/Footer.jsx'
-import LegalModal from '../components/LegalModal.jsx'
 
 // Header for content sub-pages. Links use absolute hrefs (e.g. "/#features")
 // so they work from any page. Kept separate from the home Nav (which has the
@@ -26,13 +24,11 @@ function PageNav() {
 
 /** Shared shell for content pages: solid nav + centred prose column + footer. */
 export default function PageLayout({ children }) {
-  const [legalDoc, setLegalDoc] = useState(null)
   return (
     <>
       <PageNav />
       <main className="page-main">{children}</main>
-      <Footer onOpenLegal={setLegalDoc} />
-      <LegalModal doc={legalDoc} onClose={() => setLegalDoc(null)} />
+      <Footer />
     </>
   )
 }
