@@ -209,6 +209,37 @@ class _NearbyMeshPageState extends State<NearbyMeshPage> {
                       ),
                     ),
                   ),
+                  ValueListenableBuilder<bool>(
+                    valueListenable: _mesh.powerSaver,
+                    builder: (_, saver, _) {
+                      if (!saver) return const SizedBox.shrink();
+                      return Align(
+                        alignment: Alignment.centerLeft,
+                        child: Container(
+                          margin: const EdgeInsets.only(top: 8),
+                          padding: const EdgeInsets.symmetric(
+                              horizontal: 10, vertical: 5),
+                          decoration: BoxDecoration(
+                            color: GoYo.amber.withValues(alpha: 0.15),
+                            borderRadius: BorderRadius.circular(20),
+                          ),
+                          child: Row(
+                            mainAxisSize: MainAxisSize.min,
+                            children: [
+                              Icon(Icons.battery_saver_rounded,
+                                  size: 14, color: GoYo.amber),
+                              const SizedBox(width: 6),
+                              Text('Battery saver — scanning less to save power',
+                                  style: TextStyle(
+                                      fontSize: 11.5,
+                                      color: GoYo.amber,
+                                      fontWeight: FontWeight.w700)),
+                            ],
+                          ),
+                        ),
+                      );
+                    },
+                  ),
                 ],
               ),
             ),

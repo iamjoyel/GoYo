@@ -4,6 +4,7 @@ import 'dart:convert';
 import 'dart:math';
 import 'dart:typed_data';
 
+import 'package:battery_plus/battery_plus.dart';
 import 'package:bluetooth_low_energy/bluetooth_low_energy.dart';
 import 'package:cryptography/cryptography.dart' show SecretKey;
 import 'package:flutter/foundation.dart';
@@ -14,6 +15,21 @@ import 'mesh_crypto.dart';
 import 'mesh_frames.dart';
 import 'mesh_routes.dart';
 import 'offline_store.dart';
+
+/// How the mesh should behave at a given battery reading. Pure so the policy is
+/// unit-testable. While charging we never throttle; off charge, a low battery
+/// drops into a reduced-radio "saver" mode and a critical battery stops the
+/// mesh entirely — Bluetooth scanning/advertising is a real drain, so an idle
+/// mesh shouldn't flatten a traveller's phone.
+enum MeshPower { normal, saver, off }
+
+MeshPower meshPowerFor(int level, bool charging,
+    {int saverAt = 30, int offAt = 15}) {
+  if (charging) return MeshPower.normal;
+  if (level <= offAt) return MeshPower.off;
+  if (level <= saverAt) return MeshPower.saver;
+  return MeshPower.normal;
+}
 
 /// A GoYo device seen nearby over Bluetooth.
 class NearbyPeer {
@@ -175,8 +191,20 @@ class MeshService {
   /// Durable past conversations (from on-device history), newest first.
   final ValueNotifier<List<MeshThread>> recentThreads = ValueNotifier(const []);
 
+  /// True while the mesh is throttled to save a low battery (reduced-radio).
+  final ValueNotifier<bool> powerSaver = ValueNotifier(false);
+
   /// A rolling diagnostics log so a field test with real devices is observable.
   final ValueNotifier<List<String>> log = ValueNotifier(const []);
+
+  // Battery-aware power saving.
+  final Battery _battery = Battery();
+  StreamSubscription? _batterySub;
+  Timer? _batteryTimer;
+  Timer? _scanTimer; // duty-cycles discovery in saver mode
+  bool _saver = false;
+  bool _scanOn = true;
+  int _announceCount = 0;
 
   String _myNodeId = '';
   final Map<String, MeshPerson> _directory = {}; // nodeId → person
@@ -275,12 +303,18 @@ class MeshService {
       final prefs = await SharedPreferences.getInstance();
       _announceSeq = prefs.getInt('mesh_announce_seq') ?? 0;
       _announceTimer =
-          Timer.periodic(const Duration(seconds: 15), (_) => _announce());
+          Timer.periodic(const Duration(seconds: 15), (_) => _tickAnnounce());
       unawaited(_announce());
 
       enabled.value = true;
       status.value = 'On — visible to nearby GoYo travellers';
       _log('ON as "$_myName" · node $_myNodeId');
+
+      // Battery-aware power saving: react to charging changes + poll the level.
+      _batterySub = _battery.onBatteryStateChanged.listen((_) => _evalPower());
+      _batteryTimer =
+          Timer.periodic(const Duration(seconds: 60), (_) => _evalPower());
+      unawaited(_evalPower(initial: true));
       return true;
     } catch (_) {
       status.value = "Couldn't start Bluetooth";
@@ -307,6 +341,16 @@ class MeshService {
     _meshTimer = null;
     _announceTimer?.cancel();
     _announceTimer = null;
+    await _batterySub?.cancel();
+    _batterySub = null;
+    _batteryTimer?.cancel();
+    _batteryTimer = null;
+    _scanTimer?.cancel();
+    _scanTimer = null;
+    _saver = false;
+    _scanOn = true;
+    _announceCount = 0;
+    powerSaver.value = false;
     _peers.clear();
     _discovered.clear();
     _chats.clear();
@@ -329,6 +373,79 @@ class MeshService {
   }
 
   Future<void> openSettings() => openAppSettings();
+
+  // ── Battery-aware power saving ───────────────────────────────────────────────
+  /// Re-evaluate the power mode from the current battery reading. [initial] is
+  /// set on the first check right after enabling, so we don't yank the mesh off
+  /// the instant a user turns it on at low battery — we drop to saver and let
+  /// the periodic check enforce shutdown if it stays critical.
+  Future<void> _evalPower({bool initial = false}) async {
+    if (!enabled.value) return;
+    int level;
+    bool charging;
+    try {
+      level = await _battery.batteryLevel;
+      final s = await _battery.batteryState;
+      charging = s == BatteryState.charging || s == BatteryState.full;
+    } catch (_) {
+      return; // can't read the battery — leave the mode unchanged
+    }
+    final mode = meshPowerFor(level, charging);
+    if (mode == MeshPower.off) {
+      if (initial) {
+        if (!_saver) _applyPowerMode(true, level, charging);
+        return;
+      }
+      _log('battery $level% — turning off to save power');
+      await disable();
+      status.value = 'Turned off to save battery ($level%)';
+      return;
+    }
+    final saver = mode == MeshPower.saver;
+    if (saver != _saver) _applyPowerMode(saver, level, charging);
+  }
+
+  void _applyPowerMode(bool saver, int level, bool charging) {
+    _saver = saver;
+    powerSaver.value = saver;
+    _log('power ${saver ? "saver" : "normal"} · $level%'
+        '${charging ? " charging" : ""}');
+    status.value = saver
+        ? 'Battery saver on ($level%) — reduced range to save power'
+        : 'On — visible to nearby GoYo travellers';
+    _applyScanMode();
+  }
+
+  /// Continuous discovery normally; a ~50% on/off duty cycle in saver mode to
+  /// cut the radio time that scanning costs.
+  void _applyScanMode() {
+    _scanTimer?.cancel();
+    _scanTimer = null;
+    if (!enabled.value) return;
+    if (_saver) {
+      _scanTimer = Timer.periodic(const Duration(seconds: 10), (_) async {
+        if (!enabled.value || !_saver) return;
+        _scanOn = !_scanOn;
+        try {
+          if (_scanOn) {
+            await _central.startDiscovery(serviceUUIDs: [_serviceUuid]);
+          } else {
+            await _central.stopDiscovery();
+          }
+        } catch (_) {}
+      });
+    } else {
+      _scanOn = true;
+      _central.startDiscovery(serviceUUIDs: [_serviceUuid]).catchError((_) {});
+    }
+  }
+
+  /// The 15s announce tick — announces every ~45s in saver mode.
+  void _tickAnnounce() {
+    _announceCount++;
+    if (_saver && _announceCount % 3 != 0) return;
+    unawaited(_announce());
+  }
 
   // ── Discovery ───────────────────────────────────────────────────────────────
   void _onDiscovered(DiscoveredEventArgs e) {
@@ -396,9 +513,10 @@ class MeshService {
     return chat;
   }
 
-  /// Keep relay links open to nearby peers so broadcasts can multi-hop.
+  /// Keep relay links open to nearby peers so broadcasts can multi-hop. Paused
+  /// in battery-saver mode — holding several BLE connections is a real drain.
   Future<void> _ensureLinks() async {
-    if (!enabled.value) return;
+    if (!enabled.value || _saver) return;
     for (final peer in _peers.values.toList()) {
       if (_chats.length >= _maxLinks) break;
       if (_chats.containsKey(peer.id)) continue;

@@ -58,6 +58,7 @@ dependencies:
   bluetooth_low_energy: ^6.0.0
   permission_handler: ^12.0.0
   cryptography: ^2.7.0
+  battery_plus: ^6.0.0  # battery-aware power saving for the BLE mesh
 
 dev_dependencies:
   flutter_test:
