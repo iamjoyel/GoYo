@@ -173,7 +173,7 @@ class _NearbyMeshPageState extends State<NearbyMeshPage> {
                       else
                         Switch(
                           value: enabled,
-                          activeColor: GoYo.teal,
+                          activeThumbColor: GoYo.teal,
                           onChanged: _toggle,
                         ),
                     ],

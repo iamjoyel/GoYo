@@ -9,16 +9,40 @@ backend/coin_secret.key
 *.env
 !.env.example
 !*.env.example
+# ...and every variant of them. `*.env` only matches names ENDING in .env, so
+# a backup like `.env.bak.20260803` would otherwise be committable — and the
+# deploy runbook tells you to make exactly that file, on the VM, inside this
+# repo. One `git add -A` there would publish every production secret.
+.env.*
+*.env.*
+!.env.example
+!*.env.example
+
+# ── Signing material — leaking any of these lets someone ship as you ────────
+# Android upload/release keystores and the properties file holding their
+# passwords. Without Play App Signing, losing the keystore means the app can
+# never be updated again; leaking it is worse.
+*.jks
+*.keystore
+key.properties
+**/key.properties
+# Apple signing: private keys, certificates and provisioning profiles.
+*.p8
+*.p12
+*.cer
+*.certSigningRequest
+*.mobileprovision
 
 # ── Backend runtime data / artifacts ────────────────────────────────────────
-backend/goyo.db
-backend/goyo.db.bak
-backend/goyo.db-wal
-backend/goyo.db-shm
+backend/*.db
+backend/*.db-wal
+backend/*.db-shm
+backend/*.db.bak
 backend/uploads/
 backend/venv/
 **/__pycache__/
 *.pyc
+*.pyo
 
 # ── Node (admin dashboard + website) ────────────────────────────────────────
 **/node_modules/
@@ -47,6 +71,16 @@ flutter_app/windows/flutter/ephemeral/
 .claude/settings.local.json
 .claude/scheduled_tasks.lock
 
-# ── OS noise ────────────────────────────────────────────────────────────────
+# ── Test output ─────────────────────────────────────────────────────────────
+# Golden PNGs render differently per machine (fonts, antialiasing), so they
+# are generated on demand for review, never committed — they would fail CI.
+flutter_app/test/goldens/
+flutter_app/test/failures/
+
+# ── OS noise / editor leftovers ─────────────────────────────────────────────
 Thumbs.db
 .DS_Store
+*.bak
+*.orig
+*.rej
+*~

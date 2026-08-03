@@ -43,3 +43,11 @@ app.*.map.json
 /android/app/debug
 /android/app/profile
 /android/app/release
+
+# Release signing — NEVER commit these. The upload keystore is the permanent
+# identity of the app on Google Play: leaking it lets anyone publish an update
+# as you, and losing it (without Play App Signing) means the app can never be
+# updated again. Keep a backup somewhere offline.
+*.jks
+*.keystore
+/android/key.properties
