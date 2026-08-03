@@ -13,6 +13,7 @@ import 'services/auth_service.dart';
 import 'services/guest_store.dart';
 import 'services/settings_service.dart';
 import 'signup_flow_page.dart';
+import 'widgets/google_mark.dart';
 import 'legal_pages.dart';
 
 /// Which social sign-in buttons this platform offers.
@@ -542,74 +543,5 @@ class _LoginPageState extends State<LoginPage> {
     );
   }
 
-  Widget _buildGoogleIcon({double size = 20}) {
-    return CustomPaint(
-      size: Size(size, size),
-      painter: _GoogleIconPainter(),
-    );
-  }
-}
-
-// Google G logo painter — high-fidelity, no image assets needed.
-class _GoogleIconPainter extends CustomPainter {
-  @override
-  void paint(Canvas canvas, Size size) {
-    final double w = size.width;
-    final double r = w / 2;
-
-    final Paint pRed = Paint()
-      ..color = const Color(0xFFEA4335)
-      ..style = PaintingStyle.fill;
-    final Paint pYellow = Paint()
-      ..color = const Color(0xFFFBBC05)
-      ..style = PaintingStyle.fill;
-    final Paint pGreen = Paint()
-      ..color = const Color(0xFF34A853)
-      ..style = PaintingStyle.fill;
-    final Paint pBlue = Paint()
-      ..color = const Color(0xFF4285F4)
-      ..style = PaintingStyle.fill;
-
-    final Path pathRed = Path()
-      ..moveTo(r, r)
-      ..relativeLineTo(0, -r)
-      ..arcToPoint(Offset(r + r * 0.766, r - r * 0.643),
-          radius: Radius.circular(r), clockwise: true)
-      ..lineTo(r, r)
-      ..arcToPoint(Offset(r - r * 0.766, r - r * 0.643),
-          radius: Radius.circular(r), clockwise: false)
-      ..close();
-    canvas.drawPath(pathRed, pRed);
-
-    final Path pathYellow = Path()
-      ..moveTo(r, r)
-      ..lineTo(r - r * 0.766, r - r * 0.643)
-      ..arcToPoint(Offset(r - r * 0.766, r + r * 0.643),
-          radius: Radius.circular(r), clockwise: false)
-      ..close();
-    canvas.drawPath(pathYellow, pYellow);
-
-    final Path pathGreen = Path()
-      ..moveTo(r, r)
-      ..lineTo(r - r * 0.766, r + r * 0.643)
-      ..arcToPoint(Offset(r + r * 0.35, r + r * 0.93),
-          radius: Radius.circular(r), clockwise: false)
-      ..lineTo(r, r)
-      ..close();
-    canvas.drawPath(pathGreen, pGreen);
-
-    final Path pathBlue = Path()
-      ..moveTo(r, r)
-      ..lineTo(r + r * 0.35, r + r * 0.93)
-      ..arcToPoint(Offset(r + r * 0.96, r - r * 0.26),
-          radius: Radius.circular(r), clockwise: false)
-      ..lineTo(r + r * 0.96, r - r * 0.26)
-      ..lineTo(r + r * 0.1, r - r * 0.26)
-      ..lineTo(r + r * 0.1, r)
-      ..close();
-    canvas.drawPath(pathBlue, pBlue);
-  }
-
-  @override
-  bool shouldRepaint(covariant CustomPainter oldDelegate) => false;
+  Widget _buildGoogleIcon({double size = 20}) => GoogleMark(size: size);
 }
