@@ -1,4 +1,4 @@
-package com.example.flutter_app
+package com.goyonders.goyo
 
 import android.content.ComponentName
 import android.content.pm.PackageManager

@@ -254,7 +254,7 @@ class _OfflineMapsPageState extends State<OfflineMapsPage> {
                   children: [
                     TileLayer(
                       urlTemplate: _tileUrl,
-                      userAgentPackageName: 'com.goyoapp.app',
+                      userAgentPackageName: 'com.goyonders.goyo',
                       tileProvider: DiskCacheTileProvider(),
                     ),
                   ],

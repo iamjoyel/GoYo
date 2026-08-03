@@ -200,7 +200,7 @@ Fonts in `index.html`.
 ## 8. Constraints and Notes
 
 - **Store links are placeholders** in `StoreBadges.jsx`
-  (`https://apps.apple.com/app/goyo`, `https://play.google.com/store/apps/details?id=com.goyo.app`).
+  (`https://apps.apple.com/app/goyo`, `https://play.google.com/store/apps/details?id=com.goyonders.goyo`).
   Replace with the real listing URLs when the app is published.
 - The production JS bundle is ~1.1 MB minified (mostly three.js). Vite warns about
   chunk size; acceptable for this site, code-split if it ever grows.

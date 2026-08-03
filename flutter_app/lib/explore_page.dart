@@ -1306,7 +1306,7 @@ class _ExplorePageState extends State<ExplorePage>
               // Google-map look. No dark-mode inversion filter.
               TileLayer(
                 urlTemplate: 'https://tile.openstreetmap.org/{z}/{x}/{y}.png',
-                userAgentPackageName: 'com.goyoapp.app',
+                userAgentPackageName: 'com.goyonders.goyo',
                 // Disk-cache tiles as they're viewed and serve downloaded
                 // areas offline.
                 tileProvider: DiskCacheTileProvider(),

@@ -51,7 +51,7 @@ All are read by `backend/main.py`; template in `backend/.env.example`.
 | `GOYO_SEED_SAMPLE` | `1` | **`0`** |
 | `GOYO_CORS_ORIGINS` | — | your admin + website domains |
 | `GOOGLE_CLIENT_IDS` | — | real OAuth client IDs (§8) |
-| `APPLE_CLIENT_IDS` | `com.goyoapp.app` | your Apple service ID |
+| `APPLE_CLIENT_IDS` | `com.goyonders.goyo` | your Apple service ID |
 | `WEB_CONCURRENCY` | `1` | `2`–`4` per host |
 
 ⚠️ The backend prints a **WARNING** at startup while the default JWT secret

@@ -1,7 +1,7 @@
 import 'dart:convert';
-import 'dart:math';
+import 'package:flutter/foundation.dart'
+    show defaultTargetPlatform, kIsWeb, TargetPlatform;
 import 'package:flutter/material.dart';
-import 'package:flutter/services.dart';
 import 'package:google_fonts/google_fonts.dart';
 import 'services/secure_http.dart' as http;  // pinned client (SSL pinning + sanitizers)
 import 'package:shared_preferences/shared_preferences.dart';
@@ -12,7 +12,18 @@ import 'widgets/biometric_auth_sheet.dart';
 import 'services/auth_service.dart';
 import 'services/guest_store.dart';
 import 'services/settings_service.dart';
+import 'signup_flow_page.dart';
 import 'legal_pages.dart';
+
+/// Which social sign-in buttons this platform offers.
+///
+/// Android → Google. iOS → Google **and** Sign in with Apple (App Store review
+/// guideline 4.8 requires Apple to be offered wherever another social login is,
+/// and no less prominently — so it leads on Apple devices).
+bool get _showAppleSignIn =>
+    !kIsWeb &&
+    (defaultTargetPlatform == TargetPlatform.iOS ||
+        defaultTargetPlatform == TargetPlatform.macOS);
 
 class LoginPage extends StatefulWidget {
   const LoginPage({super.key});
@@ -24,7 +35,8 @@ class LoginPage extends StatefulWidget {
 class _LoginPageState extends State<LoginPage> {
   bool _isLoading = false;
 
-  // Passkey state (password-less biometric login for returning users)
+  // Passkey state (password-less biometric login for returning users on a
+  // device where they already enabled it in Login & security).
   bool _hasPasskey = false;
   String _passkeyEmail = '';
   String _passkeyName = '';
@@ -63,97 +75,12 @@ class _LoginPageState extends State<LoginPage> {
     );
   }
 
-  /// Fetches the backend account for [email], creating it if it doesn't
-  /// exist yet. Returns the display name to use for the session.
-  Future<String> _ensureBackendUser(String email, String displayName) async {
-    // Existing account?
-    final res = await http
-        .get(Uri.parse('${ApiConfig.baseUrl}/api/app/user/$email'));
-    if (res.statusCode == 200) {
-      final data = jsonDecode(res.body);
-      final existing = (data['user_name'] ?? '').toString();
-      return existing.isNotEmpty ? existing : displayName;
-    }
-
-    // First sign-in: create the account with a random password (never used —
-    // this app only signs in via Google / Apple / phone).
-    final rng = Random.secure();
-    final password =
-        List.generate(24, (_) => rng.nextInt(36).toRadixString(36)).join();
-    // A referral code entered on the sign-in sheet rewards its owner once
-    // the account is created.
-    final prefs = await SharedPreferences.getInstance();
-    final referralCode = prefs.getString('pending_referral_code');
-    // Usernames are letters/numbers/_ only — coerce the display name (which
-    // may contain spaces/punctuation) into that shape before registering.
-    var userName = _toUsername(displayName, rng);
-    for (var attempt = 0; attempt < 2; attempt++) {
-      final reg = await http.post(
-        Uri.parse('${ApiConfig.baseUrl}/api/auth/register'),
-        headers: {'Content-Type': 'application/json'},
-        body: jsonEncode({
-          'user_name': userName,
-          'email': email,
-          'password': password,
-          if (referralCode != null && referralCode.isNotEmpty)
-            'referral_code': referralCode,
-        }),
-      );
-      if (reg.statusCode == 200) {
-        await prefs.remove('pending_referral_code');
-        return userName;
-      }
-      final detail =
-          (jsonDecode(reg.body)['detail'] ?? '').toString().toLowerCase();
-      if (detail.contains('username')) {
-        userName = '${_toUsername(displayName, rng)}${1000 + rng.nextInt(9000)}';
-        continue;
-      }
-      if (detail.contains('email')) return userName; // raced: account exists
-      throw Exception(detail.isEmpty ? 'Sign-in failed' : detail);
-    }
-    return userName;
-  }
-
-  /// Turns any display name into a valid username: letters/numbers/`_` only,
-  /// 3–30 chars. Falls back to a random handle when nothing usable remains.
-  String _toUsername(String displayName, Random rng) {
-    var name = displayName.replaceAll(RegExp(r'[^A-Za-z0-9_]'), '_');
-    name = name.replaceAll(RegExp(r'_+'), '_').replaceAll(RegExp(r'^_|_$'), '');
-    if (name.length > 30) name = name.substring(0, 30);
-    if (name.length < 3) name = 'traveler${1000 + rng.nextInt(9000)}';
-    return name;
-  }
-
-  Future<void> _completeSignIn(String email, String displayName) async {
-    setState(() => _isLoading = true);
-    try {
-      final userName = await _ensureBackendUser(email, displayName);
-      final prefs = await SharedPreferences.getInstance();
-      // Drop any leftovers from a previous account on this device.
-      await prefs.remove('profile_image_url');
-      await prefs.setString('user_email', email);
-      await prefs.setString('user_name', userName);
-      final firstName = displayName.split(' ').first;
-      await prefs.setString(
-          'first_name', firstName.isNotEmpty ? firstName : 'Traveler');
-      // Move anything saved as a guest (spots, itinerary history) into
-      // the account so nothing disappears after logging in.
-      await GuestStore.migrateToAccount(email);
-      SettingsService.instance.recordLoginEvent(); // device history
-      _navigateToHome();
-    } catch (e) {
-      _showError('Could not sign you in. Is the GoYo server reachable?');
-    } finally {
-      if (mounted) setState(() => _isLoading = false);
-    }
-  }
-
-  /// Stores the verified session from a Google / Apple sign-in and enters the
-  /// app. The backend already created-or-loaded the account and issued the
-  /// session token, so there's no REST account dance here.
+  /// Stores a verified session and enters the app. The backend has already
+  /// authenticated the account and issued the session token — the client never
+  /// creates accounts by itself.
   Future<void> _completeOAuthSignIn(AuthResult result) async {
     final prefs = await SharedPreferences.getInstance();
+    // Drop any leftovers from a previous account on this device.
     await prefs.remove('profile_image_url');
     await prefs.setString('user_email', result.email);
     await prefs.setString('user_name', result.userName);
@@ -171,6 +98,28 @@ class _LoginPageState extends State<LoginPage> {
     _navigateToHome();
   }
 
+  /// Google/Apple came back: either the traveller already has an account (sign
+  /// them straight in) or this email is new, and the sign-up flow collects
+  /// their details and confirms the address before anything is created.
+  Future<void> _handleOutcome(AuthOutcome outcome) async {
+    if (!outcome.needsSignup) {
+      await _completeOAuthSignIn(outcome.signedIn!);
+      return;
+    }
+    if (!mounted) return;
+    setState(() => _isLoading = false);
+    final result = await Navigator.push<AuthResult>(
+      context,
+      MaterialPageRoute(
+        builder: (_) => SignupFlowPage(ticket: outcome.signupRequired!),
+      ),
+    );
+    if (result != null) {
+      setState(() => _isLoading = true);
+      await _completeOAuthSignIn(result);
+    }
+  }
+
   void _navigateToHome() {
     if (mounted) {
       Navigator.pushReplacement(
@@ -180,29 +129,13 @@ class _LoginPageState extends State<LoginPage> {
     }
   }
 
-  // ── Passkey (biometric) ────────────────────────────────────────────────
-  void _loginWithPasskey() {
-    if (!_hasPasskey) return;
-    showModalBottomSheet(
-      context: context,
-      isScrollControlled: true,
-      backgroundColor: Colors.transparent,
-      builder: (context) => BiometricAuthSheet(
-        title: 'Sign in with Passkey',
-        subtitle: 'Confirm biometrics to log in as $_passkeyEmail',
-        onSuccess: () => _completeSignIn(_passkeyEmail, _passkeyName),
-      ),
-    );
-  }
-
   // ── Google ─────────────────────────────────────────────────────────────
   // Real OAuth: google_sign_in returns a signed ID token, the backend verifies
   // it against Google's public keys and issues a GoYo session.
   Future<void> _loginWithGoogle() async {
     setState(() => _isLoading = true);
     try {
-      final result = await AuthService.instance.signInWithGoogle();
-      await _completeOAuthSignIn(result);
+      await _handleOutcome(await AuthService.instance.signInWithGoogle());
     } on AuthException catch (e) {
       if (e.message != 'Sign-in cancelled') _showError(e.message);
     } catch (_) {
@@ -216,8 +149,7 @@ class _LoginPageState extends State<LoginPage> {
   Future<void> _loginWithApple() async {
     setState(() => _isLoading = true);
     try {
-      final result = await AuthService.instance.signInWithApple();
-      await _completeOAuthSignIn(result);
+      await _handleOutcome(await AuthService.instance.signInWithApple());
     } on AuthException catch (e) {
       if (e.message != 'Sign-in cancelled') _showError(e.message);
     } catch (_) {
@@ -227,19 +159,68 @@ class _LoginPageState extends State<LoginPage> {
     }
   }
 
-  // ── Phone ──────────────────────────────────────────────────────────────
-  void _loginWithPhone() {
+  // ── Passkey (biometric) ────────────────────────────────────────────────
+  void _loginWithPasskey() {
+    if (!_hasPasskey) return;
     showModalBottomSheet(
       context: context,
       isScrollControlled: true,
       backgroundColor: Colors.transparent,
-      builder: (context) => PhoneSignInSheet(
-        onVerified: (phone) {
-          final digits = phone.replaceAll(RegExp(r'\D'), '');
-          _completeSignIn('ph$digits@goyo.app', 'Traveler $digits');
-        },
+      builder: (context) => BiometricAuthSheet(
+        title: 'Sign in with Passkey',
+        subtitle: 'Confirm biometrics to log in as $_passkeyEmail',
+        onSuccess: _completePasskeySignIn,
       ),
     );
+  }
+
+  /// Passkey sign-in only ever resumes an account that already exists — it
+  /// never creates one. If the account is gone, the passkey is cleared and the
+  /// traveller is sent back to Google / Apple.
+  Future<void> _completePasskeySignIn() async {
+    setState(() => _isLoading = true);
+    try {
+      final res = await http
+          .get(Uri.parse('${ApiConfig.baseUrl}/api/app/user/$_passkeyEmail'))
+          .timeout(const Duration(seconds: 20));
+      if (res.statusCode != 200) {
+        await _forgetPasskey();
+        _showError(
+            'That account is no longer available. Please sign in again.');
+        return;
+      }
+      final data = jsonDecode(res.body) as Map<String, dynamic>;
+      final userName = (data['user_name'] ?? '').toString();
+      final first = (data['first_name'] ?? '').toString();
+
+      final prefs = await SharedPreferences.getInstance();
+      await prefs.remove('profile_image_url');
+      await prefs.setString('user_email', _passkeyEmail);
+      await prefs.setString(
+          'user_name', userName.isNotEmpty ? userName : _passkeyName);
+      await prefs.setString(
+          'first_name',
+          first.isNotEmpty
+              ? first
+              : (_passkeyName.split(' ').first.isNotEmpty
+                  ? _passkeyName.split(' ').first
+                  : 'Traveler'));
+      await GuestStore.migrateToAccount(_passkeyEmail);
+      SettingsService.instance.recordLoginEvent();
+      _navigateToHome();
+    } catch (_) {
+      _showError('Could not reach the GoYo server. Check your connection.');
+    } finally {
+      if (mounted) setState(() => _isLoading = false);
+    }
+  }
+
+  Future<void> _forgetPasskey() async {
+    final prefs = await SharedPreferences.getInstance();
+    await prefs.remove('goyo_passkey_enabled');
+    await prefs.remove('goyo_passkey_email');
+    await prefs.remove('goyo_passkey_name');
+    if (mounted) setState(() => _hasPasskey = false);
   }
 
   @override
@@ -394,7 +375,38 @@ class _LoginPageState extends State<LoginPage> {
                           ),
                         )
                       else ...[
-                        // Google
+                        Text(
+                          'Sign in or create an account',
+                          textAlign: TextAlign.center,
+                          style: GoogleFonts.inter(
+                            fontSize: 15,
+                            fontWeight: FontWeight.w800,
+                            color: GoYo.ink,
+                            letterSpacing: -0.2,
+                          ),
+                        ),
+                        const SizedBox(height: 4),
+                        Text(
+                          "New here? We'll walk you through it.",
+                          textAlign: TextAlign.center,
+                          style: TextStyle(
+                              fontSize: 12.5, color: GoYo.textMuted),
+                        ),
+                        const SizedBox(height: 20),
+                        // Apple leads on iOS/macOS; Android sees Google only.
+                        if (_showAppleSignIn) ...[
+                          _authButton(
+                            onTap: _loginWithApple,
+                            background: GoYo.dark ? Colors.white : Colors.black,
+                            leading: Icon(Icons.apple,
+                                color: GoYo.dark ? Colors.black : Colors.white,
+                                size: 23),
+                            label: 'Continue with Apple',
+                            labelColor:
+                                GoYo.dark ? Colors.black : Colors.white,
+                          ),
+                          const SizedBox(height: 12),
+                        ],
                         _authButton(
                           onTap: _loginWithGoogle,
                           background: Colors.white,
@@ -403,28 +415,8 @@ class _LoginPageState extends State<LoginPage> {
                           label: 'Continue with Google',
                           labelColor: GoYo.navy,
                         ),
-                        const SizedBox(height: 12),
-                        // Apple
-                        _authButton(
-                          onTap: _loginWithApple,
-                          background: Colors.black,
-                          leading: const Icon(Icons.apple,
-                              color: Colors.white, size: 22),
-                          label: 'Continue with Apple',
-                          labelColor: Colors.white,
-                        ),
-                        const SizedBox(height: 12),
-                        // Phone
-                        _authButton(
-                          onTap: _loginWithPhone,
-                          background: GoYo.teal,
-                          leading: Icon(Icons.phone_iphone_rounded,
-                              color: GoYo.ink, size: 20),
-                          label: 'Continue with phone number',
-                          labelColor: GoYo.navy,
-                        ),
                         if (_hasPasskey) ...[
-                          const SizedBox(height: 16),
+                          const SizedBox(height: 18),
                           GestureDetector(
                             onTap: _loginWithPasskey,
                             child: Row(
@@ -445,43 +437,6 @@ class _LoginPageState extends State<LoginPage> {
                             ),
                           ),
                         ],
-                        const SizedBox(height: 14),
-                        // ── TEMPORARY: dev test login ──────────────────────
-                        // Signs in as a seeded demo account so the app can be
-                        // exercised without configured OAuth. Remove before
-                        // release.
-                        GestureDetector(
-                          onTap: () => _completeSignIn(
-                              'bob@example.com', 'Bob Johnson'),
-                          child: Container(
-                            padding: const EdgeInsets.symmetric(vertical: 13),
-                            decoration: BoxDecoration(
-                              color: GoYo.bg,
-                              borderRadius: BorderRadius.circular(16),
-                              border: Border.all(
-                                color: GoYo.tealDark.withValues(alpha: 0.5),
-                                width: 1.5,
-                                style: BorderStyle.solid,
-                              ),
-                            ),
-                            child: Row(
-                              mainAxisAlignment: MainAxisAlignment.center,
-                              children: [
-                                Icon(Icons.bug_report_rounded,
-                                    color: GoYo.tealDark, size: 19),
-                                const SizedBox(width: 8),
-                                Text(
-                                  'Test login (dev only)',
-                                  style: GoogleFonts.inter(
-                                    fontSize: 14.5,
-                                    fontWeight: FontWeight.w700,
-                                    color: GoYo.tealDark,
-                                  ),
-                                ),
-                              ],
-                            ),
-                          ),
-                        ),
                         const SizedBox(height: 18),
                         Text.rich(
                           TextSpan(
@@ -553,30 +508,35 @@ class _LoginPageState extends State<LoginPage> {
     required String label,
     required Color labelColor,
   }) {
-    return GestureDetector(
-      onTap: onTap,
-      child: Container(
-        padding: const EdgeInsets.symmetric(vertical: 14),
-        decoration: BoxDecoration(
-          color: background,
-          borderRadius: BorderRadius.circular(16),
-          border: border != null ? Border.all(color: border, width: 1.5) : null,
-          boxShadow: border == null ? null : GoYo.softShadow,
-        ),
-        child: Row(
-          mainAxisAlignment: MainAxisAlignment.center,
-          children: [
-            leading,
-            const SizedBox(width: 10),
-            Text(
-              label,
-              style: GoogleFonts.inter(
-                fontSize: 15,
-                fontWeight: FontWeight.w700,
-                color: labelColor,
+    return Semantics(
+      button: true,
+      label: label,
+      child: GestureDetector(
+        onTap: onTap,
+        child: Container(
+          padding: const EdgeInsets.symmetric(vertical: 14),
+          decoration: BoxDecoration(
+            color: background,
+            borderRadius: BorderRadius.circular(16),
+            border:
+                border != null ? Border.all(color: border, width: 1.5) : null,
+            boxShadow: border == null ? null : GoYo.softShadow,
+          ),
+          child: Row(
+            mainAxisAlignment: MainAxisAlignment.center,
+            children: [
+              leading,
+              const SizedBox(width: 10),
+              Text(
+                label,
+                style: GoogleFonts.inter(
+                  fontSize: 15,
+                  fontWeight: FontWeight.w700,
+                  color: labelColor,
+                ),
               ),
-            ),
-          ],
+            ],
+          ),
         ),
       ),
     );
@@ -586,355 +546,6 @@ class _LoginPageState extends State<LoginPage> {
     return CustomPaint(
       size: Size(size, size),
       painter: _GoogleIconPainter(),
-    );
-  }
-}
-
-/// Phone number sign-in: number entry → 6-digit code verification.
-/// This demo build uses the fixed code 123456 (no SMS gateway configured).
-class PhoneSignInSheet extends StatefulWidget {
-  final void Function(String phone) onVerified;
-
-  const PhoneSignInSheet({super.key, required this.onVerified});
-
-  @override
-  State<PhoneSignInSheet> createState() => _PhoneSignInSheetState();
-}
-
-class _PhoneSignInSheetState extends State<PhoneSignInSheet> {
-  final _phoneController = TextEditingController();
-  final _codeController = TextEditingController();
-  final _referralController = TextEditingController();
-  String _countryCode = '+44';
-  int _step = 1;
-  String _error = '';
-  bool _isSending = false;
-
-  static const _codes = ['+44', '+1', '+91', '+61', '+33', '+49', '+81'];
-
-  @override
-  void dispose() {
-    _phoneController.dispose();
-    _codeController.dispose();
-    _referralController.dispose();
-    super.dispose();
-  }
-
-  String get _fullPhone => '$_countryCode${_phoneController.text.trim()}';
-
-  Future<void> _sendCode() async {
-    final digits = _phoneController.text.replaceAll(RegExp(r'\D'), '');
-    if (digits.length < 7) {
-      setState(() => _error = 'Enter a valid phone number');
-      return;
-    }
-    setState(() {
-      _isSending = true;
-      _error = '';
-    });
-    // Simulated SMS delay — no gateway in this build.
-    await Future.delayed(const Duration(milliseconds: 900));
-    if (!mounted) return;
-    setState(() {
-      _isSending = false;
-      _step = 2;
-    });
-  }
-
-  Future<void> _verify() async {
-    if (_codeController.text.trim() != '123456') {
-      setState(() => _error = 'Incorrect code. Use 123456 in this demo build.');
-      return;
-    }
-    // Stash the (optional) referral code so account creation — phone or
-    // OAuth — can credit the referrer server-side.
-    final prefs = await SharedPreferences.getInstance();
-    final referral = _referralController.text.trim().toUpperCase();
-    if (referral.isNotEmpty) {
-      await prefs.setString('pending_referral_code', referral);
-    } else {
-      await prefs.remove('pending_referral_code');
-    }
-    if (!mounted) return;
-    Navigator.pop(context);
-    widget.onVerified(_fullPhone);
-  }
-
-  @override
-  Widget build(BuildContext context) {
-    return Padding(
-      padding:
-          EdgeInsets.only(bottom: MediaQuery.of(context).viewInsets.bottom),
-      child: Container(
-        padding: const EdgeInsets.fromLTRB(24, 14, 24, 30),
-        decoration: BoxDecoration(
-          color: GoYo.card,
-          borderRadius: BorderRadius.vertical(top: Radius.circular(26)),
-        ),
-        child: Column(
-          mainAxisSize: MainAxisSize.min,
-          crossAxisAlignment: CrossAxisAlignment.stretch,
-          children: [
-            Center(
-              child: Container(
-                width: 42,
-                height: 4,
-                decoration: BoxDecoration(
-                  color: GoYo.line,
-                  borderRadius: BorderRadius.circular(2),
-                ),
-              ),
-            ),
-            const SizedBox(height: 20),
-            Row(
-              children: [
-                Container(
-                  width: 44,
-                  height: 44,
-                  decoration: BoxDecoration(
-                    color: GoYo.teal.withValues(alpha: 0.15),
-                    borderRadius: BorderRadius.circular(13),
-                  ),
-                  child: Icon(
-                    _step == 1
-                        ? Icons.phone_iphone_rounded
-                        : Icons.sms_rounded,
-                    color: GoYo.tealDark,
-                    size: 22,
-                  ),
-                ),
-                const SizedBox(width: 12),
-                Expanded(
-                  child: Column(
-                    crossAxisAlignment: CrossAxisAlignment.start,
-                    children: [
-                      Text(
-                        _step == 1 ? 'Your phone number' : 'Enter the code',
-                        style: GoogleFonts.inter(
-                          fontSize: 17,
-                          fontWeight: FontWeight.w800,
-                          color: GoYo.ink,
-                        ),
-                      ),
-                      Text(
-                        _step == 1
-                            ? "We'll text you a 6-digit code to sign in."
-                            : 'Sent to $_fullPhone · demo code is 123456',
-                        style: TextStyle(
-                            fontSize: 12, color: GoYo.textMuted),
-                      ),
-                    ],
-                  ),
-                ),
-              ],
-            ),
-            const SizedBox(height: 18),
-            if (_error.isNotEmpty) ...[
-              Container(
-                padding:
-                    const EdgeInsets.symmetric(horizontal: 12, vertical: 9),
-                decoration: BoxDecoration(
-                  color: GoYo.dangerTint,
-                  borderRadius: BorderRadius.circular(12),
-                ),
-                child: Text(
-                  _error,
-                  style: TextStyle(
-                    color: GoYo.danger,
-                    fontSize: 12.5,
-                    fontWeight: FontWeight.w600,
-                  ),
-                ),
-              ),
-              const SizedBox(height: 12),
-            ],
-            if (_step == 1) ...[
-              Row(
-                children: [
-                  Container(
-                    padding: const EdgeInsets.symmetric(horizontal: 10),
-                    decoration: BoxDecoration(
-                      color: GoYo.bg,
-                      borderRadius: BorderRadius.circular(14),
-                    ),
-                    child: DropdownButtonHideUnderline(
-                      child: DropdownButton<String>(
-                        value: _countryCode,
-                        items: _codes
-                            .map((c) => DropdownMenuItem(
-                                  value: c,
-                                  child: Text(
-                                    c,
-                                    style: TextStyle(
-                                      fontWeight: FontWeight.w700,
-                                      fontSize: 14,
-                                      color: GoYo.ink,
-                                    ),
-                                  ),
-                                ))
-                            .toList(),
-                        onChanged: (v) =>
-                            setState(() => _countryCode = v ?? '+44'),
-                      ),
-                    ),
-                  ),
-                  const SizedBox(width: 10),
-                  Expanded(
-                    child: Container(
-                      padding: const EdgeInsets.symmetric(horizontal: 14),
-                      decoration: BoxDecoration(
-                        color: GoYo.bg,
-                        borderRadius: BorderRadius.circular(14),
-                      ),
-                      child: TextField(
-                        controller: _phoneController,
-                        keyboardType: TextInputType.phone,
-                        inputFormatters: [
-                          FilteringTextInputFormatter.allow(
-                              RegExp(r'[\d\s]')),
-                        ],
-                        style: TextStyle(
-                          fontSize: 15,
-                          fontWeight: FontWeight.w700,
-                          color: GoYo.ink,
-                          letterSpacing: 0.5,
-                        ),
-                        decoration: InputDecoration(
-                          hintText: '7911 123456',
-                          hintStyle: TextStyle(
-                              color: GoYo.textMuted,
-                              fontWeight: FontWeight.w400),
-                          border: InputBorder.none,
-                          isCollapsed: true,
-                          contentPadding: EdgeInsets.symmetric(vertical: 15),
-                        ),
-                      ),
-                    ),
-                  ),
-                ],
-              ),
-              const SizedBox(height: 12),
-              // Optional referral code — new accounts created with a
-              // friend's code reward that friend (handled server-side).
-              Container(
-                padding: const EdgeInsets.symmetric(horizontal: 14),
-                decoration: BoxDecoration(
-                  color: GoYo.bg,
-                  borderRadius: BorderRadius.circular(14),
-                ),
-                child: TextField(
-                  controller: _referralController,
-                  textCapitalization: TextCapitalization.characters,
-                  inputFormatters: [
-                    FilteringTextInputFormatter.allow(
-                        RegExp(r'[A-Za-z0-9\-]')),
-                    LengthLimitingTextInputFormatter(12),
-                  ],
-                  style: TextStyle(
-                    fontSize: 14,
-                    fontWeight: FontWeight.w700,
-                    color: GoYo.ink,
-                    letterSpacing: 1,
-                  ),
-                  decoration: InputDecoration(
-                    hintText: 'Referral code (optional) — e.g. GOYO-ABC123',
-                    hintStyle: TextStyle(
-                        color: GoYo.textMuted,
-                        fontWeight: FontWeight.w400,
-                        letterSpacing: 0),
-                    icon: Icon(Icons.card_giftcard_rounded,
-                        size: 18, color: GoYo.tealDark),
-                    border: InputBorder.none,
-                    isCollapsed: true,
-                    contentPadding:
-                        const EdgeInsets.symmetric(vertical: 15),
-                  ),
-                ),
-              ),
-              const SizedBox(height: 16),
-              FilledButton(
-                onPressed: _isSending ? null : _sendCode,
-                style: FilledButton.styleFrom(
-                  backgroundColor: GoYo.navy,
-                  padding: const EdgeInsets.symmetric(vertical: 15),
-                  shape: RoundedRectangleBorder(
-                      borderRadius: BorderRadius.circular(14)),
-                ),
-                child: _isSending
-                    ? const SizedBox(
-                        width: 18,
-                        height: 18,
-                        child: CircularProgressIndicator(
-                            strokeWidth: 2, color: Colors.white),
-                      )
-                    : const Text('Send code',
-                        style: TextStyle(
-                            fontWeight: FontWeight.w700, fontSize: 15)),
-              ),
-            ] else ...[
-              Container(
-                padding: const EdgeInsets.symmetric(horizontal: 14),
-                decoration: BoxDecoration(
-                  color: GoYo.bg,
-                  borderRadius: BorderRadius.circular(14),
-                ),
-                child: TextField(
-                  controller: _codeController,
-                  keyboardType: TextInputType.number,
-                  maxLength: 6,
-                  textAlign: TextAlign.center,
-                  inputFormatters: [FilteringTextInputFormatter.digitsOnly],
-                  style: GoogleFonts.inter(
-                    fontSize: 24,
-                    fontWeight: FontWeight.w800,
-                    color: GoYo.ink,
-                    letterSpacing: 12,
-                  ),
-                  decoration: const InputDecoration(
-                    hintText: '······',
-                    counterText: '',
-                    border: InputBorder.none,
-                    contentPadding: EdgeInsets.symmetric(vertical: 14),
-                  ),
-                  onSubmitted: (_) => _verify(),
-                ),
-              ),
-              const SizedBox(height: 16),
-              FilledButton(
-                onPressed: _verify,
-                style: FilledButton.styleFrom(
-                  backgroundColor: GoYo.teal,
-                  foregroundColor: GoYo.navy,
-                  padding: const EdgeInsets.symmetric(vertical: 15),
-                  shape: RoundedRectangleBorder(
-                      borderRadius: BorderRadius.circular(14)),
-                ),
-                child: const Text('Verify & sign in',
-                    style:
-                        TextStyle(fontWeight: FontWeight.w800, fontSize: 15)),
-              ),
-              const SizedBox(height: 10),
-              Center(
-                child: GestureDetector(
-                  onTap: () => setState(() {
-                    _step = 1;
-                    _error = '';
-                    _codeController.clear();
-                  }),
-                  child: const Text(
-                    'Use a different number',
-                    style: TextStyle(
-                      fontSize: 12.5,
-                      fontWeight: FontWeight.w600,
-                      color: GoYo.tealDark,
-                    ),
-                  ),
-                ),
-              ),
-            ],
-          ],
-        ),
-      ),
     );
   }
 }

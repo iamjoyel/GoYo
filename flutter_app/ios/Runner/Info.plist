@@ -15,7 +15,7 @@
 	<key>CFBundleInfoDictionaryVersion</key>
 	<string>6.0</string>
 	<key>CFBundleName</key>
-	<string>flutter_app</string>
+	<string>GoYo</string>
 	<key>CFBundlePackageType</key>
 	<string>APPL</string>
 	<key>CFBundleShortVersionString</key>
@@ -32,6 +32,19 @@
 	<string>GoYo uses Bluetooth to find and message nearby travellers when you're offline.</string>
 	<key>NSBluetoothPeripheralUsageDescription</key>
 	<string>GoYo uses Bluetooth to let nearby travellers reach you when you're offline.</string>
+	<!-- Google Sign-In callback: the iOS OAuth client ID with its dot-separated
+	     parts reversed. Must stay in sync with AuthConfig.googleIosClientId. -->
+	<key>CFBundleURLTypes</key>
+	<array>
+		<dict>
+			<key>CFBundleTypeRole</key>
+			<string>Editor</string>
+			<key>CFBundleURLSchemes</key>
+			<array>
+				<string>com.googleusercontent.apps.960756394652-ssfqftsg01ghp77tmv5pof75r9kknhjo</string>
+			</array>
+		</dict>
+	</array>
 <key>UIApplicationSceneManifest</key>
 	<dict>
 		<key>UIApplicationSupportsMultipleScenes</key>

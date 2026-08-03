@@ -211,7 +211,7 @@ class _ItineraryWizardPageState extends State<ItineraryWizardPage> {
       final url = Uri.parse(
           'https://nominatim.openstreetmap.org/search?q=${Uri.encodeComponent(q)}&format=json&limit=1');
       final res =
-          await http.get(url, headers: {'User-Agent': 'com.goyoapp.app'});
+          await http.get(url, headers: {'User-Agent': 'com.goyonders.goyo'});
       if (res.statusCode == 200) {
         final List data = jsonDecode(res.body);
         if (data.isNotEmpty) {
@@ -283,14 +283,14 @@ class _ItineraryWizardPageState extends State<ItineraryWizardPage> {
                             child: TileLayer(
                               urlTemplate:
                                   'https://tile.openstreetmap.org/{z}/{x}/{y}.png',
-                              userAgentPackageName: 'com.goyoapp.app',
+                              userAgentPackageName: 'com.goyonders.goyo',
                             ),
                           )
                         else
                           TileLayer(
                             urlTemplate:
                                 'https://tile.openstreetmap.org/{z}/{x}/{y}.png',
-                            userAgentPackageName: 'com.goyoapp.app',
+                            userAgentPackageName: 'com.goyonders.goyo',
                           ),
                         // OSM attribution (required by the tile-usage policy).
                         RichAttributionWidget(
@@ -344,7 +344,7 @@ class _ItineraryWizardPageState extends State<ItineraryWizardPage> {
       final url = Uri.parse(
           'https://nominatim.openstreetmap.org/reverse?lat=$lat&lon=$lon&format=json');
       final res =
-          await http.get(url, headers: {'User-Agent': 'com.goyoapp.app'});
+          await http.get(url, headers: {'User-Agent': 'com.goyonders.goyo'});
       if (res.statusCode == 200) {
         final data = jsonDecode(res.body);
         if (data['display_name'] != null) {

@@ -39,6 +39,60 @@ class AuthResult {
   }
 }
 
+/// Handed back when the provider verified an email GoYo has never seen: there
+/// is no account yet, so the app runs the sign-up flow and finishes with
+/// [AuthService.completeSignup].
+///
+/// [ticket] is a short-lived server-signed token carrying the verified email —
+/// the app never gets to name the address itself.
+class SignupTicket {
+  final String ticket;
+  final String email;
+  final String? suggestedFirstName;
+  final String? suggestedLastName;
+
+  SignupTicket({
+    required this.ticket,
+    required this.email,
+    this.suggestedFirstName,
+    this.suggestedLastName,
+  });
+
+  factory SignupTicket.fromResponse(Map<String, dynamic> body) => SignupTicket(
+        ticket: (body['signup_ticket'] ?? '').toString(),
+        email: (body['email'] ?? '').toString(),
+        suggestedFirstName: body['suggested_first_name'] as String?,
+        suggestedLastName: body['suggested_last_name'] as String?,
+      );
+}
+
+/// What a social sign-in produced: either a ready session ([signedIn]) or a
+/// sign-up that still has to be filled in ([signupRequired]). Exactly one of
+/// the two fields is non-null.
+class AuthOutcome {
+  final AuthResult? signedIn;
+  final SignupTicket? signupRequired;
+
+  const AuthOutcome._({this.signedIn, this.signupRequired});
+
+  factory AuthOutcome.fromResponse(Map<String, dynamic> body) {
+    if ((body['status'] ?? '').toString() == 'signup_required') {
+      final ticket = SignupTicket.fromResponse(body);
+      if (ticket.ticket.isEmpty || ticket.email.isEmpty) {
+        throw AuthException('Sign-up could not be started. Please try again.');
+      }
+      return AuthOutcome._(signupRequired: ticket);
+    }
+    final result = AuthResult.fromResponse(body);
+    if (result.email.isEmpty) {
+      throw AuthException('Sign-in succeeded but no account was returned.');
+    }
+    return AuthOutcome._(signedIn: result);
+  }
+
+  bool get needsSignup => signupRequired != null;
+}
+
 /// A user-facing sign-in failure with a message ready to show in a snackbar.
 class AuthException implements Exception {
   final String message;
@@ -49,8 +103,9 @@ class AuthException implements Exception {
 
 /// Handles the full social sign-in flow:
 ///  1. get a signed ID token from Google / Apple on the device,
-///  2. POST it to the backend, which verifies it and returns a session token,
-///  3. hand the verified account back to the UI.
+///  2. POST it to the backend, which verifies it and either returns a session
+///     token (returning traveller) or a sign-up ticket (first time here),
+///  3. hand the outcome back to the UI.
 ///
 /// The client never asserts identity itself — the server decides.
 class AuthService {
@@ -62,14 +117,15 @@ class AuthService {
   Future<void> _ensureGoogleInitialized() async {
     if (_googleReady) return;
     await GoogleSignIn.instance.initialize(
-      clientId: AuthConfig.googleIosClientId,
+      // null on Android — see AuthConfig.platformClientId.
+      clientId: AuthConfig.platformClientId,
       serverClientId: AuthConfig.googleServerClientId,
     );
     _googleReady = true;
   }
 
   /// Interactive Google sign-in. Throws [AuthException] on any failure.
-  Future<AuthResult> signInWithGoogle() async {
+  Future<AuthOutcome> signInWithGoogle() async {
     if (!AuthConfig.googleConfigured) {
       throw AuthException(
         "Google sign-in isn't configured yet. Add your OAuth client IDs in "
@@ -106,7 +162,7 @@ class AuthService {
   }
 
   /// Interactive Apple sign-in. Throws [AuthException] on any failure.
-  Future<AuthResult> signInWithApple() async {
+  Future<AuthOutcome> signInWithApple() async {
     if (!await SignInWithApple.isAvailable()) {
       throw AuthException(
         'Sign in with Apple is only available on Apple devices.',
@@ -140,13 +196,70 @@ class AuthService {
     });
   }
 
-  /// POSTs the provider token to the backend and parses the session response.
-  Future<AuthResult> _exchange(String path, Map<String, dynamic> body) async {
+  /// POSTs the provider token to the backend and parses the response into
+  /// either a session or a sign-up ticket.
+  Future<AuthOutcome> _exchange(String path, Map<String, dynamic> body) async {
+    final json = await _post(path, body, 'Sign-in failed');
+    return AuthOutcome.fromResponse(json);
+  }
+
+  // ── Sign-up (new travellers) ────────────────────────────────────────────
+  // The email is already provider-verified, but GoYo also confirms it with a
+  // 6-digit code mailed by the GoYo team before any account is created.
+
+  /// Asks the backend to email the confirmation code for [ticket]. Returns
+  /// false when the address turns out to already have an account.
+  Future<bool> sendSignupCode(SignupTicket ticket) async {
+    final json = await _post('/api/auth/signup/send-code',
+        {'signup_ticket': ticket.ticket}, 'Could not send the code');
+    return (json['status'] ?? '').toString() != 'already_registered';
+  }
+
+  /// Final step: the code plus the details collected during onboarding. On
+  /// success the account exists and a session token comes back.
+  Future<AuthResult> completeSignup({
+    required SignupTicket ticket,
+    required String code,
+    required String firstName,
+    required String lastName,
+    required String dob,
+    required String gender,
+    String? referralCode,
+  }) async {
+    final json = await _post(
+      '/api/auth/signup/complete',
+      {
+        'signup_ticket': ticket.ticket,
+        'code': code,
+        'first_name': firstName,
+        'last_name': lastName,
+        'dob': dob,
+        'gender': gender,
+        if (referralCode != null && referralCode.isNotEmpty)
+          'referral_code': referralCode,
+      },
+      'Could not create your account',
+    );
+    final result = AuthResult.fromResponse(json);
+    if (result.email.isEmpty) {
+      throw AuthException('Sign-up succeeded but no account was returned.');
+    }
+    final prefs = await SharedPreferences.getInstance();
+    await prefs.remove('pending_referral_code');
+    return result;
+  }
+
+  /// One JSON POST to the auth API, with the shared error handling every step
+  /// of the flow needs.
+  Future<Map<String, dynamic>> _post(
+      String path, Map<String, dynamic> body, String fallbackError) async {
     // A referral code entered before signing in rewards its owner if this
-    // OAuth sign-in ends up creating a brand-new account.
+    // flow ends up creating a brand-new account.
     final prefs = await SharedPreferences.getInstance();
     final referralCode = prefs.getString('pending_referral_code');
-    if (referralCode != null && referralCode.isNotEmpty) {
+    if (referralCode != null &&
+        referralCode.isNotEmpty &&
+        !body.containsKey('referral_code')) {
       body = {...body, 'referral_code': referralCode};
     }
 
@@ -160,19 +273,19 @@ class AuthService {
           )
           .timeout(const Duration(seconds: 20));
     } catch (_) {
-      throw AuthException('Could not reach the GoYo server. Is it running?');
+      throw AuthException('Could not reach the GoYo server. Check your '
+          'connection and try again.');
     }
 
     if (res.statusCode == 200) {
-      await prefs.remove('pending_referral_code');
-      final result = AuthResult.fromResponse(jsonDecode(res.body));
-      if (result.email.isEmpty) {
-        throw AuthException('Sign-in succeeded but no account was returned.');
+      final decoded = jsonDecode(res.body);
+      if (decoded is! Map<String, dynamic>) {
+        throw AuthException(fallbackError);
       }
-      return result;
+      return decoded;
     }
 
-    String detail = 'Sign-in failed';
+    String detail = fallbackError;
     try {
       final parsed = jsonDecode(res.body);
       if (parsed is Map && parsed['detail'] != null) {

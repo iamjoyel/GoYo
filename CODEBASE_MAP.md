@@ -16,6 +16,11 @@ travellers ("Connect"). Four components, one shared backend.
 |---|---|---|---|---|
 | Backend API | `backend/` | Python, FastAPI, SQLAlchemy, SQLite | **8000** | `backend/main.py` (single file, ~4,355 lines) |
 | Mobile app | `flutter_app/` | Flutter/Dart | — (device) | `flutter_app/lib/main.dart` |
+<!-- App ID (2026-08-02): com.goyonders.goyo on Android (applicationId + namespace),
+     iOS/macOS (PRODUCT_BUNDLE_IDENTIFIER) and Linux (APPLICATION_ID). The Dart
+     package is still named `flutter_app` in pubspec.yaml — that's the import
+     prefix only (`package:flutter_app/...`), invisible to the stores. -->
+
 | Admin dashboard | `admin_dashboard/` | React 19 + TypeScript + Vite, axios, lucide-react | **5173** | `admin_dashboard/src/main.tsx` |
 | Marketing website | `GoYo website/frontend/` | React 19 + Vite + Three.js (@react-three/fiber, drei) | **5174** | `GoYo website/frontend/src/main.jsx` |
 
@@ -93,6 +98,19 @@ Everything lives in **one file**. Sections in order:
 
 **Route prefixes:** `/api/auth/*`, `/api/admin/*`, `/api/app/*`, `/api/connect/*`, `/ws/connect/{email}`.
 
+**Sign-in / sign-up split (2026-08-02):** `/api/auth/google` and `/api/auth/apple`
+no longer auto-create accounts. They verify the provider token and return either
+`status:"ok"` (session token + user) or `status:"signup_required"` with a
+**signup ticket** — a 30-min JWT (`typ:"signup"`) holding the verified email, which
+`decode_session_token` refuses so it can never act as a session. The app then runs
+`POST /api/auth/signup/send-code` (mails a 6-digit code from
+`GOYO_SIGNUP_FROM`, default `GoYo Team <team@goyonders.com>`) and
+`POST /api/auth/signup/complete` (code + first/last name + dob (13+) + gender →
+creates the account, mints signup coins/referral, returns the session).
+Helpers: `create_signup_ticket`/`decode_signup_ticket`, `_find_oauth_user`,
+`_create_oauth_user`, `_oauth_result`. Codes live in `login_codes` with a
+`purpose` column ("admin" | "signup") keeping the two flows isolated.
+
 **Performance layer (added 2026-07-19):** GZip middleware (lists compress ~78%);
 SQLite WAL mode + per-user indexes (saved_places/place_visits/saved_itineraries);
 `/api/app/places` (no email) served from a 30 s in-process cache with **ETag +
@@ -121,7 +139,8 @@ Pages (root of `lib/`):
 | `saved_page.dart` | 3340 | Itinerary tab + saved-places grid: day timeline with drag-reorder, per-spot strikethrough (only user-marked visits), travel badges for every leg (incl. leave-base + return), Save/Edit/Full action row |
 | `itinerary_wizard.dart` | 1988 | 8-question builder; Q8 spot picker has a **"Random places"** card (`autoPickSpots`) — on generate, fills ~3 spots/day with best-rated places from the whole map (incl. unsaved) via `_bestRandomPicks` |
 | `itinerary_map_page.dart` | 641 | The "Full" view: route-on-map (OSRM polylines), labelled "Starting point"/"Ending point" pins, Google Maps hand-off |
-| `login_page.dart` | 962 | Email + Google/Apple sign-in |
+| `login_page.dart` | ~500 | Social sign-in only: **Google on Android, Apple + Google on iOS** (`_showAppleSignIn`), plus the device passkey shortcut. Dev test-login and the demo phone/123456 flow were REMOVED (2026-08-02) |
+| `signup_flow_page.dart` | ~800 | 4-step sign-up for first-time emails: name → date of birth (13+) → gender → 6-digit email code + **required Terms/Privacy tick box** (`Key('signup_consent_checkbox')`, links open `LegalDocumentPage`). No account exists until the last step succeeds |
 | `profile_page.dart` | 926 | Profile hub, XP/level display |
 | `personal_info_page.dart` | 1176 | Edit personal data |
 | `account_settings_page.dart` | 248 | Username change, deletion request |
@@ -158,7 +177,9 @@ non-Explore hosts), `slide_to_complete.dart` (slider +
 NOTE: `fullscreen_itinerary_page.dart` was **deleted** (2026-07-19) — its
 features (strike, travel badges, completion) merged into the saved_page
 timeline; map background assets removed too (assets/images is empty).
-`test/`: explore_search, nearby_search, slide_to_complete tests.
+`test/`: explore_search, nearby_search, slide_to_complete, mesh_routes,
+offline_router, offline_visit_queue, **auth_flow** (login providers per
+platform + sign-up step gating) tests.
 Key deps (`pubspec.yaml`): flutter_map, latlong2, geolocator, google_sign_in,
 sign_in_with_apple, web_socket_channel, shared_preferences, image_picker, crypto.
 
@@ -223,8 +244,19 @@ run `detect_changes` if results look stale.
   `test1234`), 0 places, categories kept, coins reset. Run with
   `GOYO_SEED_SAMPLE=0` to keep it clean; `GOYO_SEED_SAMPLE=1` (default)
   restores demo data on a fresh DB.
-- OAuth sign-in is code-complete but needs real client IDs in
-  `flutter_app/lib/services/auth_config.dart` (+ platform config) to run on device.
+- OAuth sign-in is **the ONLY way in** — the dev test-login and the fake
+  phone/123456 sign-in were removed (2026-08-02). Google client IDs are filled
+  in (`auth_config.dart`, project `960756394652`) and the iOS URL scheme is in
+  `Info.plist`. `AuthConfig.platformClientId` returns the iOS client **only on
+  Apple platforms**; Android must get null or Google throws `ApiException: 10`.
+  **No `google-services.json` is needed** — there is no
+  `com.google.gms.google-services` Gradle plugin (the only thing that reads it),
+  and google_sign_in 7.x takes the client ID programmatically. Still outstanding
+  on device: the release SHA-1 registered on the Android OAuth client, and the
+  Xcode "Sign in with Apple" capability.
+- Sign-up confirmation emails need `GOYO_RESEND_API_KEY` + a Resend-verified
+  `team@goyonders.com`; with no key the code is printed to the server console
+  only (dev fallback), so signup is untestable on a device without it.
 - Coin ledger rows are HMAC-sealed (`backend/coin_secret.key`); hand-editing
   `user_coins`/`global_vault` rows in SQLite invalidates them.
 - DB migrations are ad-hoc `ALTER TABLE` at startup (main.py 446–490) — add new

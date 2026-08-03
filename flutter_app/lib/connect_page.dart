@@ -676,7 +676,7 @@ class _ProfileSetupFormState extends State<_ProfileSetupForm> {
         final url = Uri.parse(
             'https://nominatim.openstreetmap.org/reverse?lat=${pos.latitude}&lon=${pos.longitude}&format=json');
         final res =
-            await http.get(url, headers: {'User-Agent': 'com.goyoapp.app'});
+            await http.get(url, headers: {'User-Agent': 'com.goyonders.goyo'});
         if (res.statusCode == 200) {
           final data = jsonDecode(res.body);
           if (data['display_name'] != null) {

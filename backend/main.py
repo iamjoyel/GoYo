@@ -499,9 +499,14 @@ class AppConfig(Base):
     value = Column(String)
 
 class LoginCode(Base):
-    """A short-lived email sign-in code for admin login. DB-backed (not
-    in-memory) so it works across the multiple uvicorn workers. The code is
-    stored hashed; only the mailbox owner who received it holds the plaintext."""
+    """A short-lived email code. DB-backed (not in-memory) so it works across
+    the multiple uvicorn workers. The code is stored hashed; only the mailbox
+    owner who received it holds the plaintext.
+
+    `purpose` keeps the two flows apart:
+      • "admin"  — the dashboard's email sign-in code (existing admin account)
+      • "signup" — confirming a new traveller's email during app sign-up
+    """
     __tablename__ = "login_codes"
     id = Column(Integer, primary_key=True, index=True)
     email = Column(String, index=True)
@@ -509,6 +514,7 @@ class LoginCode(Base):
     expires_at = Column(String)     # ISO timestamp
     attempts = Column(Integer, default=0)
     created_at = Column(String)     # ISO timestamp (for the resend cooldown)
+    purpose = Column(String, default="admin", index=True)
 
 class Place(Base):
     __tablename__ = "places"
@@ -872,9 +878,22 @@ class AppleAuthRequest(BaseModel):
     referral_code: Optional[str] = None
 
 class AuthResponse(BaseModel):
+    """Result of a Google / Apple sign-in.
+
+    Two shapes, told apart by `status`:
+      • "ok"               — the account exists: `session_token` + `user` are set.
+      • "signup_required"  — first time we've seen this verified email: the app
+                             runs the sign-up flow with `signup_ticket`, and no
+                             account exists until it finishes.
+    """
     status: str
-    session_token: str
-    user: UserSchema
+    session_token: str = ""
+    user: Optional[UserSchema] = None
+    # signup_required only:
+    signup_ticket: Optional[str] = None
+    email: Optional[str] = None
+    suggested_first_name: Optional[str] = None
+    suggested_last_name: Optional[str] = None
 
 # JWT Token Configuration and Helpers.
 # The signing secret protects every session token (including admin auth) —
@@ -899,9 +918,47 @@ def decode_session_token(token: str) -> Optional[str]:
     """Return the email a session token belongs to, or None if it's invalid."""
     try:
         payload = jwt.decode(token, JWT_SECRET_KEY, algorithms=[JWT_ALGORITHM])
+        if payload.get("typ") == "signup":
+            return None          # a half-finished signup is not a session
         return payload.get("sub")
     except jwt.PyJWTError:
         return None
+
+# ── Sign-up tickets ─────────────────────────────────────────────────────────
+# When Google/Apple verifies an email we've never seen, we do NOT create the
+# account yet — the traveller still has to fill in their details and confirm
+# the address. Instead the server hands back a short-lived signed "signup
+# ticket" carrying the provider-verified email. The app echoes it back on every
+# step of the sign-up flow, so the client can never claim an email it didn't
+# actually authenticate with.
+SIGNUP_TICKET_TTL_MIN = 30
+
+def create_signup_ticket(email: str, provider: str,
+                         name: Optional[str] = None,
+                         picture: Optional[str] = None) -> str:
+    payload = {
+        "sub": email,
+        "typ": "signup",
+        "provider": provider,
+        "name": name or "",
+        "picture": picture or "",
+        "exp": datetime.utcnow() + timedelta(minutes=SIGNUP_TICKET_TTL_MIN),
+    }
+    return jwt.encode(payload, JWT_SECRET_KEY, algorithm=JWT_ALGORITHM)
+
+def decode_signup_ticket(token: str) -> dict:
+    """Return the claims of a valid signup ticket, or raise 401."""
+    expired = HTTPException(
+        status_code=401,
+        detail="Your sign-up session expired — please start again")
+    try:
+        claims = jwt.decode(token or "", JWT_SECRET_KEY,
+                            algorithms=[JWT_ALGORITHM])
+    except jwt.PyJWTError:
+        raise expired
+    if claims.get("typ") != "signup" or not claims.get("sub"):
+        raise expired
+    return claims
 
 # ── Transactional email (Resend) + email-code admin login ───────────────────
 # Codes are emailed via Resend when GOYO_RESEND_API_KEY is set. Without a key,
@@ -910,11 +967,15 @@ def decode_session_token(token: str) -> Optional[str]:
 # HTTP response.
 RESEND_API_KEY = os.getenv("GOYO_RESEND_API_KEY", "").strip()
 RESEND_FROM = os.getenv("GOYO_RESEND_FROM", "GoYo <login@goyonders.com>").strip()
+# Traveller-facing mail (sign-up confirmation codes) comes from the team
+# address rather than the admin login sender.
+SIGNUP_FROM = os.getenv("GOYO_SIGNUP_FROM", "GoYo Team <team@goyonders.com>").strip()
 LOGIN_CODE_TTL_MIN = 10           # a code is valid for this long
 LOGIN_CODE_COOLDOWN_S = 60        # min seconds between code requests per email
 LOGIN_CODE_MAX_ATTEMPTS = 5       # wrong tries before a code is burned
 
-def send_email(to: str, subject: str, html: str) -> bool:
+def send_email(to: str, subject: str, html: str,
+               sender: Optional[str] = None) -> bool:
     """Send one transactional email through Resend. Returns True on success,
     False if no key is set or the API call fails (caller handles the fallback)."""
     if not RESEND_API_KEY:
@@ -924,7 +985,7 @@ def send_email(to: str, subject: str, html: str) -> bool:
             "https://api.resend.com/emails",
             headers={"Authorization": f"Bearer {RESEND_API_KEY}",
                      "Content-Type": "application/json"},
-            json={"from": RESEND_FROM, "to": [to],
+            json={"from": (sender or RESEND_FROM), "to": [to],
                   "subject": subject, "html": html},
             timeout=15,
         )
@@ -945,11 +1006,11 @@ def send_email(to: str, subject: str, html: str) -> bool:
 # Set the allowed audiences (your OAuth client IDs) via environment variables.
 # Comma-separated so web + iOS + Android client IDs can all be accepted:
 #   GOOGLE_CLIENT_IDS="<web>.apps.googleusercontent.com,<ios>.apps.googleusercontent.com"
-#   APPLE_CLIENT_IDS="com.goyoapp.app"
+#   APPLE_CLIENT_IDS="com.goyonders.goyo"
 # If GOOGLE_CLIENT_IDS is left empty the token signature is still verified, but
 # the audience check is skipped (handy for local development).
 GOOGLE_CLIENT_IDS = [c.strip() for c in os.environ.get("GOOGLE_CLIENT_IDS", "").split(",") if c.strip()]
-APPLE_CLIENT_IDS = [c.strip() for c in os.environ.get("APPLE_CLIENT_IDS", "com.goyoapp.app").split(",") if c.strip()]
+APPLE_CLIENT_IDS = [c.strip() for c in os.environ.get("APPLE_CLIENT_IDS", "com.goyonders.goyo").split(",") if c.strip()]
 _APPLE_JWK_CLIENT = jwt.PyJWKClient("https://appleid.apple.com/auth/keys")
 
 def _verify_google_token(token: str) -> dict:
@@ -982,57 +1043,73 @@ def _verify_apple_token(token: str) -> dict:
         raise HTTPException(status_code=401, detail="Invalid Apple token")
     return claims
 
-def _upsert_oauth_user(db: Session, email: str, name: Optional[str],
-                       picture: Optional[str],
-                       referral_code: Optional[str] = None) -> User:
-    """Find the user for this verified email, or create one on first sign-in."""
+def _safe_provider_picture(picture: Optional[str]) -> Optional[str]:
+    """Provider-supplied avatar URLs must be plain https URLs."""
+    if picture and (looks_malicious(picture) or not picture.startswith("https://")):
+        return None
+    return picture or None
+
+def _find_oauth_user(db: Session, email: str,
+                     picture: Optional[str] = None) -> Optional[User]:
+    """Return the existing account for a provider-verified email, or None when
+    this is a brand-new traveller (who then goes through the sign-up flow)."""
     email = (email or "").strip().lower()
     if not email:
         raise HTTPException(status_code=401, detail="Provider token has no email")
-    # Provider-supplied avatar URL must be a plain https URL.
-    if picture and (looks_malicious(picture) or not picture.startswith("https://")):
-        picture = None
 
     user = db.query(User).filter(User.email == email).first()
-    if user:
-        if user.status == "Suspended":
-            raise HTTPException(status_code=403, detail="Account is suspended")
-        # Signing back in restores/recycles a soft-deleted account.
-        _reactivate_on_signin(db, user)
-        # Backfill a profile photo if the provider gave one and we have none.
-        if picture and not user.profile_image_url:
-            user.profile_image_url = picture
-            db.commit()
-            db.refresh(user)
-        return user
+    if not user:
+        return None
+    if user.status == "Suspended":
+        raise HTTPException(status_code=403, detail="Account is suspended")
+    # Signing back in restores/recycles a soft-deleted account.
+    _reactivate_on_signin(db, user)
+    # Backfill a profile photo if the provider gave one and we have none.
+    picture = _safe_provider_picture(picture)
+    if picture and not user.profile_image_url:
+        user.profile_image_url = picture
+        db.commit()
+        db.refresh(user)
+    return user
 
-    # First sign-in: mint a unique username from the display name / email.
-    # Provider data is third-party input — sanitize, then force the
-    # username charset (letters/numbers/_ only).
-    safe_name = sanitize_text(name or "")
-    base_name = (safe_name.strip() or email.split("@")[0]) or "Traveler"
+def _unique_user_name(db: Session, seed: str, email: str) -> str:
+    """Mint a free username from a display name / email. Provider and user data
+    is third-party input — sanitize, then force the username charset."""
+    base_name = (sanitize_text(seed or "").strip() or email.split("@")[0]) or "Traveler"
     base_name = re.sub(r"[^A-Za-z0-9_]", "_", base_name)[:24].strip("_") or "Traveler"
+    if len(base_name) < 3:
+        base_name = f"{base_name}_traveler"[:24]
     user_name = base_name
     while db.query(User).filter(User.user_name == user_name).first():
         user_name = f"{base_name}{secrets.randbelow(9000) + 1000}"
+    return user_name
 
-    parts = sanitize_text(name or "").split()
+def _create_oauth_user(db: Session, email: str, first_name: str, last_name: str,
+                       dob: Optional[str], gender: Optional[str],
+                       picture: Optional[str] = None,
+                       referral_code: Optional[str] = None) -> User:
+    """Create the account at the end of the sign-up flow, once the provider has
+    verified the email AND the traveller has confirmed it with a mailed code."""
+    email = (email or "").strip().lower()
+    display = " ".join(p for p in [first_name, last_name] if p)
     new_user = User(
-        user_name=user_name,
+        user_name=_unique_user_name(db, display, email),
         email=email,
         # OAuth accounts never sign in with a password; store an unusable hash.
         password=get_password_hash(uuid.uuid4().hex + uuid.uuid4().hex),
         role="User",
         status="Active",
         joined=datetime.now().strftime("%b %d, %Y"),
-        profile_image_url=picture or None,
-        first_name=parts[0] if parts else None,
-        last_name=parts[-1] if len(parts) > 1 else None,
+        profile_image_url=_safe_provider_picture(picture),
+        first_name=first_name or None,
+        last_name=last_name or None,
+        dob=dob or None,
+        gender=gender or None,
     )
     db.add(new_user)
     db.commit()
     db.refresh(new_user)
-    # First-ever sign-in for this email → mint 100 coins INTO THE VAULT,
+    # First-ever sign-up for this email → mint 100 coins INTO THE VAULT,
     # unless the 5-year ledger knows this email (no duplicate minting).
     if _deletion_record(db, email) is None:
         _mint_signup_coins(db)
@@ -1381,7 +1458,8 @@ def request_login_code(data: RequestCodeSchema, request: Request,
         return generic
 
     now = datetime.utcnow()
-    recent = (db.query(LoginCode).filter(LoginCode.email == email)
+    recent = (db.query(LoginCode)
+              .filter(LoginCode.email == email, LoginCode.purpose == "admin")
               .order_by(LoginCode.id.desc()).first())
     if recent and recent.created_at:
         try:
@@ -1392,11 +1470,12 @@ def request_login_code(data: RequestCodeSchema, request: Request,
             pass
 
     code = f"{secrets.randbelow(1_000_000):06d}"
-    db.query(LoginCode).filter(LoginCode.email == email).delete()
+    (db.query(LoginCode)
+       .filter(LoginCode.email == email, LoginCode.purpose == "admin").delete())
     db.add(LoginCode(
         email=email, code_hash=get_password_hash(code),
         expires_at=(now + timedelta(minutes=LOGIN_CODE_TTL_MIN)).isoformat(),
-        attempts=0, created_at=now.isoformat()))
+        attempts=0, created_at=now.isoformat(), purpose="admin"))
     db.commit()
 
     html = (
@@ -1424,7 +1503,8 @@ def verify_login_code(data: VerifyCodeSchema, request: Request,
     ip = request.client.host if request.client else None
     invalid = HTTPException(status_code=401, detail="Invalid or expired code")
 
-    rec = (db.query(LoginCode).filter(LoginCode.email == email)
+    rec = (db.query(LoginCode)
+           .filter(LoginCode.email == email, LoginCode.purpose == "admin")
            .order_by(LoginCode.id.desc()).first())
     if not rec:
         raise invalid
@@ -1445,8 +1525,9 @@ def verify_login_code(data: VerifyCodeSchema, request: Request,
     if not user or user.role != "Admin" or user.status == "Suspended":
         db.delete(rec); db.commit()
         raise invalid
-    # Success — burn every code for this email and issue a session.
-    db.query(LoginCode).filter(LoginCode.email == email).delete()
+    # Success — burn every admin code for this email and issue a session.
+    (db.query(LoginCode)
+       .filter(LoginCode.email == email, LoginCode.purpose == "admin").delete())
     db.commit()
     _reactivate_on_signin(db, user)
     _audit(email, "admin_login", ip=ip, severity="info")
@@ -1488,25 +1569,196 @@ def change_admin_login_email(data: AdminEmailSchema,
     return {"status": "ok", "email": new_email,
             "token": create_session_token(new_email)}
 
+def _oauth_result(db: Session, provider: str, email: Optional[str],
+                  name: Optional[str], picture: Optional[str]) -> AuthResponse:
+    """Shared tail of both social sign-ins: log an existing traveller straight
+    in, or hand a brand-new one a signup ticket for the sign-up flow."""
+    email = (email or "").strip().lower()
+    user = _find_oauth_user(db, email, picture)
+    if user:
+        return AuthResponse(status="ok",
+                            session_token=create_session_token(user.email),
+                            user=UserSchema.from_orm(user))
+    parts = sanitize_text(name or "").split()
+    return AuthResponse(
+        status="signup_required",
+        signup_ticket=create_signup_ticket(email, provider, name, picture),
+        email=email,
+        suggested_first_name=(parts[0] if parts else None),
+        suggested_last_name=(" ".join(parts[1:]) if len(parts) > 1 else None),
+    )
+
 @app.post("/api/auth/google", response_model=AuthResponse)
 def auth_google(req: GoogleAuthRequest, db: Session = Depends(get_db)):
-    """Verify a Google ID token, create/login the user, return a session token."""
+    """Verify a Google ID token. Existing account → session token; new email →
+    signup ticket (the account is created at the end of the sign-up flow)."""
     info = _verify_google_token(req.id_token)
     if info.get("email_verified") is False:
         raise HTTPException(status_code=401, detail="Google email is not verified")
-    user = _upsert_oauth_user(db, info.get("email"), info.get("name"),
-                              info.get("picture"), req.referral_code)
-    return AuthResponse(status="ok", session_token=create_session_token(user.email), user=user)
+    return _oauth_result(db, "google", info.get("email"), info.get("name"),
+                         info.get("picture"))
 
 @app.post("/api/auth/apple", response_model=AuthResponse)
 def auth_apple(req: AppleAuthRequest, db: Session = Depends(get_db)):
-    """Verify an Apple identity token, create/login the user, return a session token."""
+    """Verify an Apple identity token. Existing account → session token; new
+    email → signup ticket."""
     claims = _verify_apple_token(req.identity_token)
     # Apple only sends the name on the very first authorization, via the client.
     name = " ".join(p for p in [req.given_name, req.family_name] if p) or None
-    user = _upsert_oauth_user(db, claims.get("email"), name, None,
-                              req.referral_code)
-    return AuthResponse(status="ok", session_token=create_session_token(user.email), user=user)
+    return _oauth_result(db, "apple", claims.get("email"), name, None)
+
+# ── Sign-up: confirm the email, collect the basics, create the account ───────
+SIGNUP_MIN_AGE = 13          # matches the Privacy Policy's under-13 rule
+SIGNUP_GENDERS = ("male", "female", "other")
+
+class SignupCodeRequest(BaseModel):
+    signup_ticket: str
+
+class SignupCompleteRequest(BaseModel):
+    signup_ticket: str
+    code: str
+    first_name: str
+    last_name: str
+    dob: str                       # YYYY-MM-DD
+    gender: str                    # male | female | other
+    referral_code: Optional[str] = None
+
+def _signup_code_email_html(code: str) -> str:
+    return (
+        "<div style=\"font-family:-apple-system,BlinkMacSystemFont,'Segoe UI',"
+        "Roboto,Arial,sans-serif;background:#f5f7f9;padding:32px 16px\">"
+        "<div style='max-width:440px;margin:0 auto;background:#ffffff;"
+        "border-radius:18px;padding:32px 28px;border:1px solid #e6ebef'>"
+        "<p style='margin:0 0 6px;font-size:20px;font-weight:800;color:#0B1E33;"
+        "letter-spacing:-0.4px'>GoYo</p>"
+        "<p style='margin:0 0 22px;font-size:13px;color:#6b7a88'>"
+        "Confirm your email to finish creating your account.</p>"
+        f"<p style='margin:0;font-size:34px;font-weight:800;letter-spacing:10px;"
+        f"color:#0f766e'>{code}</p>"
+        f"<p style='margin:18px 0 0;font-size:13px;color:#6b7a88;line-height:1.5'>"
+        f"This code expires in {LOGIN_CODE_TTL_MIN} minutes. If you didn't try to "
+        "sign up for GoYo, you can safely ignore this email — no account will be "
+        "created.</p>"
+        "<p style='margin:22px 0 0;font-size:12px;color:#93a1ad'>— The GoYo Team</p>"
+        "</div></div>"
+    )
+
+def _issue_signup_code(db: Session, email: str) -> None:
+    """Mail a fresh 6-digit confirmation code, honouring the resend cooldown."""
+    now = datetime.utcnow()
+    recent = (db.query(LoginCode)
+              .filter(LoginCode.email == email, LoginCode.purpose == "signup")
+              .order_by(LoginCode.id.desc()).first())
+    if recent and recent.created_at:
+        try:
+            if (now - datetime.fromisoformat(recent.created_at)).total_seconds() \
+                    < LOGIN_CODE_COOLDOWN_S:
+                return           # within cooldown: pretend we sent another
+        except ValueError:
+            pass
+
+    code = f"{secrets.randbelow(1_000_000):06d}"
+    (db.query(LoginCode)
+       .filter(LoginCode.email == email, LoginCode.purpose == "signup").delete())
+    db.add(LoginCode(
+        email=email, code_hash=get_password_hash(code),
+        expires_at=(now + timedelta(minutes=LOGIN_CODE_TTL_MIN)).isoformat(),
+        attempts=0, created_at=now.isoformat(), purpose="signup"))
+    db.commit()
+
+    if not send_email(email, "Your GoYo confirmation code",
+                      _signup_code_email_html(code), sender=SIGNUP_FROM):
+        # No provider configured (or send failed): log the code so the flow is
+        # still testable in dev. Never exposed over HTTP.
+        print(f"[signup-code] {email} -> {code}  (email not sent; dev fallback)")
+
+@app.post("/api/auth/signup/send-code")
+def signup_send_code(req: SignupCodeRequest, db: Session = Depends(get_db)):
+    """Email the confirmation code for an in-progress sign-up. The address is
+    read from the signed ticket, so this can't be used to mail anyone else."""
+    claims = decode_signup_ticket(req.signup_ticket)
+    email = claims["sub"]
+    # Someone finished signing up on another device in the meantime.
+    if db.query(User).filter(User.email == email).first():
+        return {"status": "already_registered",
+                "message": "That account already exists — sign in instead."}
+    _issue_signup_code(db, email)
+    return {"status": "sent", "email": email,
+            "expires_in_minutes": LOGIN_CODE_TTL_MIN,
+            "resend_after_seconds": LOGIN_CODE_COOLDOWN_S}
+
+@app.post("/api/auth/signup/complete", response_model=AuthResponse)
+def signup_complete(req: SignupCompleteRequest, request: Request,
+                    db: Session = Depends(get_db)):
+    """Check the mailed code, then create the account with the details the
+    traveller entered and return a session token."""
+    claims = decode_signup_ticket(req.signup_ticket)
+    email = claims["sub"]
+    ip = request.client.host if request.client else None
+
+    # Raced with another device? Just sign them in.
+    existing = db.query(User).filter(User.email == email).first()
+    if existing:
+        if existing.status == "Suspended":
+            raise HTTPException(status_code=403, detail="Account is suspended")
+        _reactivate_on_signin(db, existing)
+        return AuthResponse(status="ok",
+                            session_token=create_session_token(existing.email),
+                            user=UserSchema.from_orm(existing))
+
+    # Details first, so a valid code is never burned on a bad form.
+    first_name = sanitize_text(req.first_name or "").strip()[:40]
+    last_name = sanitize_text(req.last_name or "").strip()[:40]
+    if len(first_name) < 2 or len(last_name) < 1:
+        raise HTTPException(status_code=400,
+                            detail="Enter your first and last name")
+    dob = validate_date_str(req.dob, "Date of birth")
+    birth = datetime.strptime(dob, "%Y-%m-%d")
+    today = datetime.now()
+    age = today.year - birth.year - ((today.month, today.day) < (birth.month, birth.day))
+    if birth > today:
+        raise HTTPException(status_code=400, detail="Date of birth can't be in the future")
+    if age < SIGNUP_MIN_AGE:
+        raise HTTPException(
+            status_code=400,
+            detail=f"You must be at least {SIGNUP_MIN_AGE} to use GoYo")
+    if age > 120:
+        raise HTTPException(status_code=400, detail="Enter a valid date of birth")
+    gender = sanitize_text(req.gender or "").strip().lower()
+    if gender not in SIGNUP_GENDERS:
+        raise HTTPException(status_code=400, detail="Select your gender")
+
+    invalid = HTTPException(status_code=401, detail="Invalid or expired code")
+    rec = (db.query(LoginCode)
+           .filter(LoginCode.email == email, LoginCode.purpose == "signup")
+           .order_by(LoginCode.id.desc()).first())
+    if not rec:
+        raise invalid
+    try:
+        expired = datetime.utcnow() > datetime.fromisoformat(rec.expires_at)
+    except ValueError:
+        expired = True
+    if expired or (rec.attempts or 0) >= LOGIN_CODE_MAX_ATTEMPTS:
+        db.delete(rec); db.commit()
+        raise invalid
+    if not verify_password((req.code or "").strip(), rec.code_hash):
+        rec.attempts = (rec.attempts or 0) + 1
+        db.commit()
+        raise invalid
+
+    # Verified — burn every code for this address and create the account.
+    (db.query(LoginCode)
+       .filter(LoginCode.email == email, LoginCode.purpose == "signup").delete())
+    db.commit()
+    user = _create_oauth_user(
+        db, email, first_name, last_name, dob, gender,
+        picture=claims.get("picture") or None,
+        referral_code=req.referral_code)
+    _audit(email, "signup_completed", detail=claims.get("provider"),
+           ip=ip, severity="info")
+    return AuthResponse(status="ok",
+                        session_token=create_session_token(user.email),
+                        user=UserSchema.from_orm(user))
 
 # Admin Upload Endpoint
 @app.post("/api/admin/upload")
@@ -4418,12 +4670,19 @@ with engine.connect() as _conn:
         "ALTER TABLE users ADD COLUMN gender VARCHAR",
         "UPDATE users SET dob = (SELECT dob FROM connect_profiles WHERE connect_profiles.user_email = users.email) WHERE dob IS NULL",
         "UPDATE users SET gender = (SELECT gender FROM connect_profiles WHERE connect_profiles.user_email = users.email) WHERE gender IS NULL",
+        # Email codes gained a purpose ("admin" sign-in vs "signup" confirmation).
+        "ALTER TABLE login_codes ADD COLUMN purpose VARCHAR DEFAULT 'admin'",
+        "UPDATE login_codes SET purpose = 'admin' WHERE purpose IS NULL",
     ):
         try:
             _conn.execute(text(_stmt))
             _conn.commit()
         except Exception:
-            pass  # column already exists
+            # Expected when the column already exists. Postgres marks the whole
+            # transaction aborted after a failed statement, so WITHOUT this
+            # rollback every later migration in the list would silently fail
+            # too ("current transaction is aborted") and never apply.
+            _conn.rollback()
 
 # ── Content moderation: inappropriate-language filter ────────────────────────
 import re as _re
