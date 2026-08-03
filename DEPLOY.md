@@ -21,8 +21,13 @@ Networking → your instance's **VCN → subnet → Security List → Add Ingres
 
 ## 1. SSH in
 ```
-ssh ubuntu@<VM_PUBLIC_IP>
+ssh -i <path-to-private-key> ubuntu@<VM_PUBLIC_IP>
 ```
+The VM only accepts key auth. The key is the one Oracle generated when the
+instance was created — on Joyel's machine it is
+`C:\Users\joyel\Downloads\ssh-key-2026-07-26.key` (NOT in `~/.ssh`, so a bare
+`ssh ubuntu@<IP>` fails with `Permission denied (publickey)`). Copy it to
+`~/.ssh/` and add a `~/.ssh/config` entry to avoid passing `-i` every time.
 
 ## 2. Open the host firewall
 Oracle's Ubuntu image also blocks 80/443 locally with iptables:
@@ -82,6 +87,16 @@ Expect a JSON array over HTTPS.
 ```
 cd GoYo && git pull && docker compose up -d --build
 ```
+Back up `backend/.env` before editing it (`cp backend/.env backend/.env.bak.$(date +%s)`).
+
+**After any deploy that adds a DB column**, confirm the migration actually
+applied — the startup ALTERs are best-effort and silently skip on failure:
+```
+curl -s -X POST https://api.goyonders.com/api/auth/request-code \
+  -H 'Content-Type: application/json' -d '{"email":"admin@goyo.com"}'
+```
+A JSON `{"status":"ok",...}` means the `login_codes` schema is current; a 500
+means a migration was skipped.
 
 ## Handy
 ```
