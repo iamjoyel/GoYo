@@ -1943,7 +1943,23 @@ def get_stats(db: Session = Depends(get_db)):
             "total_categories": total_categories,
             "total_destinations": total_destinations,
         },
-        "recentUsers": recent_users
+        # Exactly the columns the dashboard's "recent users" table renders.
+        # This used to return the raw ORM rows, which FastAPI serialised whole
+        # — bcrypt password hashes, phone numbers, addresses, dates of birth
+        # and referral codes all went to the browser. Anyone who got a
+        # dashboard session (or found an XSS in it) walked away with hashes to
+        # crack offline. Add a field here only when the UI actually shows it.
+        "recentUsers": [
+            {
+                "id": u.id,
+                "user_name": u.user_name,
+                "email": u.email,
+                "role": u.role,
+                "status": u.status,
+                "joined": u.joined,
+            }
+            for u in recent_users
+        ],
     }
 
 def _series_by_day(timestamps, days):
