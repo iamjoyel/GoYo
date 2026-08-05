@@ -98,16 +98,31 @@ Everything lives in **one file**. Sections in order:
 
 **Route prefixes:** `/api/auth/*`, `/api/admin/*`, `/api/app/*`, `/api/connect/*`, `/ws/connect/{email}`.
 
-**Own-profile endpoints are token-gated (2026-08-05).** `require_self(request,
-email)` (near `admin_actor`) demands `Authorization: Bearer <session token>`
-whose subject matches the path email, and guards the three routes that expose
-or mutate a traveller's private data: `GET/PUT /api/connect/profile/{email}`
-and `POST /api/connect/profile/{email}/image`. Before this, the email in the
-URL was treated as identity — anyone could read someone's coordinates, phone
-and hidden fields, or overwrite their profile and photos. The app attaches the
-header via `AuthService.authHeaders()`; passkey sign-in restores a token saved
-as `goyo_passkey_token` when the passkey was registered. Other `/api/connect/*`
-and `/api/app/*` routes are still email-keyed and unguarded.
+**You must prove the email you claim to act as (2026-08-05).** Previously every
+`/api/app` and `/api/connect` route took the caller's email as ordinary input,
+so knowing an address was enough to read someone's saved places, trips, device
+history, referral code, matches and notifications — or act as them (swipe,
+intro, chat, claim visits, rename, request deletion). Two layers now:
+
+- `OwnershipGuardMiddleware` (added just outside `AccessGuardMiddleware`)
+  rejects any request naming an **actor** it cannot tie to a session token —
+  the `email`/`user_email`/`viewer`/`swiper_email`/`sender_email`/
+  `reporter_email` query params and the `{email}` segment of owner-scoped
+  paths. It does NOT treat `target_email`, `reported_email` or the `{email}` in
+  `/connect/profile/{email}/details` as claims (those name the *subject*), and
+  a request claiming nobody passes — signed-out guests still browse.
+- `require_self(request, email)` (near `admin_actor`) is called directly by the
+  ~15 routes whose actor arrives in the request **body** (swipe, undo, intro,
+  report, chat send, visit claim, place submission, login events, deletion
+  request) or is read off a stored record (the two itinerary routes).
+  Middleware deliberately doesn't parse bodies — `SanitizationMiddleware`
+  already consumes and replays that stream.
+
+Client side the token is attached **once**, in `secure_http.dart`'s
+`_PinningClient.send()`, scoped to `ApiConfig.baseUrl`'s host so it never
+leaks to OSM/Nominatim/OSRM/Google, and skipped if a call set the header
+itself. Passkey sign-in restores `goyo_passkey_token` into `session_token`
+*before* its account lookup, which is gated too.
 
 **Sign-in / sign-up split (2026-08-02):** `/api/auth/google` and `/api/auth/apple`
 no longer auto-create accounts. They verify the provider token and return either
