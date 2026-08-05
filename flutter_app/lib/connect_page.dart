@@ -673,18 +673,37 @@ class _ProfileSetupFormState extends State<_ProfileSetupForm> {
       String name =
           '${pos.latitude.toStringAsFixed(2)}, ${pos.longitude.toStringAsFixed(2)}';
       try {
+        // zoom=10 asks Nominatim for the CITY, not the building. Without it
+        // the default (18) returns a full street address, which is shown to
+        // other travellers — "Edinburgh", never "22 Gilmerton Dykes Street".
+        // The server coarsens this again on save; this keeps the preview
+        // honest about what will actually be stored.
         final url = Uri.parse(
-            'https://nominatim.openstreetmap.org/reverse?lat=${pos.latitude}&lon=${pos.longitude}&format=json');
+            'https://nominatim.openstreetmap.org/reverse?lat=${pos.latitude}'
+            '&lon=${pos.longitude}&format=json&zoom=10&addressdetails=1');
         final res =
             await http.get(url, headers: {'User-Agent': 'com.goyonders.goyo'});
         if (res.statusCode == 200) {
           final data = jsonDecode(res.body);
-          if (data['display_name'] != null) {
-            name = (data['display_name'] as String)
-                .split(',')
-                .take(2)
-                .join(',')
-                .trim();
+          final addr = (data['address'] as Map<String, dynamic>?) ?? {};
+          final city = addr['city'] ??
+              addr['town'] ??
+              addr['village'] ??
+              addr['state'] ??
+              addr['county'];
+          final country = addr['country'];
+          final parts = [city, country]
+              .where((p) => p != null && p.toString().trim().isNotEmpty)
+              .map((p) => p.toString().trim())
+              .toList();
+          if (parts.isNotEmpty) {
+            name = parts.join(', ');
+          } else if (data['display_name'] != null) {
+            // Fall back to the broadest parts of the free-text name.
+            final bits = (data['display_name'] as String).split(',');
+            name = bits.length > 2
+                ? bits.sublist(bits.length - 2).join(',').trim()
+                : bits.join(',').trim();
           }
         }
       } catch (_) {}

@@ -2859,6 +2859,54 @@ def place_label_from_latlon(lat: float, lon: float):
     except Exception:
         return None
 
+def coarsen_place_label(label: str, lat: Optional[float] = None,
+                        lon: Optional[float] = None) -> str:
+    """Reduce a location label to something safe to show other travellers.
+
+    A Connect profile's location is public, so it must never carry street-level
+    detail — "22, Gilmerton Dykes Street" identifies someone's home. Prefer a
+    city-level reverse geocode of the coordinates ("Edinburgh, United
+    Kingdom"); if that is unavailable, fall back to stripping the label down to
+    its least specific parts and dropping anything that looks like a street or
+    house number.
+    """
+    if lat is not None and lon is not None:
+        derived = place_label_from_latlon(lat, lon)
+        if derived:
+            return derived[:120]
+
+    label = sanitize_text(label or "").strip()
+    if not label:
+        return ""
+    # Only reached when the reverse geocode failed, so err on the side of being
+    # too vague: it is far better to say "Scotland, United Kingdom" than to
+    # leak a doorstep. Anything that looks like a house number, a street or a
+    # postcode is dropped, THEN the broadest remaining parts are kept.
+    parts = [p.strip() for p in label.split(",") if p.strip()]
+    # Whole words only: a substring test would strike "United Kingdom" for
+    # containing "unit". Short abbreviations (st, rd, dr) are left out on
+    # purpose — "St Albans" is a town, not a street.
+    street_re = re.compile(
+        r"\b(street|road|lane|avenue|boulevard|crescent|terrace|drive|close|"
+        r"flat|apartment)\b", re.IGNORECASE)
+
+    def is_house_number(s: str) -> bool:
+        return s.replace("-", "").replace("/", "").replace(" ", "").isdigit()
+
+    def is_postcode(s: str) -> bool:
+        # "EH17", "NW1 6XE", "94103" — short, and mixes digits with letters
+        # (or is all digits). Real city names don't look like this.
+        t = s.replace(" ", "")
+        return len(t) <= 8 and any(c.isdigit() for c in t)
+
+    broad = [p for p in parts
+             if not is_house_number(p)
+             and not is_postcode(p)
+             and not street_re.search(p)]
+    if not broad:
+        return ""          # nothing safe survived — say nothing at all
+    return ", ".join(broad[-2:])[:120]
+
 def country_from_text(address: str):
     """Country for a free-text address (profile 'personal information'):
     geocode the address, then reverse the hit at country zoom."""
@@ -5029,7 +5077,11 @@ def upsert_connect_profile(email: str, data: ConnectProfileSchema, db: Session =
     p.interests = ",".join(interests)
     p.home_lat = data.lat
     p.home_lon = data.lon
-    p.home_name = data.location_name.strip()
+    # home_name is shown to other travellers, so never store what the client
+    # sent verbatim — it can be a full street address. Derive a city-level
+    # label from the coordinates instead. The precise lat/lon are kept for
+    # distance filtering but are not exposed by _public_profile.
+    p.home_name = coarsen_place_label(data.location_name, data.lat, data.lon)
     p.discoverable = data.discoverable
 
     # Save new fields
