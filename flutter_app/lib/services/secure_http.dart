@@ -17,6 +17,9 @@ import 'package:crypto/crypto.dart';
 import 'package:flutter/services.dart';
 import 'package:http/http.dart' as http;
 import 'package:http/io_client.dart';
+import 'package:shared_preferences/shared_preferences.dart';
+
+import '../api_config.dart';
 
 // Re-export the http API so call sites keep `http.Response`,
 // `http.MultipartRequest`, `http.MultipartFile`, etc. The request verbs are
@@ -65,8 +68,26 @@ class _PinningClient extends http.BaseClient {
   bool _isPinnedHost(Uri url) =>
       url.scheme == 'https' && _pinnedSha256.containsKey(url.host);
 
+  /// Only our own backend — never OpenStreetMap, Nominatim, OSRM or Google.
+  /// Leaking the session token to a third party would be worse than the hole
+  /// it was added to close.
+  static final String _apiHost = Uri.parse(ApiConfig.baseUrl).host;
+
+  bool _isOwnApi(Uri url) => url.host == _apiHost;
+
   @override
   Future<http.StreamedResponse> send(http.BaseRequest request) async {
+    // The backend refuses any request that names an email it cannot tie to a
+    // session, so the token rides along automatically rather than each of the
+    // ~100 call sites remembering to attach it. An explicit header wins.
+    if (_isOwnApi(request.url) &&
+        !request.headers.keys.any((k) => k.toLowerCase() == 'authorization')) {
+      final prefs = await SharedPreferences.getInstance();
+      final token = prefs.getString('session_token') ?? '';
+      if (token.isNotEmpty) {
+        request.headers['Authorization'] = 'Bearer $token';
+      }
+    }
     if (_isPinnedHost(request.url)) {
       await _verifyPin(request.url);
     }

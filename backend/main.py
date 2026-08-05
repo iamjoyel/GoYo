@@ -272,6 +272,73 @@ def delete_upload(url: Optional[str]):
     except OSError:
         pass
 
+class OwnershipGuardMiddleware(BaseHTTPMiddleware):
+    """A request that names WHO IS ACTING must prove it with a session token.
+
+    Every /api/app and /api/connect route used to take the caller's email as
+    ordinary input, so knowing an address was enough to read someone's saved
+    places, trips, device history, referral code, matches and notifications —
+    or to act as them: swipe, send intros, claim visits, rename their account.
+
+    Two kinds of identity appear in these requests and only one is a claim:
+
+      ACTOR   — `email`, `user_email`, `viewer`, `swiper_email`,
+                `sender_email`, `reporter_email` in the query string, and the
+                `{email}` segment of an owner-scoped path.
+      SUBJECT — the person being acted upon: `target_email`, `reported_email`,
+                and the `{email}` in `/connect/profile/{email}/details`, which
+                names who you are looking at, not who you are.
+
+    Only ACTOR values are checked, and only when present — a request that
+    claims nobody (a signed-out guest browsing places) still works.
+
+    Bodies are deliberately not inspected here: SanitizationMiddleware already
+    consumes and replays the JSON stream, and a second reader is an easy way
+    to deadlock. The handful of routes whose actor lives in the body call
+    require_self() directly instead.
+    """
+
+    _ACTOR_QUERY_KEYS = ("email", "user_email", "viewer", "swiper_email",
+                         "sender_email", "reporter_email", "actor")
+
+    # Path prefixes where the {email} segment is the CALLER.
+    _OWNER_PATH_PREFIXES = (
+        "/api/app/user/", "/api/app/users/",
+        "/api/connect/intros/", "/api/connect/matches/",
+        "/api/connect/notifications/", "/api/connect/profile/",
+    )
+
+    async def dispatch(self, request: Request, call_next):
+        path = request.url.path
+        if request.method == "OPTIONS" or not (
+                path.startswith("/api/app") or path.startswith("/api/connect")):
+            return await call_next(request)
+
+        claimed = set()
+        for key in self._ACTOR_QUERY_KEYS:
+            value = request.query_params.get(key)
+            if value and "@" in value:
+                claimed.add(value.strip().lower())
+
+        # The {email} path segment, unless it names a subject rather than the
+        # caller (…/profile/{email}/details is "show me THEIR profile").
+        if any(path.startswith(p) for p in self._OWNER_PATH_PREFIXES) \
+                and not path.endswith("/details"):
+            for seg in path.split("/"):
+                seg = urllib.parse.unquote(seg)
+                if "@" in seg:
+                    claimed.add(seg.strip().lower())
+
+        if not claimed:
+            return await call_next(request)
+
+        caller = (bearer_email(request) or "").strip().lower()
+        if not caller or claimed != {caller}:
+            return JSONResponse(
+                status_code=401,
+                content={"detail": "Please sign in again to continue"})
+        return await call_next(request)
+
 class SanitizationMiddleware(BaseHTTPMiddleware):
     """Scrubs every request channel and hardens every response.
 
@@ -763,6 +830,9 @@ app = FastAPI(title="GoYo App API")
 # Innermost middleware (added first): CORS must wrap it so browsers can
 # read its 401/429 responses.
 app.add_middleware(AccessGuardMiddleware)
+# Runs just outside the admin/rate-limit guard: rejects any request that
+# claims to act as an email it cannot prove with a session token.
+app.add_middleware(OwnershipGuardMiddleware)
 
 @app.get("/")
 def root():
@@ -2456,6 +2526,7 @@ def get_referral_info(email: str, db: Session = Depends(get_db)):
 @app.post("/api/app/login-events")
 def record_login_event(data: LoginEventCreateSchema, request: Request,
                        db: Session = Depends(get_db)):
+    require_self(request, data.email)     # forging device history
     email = (data.email or "").strip().lower()
     if not email:
         raise HTTPException(status_code=400, detail="email required")
@@ -2505,7 +2576,9 @@ def list_login_events(email: str, db: Session = Depends(get_db)):
     }
 
 @app.post("/api/app/deletion-requests")
-def create_app_deletion_request(req: DeletionCreateSchema, db: Session = Depends(get_db)):
+def create_app_deletion_request(req: DeletionCreateSchema, request: Request,
+                                db: Session = Depends(get_db)):
+    require_self(request, req.email)      # requesting deletion of another account
     email = validate_email_format(req.email)
     db_req = DeletionRequest(
         user_name=sanitize_text(req.user_name).strip()[:50],
@@ -2735,11 +2808,13 @@ def _build_road_graph(south, north, west, east):
 
 
 @app.post("/api/app/places", response_model=PlaceSchema)
-def save_app_place(place: PlaceCreateSchema, db: Session = Depends(get_db)):
+def save_app_place(place: PlaceCreateSchema, request: Request,
+                   db: Session = Depends(get_db)):
     """User submission: goes into review as 'pending'. Users can only add —
     editing is the admin's job during review."""
     if not place.created_by or not place.created_by.strip():
         raise HTTPException(status_code=401, detail="Sign in to add new places")
+    require_self(request, place.created_by)   # crediting a submission to someone else
     email = place.created_by.strip().lower()
     place.created_by = email
 
@@ -3597,7 +3672,9 @@ class VisitClaimSchema(BaseModel):
     captured_at: Optional[str] = None
 
 @app.post("/api/app/places/{place_id}/visit")
-def claim_place_visit(place_id: int, claim: VisitClaimSchema, db: Session = Depends(get_db)):
+def claim_place_visit(place_id: int, claim: VisitClaimSchema,
+                      request: Request, db: Session = Depends(get_db)):
+    require_self(request, claim.user_email)    # earning XP as someone else
     email = (claim.user_email or "").strip().lower()
     if not email:
         raise HTTPException(status_code=401, detail="Sign in to complete places")
@@ -4573,19 +4650,23 @@ def save_itinerary_history(email: str, data: ItinerarySaveSchema, evict_oldest: 
     return _serialize_saved_itinerary(rec, include_body=False)
 
 @app.put("/api/app/itineraries/{itinerary_id}/completed-days")
-def update_completed_days(itinerary_id: int, data: CompletedDaysSchema, db: Session = Depends(get_db)):
+def update_completed_days(itinerary_id: int, data: CompletedDaysSchema,
+                          request: Request, db: Session = Depends(get_db)):
     rec = db.query(SavedItinerary).filter(SavedItinerary.id == itinerary_id).first()
     if not rec:
         raise HTTPException(status_code=404, detail="Itinerary not found")
+    require_self(request, rec.user_email)   # editing someone else's trip
     rec.completed_days = ",".join(str(d) for d in sorted(set(data.completed_days)))
     db.commit()
     return {"status": "success", "completed_days": sorted(set(data.completed_days))}
 
 @app.delete("/api/app/itineraries/{itinerary_id}")
-def delete_saved_itinerary(itinerary_id: int, db: Session = Depends(get_db)):
+def delete_saved_itinerary(itinerary_id: int, request: Request,
+                           db: Session = Depends(get_db)):
     rec = db.query(SavedItinerary).filter(SavedItinerary.id == itinerary_id).first()
     if not rec:
         raise HTTPException(status_code=404, detail="Itinerary not found")
+    require_self(request, rec.user_email)   # deleting someone else's trip
     db.delete(rec)
     db.commit()
     return {"status": "success"}
@@ -5463,7 +5544,9 @@ class SwipeSchema(BaseModel):
     action: str  # like | pass
 
 @app.post("/api/connect/swipe")
-async def connect_swipe(data: SwipeSchema, db: Session = Depends(get_db)):
+async def connect_swipe(data: SwipeSchema, request: Request,
+                        db: Session = Depends(get_db)):
+    require_self(request, data.swiper_email)   # swiping AS someone else
     # 'star' is a priority like: it counts as a like for matching AND boosts
     # the swiper to the top of the target's discovery deck.
     if data.action not in ("like", "pass", "star"):
@@ -5530,9 +5613,11 @@ class SwipeUndoSchema(BaseModel):
     target_email: str
 
 @app.post("/api/connect/swipe/undo")
-def connect_swipe_undo(data: SwipeUndoSchema, db: Session = Depends(get_db)):
+def connect_swipe_undo(data: SwipeUndoSchema, request: Request,
+                       db: Session = Depends(get_db)):
     """Take back a pass so the profile shows up in Discover again. Only
     passes can be undone — likes/stars may already have produced a match."""
+    require_self(request, data.swiper_email)
     swipe = (
         db.query(SwipeAction)
         .filter(SwipeAction.swiper_email == data.swiper_email,
@@ -5555,7 +5640,9 @@ class IntroSendSchema(BaseModel):
     text: str
 
 @app.post("/api/connect/intro")
-async def connect_send_intro(data: IntroSendSchema, db: Session = Depends(get_db)):
+async def connect_send_intro(data: IntroSendSchema, request: Request,
+                             db: Session = Depends(get_db)):
+    require_self(request, data.sender_email)   # messaging AS someone else
     if data.sender_email == data.target_email:
         raise HTTPException(status_code=400, detail="Cannot message yourself")
     sender = _get_profile_or_404(db, data.sender_email)
@@ -5722,7 +5809,9 @@ def connect_chat_messages(match_id: int, email: str, mark_read: bool = True, db:
     }
 
 @app.post("/api/connect/chat/{match_id}/messages")
-async def connect_chat_send(match_id: int, data: ChatSendSchema, db: Session = Depends(get_db)):
+async def connect_chat_send(match_id: int, data: ChatSendSchema,
+                            request: Request, db: Session = Depends(get_db)):
+    require_self(request, data.sender_email)   # posting AS someone else
     match = _match_or_403(db, match_id, data.sender_email)
     text = data.text.strip()
     if not text:
@@ -5758,7 +5847,9 @@ class ReportSchema(BaseModel):
     reason: str
 
 @app.post("/api/connect/report")
-def connect_report(data: ReportSchema, db: Session = Depends(get_db)):
+def connect_report(data: ReportSchema, request: Request,
+                   db: Session = Depends(get_db)):
+    require_self(request, data.reporter_email)  # framing someone else
     if data.reporter_email == data.reported_email:
         raise HTTPException(status_code=400, detail="Cannot report yourself")
     _get_profile_or_404(db, data.reporter_email)

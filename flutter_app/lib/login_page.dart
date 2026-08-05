@@ -181,6 +181,14 @@ class _LoginPageState extends State<LoginPage> {
   Future<void> _completePasskeySignIn() async {
     setState(() => _isLoading = true);
     try {
+      // Restore the session token BEFORE the lookup: /api/app/user/{email} is
+      // token-gated now, so an unauthenticated check would 401 and look like
+      // a deleted account.
+      final prefs0 = await SharedPreferences.getInstance();
+      final saved = prefs0.getString('goyo_passkey_token') ?? '';
+      if (saved.isNotEmpty) {
+        await prefs0.setString('session_token', saved);
+      }
       final res = await http
           .get(Uri.parse('${ApiConfig.baseUrl}/api/app/user/$_passkeyEmail'))
           .timeout(const Duration(seconds: 20));
@@ -196,12 +204,6 @@ class _LoginPageState extends State<LoginPage> {
 
       final prefs = await SharedPreferences.getInstance();
       await prefs.remove('profile_image_url');
-      // Restore the session token saved when the passkey was registered —
-      // without it, token-gated endpoints would reject this session.
-      final passkeyToken = prefs.getString('goyo_passkey_token') ?? '';
-      if (passkeyToken.isNotEmpty) {
-        await prefs.setString('session_token', passkeyToken);
-      }
       await prefs.setString('user_email', _passkeyEmail);
       await prefs.setString(
           'user_name', userName.isNotEmpty ? userName : _passkeyName);
