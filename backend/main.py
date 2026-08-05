@@ -4687,6 +4687,7 @@ with engine.connect() as _conn:
 # ── Content moderation: inappropriate-language filter ────────────────────────
 import re as _re
 import cv2 as _cv2
+import numpy as _np
 
 BANNED_WORDS = {
     "fuck", "shit", "bitch", "asshole", "bastard", "cunt", "dick", "pussy",
@@ -4709,21 +4710,92 @@ def contains_banned_words(text: str) -> bool:
         for banned in BANNED_WORDS
     )
 
-# ── Face check for the main Connect photo ────────────────────────────────────
-_FACE_CASCADE = _cv2.CascadeClassifier(
-    _cv2.data.haarcascades + "haarcascade_frontalface_default.xml")
+# ── "Is there a person in this photo?" check for the main Connect photo ──────
+# Works on the uploaded BYTES, never a file path: with Cloudflare R2 enabled
+# nothing is written to local disk, so the old path-based cv2.imread() always
+# returned None and every main photo was rejected in production.
+#
+# The goal is only to keep out landscapes, memes, logos and blank images — NOT
+# to demand a perfect passport shot. So it is deliberately permissive: several
+# cascades, mirrored passes for side-on faces, small images upscaled so distant
+# faces reach the detector's minimum, and a whole-body fallback for photos
+# where the face is only a few pixels across.
+_FACE_CASCADES = [
+    _cv2.CascadeClassifier(_cv2.data.haarcascades + name)
+    for name in (
+        "haarcascade_frontalface_default.xml",
+        "haarcascade_frontalface_alt2.xml",
+        "haarcascade_profileface.xml",
+    )
+]
+_UPPER_BODY_CASCADE = _cv2.CascadeClassifier(
+    _cv2.data.haarcascades + "haarcascade_upperbody.xml")
 
-def image_has_face(path: str) -> bool:
+def _decode_image(data: bytes):
+    """Decode raw upload bytes to an OpenCV BGR image. No filesystem."""
     try:
-        img = _cv2.imread(path)
-        if img is None:
-            return False
-        gray = _cv2.equalizeHist(_cv2.cvtColor(img, _cv2.COLOR_BGR2GRAY))
-        faces = _FACE_CASCADE.detectMultiScale(
-            gray, scaleFactor=1.1, minNeighbors=4, minSize=(40, 40))
-        return len(faces) > 0
+        arr = _np.frombuffer(data, dtype=_np.uint8)
+        return _cv2.imdecode(arr, _cv2.IMREAD_COLOR)
     except Exception:
+        return None
+
+def image_has_person(data: bytes) -> bool:
+    """True if the image plausibly contains a person."""
+    try:
+        img = _decode_image(data)
+        if img is None or img.size == 0:
+            return False
+        gray = _cv2.cvtColor(img, _cv2.COLOR_BGR2GRAY)
+
+        # A face 30 px across in the original is undetectable; enlarging the
+        # whole image makes it clear the minimum size instead of failing.
+        longest = max(gray.shape[:2])
+        if longest < 1000:
+            factor = min(3.0, 1000.0 / max(longest, 1))
+            gray = _cv2.resize(gray, None, fx=factor, fy=factor,
+                               interpolation=_cv2.INTER_CUBIC)
+        gray = _cv2.equalizeHist(gray)
+        mirrored = _cv2.flip(gray, 1)   # profileface only matches one direction
+
+        for cascade in _FACE_CASCADES:
+            if cascade.empty():
+                continue
+            for candidate in (gray, mirrored):
+                found = cascade.detectMultiScale(
+                    candidate, scaleFactor=1.05, minNeighbors=3,
+                    minSize=(24, 24))
+                if len(found) > 0:
+                    return True
+
+        # No face found — accept a clear head-and-shoulders shape, which
+        # covers back-turned, hatted, masked and far-away subjects.
+        if not _UPPER_BODY_CASCADE.empty():
+            found = _UPPER_BODY_CASCADE.detectMultiScale(
+                gray, scaleFactor=1.05, minNeighbors=3, minSize=(60, 60))
+            if len(found) > 0:
+                return True
+
+        # Last resort: full-body pedestrian detector, for photos taken at a
+        # distance. Downscaled first — HOG is slow and needs a tall window.
+        h, w = img.shape[:2]
+        scale = 400.0 / max(w, 1)
+        small = _cv2.resize(img, (400, max(int(h * scale), 1))) if scale < 1 else img
+        if small.shape[0] >= 128 and small.shape[1] >= 64:
+            rects, _ = _HOG_PEOPLE.detectMultiScale(
+                small, winStride=(8, 8), padding=(8, 8), scale=1.05)
+            if len(rects) > 0:
+                return True
         return False
+    except Exception:
+        # Never block an upload because the detector itself fell over.
+        return True
+
+def _build_hog():
+    hog = _cv2.HOGDescriptor()
+    hog.setSVMDetector(_cv2.HOGDescriptor_getDefaultPeopleDetector())
+    return hog
+
+_HOG_PEOPLE = _build_hog()
 
 # ── Moderation tuning ────────────────────────────────────────────────────────
 TRUST_REPORT_PENALTY = 15.0
@@ -4743,11 +4815,16 @@ def _apply_trust_penalty(db: Session, profile: "ConnectProfile", penalty: float)
         profile.shadowbanned = True
     db.commit()
 
-def _dhash_image(path: str, hash_size: int = 8):
+def _dhash_image(data: bytes, hash_size: int = 8):
     """Perceptual difference-hash: survives re-compression/resizing, so the
-    same stolen photo uploaded by a second account still collides."""
+    same stolen photo uploaded by a second account still collides.
+
+    Takes bytes, not a path — with R2 the upload never touches local disk, so
+    the old path-based version silently returned None and the duplicate-photo
+    check never fired in production."""
     try:
-        with PILImage.open(path) as img:
+        from io import BytesIO as _BIO
+        with PILImage.open(_BIO(data)) as img:
             img = img.convert("L").resize((hash_size + 1, hash_size), PILImage.LANCZOS)
             pixels = list(img.getdata())
         bits = []
@@ -4997,23 +5074,28 @@ def upload_connect_image(email: str, category: str, file: UploadFile = File(...)
         raise HTTPException(status_code=400, detail="category must be main, profile or traveler")
     p = _get_profile_or_404(db, email)
 
-    url = save_upload_image(file)
-    file_path = url.lstrip("/")  # local path for the checks below
+    # Read the ORIGINAL bytes once and run every check on them, before storing
+    # anything. Full resolution helps the detector (save_upload_image
+    # downscales to 1600 px), and with R2 there is no local file to inspect
+    # afterwards anyway.
+    raw = file.file.read()
+    file.file.seek(0)
 
-    # The main Connect photo must clearly show a face.
-    if category == "main" and not image_has_face(file_path):
-        try:
-            os.remove(file_path)
-        except OSError:
-            pass
+    # The main Connect photo has to show an actual person — this keeps out
+    # landscapes, logos and memes, not imperfect selfies.
+    if category == "main" and not image_has_person(raw):
         raise HTTPException(
             status_code=400,
-            detail="We couldn't spot a face in that photo. Your main photo must clearly show your face.",
+            detail="We couldn't find a person in that photo. Your main photo "
+                   "should show you — try one where you're a bit closer to the "
+                   "camera.",
         )
+
+    url = save_upload_image(file)
 
     # Scammer detection: the same perceptual hash on a *different* account
     # means this uploader is reusing someone else's photos.
-    img_hash = _dhash_image(file_path)
+    img_hash = _dhash_image(raw)
     if img_hash:
         clash = (
             db.query(ConnectImageHash)

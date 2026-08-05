@@ -1022,7 +1022,7 @@ class _ProfileSetupFormState extends State<_ProfileSetupForm> {
         Text(
           _saved == null
               ? 'Save your profile first to unlock the photo upload.'
-              : 'Your main photo must clearly show your face. Your profile picture comes from the Profile page.',
+              : 'Your main photo should show you — a selfie or any photo you\'re in. Your profile picture comes from the Profile page.',
           style: TextStyle(fontSize: 11.5, color: GoYo.textMuted),
         ),
         const SizedBox(height: 8),
@@ -2299,6 +2299,9 @@ class _DiscoverViewState extends State<_DiscoverView> {
     String drinking = _drinkingPref;
     final searchCtrl = TextEditingController();
     bool searching = false;
+    // Which section is expanded. Empty = all collapsed, so the sheet opens as
+    // a scannable list of every filter and its current value.
+    String openSection = '';
 
     final applied = await showModalBottomSheet<bool>(
       context: context,
@@ -2308,14 +2311,98 @@ class _DiscoverViewState extends State<_DiscoverView> {
           borderRadius: BorderRadius.vertical(top: Radius.circular(24))),
       builder: (ctx) => StatefulBuilder(
         builder: (ctx, setSheet) {
-          Widget head(String t) => Padding(
-                padding: const EdgeInsets.only(top: 18, bottom: 8),
-                child: Text(t,
-                    style: TextStyle(
-                        fontSize: 13,
-                        fontWeight: FontWeight.w800,
-                        color: GoYo.ink)),
-              );
+          // Collapsible filter row: title + the value currently chosen, so the
+          // whole sheet reads as a summary until you open something. One
+          // section at a time keeps it short on small screens.
+          Widget section({
+            required String id,
+            required IconData icon,
+            required String title,
+            required String summary,
+            required Widget child,
+          }) {
+            final open = openSection == id;
+            return Container(
+              margin: const EdgeInsets.only(bottom: 10),
+              decoration: BoxDecoration(
+                color: GoYo.bg,
+                borderRadius: BorderRadius.circular(14),
+                border: Border.all(
+                    color: open ? GoYo.teal : GoYo.line,
+                    width: open ? 1.5 : 1.2),
+              ),
+              child: Column(
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [
+                  Semantics(
+                    button: true,
+                    expanded: open,
+                    label: '$title, $summary',
+                    child: InkWell(
+                      borderRadius: BorderRadius.circular(14),
+                      onTap: () =>
+                          setSheet(() => openSection = open ? '' : id),
+                      child: Padding(
+                        padding: const EdgeInsets.symmetric(
+                            horizontal: 13, vertical: 13),
+                        child: Row(
+                          children: [
+                            Icon(icon, size: 18, color: GoYo.tealDark),
+                            const SizedBox(width: 10),
+                            Text(title,
+                                style: TextStyle(
+                                    fontSize: 13.5,
+                                    fontWeight: FontWeight.w800,
+                                    color: GoYo.ink)),
+                            const Spacer(),
+                            Flexible(
+                              child: Text(
+                                summary,
+                                textAlign: TextAlign.right,
+                                maxLines: 1,
+                                overflow: TextOverflow.ellipsis,
+                                style: TextStyle(
+                                    fontSize: 12.5,
+                                    fontWeight: FontWeight.w600,
+                                    color: GoYo.textMuted),
+                              ),
+                            ),
+                            const SizedBox(width: 4),
+                            AnimatedRotation(
+                              turns: open ? 0.5 : 0,
+                              duration: const Duration(milliseconds: 180),
+                              child: Icon(Icons.expand_more_rounded,
+                                  size: 20, color: GoYo.textMuted),
+                            ),
+                          ],
+                        ),
+                      ),
+                    ),
+                  ),
+                  AnimatedCrossFade(
+                    firstChild: const SizedBox(width: double.infinity),
+                    secondChild: Padding(
+                      padding: const EdgeInsets.fromLTRB(13, 0, 13, 14),
+                      child: SizedBox(width: double.infinity, child: child),
+                    ),
+                    crossFadeState: open
+                        ? CrossFadeState.showSecond
+                        : CrossFadeState.showFirst,
+                    duration: const Duration(milliseconds: 180),
+                    sizeCurve: Curves.easeOut,
+                  ),
+                ],
+              ),
+            );
+          }
+
+          String labelFor(String v, Map<String, String> labels) =>
+              labels[v] ?? v;
+          const habitLabels = {
+            'any': 'Open to all',
+            'user': 'Uses',
+            'non': "Doesn't",
+          };
 
           // A 3-way "Open to all / Uses / Doesn't" habit selector.
           Widget habit(String current, void Function(String) onPick) => Wrap(
@@ -2392,24 +2479,10 @@ class _DiscoverViewState extends State<_DiscoverView> {
             }
           }
 
-          return SafeArea(
-            child: ConstrainedBox(
-              constraints: BoxConstraints(
-                  maxHeight: MediaQuery.of(ctx).size.height * 0.85),
-              child: SingleChildScrollView(
-                padding: const EdgeInsets.fromLTRB(24, 18, 24, 24),
-                child: Column(
-                  mainAxisSize: MainAxisSize.min,
-                  crossAxisAlignment: CrossAxisAlignment.start,
-                  children: [
-                    Text('Discovery filters',
-                        style: GoogleFonts.inter(
-                            fontSize: 17,
-                            fontWeight: FontWeight.w800,
-                            color: GoYo.ink)),
-
-                    // ── My neighbourhood ──────────────────────────────────
-                    head('My neighbourhood'),
+          final neighbourhoodBody = Column(
+            mainAxisSize: MainAxisSize.min,
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: [
                     Container(
                       padding: const EdgeInsets.symmetric(
                           horizontal: 12, vertical: 10),
@@ -2498,30 +2571,65 @@ class _DiscoverViewState extends State<_DiscoverView> {
                               ),
                       ),
                     ),
+            ],
+          );
 
-                    // ── Distance ─────────────────────────────────────────
-                    head('Distance · ${radius.round()} km'),
-                    Slider(
-                      value: radius,
-                      min: 5,
-                      max: 500,
-                      activeColor: GoYo.tealDark,
-                      onChanged: (v) => setSheet(() => radius = v),
-                    ),
+          final distanceBody = Column(
+            mainAxisSize: MainAxisSize.min,
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: [
+              Slider(
+                value: radius,
+                min: 5,
+                max: 500,
+                activeColor: GoYo.tealDark,
+                label: '${radius.round()} km',
+                divisions: 99,
+                onChanged: (v) => setSheet(() => radius = v),
+              ),
+              Row(
+                mainAxisAlignment: MainAxisAlignment.spaceBetween,
+                children: [
+                  Text('5 km',
+                      style:
+                          TextStyle(fontSize: 11.5, color: GoYo.textMuted)),
+                  Text('500 km',
+                      style:
+                          TextStyle(fontSize: 11.5, color: GoYo.textMuted)),
+                ],
+              ),
+            ],
+          );
 
-                    // ── Age ──────────────────────────────────────────────
-                    head('Age · ${ages.start.round()}–${ages.end.round()}'),
-                    RangeSlider(
-                      values: ages,
-                      min: 18,
-                      max: 100,
-                      activeColor: GoYo.tealDark,
-                      onChanged: (v) => setSheet(() => ages = v),
-                    ),
+          final ageBody = Column(
+            mainAxisSize: MainAxisSize.min,
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: [
+              RangeSlider(
+                values: ages,
+                min: 18,
+                max: 100,
+                divisions: 82,
+                activeColor: GoYo.tealDark,
+                labels: RangeLabels(
+                    '${ages.start.round()}', '${ages.end.round()}'),
+                onChanged: (v) => setSheet(() => ages = v),
+              ),
+              Row(
+                mainAxisAlignment: MainAxisAlignment.spaceBetween,
+                children: [
+                  Text('18',
+                      style:
+                          TextStyle(fontSize: 11.5, color: GoYo.textMuted)),
+                  Text('100+',
+                      style:
+                          TextStyle(fontSize: 11.5, color: GoYo.textMuted)),
+                ],
+              ),
+            ],
+          );
 
-                    // ── Gender ───────────────────────────────────────────
-                    head('Show me'),
-                    Wrap(
+          final genderBody = Wrap(
                       spacing: 8,
                       children: [
                         for (final g in ['any', 'male', 'female', 'other'])
@@ -2540,10 +2648,12 @@ class _DiscoverViewState extends State<_DiscoverView> {
                             onSelected: (_) => setSheet(() => gender = g),
                           ),
                       ],
-                    ),
+          );
 
-                    // ── Ethnicity ────────────────────────────────────────
-                    head('Ethnicity'),
+          final ethnicityBody = Column(
+            mainAxisSize: MainAxisSize.min,
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: [
                     Wrap(
                       spacing: 8,
                       runSpacing: 8,
@@ -2580,42 +2690,157 @@ class _DiscoverViewState extends State<_DiscoverView> {
                             fontSize: 11.5, color: GoYo.textMuted),
                       ),
                     ),
+            ],
+          );
 
-                    // ── Smoking / Drinking ───────────────────────────────
-                    head('Smoking'),
-                    habit(smoking, (v) => setSheet(() => smoking = v)),
-                    head('Drinking'),
-                    habit(drinking, (v) => setSheet(() => drinking = v)),
+          final anyFilterSet = fromLat != null ||
+              radius != 100 ||
+              ages.start != 18 ||
+              ages.end != 100 ||
+              gender != 'any' ||
+              ethnicities.isNotEmpty ||
+              smoking != 'any' ||
+              drinking != 'any';
 
-                    const SizedBox(height: 20),
-                    SizedBox(
-                      width: double.infinity,
-                      child: FilledButton(
-                        style: FilledButton.styleFrom(
-                            backgroundColor: GoYo.teal,
-                            foregroundColor: GoYo.navy,
-                            padding:
-                                const EdgeInsets.symmetric(vertical: 13),
-                            shape: RoundedRectangleBorder(
-                                borderRadius: BorderRadius.circular(14))),
-                        onPressed: () {
-                          _radiusKm = radius;
-                          _ageRange = ages;
-                          _gender = gender;
-                          _fromLat = fromLat;
-                          _fromLon = fromLon;
-                          _fromLabel = fromLabel;
-                          _ethnicities = ethnicities;
-                          _smokingPref = smoking;
-                          _drinkingPref = drinking;
-                          Navigator.pop(ctx, true);
-                        },
-                        child: const Text('Apply filters',
-                            style: TextStyle(fontWeight: FontWeight.w800)),
+          return SafeArea(
+            child: ConstrainedBox(
+              constraints: BoxConstraints(
+                  maxHeight: MediaQuery.of(ctx).size.height * 0.85),
+              child: Column(
+                mainAxisSize: MainAxisSize.min,
+                children: [
+                  // Grab handle + title + reset stay put while the list scrolls.
+                  Padding(
+                    padding: const EdgeInsets.fromLTRB(24, 12, 16, 4),
+                    child: Row(
+                      children: [
+                        Text('Discovery filters',
+                            style: GoogleFonts.inter(
+                                fontSize: 17,
+                                fontWeight: FontWeight.w800,
+                                color: GoYo.ink)),
+                        const Spacer(),
+                        if (anyFilterSet)
+                          TextButton(
+                            onPressed: () => setSheet(() {
+                              radius = 100;
+                              ages = const RangeValues(18, 100);
+                              gender = 'any';
+                              fromLat = null;
+                              fromLon = null;
+                              fromLabel = 'My home area';
+                              ethnicities.clear();
+                              smoking = 'any';
+                              drinking = 'any';
+                            }),
+                            child: Text('Reset all',
+                                style: TextStyle(
+                                    fontSize: 12.5,
+                                    fontWeight: FontWeight.w700,
+                                    color: GoYo.tealDark)),
+                          ),
+                      ],
+                    ),
+                  ),
+                  Flexible(
+                    child: SingleChildScrollView(
+                      padding: const EdgeInsets.fromLTRB(20, 6, 20, 8),
+                      child: Column(
+                        mainAxisSize: MainAxisSize.min,
+                        children: [
+                          section(
+                            id: 'area',
+                            icon: Icons.place_rounded,
+                            title: 'Neighbourhood',
+                            summary: fromLabel,
+                            child: neighbourhoodBody,
+                          ),
+                          section(
+                            id: 'distance',
+                            icon: Icons.social_distance_rounded,
+                            title: 'Distance',
+                            summary: 'Within ${radius.round()} km',
+                            child: distanceBody,
+                          ),
+                          section(
+                            id: 'age',
+                            icon: Icons.cake_rounded,
+                            title: 'Age',
+                            summary:
+                                '${ages.start.round()}–${ages.end.round()}',
+                            child: ageBody,
+                          ),
+                          section(
+                            id: 'gender',
+                            icon: Icons.wc_rounded,
+                            title: 'Show me',
+                            summary: gender == 'any'
+                                ? 'Everyone'
+                                : gender[0].toUpperCase() +
+                                    gender.substring(1),
+                            child: genderBody,
+                          ),
+                          section(
+                            id: 'ethnicity',
+                            icon: Icons.diversity_3_rounded,
+                            title: 'Ethnicity',
+                            summary: ethnicities.isEmpty
+                                ? 'Open to all'
+                                : '${ethnicities.length} selected',
+                            child: ethnicityBody,
+                          ),
+                          section(
+                            id: 'smoking',
+                            icon: Icons.smoking_rooms_rounded,
+                            title: 'Smoking',
+                            summary: labelFor(smoking, habitLabels),
+                            child: habit(
+                                smoking, (v) => setSheet(() => smoking = v)),
+                          ),
+                          section(
+                            id: 'drinking',
+                            icon: Icons.local_bar_rounded,
+                            title: 'Drinking',
+                            summary: labelFor(drinking, habitLabels),
+                            child: habit(drinking,
+                                (v) => setSheet(() => drinking = v)),
+                          ),
+                        ],
                       ),
                     ),
-                  ],
-                ),
+                  ),
+                  // Apply is pinned so it's reachable without scrolling back.
+                  Container(
+                    width: double.infinity,
+                    padding: const EdgeInsets.fromLTRB(20, 12, 20, 16),
+                    decoration: BoxDecoration(
+                      color: GoYo.card,
+                      border: Border(top: BorderSide(color: GoYo.line)),
+                    ),
+                    child: FilledButton(
+                      style: FilledButton.styleFrom(
+                          backgroundColor: GoYo.teal,
+                          foregroundColor: GoYo.navy,
+                          padding: const EdgeInsets.symmetric(vertical: 14),
+                          shape: RoundedRectangleBorder(
+                              borderRadius: BorderRadius.circular(14))),
+                      onPressed: () {
+                        _radiusKm = radius;
+                        _ageRange = ages;
+                        _gender = gender;
+                        _fromLat = fromLat;
+                        _fromLon = fromLon;
+                        _fromLabel = fromLabel;
+                        _ethnicities = ethnicities;
+                        _smokingPref = smoking;
+                        _drinkingPref = drinking;
+                        Navigator.pop(ctx, true);
+                      },
+                      child: const Text('Apply filters',
+                          style: TextStyle(fontWeight: FontWeight.w800)),
+                    ),
+                  ),
+                ],
               ),
             ),
           );
