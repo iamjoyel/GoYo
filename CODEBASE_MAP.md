@@ -134,7 +134,7 @@ Pages (root of `lib/`):
 |---|---|---|
 | `main.dart` | 614 | App entry, `GoYoApp`, `MainScreen` with `IndexedStack` tabs + custom `_LiquidGlassNavBar` |
 | `home_page.dart` | 1638 | Home feed: highlights (place-linked), upcoming-trip card, top destinations (auto/manual) |
-| `explore_page.dart` | 1931 | Map explore (flutter_map, full-colour OSM tiles in both themes), token-prefix search + category chips + **min-rating filter** (tune icon in search bar) |
+| `explore_page.dart` | ~2000 | Map explore (flutter_map, full-colour OSM tiles in both themes), token-prefix search + category chips + **min-rating filter** (tune icon in search bar). The recenter button takes a **live GPS fix on demand** (`_goToMyLocation`) and draws a "you are here" puck — the user's profile photo in a teal ring (`_MyLocationPuck`) over a real-metre accuracy halo (`CircleLayer`, `useRadiusInMeter`). Long-press it for the old fit-all-spots behaviour (`_fitAllSpots`). No background location polling. |
 | `connect_page.dart` | 3782 | Traveller matching: discover/swipe, intros, matches, chats (largest file) |
 | `saved_page.dart` | 3340 | Itinerary tab + saved-places grid: day timeline with drag-reorder, per-spot strikethrough (only user-marked visits), travel badges for every leg (incl. leave-base + return), Save/Edit/Full action row |
 | `itinerary_wizard.dart` | 1988 | 8-question builder; Q8 spot picker has a **"Random places"** card (`autoPickSpots`) — on generate, fills ~3 spots/day with best-rated places from the whole map (incl. unsaved) via `_bestRandomPicks` |

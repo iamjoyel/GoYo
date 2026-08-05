@@ -124,6 +124,12 @@ class _ExplorePageState extends State<ExplorePage>
   List<CategoryModel> _categories = [];
   CategoryModel? _selectedCategory;
   String _currentUserEmail = "";
+  // Live location shown on the map ("you are here"). Null until the recenter
+  // button is pressed — we never poll GPS in the background just to draw a dot.
+  LatLng? _myLocation;
+  double? _myAccuracyM;
+  bool _locating = false;
+  String _profileImageUrl = '';
   final Set<int> _savedPlaceIds = {};
   // This user's own submitted ratings (place_id -> stars).
   final Map<int, double> _userRatings = {};
@@ -326,9 +332,14 @@ class _ExplorePageState extends State<ExplorePage>
     try {
       final prefs = await SharedPreferences.getInstance();
       final email = prefs.getString('user_email') ?? '';
+      // Avatar for the "you are here" puck. Stored relative for local uploads,
+      // absolute for provider photos — same resolution as the nav bar.
+      var avatar = prefs.getString('profile_image_url') ?? '';
+      if (avatar.startsWith('/')) avatar = '${ApiConfig.baseUrl}$avatar';
       if (!mounted) return;
       setState(() {
         _currentUserEmail = email;
+        _profileImageUrl = avatar;
       });
       _fetchSavedPlaces();
       _fetchUserRatings();
@@ -469,7 +480,57 @@ class _ExplorePageState extends State<ExplorePage>
     );
   }
 
-  void _recenterMap() {
+  /// Recenter button: take a fresh GPS fix, drop the "you are here" puck and
+  /// fly the camera to it. The fix is only taken on demand — nothing tracks
+  /// the user in the background.
+  Future<void> _goToMyLocation() async {
+    if (_locating) return;
+    setState(() => _locating = true);
+    try {
+      if (!await Geolocator.isLocationServiceEnabled()) {
+        _showSnack('Turn on location services to see where you are');
+        return;
+      }
+      var permission = await Geolocator.checkPermission();
+      if (permission == LocationPermission.denied) {
+        permission = await Geolocator.requestPermission();
+      }
+      if (permission == LocationPermission.denied) {
+        _showSnack('Location permission is needed to show your position');
+        return;
+      }
+      if (permission == LocationPermission.deniedForever) {
+        _showSnack('Location is blocked for GoYo — enable it in Settings');
+        return;
+      }
+      final pos = await Geolocator.getCurrentPosition(
+        locationSettings: const LocationSettings(
+          accuracy: LocationAccuracy.high,
+          timeLimit: Duration(seconds: 15),
+        ),
+      );
+      if (!mounted) return;
+      final here = LatLng(pos.latitude, pos.longitude);
+      setState(() {
+        _myLocation = here;
+        _myAccuracyM = pos.accuracy;
+      });
+      _mapController.move(here, 16.0);
+      // Panning to the user shouldn't leave the sheet covering them.
+      if (_sheetController.isAttached && _sheetController.size > 0.22) {
+        _sheetController.animateTo(0.2,
+            duration: const Duration(milliseconds: 300), curve: Curves.easeOut);
+      }
+    } catch (_) {
+      _showSnack('Could not get a GPS fix — try again outdoors');
+    } finally {
+      if (mounted) setState(() => _locating = false);
+    }
+  }
+
+  /// The old recenter behaviour — fit every matching spot in view. Still
+  /// reachable by long-pressing the recenter button.
+  void _fitAllSpots() {
     final matches = _places.where(_matchesFilters).toList();
     final targets = matches.isNotEmpty ? matches : _places;
     if (targets.isEmpty) {
@@ -1348,6 +1409,34 @@ class _ExplorePageState extends State<ExplorePage>
                   );
                 }).toList(),
               ),
+              // "You are here" — drawn last so it sits above every spot pin.
+              if (_myLocation != null) ...[
+                // GPS accuracy halo. Clamped so a poor fix doesn't fill the
+                // screen and a perfect one is still visible.
+                CircleLayer(
+                  circles: [
+                    CircleMarker(
+                      point: _myLocation!,
+                      radius: (_myAccuracyM ?? 30).clamp(15.0, 250.0),
+                      useRadiusInMeter: true,
+                      color: GoYo.teal.withValues(alpha: 0.16),
+                      borderColor: GoYo.tealDark.withValues(alpha: 0.45),
+                      borderStrokeWidth: 1.5,
+                    ),
+                  ],
+                ),
+                MarkerLayer(
+                  markers: [
+                    Marker(
+                      point: _myLocation!,
+                      width: 58,
+                      height: 58,
+                      alignment: Alignment.center,
+                      child: _MyLocationPuck(imageUrl: _profileImageUrl),
+                    ),
+                  ],
+                ),
+              ],
             ],
           ),
 
@@ -1377,7 +1466,16 @@ class _ExplorePageState extends State<ExplorePage>
             top: 160,
             child: Column(
               children: [
-                _mapButton(Icons.my_location_rounded, 'Recenter', _recenterMap),
+                _mapButton(
+                  _myLocation == null
+                      ? Icons.my_location_rounded
+                      : Icons.gps_fixed_rounded,
+                  'My location  ·  hold to fit all spots',
+                  _goToMyLocation,
+                  onLongPress: _fitAllSpots,
+                  busy: _locating,
+                  active: _myLocation != null,
+                ),
                 const SizedBox(height: 10),
                 _mapButton(Icons.add_rounded, 'Zoom in', () => _zoom(1)),
                 const SizedBox(height: 10),
@@ -1981,26 +2079,48 @@ class _ExplorePageState extends State<ExplorePage>
     );
   }
 
-  Widget _mapButton(IconData icon, String tooltip, VoidCallback onTap) {
+  Widget _mapButton(
+    IconData icon,
+    String tooltip,
+    VoidCallback onTap, {
+    VoidCallback? onLongPress,
+    bool busy = false,
+    bool active = false,
+  }) {
     return Tooltip(
       message: tooltip,
-      child: GestureDetector(
-        onTap: onTap,
-        child: Container(
-          width: 44,
-          height: 44,
-          decoration: BoxDecoration(
-            color: GoYo.card,
-            borderRadius: BorderRadius.circular(14),
-            boxShadow: [
-              BoxShadow(
-                color: GoYo.navy.withValues(alpha: 0.14),
-                blurRadius: 12,
-                offset: const Offset(0, 4),
-              ),
-            ],
+      child: Semantics(
+        button: true,
+        label: tooltip,
+        child: GestureDetector(
+          onTap: busy ? null : onTap,
+          onLongPress: onLongPress,
+          child: Container(
+            width: 44,
+            height: 44,
+            decoration: BoxDecoration(
+              color: GoYo.card,
+              borderRadius: BorderRadius.circular(14),
+              boxShadow: [
+                BoxShadow(
+                  color: GoYo.navy.withValues(alpha: 0.14),
+                  blurRadius: 12,
+                  offset: const Offset(0, 4),
+                ),
+              ],
+            ),
+            child: busy
+                ? Center(
+                    child: SizedBox(
+                      width: 18,
+                      height: 18,
+                      child: CircularProgressIndicator(
+                          strokeWidth: 2.2, color: GoYo.tealDark),
+                    ),
+                  )
+                : Icon(icon,
+                    color: active ? GoYo.tealDark : GoYo.ink, size: 21),
           ),
-          child: Icon(icon, color: GoYo.ink, size: 21),
         ),
       ),
     );
@@ -2199,6 +2319,56 @@ class _ExplorePageState extends State<ExplorePage>
       ),
     );
   }
+}
+
+/// "You are here" puck: the traveller's profile photo in a teal-ringed circle,
+/// sitting on the map at their live position. Falls back to a person glyph
+/// when there's no avatar (guests, or an account with no photo yet).
+class _MyLocationPuck extends StatelessWidget {
+  final String imageUrl;
+
+  const _MyLocationPuck({required this.imageUrl});
+
+  @override
+  Widget build(BuildContext context) {
+    return Center(
+      child: Container(
+        width: 46,
+        height: 46,
+        decoration: BoxDecoration(
+          shape: BoxShape.circle,
+          color: GoYo.tealDark,
+          // White collar lifts the puck off busy map tiles.
+          border: Border.all(color: Colors.white, width: 3),
+          boxShadow: [
+            BoxShadow(
+              color: GoYo.navy.withValues(alpha: 0.35),
+              blurRadius: 10,
+              offset: const Offset(0, 3),
+            ),
+          ],
+        ),
+        child: ClipOval(
+          child: imageUrl.isEmpty
+              ? _fallback()
+              : Image.network(
+                  imageUrl,
+                  fit: BoxFit.cover,
+                  width: 40,
+                  height: 40,
+                  errorBuilder: (_, _, _) => _fallback(),
+                  loadingBuilder: (context, child, progress) =>
+                      progress == null ? child : _fallback(),
+                ),
+        ),
+      ),
+    );
+  }
+
+  Widget _fallback() => Container(
+        color: GoYo.tealDark,
+        child: const Icon(Icons.person_rounded, color: Colors.white, size: 24),
+      );
 }
 
 /// Modern map pin.
