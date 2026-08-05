@@ -2,6 +2,7 @@ import 'dart:async';
 import 'dart:convert';
 
 import 'package:flutter/foundation.dart';
+import 'package:shared_preferences/shared_preferences.dart';
 import 'package:web_socket_channel/web_socket_channel.dart';
 
 import '../api_config.dart';
@@ -40,7 +41,7 @@ class ConnectService {
     _open();
   }
 
-  void _open() {
+  Future<void> _open() async {
     final email = _email;
     if (email == null) return;
     final base = ApiConfig.baseUrl
@@ -50,6 +51,13 @@ class ConnectService {
       final channel =
           WebSocketChannel.connect(Uri.parse('$base/ws/connect/$email'));
       _channel = channel;
+      // The server accepts the handshake but delivers nothing until this
+      // frame proves the session — otherwise anyone could subscribe to this
+      // channel and read the messages as they arrive. Sent as a frame rather
+      // than a ?token= so it never lands in server access logs.
+      final prefs = await SharedPreferences.getInstance();
+      final token = prefs.getString('session_token') ?? '';
+      channel.sink.add(jsonEncode({'type': 'auth', 'token': token}));
       channel.stream.listen(
         (raw) {
           try {

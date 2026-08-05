@@ -10,6 +10,7 @@ from sqlalchemy import create_engine, Column, Integer, String, Boolean, Float, U
 from sqlalchemy.ext.declarative import declarative_base
 from sqlalchemy.orm import sessionmaker, Session, relationship
 from typing import List, Optional
+import asyncio
 import base64
 import bcrypt
 import hashlib
@@ -5935,8 +5936,11 @@ class _ConnectWSManager:
     def __init__(self):
         self._sockets: dict = {}
 
-    async def register(self, email: str, ws: WebSocket):
-        await ws.accept()
+    async def register(self, email: str, ws: WebSocket, accept: bool = True):
+        """Track a live socket. `accept=False` when the caller already
+        accepted the handshake in order to authenticate it first."""
+        if accept:
+            await ws.accept()
         self._sockets.setdefault(email, []).append(ws)
 
     def unregister(self, email: str, ws: WebSocket):
@@ -5966,14 +5970,50 @@ class _ConnectWSManager:
 
 _connect_ws = _ConnectWSManager()
 
+WS_AUTH_TIMEOUT_S = 10
+
 @app.websocket("/ws/connect/{email}")
 async def connect_websocket(websocket: WebSocket, email: str):
-    await _connect_ws.register(email, websocket)
+    """Live push channel: match alerts and incoming chat messages.
+
+    Authenticated by a first frame, NOT a query parameter — a `?token=` would
+    be written into uvicorn/Caddy access logs on every reconnect. WebSocket
+    handshakes also skip BaseHTTPMiddleware entirely, so OwnershipGuard never
+    sees this route: without the check below, anyone could subscribe to
+    someone else's channel and read their messages as they arrive.
+
+    The socket is accepted (the handshake must complete before frames can be
+    exchanged) but is NOT registered for delivery until the token checks out.
+    """
+    await websocket.accept()
+    claimed = (email or "").strip().lower()
+    try:
+        raw = await asyncio.wait_for(websocket.receive_text(),
+                                     timeout=WS_AUTH_TIMEOUT_S)
+        token = ""
+        try:
+            payload = pyjson.loads(raw)
+            if isinstance(payload, dict):
+                token = str(payload.get("token") or "")
+        except ValueError:
+            token = raw.strip()          # tolerate a bare token frame
+        if (decode_session_token(token) or "").strip().lower() != claimed \
+                or not claimed:
+            await websocket.close(code=1008)   # policy violation
+            return
+    except (asyncio.TimeoutError, WebSocketDisconnect, RuntimeError):
+        try:
+            await websocket.close(code=1008)
+        except RuntimeError:
+            pass
+        return
+
+    await _connect_ws.register(claimed, websocket, accept=False)
     try:
         while True:
             await websocket.receive_text()  # client pings; content ignored
     except WebSocketDisconnect:
-        _connect_ws.unregister(email, websocket)
+        _connect_ws.unregister(claimed, websocket)
 
 def backfill_coin_economy():
     """Startup reconciliation for the vault+wallet economy:
