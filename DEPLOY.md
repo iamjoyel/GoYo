@@ -84,8 +84,23 @@ Expect a JSON array over HTTPS.
 ---
 
 ## Updating later
+
+The image is built by GitHub Actions, **not on the server** — the free-tier VM
+can't build it (see below). Deploy is a pull:
 ```
-cd GoYo && git pull && docker compose up -d --build
+cd GoYo && git pull && docker compose pull && docker compose up -d
+```
+That takes ~50 s at load ~1. Building on the box took 30+ minutes at load 23.
+
+Pushing to `main` publishes `ghcr.io/iamjoyel/goyo-backend:latest`
+(`publish-backend.yml`) for **amd64 and arm64**. Check it finished before
+deploying:
+```
+gh run list --workflow=publish-backend.yml --limit 1
+```
+To build locally during development instead:
+```
+docker compose -f docker-compose.yml -f docker-compose.build.yml up -d --build
 ```
 Back up `backend/.env` before editing it (`cp backend/.env backend/.env.bak.$(date +%s)`).
 
@@ -126,13 +141,81 @@ load average past 20, time out BuildKit sessions
 
 Check swap survived a reboot with `swapon --show` (expect `/swapfile 2G`).
 
-**Next structural step — stop building on the VM.** `.github/workflows/cd.yml`
-already publishes `ghcr.io/<owner>/goyo-backend`. Point `docker-compose.yml` at
-that published image instead of `build: ./backend`, and deploying becomes
-`docker compose pull && docker compose up -d` — seconds, and almost no CPU,
-because the compile happens on GitHub's runners. Bigger win still: Oracle's
-Always-Free **Ampere A1** shape gives 4 ARM cores and 24 GB RAM for the same
-$0, versus the 956 MB here.
+**Done (2026-08-05):** the build moved to CI — see "Updating later" above.
+
+---
+
+## Moving to Ampere A1 (4 cores / 24 GB, still $0)
+
+The current shape has 956 MB. Oracle's Always Free tier also includes
+**VM.Standard.A1.Flex** — up to 4 ARM cores and 24 GB RAM, no payment method
+required. Everything on our side is already ARM-ready:
+
+| Piece | arm64 |
+|---|---|
+| `ghcr.io/iamjoyel/goyo-backend` | published for amd64 **and** arm64 |
+| `caddy:2` | official multi-arch image |
+| All 16 Python pins | every one ships an aarch64 or pure-python wheel |
+
+So the migration is just "stand up a new box and point DNS at it" — no code,
+image or compose changes.
+
+**Read this first.** A1 capacity on a card-less Always Free account is scarce;
+`Out of host capacity` on create is common and can persist for days,
+especially in `uk-london-1`. Retry at off-peak hours, or try another
+availability domain in the same region. Adding a payment method (upgrading to
+Pay As You Go, which keeps Always Free resources free) is what usually clears
+it — but that is explicitly not wanted here, so treat this as "retry until it
+lands" rather than a scheduled cutover. **Keep the old VM running until the new
+one serves traffic** — nothing here is destructive.
+
+### Steps
+
+1. **Create the instance** — Oracle Console → Compute → Instances → Create:
+   - Image **Ubuntu 22.04/24.04**, shape **VM.Standard.A1.Flex**, 4 OCPU / 24 GB
+   - Reuse the same SSH public key (`ssh-key-2026-07-26.key.pub`)
+   - Note the new public IP
+2. **Open the ports** — the new instance's VCN subnet Security List needs
+   ingress on TCP 80 and 443 (as in section 0), then on the box:
+   ```
+   sudo iptables -I INPUT -p tcp --dport 80 -j ACCEPT
+   sudo iptables -I INPUT -p tcp --dport 443 -j ACCEPT
+   sudo netfilter-persistent save
+   ```
+3. **Docker + code**
+   ```
+   curl -fsSL https://get.docker.com | sudo sh
+   sudo usermod -aG docker ubuntu && exit
+   ssh -i <key> ubuntu@<NEW_IP>
+   git clone https://github.com/iamjoyel/GoYo.git && cd GoYo
+   ```
+4. **Secrets** — copy `backend/.env` across (it is gitignored, so it does not
+   come with the clone). From your machine:
+   ```
+   scp -i <key> ubuntu@79.72.82.113:GoYo/backend/.env /tmp/goyo.env
+   scp -i <key> /tmp/goyo.env ubuntu@<NEW_IP>:GoYo/backend/.env
+   rm /tmp/goyo.env
+   ```
+   With 24 GB you can raise `WEB_CONCURRENCY` from 2 to 4.
+5. **Start it** — Docker pulls the arm64 variant automatically:
+   ```
+   docker compose pull && docker compose up -d
+   docker compose exec backend uname -m     # expect: aarch64
+   ```
+6. **Verify before switching DNS**, bypassing the domain:
+   ```
+   curl -k -H 'Host: api.goyonders.com' https://<NEW_IP>/api/app/categories
+   ```
+7. **Cut over** — Cloudflare → DNS → `api` A record → new IP, proxy still
+   **DNS only** (grey cloud) so Caddy can complete the ACME challenge. Watch
+   `docker compose logs -f caddy` for certificate issuance.
+8. **Confirm, then retire** — `curl https://api.goyonders.com/api/app/categories`,
+   sign in on the phone, then terminate the old instance. Swap is worth adding
+   on the new box too, though 24 GB makes it far less critical.
+
+Nothing else points at the IP: the app, admin panel and website all use
+`api.goyonders.com`, and state lives in Supabase and R2, so the server holds
+no data to migrate.
 
 **Do not pipe the deploy through `ssh 'bash -s' <<EOF`** — `bash -s` reads the
 script from stdin, which BuildKit needs for its own session, and the build
