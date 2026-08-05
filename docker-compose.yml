@@ -1,10 +1,18 @@
 # GoYo backend + Caddy (auto-HTTPS reverse proxy).
 # The backend is stateless — data lives in Supabase (Postgres) and Cloudflare
 # R2, secrets come from backend/.env — so there is nothing on the host to back
-# up. Bring it up with:  docker compose up -d --build
+# up.
+#
+# DEPLOY (on the server):   docker compose pull && docker compose up -d
+#
+# The image is built by GitHub Actions (publish-backend.yml) for amd64 AND
+# arm64 and pulled from ghcr — there is deliberately no `build:` here, because
+# the free-tier VM cannot build it reliably (see DEPLOY.md). To build locally
+# during development, add the override file:
+#   docker compose -f docker-compose.yml -f docker-compose.build.yml up -d --build
 services:
   backend:
-    build: ./backend
+    image: ghcr.io/iamjoyel/goyo-backend:latest
     env_file: ./backend/.env
     restart: unless-stopped
     expose:

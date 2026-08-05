@@ -59,26 +59,12 @@ jobs:
             admin-dashboard-dist.zip
             website-dist.zip
 
-  backend-image:
-    runs-on: ubuntu-latest
-    steps:
-      - uses: actions/checkout@v4
-      - uses: docker/login-action@v3
-        with:
-          registry: ghcr.io
-          username: ${{ github.actor }}
-          password: ${{ secrets.GITHUB_TOKEN }}
-      - name: Build and push image
-        working-directory: backend
-        run: |
-          IMAGE=ghcr.io/${{ github.repository_owner }}/goyo-backend
-          IMAGE=$(echo "$IMAGE" | tr '[:upper:]' '[:lower:]')
-          docker build -t "$IMAGE:${{ github.ref_name }}" -t "$IMAGE:latest" .
-          docker push "$IMAGE:${{ github.ref_name }}"
-          docker push "$IMAGE:latest"
+  # NOTE: the backend image is no longer built here. `publish-backend.yml`
+  # owns it — it builds amd64 + arm64 on every push to main and on `v*` tags,
+  # so there is one source of truth and the server never compiles anything.
 
   release:
-    needs: [android-apk, web-bundles, backend-image]
+    needs: [android-apk, web-bundles]
     runs-on: ubuntu-latest
     steps:
       - uses: actions/download-artifact@v4

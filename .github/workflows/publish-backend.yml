@@ -1,0 +1,78 @@
+name: Publish · Backend image
+
+# Builds the backend container on GitHub's runners and pushes it to the GitHub
+# Container Registry, so the server never compiles anything itself. The free-
+# tier VM (2 vCPU / 956 MB) cannot build this image reliably — see DEPLOY.md.
+#
+# Built for BOTH architectures:
+#   linux/amd64  — the current VM.Standard.E2.1.Micro
+#   linux/arm64  — Ampere A1, so moving there needs no image change at all
+# Every dependency ships an aarch64 wheel, so the ARM build installs from
+# wheels rather than compiling under emulation.
+#
+# Deploy afterwards with:  cd ~/GoYo && docker compose pull && docker compose up -d
+
+on:
+  push:
+    branches: [main]
+    tags: ['v*']
+    # Deliberately NO `paths:` filter. GitHub ANDs path filters with the
+    # branch/tag filters, so a `v*` tag whose commit didn't touch backend/
+    # would silently skip the release image. Layer caching makes a no-op
+    # rebuild take about a minute, which is the cheaper trade.
+  workflow_dispatch:               # manual "Run workflow" button
+
+permissions:
+  contents: read
+  packages: write
+
+jobs:
+  image:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      # Lowercase the owner — ghcr rejects uppercase in image names.
+      - name: Resolve image name
+        id: img
+        run: echo "name=ghcr.io/${GITHUB_REPOSITORY_OWNER,,}/goyo-backend" >> "$GITHUB_OUTPUT"
+
+      # QEMU lets the amd64 runner emit an arm64 image too.
+      - uses: docker/setup-qemu-action@v3
+      - uses: docker/setup-buildx-action@v3
+
+      - uses: docker/login-action@v3
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+
+      - name: Tags
+        id: meta
+        uses: docker/metadata-action@v5
+        with:
+          images: ${{ steps.img.outputs.name }}
+          tags: |
+            type=raw,value=latest,enable={{is_default_branch}}
+            type=sha,format=short
+            type=ref,event=tag
+
+      - name: Build and push (amd64 + arm64)
+        uses: docker/build-push-action@v6
+        with:
+          context: ./backend
+          platforms: linux/amd64,linux/arm64
+          push: true
+          tags: ${{ steps.meta.outputs.tags }}
+          labels: ${{ steps.meta.outputs.labels }}
+          # Layer cache on the runner keeps repeat builds to a couple of minutes.
+          cache-from: type=gha
+          cache-to: type=gha,mode=max
+
+      - name: Summary
+        run: |
+          echo "### Backend image published" >> "$GITHUB_STEP_SUMMARY"
+          echo '```' >> "$GITHUB_STEP_SUMMARY"
+          echo "${{ steps.meta.outputs.tags }}" >> "$GITHUB_STEP_SUMMARY"
+          echo '```' >> "$GITHUB_STEP_SUMMARY"
+          echo "Deploy: \`cd ~/GoYo && docker compose pull && docker compose up -d\`" >> "$GITHUB_STEP_SUMMARY"

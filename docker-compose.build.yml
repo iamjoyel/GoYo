@@ -1,0 +1,10 @@
+# Local-development override: build the backend image from source instead of
+# pulling the one GitHub Actions published.
+#
+#   docker compose -f docker-compose.yml -f docker-compose.build.yml up -d --build
+#
+# Do NOT use this on the free-tier VM — building the OpenCV stack there needs
+# more memory than it has and will thrash the box (see DEPLOY.md).
+services:
+  backend:
+    build: ./backend
