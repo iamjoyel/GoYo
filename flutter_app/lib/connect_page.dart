@@ -1592,7 +1592,7 @@ class _ProfileSetupFormState extends State<_ProfileSetupForm> {
                     : null),
           ),
           const SizedBox(height: 4),
-          Text('Main · face required',
+          Text('Main · must show you',
               style: TextStyle(
                   fontSize: 11,
                   fontWeight: FontWeight.w700,
