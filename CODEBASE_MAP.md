@@ -98,6 +98,17 @@ Everything lives in **one file**. Sections in order:
 
 **Route prefixes:** `/api/auth/*`, `/api/admin/*`, `/api/app/*`, `/api/connect/*`, `/ws/connect/{email}`.
 
+**Own-profile endpoints are token-gated (2026-08-05).** `require_self(request,
+email)` (near `admin_actor`) demands `Authorization: Bearer <session token>`
+whose subject matches the path email, and guards the three routes that expose
+or mutate a traveller's private data: `GET/PUT /api/connect/profile/{email}`
+and `POST /api/connect/profile/{email}/image`. Before this, the email in the
+URL was treated as identity — anyone could read someone's coordinates, phone
+and hidden fields, or overwrite their profile and photos. The app attaches the
+header via `AuthService.authHeaders()`; passkey sign-in restores a token saved
+as `goyo_passkey_token` when the passkey was registered. Other `/api/connect/*`
+and `/api/app/*` routes are still email-keyed and unguarded.
+
 **Sign-in / sign-up split (2026-08-02):** `/api/auth/google` and `/api/auth/apple`
 no longer auto-create accounts. They verify the provider token and return either
 `status:"ok"` (session token + user) or `status:"signup_required"` with a
