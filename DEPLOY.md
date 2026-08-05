@@ -145,6 +145,51 @@ Check swap survived a reboot with `swapon --show` (expect `/swapfile 2G`).
 
 ---
 
+## Making the repo private
+
+The plumbing is already in place (2026-08-05), so flipping visibility no longer
+breaks deploys.
+
+**Already done — the VM pulls over SSH with a read-only deploy key.**
+`~/.ssh/goyo_deploy` was generated *on the server* (the private half has never
+left it), registered on the repo as a **read-only** deploy key, and bound to
+`github.com` alone via `~/.ssh/config` with `IdentitiesOnly yes`. The remote is
+now `git@github.com:iamjoyel/GoYo.git`. Verified: `git pull` works, and
+`git push` is refused — a compromised server cannot rewrite your source. No
+account-wide credential (PAT) exists anywhere on the box.
+
+**The one thing to check after flipping: the container image.** The VM pulls
+`ghcr.io/iamjoyel/goyo-backend` anonymously because the package is public.
+Package visibility is separate from repo visibility, so it may stay public —
+in which case nothing breaks, but note the image contains `main.py`, so a
+public image undercuts a private repo. To make it genuinely private:
+
+1. GitHub → your profile → **Packages** → `goyo-backend` → Package settings →
+   **Change visibility** → Private.
+2. Create a token that can read it: Settings → Developer settings → **Personal
+   access tokens (classic)** → Generate → scope **`read:packages`** only.
+3. On the VM, log Docker in (paste the token at the prompt — never as an
+   argument, which `ps` would expose):
+   ```
+   ssh -i <key> ubuntu@79.72.82.113
+   read -s -p 'token: ' T && echo "$T" | docker login ghcr.io -u iamjoyel --password-stdin && unset T
+   ```
+4. Confirm a deploy still works: `cd ~/GoYo && docker compose pull && docker compose up -d`
+
+**Unaffected:** Cloudflare Pages (the admin dashboard) authorises through the
+GitHub App and works fine with private repos. GitHub Actions keeps working —
+private repos get 2,000 free minutes/month and these image builds run in about
+a minute thanks to layer caching, so it is not a constraint.
+
+**Worth being clear about what private does and does not buy.** It is a
+backstop against a *future* accidental secret commit; it is not a security
+control for the API. Every hole fixed on 2026-08-05 was reachable over HTTPS
+by anyone, with or without the source. Nothing sensitive is in the history
+today either — `backend/.env` was never committed and the real Supabase
+project ref appears in zero commits.
+
+---
+
 ## Moving to Ampere A1 (4 cores / 24 GB, still $0)
 
 The current shape has 956 MB. Oracle's Always Free tier also includes
