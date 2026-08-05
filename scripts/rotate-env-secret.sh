@@ -22,6 +22,20 @@ VM_KEY="${GOYO_VM_SSH_KEY:-$HOME/Downloads/ssh-key-2026-07-26.key}"
 REPO_ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 LOCAL_ENV="$REPO_ROOT/backend/.env"
 
+# Find a Python that actually runs. On Windows `python3` is usually the
+# Microsoft Store stub, which exists on PATH but exits with "Python was not
+# found" — so probe each candidate rather than trusting `command -v`.
+PY_BIN=""
+for cand in python3 python py; do
+  if command -v "$cand" >/dev/null 2>&1 && "$cand" -c 'import sys' >/dev/null 2>&1; then
+    PY_BIN="$cand"; break
+  fi
+done
+if [[ -z "$PY_BIN" ]]; then
+  echo "No working Python found (tried python3, python, py)." >&2
+  exit 1
+fi
+
 read -r -s -p "New value for $KEY (input hidden): " VALUE
 echo
 if [[ -z "$VALUE" ]]; then
@@ -32,7 +46,7 @@ fi
 # python does the edit so the value is never a shell argument (arguments are
 # visible in `ps` to any other user on the box).
 rewrite() {           # rewrite <path>
-  KEY="$KEY" VALUE="$VALUE" python3 - "$1" <<'PY'
+  KEY="$KEY" VALUE="$VALUE" "$PY_BIN" - "$1" <<'PY'
 import os, re, sys, pathlib
 p = pathlib.Path(sys.argv[1])
 key, value = os.environ["KEY"], os.environ["VALUE"]
