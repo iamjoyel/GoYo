@@ -86,7 +86,28 @@ ssh -i "$VM_KEY" "$VM_HOST" \
   'cd ~/GoYo && docker compose up -d 2>&1 | tail -2' </dev/null
 
 echo "health check:"
-code=$(curl -s -o /dev/null -w '%{http_code}' https://api.goyonders.com/api/app/categories)
+# `docker compose up -d` returns as soon as the container is STARTED, not when
+# uvicorn is serving — and this backend runs seed/migration code on import,
+# which takes a while on a small VM. Checking immediately reports a 502 that
+# clears itself, so poll for up to ~90s before calling it a failure.
+code=""
+for _ in $(seq 1 18); do
+  code=$(curl -s -o /dev/null -w '%{http_code}' --max-time 10 \
+         https://api.goyonders.com/api/app/categories || true)
+  [[ "$code" == "200" ]] && break
+  sleep 5
+done
 echo "  categories: HTTP $code"
-[[ "$code" == "200" ]] && echo "Done — now revoke the OLD credential at the provider." \
-                       || echo "API not healthy — investigate before revoking the old one." >&2
+if [[ "$code" == "200" ]]; then
+  cat <<'NEXT'
+Done. Before revoking the old credential, confirm mail actually sends —
+a bad key does NOT crash the backend, it silently logs codes instead:
+  ssh -i ~/Downloads/ssh-key-2026-07-26.key ubuntu@79.72.82.113 \
+    "cd ~/GoYo && docker compose logs backend --since 5m | grep -ci 'dev fallback\|resend rejected'"
+A count of 0 means the send went through.
+NEXT
+else
+  echo "API still unhealthy after 90s — do NOT revoke the old credential." >&2
+  echo "Check: ssh … 'cd ~/GoYo && docker compose logs backend --tail 40'" >&2
+  exit 1
+fi
