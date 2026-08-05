@@ -842,6 +842,29 @@ def admin_actor(request: Request) -> str:
     """The verified admin email stamped on request.state by AccessGuard."""
     return getattr(request.state, "admin_email", "admin")
 
+def bearer_email(request: Request) -> Optional[str]:
+    """The email proven by an `Authorization: Bearer <session token>` header,
+    or None when absent/invalid. Endpoints that return someone's private data
+    must check this rather than trusting an email in the path."""
+    authz = request.headers.get("authorization", "")
+    if not authz.lower().startswith("bearer "):
+        return None
+    return decode_session_token(authz[7:].strip())
+
+def require_self(request: Request, email: str) -> str:
+    """Verify the caller holds a session token for `email`, or 401.
+
+    Path emails are not proof of anything — anyone can type someone else's
+    address — so any endpoint exposing private fields (coordinates, phone
+    number, values the user chose to hide) has to demand the token."""
+    claimed = (email or "").strip().lower()
+    caller = (bearer_email(request) or "").strip().lower()
+    if not caller or caller != claimed:
+        raise HTTPException(
+            status_code=401,
+            detail="Sign in again to view this profile")
+    return claimed
+
 # Pydantic Schemas
 class UserSchema(BaseModel):
     id: int
@@ -5008,7 +5031,16 @@ class ConnectProfileSchema(BaseModel):
 MAX_INTERESTS = 8
 
 @app.get("/api/connect/profile/{email}")
-def get_connect_profile(email: str, db: Session = Depends(get_db)):
+def get_connect_profile(email: str, request: Request,
+                        db: Session = Depends(get_db)):
+    """Self view — the edit form's data.
+
+    This returns the OWNER projection: exact home coordinates, phone number,
+    last name and every field the user chose to hide from others. It is
+    therefore token-gated; without proof of the session it would let anyone
+    who knows an email address read all of that.
+    """
+    require_self(request, email)
     p = _get_profile_or_404(db, email)
     out = _public_profile(db, p, is_owner=True)
     # Self view: include the personal-information fields for the edit form.

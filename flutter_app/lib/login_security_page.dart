@@ -347,6 +347,13 @@ class _LoginSecurityPageState extends State<LoginSecurityPage> {
           await prefs.setBool('goyo_passkey_enabled', true);
           await prefs.setString('goyo_passkey_email', _userEmail);
           await prefs.setString('goyo_passkey_name', _userName);
+          // Keep a copy of the session token with the passkey: signing back in
+          // this way has to restore a real session, or token-gated endpoints
+          // (your own Connect profile) would refuse the request afterwards.
+          final token = prefs.getString('session_token') ?? '';
+          if (token.isNotEmpty) {
+            await prefs.setString('goyo_passkey_token', token);
+          }
           setState(() {
             _passkeyEnabled = true;
           });
@@ -383,6 +390,7 @@ class _LoginSecurityPageState extends State<LoginSecurityPage> {
       await prefs.remove('goyo_passkey_enabled');
       await prefs.remove('goyo_passkey_email');
       await prefs.remove('goyo_passkey_name');
+      await prefs.remove('goyo_passkey_token');
       setState(() {
         _passkeyEnabled = false;
       });

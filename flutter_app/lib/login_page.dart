@@ -196,6 +196,12 @@ class _LoginPageState extends State<LoginPage> {
 
       final prefs = await SharedPreferences.getInstance();
       await prefs.remove('profile_image_url');
+      // Restore the session token saved when the passkey was registered —
+      // without it, token-gated endpoints would reject this session.
+      final passkeyToken = prefs.getString('goyo_passkey_token') ?? '';
+      if (passkeyToken.isNotEmpty) {
+        await prefs.setString('session_token', passkeyToken);
+      }
       await prefs.setString('user_email', _passkeyEmail);
       await prefs.setString(
           'user_name', userName.isNotEmpty ? userName : _passkeyName);
@@ -221,6 +227,7 @@ class _LoginPageState extends State<LoginPage> {
     await prefs.remove('goyo_passkey_enabled');
     await prefs.remove('goyo_passkey_email');
     await prefs.remove('goyo_passkey_name');
+    await prefs.remove('goyo_passkey_token');
     if (mounted) setState(() => _hasPasskey = false);
   }
 

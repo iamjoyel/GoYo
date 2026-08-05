@@ -295,6 +295,15 @@ class AuthService {
     throw AuthException(detail);
   }
 
+  /// `Authorization: Bearer <session token>` for endpoints that verify the
+  /// session server-side, or an empty map when there is no token (the request
+  /// then gets whatever the server serves anonymously).
+  static Future<Map<String, String>> authHeaders() async {
+    final prefs = await SharedPreferences.getInstance();
+    final token = prefs.getString('session_token') ?? '';
+    return token.isEmpty ? {} : {'Authorization': 'Bearer $token'};
+  }
+
   /// Clears the Google session so the account picker shows next time.
   Future<void> signOut() async {
     try {

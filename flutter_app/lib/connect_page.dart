@@ -12,6 +12,7 @@ import 'package:shared_preferences/shared_preferences.dart';
 import 'api_config.dart';
 import 'app_theme.dart';
 import 'nearby_mesh_page.dart';
+import 'services/auth_service.dart';
 import 'services/connect_service.dart';
 
 /// Ethnicity options — shared by the profile editor and the discovery filter,
@@ -83,8 +84,11 @@ class _ConnectPageState extends State<ConnectPage> {
 
   Future<void> _fetchMyProfile() async {
     try {
+      // Owner view (coordinates, phone, hidden fields) — the server requires
+      // a session token for it, so an email in the URL proves nothing.
       final res = await http.get(
-          Uri.parse('${ApiConfig.baseUrl}/api/connect/profile/$_email'));
+          Uri.parse('${ApiConfig.baseUrl}/api/connect/profile/$_email'),
+          headers: await AuthService.authHeaders());
       if (res.statusCode == 200) {
         _profile = Map<String, dynamic>.from(jsonDecode(res.body));
       } else {
@@ -579,7 +583,8 @@ class _ProfileSetupFormState extends State<_ProfileSetupForm> {
   Future<void> _fetchLatest() async {
     try {
       final res = await http.get(
-          Uri.parse('${ApiConfig.baseUrl}/api/connect/profile/${widget.email}'));
+          Uri.parse('${ApiConfig.baseUrl}/api/connect/profile/${widget.email}'),
+          headers: await AuthService.authHeaders());
       if (res.statusCode == 200) {
         final e = Map<String, dynamic>.from(jsonDecode(res.body));
         if (!mounted) return;
