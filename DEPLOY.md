@@ -105,3 +105,35 @@ docker compose logs -f backend
 docker compose restart backend
 docker compose down          # stop everything
 ```
+
+---
+
+## VM capacity — why builds used to hang (2026-08-05)
+
+The instance is an Oracle Always-Free `VM.Standard.E2.1.Micro`: **2 burstable
+vCPU, 956 MB RAM**. Building the backend image (the OpenCV/FastAPI stack) needs
+more memory than that, and there was **no swap**, so a deploy would drive the
+load average past 20, time out BuildKit sessions
+(`session healthcheck failed fatally`) and eventually refuse SSH
+(`Connection timed out during banner exchange`). Fixed:
+
+| Change | Effect |
+|---|---|
+| 2 GB swapfile (`/swapfile`, in `/etc/fstab`) | build went from 30 min of thrashing → **~100 s** |
+| Removed the `lxd` snap (0 containers) + orphaned `core20`/`core22` | fewer refresh jobs, less RAM/disk |
+| `snap set system refresh.timer=sun,03:00-05:00` | was refreshing **4×/day at random times**, spiking CPU mid-deploy |
+| `docker builder prune -af` | reclaimed 1.9 GB of stale cache |
+
+Check swap survived a reboot with `swapon --show` (expect `/swapfile 2G`).
+
+**Next structural step — stop building on the VM.** `.github/workflows/cd.yml`
+already publishes `ghcr.io/<owner>/goyo-backend`. Point `docker-compose.yml` at
+that published image instead of `build: ./backend`, and deploying becomes
+`docker compose pull && docker compose up -d` — seconds, and almost no CPU,
+because the compile happens on GitHub's runners. Bigger win still: Oracle's
+Always-Free **Ampere A1** shape gives 4 ARM cores and 24 GB RAM for the same
+$0, versus the 956 MB here.
+
+**Do not pipe the deploy through `ssh 'bash -s' <<EOF`** — `bash -s` reads the
+script from stdin, which BuildKit needs for its own session, and the build
+fails with `no active session`. Pass the command as an ssh argument instead.
