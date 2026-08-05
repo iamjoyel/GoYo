@@ -51,6 +51,10 @@ class ConnectService {
       final channel =
           WebSocketChannel.connect(Uri.parse('$base/ws/connect/$email'));
       _channel = channel;
+      // MUST await ready: connect() returns before the socket is open, and a
+      // frame added first is dropped — the server then times out the auth
+      // handshake and closes, which showed up as a 5-second reconnect loop.
+      await channel.ready;
       // The server accepts the handshake but delivers nothing until this
       // frame proves the session — otherwise anyone could subscribe to this
       // channel and read the messages as they arrive. Sent as a frame rather
