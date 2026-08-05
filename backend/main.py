@@ -860,9 +860,11 @@ def require_self(request: Request, email: str) -> str:
     claimed = (email or "").strip().lower()
     caller = (bearer_email(request) or "").strip().lower()
     if not caller or caller != claimed:
+        # Deliberately the same message whether the token is missing, invalid
+        # or belongs to someone else — it should not confirm whose it is.
         raise HTTPException(
             status_code=401,
-            detail="Sign in again to view this profile")
+            detail="Please sign in again to continue")
     return claimed
 
 # Pydantic Schemas
@@ -5053,7 +5055,14 @@ def get_connect_profile(email: str, request: Request,
     return out
 
 @app.put("/api/connect/profile/{email}")
-def upsert_connect_profile(email: str, data: ConnectProfileSchema, db: Session = Depends(get_db)):
+def upsert_connect_profile(email: str, data: ConnectProfileSchema,
+                           request: Request, db: Session = Depends(get_db)):
+    """Create or update your own Connect profile.
+
+    Token-gated: the email in the path is not proof of anything, and without
+    this anyone could rewrite another traveller's bio, photos, visibility
+    flags and home location, or create a profile in their name."""
+    require_self(request, email)
     calculated_age = data.age
     if data.dob:
         calculated_age = _calculate_age(data.dob)
@@ -5153,7 +5162,13 @@ def upsert_connect_profile(email: str, data: ConnectProfileSchema, db: Session =
     return _public_profile(db, p, is_owner=True)
 
 @app.post("/api/connect/profile/{email}/image")
-def upload_connect_image(email: str, category: str, file: UploadFile = File(...), db: Session = Depends(get_db)):
+def upload_connect_image(email: str, category: str, request: Request,
+                         file: UploadFile = File(...),
+                         db: Session = Depends(get_db)):
+    """Replace one of your own Connect photos. Token-gated — otherwise anyone
+    could swap another traveller's pictures, and the replaced image is deleted
+    from storage, so it would be destructive as well."""
+    require_self(request, email)
     if category not in ("main", "profile", "traveler"):
         raise HTTPException(status_code=400, detail="category must be main, profile or traveler")
     p = _get_profile_or_404(db, email)

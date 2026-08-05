@@ -763,7 +763,10 @@ class _ProfileSetupFormState extends State<_ProfileSetupForm> {
     try {
       final res = await http.put(
         Uri.parse('${ApiConfig.baseUrl}/api/connect/profile/${widget.email}'),
-        headers: {'Content-Type': 'application/json'},
+        headers: {
+          'Content-Type': 'application/json',
+          ...await AuthService.authHeaders(),
+        },
         body: jsonEncode({
           'first_name': _firstName.text.trim(),
           'last_name': _lastName.text.trim(),
@@ -851,6 +854,9 @@ class _ProfileSetupFormState extends State<_ProfileSetupForm> {
         Uri.parse(
             '${ApiConfig.baseUrl}/api/connect/profile/${widget.email}/image?category=main'),
       );
+      // Replacing a photo is owner-only and deletes the old file, so the
+      // server requires the session token.
+      request.headers.addAll(await AuthService.authHeaders());
       final bytes = await file.readAsBytes();
       request.files.add(
           http.MultipartFile.fromBytes('file', bytes, filename: file.name));
