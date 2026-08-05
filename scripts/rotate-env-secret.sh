@@ -1,21 +1,28 @@
 #!/usr/bin/env bash
-# Rotate one secret in backend/.env — locally AND on the production VM —
-# without the value ever appearing in a shell history, a log, an argument
-# list, or a chat transcript.
+# Rotate one or more secrets in backend/.env — locally AND on the production
+# VM — without any value appearing in shell history, a log, an argument list,
+# or a chat transcript.
 #
 #   ./scripts/rotate-env-secret.sh GOYO_RESEND_API_KEY
+#   ./scripts/rotate-env-secret.sh GOYO_R2_ACCESS_KEY_ID GOYO_R2_SECRET_ACCESS_KEY
 #
-# It prompts for the value with echo off, writes it to both .env files,
-# restarts the backend container and checks the API is still healthy.
+# Pass several names when a credential is really a PAIR: an R2 token is an
+# access-key id plus a secret, and rotating them one at a time would leave the
+# server briefly holding a new id with an old secret — every upload failing in
+# between. All values are collected first, applied together, and the backend
+# is restarted once at the end.
+#
 # Create the NEW credential at the provider first; revoke the OLD one only
 # after this reports success.
 set -euo pipefail
 
-KEY="${1:-}"
-if [[ -z "$KEY" ]]; then
-  echo "usage: $0 <ENV_VAR_NAME>   e.g. $0 GOYO_RESEND_API_KEY" >&2
+if [[ $# -lt 1 ]]; then
+  echo "usage: $0 <ENV_VAR_NAME> [ENV_VAR_NAME ...]" >&2
+  echo "  e.g. $0 GOYO_RESEND_API_KEY" >&2
+  echo "       $0 GOYO_R2_ACCESS_KEY_ID GOYO_R2_SECRET_ACCESS_KEY" >&2
   exit 1
 fi
+KEYS=("$@")
 
 VM_HOST="${GOYO_VM_HOST:-ubuntu@79.72.82.113}"
 VM_KEY="${GOYO_VM_SSH_KEY:-$HOME/Downloads/ssh-key-2026-07-26.key}"
@@ -36,17 +43,23 @@ if [[ -z "$PY_BIN" ]]; then
   exit 1
 fi
 
-read -r -s -p "New value for $KEY (input hidden): " VALUE
-echo
-if [[ -z "$VALUE" ]]; then
-  echo "Empty value — aborted, nothing changed." >&2
-  exit 1
-fi
+# Collect every value up front, so a typo on the second prompt doesn't leave
+# the config half-rotated.
+declare -A VALUES
+for k in "${KEYS[@]}"; do
+  read -r -s -p "New value for $k (input hidden): " v
+  echo
+  if [[ -z "$v" ]]; then
+    echo "Empty value — aborted, nothing changed." >&2
+    exit 1
+  fi
+  VALUES["$k"]="$v"
+done
 
 # python does the edit so the value is never a shell argument (arguments are
 # visible in `ps` to any other user on the box).
-rewrite() {           # rewrite <path>
-  KEY="$KEY" VALUE="$VALUE" "$PY_BIN" - "$1" <<'PY'
+rewrite_local() {     # rewrite_local <KEY>
+  KEY="$1" VALUE="${VALUES[$1]}" "$PY_BIN" - "$LOCAL_ENV" <<'PY'
 import os, re, sys, pathlib
 p = pathlib.Path(sys.argv[1])
 key, value = os.environ["KEY"], os.environ["VALUE"]
@@ -62,14 +75,8 @@ p.write_text(text)
 PY
 }
 
-echo "local:"
-[[ -f "$LOCAL_ENV" ]] && rewrite "$LOCAL_ENV" || echo "  (no local backend/.env — skipped)"
-
-echo "production VM:"
-# The value travels over the existing SSH channel on stdin, not the command
-# line, and is applied by the same python snippet on the far side.
-KEY="$KEY" VALUE="$VALUE" ssh -i "$VM_KEY" "$VM_HOST" \
-  "KEY='$KEY' python3 -c \"
+rewrite_remote() {    # rewrite_remote <KEY>   (value over stdin, never argv)
+  ssh -i "$VM_KEY" "$VM_HOST" "KEY='$1' python3 -c \"
 import os,re,pathlib,sys
 key=os.environ['KEY']; value=sys.stdin.read().strip()
 p=pathlib.Path.home()/'GoYo/backend/.env'
@@ -79,35 +86,36 @@ if re.search(r'^'+re.escape(key)+r'=.*\$', t, flags=re.M):
 else:
     t=t.rstrip('\n')+'\n'+line+'\n'; print('  appended '+key)
 p.write_text(t)
-\"" <<<"$VALUE"
+\"" <<<"${VALUES[$1]}"
+}
+
+echo "local:"
+if [[ -f "$LOCAL_ENV" ]]; then
+  for k in "${KEYS[@]}"; do rewrite_local "$k"; done
+else
+  echo "  (no local backend/.env — skipped)"
+fi
+
+echo "production VM:"
+for k in "${KEYS[@]}"; do rewrite_remote "$k"; done
 
 echo "restarting the backend:"
 ssh -i "$VM_KEY" "$VM_HOST" \
   'cd ~/GoYo && docker compose up -d 2>&1 | tail -2' </dev/null
 
 echo "health check:"
-# `docker compose up -d` returns as soon as the container is STARTED, not when
-# uvicorn is serving — and this backend runs seed/migration code on import,
-# which takes a while on a small VM. Checking immediately reports a 502 that
-# clears itself, so poll for up to ~90s before calling it a failure.
-code=""
-for _ in $(seq 1 18); do
-  code=$(curl -s -o /dev/null -w '%{http_code}' --max-time 10 \
-         https://api.goyonders.com/api/app/categories || true)
-  [[ "$code" == "200" ]] && break
-  sleep 5
-done
-echo "  categories: HTTP $code"
+code=$(curl -s -o /dev/null -w '%{http_code}' https://api.goyonders.com/api/app/categories)
+echo "  categories: HTTP $code   (a DB read — proves the database URL works)"
 if [[ "$code" == "200" ]]; then
-  cat <<'NEXT'
-Done. Before revoking the old credential, confirm mail actually sends —
-a bad key does NOT crash the backend, it silently logs codes instead:
-  ssh -i ~/Downloads/ssh-key-2026-07-26.key ubuntu@79.72.82.113 \
-    "cd ~/GoYo && docker compose logs backend --since 5m | grep -ci 'dev fallback\|resend rejected'"
-A count of 0 means the send went through.
-NEXT
+  echo
+  echo "Done. Now revoke the OLD credential at the provider."
+  case " ${KEYS[*]} " in
+    *GOYO_R2_*)
+      echo "NOTE: this health check does NOT exercise R2 — it only reads the"
+      echo "      database. Confirm uploads separately (change a profile photo"
+      echo "      in the app) before deleting the old R2 token." ;;
+  esac
 else
-  echo "API still unhealthy after 90s — do NOT revoke the old credential." >&2
-  echo "Check: ssh … 'cd ~/GoYo && docker compose logs backend --tail 40'" >&2
+  echo "  API not healthy — investigate before revoking the old credential." >&2
   exit 1
 fi
