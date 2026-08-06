@@ -11,11 +11,15 @@
     <uses-permission android:name="android.permission.BLUETOOTH" android:maxSdkVersion="30" />
     <uses-permission android:name="android.permission.BLUETOOTH_ADMIN" android:maxSdkVersion="30" />
     <uses-feature android:name="android.hardware.bluetooth_le" android:required="false" />
+    <!-- No android:usesCleartextTraffic here: the shipped app talks only to
+         https://api.goyonders.com and https tile/geocode hosts, so plaintext
+         HTTP is disabled in release builds. Local development against
+         http://127.0.0.1:8000 still works — src/debug/AndroidManifest.xml
+         re-enables cleartext for debug builds only. -->
     <application
         android:label="GoYo"
         android:name="${applicationName}"
-        android:icon="@mipmap/ic_launcher"
-        android:usesCleartextTraffic="true">
+        android:icon="@mipmap/ic_launcher">
         <!-- MainActivity has NO launcher intent-filter; the two aliases below
              are the launcher entries. The app enables exactly one at runtime
              based on the SYSTEM theme (dark -> the black icon), which is the
