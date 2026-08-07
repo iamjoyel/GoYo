@@ -20,6 +20,9 @@ export default defineConfig({
         about: 'about.html',
         privacy: 'privacy.html',
         terms: 'terms.html',
+        // Play requires an account-deletion route reachable without the app;
+        // this URL is what the Data safety form points at.
+        'delete-account': 'delete-account.html',
       },
     },
   },

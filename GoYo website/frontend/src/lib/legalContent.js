@@ -218,4 +218,66 @@ export const termsOfService = {
   ],
 }
 
-export const legalDocs = { privacy: privacyPolicy, terms: termsOfService }
+// Google Play requires apps that let people create an account to publish a
+// deletion route reachable WITHOUT the app — someone who has uninstalled, lost
+// their phone, or cannot sign in must still be able to ask. The in-app path
+// (Profile → Account settings → Login and security → Delete account) satisfies
+// the in-app half; this page is the off-app half, and its URL is what goes in
+// the Play Console Data safety form.
+export const dataDeletion = {
+  id: 'delete-account',
+  title: 'Delete Your GoYo Account',
+  subtitle:
+    'You can ask us to delete your GoYo account and the personal data attached to it at any time. This page explains how to do it from inside the app, how to do it if you no longer have the app installed, exactly what is removed, and what we are required to keep and for how long.',
+  blocks: [
+    { type: 'section', text: '1. Deleting from inside the app' },
+    { type: 'p', text: 'This is the quickest route and needs no waiting on us.' },
+    { type: 'bullets', items: [
+      'Open GoYo and go to the Profile tab.',
+      'Tap “Account settings”.',
+      'Tap “Login and security”.',
+      'Tap “Delete account” and confirm. You can add a reason, but it is optional.',
+    ] },
+    { type: 'p', text: 'Your account is deactivated immediately: you are signed out, your Connect profile stops appearing to other travellers, and nobody can message you.' },
+
+    { type: 'section', text: '2. Deleting if you no longer have the app' },
+    { type: 'p', text: 'If you have uninstalled GoYo, lost access to your device, or cannot sign in, email us from the address on your GoYo account and we will process the request for you:' },
+    { type: 'bullets', items: [
+      'Send an email to ' + PRIVACY_EMAIL + ' with the subject “Delete my account”.',
+      'Send it from the email address you signed up with, so we can confirm the request is genuinely yours.',
+      'You do not need to give a reason.',
+    ] },
+    { type: 'p', text: 'We will confirm by email once the deletion has been actioned, normally within 30 days and usually far sooner. We will never ask you for your password.' },
+
+    { type: 'section', text: '3. What is deleted' },
+    { type: 'p', text: 'Deleting your account removes the personal data we hold about you, including:' },
+    { type: 'bullets', items: [
+      'Your account and identity data: email address, username, password hash, name, date of birth, gender, phone number and address.',
+      'Your profile photo and any photos you uploaded when checking in to places.',
+      'Your Connect profile: display name, bio, interests, photos, home location, and your chat messages.',
+      'Your saved places, saved itineraries, ratings and check-in history.',
+      'Your device and sign-in history, including the IP addresses recorded against sign-ins.',
+    ] },
+
+    { type: 'section', text: '4. What we keep, and for how long' },
+    { type: 'p', text: 'We are open about the fact that deletion is not instantaneous and total, because a small amount of data has to survive for the Service to work fairly and lawfully.' },
+    { type: 'bullets', items: [
+      'A 30-day restore window: for 30 days after deletion you can bring the account back simply by signing in again. Nothing is permanently destroyed during this period, and we tell you this in the app before you confirm.',
+      'A deletion record kept for up to 5 years: we retain a minimal record that an account with your email address existed and was deleted. This exists to stop the virtual GoYo Coin economy being abused by repeatedly deleting and re-creating an account to mint new coins, and to allow restoration. After 5 years this record is purged automatically and the email address becomes new to us again.',
+      'Content you sent to other people: messages you sent to a matched traveller remain in that person’s conversation, in the same way an email you have sent stays in the recipient’s inbox. Places you added to the public map, and ratings you left, may remain but are no longer attributed to you.',
+      'Records we are legally required to keep, such as security and audit logs, for as long as the law requires.',
+    ] },
+
+    { type: 'section', text: '5. If you only want some of your data removed' },
+    { type: 'p', text: 'You do not have to delete the whole account to change things. In the app you can edit or clear your profile details, remove individual photos, delete saved places and itineraries, and turn off your Connect profile so it no longer appears in Discover. If you want a copy of your data, or want a specific item erased rather than the whole account, email ' + PRIVACY_EMAIL + ' and we will help.' },
+
+    { type: 'section', text: '6. Questions' },
+    { type: 'p', text: 'Any questions about deletion, retention or your privacy rights can go to ' + PRIVACY_EMAIL + '. Our full Privacy Policy explains everything we collect and why.' },
+  ],
+}
+
+export const legalDocs = {
+  privacy: privacyPolicy,
+  terms: termsOfService,
+  'delete-account': dataDeletion,
+}
