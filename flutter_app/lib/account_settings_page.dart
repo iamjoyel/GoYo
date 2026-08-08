@@ -7,6 +7,7 @@ import 'personal_info_page.dart';
 import 'login_security_page.dart';
 import 'notification_settings_page.dart';
 import 'services/proximity_alert_service.dart';
+import 'services/telemetry_service.dart';
 
 class AccountSettingsPage extends StatefulWidget {
   const AccountSettingsPage({super.key});
@@ -17,6 +18,7 @@ class AccountSettingsPage extends StatefulWidget {
 
 class _AccountSettingsPageState extends State<AccountSettingsPage> {
   bool _proximityAlerts = true;
+  bool _diagnostics = true;
 
   @override
   void initState() {
@@ -24,11 +26,19 @@ class _AccountSettingsPageState extends State<AccountSettingsPage> {
     ProximityAlertService.instance.isEnabled().then((value) {
       if (mounted) setState(() => _proximityAlerts = value);
     });
+    TelemetryService.instance.isEnabled().then((value) {
+      if (mounted) setState(() => _diagnostics = value);
+    });
   }
 
   void _toggleProximityAlerts(bool value) {
     setState(() => _proximityAlerts = value);
     ProximityAlertService.instance.setEnabled(value);
+  }
+
+  void _toggleDiagnostics(bool value) {
+    setState(() => _diagnostics = value);
+    TelemetryService.instance.setEnabled(value);
   }
 
   @override
@@ -115,6 +125,15 @@ class _AccountSettingsPageState extends State<AccountSettingsPage> {
                     'Vibrate when you\'re within 100 m of a spot on today\'s itinerary',
                     _proximityAlerts,
                     _toggleProximityAlerts,
+                  ),
+                  _divider(),
+                  _switchItem(
+                    Icons.insights_rounded,
+                    'Share diagnostics',
+                    'Send crash reports and speed measurements to help fix '
+                        'problems. Never includes your name, location or messages.',
+                    _diagnostics,
+                    _toggleDiagnostics,
                   ),
                   _divider(),
                   _item(

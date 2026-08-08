@@ -191,6 +191,13 @@ export interface Analytics {
   devices: Slice[];
   connect: { profiles: number; matches: number; messages: number; reports: number };
   issues: { reporter: string; reported: string; reason: string; date: string; status: string; source?: string }[];
+  client?: {
+    devices: number; crashes: number; crash_free_devices: number;
+    avg_start_ms: number; avg_api_ms: number; api_error_rate: number;
+    top_crashes: { name: string; count: number }[];
+    slowest_calls: { name: string; avg_ms: number }[];
+    versions: { label: string; value: number }[];
+  };
   performance: {
     uptime_seconds: number; requests: number; errors: number; error_rate: number;
     avg_latency_ms: number; requests_per_min: number; requests_by_hour: { hour: string; count: number }[];

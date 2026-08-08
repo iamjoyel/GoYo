@@ -20,6 +20,7 @@ import 'package:http/io_client.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 
 import '../api_config.dart';
+import 'telemetry_service.dart';
 
 // Re-export the http API so call sites keep `http.Response`,
 // `http.MultipartRequest`, `http.MultipartFile`, etc. The request verbs are
@@ -91,7 +92,22 @@ class _PinningClient extends http.BaseClient {
     if (_isPinnedHost(request.url)) {
       await _verifyPin(request.url);
     }
-    return _inner.send(request);
+    // Every request in the app funnels through here, which makes it the one
+    // place API latency can be measured without touching ~100 call sites.
+    // recordApiCall templates the path before storing it — GoYo URLs carry the
+    // account email, so the raw path must never be what gets reported.
+    final watch = Stopwatch()..start();
+    try {
+      final response = await _inner.send(request);
+      TelemetryService.instance
+          .recordApiCall(request.url, watch.elapsedMilliseconds, response.statusCode);
+      return response;
+    } catch (e) {
+      TelemetryService.instance.recordApiCall(
+          request.url, watch.elapsedMilliseconds, null,
+          error: e.runtimeType.toString());
+      rethrow;
+    }
   }
 
   /// Opens a raw TLS connection and checks the leaf certificate's SHA-256

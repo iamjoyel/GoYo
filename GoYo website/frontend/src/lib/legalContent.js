@@ -38,6 +38,7 @@ export const privacyPolicy = {
       'Approximate location derived from your IP address (for example, the city and country), which we record alongside sign-in events for security.',
       'Precise device location (GPS) — collected, with your device-level permission, when you use location features such as checking in to a place (we verify you are within roughly 150 metres of the spot) or setting your Connect home location. You can turn this off in your device settings, though some features will not work without it.',
       'Device and technical data: your device name and model, app version, operating system, and session/authentication tokens.',
+      'Diagnostics: if you leave “Share diagnostics” switched on in Account settings, the app reports crashes (the error and a stack trace), how long it takes to start, and how long requests to our servers take, along with your app version, operating system and device model. These reports are sent only to GoYo — we use no third-party crash or analytics service. They are labelled with a random identifier created on your device, not with your name or email, so several reports about one fault can be recognised as the same problem; turning the setting off deletes that identifier. Addresses in the report are stripped of anything identifying before it leaves your device, and reports never include your location, your messages, your photos or what you searched for. We keep them for 90 days.',
       'Login and activity data: sign-in timestamps, the device used, usage of features, spots you complete, and your XP, levels, GoYo Coins and referral activity.',
       'Local storage: we store some data on your device (for example cached content, offline check-in queues, session tokens and your preferences) so the app works reliably and offline.',
     ] },
@@ -106,7 +107,7 @@ export const privacyPolicy = {
     { type: 'p', text: 'If you are a parent or guardian and believe a minor has provided us with personal information, please contact us at ' + PRIVACY_EMAIL + ' so we can remove it.' },
 
     { type: 'section', text: '9. Data Retention' },
-    { type: 'p', text: 'We keep your personal information for as long as your account is active and as long as needed to provide the Service. When you ask us to delete your account, your account is first deactivated and enters a 30-day window during which it can be restored. After that window, your personal data is removed from active use.' },
+    { type: 'p', text: 'We keep your personal information for as long as your account is active and as long as needed to provide the Service. When you ask us to delete your account, your account is first deactivated and enters a 30-day window during which it can be restored by signing back in. Once that window closes, your personal data is permanently erased — including your profile, uploaded photos, Connect profile and conversations, saved places and itineraries, ratings, check-in history and sign-in records with their IP addresses. It is not archived, and we cannot recover it for you afterwards.' },
     { type: 'p', text: 'We may retain a minimal record of a deleted account (such as the email and limited coin-integrity data) for up to 5 years to prevent fraud and abuse, protect the integrity of the coin system, and comply with legal obligations, after which the email is treated as new again. We also retain security logs, such as sign-in events, for a limited period to protect the Service. We keep backups for a limited time as part of routine operations.' },
 
     { type: 'section', text: '10. Your Rights and Choices' },
@@ -251,21 +252,25 @@ export const dataDeletion = {
     { type: 'p', text: 'We will confirm by email once the deletion has been actioned, normally within 30 days and usually far sooner. We will never ask you for your password.' },
 
     { type: 'section', text: '3. What is deleted' },
-    { type: 'p', text: 'Deleting your account removes the personal data we hold about you, including:' },
+    { type: 'p', text: 'Once the 30-day restore window described below has passed, we permanently erase the personal data we hold about you, including:' },
     { type: 'bullets', items: [
       'Your account and identity data: email address, username, password hash, name, date of birth, gender, phone number and address.',
-      'Your profile photo and any photos you uploaded when checking in to places.',
-      'Your Connect profile: display name, bio, interests, photos, home location, and your chat messages.',
-      'Your saved places, saved itineraries, ratings and check-in history.',
+      'Your profile photo and any photos you uploaded when checking in to places — the image files themselves are deleted from our storage, not just unlinked.',
+      'Your Connect profile: display name, bio, interests, photos and home location.',
+      'Your Connect conversations: your matches and the messages in them are deleted for both people. A conversation with a deleted account cannot be continued, so it is not kept on the other person’s side either.',
+      'Your likes, passes, intro messages, blocks and notifications in Connect.',
+      'Your saved places, saved itineraries, ratings and check-in history. Ratings you left are removed and the affected places’ average scores are recalculated without them.',
       'Your device and sign-in history, including the IP addresses recorded against sign-ins.',
+      'Your referral records and any account-deletion request you submitted, including the reason you gave.',
     ] },
 
     { type: 'section', text: '4. What we keep, and for how long' },
-    { type: 'p', text: 'We are open about the fact that deletion is not instantaneous and total, because a small amount of data has to survive for the Service to work fairly and lawfully.' },
+    { type: 'p', text: 'We are open about the fact that deletion is not instantaneous, because a short grace period protects you from losing an account by accident and a small amount of data has to survive for the Service to work fairly and lawfully.' },
     { type: 'bullets', items: [
-      'A 30-day restore window: for 30 days after deletion you can bring the account back simply by signing in again. Nothing is permanently destroyed during this period, and we tell you this in the app before you confirm.',
+      'A 30-day restore window: for 30 days after deletion you can bring the account back simply by signing in again. Nothing is permanently destroyed during this period, and we tell you this in the app before you confirm. Once the 30 days are up, the data listed above is erased for good — it is not archived, and we cannot recover it for you afterwards.',
       'A deletion record kept for up to 5 years: we retain a minimal record that an account with your email address existed and was deleted. This exists to stop the virtual GoYo Coin economy being abused by repeatedly deleting and re-creating an account to mint new coins, and to allow restoration. After 5 years this record is purged automatically and the email address becomes new to us again.',
-      'Content you sent to other people: messages you sent to a matched traveller remain in that person’s conversation, in the same way an email you have sent stays in the recipient’s inbox. Places you added to the public map, and ratings you left, may remain but are no longer attributed to you.',
+      'Places you added to the public map: these remain, because other travellers rely on them, but they are no longer attributed to you — your name and account are removed from them.',
+      'Reports you filed about another traveller: the report itself is kept so we can act on what it says about that person, but your identity is stripped from it.',
       'Records we are legally required to keep, such as security and audit logs, for as long as the law requires.',
     ] },
 

@@ -533,6 +533,10 @@ class DeletedAccount(Base):
     granted_at_deletion = Column(Integer, default=0)   # legacy column (v2)
     paid_levels_at_deletion = Column(Integer, default=0)
     restored = Column(Boolean, default=False)
+    # When the personal data behind this account was actually erased (30 days
+    # after deletion). Null means the restore window is still open — or, on
+    # rows predating this column, that the erase never ran and is now due.
+    purged_at = Column(String, nullable=True)
 
 class DeletionRequest(Base):
     __tablename__ = "deletion_requests"
@@ -583,6 +587,33 @@ class LoginCode(Base):
     attempts = Column(Integer, default=0)
     created_at = Column(String)     # ISO timestamp (for the resend cooldown)
     purpose = Column(String, default="admin", index=True)
+
+class TelemetryEvent(Base):
+    """One crash or performance sample from a device.
+
+    Deliberately holds NO account reference. `install_id` is a random value
+    generated on the device and reset if the user turns reporting off — it
+    exists only so several reports from one crash loop can be recognised as
+    one problem, not so anyone can be identified. Paths arriving here are
+    already templated by the client ("/api/app/user/{email}").
+    """
+    __tablename__ = "telemetry_events"
+    id = Column(Integer, primary_key=True, index=True)
+    install_id = Column(String, index=True)
+    app_version = Column(String, index=True)
+    platform = Column(String, index=True)     # android | ios | other
+    os_version = Column(String)
+    device_model = Column(String)
+    debug = Column(Boolean, default=False)    # from a debug build — exclude
+    kind = Column(String, index=True)         # error | metric | api
+    name = Column(String, index=True)         # error type, metric or path
+    message = Column(String, nullable=True)
+    stack = Column(String, nullable=True)
+    context = Column(String, nullable=True)
+    duration_ms = Column(Integer, nullable=True)
+    status_code = Column(Integer, nullable=True)
+    occurred_at = Column(String, index=True)  # device clock
+    created_at = Column(String, index=True)   # server clock
 
 class Place(Base):
     __tablename__ = "places"
@@ -2029,6 +2060,48 @@ def get_analytics(db: Session = Depends(get_db)):
             MeshReport.status == "Pending").count(),
     }
 
+    # ── Client-side health (real devices, last 7 days, release builds only) ──
+    week_ago = (now - timedelta(days=7)).isoformat()
+    tq = (db.query(TelemetryEvent)
+          .filter(TelemetryEvent.created_at >= week_ago,
+                  TelemetryEvent.debug == False))
+    crashes = tq.filter(TelemetryEvent.kind == "error").all()
+    starts = [e.duration_ms for e in
+              tq.filter(TelemetryEvent.kind == "metric",
+                        TelemetryEvent.name == "app_start").all()
+              if e.duration_ms]
+    api_events = tq.filter(TelemetryEvent.kind == "api").all()
+    api_lat = [e.duration_ms for e in api_events if e.duration_ms]
+    api_fail = sum(1 for e in api_events
+                   if e.status_code is None or e.status_code >= 400)
+    top_crashes = Counter(
+        f"{e.name}: {(e.message or '')[:80]}" for e in crashes).most_common(5)
+    slowest = Counter()
+    counts = Counter()
+    for e in api_events:
+        if e.duration_ms:
+            slowest[e.name] += e.duration_ms
+            counts[e.name] += 1
+    client = {
+        "devices": tq.with_entities(TelemetryEvent.install_id).distinct().count(),
+        "crashes": len(crashes),
+        "crash_free_devices": (
+            tq.with_entities(TelemetryEvent.install_id).distinct().count()
+            - len({e.install_id for e in crashes})),
+        "avg_start_ms": round(sum(starts) / len(starts)) if starts else 0,
+        "avg_api_ms": round(sum(api_lat) / len(api_lat)) if api_lat else 0,
+        "api_error_rate": round(100.0 * api_fail / len(api_events), 1)
+                          if api_events else 0.0,
+        "top_crashes": [{"name": n, "count": c} for n, c in top_crashes],
+        "slowest_calls": [
+            {"name": n, "avg_ms": round(slowest[n] / counts[n])}
+            for n in sorted(counts, key=lambda k: slowest[k] / counts[k],
+                            reverse=True)[:5]
+        ],
+        "versions": [{"label": v, "value": c} for v, c in Counter(
+            e.app_version for e in tq.all() if e.app_version).most_common(5)],
+    }
+
     # ── Performance (live, this worker, since startup) ──
     uptime = max(1.0, time.time() - _METRICS["start"])
     reqs = _METRICS["requests"]
@@ -2079,6 +2152,7 @@ def get_analytics(db: Session = Depends(get_db)):
         "connect": connect,
         "issues": issues,
         "performance": perf,
+        "client": client,
         "security": sec,
     }
 
@@ -2156,6 +2230,21 @@ def delete_user(user_id: int, actor: str = Depends(admin_actor),
         _soft_delete_account(db, user)
     _audit(actor, "user_delete", target=user.email, severity="warning")
     return {"status": "success"}
+
+@app.post("/api/admin/maintenance/purge-deleted")
+def admin_purge_deleted(actor: str = Depends(admin_actor),
+                        db: Session = Depends(get_db)):
+    """Run the deletion lifecycle now.
+
+    The sweep also runs at startup, but a 30-day boundary should not depend on
+    when the container last restarted — point a scheduler at this so erasure
+    happens on time. Safe to call repeatedly: `purged_at` makes it idempotent.
+    """
+    result = run_deletion_maintenance(db)
+    _audit(actor, "deletion_maintenance",
+           detail=f"erased {result['purged']}, "
+                  f"expired {result['ledger_expired']}", severity="info")
+    return result
 
 @app.get("/api/admin/deletion-requests")
 def get_deletion_requests(db: Session = Depends(get_db)):
@@ -3669,6 +3758,199 @@ def _reactivate_on_signin(db: Session, user: "User"):
     db.commit()
     return "recycled"
 
+# Reports keep their moderation value once the reporter is gone — what they say
+# about a THIRD party is the point — so the reporter's address is replaced
+# rather than the record destroyed.
+ANONYMOUS_ACTOR = "deleted-user@goyo.invalid"
+
+def purge_personal_data(db: Session, email: str) -> dict:
+    """Erase everything personal about `email`, permanently.
+
+    Runs once the 30-day restore window has closed. Deleting the account used
+    to mean only `status="Deleted"`, with a 5-year sweep that removed just the
+    user, their saved places and their wallet — so sign-in IP history, Connect
+    profiles, chat messages, uploaded photos, visits, ratings and itineraries
+    all survived indefinitely, contrary to what the Privacy Policy and the
+    /delete-account page promise.
+
+    Three deliberate exceptions, all of them disclosed:
+      • `deleted_accounts` keeps the email + coin figures for 5 years. That row
+        is what stops someone farming signup coins by deleting and re-creating
+        an account (`_deletion_record` gates every mint), and it is the only
+        reason the address is retained at all.
+      • Places contributed to the public map stay, de-attributed — they are
+        community content other travellers now rely on.
+      • Reports this user filed about OTHER people keep their substance with
+        the reporter anonymised.
+
+    Returns a per-table count so the sweep can be audited.
+    """
+    email = (email or "").strip().lower()
+    if not email:
+        return {}
+    counts: dict[str, int] = {}
+
+    def _n(table: str, deleted: int):
+        if deleted:
+            counts[table] = deleted
+
+    # ── Uploaded files first: rows carry the only pointer to the object in R2,
+    # so deleting the row before the file orphans the image forever.
+    user = db.query(User).filter(User.email == email).first()
+    if user is not None:
+        delete_upload(user.profile_image_url)
+
+    profile = (db.query(ConnectProfile)
+               .filter(ConnectProfile.user_email == email).first())
+    if profile is not None:
+        for url in (profile.main_image_url, profile.profile_image_url,
+                    profile.traveler_image_url):
+            delete_upload(url)
+
+    photos = db.query(VisitPhoto).filter(VisitPhoto.user_email == email).all()
+    for p in photos:
+        delete_upload(p.image_url)
+
+    # ── Ratings: capture the affected places before deleting so their public
+    # averages can be recomputed without this user's contribution.
+    rated_place_ids = [r.place_id for r in db.query(PlaceRating)
+                       .filter(PlaceRating.user_email == email).all()]
+
+    # ── Connect: a 1:1 conversation with a deleted account has no future, and
+    # keeping it would retain both sides' messages. Matches go with it.
+    match_ids = [m.id for m in db.query(ConnectMatch)
+                 .filter((ConnectMatch.user_a == email) |
+                         (ConnectMatch.user_b == email)).all()]
+    if match_ids:
+        _n("connect_messages", db.query(ConnectMessage)
+           .filter(ConnectMessage.match_id.in_(match_ids))
+           .delete(synchronize_session=False))
+    _n("connect_messages_orphaned", db.query(ConnectMessage)
+       .filter(ConnectMessage.sender_email == email)
+       .delete(synchronize_session=False))
+    _n("connect_matches", db.query(ConnectMatch)
+       .filter((ConnectMatch.user_a == email) | (ConnectMatch.user_b == email))
+       .delete(synchronize_session=False))
+    _n("connect_swipes", db.query(SwipeAction)
+       .filter((SwipeAction.swiper_email == email) |
+               (SwipeAction.target_email == email))
+       .delete(synchronize_session=False))
+    _n("connect_intros", db.query(IntroMessage)
+       .filter((IntroMessage.sender_email == email) |
+               (IntroMessage.target_email == email))
+       .delete(synchronize_session=False))
+    _n("connect_blocks", db.query(ConnectBlock)
+       .filter((ConnectBlock.blocker_email == email) |
+               (ConnectBlock.blocked_email == email))
+       .delete(synchronize_session=False))
+    _n("connect_image_hashes", db.query(ConnectImageHash)
+       .filter(ConnectImageHash.user_email == email)
+       .delete(synchronize_session=False))
+    _n("connect_notifications", db.query(ConnectNotification)
+       .filter(ConnectNotification.user_email == email)
+       .delete(synchronize_session=False))
+    _n("connect_profiles", db.query(ConnectProfile)
+       .filter(ConnectProfile.user_email == email)
+       .delete(synchronize_session=False))
+
+    # Reports ABOUT this user lose their subject; reports BY this user keep
+    # their substance with the reporter anonymised.
+    _n("connect_reports", db.query(ConnectReport)
+       .filter(ConnectReport.reported_email == email)
+       .delete(synchronize_session=False))
+    _n("connect_reports_anonymised", db.query(ConnectReport)
+       .filter(ConnectReport.reporter_email == email)
+       .update({ConnectReport.reporter_email: ANONYMOUS_ACTOR},
+               synchronize_session=False))
+    _n("mesh_reports_anonymised", db.query(MeshReport)
+       .filter(MeshReport.reporter_email == email)
+       .update({MeshReport.reporter_email: ANONYMOUS_ACTOR},
+               synchronize_session=False))
+
+    # ── Activity, content and security logs owned by this user.
+    _n("visit_photos", db.query(VisitPhoto)
+       .filter(VisitPhoto.user_email == email)
+       .delete(synchronize_session=False))
+    _n("place_visits", db.query(PlaceVisit)
+       .filter(PlaceVisit.user_email == email)
+       .delete(synchronize_session=False))
+    _n("place_ratings", db.query(PlaceRating)
+       .filter(PlaceRating.user_email == email)
+       .delete(synchronize_session=False))
+    _n("saved_places", db.query(SavedPlace)
+       .filter(SavedPlace.user_email == email)
+       .delete(synchronize_session=False))
+    _n("saved_itineraries", db.query(SavedItinerary)
+       .filter(SavedItinerary.user_email == email)
+       .delete(synchronize_session=False))
+    _n("login_events", db.query(LoginEvent)
+       .filter(LoginEvent.user_email == email)
+       .delete(synchronize_session=False))
+    _n("login_codes", db.query(LoginCode)
+       .filter(LoginCode.email == email)
+       .delete(synchronize_session=False))
+    _n("deletion_requests", db.query(DeletionRequest)
+       .filter(DeletionRequest.email == email)
+       .delete(synchronize_session=False))
+    _n("referrals", db.query(Referral)
+       .filter((Referral.referrer_email == email) |
+               (Referral.referred_email == email))
+       .delete(synchronize_session=False))
+    _n("user_coins", db.query(UserCoin)
+       .filter(UserCoin.user_email == email)
+       .delete(synchronize_session=False))
+
+    # Public map contributions survive, de-attributed.
+    _n("places_deattributed", db.query(Place)
+       .filter(Place.created_by == email)
+       .update({Place.created_by: None}, synchronize_session=False))
+
+    if user is not None:
+        db.delete(user)
+        counts["users"] = 1
+    db.commit()
+
+    # Recompute the averages this user's ratings were part of.
+    for pid in set(rated_place_ids):
+        place = db.query(Place).filter(Place.id == pid).first()
+        if place is not None:
+            recalc_place_rating(db, place)
+    if rated_place_ids:
+        db.commit()
+        _invalidate_places_cache()
+
+    return counts
+
+def run_deletion_maintenance(db: Session) -> dict:
+    """Advance every deleted account to the right stage of its lifecycle.
+
+    Day 0 → soft delete (restorable). Day 30 → personal data erased for good,
+    leaving only the coin-integrity ledger. Year 5 → that ledger goes too and
+    the address becomes new to us again.
+    """
+    purged, expired = 0, 0
+    cutoff_days = DELETED_RETENTION_YEARS * 365
+    for rec in db.query(DeletedAccount).all():
+        age = _days_since(rec.deleted_at)
+        # A restored account is live again — leave it entirely alone.
+        if rec.restored:
+            continue
+        if age > cutoff_days:
+            if not rec.purged_at:
+                purge_personal_data(db, rec.email)
+            db.delete(rec)
+            db.commit()
+            expired += 1
+        elif age > RESTORE_WINDOW_DAYS and not rec.purged_at:
+            counts = purge_personal_data(db, rec.email)
+            rec.purged_at = datetime.now().isoformat()
+            db.commit()
+            _audit("system", "account_data_purged", target=rec.email,
+                   detail=f"{sum(counts.values())} rows across "
+                          f"{len(counts)} tables", severity="info")
+            purged += 1
+    return {"purged": purged, "ledger_expired": expired}
+
 def user_progress(db: Session, email: str):
     # Visits to places an admin later rejected don't count — the completion
     # stood only for as long as the place did.
@@ -3860,6 +4142,77 @@ def unsave_user_place(email: str, place_id: int, db: Session = Depends(get_db)):
         db.commit()
         return {"status": "unsaved"}
     return {"status": "not_found"}
+
+class TelemetryEventSchema(BaseModel):
+    kind: str
+    name: str = ""
+    message: str = ""
+    stack: str = ""
+    context: str = ""
+    ms: Optional[int] = None
+    status: Optional[int] = None
+    error: str = ""
+    at: str = ""
+
+class TelemetryBatchSchema(BaseModel):
+    install_id: str = ""
+    app_version: str = ""
+    platform: str = ""
+    os_version: str = ""
+    device_model: str = ""
+    debug: bool = False
+    events: List[TelemetryEventSchema] = []
+
+TELEMETRY_MAX_BATCH = 200
+TELEMETRY_RETENTION_DAYS = 90
+
+@app.post("/api/app/telemetry")
+def ingest_telemetry(batch: TelemetryBatchSchema, db: Session = Depends(get_db)):
+    """Crash and performance reports from the app.
+
+    Unauthenticated on purpose: crashes matter most when they happen to a
+    signed-out user, or before sign-in finishes, and requiring a token would
+    lose exactly the reports worth having. Nothing here is tied to an account,
+    so there is no ownership to prove — the trade is that the endpoint is
+    spammable, which the batch cap and the 90-day sweep below contain.
+    """
+    if not batch.events:
+        return {"status": "ok", "accepted": 0}
+    now = datetime.now().isoformat()
+    accepted = 0
+    for e in batch.events[:TELEMETRY_MAX_BATCH]:
+        if e.kind not in ("error", "metric", "api"):
+            continue
+        db.add(TelemetryEvent(
+            install_id=sanitize_text(batch.install_id).strip()[:64],
+            app_version=sanitize_text(batch.app_version).strip()[:20],
+            platform=sanitize_text(batch.platform).strip()[:20],
+            os_version=sanitize_text(batch.os_version).strip()[:40],
+            device_model=sanitize_text(batch.device_model).strip()[:60],
+            debug=bool(batch.debug),
+            kind=e.kind,
+            name=sanitize_text(e.name).strip()[:200],
+            message=sanitize_text(e.message).strip()[:500] or None,
+            stack=sanitize_text(e.stack).strip()[:4000] or None,
+            context=sanitize_text(e.context or e.error).strip()[:200] or None,
+            duration_ms=e.ms,
+            status_code=e.status,
+            occurred_at=sanitize_text(e.at).strip()[:40] or now,
+            created_at=now,
+        ))
+        accepted += 1
+    db.commit()
+    return {"status": "ok", "accepted": accepted}
+
+def purge_old_telemetry(db: Session) -> int:
+    """Diagnostics are only useful while they describe the build people are
+    running, so they expire — 90 days, matching what the Privacy Policy says."""
+    cutoff = (datetime.now() - timedelta(days=TELEMETRY_RETENTION_DAYS)).isoformat()
+    n = (db.query(TelemetryEvent)
+         .filter(TelemetryEvent.created_at < cutoff)
+         .delete(synchronize_session=False))
+    db.commit()
+    return n
 
 @app.get("/api/app/categories", response_model=List[CategorySchema])
 def get_categories(response: Response, db: Session = Depends(get_db)):
@@ -4899,6 +5252,10 @@ with engine.connect() as _conn:
         # Email codes gained a purpose ("admin" sign-in vs "signup" confirmation).
         "ALTER TABLE login_codes ADD COLUMN purpose VARCHAR DEFAULT 'admin'",
         "UPDATE login_codes SET purpose = 'admin' WHERE purpose IS NULL",
+        # Deletion now erases personal data 30 days in; this records when.
+        # Left NULL on existing rows on purpose: any account already past its
+        # restore window is then swept on the next startup.
+        "ALTER TABLE deleted_accounts ADD COLUMN purged_at VARCHAR",
     ):
         try:
             _conn.execute(text(_stmt))
@@ -6259,23 +6616,21 @@ def backfill_coin_economy():
       wallets keep only their level earnings, with paid_levels derived;
     - every pre-existing Active user mints their one-time 100 coins into
       the vault (tracked per user so restarts never double-mint);
-    - purge DeletedAccount records (and their soft-deleted users) older
-      than the 5-year retention window — the email is 'new' again after.
+    - advance deleted accounts through their lifecycle: erase personal data
+      once the 30-day restore window closes, then drop the coin-integrity
+      ledger at 5 years so the email counts as new again.
     """
     db = SessionLocal()
     try:
-        # Purge expired deletions first (frees the email + drops retained data).
-        cutoff_days = DELETED_RETENTION_YEARS * 365
-        for rec in db.query(DeletedAccount).all():
-            if _days_since(rec.deleted_at) > cutoff_days:
-                u = db.query(User).filter(User.email == rec.email,
-                                          User.status == "Deleted").first()
-                if u:
-                    db.query(SavedPlace).filter(SavedPlace.user_email == u.email).delete()
-                    db.query(UserCoin).filter(UserCoin.user_email == u.email).delete()
-                    db.delete(u)
-                db.delete(rec)
-        db.commit()
+        # Diagnostics expire at 90 days (see purge_old_telemetry).
+        dropped = purge_old_telemetry(db)
+        if dropped:
+            print(f"[telemetry] expired {dropped} event(s)")
+        # Deletion lifecycle first — it frees emails and removes personal data.
+        result = run_deletion_maintenance(db)
+        if result["purged"] or result["ledger_expired"]:
+            print(f"[deletion] erased {result['purged']} account(s), "
+                  f"expired {result['ledger_expired']} ledger record(s)")
 
         # One-time migration off the old model (flag in AppConfig).
         migrated = db.query(AppConfig).filter(AppConfig.key == "coin_model").first()

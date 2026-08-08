@@ -1,3 +1,4 @@
+import 'dart:async';
 import 'dart:ui';
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
@@ -19,19 +20,45 @@ import 'services/mesh_report_queue.dart';
 import 'services/offline_visit_queue.dart';
 import 'services/proximity_alert_service.dart';
 import 'services/settings_service.dart';
+import 'services/passkey_store.dart';
+import 'services/telemetry_service.dart';
 
 void main() async {
-  WidgetsFlutterBinding.ensureInitialized();
-  await ThemeController.instance.load();
-  // Store-and-forward worker: syncs offline spot completions the moment
-  // connectivity returns (and retries on a slow fallback tick).
-  OfflineVisitQueue.instance.init();
-  // Same pattern for reports filed on the offline mesh — they are written to
-  // disk when there is no signal and delivered to moderation once there is.
-  MeshReportQueue.instance.init();
-  // Launcher icon follows the system theme (dark -> black icon).
-  AppIconService.instance.start();
-  runApp(const GoYoApp());
+  // runZonedGuarded catches errors thrown from async work that never reaches
+  // FlutterError — between the two handlers below, every uncaught Dart error
+  // is reported. Native crashes still take the process down unseen; only a
+  // native crash reporter can see those.
+  runZonedGuarded(() async {
+    WidgetsFlutterBinding.ensureInitialized();
+    await TelemetryService.instance.init();
+
+    final previousOnError = FlutterError.onError;
+    FlutterError.onError = (details) {
+      TelemetryService.instance.recordError(details.exception, details.stack,
+          context: details.context?.toString() ?? '');
+      previousOnError?.call(details); // keep the red screen / console output
+    };
+    PlatformDispatcher.instance.onError = (error, stack) {
+      TelemetryService.instance.recordError(error, stack, context: 'platform');
+      return false; // not handled — let the default behaviour continue
+    };
+
+    await ThemeController.instance.load();
+    // Store-and-forward worker: syncs offline spot completions the moment
+    // connectivity returns (and retries on a slow fallback tick).
+    OfflineVisitQueue.instance.init();
+    // Same pattern for reports filed on the offline mesh — they are written to
+    // disk when there is no signal and delivered to moderation once there is.
+    MeshReportQueue.instance.init();
+    // Launcher icon follows the system theme (dark -> black icon).
+    AppIconService.instance.start();
+    runApp(const GoYoApp());
+    // First frame is up: that is what "cold start" means to a user.
+    WidgetsBinding.instance.addPostFrameCallback(
+        (_) => TelemetryService.instance.markStartupComplete());
+  }, (error, stack) {
+    TelemetryService.instance.recordError(error, stack, context: 'zone');
+  });
 }
 
 class MyCustomScrollBehavior extends MaterialScrollBehavior {
@@ -230,23 +257,41 @@ class _MainScreenState extends State<MainScreen> {
             : ProfilePage(
                 onOpenSaved: () => setState(() => _showSavedSpots = true),
                 onOpenItinerary: () => setState(() => _showItinerary = true),
-                onLogout: () {
-                  ItineraryGlobalState.instance.clear();
-                  ProgressSync.instance.clear();
-                  AuthService.instance.signOut();
-                  ProximityAlertService.instance.syncWithPlan();
-                  final navigator = Navigator.of(context, rootNavigator: true);
-                  SharedPreferences.getInstance().then((prefs) {
-                    prefs.clear().then((_) {
-                      navigator.pushAndRemoveUntil(
-                        MaterialPageRoute(builder: (context) => const MainScreen()),
-                        (route) => false,
-                      );
-                    });
-                  });
-                },
+                onLogout: () => _logOut(context),
               ),
       ],
+    );
+  }
+
+  /// Sign out, but keep this device's passkey.
+  ///
+  /// `prefs.clear()` used to take the passkey with it, which made the feature
+  /// pointless: the shortcut only ever appears on the signed-out login screen,
+  /// so wiping it on sign-out meant it could never be used. The metadata is
+  /// therefore re-written afterwards (the token itself lives in the keystore
+  /// and `clear()` never reached it). Signing in as a DIFFERENT account drops
+  /// it — see `_completeOAuthSignIn`.
+  Future<void> _logOut(BuildContext context) async {
+    ItineraryGlobalState.instance.clear();
+    ProgressSync.instance.clear();
+    AuthService.instance.signOut();
+    ProximityAlertService.instance.syncWithPlan();
+    final navigator = Navigator.of(context, rootNavigator: true);
+
+    final passkey = await PasskeyStore.instance.read();
+    final prefs = await SharedPreferences.getInstance();
+    await prefs.clear();
+    if (passkey != null) {
+      await PasskeyStore.instance.save(
+        email: passkey.email,
+        name: passkey.name,
+        token: passkey.token,
+      );
+    }
+
+    navigator.pushAndRemoveUntil(
+      MaterialPageRoute(builder: (context) => const MainScreen()),
+      (route) => false,
     );
   }
 

@@ -141,6 +141,53 @@ export function Analytics() {
         </div>
       </div>
 
+      {/* App health on real devices — from the in-app diagnostics reporter.
+          Release builds only; debug runs are excluded server-side. */}
+      {data.client && (
+        <div className="panel" style={{ marginBottom: 16 }}>
+          <div className="panel-head">
+            <h2><Gauge size={16} style={{ verticalAlign: -2, marginRight: 6 }} />App health on devices (last 7 days)</h2>
+          </div>
+          <div className="panel-body">
+            <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit,minmax(150px,1fr))', gap: 12, marginBottom: 16 }}>
+              <Metric label="Devices reporting" value={String(data.client.devices)} />
+              <Metric label="Crash-free devices" value={String(data.client.crash_free_devices)}
+                tone={data.client.crashes > 0 ? 'warn' : 'good'} />
+              <Metric label="Crashes" value={String(data.client.crashes)}
+                tone={data.client.crashes > 0 ? 'bad' : 'good'} />
+              <Metric label="Avg cold start" value={`${data.client.avg_start_ms} ms`} />
+              <Metric label="Avg API call" value={`${data.client.avg_api_ms} ms`} />
+              <Metric label="API error rate" value={`${data.client.api_error_rate}%`}
+                tone={data.client.api_error_rate > 5 ? 'bad' : 'good'} />
+            </div>
+            <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: 16 }}>
+              <div>
+                <h3 style={{ fontSize: 13, margin: '0 0 8px' }}>Top crashes</h3>
+                {data.client.top_crashes.length === 0
+                  ? <div style={{ color: 'var(--muted)', fontSize: 13 }}>No crashes reported.</div>
+                  : data.client.top_crashes.map((c, i) => (
+                    <div key={i} style={{ display: 'flex', justifyContent: 'space-between', fontSize: 13, padding: '4px 0' }}>
+                      <span style={{ overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>{c.name}</span>
+                      <strong style={{ marginLeft: 8 }}>{c.count}</strong>
+                    </div>
+                  ))}
+              </div>
+              <div>
+                <h3 style={{ fontSize: 13, margin: '0 0 8px' }}>Slowest API calls</h3>
+                {data.client.slowest_calls.length === 0
+                  ? <div style={{ color: 'var(--muted)', fontSize: 13 }}>No data yet.</div>
+                  : data.client.slowest_calls.map((c, i) => (
+                    <div key={i} style={{ display: 'flex', justifyContent: 'space-between', fontSize: 13, padding: '4px 0' }}>
+                      <span style={{ overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>{c.name}</span>
+                      <strong style={{ marginLeft: 8 }}>{c.avg_ms} ms</strong>
+                    </div>
+                  ))}
+              </div>
+            </div>
+          </div>
+        </div>
+      )}
+
       {/* Issues reported */}
       <div className="panel" style={{ marginBottom: 16 }}>
         <div className="panel-head"><h2>Issues reported by users</h2></div>
