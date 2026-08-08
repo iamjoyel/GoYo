@@ -6,8 +6,8 @@
     -->
     <uses-permission android:name="android.permission.INTERNET"/>
 
-    <!-- Local development points the app at http://127.0.0.1:8000 (via
-         --dart-define=GOYO_API_BASE), which needs plaintext HTTP. This is a
+    <!-- Local development points the app at http://127.0.0.1:8000 (via the
+         GOYO_API_BASE dart-define), which needs plaintext HTTP. This is a
          DEBUG-ONLY overlay: release builds get no cleartext permission at
          all, so the shipped app can only talk HTTPS. -->
     <application

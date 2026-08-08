@@ -1,6 +1,7 @@
 import 'package:flutter/material.dart';
 import 'package:google_fonts/google_fonts.dart';
 import 'app_theme.dart';
+import 'blocked_travellers_page.dart';
 import 'placeholder_page.dart';
 import 'personal_info_page.dart';
 import 'login_security_page.dart';
@@ -90,6 +91,14 @@ class _AccountSettingsPageState extends State<AccountSettingsPage> {
                     'Login and security',
                     'Password and account protection',
                     const LoginSecurityPage(),
+                  ),
+                  _divider(),
+                  _item(
+                    context,
+                    Icons.block_rounded,
+                    'Blocked travellers',
+                    'People you\'ve blocked in Connect',
+                    const BlockedTravellersPage(),
                   ),
                   _divider(),
                   _item(

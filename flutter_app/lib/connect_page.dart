@@ -2034,6 +2034,68 @@ class _DiscoverViewState extends State<_DiscoverView> {
     );
   }
 
+  /// Blocks the traveller on top of the deck. Blocking is mutual and takes
+  /// effect immediately: neither of you appears to the other in Discover or
+  /// Nearby, any existing match disappears from both Chats tabs, and neither
+  /// can message the other again.
+  Future<void> _blockTop() async {
+    final target = _top;
+    if (target == null) return;
+    final name = (target['display_name'] ?? 'this traveller').toString();
+    final confirmed = await showDialog<bool>(
+      context: context,
+      builder: (ctx) => AlertDialog(
+        backgroundColor: GoYo.card,
+        title: Text('Block $name?',
+            style: GoogleFonts.inter(
+                fontSize: 17, fontWeight: FontWeight.w800, color: GoYo.ink)),
+        content: Text(
+          "You won't see each other in Discover, any match between you is "
+          'removed, and neither of you can message the other. You can undo '
+          'this from Account settings.',
+          style: TextStyle(fontSize: 13.5, color: GoYo.textMuted, height: 1.45),
+        ),
+        actions: [
+          TextButton(
+            onPressed: () => Navigator.pop(ctx, false),
+            child: Text('Cancel', style: TextStyle(color: GoYo.textMuted)),
+          ),
+          TextButton(
+            onPressed: () => Navigator.pop(ctx, true),
+            child: Text('Block',
+                style: TextStyle(
+                    color: GoYo.danger, fontWeight: FontWeight.w800)),
+          ),
+        ],
+      ),
+    );
+    if (confirmed != true || !mounted) return;
+    try {
+      final res = await http.post(
+        Uri.parse('${ApiConfig.baseUrl}/api/connect/block'),
+        headers: {'Content-Type': 'application/json'},
+        body: jsonEncode({
+          'blocker_email': widget.email,
+          'blocked_email': target['email'],
+        }),
+      );
+      if (res.statusCode != 200) {
+        _showSnack('Could not block right now — please try again.');
+        return;
+      }
+    } catch (_) {
+      _showSnack('Could not reach GoYo — check your connection.');
+      return;
+    }
+    if (!mounted) return;
+    _showSnack('$name blocked.');
+    // Blocked profiles never come back, so move on without a "pass" swipe.
+    setState(() {
+      _index++;
+      _drag = Offset.zero;
+    });
+  }
+
   Future<void> _reportTop() async {
     final target = _top;
     if (target == null) return;
@@ -2066,12 +2128,31 @@ class _DiscoverViewState extends State<_DiscoverView> {
                     style: TextStyle(fontSize: 14, color: GoYo.ink)),
                 onTap: () => Navigator.pop(ctx, r),
               ),
+            Divider(height: 1, color: GoYo.line),
+            // Reporting is for us; blocking is for them. Someone who wants the
+            // person gone shouldn't have to file a report to get it.
+            ListTile(
+              leading:
+                  Icon(Icons.block_rounded, size: 19, color: GoYo.danger),
+              title: Text('Block instead',
+                  style: TextStyle(
+                      fontSize: 14,
+                      color: GoYo.ink,
+                      fontWeight: FontWeight.w700)),
+              subtitle: Text('You both disappear from each other',
+                  style: TextStyle(fontSize: 11.5, color: GoYo.textMuted)),
+              onTap: () => Navigator.pop(ctx, '__block__'),
+            ),
             const SizedBox(height: 8),
           ],
         ),
       ),
     );
     if (reason == null || !mounted) return;
+    if (reason == '__block__') {
+      await _blockTop();
+      return;
+    }
     try {
       await http.post(
         Uri.parse('${ApiConfig.baseUrl}/api/connect/report'),
@@ -3936,6 +4017,66 @@ class _ChatScreenState extends State<_ChatScreen> {
   bool _loading = true;
   bool _sending = false;
 
+  /// Block the person you're talking to, then leave the conversation — the
+  /// server drops the match for both sides, so staying here would only show a
+  /// dead screen.
+  Future<void> _confirmBlock() async {
+    final name = (widget.other['display_name'] ?? 'this traveller').toString();
+    final ok = await showDialog<bool>(
+      context: context,
+      builder: (ctx) => AlertDialog(
+        backgroundColor: GoYo.card,
+        title: Text('Block $name?',
+            style: GoogleFonts.inter(
+                fontSize: 17, fontWeight: FontWeight.w800, color: GoYo.ink)),
+        content: Text(
+          'This conversation is removed for both of you, you stop appearing '
+          'to each other in Discover, and neither can message the other. You '
+          'can undo it from Account settings.',
+          style: TextStyle(fontSize: 13.5, color: GoYo.textMuted, height: 1.45),
+        ),
+        actions: [
+          TextButton(
+            onPressed: () => Navigator.pop(ctx, false),
+            child: Text('Cancel', style: TextStyle(color: GoYo.textMuted)),
+          ),
+          TextButton(
+            onPressed: () => Navigator.pop(ctx, true),
+            child: Text('Block',
+                style: TextStyle(
+                    color: GoYo.danger, fontWeight: FontWeight.w800)),
+          ),
+        ],
+      ),
+    );
+    if (ok != true || !mounted) return;
+    try {
+      final res = await http.post(
+        Uri.parse('${ApiConfig.baseUrl}/api/connect/block'),
+        headers: {'Content-Type': 'application/json'},
+        body: jsonEncode({
+          'blocker_email': widget.email,
+          'blocked_email': widget.other['email'],
+        }),
+      );
+      if (!mounted) return;
+      if (res.statusCode != 200) {
+        ScaffoldMessenger.of(context).showSnackBar(
+            const SnackBar(content: Text('Could not block — please try again.')));
+        return;
+      }
+    } catch (_) {
+      if (!mounted) return;
+      ScaffoldMessenger.of(context).showSnackBar(const SnackBar(
+          content: Text('Could not reach GoYo — check your connection.')));
+      return;
+    }
+    if (!mounted) return;
+    Navigator.pop(context, 'blocked');   // back to Chats, which refetches
+    ScaffoldMessenger.of(context)
+        .showSnackBar(SnackBar(content: Text('$name blocked.')));
+  }
+
   @override
   void initState() {
     super.initState();
@@ -4065,6 +4206,30 @@ class _ChatScreenState extends State<_ChatScreen> {
             },
             icon: Icon(Icons.account_circle_rounded,
                 size: 24, color: GoYo.tealDark),
+          ),
+          // Harassment usually happens mid-conversation, so blocking has to be
+          // reachable from here — not only from the Discover deck.
+          PopupMenuButton<String>(
+            tooltip: 'More',
+            iconColor: GoYo.ink,
+            color: GoYo.card,
+            onSelected: (v) {
+              if (v == 'block') _confirmBlock();
+            },
+            itemBuilder: (_) => [
+              PopupMenuItem(
+                value: 'block',
+                child: Row(
+                  children: [
+                    Icon(Icons.block_rounded, size: 18, color: GoYo.danger),
+                    const SizedBox(width: 10),
+                    Text('Block',
+                        style: TextStyle(
+                            color: GoYo.danger, fontWeight: FontWeight.w700)),
+                  ],
+                ),
+              ),
+            ],
           ),
         ],
       ),

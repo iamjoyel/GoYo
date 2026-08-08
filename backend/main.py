@@ -4778,6 +4778,22 @@ class ConnectReport(Base):
     status = Column(String, default="auto-processed")
     __table_args__ = (UniqueConstraint('reporter_email', 'reported_email', name='_report_pair_uc'),)
 
+class ConnectBlock(Base):
+    """One traveller blocking another.
+
+    Distinct from a report: reporting flags someone for moderation, blocking is
+    a personal boundary. A block is enforced in BOTH directions — if A blocks
+    B, then B must not see, match with, or message A either, otherwise the
+    block is trivially defeated by the other party simply carrying on.
+    """
+    __tablename__ = "connect_blocks"
+    id = Column(Integer, primary_key=True, index=True)
+    blocker_email = Column(String, index=True)
+    blocked_email = Column(String, index=True)
+    created_at = Column(String)
+    __table_args__ = (UniqueConstraint('blocker_email', 'blocked_email',
+                                       name='_block_pair_uc'),)
+
 class ConnectImageHash(Base):
     __tablename__ = "connect_image_hashes"
     id = Column(Integer, primary_key=True, index=True)
@@ -5393,6 +5409,7 @@ def connect_discover(
         for r in db.query(ConnectReport).filter(ConnectReport.reporter_email == email).all()
     }
     # Priority stars: anyone who starred me jumps to the top of my deck.
+    blocked = _blocked_emails(db, email)   # both directions
     starred_me = {
         s.swiper_email
         for s in db.query(SwipeAction)
@@ -5414,7 +5431,7 @@ def connect_discover(
 
     results = []
     for c in candidates:
-        if c.user_email in swiped or c.user_email in reported:
+        if c.user_email in swiped or c.user_email in reported                 or c.user_email in blocked:
             continue
         if gender != "any" and c.gender != gender:
             continue
@@ -5475,6 +5492,7 @@ def connect_nearby(
         for r in db.query(ConnectReport)
         .filter(ConnectReport.reporter_email == email).all()
     }
+    blocked = _blocked_emails(db, email)   # both directions
     candidates = (
         db.query(ConnectProfile)
         .filter(
@@ -5486,7 +5504,7 @@ def connect_nearby(
     )
     out = []
     for c in candidates:
-        if c.user_email in swiped or c.user_email in reported:
+        if c.user_email in swiped or c.user_email in reported                 or c.user_email in blocked:
             continue
         if c.home_lat is None or c.home_lon is None:
             continue
@@ -5508,6 +5526,9 @@ def connect_profile_details(email: str, viewer: str, db: Session = Depends(get_d
     can see it."""
     p = _get_profile_or_404(db, email)
     if viewer != email:
+        if email in _blocked_emails(db, viewer):
+            raise HTTPException(status_code=403,
+                                detail="This profile is unavailable")
         a, b = sorted([viewer, email])
         match = db.query(ConnectMatch).filter(
             ConnectMatch.user_a == a, ConnectMatch.user_b == b).first()
@@ -5572,6 +5593,12 @@ async def connect_swipe(data: SwipeSchema, request: Request,
         raise HTTPException(status_code=400, detail="Cannot swipe on yourself")
     swiper = _get_profile_or_404(db, data.swiper_email)
     target = _get_profile_or_404(db, data.target_email)
+    # Discover already omits blocked travellers, but this endpoint can be
+    # called directly — without this, a block could still be turned into a
+    # match.
+    if data.target_email in _blocked_emails(db, data.swiper_email):
+        raise HTTPException(status_code=403,
+                            detail="This traveller is unavailable")
 
     swipe = (
         db.query(SwipeAction)
@@ -5664,6 +5691,9 @@ async def connect_send_intro(data: IntroSendSchema, request: Request,
         raise HTTPException(status_code=400, detail="Cannot message yourself")
     sender = _get_profile_or_404(db, data.sender_email)
     _get_profile_or_404(db, data.target_email)
+    if data.target_email in _blocked_emails(db, data.sender_email):
+        raise HTTPException(status_code=403,
+                            detail="You can't message this traveller")
 
     text = data.text.strip()
     if not text:
@@ -5756,11 +5786,18 @@ def _match_or_403(db: Session, match_id: int, email: str) -> "ConnectMatch":
         raise HTTPException(status_code=404, detail="Match not found")
     if email not in (match.user_a, match.user_b):
         raise HTTPException(status_code=403, detail="Not a member of this match")
+    # Every chat read and write funnels through here, so blocking one pair
+    # closes the whole conversation for both sides in one place.
+    other = match.user_b if match.user_a == email else match.user_a
+    if other in _blocked_emails(db, email):
+        raise HTTPException(status_code=403,
+                            detail="This conversation is unavailable")
     return match
 
 @app.get("/api/connect/matches/{email}")
 def connect_matches(email: str, db: Session = Depends(get_db)):
     _get_profile_or_404(db, email)
+    blocked = _blocked_emails(db, email)
     matches = (
         db.query(ConnectMatch)
         .filter((ConnectMatch.user_a == email) | (ConnectMatch.user_b == email))
@@ -5770,6 +5807,8 @@ def connect_matches(email: str, db: Session = Depends(get_db)):
     out = []
     for m in matches:
         other_email = m.user_b if m.user_a == email else m.user_a
+        if other_email in blocked:
+            continue
         other = db.query(ConnectProfile).filter(ConnectProfile.user_email == other_email).first()
         if not other:
             continue
@@ -5835,6 +5874,11 @@ async def connect_chat_send(match_id: int, data: ChatSendSchema,
         raise HTTPException(status_code=400, detail="Message is empty")
     if len(text) > 2000:
         raise HTTPException(status_code=400, detail="Message too long (2000 chars max)")
+    # Intros were filtered but ongoing chats were not, so anything blocked at
+    # the intro stage could simply be said once the match existed.
+    if contains_banned_words(text):
+        raise HTTPException(status_code=400,
+                            detail="Message contains inappropriate language")
 
     msg = ConnectMessage(match_id=match_id, sender_email=data.sender_email,
                          text=text, created_at=_now_str())
@@ -5862,6 +5906,90 @@ class ReportSchema(BaseModel):
     reporter_email: str
     reported_email: str
     reason: str
+
+class BlockSchema(BaseModel):
+    blocker_email: str
+    blocked_email: str
+
+def _blocked_emails(db: Session, email: str) -> set:
+    """Everyone invisible to `email` because of a block, in EITHER direction.
+
+    A one-way block is not a block: if A blocks B but B keeps seeing A in
+    Discover and can still open the chat, A has gained nothing. So this returns
+    both the people you blocked and the people who blocked you.
+    """
+    rows = (
+        db.query(ConnectBlock)
+        .filter((ConnectBlock.blocker_email == email) |
+                (ConnectBlock.blocked_email == email))
+        .all()
+    )
+    return {(r.blocked_email if r.blocker_email == email else r.blocker_email)
+            for r in rows}
+
+@app.post("/api/connect/block")
+def connect_block(data: BlockSchema, request: Request,
+                  db: Session = Depends(get_db)):
+    """Block a traveller: they disappear from your Discover and Nearby decks
+    and from your matches, and neither of you can message the other."""
+    require_self(request, data.blocker_email)
+    blocker = (data.blocker_email or "").strip().lower()
+    blocked = (data.blocked_email or "").strip().lower()
+    if not blocked:
+        raise HTTPException(status_code=400, detail="No one to block")
+    if blocker == blocked:
+        raise HTTPException(status_code=400, detail="Cannot block yourself")
+    _get_profile_or_404(db, blocker)
+    _get_profile_or_404(db, blocked)
+
+    existing = (
+        db.query(ConnectBlock)
+        .filter(ConnectBlock.blocker_email == blocker,
+                ConnectBlock.blocked_email == blocked)
+        .first()
+    )
+    if not existing:
+        db.add(ConnectBlock(blocker_email=blocker, blocked_email=blocked,
+                            created_at=_now_str()))
+        db.commit()
+    return {"status": "blocked", "blocked_email": blocked}
+
+@app.post("/api/connect/unblock")
+def connect_unblock(data: BlockSchema, request: Request,
+                    db: Session = Depends(get_db)):
+    """Undo a block you made. Only the blocker can lift it — being blocked is
+    not something the blocked party gets to reverse."""
+    require_self(request, data.blocker_email)
+    blocker = (data.blocker_email or "").strip().lower()
+    blocked = (data.blocked_email or "").strip().lower()
+    (db.query(ConnectBlock)
+       .filter(ConnectBlock.blocker_email == blocker,
+               ConnectBlock.blocked_email == blocked).delete())
+    db.commit()
+    return {"status": "unblocked", "blocked_email": blocked}
+
+@app.get("/api/connect/blocks/{email}")
+def connect_blocks(email: str, request: Request,
+                   db: Session = Depends(get_db)):
+    """The people YOU blocked (not the ones who blocked you — revealing that
+    would tell someone they've been blocked)."""
+    require_self(request, email)
+    rows = (db.query(ConnectBlock)
+            .filter(ConnectBlock.blocker_email == email.strip().lower())
+            .order_by(ConnectBlock.id.desc()).all())
+    out = []
+    for r in rows:
+        p = (db.query(ConnectProfile)
+             .filter(ConnectProfile.user_email == r.blocked_email).first())
+        u = db.query(User).filter(User.email == r.blocked_email).first()
+        out.append({
+            "email": r.blocked_email,
+            "display_name": (u.first_name if u and u.first_name else None)
+                            or (p.display_name if p else r.blocked_email),
+            "image": (p.main_image_url if p else None),
+            "created_at": r.created_at,
+        })
+    return {"blocked": out}
 
 @app.post("/api/connect/report")
 def connect_report(data: ReportSchema, request: Request,
