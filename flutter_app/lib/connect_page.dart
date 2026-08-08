@@ -14,6 +14,7 @@ import 'app_theme.dart';
 import 'nearby_mesh_page.dart';
 import 'services/auth_service.dart';
 import 'services/connect_service.dart';
+import 'widgets/user_avatar.dart';
 
 /// Ethnicity options — shared by the profile editor and the discovery filter,
 /// so a selected filter reliably matches what profiles store.
@@ -148,15 +149,10 @@ class _ConnectPageState extends State<ConnectPage> {
               style: TextStyle(fontSize: 13, color: GoYo.textMuted),
             ),
             const SizedBox(height: 14),
-            CircleAvatar(
+            UserAvatar(
+              path: img,
               radius: 42,
-              backgroundColor: GoYo.bg,
-              backgroundImage: img != null && img.isNotEmpty
-                  ? NetworkImage('${ApiConfig.baseUrl}$img')
-                  : null,
-              child: img == null || img.isEmpty
-                  ? Icon(Icons.person_rounded, size: 42, color: GoYo.textMuted)
-                  : null,
+              background: GoYo.bg,
             ),
           ],
         ),
@@ -1616,9 +1612,7 @@ class _ProfileSetupFormState extends State<_ProfileSetupForm> {
   /// Read-only: the account picture from the Profile page. Never uploaded
   /// here — "no image" simply stays empty until they set one there.
   Widget _dpPreviewSlot() {
-    final dp = _dpUrl;
-    final resolved =
-        dp == null || dp.isEmpty ? null : (dp.startsWith('http') ? dp : '${ApiConfig.baseUrl}$dp');
+    final resolved = ApiConfig.mediaUrl(_dpUrl);
     return Column(
       children: [
         Container(
@@ -2001,15 +1995,10 @@ class _DiscoverViewState extends State<_DiscoverView> {
               style: TextStyle(fontSize: 13, color: GoYo.textMuted),
             ),
             const SizedBox(height: 14),
-            CircleAvatar(
+            UserAvatar(
+              path: img,
               radius: 42,
-              backgroundColor: GoYo.bg,
-              backgroundImage: img != null && img.isNotEmpty
-                  ? NetworkImage('${ApiConfig.baseUrl}$img')
-                  : null,
-              child: img == null || img.isEmpty
-                  ? Icon(Icons.person_rounded, size: 42, color: GoYo.textMuted)
-                  : null,
+              background: GoYo.bg,
             ),
           ],
         ),
@@ -2322,16 +2311,10 @@ class _DiscoverViewState extends State<_DiscoverView> {
                               'Traveller';
                           return Row(
                             children: [
-                              CircleAvatar(
+                              UserAvatar(
+                                path: img,
                                 radius: 26,
-                                backgroundColor: GoYo.bg,
-                                backgroundImage: img != null
-                                    ? NetworkImage('${ApiConfig.baseUrl}$img')
-                                    : null,
-                                child: img == null
-                                    ? Icon(Icons.person_rounded,
-                                        color: GoYo.textMuted)
-                                    : null,
+                                background: GoYo.bg,
                               ),
                               const SizedBox(width: 12),
                               Expanded(
@@ -3359,8 +3342,8 @@ class _ProfileCard extends StatelessWidget {
       child: Stack(
         fit: StackFit.expand,
         children: [
-          main != null && main.isNotEmpty
-              ? Image.network('${ApiConfig.baseUrl}$main',
+          ApiConfig.mediaUrl(main) != null
+              ? Image.network(ApiConfig.mediaUrl(main)!,
                   fit: BoxFit.cover,
                   errorBuilder: (_, _, _) => _placeholder())
               : _placeholder(),
@@ -3433,20 +3416,11 @@ class _ProfileCard extends StatelessWidget {
                   children: [
                     // dp comes from the account's Profile page; when never
                     // uploaded there, the avatar simply shows a placeholder.
-                    CircleAvatar(
+                    UserAvatar(
+                      path: images['dp'] ?? images['main'],
                       radius: 19,
-                      backgroundColor:
-                          Colors.white.withValues(alpha: 0.25),
-                      backgroundImage: images['dp'] != null &&
-                              (images['dp'] as String).isNotEmpty
-                          ? NetworkImage(
-                              '${ApiConfig.baseUrl}${images['dp']}')
-                          : null,
-                      child: images['dp'] == null ||
-                              (images['dp'] as String).isEmpty
-                          ? const Icon(Icons.person_rounded,
-                              size: 20, color: Colors.white)
-                          : null,
+                      background: Colors.white.withValues(alpha: 0.25),
+                      iconColor: Colors.white,
                     ),
                     const SizedBox(width: 10),
                     Flexible(
@@ -3687,16 +3661,10 @@ class _ChatsViewState extends State<_ChatsView> {
             children: [
               Row(
                 children: [
-                  CircleAvatar(
+                  UserAvatar(
+                    path: dp,
                     radius: 24,
-                    backgroundColor: GoYo.bg,
-                    backgroundImage: dp != null && (dp as String).isNotEmpty
-                        ? NetworkImage('${ApiConfig.baseUrl}$dp')
-                        : null,
-                    child: dp == null || dp.isEmpty
-                        ? Icon(Icons.person_rounded,
-                            size: 24, color: GoYo.textMuted)
-                        : null,
+                    background: GoYo.bg,
                   ),
                   const SizedBox(width: 12),
                   Expanded(
@@ -3809,15 +3777,10 @@ class _ChatsViewState extends State<_ChatsView> {
         ),
         child: Row(
           children: [
-            CircleAvatar(
+            UserAvatar(
+              path: dp,
               radius: 22,
-              backgroundColor: GoYo.bg,
-              backgroundImage: dp != null && (dp as String).isNotEmpty
-                  ? NetworkImage('${ApiConfig.baseUrl}$dp')
-                  : null,
-              child: dp == null || dp.isEmpty
-                  ? Icon(Icons.person_rounded, size: 22, color: GoYo.textMuted)
-                  : null,
+              background: GoYo.bg,
             ),
             const SizedBox(width: 12),
             Expanded(
@@ -3910,7 +3873,9 @@ class _ChatsViewState extends State<_ChatsView> {
 
   Widget _matchTile(Map<String, dynamic> m) {
     final other = Map<String, dynamic>.from(m['other'] ?? {});
-          final img = (other['images'] ?? {})['profile'] ??
+          // 'dp' is the account picture the API returns; a 'profile' key
+          // never existed server-side, so this avatar was always empty.
+          final img = (other['images'] ?? {})['dp'] ??
               (other['images'] ?? {})['main'];
           final last = m['last_message'];
           final unread = m['unread'] ?? 0;
@@ -3936,16 +3901,10 @@ class _ChatsViewState extends State<_ChatsView> {
               ),
               child: Row(
                 children: [
-                  CircleAvatar(
+                  UserAvatar(
+                    path: img,
                     radius: 24,
-                    backgroundColor: GoYo.bg,
-                    backgroundImage: img != null && (img as String).isNotEmpty
-                        ? NetworkImage('${ApiConfig.baseUrl}$img')
-                        : null,
-                    child: img == null || img.isEmpty
-                        ? Icon(Icons.person_rounded,
-                            size: 24, color: GoYo.textMuted)
-                        : null,
+                    background: GoYo.bg,
                   ),
                   const SizedBox(width: 12),
                   Expanded(
@@ -4158,7 +4117,9 @@ class _ChatScreenState extends State<_ChatScreen> {
 
   @override
   Widget build(BuildContext context) {
-    final img = (widget.other['images'] ?? {})['profile'] ??
+    // 'dp' is the account picture the API returns; a 'profile' key never
+    // existed server-side, so this chat header showed no avatar at all.
+    final img = (widget.other['images'] ?? {})['dp'] ??
         (widget.other['images'] ?? {})['main'];
     return Scaffold(
       backgroundColor: GoYo.bg,
@@ -4168,15 +4129,10 @@ class _ChatScreenState extends State<_ChatScreen> {
         iconTheme: IconThemeData(color: GoYo.ink),
         title: Row(
           children: [
-            CircleAvatar(
+            UserAvatar(
+              path: img,
               radius: 17,
-              backgroundColor: GoYo.bg,
-              backgroundImage: img != null && (img as String).isNotEmpty
-                  ? NetworkImage('${ApiConfig.baseUrl}$img')
-                  : null,
-              child: img == null || img.isEmpty
-                  ? Icon(Icons.person_rounded, size: 18, color: GoYo.textMuted)
-                  : null,
+              background: GoYo.bg,
             ),
             const SizedBox(width: 10),
             Expanded(
@@ -4452,11 +4408,11 @@ class _MatchProfilePageState extends State<_MatchProfilePage> {
     return ListView(
       padding: const EdgeInsets.only(bottom: 40),
       children: [
-        if (main != null && main.isNotEmpty)
+        if (ApiConfig.mediaUrl(main) != null)
           ClipRRect(
             borderRadius:
                 const BorderRadius.vertical(bottom: Radius.circular(24)),
-            child: Image.network('${ApiConfig.baseUrl}$main',
+            child: Image.network(ApiConfig.mediaUrl(main)!,
                 height: 260,
                 width: double.infinity,
                 fit: BoxFit.cover,
@@ -4466,16 +4422,10 @@ class _MatchProfilePageState extends State<_MatchProfilePage> {
           padding: const EdgeInsets.fromLTRB(20, 16, 20, 0),
           child: Row(
             children: [
-              CircleAvatar(
+              UserAvatar(
+                path: dp,
                 radius: 26,
-                backgroundColor: GoYo.bg,
-                backgroundImage: dp != null && dp.isNotEmpty
-                    ? NetworkImage('${ApiConfig.baseUrl}$dp')
-                    : null,
-                child: dp == null || dp.isEmpty
-                    ? Icon(Icons.person_rounded,
-                        size: 26, color: GoYo.textMuted)
-                    : null,
+                background: GoYo.bg,
               ),
               const SizedBox(width: 12),
               Expanded(
@@ -4561,8 +4511,8 @@ class _MatchProfilePageState extends State<_MatchProfilePage> {
                       Expanded(
                         child: ClipRRect(
                           borderRadius: BorderRadius.circular(12),
-                          child: img != null && img.isNotEmpty
-                              ? Image.network('${ApiConfig.baseUrl}$img',
+                          child: ApiConfig.mediaUrl(img) != null
+                              ? Image.network(ApiConfig.mediaUrl(img)!,
                                   width: 120,
                                   fit: BoxFit.cover,
                                   errorBuilder: (_, _, _) => Container(
