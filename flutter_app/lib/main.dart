@@ -15,6 +15,7 @@ import 'models/itinerary_state.dart';
 import 'services/app_sync.dart';
 import 'services/app_icon_service.dart';
 import 'services/auth_service.dart';
+import 'services/mesh_report_queue.dart';
 import 'services/offline_visit_queue.dart';
 import 'services/proximity_alert_service.dart';
 import 'services/settings_service.dart';
@@ -25,6 +26,9 @@ void main() async {
   // Store-and-forward worker: syncs offline spot completions the moment
   // connectivity returns (and retries on a slow fallback tick).
   OfflineVisitQueue.instance.init();
+  // Same pattern for reports filed on the offline mesh — they are written to
+  // disk when there is no signal and delivered to moderation once there is.
+  MeshReportQueue.instance.init();
   // Launcher icon follows the system theme (dark -> black icon).
   AppIconService.instance.start();
   runApp(const GoYoApp());

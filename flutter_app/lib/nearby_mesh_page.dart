@@ -4,7 +4,9 @@ import 'package:shared_preferences/shared_preferences.dart';
 import 'app_theme.dart';
 import 'nearby_broadcast_page.dart';
 import 'nearby_chat_page.dart';
+import 'services/mesh_blocks.dart';
 import 'services/mesh_service.dart';
+import 'widgets/mesh_moderation_sheet.dart';
 
 /// Offline Nearby Chat (Phase 1a): a toggle that requests Bluetooth permission,
 /// then makes this phone discoverable to — and discovers — other GoYo phones in
@@ -25,6 +27,7 @@ class _NearbyMeshPageState extends State<NearbyMeshPage> {
   void initState() {
     super.initState();
     _mesh.loadThreads(); // durable history — even before Bluetooth is on
+    MeshBlocks.instance.load(); // so the Blocked section is right on first paint
     SharedPreferences.getInstance().then((p) {
       final n = p.getString('mesh_nickname');
       if (n != null && n.isNotEmpty && mounted) _nickCtrl.text = n;
@@ -492,6 +495,14 @@ class _NearbyMeshPageState extends State<NearbyMeshPage> {
                   for (final p in mesh)
                     GestureDetector(
                       onTap: () => _openRouted(p),
+                      // Long-press anyone on the mesh to report or block them,
+                      // without having to open a conversation first.
+                      onLongPress: () => showMeshModerationSheet(
+                        context,
+                        nodeId: p.nodeId,
+                        name: p.name,
+                        surface: 'people',
+                      ),
                       child: Container(
                         margin: const EdgeInsets.only(bottom: 8),
                         padding: const EdgeInsets.all(12),
@@ -537,6 +548,48 @@ class _NearbyMeshPageState extends State<NearbyMeshPage> {
                     ),
                   const SizedBox(height: 8),
                 ],
+              );
+            },
+          ),
+
+          // Blocked people — the undo for a block, kept on this screen because
+          // a mesh block is local to this device and has no server copy.
+          ValueListenableBuilder<List<MeshBlockedPerson>>(
+            valueListenable: MeshBlocks.instance.blocked,
+            builder: (_, list, _) {
+              if (list.isEmpty) return const SizedBox.shrink();
+              return Theme(
+                data: Theme.of(context)
+                    .copyWith(dividerColor: Colors.transparent),
+                child: ExpansionTile(
+                  tilePadding: EdgeInsets.zero,
+                  leading: Icon(Icons.block_rounded,
+                      size: 18, color: GoYo.textMuted),
+                  title: Text('Blocked (${list.length})',
+                      style: TextStyle(
+                          fontSize: 13,
+                          fontWeight: FontWeight.w800,
+                          color: GoYo.ink)),
+                  children: [
+                    for (final b in list)
+                      ListTile(
+                        contentPadding: EdgeInsets.zero,
+                        dense: true,
+                        title: Text(b.name,
+                            style:
+                                TextStyle(fontSize: 13.5, color: GoYo.ink)),
+                        subtitle: Text('Blocked on this device',
+                            style: TextStyle(
+                                fontSize: 11.5, color: GoYo.textMuted)),
+                        trailing: TextButton(
+                          onPressed: () =>
+                              _mesh.unblockPerson(b.nodeId),
+                          child: Text('Unblock',
+                              style: TextStyle(color: GoYo.tealDark)),
+                        ),
+                      ),
+                  ],
+                ),
               );
             },
           ),

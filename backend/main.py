@@ -2002,8 +2002,22 @@ def get_analytics(db: Session = Depends(get_db)):
     reports = (db.query(ConnectReport)
                .order_by(ConnectReport.id.desc()).limit(20).all())
     issues = [{"reporter": r.reporter_email, "reported": r.reported_email,
-               "reason": r.reason, "date": r.created_at, "status": r.status}
+               "reason": r.reason, "date": r.created_at, "status": r.status,
+               "source": "Connect"}
               for r in reports]
+    # Offline-mesh reports land in the same table for the admin: the subject is
+    # a node id + nickname rather than an account, and the reported message is
+    # attached because the server never saw it travel.
+    mesh_reports = (db.query(MeshReport)
+                    .order_by(MeshReport.id.desc()).limit(20).all())
+    issues += [{"reporter": r.reporter_email,
+                "reported": f"{r.peer_name} ({r.node_id[:8]}…)",
+                "reason": (f"{r.reason} — “{r.message_text}”"
+                           if r.message_text else r.reason),
+                "date": r.captured_at, "status": r.status,
+                "source": "Offline Nearby"}
+               for r in mesh_reports]
+    issues.sort(key=lambda i: i["date"] or "", reverse=True)
 
     # ── Connect activity ──
     connect = {
@@ -2011,6 +2025,8 @@ def get_analytics(db: Session = Depends(get_db)):
         "matches": db.query(ConnectMatch).count(),
         "messages": db.query(ConnectMessage).count(),
         "reports": db.query(ConnectReport).count(),
+        "mesh_reports": db.query(MeshReport).filter(
+            MeshReport.status == "Pending").count(),
     }
 
     # ── Performance (live, this worker, since startup) ──
@@ -2050,7 +2066,7 @@ def get_analytics(db: Session = Depends(get_db)):
             "visits_today": sum(1 for ts in visit_ts if ts and ts[:10] == today),
             "total_users": db.query(User).count(),
             "total_places": db.query(Place).count(),
-            "issues_total": connect["reports"],
+            "issues_total": connect["reports"] + db.query(MeshReport).count(),
         },
         "sessions_by_day": sessions_by_day,
         "dau_by_day": dau_by_day,
@@ -4778,6 +4794,29 @@ class ConnectReport(Base):
     status = Column(String, default="auto-processed")
     __table_args__ = (UniqueConstraint('reporter_email', 'reported_email', name='_report_pair_uc'),)
 
+class MeshReport(Base):
+    """A report filed from Offline Nearby (the BLE mesh).
+
+    Distinct from ConnectReport because the subject is not an account: mesh
+    peers are identified only by their cryptographic node id and a self-chosen
+    nickname, and the offending message travelled phone-to-phone, end-to-end
+    encrypted, so the server never saw it. The reporter's device is the only
+    witness — which is why `message_text` carries a snapshot of the content and
+    `captured_at` records when it was seen, not when it reached us (a report
+    filed with no signal may arrive days later).
+    """
+    __tablename__ = "mesh_reports"
+    id = Column(Integer, primary_key=True, index=True)
+    reporter_email = Column(String, index=True)
+    node_id = Column(String, index=True)     # the reported peer's mesh node id
+    peer_name = Column(String)               # the nickname they were using
+    reason = Column(String)
+    context = Column(String)                 # chat | broadcast | people
+    message_text = Column(String, nullable=True)   # evidence snapshot
+    captured_at = Column(String)             # when the reporter saw it
+    created_at = Column(String)              # when it reached the server
+    status = Column(String, default="Pending")
+
 class ConnectBlock(Base):
     """One traveller blocking another.
 
@@ -6015,6 +6054,60 @@ def connect_report(data: ReportSchema, request: Request,
     db.commit()
     _apply_trust_penalty(db, reported, TRUST_REPORT_PENALTY)
     # Deliberately opaque: moderation outcomes are never revealed.
+    return {"status": "received"}
+
+class MeshReportSchema(BaseModel):
+    reporter_email: str
+    node_id: str
+    peer_name: str = ""
+    reason: str
+    context: str = ""
+    message_text: str = ""
+    captured_at: str = ""
+
+@app.post("/api/app/mesh-reports")
+def create_mesh_report(data: MeshReportSchema, request: Request,
+                       db: Session = Depends(get_db)):
+    """Receive a report filed on the offline mesh.
+
+    These arrive late by design — the reporter had no signal at the time, so
+    the client queues them and posts when the network returns (see
+    MeshReportQueue). Accept the client's `captured_at` as the true moment the
+    content was seen, exactly as offline visit claims do.
+    """
+    require_self(request, data.reporter_email)   # framing someone else
+    node_id = sanitize_text(data.node_id).strip()[:64]
+    if not node_id:
+        raise HTTPException(status_code=400, detail="No one to report")
+
+    # One standing report per reporter/peer pair, same as a Connect report —
+    # repeats would just inflate the queue without adding signal.
+    existing = (
+        db.query(MeshReport)
+        .filter(MeshReport.reporter_email == data.reporter_email,
+                MeshReport.node_id == node_id,
+                MeshReport.status == "Pending")
+        .first()
+    )
+    if existing:
+        return {"status": "received"}
+
+    db.add(MeshReport(
+        reporter_email=data.reporter_email,
+        node_id=node_id,
+        peer_name=sanitize_text(data.peer_name).strip()[:80] or "Traveller",
+        reason=sanitize_text(data.reason).strip()[:200],
+        context=sanitize_text(data.context).strip()[:20],
+        message_text=sanitize_text(data.message_text).strip()[:1000] or None,
+        captured_at=(sanitize_text(data.captured_at).strip()[:40]
+                     or datetime.now().isoformat()),
+        created_at=datetime.now().isoformat(),
+        status="Pending",
+    ))
+    db.commit()
+    _audit("system", "mesh_report", target=node_id,
+           detail=f"{data.reason} (via {data.context})", severity="warning")
+    # Deliberately opaque, like the Connect report: outcomes are never revealed.
     return {"status": "received"}
 
 # ── Notifications (offline inbox behind the live WS push) ────────────────────

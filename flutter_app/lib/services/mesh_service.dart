@@ -11,6 +11,7 @@ import 'package:flutter/foundation.dart';
 import 'package:permission_handler/permission_handler.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 
+import 'mesh_blocks.dart';
 import 'mesh_crypto.dart';
 import 'mesh_frames.dart';
 import 'mesh_routes.dart';
@@ -59,10 +60,14 @@ class ChatMessage {
 class BroadcastMsg {
   final String id;
   final String from;
+  /// Sender's node id. Needed to block or report a broadcaster — the display
+  /// name alone is self-chosen and not unique. Null for broadcasts from an
+  /// older build that predates the field.
+  final String? fromNode;
   final String text;
   final DateTime at;
   final bool mine;
-  BroadcastMsg(this.id, this.from, this.text, this.at, this.mine);
+  BroadcastMsg(this.id, this.from, this.fromNode, this.text, this.at, this.mine);
 }
 
 /// Anything the chat screen can talk to — a direct BLE link (MeshChat) or a
@@ -258,6 +263,10 @@ class MeshService {
       status.value = 'Turn on Bluetooth to continue';
       return false;
     }
+
+    // Load the block list BEFORE the radio starts, so the very first packet
+    // that arrives is already filtered.
+    await MeshBlocks.instance.load();
 
     try {
       // Host a message service others can connect to and write to us on.
@@ -531,10 +540,15 @@ class MeshService {
     if (t.isEmpty) return;
     final id = _newId();
     _markSeen(id);
-    _addBroadcast(BroadcastMsg(id, _myName, t, DateTime.now(), true));
+    _addBroadcast(BroadcastMsg(id, _myName, _myNodeId, t, DateTime.now(), true));
     _log('broadcast "$t"');
-    await _floodPacket(_pktBroadcast,
-        {'id': id, 'ttl': _broadcastTtl, 'from': _myName, 'text': t});
+    await _floodPacket(_pktBroadcast, {
+      'id': id,
+      'ttl': _broadcastTtl,
+      'from': _myName,
+      'node': _myNodeId, // so recipients can block or report the sender
+      'text': t,
+    });
   }
 
   /// Open (or reuse) a routed, multi-hop chat with a person by node id.
@@ -658,12 +672,49 @@ class MeshService {
   }
 
   void _publishPeople() {
-    final list = _directory.values.where((p) => p.nodeId != _myNodeId).toList()
+    final list = _directory.values
+        .where((p) =>
+            p.nodeId != _myNodeId && !MeshBlocks.instance.isBlocked(p.nodeId))
+        .toList()
       ..sort((a, b) => a.name.compareTo(b.name));
     people.value = list;
   }
 
-  void _publishRouted() => routedChats.value = _routed.values.toList();
+  void _publishRouted() => routedChats.value = _routed.values
+      .where((c) => !MeshBlocks.instance.isBlocked(c.nodeId))
+      .toList();
+
+  // ── Blocking + reporting ─────────────────────────────────────────────────────
+  /// Block a person on the mesh: they leave every list, their traffic stops
+  /// being shown, and any open conversation with them is closed. Enforced
+  /// entirely on-device, so it works with no internet — see [MeshBlocks].
+  Future<void> blockPerson(String nodeId, String name) async {
+    if (nodeId.isEmpty) return;
+    await MeshBlocks.instance.block(nodeId, name);
+    // Drop them from anything already on screen.
+    _directory.remove(nodeId);
+    _routed.remove(nodeId);
+    broadcasts.value =
+        broadcasts.value.where((b) => b.fromNode != nodeId).toList();
+    for (final entry in _chats.entries.toList()) {
+      if (entry.value.peerNodeId == nodeId) _chats.remove(entry.key);
+    }
+    _log('blocked $nodeId');
+    _publishPeople();
+    _publishRouted();
+    _publishChats();
+    await _refreshThreads();
+  }
+
+  /// Undo a block. Their next announce puts them back in the directory.
+  Future<void> unblockPerson(String nodeId) async {
+    await MeshBlocks.instance.unblock(nodeId);
+    _log('unblocked $nodeId');
+    _publishPeople();
+    _publishRouted();
+    _publishChats();
+    await _refreshThreads();
+  }
 
   // ── Durable history ──────────────────────────────────────────────────────────
   /// Load saved conversations (call on open, even before enabling Bluetooth).
@@ -672,6 +723,8 @@ class MeshService {
   Future<void> _refreshThreads() async {
     final rows = await OfflineStore.instance.meshThreads();
     recentThreads.value = rows
+        .where((r) =>
+            !MeshBlocks.instance.isBlocked(r['peer_node'] as String?))
         .map((r) => MeshThread(
               r['peer_node'] as String,
               (r['peer_name'] as String?) ?? 'Traveller',
@@ -867,6 +920,9 @@ class MeshService {
       }
       _publishChats();
     } else if (type == _pktMessage && chat.key != null) {
+      // Blocked: drop it unread and unsaved. They get no error, so a block is
+      // not detectable from the other side.
+      if (MeshBlocks.instance.isBlocked(chat.peerNodeId)) return;
       try {
         final text = await MeshCrypto.open(chat.key!, payload);
         final m = ChatMessage(text, false, DateTime.now());
@@ -894,20 +950,34 @@ class MeshService {
     final ttl = j['ttl'] as int;
     var relay = ttl > 1;
 
+    // A block hides someone from US, but this device keeps relaying their
+    // packets (the `relay` branch at the end): refusing to forward would
+    // degrade the mesh for every third party in range, who have not blocked
+    // anyone. So the checks below suppress display, never forwarding.
+    final blocks = MeshBlocks.instance;
+
     if (type == _pktBroadcast) {
-      _addBroadcast(BroadcastMsg(
-          id, j['from'] as String, j['text'] as String, DateTime.now(), false));
+      final senderNode = j['node'] as String?;
+      if (!blocks.isBlocked(senderNode)) {
+        _addBroadcast(BroadcastMsg(id, j['from'] as String, senderNode,
+            j['text'] as String, DateTime.now(), false));
+      }
     } else if (type == _pktAnnounce) {
       final node = j['node'] as String;
       if (node != _myNodeId) {
-        _pubKeys[node] = base64Decode(j['pub'] as String);
         final hops = _broadcastTtl - ttl; // 0 = heard undecremented = adjacent
-        _directory[node] = MeshPerson(node, j['name'] as String, hops == 0);
-        _publishPeople();
-        // The link this announce arrived on is the next hop back toward `node`.
+        // Learn the route even for a blocked node — this device still relays
+        // their traffic on behalf of everyone else, and that needs a next hop.
         final seq = j['seq'] as int? ?? 0;
         if (_routes.observe(node, seq, hops, fromLinkId, DateTime.now())) {
           _log('route: $node via $fromLinkId (${hops}h)');
+        }
+        // But a blocked node never enters the directory, so they cannot appear
+        // in the people list or be opened as a chat.
+        if (!blocks.isBlocked(node)) {
+          _pubKeys[node] = base64Decode(j['pub'] as String);
+          _directory[node] = MeshPerson(node, j['name'] as String, hops == 0);
+          _publishPeople();
         }
       }
     } else if (type == _pktAddressed) {
@@ -915,7 +985,7 @@ class MeshService {
         relay = false; // it's for us — deliver, don't forward further
         final from = j['from'] as String;
         final pub = _pubKeys[from];
-        if (pub != null) {
+        if (pub != null && !blocks.isBlocked(from)) {
           try {
             final key = await MeshCrypto.sessionKey(pub);
             final text =
@@ -940,5 +1010,7 @@ class MeshService {
     }
   }
 
-  void _publishChats() => chats.value = _chats.values.toList();
+  void _publishChats() => chats.value = _chats.values
+      .where((c) => !MeshBlocks.instance.isBlocked(c.peerNodeId))
+      .toList();
 }

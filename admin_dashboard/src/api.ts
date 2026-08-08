@@ -190,7 +190,7 @@ export interface Analytics {
   places_by_category: Slice[];
   devices: Slice[];
   connect: { profiles: number; matches: number; messages: number; reports: number };
-  issues: { reporter: string; reported: string; reason: string; date: string; status: string }[];
+  issues: { reporter: string; reported: string; reason: string; date: string; status: string; source?: string }[];
   performance: {
     uptime_seconds: number; requests: number; errors: number; error_rate: number;
     avg_latency_ms: number; requests_per_min: number; requests_by_hour: { hour: string; count: number }[];

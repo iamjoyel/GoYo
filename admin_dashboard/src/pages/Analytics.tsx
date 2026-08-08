@@ -148,10 +148,13 @@ export function Analytics() {
           {data.issues.length === 0
             ? <div className="empty-state" style={{ padding: 24 }}>No user reports.</div>
             : <table>
-              <thead><tr><th>Reporter</th><th>Reported</th><th>Reason</th><th>Status</th><th>When</th></tr></thead>
+              <thead><tr><th>Source</th><th>Reporter</th><th>Reported</th><th>Reason</th><th>Status</th><th>When</th></tr></thead>
               <tbody>
                 {data.issues.map((r, i) => (
                   <tr key={i}>
+                    {/* Offline Nearby reports name a mesh node id, not an
+                        account — the source column keeps that legible. */}
+                    <td><span className="badge">{r.source ?? 'Connect'}</span></td>
                     <td style={{ color: 'var(--muted)' }}>{r.reporter}</td>
                     <td>{r.reported}</td>
                     <td>{r.reason}</td>

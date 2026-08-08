@@ -2,6 +2,7 @@ import 'package:flutter/material.dart';
 
 import 'app_theme.dart';
 import 'services/mesh_service.dart';
+import 'widgets/mesh_moderation_sheet.dart';
 
 /// Nearby Broadcast (Phase 2): a message here floods the whole nearby mesh —
 /// relayed phone-to-phone beyond direct Bluetooth range, no internet.
@@ -63,7 +64,8 @@ class _NearbyBroadcastPageState extends State<NearbyBroadcastPage> {
                 Expanded(
                   child: Text(
                     'Reaches everyone nearby, relayed phone-to-phone beyond '
-                    'direct range — no internet.',
+                    'direct range — no internet. Long-press a message to '
+                    'report or block the sender.',
                     style: TextStyle(fontSize: 12, color: GoYo.textMuted),
                   ),
                 ),
@@ -103,34 +105,46 @@ class _NearbyBroadcastPageState extends State<NearbyBroadcastPage> {
                     return Align(
                       alignment:
                           m.mine ? Alignment.centerRight : Alignment.centerLeft,
-                      child: Container(
-                        margin: const EdgeInsets.only(bottom: 8),
-                        padding: const EdgeInsets.symmetric(
-                            horizontal: 14, vertical: 10),
-                        constraints: BoxConstraints(
-                            maxWidth: MediaQuery.of(context).size.width * 0.75),
-                        decoration: BoxDecoration(
-                          color: m.mine ? GoYo.teal : GoYo.card,
-                          borderRadius: BorderRadius.circular(16),
-                          border: m.mine ? null : Border.all(color: GoYo.line),
-                        ),
-                        child: Column(
-                          crossAxisAlignment: CrossAxisAlignment.start,
-                          children: [
-                            if (!m.mine)
-                              Padding(
-                                padding: const EdgeInsets.only(bottom: 2),
-                                child: Text(m.from,
-                                    style: TextStyle(
-                                        fontSize: 11.5,
-                                        fontWeight: FontWeight.w800,
-                                        color: GoYo.tealDark)),
-                              ),
-                            Text(m.text,
-                                style: TextStyle(
-                                    color: m.mine ? GoYo.navy : GoYo.ink,
-                                    fontSize: 14)),
-                          ],
+                      child: GestureDetector(
+                        onLongPress: m.mine
+                            ? null
+                            : () => showMeshModerationSheet(
+                                  context,
+                                  nodeId: m.fromNode ?? '',
+                                  name: m.from,
+                                  surface: 'broadcast',
+                                  messageText: m.text,
+                                ),
+                        child: Container(
+                          margin: const EdgeInsets.only(bottom: 8),
+                          padding: const EdgeInsets.symmetric(
+                              horizontal: 14, vertical: 10),
+                          constraints: BoxConstraints(
+                              maxWidth:
+                                  MediaQuery.of(context).size.width * 0.75),
+                          decoration: BoxDecoration(
+                            color: m.mine ? GoYo.teal : GoYo.card,
+                            borderRadius: BorderRadius.circular(16),
+                            border: m.mine ? null : Border.all(color: GoYo.line),
+                          ),
+                          child: Column(
+                            crossAxisAlignment: CrossAxisAlignment.start,
+                            children: [
+                              if (!m.mine)
+                                Padding(
+                                  padding: const EdgeInsets.only(bottom: 2),
+                                  child: Text(m.from,
+                                      style: TextStyle(
+                                          fontSize: 11.5,
+                                          fontWeight: FontWeight.w800,
+                                          color: GoYo.tealDark)),
+                                ),
+                              Text(m.text,
+                                  style: TextStyle(
+                                      color: m.mine ? GoYo.navy : GoYo.ink,
+                                      fontSize: 14)),
+                            ],
+                          ),
                         ),
                       ),
                     );

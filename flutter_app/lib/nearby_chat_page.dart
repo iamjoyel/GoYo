@@ -2,6 +2,7 @@ import 'package:flutter/material.dart';
 
 import 'app_theme.dart';
 import 'services/mesh_service.dart';
+import 'widgets/mesh_moderation_sheet.dart';
 
 /// A 1:1 offline nearby chat (end-to-end encrypted) — works for both a direct
 /// Bluetooth link and a routed, multi-hop conversation.
@@ -39,6 +40,43 @@ class _NearbyChatPageState extends State<NearbyChatPage> {
     super.dispose();
   }
 
+  /// The node id of the person on the other end. A routed chat is keyed by it;
+  /// a direct BLE chat learns it from the encrypted handshake.
+  String get _peerNodeId => chat is RoutedChat
+      ? (chat as RoutedChat).nodeId
+      : ((chat as MeshChat).peerNodeId ?? '');
+
+  /// Report or block them. Blocking pops the chat — it no longer exists.
+  Future<void> _openModeration({String? messageText}) async {
+    await showMeshModerationSheet(
+      context,
+      nodeId: _peerNodeId,
+      name: chat.name,
+      surface: 'chat',
+      messageText: messageText ?? _lastReceivedText(),
+      onBlocked: () {
+        if (mounted) Navigator.of(context).pop();
+      },
+    );
+  }
+
+  /// Block them and leave the chat — once blocked the conversation is gone.
+  Future<void> _blockAndClose() async {
+    final navigator = Navigator.of(context);
+    final blocked = await confirmBlockMeshPerson(context,
+        nodeId: _peerNodeId, name: chat.name);
+    if (blocked && mounted) navigator.pop();
+  }
+
+  /// Default evidence for a report with no specific message picked: the most
+  /// recent thing they sent.
+  String? _lastReceivedText() {
+    for (final m in chat.messages.value.reversed) {
+      if (!m.mine) return m.text;
+    }
+    return null;
+  }
+
   @override
   Widget build(BuildContext context) {
     return Scaffold(
@@ -62,6 +100,37 @@ class _NearbyChatPageState extends State<NearbyChatPage> {
             ),
           ],
         ),
+        actions: [
+          PopupMenuButton<String>(
+            icon: Icon(Icons.more_vert_rounded, color: GoYo.ink),
+            color: GoYo.card,
+            onSelected: (v) {
+              if (v == 'report') {
+                _openModeration();
+              } else if (v == 'block') {
+                _blockAndClose();
+              }
+            },
+            itemBuilder: (_) => [
+              PopupMenuItem(
+                value: 'report',
+                child: Row(children: [
+                  Icon(Icons.flag_rounded, size: 18, color: GoYo.danger),
+                  const SizedBox(width: 10),
+                  Text('Report', style: TextStyle(color: GoYo.ink)),
+                ]),
+              ),
+              PopupMenuItem(
+                value: 'block',
+                child: Row(children: [
+                  Icon(Icons.block_rounded, size: 18, color: GoYo.danger),
+                  const SizedBox(width: 10),
+                  Text('Block', style: TextStyle(color: GoYo.ink)),
+                ]),
+              ),
+            ],
+          ),
+        ],
       ),
       body: Column(
         children: [
@@ -98,22 +167,31 @@ class _NearbyChatPageState extends State<NearbyChatPage> {
                     return Align(
                       alignment:
                           m.mine ? Alignment.centerRight : Alignment.centerLeft,
-                      child: Container(
-                        margin: const EdgeInsets.only(bottom: 8),
-                        padding: const EdgeInsets.symmetric(
-                            horizontal: 14, vertical: 10),
-                        constraints: BoxConstraints(
-                            maxWidth: MediaQuery.of(context).size.width * 0.72),
-                        decoration: BoxDecoration(
-                          color: m.mine ? GoYo.teal : GoYo.card,
-                          borderRadius: BorderRadius.circular(16),
-                          border: m.mine ? null : Border.all(color: GoYo.line),
-                        ),
-                        child: Text(
-                          m.text,
-                          style: TextStyle(
-                              color: m.mine ? GoYo.navy : GoYo.ink,
-                              fontSize: 14),
+                      // Long-press a message they sent to report that exact
+                      // message — the server never saw it, so the report has
+                      // to carry the text as evidence.
+                      child: GestureDetector(
+                        onLongPress: m.mine
+                            ? null
+                            : () => _openModeration(messageText: m.text),
+                        child: Container(
+                          margin: const EdgeInsets.only(bottom: 8),
+                          padding: const EdgeInsets.symmetric(
+                              horizontal: 14, vertical: 10),
+                          constraints: BoxConstraints(
+                              maxWidth:
+                                  MediaQuery.of(context).size.width * 0.72),
+                          decoration: BoxDecoration(
+                            color: m.mine ? GoYo.teal : GoYo.card,
+                            borderRadius: BorderRadius.circular(16),
+                            border: m.mine ? null : Border.all(color: GoYo.line),
+                          ),
+                          child: Text(
+                            m.text,
+                            style: TextStyle(
+                                color: m.mine ? GoYo.navy : GoYo.ink,
+                                fontSize: 14),
+                          ),
                         ),
                       ),
                     );
