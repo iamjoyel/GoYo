@@ -489,7 +489,7 @@ class _SignupFlowPageState extends State<SignupFlowPage> {
           Icons.cake_rounded,
           'When were you born?',
           'We use this to keep GoYo age-appropriate and to show your age on '
-              'Connect. You must be at least 13.',
+              'Connect. You must be at least 18.',
         ),
         GestureDetector(
           onTap: _pickDate,
@@ -565,8 +565,8 @@ class _SignupFlowPageState extends State<SignupFlowPage> {
 
   Future<void> _pickDate() async {
     final now = DateTime.now();
-    // The picker itself enforces the 13+ rule the server also checks.
-    final latest = DateTime(now.year - 13, now.month, now.day);
+    // The picker itself enforces the 18+ rule the server also checks.
+    final latest = DateTime(now.year - 18, now.month, now.day);
     final picked = await showDatePicker(
       context: context,
       initialDate: _dob ?? DateTime(now.year - 24, now.month, now.day),

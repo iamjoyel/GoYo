@@ -99,10 +99,11 @@ export const privacyPolicy = {
     { type: 'section', text: '7. Cookies and Similar Technologies' },
     { type: 'p', text: 'The GoYo mobile app does not use advertising cookies. It uses on-device local storage and session tokens to keep you signed in, remember your preferences, cache content and support offline use. Our marketing website may use a small number of essential cookies needed to make the site work. Where non-essential cookies or similar technologies are used, we will ask for your consent as required by law.' },
 
-    { type: 'section', text: "8. Children's Privacy (COPPA and Similar Laws)" },
-    { type: 'p', text: 'GoYo is not directed to, and is not intended for, children under the age of 13, and we do not knowingly collect personal information from children under 13. In line with the U.S. Children’s Online Privacy Protection Act (COPPA) and similar laws elsewhere, if we learn that we have collected personal information from a child under 13 without the required parental consent, we will delete that information as quickly as possible.' },
-    { type: 'p', text: 'Because Connect is a social feature that allows adults to meet and message one another, you must be at least 18 years old to create or use a Connect profile. Where local law sets a higher minimum age for consent to data processing (for example, 16 in parts of the European Union), that higher age applies to use of the Service.' },
-    { type: 'p', text: 'If you are a parent or guardian and believe your child has provided us with personal information, please contact us at ' + PRIVACY_EMAIL + ' so we can remove it.' },
+    { type: 'section', text: "8. Age Requirement and Children's Privacy" },
+    { type: 'p', text: 'GoYo is an adult service. You must be at least 18 years old to create an account, and the Service is not directed to, or intended for, children or teenagers. We ask for your date of birth during sign-up and will not create an account for anyone below this age.' },
+    { type: 'p', text: 'We do not knowingly collect personal information from anyone under 18. In line with the U.S. Children’s Online Privacy Protection Act (COPPA) and similar laws elsewhere, if we learn that we have collected personal information from a child under 13, we will delete that information as quickly as possible; we will likewise close any account we discover belongs to a person under 18 and delete the personal information associated with it.' },
+    { type: 'p', text: 'Where local law sets a higher age of majority, or a higher minimum age for consent to data processing, that higher age applies to use of the Service.' },
+    { type: 'p', text: 'If you are a parent or guardian and believe a minor has provided us with personal information, please contact us at ' + PRIVACY_EMAIL + ' so we can remove it.' },
 
     { type: 'section', text: '9. Data Retention' },
     { type: 'p', text: 'We keep your personal information for as long as your account is active and as long as needed to provide the Service. When you ask us to delete your account, your account is first deactivated and enters a 30-day window during which it can be restored. After that window, your personal data is removed from active use.' },
@@ -148,7 +149,7 @@ export const termsOfService = {
     { type: 'p', text: 'By downloading, accessing or using the Service, you confirm that you accept these Terms and agree to comply with them. If you are using the Service on behalf of another person, you represent that you are authorised to accept these Terms on their behalf.' },
 
     { type: 'section', text: '2. Eligibility and Age Requirements' },
-    { type: 'p', text: 'You must be at least 13 years old to use GoYo. If you are under the age of majority where you live, you may use the Service only with the involvement of a parent or guardian. Some features have a higher age requirement: you must be at least 18 years old to create or use a Connect profile. Where local law requires a higher minimum age for consent to data processing, that higher age applies. By using the Service you represent that you meet these requirements.' },
+    { type: 'p', text: 'You must be at least 18 years old to create an account and use GoYo. Where local law sets a higher age of majority, or a higher minimum age for consent to data processing, that higher age applies. By using the Service you represent and warrant that you meet these requirements. We may suspend or terminate any account we believe belongs to someone under 18.' },
 
     { type: 'section', text: '3. Your Account' },
     { type: 'bullets', items: [

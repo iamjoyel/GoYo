@@ -1704,7 +1704,7 @@ def auth_apple(req: AppleAuthRequest, db: Session = Depends(get_db)):
     return _oauth_result(db, "apple", claims.get("email"), name, None)
 
 # ── Sign-up: confirm the email, collect the basics, create the account ───────
-SIGNUP_MIN_AGE = 13          # matches the Privacy Policy's under-13 rule
+SIGNUP_MIN_AGE = 18          # matches the Privacy Policy's under-18 rule
 SIGNUP_GENDERS = ("male", "female", "other")
 
 class SignupCodeRequest(BaseModel):
