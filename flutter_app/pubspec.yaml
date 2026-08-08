@@ -40,6 +40,13 @@ dependencies:
   latlong2: ^0.9.1
   http: ^1.6.0
   crypto: ^3.0.7  # SHA-256 for SSL certificate pinning (secure_http.dart)
+  # Real device biometrics behind the "device passkey" shortcut. Shows the OS
+  # BiometricPrompt / Face ID sheet — the app never sees the biometric itself.
+  local_auth: ^2.3.0
+  # The passkey's session token is a 30-day credential, so it lives in the
+  # platform keystore (Android EncryptedSharedPreferences / iOS Keychain)
+  # rather than plain SharedPreferences.
+  flutter_secure_storage: ^11.0.0
   device_info_plus: ^13.2.0  # real device name for login/device history
   shared_preferences: ^2.5.5
   image_picker: ^1.2.2

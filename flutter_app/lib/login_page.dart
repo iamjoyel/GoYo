@@ -12,6 +12,7 @@ import 'widgets/biometric_auth_sheet.dart';
 import 'services/auth_service.dart';
 import 'services/guest_store.dart';
 import 'services/settings_service.dart';
+import 'services/passkey_store.dart';
 import 'signup_flow_page.dart';
 import 'widgets/google_mark.dart';
 import 'legal_pages.dart';
@@ -49,18 +50,23 @@ class _LoginPageState extends State<LoginPage> {
   }
 
   Future<void> _checkDevicePasskey() async {
-    final prefs = await SharedPreferences.getInstance();
-    final enabled = prefs.getBool('goyo_passkey_enabled') ?? false;
-    final email = prefs.getString('goyo_passkey_email') ?? '';
-    final name = prefs.getString('goyo_passkey_name') ?? '';
+    // Reads the token too, so a half-record (metadata with no keystore entry)
+    // can't produce a shortcut that fails at the last step.
+    final record = await PasskeyStore.instance.read();
+    if (record == null) return;
 
-    if (enabled && email.isNotEmpty && mounted) {
-      setState(() {
-        _hasPasskey = true;
-        _passkeyEmail = email;
-        _passkeyName = name;
-      });
-    }
+    // The passkey is only as real as the device challenge behind it. If the
+    // screen lock and every biometric have been removed since it was set up,
+    // there is nothing left to verify — so hide the shortcut rather than offer
+    // a button that can only fail. Google/Apple sign-in still works.
+    if (!await BiometricAvailability.isAvailable()) return;
+
+    if (!mounted) return;
+    setState(() {
+      _hasPasskey = true;
+      _passkeyEmail = record.email;
+      _passkeyName = record.name;
+    });
   }
 
   void _showError(String message) {
@@ -83,6 +89,13 @@ class _LoginPageState extends State<LoginPage> {
     final prefs = await SharedPreferences.getInstance();
     // Drop any leftovers from a previous account on this device.
     await prefs.remove('profile_image_url');
+    // Including a passkey belonging to someone else: it survives sign-out on
+    // purpose, but once a different traveller signs in on this phone, offering
+    // the previous account's shortcut would be both confusing and a way back
+    // into an account this user has no claim to.
+    if (!await PasskeyStore.instance.isEnabledFor(result.email)) {
+      await PasskeyStore.instance.clear();
+    }
     await prefs.setString('user_email', result.email);
     await prefs.setString('user_name', result.userName);
     await prefs.setString('session_token', result.sessionToken);
@@ -169,8 +182,10 @@ class _LoginPageState extends State<LoginPage> {
       backgroundColor: Colors.transparent,
       builder: (context) => BiometricAuthSheet(
         title: 'Sign in with Passkey',
-        subtitle: 'Confirm biometrics to log in as $_passkeyEmail',
+        subtitle: "Confirm it's you to sign in as $_passkeyEmail",
         onSuccess: _completePasskeySignIn,
+        // A failed or cancelled challenge must not sign anyone in.
+        onFailure: _showError,
       ),
     );
   }
@@ -184,18 +199,26 @@ class _LoginPageState extends State<LoginPage> {
       // Restore the session token BEFORE the lookup: /api/app/user/{email} is
       // token-gated now, so an unauthenticated check would 401 and look like
       // a deleted account.
-      final prefs0 = await SharedPreferences.getInstance();
-      final saved = prefs0.getString('goyo_passkey_token') ?? '';
-      if (saved.isNotEmpty) {
-        await prefs0.setString('session_token', saved);
+      final record = await PasskeyStore.instance.read();
+      if (record == null) {
+        await _forgetPasskey();
+        _showError('Your passkey is no longer available. Please sign in again.');
+        return;
       }
+      final prefs0 = await SharedPreferences.getInstance();
+      await prefs0.setString('session_token', record.token);
+
       final res = await http
           .get(Uri.parse('${ApiConfig.baseUrl}/api/app/user/$_passkeyEmail'))
           .timeout(const Duration(seconds: 20));
       if (res.statusCode != 200) {
         await _forgetPasskey();
-        _showError(
-            'That account is no longer available. Please sign in again.');
+        // A 401 here is almost always the 30-day session token expiring, not a
+        // deleted account — saying "no longer available" sent people hunting
+        // for a problem that didn't exist.
+        _showError(res.statusCode == 401
+            ? 'Your passkey has expired. Please sign in again.'
+            : 'That account is no longer available. Please sign in again.');
         return;
       }
       final data = jsonDecode(res.body) as Map<String, dynamic>;
@@ -225,11 +248,7 @@ class _LoginPageState extends State<LoginPage> {
   }
 
   Future<void> _forgetPasskey() async {
-    final prefs = await SharedPreferences.getInstance();
-    await prefs.remove('goyo_passkey_enabled');
-    await prefs.remove('goyo_passkey_email');
-    await prefs.remove('goyo_passkey_name');
-    await prefs.remove('goyo_passkey_token');
+    await PasskeyStore.instance.clear();
     if (mounted) setState(() => _hasPasskey = false);
   }
 

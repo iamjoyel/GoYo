@@ -23,7 +23,12 @@ if (hasReleaseSigning) {
 
 android {
     namespace = "com.goyonders.goyo"
-    compileSdk = flutter.compileSdkVersion
+    // Pinned above flutter.compileSdkVersion (36) because flutter_secure_storage
+    // compiles against 37; building it against a lower SDK than it targets is
+    // what the Gradle warning is about, and risks missing-API crashes at
+    // runtime. compileSdk only affects what we compile against — targetSdk
+    // (36, in defaultConfig) is what governs runtime behaviour on device.
+    compileSdk = 37
     ndkVersion = flutter.ndkVersion
 
     compileOptions {

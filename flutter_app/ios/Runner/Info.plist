@@ -32,6 +32,8 @@
 	<string>GoYo uses Bluetooth to find and message nearby travellers when you're offline.</string>
 	<key>NSBluetoothPeripheralUsageDescription</key>
 	<string>GoYo uses Bluetooth to let nearby travellers reach you when you're offline.</string>
+	<key>NSFaceIDUsageDescription</key>
+	<string>GoYo uses Face ID to confirm it's you when signing in with your device passkey.</string>
 	<!-- Google Sign-In callback: the iOS OAuth client ID with its dot-separated
 	     parts reversed. Must stay in sync with AuthConfig.googleIosClientId. -->
 	<key>CFBundleURLTypes</key>

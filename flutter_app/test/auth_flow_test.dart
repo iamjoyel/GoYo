@@ -9,6 +9,8 @@ import 'package:flutter_app/login_page.dart';
 import 'package:flutter_app/signup_flow_page.dart';
 import 'package:flutter_app/services/auth_config.dart';
 import 'package:flutter_app/services/auth_service.dart';
+import 'package:flutter_app/widgets/biometric_auth_sheet.dart';
+import 'package:flutter_secure_storage/flutter_secure_storage.dart';
 
 Widget _wrap(Widget child) => MaterialApp(home: child);
 
@@ -77,10 +79,55 @@ void main() {
         'goyo_passkey_email': 'ada@example.com',
         'goyo_passkey_name': 'Ada Lovelace',
       });
+      // The token lives in the keystore now, and a record without one is not
+      // a usable passkey — so the shortcut needs both halves present.
+      FlutterSecureStorage.setMockInitialValues(
+          {'goyo_passkey_token': 'session-token'});
+      BiometricAvailability.debugOverrideAvailable = true;
+      addTearDown(() => BiometricAvailability.debugOverrideAvailable = null);
       await pumpLogin(tester, TargetPlatform.android);
 
       expect(find.text('Sign in with passkey'), findsOneWidget);
       expect(find.byIcon(Icons.fingerprint_rounded), findsOneWidget);
+      debugDefaultTargetPlatformOverride = null;
+    });
+
+    testWidgets('metadata with no stored token offers no shortcut',
+        (tester) async {
+      // Prefs restored from a backup without the keystore entry. Offering the
+      // shortcut here would fail at the moment of signing in.
+      SharedPreferences.setMockInitialValues({
+        'goyo_passkey_enabled': true,
+        'goyo_passkey_email': 'ada@example.com',
+        'goyo_passkey_name': 'Ada Lovelace',
+      });
+      FlutterSecureStorage.setMockInitialValues({});
+      BiometricAvailability.debugOverrideAvailable = true;
+      addTearDown(() => BiometricAvailability.debugOverrideAvailable = null);
+      await pumpLogin(tester, TargetPlatform.android);
+
+      expect(find.text('Sign in with passkey'), findsNothing);
+      debugDefaultTargetPlatformOverride = null;
+    });
+
+    testWidgets(
+        'a passkey whose device lost its screen lock hides the shortcut',
+        (tester) async {
+      // The passkey is only as strong as the challenge behind it. If every
+      // biometric and the screen lock have been removed, offering the
+      // shortcut would be offering a sign-in with no check at all.
+      SharedPreferences.setMockInitialValues({
+        'goyo_passkey_enabled': true,
+        'goyo_passkey_email': 'ada@example.com',
+        'goyo_passkey_name': 'Ada Lovelace',
+      });
+      FlutterSecureStorage.setMockInitialValues(
+          {'goyo_passkey_token': 'session-token'});
+      BiometricAvailability.debugOverrideAvailable = false;
+      addTearDown(() => BiometricAvailability.debugOverrideAvailable = null);
+      await pumpLogin(tester, TargetPlatform.android);
+
+      expect(find.text('Sign in with passkey'), findsNothing);
       debugDefaultTargetPlatformOverride = null;
     });
   });

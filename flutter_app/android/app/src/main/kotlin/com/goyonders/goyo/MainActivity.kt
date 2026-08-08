@@ -2,11 +2,14 @@ package com.goyonders.goyo
 
 import android.content.ComponentName
 import android.content.pm.PackageManager
-import io.flutter.embedding.android.FlutterActivity
+import io.flutter.embedding.android.FlutterFragmentActivity
 import io.flutter.embedding.engine.FlutterEngine
 import io.flutter.plugin.common.MethodChannel
 
-class MainActivity : FlutterActivity() {
+// FlutterFragmentActivity, not FlutterActivity: androidx BiometricPrompt (used
+// by local_auth for the device-passkey challenge) needs a FragmentActivity host
+// and throws at runtime without one.
+class MainActivity : FlutterFragmentActivity() {
     private val channelName = "goyo/app_icon"
 
     override fun configureFlutterEngine(flutterEngine: FlutterEngine) {

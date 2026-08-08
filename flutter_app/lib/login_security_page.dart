@@ -10,6 +10,7 @@ import 'services/settings_service.dart';
 import 'services/auth_service.dart';
 import 'models/itinerary_state.dart';
 import 'services/app_sync.dart';
+import 'services/passkey_store.dart';
 import 'main.dart';
 
 class LoginSecurityPage extends StatefulWidget {
@@ -21,6 +22,8 @@ class LoginSecurityPage extends StatefulWidget {
 
 class _LoginSecurityPageState extends State<LoginSecurityPage> {
   bool _passkeyEnabled = false;
+  /// Enrolled, but the device has since lost every way of verifying the user.
+  bool _passkeyBlockedByDevice = false;
   String _userEmail = '';
   String _userName = '';
 
@@ -37,11 +40,19 @@ class _LoginSecurityPageState extends State<LoginSecurityPage> {
 
   Future<void> _loadPasskeyState() async {
     final prefs = await SharedPreferences.getInstance();
+    final email = prefs.getString('user_email') ?? '';
+    final enrolled = await PasskeyStore.instance.isEnabledFor(email);
+    // Show the toggle as on only if the device can still verify the user. If
+    // the screen lock and every biometric were removed after enrolment there
+    // is nothing left to challenge, and the login screen already hides the
+    // shortcut — reporting "Enabled" here would contradict it.
+    final usable = enrolled && await BiometricAvailability.isAvailable();
+    if (!mounted) return;
     setState(() {
-      _userEmail = prefs.getString('user_email') ?? '';
+      _userEmail = email;
       _userName = prefs.getString('user_name') ?? 'User';
-      _passkeyEnabled = prefs.getBool('goyo_passkey_enabled') == true &&
-          prefs.getString('goyo_passkey_email') == _userEmail;
+      _passkeyEnabled = usable;
+      _passkeyBlockedByDevice = enrolled && !usable;
     });
   }
 
@@ -303,10 +314,16 @@ class _LoginSecurityPageState extends State<LoginSecurityPage> {
                   Text(
                     _passkeyEnabled
                         ? 'Enabled for $_userEmail'
-                        : 'Securely log in using device biometrics.',
+                        : _passkeyBlockedByDevice
+                            ? 'Unavailable — this device has no fingerprint, '
+                                'face unlock or screen lock set up.'
+                            : 'Sign back in with your fingerprint, face or '
+                                'screen lock instead of Google.',
                     style: GoogleFonts.inter(
                       fontSize: 14,
-                      color: GoYo.textMuted,
+                      color: _passkeyBlockedByDevice
+                          ? GoYo.danger
+                          : GoYo.textMuted,
                     ),
                   ),
                 ],
@@ -334,31 +351,68 @@ class _LoginSecurityPageState extends State<LoginSecurityPage> {
     if (_userEmail.isEmpty) return;
 
     final messenger = ScaffoldMessenger.of(context);
+
+    // Never offer a lock the device can't enforce: with no screen lock and no
+    // enrolled biometric there is nothing to challenge, and the passkey would
+    // be a sign-in with no check at all.
+    if (!await BiometricAvailability.isAvailable()) {
+      if (!mounted) return;
+      setState(() => _passkeyEnabled = false);
+      messenger.showSnackBar(const SnackBar(
+        content: Text(
+            'Set up a fingerprint, face unlock or screen lock on this device '
+            'first — the passkey needs it to verify you.'),
+      ));
+      return;
+    }
+
+    if (!mounted) return;
     showModalBottomSheet(
       context: context,
       isScrollControlled: true,
       backgroundColor: Colors.transparent,
+      // A dismissed sheet must leave the toggle off, not half-on.
       builder: (context) => BiometricAuthSheet(
         title: 'Register Passkey',
         subtitle: 'Save this device as a secure passkey for $_userEmail.',
         isRegistering: true,
+        onFailure: (message) {
+          if (!mounted) return;
+          setState(() => _passkeyEnabled = false);
+          messenger.showSnackBar(SnackBar(content: Text(message)));
+        },
         onSuccess: () async {
-          final prefs = await SharedPreferences.getInstance();
-          await prefs.setBool('goyo_passkey_enabled', true);
-          await prefs.setString('goyo_passkey_email', _userEmail);
-          await prefs.setString('goyo_passkey_name', _userName);
           // Keep a copy of the session token with the passkey: signing back in
           // this way has to restore a real session, or token-gated endpoints
           // (your own Connect profile) would refuse the request afterwards.
+          // It goes to the keystore, never to plain preferences.
+          final prefs = await SharedPreferences.getInstance();
           final token = prefs.getString('session_token') ?? '';
-          if (token.isNotEmpty) {
-            await prefs.setString('goyo_passkey_token', token);
+          if (token.isEmpty) {
+            messenger.showSnackBar(const SnackBar(
+                content: Text(
+                    'Could not register the passkey — please sign in again.')));
+            return;
           }
+          await PasskeyStore.instance
+              .save(email: _userEmail, name: _userName, token: token);
+          // Confirm it really landed: a keystore write can fail silently on a
+          // locked or unsupported device, and a passkey that isn't stored
+          // would fail at sign-in instead of here.
+          if (await PasskeyStore.instance.read() == null) {
+            messenger.showSnackBar(const SnackBar(
+                content: Text(
+                    "This device wouldn't store the passkey securely, so it "
+                    'has not been enabled.')));
+            return;
+          }
+          if (!mounted) return;
           setState(() {
             _passkeyEnabled = true;
+            _passkeyBlockedByDevice = false;
           });
           messenger.showSnackBar(
-            const SnackBar(content: Text('Device Passkey registered successfully!')),
+            const SnackBar(content: Text('Device passkey registered.')),
           );
         },
       ),
@@ -371,7 +425,11 @@ class _LoginSecurityPageState extends State<LoginSecurityPage> {
       context: context,
       builder: (ctx) => AlertDialog(
         title: const Text('Disable Passkey'),
-        content: const Text('Are you sure you want to remove the passkey from this device? You will need to type your password next time.'),
+        // There is no password to fall back on — sign-in is Google/Apple only,
+        // so promising one was simply untrue.
+        content: const Text(
+            'Remove the passkey from this device? You’ll sign in with Google '
+            'next time instead.'),
         actions: [
           TextButton(
             onPressed: () => Navigator.pop(ctx, false),
@@ -386,13 +444,11 @@ class _LoginSecurityPageState extends State<LoginSecurityPage> {
     );
 
     if (confirm == true) {
-      final prefs = await SharedPreferences.getInstance();
-      await prefs.remove('goyo_passkey_enabled');
-      await prefs.remove('goyo_passkey_email');
-      await prefs.remove('goyo_passkey_name');
-      await prefs.remove('goyo_passkey_token');
+      await PasskeyStore.instance.clear();
+      if (!mounted) return;
       setState(() {
         _passkeyEnabled = false;
+        _passkeyBlockedByDevice = false;
       });
       messenger.showSnackBar(
         const SnackBar(content: Text('Passkey removed.')),
@@ -492,6 +548,11 @@ class _LoginSecurityPageState extends State<LoginSecurityPage> {
         ProgressSync.instance.clear();
         AuthService.instance.signOut();
         final navigator = Navigator.of(context, rootNavigator: true);
+        // Unlike sign-out, deletion must take the passkey with it — and
+        // prefs.clear() no longer reaches the token now that it lives in the
+        // keystore, so it has to be removed explicitly or it would outlive
+        // the account it unlocks.
+        await PasskeyStore.instance.clear();
         final prefs = await SharedPreferences.getInstance();
         await prefs.clear();
         navigator.pushAndRemoveUntil(
