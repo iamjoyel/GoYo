@@ -7,6 +7,7 @@ from starlette.middleware.base import BaseHTTPMiddleware
 import re
 from pydantic import BaseModel, model_validator
 from sqlalchemy import create_engine, Column, Integer, String, Boolean, Float, UniqueConstraint, ForeignKey, Table, text, func
+from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.declarative import declarative_base
 from sqlalchemy.orm import sessionmaker, Session, relationship
 from typing import List, Optional
@@ -18,7 +19,9 @@ import hmac
 import os
 import uuid
 import math
+import random
 import secrets
+import threading
 import time
 from collections import Counter, deque
 import urllib.request
@@ -2234,11 +2237,13 @@ def delete_user(user_id: int, actor: str = Depends(admin_actor),
 @app.post("/api/admin/maintenance/purge-deleted")
 def admin_purge_deleted(actor: str = Depends(admin_actor),
                         db: Session = Depends(get_db)):
-    """Run the deletion lifecycle now.
+    """Run the deletion lifecycle now, ignoring the daily schedule.
 
-    The sweep also runs at startup, but a 30-day boundary should not depend on
-    when the container last restarted — point a scheduler at this so erasure
-    happens on time. Safe to call repeatedly: `purged_at` makes it idempotent.
+    A background thread already runs this every 24 hours
+    (`start_maintenance_scheduler`), so this endpoint is for when you don't
+    want to wait — after changing the retention rules, or to confirm on demand
+    that a specific account has been erased. Safe to call repeatedly:
+    `purged_at` makes the sweep idempotent.
     """
     result = run_deletion_maintenance(db)
     _audit(actor, "deletion_maintenance",
@@ -3950,6 +3955,91 @@ def run_deletion_maintenance(db: Session) -> dict:
                           f"{len(counts)} tables", severity="info")
             purged += 1
     return {"purged": purged, "ledger_expired": expired}
+
+# ── Scheduled maintenance ────────────────────────────────────────────────────
+# Erasure is on a 30-day clock, so it cannot depend on when the container was
+# last restarted. This runs the sweep from inside the app rather than from cron
+# for one practical reason: the admin endpoint needs a Bearer token, and those
+# are 30-day JWTs — a crontab holding a static token would silently stop
+# working a month after it was written, exactly the failure you would not
+# notice. In-process needs no credential at all.
+MAINTENANCE_INTERVAL_HOURS = 24
+MAINTENANCE_CHECK_SECONDS = 3600      # wake hourly, act when due
+_MAINTENANCE_KEY = "last_maintenance_sweep"
+
+def _claim_maintenance_slot(db: Session) -> bool:
+    """True if this worker should run the sweep now.
+
+    The image runs several uvicorn workers and each one starts a scheduler, so
+    the due-check is kept in the database rather than in memory: the first
+    worker to commit a fresh timestamp takes the slot and the others skip.
+    On Postgres the row is locked FOR UPDATE, which serialises the check —
+    without it two workers genuinely can both read "due" and both sweep.
+    SQLite ignores row locks, so that window remains in local development,
+    where there is one worker anyway; and if it ever did overlap the sweep is
+    idempotent (`purged_at`), so the cost is wasted work, not wrong data.
+    """
+    now = datetime.now()
+    q = db.query(AppConfig).filter(AppConfig.key == _MAINTENANCE_KEY)
+    if not _IS_SQLITE:
+        # Serialise the read-then-write: without the row lock two workers can
+        # both read "due" before either commits, and both run the sweep.
+        q = q.with_for_update()
+    row = q.first()
+
+    if row is None:
+        # First run ever. AppConfig.key is unique, so if another worker gets
+        # there first this insert is the one that loses — and losing means
+        # somebody else already claimed the slot.
+        try:
+            db.add(AppConfig(key=_MAINTENANCE_KEY, value=now.isoformat()))
+            db.commit()
+            return True
+        except IntegrityError:
+            db.rollback()
+            return False
+
+    if row.value:
+        try:
+            elapsed = (now - datetime.fromisoformat(row.value)).total_seconds()
+            if elapsed < MAINTENANCE_INTERVAL_HOURS * 3600 - 300:
+                db.rollback()      # release the lock without taking the slot
+                return False
+        except ValueError:
+            pass   # unparseable timestamp — treat as due and overwrite it
+    row.value = now.isoformat()
+    db.commit()
+    return True
+
+def run_scheduled_maintenance(force: bool = False) -> dict:
+    """The daily housekeeping: erase accounts past their restore window, and
+    expire diagnostics older than the retention period."""
+    db = SessionLocal()
+    try:
+        if not force and not _claim_maintenance_slot(db):
+            return {"skipped": True}
+        result = run_deletion_maintenance(db)
+        result["telemetry_expired"] = purge_old_telemetry(db)
+        if any(v for k, v in result.items() if k != "skipped"):
+            print(f"[maintenance] {result}")
+        return result
+    finally:
+        db.close()
+
+def _maintenance_worker():
+    # Stagger the workers so they don't wake in lockstep and race the claim.
+    time.sleep(random.uniform(0, 60))
+    while True:
+        try:
+            run_scheduled_maintenance()
+        except Exception as e:            # never let housekeeping kill the thread
+            print(f"[maintenance] sweep failed: {e}")
+        time.sleep(MAINTENANCE_CHECK_SECONDS)
+
+def start_maintenance_scheduler():
+    """Daemon thread so it dies with the worker and never blocks shutdown."""
+    threading.Thread(target=_maintenance_worker, name="goyo-maintenance",
+                     daemon=True).start()
 
 def user_progress(db: Session, email: str):
     # Visits to places an admin later rejected don't count — the completion
@@ -6615,22 +6705,18 @@ def backfill_coin_economy():
       allotment (and the old admin reserve) moves into the GLOBAL VAULT;
       wallets keep only their level earnings, with paid_levels derived;
     - every pre-existing Active user mints their one-time 100 coins into
-      the vault (tracked per user so restarts never double-mint);
-    - advance deleted accounts through their lifecycle: erase personal data
-      once the 30-day restore window closes, then drop the coin-integrity
-      ledger at 5 years so the email counts as new again.
+      the vault (tracked per user so restarts never double-mint).
+
+    Deletion erasure and diagnostics expiry are NOT here — they run on a
+    24-hour clock in start_maintenance_scheduler().
     """
     db = SessionLocal()
     try:
-        # Diagnostics expire at 90 days (see purge_old_telemetry).
-        dropped = purge_old_telemetry(db)
-        if dropped:
-            print(f"[telemetry] expired {dropped} event(s)")
-        # Deletion lifecycle first — it frees emails and removes personal data.
-        result = run_deletion_maintenance(db)
-        if result["purged"] or result["ledger_expired"]:
-            print(f"[deletion] erased {result['purged']} account(s), "
-                  f"expired {result['ledger_expired']} ledger record(s)")
+        # Deletion erasure and diagnostics expiry used to run here, once per
+        # startup and once per worker. They now belong to the scheduler
+        # (start_maintenance_scheduler), which claims the slot in the database
+        # so exactly one worker does the work, on a real 24-hour clock rather
+        # than whenever the container happened to restart.
 
         # One-time migration off the old model (flag in AppConfig).
         migrated = db.query(AppConfig).filter(AppConfig.key == "coin_model").first()
@@ -6688,6 +6774,8 @@ def backfill_coin_economy():
 
 seed_data()
 backfill_coin_economy()
+# Daily housekeeping from here on: deletion erasure + diagnostics expiry.
+start_maintenance_scheduler()
 
 if __name__ == "__main__":
     import uvicorn
