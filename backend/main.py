@@ -618,6 +618,25 @@ class TelemetryEvent(Base):
     occurred_at = Column(String, index=True)  # device clock
     created_at = Column(String, index=True)   # server clock
 
+class SupportMessage(Base):
+    """One message in a traveller's support conversation.
+
+    A single open-ended thread per person rather than numbered tickets: the
+    volume this app will see is a handful of questions, and making someone
+    pick a category before they can ask is friction for no benefit. `sender`
+    says which side wrote it, which is all the threading a two-party
+    conversation needs.
+    """
+    __tablename__ = "support_messages"
+    id = Column(Integer, primary_key=True, index=True)
+    user_email = Column(String, index=True)
+    sender = Column(String)                  # "user" | "support"
+    text = Column(String)
+    created_at = Column(String, index=True)
+    # Read by the OTHER side: a user message is unread until support opens it,
+    # and vice versa. Drives the unread badge at both ends.
+    read = Column(Boolean, default=False)
+
 class Place(Base):
     __tablename__ = "places"
     id = Column(Integer, primary_key=True, index=True)
@@ -2645,18 +2664,130 @@ def get_referral_info(email: str, db: Session = Depends(get_db)):
     if not user:
         raise HTTPException(status_code=404, detail="User not found")
     code = _referral_code_for(db, user)
-    referred = db.query(Referral).filter(
-        Referral.referrer_email == email).count()
+    rows = (db.query(Referral)
+            .filter(Referral.referrer_email == email)
+            .order_by(Referral.id.desc()).all())
+    # Who actually joined on this code. Only the username and the date — the
+    # referrer invited them, which does not entitle them to that person's
+    # email address. A friend who has since deleted their account shows as
+    # "(left GoYo)" rather than vanishing, so the count still adds up.
+    friends = []
+    for r in rows:
+        u = db.query(User).filter(User.email == r.referred_email).first()
+        friends.append({
+            "user_name": (u.user_name if u and u.status != "Deleted"
+                          else "(left GoYo)"),
+            "joined": (r.created_at or "")[:10],
+            "active": bool(u and u.status == "Active"),
+        })
     return {
         "code": code,
         "reward_coins": REFERRAL_REWARD,
-        "friends_joined": referred,
+        "friends_joined": len(rows),
+        "friends": friends,
         "share_link": f"https://goyo.app/join?ref={code}",
         "share_text": (
             f"Join me on GoYo — discover and complete amazing travel spots! "
             f"Use my code {code} when you sign up: https://goyo.app/join?ref={code}"
         ),
     }
+
+# ── Support conversation ─────────────────────────────────────────────────────
+SUPPORT_MAX_LEN = 2000
+
+class SupportSendSchema(BaseModel):
+    email: str
+    text: str
+
+@app.post("/api/app/support/messages")
+def send_support_message(data: SupportSendSchema, request: Request,
+                         db: Session = Depends(get_db)):
+    """Ask a question. Requires a session token — support threads are tied to
+    an account so the reply has somewhere to go."""
+    require_self(request, data.email)
+    text = sanitize_text(data.text).strip()[:SUPPORT_MAX_LEN]
+    if not text:
+        raise HTTPException(status_code=400, detail="Message is empty")
+    msg = SupportMessage(user_email=data.email.strip().lower(), sender="user",
+                         text=text, created_at=datetime.now().isoformat(),
+                         read=False)
+    db.add(msg)
+    db.commit()
+    return {"status": "sent", "id": msg.id}
+
+@app.get("/api/app/support/messages/{email}")
+def get_support_messages(email: str, request: Request,
+                         db: Session = Depends(get_db)):
+    """The traveller's own thread. Opening it marks support's replies read."""
+    require_self(request, email)
+    email = email.strip().lower()
+    rows = (db.query(SupportMessage)
+            .filter(SupportMessage.user_email == email)
+            .order_by(SupportMessage.id.asc()).all())
+    for r in rows:
+        if r.sender == "support" and not r.read:
+            r.read = True
+    db.commit()
+    return {"messages": [
+        {"id": r.id, "sender": r.sender, "text": r.text,
+         "created_at": r.created_at} for r in rows]}
+
+@app.get("/api/app/support/unread/{email}")
+def get_support_unread(email: str, request: Request,
+                       db: Session = Depends(get_db)):
+    """Badge count for unread replies, so the profile page can show a dot."""
+    require_self(request, email)
+    n = (db.query(SupportMessage)
+         .filter(SupportMessage.user_email == email.strip().lower(),
+                 SupportMessage.sender == "support",
+                 SupportMessage.read == False).count())
+    return {"unread": n}
+
+@app.get("/api/admin/support")
+def admin_support_threads(db: Session = Depends(get_db)):
+    """Every conversation, most recently active first, with the unread count
+    of questions waiting on a reply."""
+    rows = db.query(SupportMessage).order_by(SupportMessage.id.asc()).all()
+    threads: dict = {}
+    for r in rows:
+        t = threads.setdefault(r.user_email, {
+            "email": r.user_email, "messages": [], "unread": 0,
+            "last_at": r.created_at,
+        })
+        t["messages"].append({"sender": r.sender, "text": r.text,
+                              "created_at": r.created_at})
+        t["last_at"] = r.created_at
+        if r.sender == "user" and not r.read:
+            t["unread"] += 1
+    for t in threads.values():
+        u = db.query(User).filter(User.email == t["email"]).first()
+        t["user_name"] = u.user_name if u else t["email"]
+    out = sorted(threads.values(), key=lambda t: t["last_at"], reverse=True)
+    return {"threads": out,
+            "waiting": sum(1 for t in out if t["unread"] > 0)}
+
+class SupportReplySchema(BaseModel):
+    email: str
+    text: str
+
+@app.post("/api/admin/support/reply")
+def admin_support_reply(data: SupportReplySchema,
+                        actor: str = Depends(admin_actor),
+                        db: Session = Depends(get_db)):
+    text = sanitize_text(data.text).strip()[:SUPPORT_MAX_LEN]
+    if not text:
+        raise HTTPException(status_code=400, detail="Reply is empty")
+    email = data.email.strip().lower()
+    db.add(SupportMessage(user_email=email, sender="support", text=text,
+                          created_at=datetime.now().isoformat(), read=False))
+    # The traveller's questions are answered — stop them counting as waiting.
+    (db.query(SupportMessage)
+       .filter(SupportMessage.user_email == email,
+               SupportMessage.sender == "user")
+       .update({SupportMessage.read: True}, synchronize_session=False))
+    db.commit()
+    _audit(actor, "support_reply", target=email)
+    return {"status": "sent"}
 
 # ── Device / login history (read-only) ───────────────────────────────────────
 @app.post("/api/app/login-events")
@@ -5990,6 +6121,58 @@ def connect_discover(
 
     results.sort(key=lambda t: t[0])
     return {"count": len(results), "profiles": [e for _, e in results[:limit]]}
+
+@app.get("/api/connect/search")
+def connect_search(email: str, q: str, limit: int = 30,
+                   db: Session = Depends(get_db)):
+    """Find travellers by username or display name.
+
+    Deliberately not a directory: it matches only people who are already
+    discoverable, so searching cannot reach someone who has switched
+    themselves off. Blocks apply in both directions, and the same
+    shadowban/self exclusions as Discover — otherwise search would be a way
+    around every one of them.
+    """
+    term = sanitize_text(q).strip().lower()
+    if len(term) < 2:
+        raise HTTPException(status_code=400,
+                            detail="Type at least 2 characters to search")
+    me = email.strip().lower()
+    blocked = _blocked_emails(db, me)
+    swiped = {
+        s.target_email for s in
+        db.query(SwipeAction).filter(SwipeAction.swiper_email == me).all()
+    }
+
+    candidates = (db.query(ConnectProfile)
+                  .filter(ConnectProfile.user_email != me,
+                          ConnectProfile.discoverable == True,
+                          ConnectProfile.shadowbanned == False)
+                  .all())
+    results = []
+    for c in candidates:
+        if c.user_email in blocked:
+            continue
+        u = db.query(User).filter(User.email == c.user_email).first()
+        username = (u.user_name or "") if u else ""
+        display = c.display_name or ""
+        haystack = f"{username} {display}".lower()
+        if term not in haystack:
+            continue
+        entry = _public_profile(db, c, for_discover=True)
+        entry["user_name"] = username
+        # Someone already swiped on stays findable — you may be looking for a
+        # person you passed — but the client can tell and not re-offer a like.
+        entry["already_swiped"] = c.user_email in swiped
+        # Exact username match first, then prefix, then the rest.
+        rank = (0 if username.lower() == term
+                else 1 if username.lower().startswith(term)
+                else 2)
+        results.append((rank, username.lower(), entry))
+
+    results.sort(key=lambda t: (t[0], t[1]))
+    return {"count": len(results),
+            "profiles": [e for _, _, e in results[:limit]]}
 
 # ── Nearby: people closest to a live coordinate ──────────────────────────────
 @app.get("/api/connect/nearby")

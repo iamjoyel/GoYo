@@ -37,6 +37,26 @@ export const imageUrl = (path?: string | null) => {
   return path.startsWith('http') ? path : `${API_ORIGIN}${path}`;
 };
 
+export interface SupportMessage {
+  sender: 'user' | 'support';
+  text: string;
+  created_at: string;
+}
+
+export interface SupportThread {
+  email: string;
+  user_name: string;
+  messages: SupportMessage[];
+  /** Questions from this traveller still awaiting a reply. */
+  unread: number;
+  last_at: string;
+}
+
+export interface SupportThreads {
+  threads: SupportThread[];
+  waiting: number;
+}
+
 export interface AdminUser {
   id: number;
   user_name: string;
@@ -280,6 +300,12 @@ export const api = {
     axios.put<Category>(`${ADMIN}/categories/${id}`, data).then(res => res.data),
   deleteCategory: (id: number) =>
     axios.delete<{ status: string; unlinked_places: number }>(`${ADMIN}/categories/${id}`).then(res => res.data),
+
+  // Support conversations
+  supportThreads: () =>
+    axios.get<SupportThreads>(`${ADMIN}/support`).then(res => res.data),
+  supportReply: (email: string, text: string) =>
+    axios.post<{ status: string }>(`${ADMIN}/support/reply`, { email, text }).then(res => res.data),
 
   // Uploads
   uploadImage: (file: File) => {

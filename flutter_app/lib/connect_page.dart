@@ -11,6 +11,7 @@ import 'package:shared_preferences/shared_preferences.dart';
 
 import 'api_config.dart';
 import 'app_theme.dart';
+import 'connect_search_page.dart';
 import 'nearby_mesh_page.dart';
 import 'services/auth_service.dart';
 import 'services/connect_service.dart';
@@ -233,6 +234,27 @@ class _ConnectPageState extends State<ConnectPage> {
                         color: GoYo.ink,
                         letterSpacing: -0.5)),
                 const Spacer(),
+                // Find someone by username — for when you already know who
+                // you are looking for and swiping is the wrong tool.
+                GestureDetector(
+                  onTap: () => Navigator.push(
+                    context,
+                    MaterialPageRoute(
+                        builder: (_) => ConnectSearchPage(email: _email!)),
+                  ),
+                  child: Container(
+                    width: 38,
+                    height: 38,
+                    margin: const EdgeInsets.only(right: 10),
+                    decoration: BoxDecoration(
+                      color: GoYo.card,
+                      borderRadius: BorderRadius.circular(12),
+                      border: Border.all(color: GoYo.line),
+                    ),
+                    child: Icon(Icons.search_rounded,
+                        size: 20, color: GoYo.tealDark),
+                  ),
+                ),
                 GestureDetector(
                   onTap: () => Navigator.push(
                     context,

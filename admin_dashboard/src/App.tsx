@@ -11,6 +11,7 @@ import { ContentManager } from './pages/ContentManager';
 import { Locations } from './pages/Locations';
 import { Settings } from './pages/Settings';
 import Login from './pages/Login';
+import Support from './pages/Support';
 import { auth } from './auth';
 
 function App() {
@@ -42,6 +43,7 @@ function App() {
             <Route path="deletion-requests" element={<DeletionRequests />} />
             <Route path="content" element={<ContentManager />} />
             <Route path="locations" element={<Locations />} />
+            <Route path="support" element={<Support />} />
             <Route path="settings" element={<Settings />} />
           </Route>
         </Routes>

@@ -1,4 +1,5 @@
-import { LayoutDashboard, BarChart3, Users, UserX, FileText, MapPin, Settings, LogOut, X, Coins } from 'lucide-react';
+import {
+  MessageSquare, LayoutDashboard, BarChart3, Users, UserX, FileText, MapPin, Settings, LogOut, X, Coins } from 'lucide-react';
 import { NavLink } from 'react-router-dom';
 import { auth } from '../auth';
 
@@ -18,6 +19,7 @@ const mainNav = [
 const contentNav = [
   { name: 'Content Manager', icon: <FileText size={18} />, path: '/content' },
   { name: 'Locations', icon: <MapPin size={18} />, path: '/locations' },
+  { name: 'Support', icon: <MessageSquare size={18} />, path: '/support' },
 ];
 
 export function Sidebar({ isOpen, onClose }: SidebarProps) {

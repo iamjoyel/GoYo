@@ -8,10 +8,10 @@ import 'dart:convert';
 import 'api_config.dart';
 import 'app_theme.dart';
 import 'services/app_sync.dart';
-import 'placeholder_page.dart';
 import 'coming_soon_page.dart';
 import 'account_settings_page.dart';
 import 'refer_friend_page.dart';
+import 'help_page.dart';
 import 'legal_pages.dart';
 
 class ProfilePage extends StatefulWidget {
@@ -549,7 +549,10 @@ class _ProfilePageState extends State<ProfilePage> {
                   Icons.help_rounded,
                   'Get help',
                   'FAQs and contact us',
-                  () => _openInfo('Get help'),
+                  () => Navigator.push(
+                    context,
+                    MaterialPageRoute(builder: (_) => const HelpPage()),
+                  ),
                 ),
               ]),
               const SizedBox(height: 20),
@@ -771,15 +774,6 @@ class _ProfilePageState extends State<ProfilePage> {
       context,
       MaterialPageRoute(
         builder: (context) => ComingSoonPage(featureName: title),
-      ),
-    );
-  }
-
-  void _openInfo(String title) {
-    Navigator.push(
-      context,
-      MaterialPageRoute(
-        builder: (context) => PlaceholderPage(title: title),
       ),
     );
   }

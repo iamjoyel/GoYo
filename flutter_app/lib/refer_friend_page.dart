@@ -26,6 +26,8 @@ class _ReferFriendPageState extends State<ReferFriendPage> {
   String _shareLink = '';
   int _friendsJoined = 0;
   int _rewardCoins = 20;
+  /// {user_name, joined, active} for everyone who signed up on this code.
+  List<Map<String, dynamic>> _friends = const [];
 
   @override
   void initState() {
@@ -50,6 +52,8 @@ class _ReferFriendPageState extends State<ReferFriendPage> {
           _shareText = (data['share_text'] ?? '').toString();
           _shareLink = (data['share_link'] ?? '').toString();
           _friendsJoined = (data['friends_joined'] ?? 0) as int;
+          _friends = ((data['friends'] ?? []) as List)
+              .cast<Map<String, dynamic>>();
           _rewardCoins = (data['reward_coins'] ?? 20) as int;
           _loading = false;
         });
@@ -271,6 +275,14 @@ class _ReferFriendPageState extends State<ReferFriendPage> {
                         ),
                       ],
                     ),
+                    // Who actually joined. Usernames only — inviting someone
+                    // does not entitle you to their email address.
+                    if (_friends.isNotEmpty) ...[
+                      const SizedBox(height: 12),
+                      Divider(height: 1, color: GoYo.line),
+                      const SizedBox(height: 10),
+                      for (final f in _friends) _friendRow(f),
+                    ],
                     const SizedBox(height: 14),
                     _step('1', 'Share your code or invite link'),
                     _step('2', 'Your friend creates a GoYo account with it'),
@@ -281,6 +293,48 @@ class _ReferFriendPageState extends State<ReferFriendPage> {
             ],
           ],
         ),
+      ),
+    );
+  }
+
+  /// One person who joined on this code.
+  Widget _friendRow(Map<String, dynamic> f) {
+    final name = (f['user_name'] ?? '').toString();
+    final joined = (f['joined'] ?? '').toString();
+    final active = f['active'] == true;
+    return Padding(
+      padding: const EdgeInsets.only(bottom: 8),
+      child: Row(
+        children: [
+          CircleAvatar(
+            radius: 15,
+            backgroundColor: GoYo.teal.withValues(alpha: 0.15),
+            child: Text(
+              name.isNotEmpty ? name[0].toUpperCase() : '?',
+              style: TextStyle(
+                  fontSize: 13,
+                  fontWeight: FontWeight.w800,
+                  color: GoYo.tealDark),
+            ),
+          ),
+          const SizedBox(width: 10),
+          Expanded(
+            child: Text(
+              name,
+              maxLines: 1,
+              overflow: TextOverflow.ellipsis,
+              style: TextStyle(
+                fontSize: 13.5,
+                fontWeight: FontWeight.w700,
+                // A friend who has since left is greyed rather than removed,
+                // so the list still matches the count above it.
+                color: active ? GoYo.ink : GoYo.textMuted,
+              ),
+            ),
+          ),
+          Text(joined,
+              style: TextStyle(fontSize: 11.5, color: GoYo.textMuted)),
+        ],
       ),
     );
   }

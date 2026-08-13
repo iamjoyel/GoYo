@@ -1,0 +1,197 @@
+import { useEffect, useMemo, useState } from 'react';
+import { MessageSquare, Send } from 'lucide-react';
+import { api, errorMessage, type SupportThread } from '../api';
+import { useToast } from '../components/toast-context';
+
+/** Time-ago for an ISO timestamp, matching the other admin pages. */
+const timeAgo = (iso: string) => {
+  if (!iso) return '—';
+  const then = new Date(iso).getTime();
+  if (Number.isNaN(then)) return iso;
+  const mins = Math.floor((Date.now() - then) / 60000);
+  if (mins < 1) return 'just now';
+  if (mins < 60) return `${mins}m ago`;
+  const hrs = Math.floor(mins / 60);
+  if (hrs < 24) return `${hrs}h ago`;
+  return `${Math.floor(hrs / 24)}d ago`;
+};
+
+/**
+ * Support inbox.
+ *
+ * The app's Get help screen promises a reply, so this is the other half of
+ * that promise: one thread per traveller, unanswered ones first, and a reply
+ * box that marks their questions answered when it sends.
+ */
+export default function Support() {
+  const toast = useToast();
+  const [threads, setThreads] = useState<SupportThread[]>([]);
+  const [waiting, setWaiting] = useState(0);
+  const [selected, setSelected] = useState<string | null>(null);
+  const [reply, setReply] = useState('');
+  const [loading, setLoading] = useState(true);
+  const [sending, setSending] = useState(false);
+
+  const load = async () => {
+    try {
+      const data = await api.supportThreads();
+      setThreads(data.threads);
+      setWaiting(data.waiting);
+      setSelected(prev => prev ?? data.threads[0]?.email ?? null);
+    } catch (err) {
+      toast.error(errorMessage(err, 'Could not load support threads'));
+    } finally {
+      setLoading(false);
+    }
+  };
+
+  useEffect(() => {
+    load();
+    // Someone waiting on an answer should not depend on the admin refreshing.
+    const timer = setInterval(load, 30000);
+    return () => clearInterval(timer);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, []);
+
+  // Unanswered first, then most recently active.
+  const ordered = useMemo(
+    () =>
+      [...threads].sort(
+        (a, b) =>
+          (b.unread > 0 ? 1 : 0) - (a.unread > 0 ? 1 : 0) ||
+          b.last_at.localeCompare(a.last_at),
+      ),
+    [threads],
+  );
+  const active = ordered.find(t => t.email === selected) ?? null;
+
+  const send = async () => {
+    const text = reply.trim();
+    if (!text || !active || sending) return;
+    setSending(true);
+    try {
+      await api.supportReply(active.email, text);
+      setReply('');
+      toast.success('Reply sent');
+      await load();
+    } catch (err) {
+      toast.error(errorMessage(err, 'Could not send the reply'));
+    } finally {
+      setSending(false);
+    }
+  };
+
+  return (
+    <div className="page">
+      <div className="page-head">
+        <h1>
+          <MessageSquare size={20} style={{ verticalAlign: -3, marginRight: 8 }} />
+          Support
+        </h1>
+        <p>
+          {waiting === 0
+            ? 'No questions waiting for a reply.'
+            : `${waiting} conversation${waiting === 1 ? '' : 's'} waiting for a reply.`}
+        </p>
+      </div>
+
+      {loading ? (
+        <div className="empty-state" style={{ padding: 32 }}>Loading…</div>
+      ) : ordered.length === 0 ? (
+        <div className="empty-state" style={{ padding: 32 }}>
+          No one has asked anything yet.
+        </div>
+      ) : (
+        <div style={{ display: 'grid', gridTemplateColumns: '260px 1fr', gap: 16 }}>
+          {/* Thread list */}
+          <div className="panel" style={{ maxHeight: 560, overflowY: 'auto' }}>
+            {ordered.map(t => (
+              <button
+                key={t.email}
+                onClick={() => setSelected(t.email)}
+                style={{
+                  display: 'block', width: '100%', textAlign: 'left',
+                  padding: '12px 14px', border: 'none', cursor: 'pointer',
+                  borderLeft: t.email === selected
+                    ? '3px solid var(--accent, #14b8a6)' : '3px solid transparent',
+                  background: t.email === selected
+                    ? 'var(--panel-hover, rgba(0,0,0,0.04))' : 'transparent',
+                }}
+              >
+                <div style={{ display: 'flex', justifyContent: 'space-between', gap: 8 }}>
+                  <strong style={{ fontSize: 13 }}>{t.user_name}</strong>
+                  {t.unread > 0 && (
+                    <span className="badge badge-danger" style={{ fontSize: 10 }}>
+                      {t.unread}
+                    </span>
+                  )}
+                </div>
+                <div style={{ fontSize: 11, color: 'var(--muted)' }}>
+                  {timeAgo(t.last_at)}
+                </div>
+              </button>
+            ))}
+          </div>
+
+          {/* Conversation */}
+          <div className="panel">
+            {!active ? (
+              <div className="empty-state" style={{ padding: 24 }}>
+                Pick a conversation.
+              </div>
+            ) : (
+              <>
+                <div className="panel-head">
+                  <h2>{active.user_name}</h2>
+                  <span style={{ fontSize: 12, color: 'var(--muted)' }}>{active.email}</span>
+                </div>
+                <div className="panel-body" style={{ maxHeight: 380, overflowY: 'auto' }}>
+                  {active.messages.map((m, i) => (
+                    <div
+                      key={i}
+                      style={{
+                        display: 'flex',
+                        justifyContent: m.sender === 'support' ? 'flex-end' : 'flex-start',
+                        marginBottom: 8,
+                      }}
+                    >
+                      <div
+                        style={{
+                          maxWidth: '78%', padding: '9px 13px', borderRadius: 14,
+                          fontSize: 13, whiteSpace: 'pre-wrap',
+                          background: m.sender === 'support'
+                            ? 'var(--accent, #14b8a6)' : 'var(--panel-hover, rgba(0,0,0,0.05))',
+                          color: m.sender === 'support' ? '#08312c' : 'inherit',
+                        }}
+                      >
+                        {m.text}
+                        <div style={{ fontSize: 10, opacity: 0.7, marginTop: 4 }}>
+                          {timeAgo(m.created_at)}
+                        </div>
+                      </div>
+                    </div>
+                  ))}
+                </div>
+                <div style={{ display: 'flex', gap: 8, padding: 12, borderTop: '1px solid var(--border,#e5e7eb)' }}>
+                  <textarea
+                    value={reply}
+                    onChange={e => setReply(e.target.value)}
+                    placeholder="Write a reply…"
+                    rows={2}
+                    maxLength={2000}
+                    style={{ flex: 1, resize: 'vertical', padding: 10, borderRadius: 8,
+                             border: '1px solid var(--border,#e5e7eb)', fontFamily: 'inherit', fontSize: 13 }}
+                  />
+                  <button className="btn btn-primary" onClick={send} disabled={sending || !reply.trim()}>
+                    <Send size={15} style={{ verticalAlign: -2, marginRight: 6 }} />
+                    {sending ? 'Sending…' : 'Send'}
+                  </button>
+                </div>
+              </>
+            )}
+          </div>
+        </div>
+      )}
+    </div>
+  );
+}
