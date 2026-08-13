@@ -34,6 +34,15 @@ class CategoryModel {
   }
 }
 
+/// Coordinate coercion for anything arriving from JSON or the offline store.
+///
+/// `double.parse('NaN')` succeeds, and a bad server payload or a corrupted
+/// sqflite row can hand over infinity, so the model layer is where that stops.
+double _finite(Object? value) {
+  final d = value is num ? value.toDouble() : 0.0;
+  return d.isFinite ? d : 0.0;
+}
+
 class PlaceModel {
   final int id;
   final double latitude;
@@ -93,8 +102,13 @@ class PlaceModel {
   factory PlaceModel.fromJson(Map<String, dynamic> json) {
     return PlaceModel(
       id: json['id'] ?? 0,
-      latitude: (json['latitude'] ?? 0.0).toDouble(),
-      longitude: (json['longitude'] ?? 0.0).toDouble(),
+      // Non-finite coordinates are coerced, never carried. A single NaN here
+      // propagates: LatLngBounds.fromPoints turns the whole box NaN, and every
+      // "is this degenerate?" guard downstream compares with NaN — which is
+      // always false — so the bad value passes every check and poisons the map
+      // camera, which then throws on every frame.
+      latitude: _finite(json['latitude']),
+      longitude: _finite(json['longitude']),
       placeName: json['place_name'] ?? 'Unknown Place',
       imageUrl: json['image_url'],
       description: json['description'],

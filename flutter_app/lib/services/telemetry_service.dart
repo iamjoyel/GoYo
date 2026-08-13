@@ -155,12 +155,50 @@ class TelemetryService {
 
   // ── Recording ───────────────────────────────────────────────────────────────
 
+  /// The type name as it appears in an exception's own message.
+  ///
+  /// `error.runtimeType` is obfuscated in release builds — production's crash
+  /// list was 3,475 rows of `_ta`, which groups everything together and names
+  /// nothing. Dart's own `toString()` for exceptions starts with the readable
+  /// type ("Exception: …", "StateError: …") because that prefix is a string
+  /// literal, and literals survive obfuscation. Prefer it, and fall back to
+  /// runtimeType when the message has no such prefix.
+  @visibleForTesting
+  static String errorName(Object error) {
+    final type = error.runtimeType.toString();
+    // A readable runtime type is the best answer and is what debug builds give.
+    // Only reach for the message when the type is useless — which also means a
+    // plain String error keeps "String" instead of having the first clause of
+    // its sentence mistaken for a class name.
+    if (!_looksObfuscated(type)) return type;
+
+    final text = error.toString();
+    final colon = text.indexOf(':');
+    if (colon > 0 && colon <= 30) {
+      final prefix = text.substring(0, colon).trim();
+      // Dart's own messages read like "Bad state", "Invalid argument(s)" and
+      // "Concurrent modification during iteration", so spaces and brackets are
+      // expected; a capital first letter and a short phrase are the signal.
+      if (RegExp(r'^[A-Z][A-Za-z0-9_<>()\[\] ]*$').hasMatch(prefix) &&
+          prefix.split(' ').length <= 4) {
+        return prefix;
+      }
+    }
+    return type;
+  }
+
+  /// Obfuscation produces short, often underscore-prefixed names (`_ta`, `ph`).
+  /// Dart's own private wrappers look the same — `Exception('x').runtimeType`
+  /// is `_Exception` — and in both cases the message is more informative.
+  static bool _looksObfuscated(String type) =>
+      type.startsWith('_') || type.length <= 4;
+
   /// An uncaught Dart error.
   void recordError(Object error, StackTrace? stack, {String? context}) {
     if (!_enabled) return;
     _enqueue({
       'kind': 'error',
-      'name': error.runtimeType.toString(),
+      'name': errorName(error),
       // The message can carry interpolated user data, so it is capped and the
       // stack is what carries the diagnostic value.
       'message': error.toString().split('\n').first.substring(
@@ -208,9 +246,26 @@ class TelemetryService {
 
   /// One API call: how long it took and how it ended. Called from the single
   /// HTTP client every request already flows through.
+  /// Fast, successful calls are sampled; anything interesting is always kept.
+  ///
+  /// One device produced 593 api events in four days. Recording every request
+  /// from every user would dwarf the reports that matter and fill the table
+  /// with rows saying "this worked, quickly" — which nobody reads. Failures and
+  /// slow calls are what diagnose a problem, so those are never sampled.
+  static const int _apiSampleRate = 10; // keep 1 in N healthy calls
+  static const int _slowCallMs = 2000;
+  int _apiSeen = 0;
+
   void recordApiCall(Uri url, int ms, int? status, {String? error}) {
     if (!_enabled) return;
     if (url.path.startsWith(_endpoint)) return; // never measure reporting
+
+    final failed = status == null || status >= 400;
+    final slow = ms >= _slowCallMs;
+    if (!failed && !slow) {
+      _apiSeen++;
+      if (_apiSeen % _apiSampleRate != 0) return;
+    }
     _enqueue({
       'kind': 'api',
       'name': redactPath(url.path),
@@ -274,20 +329,25 @@ class TelemetryService {
   final Map<String, int> _seenCount = {};
 
   void _enqueue(Map<String, dynamic> event) {
-    // Signature = kind + name, so a repeating fault collapses but a different
-    // fault of the same kind still gets through.
-    final signature = '${event['kind']}|${event['name']}';
-    final seen = (_seenCount[signature] ?? 0) + 1;
-    _seenCount[signature] = seen;
-    if (seen > _maxPerSignature) {
-      // Keep counting so the report that did get through can be read as
-      // "this happened N times", rather than pretending it happened 5 times.
-      return;
-    }
-    if (seen == _maxPerSignature) {
-      event['message'] =
-          '${event['message'] ?? ''} [repeating — further copies suppressed '
-          'this session]';
+    final kind = event['kind'];
+    // Capped only for faults, which is what repeats pathologically. `api` and
+    // `metric` events are measurements — throttling those to five samples per
+    // endpoint would leave the latency figures meaningless, and they are
+    // already bounded by sampling in recordApiCall.
+    if (kind == 'error' || kind == 'signin') {
+      final signature = '$kind|${event['name']}';
+      final seen = (_seenCount[signature] ?? 0) + 1;
+      _seenCount[signature] = seen;
+      if (seen > _maxPerSignature) {
+        // Keep counting so the report that did get through can be read as
+        // "this happened N times", rather than pretending it happened 5 times.
+        return;
+      }
+      if (seen == _maxPerSignature) {
+        event['message'] =
+            '${event['message'] ?? ''} [repeating — further copies suppressed '
+            'this session]';
+      }
     }
 
     event['at'] = DateTime.now().toUtc().toIso8601String();

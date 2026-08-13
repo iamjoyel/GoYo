@@ -538,7 +538,14 @@ class _ExplorePageState extends State<ExplorePage>
   /// reachable by long-pressing the recenter button.
   void _fitAllSpots() {
     final matches = _places.where(_matchesFilters).toList();
-    final targets = matches.isNotEmpty ? matches : _places;
+    // Belt and braces alongside the model-level coercion: one non-finite
+    // coordinate makes LatLngBounds.fromPoints wholly NaN, and the degenerate
+    // check below cannot catch it because every comparison against NaN is
+    // false. Drop such spots rather than let them decide the camera.
+    final usable = (matches.isNotEmpty ? matches : _places)
+        .where((p) => p.latitude.isFinite && p.longitude.isFinite)
+        .toList();
+    final targets = usable;
     if (targets.isEmpty) {
       _mapController.move(const LatLng(54.5, -2.0), 6.0);
       return;
