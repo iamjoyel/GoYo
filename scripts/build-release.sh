@@ -57,7 +57,7 @@ echo "==> build appbundle"
 flutter build appbundle --release \
   --obfuscate \
   --split-debug-info="$SYMBOLS" \
-  --dart-define=GOYO_APP_VERSION="$VERSION_NAME"
+  --dart-define=GOYO_APP_VERSION="${VERSION_NAME}+${VERSION_CODE}"
 
 AAB="$APP/build/app/outputs/bundle/release/app-release.aab"
 echo
