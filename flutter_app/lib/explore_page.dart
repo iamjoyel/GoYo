@@ -20,6 +20,7 @@ import 'services/offline_store.dart';
 import 'services/offline_visit_queue.dart';
 import 'services/tile_cache.dart';
 import 'widgets/place_sheet.dart';
+import 'widgets/safe_map_camera.dart';
 import 'widgets/slide_to_complete.dart' show showStandCloserPopup;
 
 /// Parsed payload of GET /api/app/places/search — the spots contained in the
@@ -199,20 +200,24 @@ class _ExplorePageState extends State<ExplorePage>
         if (parsed.bounds != null) {
           // Frame the whole searched area on the map. maxZoom caps the fit
           // for tiny areas so the zoom can never run away to infinity.
-          _mapController.fitCamera(
+          _mapController.fitSafe(
             CameraFit.bounds(
               bounds: parsed.bounds!,
               padding: const EdgeInsets.fromLTRB(50, 160, 50, 320),
               maxZoom: 16,
             ),
+            fallbackCenter: parsed.bounds!.center,
+            fallbackZoom: 11,
+            context: 'search-bounds',
           );
         } else if (parsed.centerLat != null &&
             parsed.centerLon != null &&
             parsed.centerLat!.isFinite &&
             parsed.centerLon!.isFinite) {
           // Point-like result (an address): centre on it instead of fitting.
-          _mapController.move(
-              LatLng(parsed.centerLat!, parsed.centerLon!), 13);
+          _mapController.moveSafe(
+              LatLng(parsed.centerLat!, parsed.centerLon!), 13,
+              context: 'search-center');
         }
         if (parsed.places.isEmpty) {
           _showSnack('No spots in ${parsed.label} yet.');
@@ -289,7 +294,8 @@ class _ExplorePageState extends State<ExplorePage>
           _selectedCategory = null;
           _clearNearby();
         });
-        _mapController.move(LatLng(place.latitude, place.longitude), 15);
+        _mapController.moveSafe(LatLng(place.latitude, place.longitude), 15,
+            context: 'place-focus');
         WidgetsBinding.instance.addPostFrameCallback((_) {
           if (mounted) _showPlaceSheet(place);
         });
@@ -515,7 +521,7 @@ class _ExplorePageState extends State<ExplorePage>
         _myLocation = here;
         _myAccuracyM = pos.accuracy;
       });
-      _mapController.move(here, 16.0);
+      _mapController.moveSafe(here, 16.0, context: 'my-location');
       // Panning to the user shouldn't leave the sheet covering them.
       if (_sheetController.isAttached && _sheetController.size > 0.22) {
         _sheetController.animateTo(0.2,
@@ -538,8 +544,9 @@ class _ExplorePageState extends State<ExplorePage>
       return;
     }
     if (targets.length == 1) {
-      _mapController.move(
-          LatLng(targets.first.latitude, targets.first.longitude), 12.0);
+      _mapController.moveSafe(
+          LatLng(targets.first.latitude, targets.first.longitude), 12.0,
+          context: 'single-spot');
       return;
     }
     final bounds = LatLngBounds.fromPoints(
@@ -549,21 +556,27 @@ class _ExplorePageState extends State<ExplorePage>
     // up to an infinite zoom — centre on the point instead.
     if ((bounds.north - bounds.south).abs() < 1e-6 &&
         (bounds.east - bounds.west).abs() < 1e-6) {
-      _mapController.move(bounds.center, 14.0);
+      _mapController.moveSafe(bounds.center, 14.0, context: 'degenerate-bounds');
       return;
     }
-    _mapController.fitCamera(
+    _mapController.fitSafe(
       CameraFit.bounds(
         bounds: bounds,
         padding: const EdgeInsets.fromLTRB(60, 160, 60, 320),
         maxZoom: 16,
       ),
+      // If the fit maths comes out non-finite, centring on the same bounds is
+      // still the right place to be — just without the framing.
+      fallbackCenter: bounds.center,
+      fallbackZoom: 11,
+      context: 'fit-all-spots',
     );
   }
 
   void _zoom(double delta) {
     final camera = _mapController.camera;
-    _mapController.move(camera.center, camera.zoom + delta);
+    _mapController.moveSafe(camera.center, camera.zoom + delta,
+        context: 'zoom-button');
   }
 
   Future<void> _handleMapLongPress(

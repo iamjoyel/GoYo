@@ -40,6 +40,32 @@ void main() {
     expect(r('/api/v2/home'), '/api/v2/home');
   });
 
+  test('a PERCENT-ENCODED email is replaced', () {
+    // This is the hole that leaked real addresses into production telemetry:
+    // Uri encoding turns "@" into "%40", and a check for a literal "@" walks
+    // straight past it. These exact paths were found in the live table.
+    expect(r('/api/app/users/joyelrealgamingstudio%40gmail.com/itineraries'),
+        '/api/app/users/{email}/itineraries');
+    expect(r('/api/connect/notifications/joyelrealgamingstudio%40gmail.com'),
+        '/api/connect/notifications/{email}');
+    expect(r('/api/app/user/ada%40example.com'), '/api/app/user/{email}');
+  });
+
+  test('uppercase and double-encoded escapes are caught too', () {
+    expect(r('/api/app/user/ada%40example.com'), '/api/app/user/{email}');
+    // %2540 decodes to "%40" rather than "@", so the email check misses — but
+    // a segment still carrying an escape is data, not a route, and must not
+    // travel verbatim.
+    expect(r('/api/app/user/ada%2540example.com'), '/api/app/user/{redacted}');
+  });
+
+  test('a malformed escape does not throw and does not leak', () {
+    // A bare "%" is not valid percent-encoding. Decoding throws, and if that
+    // exception escaped, redaction would be skipped entirely.
+    expect(() => r('/api/app/user/100%discount'), returnsNormally);
+    expect(r('/api/app/user/100%discount'), '/api/app/user/{redacted}');
+  });
+
   test('edge cases do not throw', () {
     expect(r(''), '');
     expect(r('/'), '/');

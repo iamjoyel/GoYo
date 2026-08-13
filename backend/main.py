@@ -4265,6 +4265,26 @@ class TelemetryBatchSchema(BaseModel):
 TELEMETRY_MAX_BATCH = 200
 TELEMETRY_RETENTION_DAYS = 90
 
+def redact_telemetry_text(value: str) -> str:
+    """Strip addresses out of a telemetry field, server-side.
+
+    The client templates paths before sending, but an early build checked for a
+    literal "@" and so walked straight past the percent-encoded form —
+    `/api/app/users/ada%40example.com/itineraries` reached the database intact.
+    That client is fixed, but copies of it are installed and will keep sending
+    the old shape for as long as people delay updating, so the boundary that
+    can actually stop it today is this one.
+
+    Deliberately blunt: telemetry has no business holding an address in any
+    field, so anything shaped like one is replaced wherever it appears.
+    """
+    if not value:
+        return value
+    # Handles ada@example.com, ada%40example.com and %2540 double-encoding.
+    return re.sub(
+        r"[A-Za-z0-9._+-]+(?:@|%40|%2540)[A-Za-z0-9.-]+\.[A-Za-z]{2,}",
+        "{email}", value, flags=re.IGNORECASE)
+
 @app.post("/api/app/telemetry")
 def ingest_telemetry(batch: TelemetryBatchSchema, db: Session = Depends(get_db)):
     """Crash and performance reports from the app.
@@ -4293,10 +4313,15 @@ def ingest_telemetry(batch: TelemetryBatchSchema, db: Session = Depends(get_db))
             device_model=sanitize_text(batch.device_model).strip()[:60],
             debug=bool(batch.debug),
             kind=e.kind,
-            name=sanitize_text(e.name).strip()[:200],
-            message=sanitize_text(e.message).strip()[:500] or None,
-            stack=sanitize_text(e.stack).strip()[:4000] or None,
-            context=sanitize_text(e.context or e.error).strip()[:200] or None,
+            # Redacted here as well as on the device: older installs still send
+            # percent-encoded addresses (see redact_telemetry_text).
+            name=redact_telemetry_text(sanitize_text(e.name).strip())[:200],
+            message=redact_telemetry_text(
+                sanitize_text(e.message).strip())[:500] or None,
+            stack=redact_telemetry_text(
+                sanitize_text(e.stack).strip())[:4000] or None,
+            context=redact_telemetry_text(
+                sanitize_text(e.context or e.error).strip())[:200] or None,
             duration_ms=e.ms,
             status_code=e.status,
             occurred_at=sanitize_text(e.at).strip()[:40] or now,

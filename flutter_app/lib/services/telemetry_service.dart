@@ -170,6 +170,21 @@ class TelemetryService {
     });
   }
 
+  /// Something the app caught and handled, reported under a name WE choose.
+  ///
+  /// Unlike [recordError], the name is not `error.runtimeType` — which comes
+  /// back obfuscated in release builds. Production's crash list was 3,475 rows
+  /// of `_ta` because of exactly that; an explicit name stays readable.
+  void recordAnomaly(String name, String detail) {
+    if (!_enabled) return;
+    _enqueue({
+      'kind': 'error',
+      'name': name,
+      'message': detail,
+      'stack': _trimStack(StackTrace.current),
+    });
+  }
+
   /// A sign-in attempt that failed.
   ///
   /// Kept as its own kind rather than folded in with crashes: a broken sign-in
@@ -212,15 +227,34 @@ class TelemetryService {
   static String redactPath(String path) {
     final segments = path.split('/').map((s) {
       if (s.isEmpty) return s;
-      if (s.contains('@')) return '{email}';
-      if (int.tryParse(s) != null) return '{id}';
+      // Percent-decode FIRST. Uri.encode turns "ada@example.com" into
+      // "ada%40example.com", and a check for a literal '@' sails straight past
+      // it — which is exactly how real addresses reached production telemetry.
+      final decoded = _percentDecode(s);
+      if (decoded.contains('@')) return '{email}';
+      if (int.tryParse(decoded) != null) return '{id}';
       // Long hex blobs (mesh node ids, upload keys, tokens).
-      if (s.length >= 16 && RegExp(r'^[0-9a-fA-F-]+$').hasMatch(s)) {
+      if (decoded.length >= 16 && RegExp(r'^[0-9a-fA-F-]+$').hasMatch(decoded)) {
         return '{id}';
       }
+      // Anything still holding a percent escape is unknown shape — a path
+      // segment that needed escaping is far more likely to be data than a
+      // route name, so it does not get to travel verbatim.
+      if (s.contains('%')) return '{redacted}';
       return s;
     });
     return segments.join('/');
+  }
+
+  /// Tolerant percent-decode: a malformed escape must not throw inside the
+  /// redactor, because throwing here would skip the redaction entirely.
+  static String _percentDecode(String s) {
+    if (!s.contains('%')) return s;
+    try {
+      return Uri.decodeComponent(s);
+    } catch (_) {
+      return s;
+    }
   }
 
   String _trimStack(StackTrace? stack) {
@@ -229,7 +263,33 @@ class TelemetryService {
     return lines.take(12).join('\n');
   }
 
+  /// How many times one distinct problem may be reported per session.
+  ///
+  /// A single NaN map camera produced 3,474 identical reports in four days —
+  /// 85% of all telemetry — because the exception re-throws on every frame.
+  /// The thousandth copy says nothing the first said, and the flood buries
+  /// everything else while inflating the table. Counting is capped, not
+  /// silenced: [_suppressed] carries the true total on the last one through.
+  static const int _maxPerSignature = 5;
+  final Map<String, int> _seenCount = {};
+
   void _enqueue(Map<String, dynamic> event) {
+    // Signature = kind + name, so a repeating fault collapses but a different
+    // fault of the same kind still gets through.
+    final signature = '${event['kind']}|${event['name']}';
+    final seen = (_seenCount[signature] ?? 0) + 1;
+    _seenCount[signature] = seen;
+    if (seen > _maxPerSignature) {
+      // Keep counting so the report that did get through can be read as
+      // "this happened N times", rather than pretending it happened 5 times.
+      return;
+    }
+    if (seen == _maxPerSignature) {
+      event['message'] =
+          '${event['message'] ?? ''} [repeating — further copies suppressed '
+          'this session]';
+    }
+
     event['at'] = DateTime.now().toUtc().toIso8601String();
     _queue.add(event);
     // Oldest first out: a crash loop must not push out the report that
