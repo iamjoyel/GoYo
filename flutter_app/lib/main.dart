@@ -1,6 +1,7 @@
 import 'dart:async';
 import 'dart:ui';
 import 'package:flutter/material.dart';
+import 'package:flutter/foundation.dart';
 import 'package:flutter/services.dart';
 import 'package:google_fonts/google_fonts.dart';
 import 'package:shared_preferences/shared_preferences.dart';
@@ -30,6 +31,22 @@ void main() async {
   // native crash reporter can see those.
   runZonedGuarded(() async {
     WidgetsFlutterBinding.ensureInitialized();
+
+    // Inter ships inside the app (see google_fonts/ in pubspec assets), so
+    // never reach for fonts.gstatic.com. Runtime fetching was the app's only
+    // remaining source of errors in production — "Failed to load font with
+    // url" — and it made first paint depend on the network. With this false,
+    // a weight we forgot to bundle falls back visibly instead of silently
+    // downloading.
+    GoogleFonts.config.allowRuntimeFetching = false;
+    LicenseRegistry.addLicense(() async* {
+      // The OFL requires the licence to travel with the fonts.
+      yield LicenseEntryWithLineBreaks(
+        const <String>['google_fonts'],
+        await rootBundle.loadString('google_fonts/OFL.txt'),
+      );
+    });
+
     await TelemetryService.instance.init();
 
     final previousOnError = FlutterError.onError;
