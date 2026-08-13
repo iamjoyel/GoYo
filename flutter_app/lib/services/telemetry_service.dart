@@ -170,6 +170,21 @@ class TelemetryService {
     });
   }
 
+  /// A sign-in attempt that failed.
+  ///
+  /// Kept as its own kind rather than folded in with crashes: a broken sign-in
+  /// is usually a configuration problem on our side (an unregistered
+  /// certificate, a stale client) and reads very differently from an app crash.
+  /// Mixing them would bury one in the other.
+  void recordSignInFailure(String provider, String code, {String? detail}) {
+    if (!_enabled) return;
+    _enqueue({
+      'kind': 'signin',
+      'name': '$provider/$code',
+      'message': (detail ?? '').trim(),
+    });
+  }
+
   /// A named duration, e.g. cold start.
   void recordMetric(String name, int ms) {
     if (!_enabled) return;

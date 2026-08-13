@@ -159,7 +159,33 @@ export function Analytics() {
               <Metric label="Avg API call" value={`${data.client.avg_api_ms} ms`} />
               <Metric label="API error rate" value={`${data.client.api_error_rate}%`}
                 tone={data.client.api_error_rate > 5 ? 'bad' : 'good'} />
+              {/* Sign-in failures are tracked apart from crashes: they are
+                  usually a config problem on our side, not an app bug. */}
+              <Metric label="Sign-in failures" value={String(data.client.signin_failures)}
+                tone={data.client.signin_failures > 0 ? 'bad' : 'good'} />
             </div>
+            {/* Its own block, not folded into crashes — a sign-in that cannot
+                complete locks users out entirely and needs its own signal. */}
+            {data.client.signin_failures > 0 && (
+              <div style={{ marginBottom: 16, padding: 12, borderRadius: 8,
+                            border: '1px solid var(--danger, #e5484d)' }}>
+                <h3 style={{ fontSize: 13, margin: '0 0 4px' }}>
+                  Sign-in failures — {data.client.signin_failures} on {data.client.signin_failed_devices} device(s)
+                </h3>
+                <p style={{ fontSize: 11.5, color: 'var(--muted)', margin: '0 0 8px' }}>
+                  Usually a configuration problem, not an app bug.
+                  UNREGISTERED_ON_API_CONSOLE means the release certificate
+                  isn't registered as an Android OAuth client.
+                </p>
+                {data.client.top_signin_failures.map((c, i) => (
+                  <div key={i} style={{ display: 'flex', justifyContent: 'space-between', fontSize: 13, padding: '3px 0' }}>
+                    <span style={{ overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>{c.name}</span>
+                    <strong style={{ marginLeft: 8 }}>{c.count}</strong>
+                  </div>
+                ))}
+              </div>
+            )}
+
             <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: 16 }}>
               <div>
                 <h3 style={{ fontSize: 13, margin: '0 0 8px' }}>Top crashes</h3>

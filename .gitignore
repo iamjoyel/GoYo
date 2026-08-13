@@ -84,3 +84,7 @@ Thumbs.db
 *.orig
 *.rej
 *~
+
+# Stray background-command logs and IDE plugin skill caches.
+.background_output_*.txt
+.junie/

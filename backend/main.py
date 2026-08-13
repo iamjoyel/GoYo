@@ -2079,6 +2079,12 @@ def get_analytics(db: Session = Depends(get_db)):
                    if e.status_code is None or e.status_code >= 400)
     top_crashes = Counter(
         f"{e.name}: {(e.message or '')[:80]}" for e in crashes).most_common(5)
+    # Sign-in failures, counted on their own. `name` is "<provider>/<code>"
+    # and the message carries whatever the platform said about why.
+    signin_fails = tq.filter(TelemetryEvent.kind == "signin").all()
+    top_signin = Counter(
+        f"{e.name} — {(e.message or 'no detail')[:80]}"
+        for e in signin_fails).most_common(5)
     slowest = Counter()
     counts = Counter()
     for e in api_events:
@@ -2096,6 +2102,9 @@ def get_analytics(db: Session = Depends(get_db)):
         "api_error_rate": round(100.0 * api_fail / len(api_events), 1)
                           if api_events else 0.0,
         "top_crashes": [{"name": n, "count": c} for n, c in top_crashes],
+        "signin_failures": len(signin_fails),
+        "signin_failed_devices": len({e.install_id for e in signin_fails}),
+        "top_signin_failures": [{"name": n, "count": c} for n, c in top_signin],
         "slowest_calls": [
             {"name": n, "avg_ms": round(slowest[n] / counts[n])}
             for n in sorted(counts, key=lambda k: slowest[k] / counts[k],
@@ -4271,7 +4280,10 @@ def ingest_telemetry(batch: TelemetryBatchSchema, db: Session = Depends(get_db))
     now = datetime.now().isoformat()
     accepted = 0
     for e in batch.events[:TELEMETRY_MAX_BATCH]:
-        if e.kind not in ("error", "metric", "api"):
+        # "signin" is deliberately separate from "error": a failed sign-in is
+        # usually a configuration problem on our side, and burying it among
+        # crashes is how it goes unnoticed.
+        if e.kind not in ("error", "metric", "api", "signin"):
             continue
         db.add(TelemetryEvent(
             install_id=sanitize_text(batch.install_id).strip()[:64],

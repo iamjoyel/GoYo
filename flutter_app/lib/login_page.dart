@@ -151,7 +151,10 @@ class _LoginPageState extends State<LoginPage> {
     try {
       await _handleOutcome(await AuthService.instance.signInWithGoogle());
     } on AuthException catch (e) {
-      if (e.message != 'Sign-in cancelled') _showError(e.message);
+      // Silent only for a real cancellation. Matching on the message text used
+      // to hide genuine configuration failures, which Credential Manager
+      // reports as cancellations.
+      if (!e.cancelled) _showError(e.message);
     } catch (_) {
       _showError('Google sign-in failed. Please try again.');
     } finally {
@@ -165,7 +168,10 @@ class _LoginPageState extends State<LoginPage> {
     try {
       await _handleOutcome(await AuthService.instance.signInWithApple());
     } on AuthException catch (e) {
-      if (e.message != 'Sign-in cancelled') _showError(e.message);
+      // Silent only for a real cancellation. Matching on the message text used
+      // to hide genuine configuration failures, which Credential Manager
+      // reports as cancellations.
+      if (!e.cancelled) _showError(e.message);
     } catch (_) {
       _showError('Apple sign-in failed. Please try again.');
     } finally {

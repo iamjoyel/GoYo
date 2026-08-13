@@ -5,6 +5,10 @@ import 'package:sign_in_with_apple/sign_in_with_apple.dart';
 import 'secure_http.dart' as http;  // pinned client (SSL pinning + sanitizers)
 import '../api_config.dart';
 import 'auth_config.dart';
+import 'telemetry_service.dart';
+
+/// Shown when sign-in fails for a reason the traveller cannot fix themselves.
+const String _supportEmail = 'support@goyonders.com';
 
 /// Result of a successful social sign-in, after the backend has verified the
 /// provider token and issued a GoYo session.
@@ -96,7 +100,16 @@ class AuthOutcome {
 /// A user-facing sign-in failure with a message ready to show in a snackbar.
 class AuthException implements Exception {
   final String message;
-  AuthException(this.message);
+
+  /// True only for a genuine "the user changed their mind" cancellation, which
+  /// is the one failure worth staying silent about.
+  ///
+  /// This is a flag rather than a check on [message] because it used to be the
+  /// latter: the login screen compared the text against 'Sign-in cancelled',
+  /// which meant any rewording silently re-enabled the bug it was guarding.
+  final bool cancelled;
+
+  AuthException(this.message, {this.cancelled = false});
   @override
   String toString() => message;
 }
@@ -125,6 +138,62 @@ class AuthService {
   }
 
   /// Interactive Google sign-in. Throws [AuthException] on any failure.
+  /// Turn a [GoogleSignInException] into something the user and we can both
+  /// act on.
+  ///
+  /// The subtlety that cost real debugging time: Credential Manager reports
+  /// server-side configuration failures as `canceled`. An unregistered
+  /// package/certificate pair (`UNREGISTERED_ON_API_CONSOLE`) arrives here
+  /// looking exactly like a dismissed account chooser, so the old code — which
+  /// silenced every cancellation — showed the user nothing at all while
+  /// sign-in was completely broken.
+  ///
+  /// A real cancellation carries no description and no details; a failure
+  /// dressed as one does. That is the distinction used below. Every failure is
+  /// reported to diagnostics either way, so this class of breakage can never
+  /// again be invisible from both sides at once.
+  AuthException _googleFailure(GoogleSignInException e) {
+    final detail = [
+      if (e.description != null && e.description!.isNotEmpty) e.description,
+      if (e.details != null) e.details.toString(),
+    ].join(' ');
+
+    TelemetryService.instance.recordSignInFailure(
+      'google', e.code.name,
+      detail: detail.isEmpty ? 'no detail' : detail,
+    );
+
+    if (e.code == GoogleSignInExceptionCode.canceled && detail.isEmpty) {
+      return AuthException('Sign-in cancelled', cancelled: true);
+    }
+
+    switch (e.code) {
+      case GoogleSignInExceptionCode.clientConfigurationError:
+      case GoogleSignInExceptionCode.providerConfigurationError:
+        return AuthException(
+            "Google sign-in isn't set up correctly for this version of GoYo. "
+            "We've been notified — please try Apple sign-in if you have it, or "
+            'get in touch at $_supportEmail.');
+      case GoogleSignInExceptionCode.canceled:
+        // A "cancellation" that brought detail with it is a real failure.
+        return AuthException(
+            "Google couldn't complete sign-in for this build of GoYo. We've "
+            'been notified — please try again, or contact $_supportEmail.');
+      case GoogleSignInExceptionCode.interrupted:
+        return AuthException('Sign-in was interrupted. Please try again.');
+      case GoogleSignInExceptionCode.uiUnavailable:
+        return AuthException(
+            "Google sign-in couldn't open on this device. Check that Google "
+            'Play services is up to date, then try again.');
+      case GoogleSignInExceptionCode.userMismatch:
+        return AuthException(
+            'That was a different Google account. Please pick the one you '
+            'signed up with.');
+      case GoogleSignInExceptionCode.unknownError:
+        return AuthException('Google sign-in failed. Please try again.');
+    }
+  }
+
   Future<AuthOutcome> signInWithGoogle() async {
     if (!AuthConfig.googleConfigured) {
       throw AuthException(
@@ -145,10 +214,7 @@ class AuthService {
     try {
       account = await signIn.authenticate(scopeHint: const ['email', 'profile']);
     } on GoogleSignInException catch (e) {
-      if (e.code == GoogleSignInExceptionCode.canceled) {
-        throw AuthException('Sign-in cancelled');
-      }
-      throw AuthException('Google sign-in failed: ${e.description ?? e.code.name}');
+      throw _googleFailure(e);
     }
 
     final idToken = account.authentication.idToken;
@@ -178,8 +244,10 @@ class AuthService {
       );
     } on SignInWithAppleAuthorizationException catch (e) {
       if (e.code == AuthorizationErrorCode.canceled) {
-        throw AuthException('Sign-in cancelled');
+        throw AuthException('Sign-in cancelled', cancelled: true);
       }
+      TelemetryService.instance
+          .recordSignInFailure('apple', e.code.name, detail: e.message);
       throw AuthException('Apple sign-in failed: ${e.message}');
     }
 

@@ -195,6 +195,9 @@ export interface Analytics {
     devices: number; crashes: number; crash_free_devices: number;
     avg_start_ms: number; avg_api_ms: number; api_error_rate: number;
     top_crashes: { name: string; count: number }[];
+    signin_failures: number;
+    signin_failed_devices: number;
+    top_signin_failures: { name: string; count: number }[];
     slowest_calls: { name: string; avg_ms: number }[];
     versions: { label: string; value: number }[];
   };
