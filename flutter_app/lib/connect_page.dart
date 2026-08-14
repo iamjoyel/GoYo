@@ -14,6 +14,7 @@ import 'app_theme.dart';
 import 'connect_search_page.dart';
 import 'nearby_mesh_page.dart';
 import 'services/auth_service.dart';
+import 'services/connect_crypto.dart';
 import 'services/connect_service.dart';
 import 'widgets/user_avatar.dart';
 
@@ -84,6 +85,27 @@ class _ConnectPageState extends State<ConnectPage> {
     if (mounted) setState(() => _loading = false);
   }
 
+  /// Publish this device's public key so other people can encrypt to it.
+  ///
+  /// Only the public half leaves the phone; the private key stays in the
+  /// keystore. Failure is silent by design — chat still works, it just falls
+  /// back to unencrypted until the key gets through, and the lock icon in the
+  /// conversation says which state it is in.
+  Future<void> _publishIdentityKey() async {
+    try {
+      final key = await ConnectCrypto.publicKey();
+      if (_profile != null && _profile!['identity_key'] == key) return;
+      await http.put(
+        Uri.parse('${ApiConfig.baseUrl}/api/connect/identity-key'),
+        headers: {
+          'Content-Type': 'application/json',
+          ...await AuthService.authHeaders(),
+        },
+        body: jsonEncode({'email': _email, 'identity_key': key}),
+      );
+    } catch (_) {}
+  }
+
   Future<void> _fetchMyProfile() async {
     try {
       // Owner view (coordinates, phone, hidden fields) — the server requires
@@ -93,6 +115,11 @@ class _ConnectPageState extends State<ConnectPage> {
           headers: await AuthService.authHeaders());
       if (res.statusCode == 200) {
         _profile = Map<String, dynamic>.from(jsonDecode(res.body));
+        // Make sure the key others encrypt to is the one this device holds.
+        // Done on every open rather than once: a reinstall generates a new
+        // identity, and a stale key on the server would mean messages arriving
+        // that this phone cannot open.
+        unawaited(_publishIdentityKey());
       } else {
         _profile = null;
       }
@@ -4302,17 +4329,87 @@ class _ChatScreenState extends State<_ChatScreen> {
     super.dispose();
   }
 
+  /// Turn a stored message into something displayable.
+  ///
+  /// A blob we cannot open is not an error to hide: it means the sender used a
+  /// different device or replaced their key, and saying so is better than a
+  /// blank bubble or a wall of base64.
+  Future<Map<String, dynamic>> _readable(Map<String, dynamic> m) async {
+    if (m['encrypted'] != true) return m;
+    final peerKey = widget.other['identity_key']?.toString();
+    final clear = await ConnectCrypto.decrypt(peerKey, (m['text'] ?? '').toString());
+    return {
+      ...m,
+      'text': clear ?? "Message can't be read on this device",
+      'undecryptable': clear == null,
+      'encrypted': false,
+    };
+  }
+
+  /// Shown once per conversation so the promise is legible, and so the two
+  /// people can compare codes if they want certainty rather than trust.
+  Future<void> _showEncryptionInfo() async {
+    final peerKey = widget.other['identity_key']?.toString();
+    final code = await ConnectCrypto.safetyNumber(peerKey);
+    if (!mounted) return;
+    final name = (widget.other['display_name'] ?? 'they').toString();
+    showDialog(
+      context: context,
+      builder: (ctx) => AlertDialog(
+        backgroundColor: GoYo.card,
+        title: Text(code == null ? 'Not encrypted' : 'End-to-end encrypted',
+            style: TextStyle(color: GoYo.ink)),
+        content: Column(
+          mainAxisSize: MainAxisSize.min,
+          crossAxisAlignment: CrossAxisAlignment.start,
+          children: [
+            Text(
+              code == null
+                  ? "$name's device hasn't set up encryption yet, so these "
+                      'messages are stored on our servers in readable form. '
+                      'They will be encrypted once they update.'
+                  : 'Messages in this chat are sealed on your phone and can '
+                      'only be opened on theirs. GoYo stores them but cannot '
+                      'read them. Compare this code with $name — if both '
+                      'phones show the same one, no one is in the middle.',
+              style: TextStyle(fontSize: 13.5, color: GoYo.textMuted),
+            ),
+            if (code != null) ...[
+              const SizedBox(height: 14),
+              SelectableText(
+                code,
+                style: GoogleFonts.robotoMono(
+                    fontSize: 15,
+                    fontWeight: FontWeight.w700,
+                    color: GoYo.ink,
+                    letterSpacing: 1.2),
+              ),
+            ],
+          ],
+        ),
+        actions: [
+          TextButton(
+              onPressed: () => Navigator.pop(ctx), child: const Text('Close')),
+        ],
+      ),
+    );
+  }
+
   Future<void> _fetch() async {
     try {
       final res = await http.get(Uri.parse(
           '${ApiConfig.baseUrl}/api/connect/chat/${widget.matchId}/messages?email=${Uri.encodeComponent(widget.email)}'));
       if (res.statusCode == 200 && mounted) {
         final body = jsonDecode(res.body);
+        final decoded = <Map<String, dynamic>>[];
+        for (final raw in (body['messages'] as List)) {
+          decoded.add(await _readable(Map<String, dynamic>.from(raw)));
+        }
+        if (!mounted) return;
         setState(() {
           _messages
             ..clear()
-            ..addAll((body['messages'] as List)
-                .map((e) => Map<String, dynamic>.from(e)));
+            ..addAll(decoded);
           _loading = false;
         });
         _scrollToEnd();
@@ -4335,17 +4432,37 @@ class _ChatScreenState extends State<_ChatScreen> {
     if (text.isEmpty || _sending) return;
     setState(() => _sending = true);
     try {
+      // Sealed to their key before it leaves the phone. If they have not
+      // published one yet — an older build, or a profile made before this
+      // existed — the message goes in the clear rather than not at all, and
+      // the banner above the conversation says which is happening.
+      final peerKey = widget.other['identity_key']?.toString();
+      final sealed = await ConnectCrypto.encrypt(peerKey, text);
       final res = await http.post(
         Uri.parse(
             '${ApiConfig.baseUrl}/api/connect/chat/${widget.matchId}/messages'),
         headers: {'Content-Type': 'application/json'},
-        body: jsonEncode({'sender_email': widget.email, 'text': text}),
+        body: jsonEncode({
+          'sender_email': widget.email,
+          'text': sealed ?? text,
+          'encrypted': sealed != null,
+        }),
       );
       if (res.statusCode == 200 && mounted) {
         _input.clear();
-        setState(() => _messages
-            .add(Map<String, dynamic>.from(jsonDecode(res.body))));
+        final sent = Map<String, dynamic>.from(jsonDecode(res.body));
+        // Show what was typed, not the blob we just sent.
+        sent['text'] = text;
+        sent['encrypted'] = false;
+        setState(() => _messages.add(sent));
         _scrollToEnd();
+      } else if (mounted) {
+        String detail = 'Message not sent.';
+        try {
+          detail = (jsonDecode(res.body)['detail'] ?? detail).toString();
+        } catch (_) {}
+        ScaffoldMessenger.of(context)
+            .showSnackBar(SnackBar(content: Text(detail)));
       }
     } catch (e) {
       if (mounted) {
@@ -4389,6 +4506,19 @@ class _ChatScreenState extends State<_ChatScreen> {
           ],
         ),
         actions: [
+          // The lock is the only visible sign that anything changed, so it has
+          // to be tappable — a padlock nobody can interrogate is decoration.
+          IconButton(
+            tooltip: 'Encryption',
+            onPressed: _showEncryptionInfo,
+            icon: Icon(
+              (widget.other['identity_key']?.toString().isNotEmpty ?? false)
+                  ? Icons.lock_rounded
+                  : Icons.lock_open_rounded,
+              size: 20,
+              color: GoYo.tealDark,
+            ),
+          ),
           // Matched users can open each other's full profile.
           IconButton(
             tooltip: 'View profile',

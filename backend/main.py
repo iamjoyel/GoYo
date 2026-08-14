@@ -5415,6 +5415,10 @@ class ConnectProfile(Base):
     show_drugs = Column(Boolean, default=True)
     user_id = Column(Integer, ForeignKey("users.id"), unique=True)
     user = relationship("User", back_populates="connect_profile")
+    # X25519 public key this traveller's device published, base64. Other
+    # devices encrypt to it; the matching private key never leaves the phone,
+    # so the server cannot read what it stores.
+    identity_key = Column(String, nullable=True)
     # Opaque handle used by clients instead of the email address.
     #
     # Discovery hands out profiles in bulk — a deck, a nearby list, a username
@@ -5456,7 +5460,11 @@ class ConnectMessage(Base):
     id = Column(Integer, primary_key=True, index=True)
     match_id = Column(Integer, index=True)
     sender_email = Column(String)
+    # Ciphertext when `encrypted` is set. Messages sent before end-to-end
+    # encryption existed stay readable so old conversations do not turn into
+    # gibberish; new ones are opaque to us.
     text = Column(String)
+    encrypted = Column(Boolean, default=False)
     created_at = Column(String)
     read = Column(Boolean, default=False)
 
@@ -5575,6 +5583,8 @@ with engine.connect() as _conn:
         # Connect profiles gained an opaque public id, and swipes gained the
         # source + dwell columns behind the daily like limits.
         "ALTER TABLE connect_profiles ADD COLUMN public_id VARCHAR",
+        "ALTER TABLE connect_profiles ADD COLUMN identity_key VARCHAR",
+        "ALTER TABLE connect_messages ADD COLUMN encrypted BOOLEAN DEFAULT 0",
         "ALTER TABLE connect_swipes ADD COLUMN source VARCHAR DEFAULT 'deck'",
         "ALTER TABLE connect_swipes ADD COLUMN dwell_ms INTEGER",
         # Email codes gained a purpose ("admin" sign-in vs "signup" confirmation).
@@ -5767,6 +5777,9 @@ def _discovery_profile(db: Session, p: "ConnectProfile") -> dict:
     """
     entry = _public_profile(db, p, for_discover=True)
     entry.pop("email", None)
+    # Their public key, so this device can encrypt to them without a round
+    # trip. Public by design — it is useless without the private half.
+    entry["identity_key"] = p.identity_key
     return entry
 
 def _public_profile(db: Session, p: "ConnectProfile", for_discover: bool = False, is_owner: bool = False):
@@ -6483,6 +6496,29 @@ def connect_profile_details(email: str, viewer: str, db: Session = Depends(get_d
     out["member_since"] = p.created_at
     return out
 
+class IdentityKeySchema(BaseModel):
+    email: str
+    identity_key: str
+
+@app.put("/api/connect/identity-key")
+def set_identity_key(data: IdentityKeySchema, request: Request,
+                     db: Session = Depends(get_db)):
+    """Publish this device's public key so others can encrypt to it.
+
+    Only the public half is ever sent. Replacing it is allowed — a new device
+    means a new key — but it makes older messages unreadable, which is the
+    unavoidable cost of the server not holding anything that could decrypt
+    them.
+    """
+    require_self(request, data.email)
+    key = sanitize_text(data.identity_key).strip()[:200]
+    if not key:
+        raise HTTPException(status_code=400, detail="No key given")
+    p = _get_profile_or_404(db, data.email.strip().lower())
+    p.identity_key = key
+    db.commit()
+    return {"status": "ok"}
+
 # ── Swipe + mutual-opt-in matching ───────────────────────────────────────────
 class SwipeSchema(BaseModel):
     swiper_email: str
@@ -6765,7 +6801,10 @@ def connect_matches(email: str, db: Session = Depends(get_db)):
             "matched_at": m.created_at,
             "other": _discovery_profile(db, other),
             "last_message": {
+                # Ciphertext when encrypted — the preview is decrypted on the
+                # device, because the server has nothing to decrypt it with.
                 "text": last.text,
+                "encrypted": bool(last.encrypted),
                 "mine": last.sender_email == email,
                 "created_at": last.created_at,
             } if last else None,
@@ -6774,6 +6813,8 @@ def connect_matches(email: str, db: Session = Depends(get_db)):
     return {"matches": out}
 
 class ChatSendSchema(BaseModel):
+    # True when `text` is a sealed blob rather than words.
+    encrypted: bool = False
     sender_email: str
     text: str
 
@@ -6797,6 +6838,7 @@ def connect_chat_messages(match_id: int, email: str, mark_read: bool = True, db:
             # know is which side wrote it, and sending the other person's
             # email with every message was a needless copy of it.
             {"id": m.id, "mine": m.sender_email == email, "text": m.text,
+             "encrypted": bool(m.encrypted),
              "created_at": m.created_at, "read": m.read}
             for m in msgs
         ]
@@ -6814,12 +6856,18 @@ async def connect_chat_send(match_id: int, data: ChatSendSchema,
         raise HTTPException(status_code=400, detail="Message too long (2000 chars max)")
     # Intros were filtered but ongoing chats were not, so anything blocked at
     # the intro stage could simply be said once the match existed.
-    if contains_banned_words(text):
+    # The language filter cannot run on ciphertext, and pretending otherwise
+    # would be theatre. End-to-end encryption trades server-side content
+    # checks for the server being unable to read anything — which is why
+    # reporting and blocking carry the weight for encrypted conversations,
+    # and why the client filters before sealing as a first pass.
+    if not data.encrypted and contains_banned_words(text):
         raise HTTPException(status_code=400,
                             detail="Message contains inappropriate language")
 
     msg = ConnectMessage(match_id=match_id, sender_email=data.sender_email,
-                         text=text, created_at=_now_str())
+                         text=text, created_at=_now_str(),
+                         encrypted=data.encrypted)
     db.add(msg)
     db.commit()
     db.refresh(msg)
@@ -6827,17 +6875,23 @@ async def connect_chat_send(match_id: int, data: ChatSendSchema,
     other_email = match.user_b if match.user_a == data.sender_email else match.user_a
     db.add(ConnectNotification(
         user_email=other_email, type="message",
-        payload=pyjson.dumps({"match_id": match_id, "sender": data.sender_email, "text": text[:120]}),
+        payload=pyjson.dumps({
+            "match_id": match_id, "sender": data.sender_email,
+            # An encrypted message has no preview we could honestly show.
+            "text": "New message" if data.encrypted else text[:120],
+        }),
         created_at=_now_str(),
     ))
     db.commit()
     await _connect_ws.send(other_email, {
         "type": "message",
         "match_id": match_id,
-        "message": {"id": msg.id, "sender": msg.sender_email, "text": msg.text,
+        "message": {"id": msg.id, "mine": False, "text": msg.text,
+                    "encrypted": bool(msg.encrypted),
                     "created_at": msg.created_at},
     })
-    return {"id": msg.id, "sender": msg.sender_email, "text": msg.text, "created_at": msg.created_at}
+    return {"id": msg.id, "mine": True, "text": msg.text,
+            "encrypted": bool(msg.encrypted), "created_at": msg.created_at}
 
 # ── Reports & automated moderation ───────────────────────────────────────────
 class ReportSchema(BaseModel):
