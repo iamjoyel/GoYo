@@ -6,6 +6,7 @@ import 'package:cryptography/cryptography.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_secure_storage/flutter_secure_storage.dart';
 import 'package:local_auth/local_auth.dart';
+import 'package:shared_preferences/shared_preferences.dart';
 
 import '../widgets/biometric_auth_sheet.dart';
 
@@ -20,6 +21,20 @@ class ConnectLockedException implements Exception {
   const ConnectLockedException();
   @override
   String toString() => 'Connect key is locked';
+}
+
+/// Thrown when this account had an encryption identity and the keystore can no
+/// longer produce it.
+///
+/// Distinct from [ConnectLockedException], which means "prove who you are".
+/// This one means the key is GONE: existing messages cannot be opened by
+/// anybody, ever. It exists so that case can be reported instead of papered
+/// over — the previous code answered it by minting a replacement key, which
+/// silently orphaned every message a device had ever sent or received.
+class ConnectKeyUnavailableException implements Exception {
+  const ConnectKeyUnavailableException();
+  @override
+  String toString() => 'Connect identity is missing';
 }
 
 /// End-to-end encryption for Connect chats.
@@ -124,29 +139,125 @@ class ConnectCrypto {
 
   static SimpleKeyPair? _pair;
 
+  /// Which account's identity is in use. Set by [bindAccount].
+  static String? _account;
+
+  /// A per-account key name, so two people signing in on one phone do not
+  /// share an encryption identity.
+  ///
+  /// The old build used a single device-wide seed, which meant signing out and
+  /// signing in as someone else inherited the previous account's identity —
+  /// and with it the ability to open their conversations.
+  static String get _seedKeyName {
+    final acct = _account;
+    if (acct == null || acct.isEmpty) return _seedKey;
+    final tag = base64Url
+        .encode(utf8.encode(acct.trim().toLowerCase()))
+        .replaceAll('=', '');
+    return '${_seedKey}_$tag';
+  }
+
+  /// Plain-preferences marker recording that this account HAS an identity.
+  ///
+  /// This is the guard against the failure that lost a device's whole history:
+  /// when the keystore cannot produce the seed, the read looks exactly like
+  /// "this account is new" — and the old code responded by minting a fresh
+  /// identity over the top, orphaning every message ever sent. The marker
+  /// lives outside the keystore precisely so it survives the keystore going
+  /// wrong, and it holds no secret: it is a boolean.
+  static String get _markerName => 'has_identity_$_seedKeyName';
+
+  /// Point the crypto at an account. Call on sign-in and whenever the signed-in
+  /// address becomes known; a different account drops the cached key.
+  static Future<void> bindAccount(String? email) async {
+    final next = (email ?? '').trim().toLowerCase();
+    if (next == (_account ?? '')) return;
+    _account = next.isEmpty ? null : next;
+    _pair = null;          // never carry one account's key into another
+    _unlockedAt = null;
+  }
+
   static Future<SimpleKeyPair> _keyPair() async {
     if (_pair != null) return _pair!;
+
     String? saved;
+    var readThrew = false;
     try {
-      saved = await _store.read(key: _seedKey);
+      saved = await _store.read(key: _seedKeyName);
     } catch (_) {
-      saved = null;
+      readThrew = true;
     }
-    final List<int> seed;
-    if (saved != null && saved.isNotEmpty) {
-      seed = base64Decode(saved);
-    } else {
-      final r = Random.secure();
-      seed = List<int>.generate(32, (_) => r.nextInt(256));
+
+    // One-time adoption of the old device-wide seed, so upgrading does not
+    // orphan conversations that are currently readable.
+    if (!readThrew && (saved == null || saved.isEmpty) && _account != null) {
       try {
-        await _store.write(key: _seedKey, value: base64Encode(seed));
+        final legacy = await _store.read(key: _seedKey);
+        if (legacy != null && legacy.isNotEmpty) {
+          await _store.write(key: _seedKeyName, value: legacy);
+          saved = legacy;
+        }
       } catch (_) {
-        // A keystore that will not persist means this identity lasts only for
-        // the session. Messages still encrypt; they just will not be readable
-        // after a restart, which is preferable to falling back to plaintext.
+        readThrew = true;
       }
     }
+
+    final prefs = await SharedPreferences.getInstance();
+    final hadIdentity = prefs.getBool(_markerName) ?? false;
+
+    if (saved != null && saved.isNotEmpty) {
+      if (!hadIdentity) await prefs.setBool(_markerName, true);
+      return _pair = await _x.newKeyPairFromSeed(base64Decode(saved));
+    }
+
+    // Nothing came back. Whether the store threw or quietly returned nothing,
+    // if we know an identity existed then it has been LOST, not never created
+    // — and minting a replacement here is what silently destroys history.
+    // Refuse, and make the caller surface it; ConnectCrypto.resetIdentity is
+    // the deliberate, informed way out.
+    if (readThrew || hadIdentity) {
+      throw const ConnectKeyUnavailableException();
+    }
+
+    // Genuinely new: no seed, and no record of ever having had one.
+    final r = Random.secure();
+    final seed = List<int>.generate(32, (_) => r.nextInt(256));
+    try {
+      await _store.write(key: _seedKeyName, value: base64Encode(seed));
+      await prefs.setBool(_markerName, true);
+    } catch (_) {
+      // A keystore that will not persist means this identity lasts only for
+      // the session. Messages still encrypt; they just will not be readable
+      // after a restart, which is preferable to falling back to plaintext.
+    }
     return _pair = await _x.newKeyPairFromSeed(seed);
+  }
+
+  /// True when this account had an identity that the keystore can no longer
+  /// produce — the state where old messages are unreadable and only an
+  /// explicit reset will get the chat working again.
+  static Future<bool> identityLost() async {
+    try {
+      await _keyPair();
+      return false;
+    } on ConnectKeyUnavailableException {
+      return true;
+    } catch (_) {
+      return false;
+    }
+  }
+
+  /// Throw the old identity away and start again. Destroys the ability to read
+  /// existing messages, which is why nothing calls this automatically.
+  static Future<void> resetIdentity() async {
+    _pair = null;
+    _unlockedAt = null;
+    final prefs = await SharedPreferences.getInstance();
+    await prefs.remove(_markerName);
+    try {
+      await _store.delete(key: _seedKeyName);
+    } catch (_) {}
+    await _keyPair();      // mints a fresh one, marker included
   }
 
   /// This device's public key, base64 — published so others can encrypt to it.

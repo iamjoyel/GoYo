@@ -136,6 +136,10 @@ class _ConnectPageState extends State<ConnectPage> {
       return;
     }
     _email = email;
+    // Bind BEFORE anything touches the key: the identity is per-account, and
+    // a key derived under the wrong account would publish the wrong public
+    // half and open nothing.
+    await ConnectCrypto.bindAccount(email);
     await _fetchMyProfile();
     ConnectService.instance.connect(email);
     _eventSub = ConnectService.instance.events.listen(_onLiveEvent);
@@ -4501,6 +4505,12 @@ class _ChatScreenState extends State<_ChatScreen> {
       if (res.statusCode == 200 && mounted) {
         final body = jsonDecode(res.body);
         final list = body['messages'] as List;
+        // If the keystore has lost this account's identity, every sealed
+        // message in the list is unopenable. Detect it once here so the screen
+        // can say so plainly instead of stamping "can't be read" on each line
+        // with no explanation and no way forward.
+        final lost = await ConnectCrypto.identityLost();
+        if (mounted && lost != _keyLost) setState(() => _keyLost = lost);
         // Ask for the fingerprint only when there is actually something sealed
         // to open — an all-plaintext thread should not raise a prompt.
         if (list.any((m) => m is Map && m['encrypted'] == true)) {
@@ -4569,6 +4579,102 @@ class _ChatScreenState extends State<_ChatScreen> {
       }
     } catch (_) {
       if (mounted) setState(() => applyLocal(wasLiked));
+    }
+  }
+
+  /// True when this account's encryption identity is gone from the keystore.
+  bool _keyLost = false;
+
+  /// Explains why nothing decrypts, and offers the only way out.
+  ///
+  /// Shown instead of leaving a column of "Message can't be read" with no
+  /// account of itself. The reset is deliberately a decision the person makes:
+  /// it fixes the chat going forward and cannot bring the old messages back,
+  /// and doing that silently is exactly what caused this.
+  Widget _keyLostBanner() => Container(
+        width: double.infinity,
+        color: GoYo.amber.withValues(alpha: 0.14),
+        padding: const EdgeInsets.fromLTRB(16, 10, 12, 10),
+        child: Row(
+          children: [
+            Icon(Icons.key_off_rounded, size: 18, color: GoYo.amber),
+            const SizedBox(width: 10),
+            Expanded(
+              child: Column(
+                crossAxisAlignment: CrossAxisAlignment.start,
+                mainAxisSize: MainAxisSize.min,
+                children: [
+                  Text('This phone lost its encryption key',
+                      style: TextStyle(
+                          fontSize: 12.5,
+                          fontWeight: FontWeight.w800,
+                          color: GoYo.ink)),
+                  const SizedBox(height: 2),
+                  Text(
+                      'Earlier messages were sealed with it and cannot be '
+                      'opened by anyone. Start a new key to keep chatting.',
+                      style:
+                          TextStyle(fontSize: 11.5, color: GoYo.textMuted)),
+                ],
+              ),
+            ),
+            TextButton(
+              onPressed: _resetEncryptionKey,
+              style: TextButton.styleFrom(
+                  minimumSize: const Size(0, 32),
+                  padding: const EdgeInsets.symmetric(horizontal: 10)),
+              child: Text('New key',
+                  style: TextStyle(
+                      fontSize: 12,
+                      fontWeight: FontWeight.w700,
+                      color: GoYo.tealDark)),
+            ),
+          ],
+        ),
+      );
+
+  Future<void> _resetEncryptionKey() async {
+    final ok = await showDialog<bool>(
+      context: context,
+      builder: (ctx) => AlertDialog(
+        title: const Text('Start a new encryption key?'),
+        content: const Text(
+            'New messages will be secure again. Messages already in this '
+            'conversation stay unreadable — the key that opened them is gone, '
+            'and nobody can recover it.'),
+        actions: [
+          TextButton(
+              onPressed: () => Navigator.pop(ctx, false),
+              child: const Text('Cancel')),
+          TextButton(
+              onPressed: () => Navigator.pop(ctx, true),
+              child: const Text('Start a new key')),
+        ],
+      ),
+    );
+    if (ok != true || !mounted) return;
+    try {
+      await ConnectCrypto.resetIdentity();
+      // Publish immediately: until the other side has the new public half,
+      // nothing they send can be opened either.
+      final key = await ConnectCrypto.publicKey();
+      await http.put(
+        Uri.parse('${ApiConfig.baseUrl}/api/connect/identity-key'),
+        headers: {
+          'Content-Type': 'application/json',
+          ...await AuthService.authHeaders(),
+        },
+        body: jsonEncode({'email': widget.email, 'identity_key': key}),
+      );
+      if (!mounted) return;
+      setState(() => _keyLost = false);
+      ScaffoldMessenger.of(context).showSnackBar(const SnackBar(
+          content: Text('New encryption key created.')));
+    } catch (e) {
+      if (mounted) {
+        ScaffoldMessenger.of(context)
+            .showSnackBar(SnackBar(content: Text('Could not reset: $e')));
+      }
     }
   }
 
@@ -5099,6 +5205,7 @@ class _ChatScreenState extends State<_ChatScreen> {
                     },
                   ),
           ),
+          if (_keyLost) _keyLostBanner(),
           if (_replyingTo != null) _replyBar(),
           if (_recording)
             Container(

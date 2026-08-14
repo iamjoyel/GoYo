@@ -4,6 +4,7 @@ import 'package:cryptography/cryptography.dart';
 import 'package:flutter_app/services/connect_crypto.dart';
 import 'package:flutter_secure_storage/flutter_secure_storage.dart';
 import 'package:flutter_test/flutter_test.dart';
+import 'package:shared_preferences/shared_preferences.dart';
 
 /// Encryption that quietly does nothing is worse than none at all, because the
 /// padlock still shows. These check the properties the padlock claims.
@@ -11,6 +12,7 @@ void main() {
   TestWidgetsFlutterBinding.ensureInitialized();
 
   setUp(() async {
+    SharedPreferences.setMockInitialValues({});
     FlutterSecureStorage.setMockInitialValues({});
     ConnectCrypto.lock();
     // The private key now refuses to work until the holder is verified. There
@@ -142,6 +144,101 @@ void main() {
       // public, and blocking it would stop others encrypting to you at all.
       expect(await ConnectCrypto.publicKey(), before);
       expect(await ConnectCrypto.safetyNumber(before), isNotNull);
+    });
+  });
+
+  group('the identity must survive the keystore misbehaving', () {
+    // The bug this guards: a keystore read that fails looks exactly like
+    // "this account is new". The old code answered that by minting a fresh
+    // identity OVER the old one, which permanently orphaned every message a
+    // device had ever sent or received. Observed in production on 1.0.0+8.
+
+    test('a lost key is reported, not silently replaced', () async {
+      FlutterSecureStorage.setMockInitialValues({});
+      ConnectCrypto.lock();
+      await ConnectCrypto.bindAccount('ada@example.com');
+      await ConnectCrypto.unlock();
+
+      final original = await ConnectCrypto.publicKey();
+
+      // The keystore loses the entry — the app is restarted and the seed is
+      // simply not there any more, while prefs still record that it existed.
+      FlutterSecureStorage.setMockInitialValues({});
+      ConnectCrypto.lock();
+
+      expect(() => ConnectCrypto.publicKey(),
+          throwsA(isA<ConnectKeyUnavailableException>()),
+          reason: 'minting a replacement here is what destroys history');
+
+      // ...and it must not have quietly written a new one behind our back.
+      ConnectCrypto.lock();
+      expect(() => ConnectCrypto.publicKey(),
+          throwsA(isA<ConnectKeyUnavailableException>()));
+      expect(original, isNotEmpty);
+    });
+
+    test('identityLost reports the state without throwing', () async {
+      FlutterSecureStorage.setMockInitialValues({});
+      ConnectCrypto.lock();
+      await ConnectCrypto.bindAccount('bob@example.com');
+      await ConnectCrypto.unlock();
+      await ConnectCrypto.publicKey();
+      expect(await ConnectCrypto.identityLost(), isFalse);
+
+      FlutterSecureStorage.setMockInitialValues({});
+      ConnectCrypto.lock();
+      expect(await ConnectCrypto.identityLost(), isTrue);
+    });
+
+    test('an explicit reset is the way back, and it works', () async {
+      FlutterSecureStorage.setMockInitialValues({});
+      ConnectCrypto.lock();
+      await ConnectCrypto.bindAccount('cara@example.com');
+      await ConnectCrypto.unlock();
+      await ConnectCrypto.publicKey();
+
+      FlutterSecureStorage.setMockInitialValues({});
+      ConnectCrypto.lock();
+      expect(await ConnectCrypto.identityLost(), isTrue);
+
+      await ConnectCrypto.resetIdentity();
+      await ConnectCrypto.unlock();
+      final fresh = await ConnectCrypto.publicKey();
+      expect(fresh, isNotEmpty);
+      expect(await ConnectCrypto.identityLost(), isFalse);
+
+      // The new identity works end to end.
+      final sealed = await ConnectCrypto.encrypt(fresh, 'after the reset');
+      expect(await ConnectCrypto.decrypt(fresh, sealed!), 'after the reset');
+    });
+
+    test('a genuinely new account still gets a key with no fuss', () async {
+      FlutterSecureStorage.setMockInitialValues({});
+      ConnectCrypto.lock();
+      await ConnectCrypto.bindAccount('brand-new@example.com');
+      await ConnectCrypto.unlock();
+      expect(await ConnectCrypto.publicKey(), isNotEmpty);
+    });
+
+    test('two accounts on one phone do not share an identity', () async {
+      FlutterSecureStorage.setMockInitialValues({});
+      ConnectCrypto.lock();
+      await ConnectCrypto.bindAccount('first@example.com');
+      await ConnectCrypto.unlock();
+      final first = await ConnectCrypto.publicKey();
+
+      await ConnectCrypto.bindAccount('second@example.com');
+      await ConnectCrypto.unlock();
+      final second = await ConnectCrypto.publicKey();
+
+      // Sharing one device-wide seed meant signing in as someone else
+      // inherited the previous account's identity — and their conversations.
+      expect(second, isNot(first));
+
+      // Switching back returns the original, rather than minting again.
+      await ConnectCrypto.bindAccount('first@example.com');
+      await ConnectCrypto.unlock();
+      expect(await ConnectCrypto.publicKey(), first);
     });
   });
 }
