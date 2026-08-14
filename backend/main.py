@@ -5584,7 +5584,11 @@ with engine.connect() as _conn:
         # source + dwell columns behind the daily like limits.
         "ALTER TABLE connect_profiles ADD COLUMN public_id VARCHAR",
         "ALTER TABLE connect_profiles ADD COLUMN identity_key VARCHAR",
-        "ALTER TABLE connect_messages ADD COLUMN encrypted BOOLEAN DEFAULT 0",
+        # DEFAULT FALSE, not DEFAULT 0: Postgres rejects an integer literal for
+        # a boolean, the ALTER then fails, and the try/except around this list
+        # swallows it — leaving the model expecting a column the table has not
+        # got. Caught in production; verify new columns after every deploy.
+        "ALTER TABLE connect_messages ADD COLUMN encrypted BOOLEAN DEFAULT FALSE",
         "ALTER TABLE connect_swipes ADD COLUMN source VARCHAR DEFAULT 'deck'",
         "ALTER TABLE connect_swipes ADD COLUMN dwell_ms INTEGER",
         # Email codes gained a purpose ("admin" sign-in vs "signup" confirmation).
