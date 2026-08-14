@@ -4201,6 +4201,7 @@ def run_deletion_maintenance(db: Session) -> dict:
             purged += 1
     return {"purged": purged, "ledger_expired": expired,
             "voice_notes_expired": expire_voice_notes(db),
+            "voice_orphans_swept": sweep_orphaned_voice_objects(db),
             "notifications_expired": expire_notifications(db)}
 
 
@@ -4229,6 +4230,47 @@ def expire_voice_notes(db: Session) -> int:
         removed += 1
     if removed:
         db.commit()
+    return removed
+
+
+def sweep_orphaned_voice_objects(db: Session) -> int:
+    """Delete voice clips in the bucket that no message points at.
+
+    Uploading and attaching are two requests. Anything that fails in between —
+    a dropped connection, a rejected send, a crash on the phone — leaves an
+    object nothing references, and expire_voice_notes cannot see it because it
+    walks messages, not the bucket. Without this they accumulate silently and
+    are billed forever. (One of these was created for real the first time
+    sending was broken, which is how the gap was found.)
+
+    Objects younger than the grace period are left alone: a clip uploaded
+    seconds ago may still be on its way to being attached.
+    """
+    if not _USE_R2:
+        return 0
+    grace = datetime.now(dt_timezone.utc) - timedelta(hours=ORPHAN_GRACE_HOURS)
+    referenced = {row[0] for row in
+                  db.query(ConnectMessage.audio_url)
+                    .filter(ConnectMessage.audio_url != None).all()  # noqa: E711
+                  if row[0]}
+    removed = 0
+    try:
+        client = _r2_client()
+        paginator = client.get_paginator("list_objects_v2")
+        for page in paginator.paginate(Bucket=R2_BUCKET, Prefix="voice/"):
+            for obj in page.get("Contents", []):
+                if obj["LastModified"] > grace:
+                    continue
+                if f"/uploads/{obj['Key']}" in referenced:
+                    continue
+                client.delete_object(Bucket=R2_BUCKET, Key=obj["Key"])
+                removed += 1
+    except Exception:
+        # Storage hiccups must not take the nightly sweep down with them.
+        return removed
+    if removed:
+        _audit("system", "voice_orphans_swept",
+               detail=f"{removed} unreferenced clips", severity="info")
     return removed
 
 
@@ -7046,6 +7088,8 @@ class ChatSendSchema(BaseModel):
 VOICE_MAX_SECS = 60
 VOICE_MAX_BYTES = 1024 * 1024          # 1 MB — ~4x a 60s AAC clip at 32 kbps
 VOICE_RETENTION_DAYS = 30
+# How long an unattached clip is left alone before it is treated as litter.
+ORPHAN_GRACE_HOURS = 24
 # Exactly what connect_voice_upload produces: /uploads/voice/<uuid4>.bin.
 # Anchored, so no traversal or query string can ride along.
 _VOICE_KEY_RE = _re.compile(

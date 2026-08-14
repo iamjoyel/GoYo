@@ -488,3 +488,64 @@ def test_an_intro_still_sends():
                              text="hello, fellow traveller"),
         _AuthedRequest("a@x.com"), db))
     assert db.query(main.IntroMessage).count() == 1
+
+
+def test_orphaned_voice_clips_are_swept_from_the_bucket(monkeypatch):
+    """Upload and attach are two requests; a failure between them leaves an
+    object nothing points at, which the message-driven expiry cannot see.
+
+    This runs the real function against a fake bucket rather than mocking the
+    outcome, because the last two bugs here were both name errors that only
+    appear when the code is actually executed.
+    """
+    db = _fresh_db()
+    db.query(main.ConnectMessage).delete()
+    db.commit()
+    db.add(main.ConnectMessage(match_id=1, sender_email="a@x.com", text="",
+                               created_at=main._now_str(),
+                               audio_url=VOICE_KEY, audio_secs=5))
+    db.commit()
+
+    old = datetime.now(main.dt_timezone.utc) - timedelta(hours=48)
+    fresh = datetime.now(main.dt_timezone.utc)
+    listed = [
+        {"Key": VOICE_KEY[len("/uploads/"):], "LastModified": old},   # in use
+        {"Key": "voice/dead-1.bin", "LastModified": old},             # orphan
+        {"Key": "voice/dead-2.bin", "LastModified": old},             # orphan
+        {"Key": "voice/justnow.bin", "LastModified": fresh},          # too new
+    ]
+    deleted = []
+
+    class _Paginator:
+        def paginate(self, **kw):
+            return [{"Contents": listed}]
+
+    class _FakeR2:
+        def get_paginator(self, _):
+            return _Paginator()
+
+        def delete_object(self, Bucket, Key):
+            deleted.append(Key)
+
+    monkeypatch.setattr(main, "_USE_R2", True)
+    monkeypatch.setattr(main, "_r2_client", lambda: _FakeR2())
+    monkeypatch.setattr(main, "R2_BUCKET", "b")
+
+    assert main.sweep_orphaned_voice_objects(db) == 2
+    assert sorted(deleted) == ["voice/dead-1.bin", "voice/dead-2.bin"]
+    assert VOICE_KEY[len("/uploads/"):] not in deleted, \
+        "a clip a message still points at must never be swept"
+    assert "voice/justnow.bin" not in deleted, \
+        "a clip uploaded seconds ago may still be on its way to a message"
+
+
+def test_the_orphan_sweep_survives_a_storage_outage(monkeypatch):
+    """It runs inside the nightly maintenance pass; it must not take it down."""
+    db = _fresh_db()
+
+    def _boom():
+        raise RuntimeError("R2 unreachable")
+
+    monkeypatch.setattr(main, "_USE_R2", True)
+    monkeypatch.setattr(main, "_r2_client", _boom)
+    assert main.sweep_orphaned_voice_objects(db) == 0
