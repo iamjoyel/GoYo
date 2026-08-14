@@ -3623,6 +3623,10 @@ class _ChatsView extends StatefulWidget {
 class _ChatsViewState extends State<_ChatsView> {
   List<Map<String, dynamic>> _matches = [];
   List<Map<String, dynamic>> _intros = [];
+  /// Travellers who liked you and are waiting on an answer. Shown as a row of
+  /// faces above the conversations so a mutual interest does not depend on the
+  /// deck happening to deal the right card.
+  List<Map<String, dynamic>> _likedYou = [];
   bool _loading = true;
 
   @override
@@ -3637,6 +3641,8 @@ class _ChatsViewState extends State<_ChatsView> {
           '${ApiConfig.baseUrl}/api/connect/matches/${Uri.encodeComponent(widget.email)}'));
       final introRes = await http.get(Uri.parse(
           '${ApiConfig.baseUrl}/api/connect/intros/${Uri.encodeComponent(widget.email)}'));
+      final likesRes = await http.get(Uri.parse(
+          '${ApiConfig.baseUrl}/api/connect/likes/${Uri.encodeComponent(widget.email)}'));
       if (res.statusCode == 200 && mounted) {
         final body = jsonDecode(res.body);
         final intros = introRes.statusCode == 200
@@ -3644,11 +3650,17 @@ class _ChatsViewState extends State<_ChatsView> {
                 .map((e) => Map<String, dynamic>.from(e))
                 .toList()
             : _intros;
+        final likedYou = likesRes.statusCode == 200
+            ? (jsonDecode(likesRes.body)['profiles'] as List)
+                .map((e) => Map<String, dynamic>.from(e))
+                .toList()
+            : _likedYou;
         setState(() {
           _matches = (body['matches'] as List)
               .map((e) => Map<String, dynamic>.from(e))
               .toList();
           _intros = intros;
+          _likedYou = likedYou;
           _loading = false;
         });
       }
@@ -3855,13 +3867,166 @@ class _ChatsViewState extends State<_ChatsView> {
     );
   }
 
+  /// One face in the "Liked you" row.
+  ///
+  /// Tapping opens the same card Discover shows, with a Connect button — the
+  /// whole point is that answering someone who already likes you should be one
+  /// tap, not a hunt through the deck.
+  Widget _likedYouAvatar(Map<String, dynamic> p) {
+    final images = Map<String, dynamic>.from(p['images'] ?? {});
+    final img = (images['main'] ?? images['dp'])?.toString();
+    final name = (p['display_name'] ?? '').toString();
+    final starred = p['starred'] == true;
+
+    return GestureDetector(
+      onTap: () => _openLikedYou(p),
+      child: SizedBox(
+        width: 66,
+        child: Column(
+          mainAxisSize: MainAxisSize.min,
+          children: [
+            Stack(
+              children: [
+                Container(
+                  width: 62,
+                  height: 62,
+                  decoration: BoxDecoration(
+                    shape: BoxShape.circle,
+                    border: Border.all(color: GoYo.teal, width: 2.5),
+                  ),
+                  child: ClipOval(
+                    child: (img != null && img.isNotEmpty)
+                        ? Image.network(
+                            img.startsWith('http')
+                                ? img
+                                : '${ApiConfig.baseUrl}$img',
+                            fit: BoxFit.cover,
+                            errorBuilder: (_, _, _) => _likedYouInitial(name),
+                          )
+                        : _likedYouInitial(name),
+                  ),
+                ),
+                if (starred)
+                  Positioned(
+                    right: 0,
+                    bottom: 0,
+                    child: Container(
+                      padding: const EdgeInsets.all(3),
+                      decoration: BoxDecoration(
+                          color: GoYo.card, shape: BoxShape.circle),
+                      child: Icon(Icons.star_rounded,
+                          size: 13, color: GoYo.tealDark),
+                    ),
+                  ),
+              ],
+            ),
+            const SizedBox(height: 5),
+            Text(
+              name,
+              maxLines: 1,
+              overflow: TextOverflow.ellipsis,
+              style: TextStyle(
+                  fontSize: 11.5,
+                  fontWeight: FontWeight.w700,
+                  color: GoYo.ink),
+            ),
+          ],
+        ),
+      ),
+    );
+  }
+
+  Widget _likedYouInitial(String name) => Container(
+        color: GoYo.teal.withValues(alpha: 0.15),
+        alignment: Alignment.center,
+        child: Text(name.isNotEmpty ? name[0].toUpperCase() : '?',
+            style: TextStyle(
+                fontSize: 20,
+                fontWeight: FontWeight.w800,
+                color: GoYo.tealDark)),
+      );
+
+  /// Their card, with the one action that matters: connect back.
+  void _openLikedYou(Map<String, dynamic> p) {
+    showModalBottomSheet(
+      context: context,
+      isScrollControlled: true,
+      backgroundColor: Colors.transparent,
+      builder: (ctx) => DraggableScrollableSheet(
+        initialChildSize: 0.86,
+        minChildSize: 0.5,
+        maxChildSize: 0.95,
+        builder: (_, controller) => Container(
+          decoration: BoxDecoration(
+            color: GoYo.bg,
+            borderRadius:
+                const BorderRadius.vertical(top: Radius.circular(24)),
+          ),
+          padding: const EdgeInsets.fromLTRB(16, 10, 16, 16),
+          child: Column(
+            children: [
+              Container(
+                width: 42,
+                height: 4,
+                decoration: BoxDecoration(
+                    color: GoYo.line,
+                    borderRadius: BorderRadius.circular(2)),
+              ),
+              const SizedBox(height: 12),
+              Expanded(child: ProfileCard(profile: p, onReport: null)),
+              const SizedBox(height: 12),
+              SizedBox(
+                width: double.infinity,
+                child: ElevatedButton.icon(
+                  onPressed: () async {
+                    Navigator.pop(ctx);
+                    await _connectBack(p);
+                  },
+                  icon: const Icon(Icons.favorite_rounded, size: 18),
+                  label: const Text('Connect'),
+                  style: ElevatedButton.styleFrom(
+                    backgroundColor: GoYo.teal,
+                    foregroundColor: GoYo.navy,
+                    padding: const EdgeInsets.symmetric(vertical: 14),
+                    shape: RoundedRectangleBorder(
+                        borderRadius: BorderRadius.circular(14)),
+                  ),
+                ),
+              ),
+            ],
+          ),
+        ),
+      ),
+    );
+  }
+
+  /// They already liked you, so connecting back always matches — unless the
+  /// daily budget is spent, which the server decides, not the button.
+  Future<void> _connectBack(Map<String, dynamic> p) async {
+    final r = await ConnectService.like(
+        widget.email, (p['id'] ?? '').toString(), source: 'deck');
+    if (!mounted) return;
+    final name = (p['display_name'] ?? 'They').toString();
+    if (r != null && r['limited'] == true) {
+      ScaffoldMessenger.of(context)
+          .showSnackBar(SnackBar(content: Text(r['detail'].toString())));
+      return;
+    }
+    ScaffoldMessenger.of(context).showSnackBar(SnackBar(
+      content: Text(r == null
+          ? "Couldn't connect just now. Please try again."
+          : "You're connected with $name — say hello below."),
+    ));
+    await refresh();
+  }
+
   @override
   Widget build(BuildContext context) {
     if (_loading) {
       return const Center(
           child: CircularProgressIndicator(color: GoYo.tealDark));
     }
-    if (_matches.isEmpty && _intros.isEmpty) {
+    if (_matches.isEmpty && _intros.isEmpty && _likedYou.isEmpty) {
       return Center(
         child: Column(
           mainAxisAlignment: MainAxisAlignment.center,
@@ -3886,6 +4051,38 @@ class _ChatsViewState extends State<_ChatsView> {
       child: ListView(
         padding: const EdgeInsets.fromLTRB(20, 8, 20, 110),
         children: [
+          if (_likedYou.isNotEmpty) ...[
+            Padding(
+              padding: const EdgeInsets.only(bottom: 8),
+              child: Row(
+                children: [
+                  Icon(Icons.favorite_rounded, size: 15, color: GoYo.danger),
+                  const SizedBox(width: 6),
+                  Text('Liked you',
+                      style: GoogleFonts.inter(
+                          fontSize: 13.5,
+                          fontWeight: FontWeight.w800,
+                          color: GoYo.ink)),
+                  const SizedBox(width: 6),
+                  Text('${_likedYou.length}',
+                      style: TextStyle(
+                          fontSize: 12.5,
+                          fontWeight: FontWeight.w700,
+                          color: GoYo.textMuted)),
+                ],
+              ),
+            ),
+            SizedBox(
+              height: 92,
+              child: ListView.separated(
+                scrollDirection: Axis.horizontal,
+                itemCount: _likedYou.length,
+                separatorBuilder: (_, _) => const SizedBox(width: 12),
+                itemBuilder: (_, i) => _likedYouAvatar(_likedYou[i]),
+              ),
+            ),
+            const SizedBox(height: 18),
+          ],
           if (_intros.isNotEmpty) ...[
             Padding(
               padding: const EdgeInsets.only(bottom: 8),
@@ -3966,7 +4163,7 @@ class _ChatsViewState extends State<_ChatsView> {
                         const SizedBox(height: 2),
                         Text(
                           last != null
-                              ? '${last['sender'] == widget.email ? 'You: ' : ''}${last['text']}'
+                              ? '${last['mine'] == true ? 'You: ' : ''}${last['text']}'
                               : 'You matched — say hi!',
                           maxLines: 1,
                           overflow: TextOverflow.ellipsis,
@@ -4060,7 +4257,7 @@ class _ChatScreenState extends State<_ChatScreen> {
         headers: {'Content-Type': 'application/json'},
         body: jsonEncode({
           'blocker_email': widget.email,
-          'blocked_email': widget.other['email'],
+          'blocked_id': widget.other['id'],
         }),
       );
       if (!mounted) return;
@@ -4201,7 +4398,7 @@ class _ChatScreenState extends State<_ChatScreen> {
                 MaterialPageRoute(
                   builder: (_) => _MatchProfilePage(
                       viewerEmail: widget.email,
-                      otherEmail: widget.other['email']),
+                      otherEmail: widget.other['id']),
                 ),
               );
             },
@@ -4246,7 +4443,9 @@ class _ChatScreenState extends State<_ChatScreen> {
                     itemCount: _messages.length,
                     itemBuilder: (_, i) {
                       final m = _messages[i];
-                      final mine = m['sender'] == widget.email;
+                      // The server marks each message as ours or theirs; it no longer sends
+                      // the other person's address with every line.
+                      final mine = m['mine'] == true;
                       return Align(
                         alignment: mine
                             ? Alignment.centerRight

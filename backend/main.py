@@ -310,6 +310,10 @@ class OwnershipGuardMiddleware(BaseHTTPMiddleware):
         "/api/app/user/", "/api/app/users/",
         "/api/connect/intros/", "/api/connect/matches/",
         "/api/connect/notifications/", "/api/connect/profile/",
+        # Both also call require_self themselves; listed here so the guard
+        # refuses them before they reach a handler at all. "Who likes me" and
+        # "who have I blocked" are the two lists that say most about a person.
+        "/api/connect/likes/", "/api/connect/blocks/",
     )
 
     async def dispatch(self, request: Request, call_next):
@@ -6317,6 +6321,53 @@ def connect_search(email: str, q: str, limit: int = 30,
     return {"count": len(results),
             "profiles": [e for _, _, e in results[:limit]]}
 
+@app.get("/api/connect/likes/{email}")
+def connect_likes(email: str, request: Request, limit: int = 50,
+                  db: Session = Depends(get_db)):
+    """Travellers who have liked you and are still waiting on an answer.
+
+    Shown as a row above the chats so a mutual interest does not depend on
+    the deck happening to deal the right card. Only people you have not
+    already answered appear — once you like back you are matched and belong
+    in the conversation list, and once you pass, the question is settled.
+
+    Requires a session token: this is the single most sensitive list in
+    Connect, since it says who is interested in whom.
+    """
+    require_self(request, email)
+    me = email.strip().lower()
+    _get_profile_or_404(db, me)
+
+    blocked = _blocked_emails(db, me)
+    answered = {
+        s.target_email
+        for s in db.query(SwipeAction)
+        .filter(SwipeAction.swiper_email == me).all()
+    }
+    rows = (db.query(SwipeAction)
+            .filter(SwipeAction.target_email == me,
+                    SwipeAction.action.in_(("like", "star")))
+            .order_by(SwipeAction.id.desc()).all())
+
+    out = []
+    for r in rows:
+        admirer = r.swiper_email
+        if admirer in blocked or admirer in answered or admirer == me:
+            continue
+        p = (db.query(ConnectProfile)
+             .filter(ConnectProfile.user_email == admirer,
+                     ConnectProfile.discoverable == True,
+                     ConnectProfile.shadowbanned == False).first())
+        if p is None:
+            continue
+        entry = _discovery_profile(db, p)
+        # A priority like is worth surfacing as one.
+        entry["starred"] = r.action == "star"
+        out.append(entry)
+        if len(out) >= limit:
+            break
+    return {"count": len(out), "profiles": out}
+
 # ── Nearby: people closest to a live coordinate ──────────────────────────────
 @app.get("/api/connect/nearby")
 def connect_nearby(
@@ -6369,6 +6420,12 @@ def connect_nearby(
 # ── Full profile details (matched travellers only) ───────────────────────────
 @app.get("/api/connect/profile/{email}/details")
 def connect_profile_details(email: str, viewer: str, db: Session = Depends(get_db)):
+    # `email` may be a handle now — the client no longer has addresses. The
+    # ownership guard treats this segment as a SUBJECT, not the caller, so the
+    # match check below is what actually gates it either way.
+    resolved = _email_for_public_id(db, email)
+    if resolved:
+        email = resolved
     """Basic profile + travel footprint: contributions (places this user added
     to the app, with their images) and places they actually visited (completed
     itinerary days). Gated: only the person themselves or a matched traveller
@@ -6384,7 +6441,9 @@ def connect_profile_details(email: str, viewer: str, db: Session = Depends(get_d
         if not match:
             raise HTTPException(status_code=403, detail="Only matched travellers can view full profiles")
 
-    out = _public_profile(db, p)
+    # A match has agreed to talk to you, not to hand over their address.
+    out = (_public_profile(db, p, is_owner=True) if viewer == email
+           else _discovery_profile(db, p))
     out["gender"] = p.gender  # matched view always shows it
 
     # Contributions: places (and their photos) this user added to the app.
@@ -6509,7 +6568,7 @@ async def connect_swipe(data: SwipeSchema, request: Request,
         for who, other in ((data.swiper_email, target), (target_email, swiper)):
             payload = pyjson.dumps({
                 "match_id": match.id,
-                "other": _public_profile(db, other),
+                "other": _discovery_profile(db, other),
             })
             db.add(ConnectNotification(user_email=who, type="match",
                                        payload=payload, created_at=_now_str()))
@@ -6518,11 +6577,11 @@ async def connect_swipe(data: SwipeSchema, request: Request,
             await _connect_ws.send(who, {
                 "type": "match",
                 "match_id": match.id,
-                "other": _public_profile(db, other),
+                "other": _discovery_profile(db, other),
             })
 
     return {"matched": True, "match_id": match.id,
-            "other": _public_profile(db, target), "budget": budget}
+            "other": _discovery_profile(db, target), "budget": budget}
 
 class SwipeUndoSchema(BaseModel):
     swiper_email: str
@@ -6704,10 +6763,10 @@ def connect_matches(email: str, db: Session = Depends(get_db)):
         out.append({
             "match_id": m.id,
             "matched_at": m.created_at,
-            "other": _public_profile(db, other),
+            "other": _discovery_profile(db, other),
             "last_message": {
                 "text": last.text,
-                "sender": last.sender_email,
+                "mine": last.sender_email == email,
                 "created_at": last.created_at,
             } if last else None,
             "unread": unread,
@@ -6734,7 +6793,10 @@ def connect_chat_messages(match_id: int, email: str, mark_read: bool = True, db:
         db.commit()
     return {
         "messages": [
-            {"id": m.id, "sender": m.sender_email, "text": m.text,
+            # "mine" rather than an address: the only thing a chat needs to
+            # know is which side wrote it, and sending the other person's
+            # email with every message was a needless copy of it.
+            {"id": m.id, "mine": m.sender_email == email, "text": m.text,
              "created_at": m.created_at, "read": m.read}
             for m in msgs
         ]
@@ -6863,7 +6925,7 @@ def connect_blocks(email: str, request: Request,
              .filter(ConnectProfile.user_email == r.blocked_email).first())
         u = db.query(User).filter(User.email == r.blocked_email).first()
         out.append({
-            "email": r.blocked_email,
+            "id": (_public_id_for(db, p) if p else None),
             "display_name": (u.first_name if u and u.first_name else None)
                             or (p.display_name if p else r.blocked_email),
             "image": (p.main_image_url if p else None),

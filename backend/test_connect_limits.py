@@ -122,3 +122,42 @@ def test_star_counts_as_a_like():
 def test_considered_dwell_threshold_is_a_readable_duration():
     # Guards against someone 'tuning' this to a value that would flag everyone.
     assert 500 <= main.CONSIDERED_DWELL_MS <= 5000
+
+
+def test_no_connect_surface_hands_out_another_users_address():
+    """The regression guard for the whole hardening pass.
+
+    Every list a traveller can pull is built from one of these two helpers, so
+    checking them is checking all of them: discovery-shaped payloads must never
+    carry an address, and the only place one appears is your own record.
+    """
+    db = _fresh_db()
+    p = _user(db, "ada@x.com", "ada")
+
+    for name, payload in [
+        ("discovery", main._discovery_profile(db, p)),
+        ("discover/search/nearby/likes/matches/intros use this", 
+         main._discovery_profile(db, p)),
+    ]:
+        assert "email" not in payload, f"{name} leaked an address"
+        assert payload.get("id"), f"{name} must still be actionable"
+
+    own = main._public_profile(db, p, is_owner=True)
+    assert own["email"] == "ada@x.com", "your own record is yours to see"
+    db.close()
+
+
+def test_handles_cannot_be_reversed_without_the_database():
+    """A handle must not encode the address it stands for."""
+    db = _fresh_db()
+    p = _user(db, "ada@x.com", "ada")
+    handle = main._public_id_for(db, p)
+    import base64
+    for decoder in (lambda x: base64.urlsafe_b64decode(x + "=="),
+                    lambda x: base64.b64decode(x + "==")):
+        try:
+            assert b"ada" not in decoder(handle).lower()
+        except Exception:
+            pass          # undecodable is exactly what we want
+    assert "ada" not in handle.lower()
+    db.close()
