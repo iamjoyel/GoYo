@@ -135,29 +135,27 @@ export default function Support() {
         </div>
         <div className="panel-body" style={{ display: 'grid', gap: 8 }}>
           <input
+            className="input"
             value={noticeTitle}
             onChange={e => setNoticeTitle(e.target.value)}
             placeholder="Title — e.g. Scheduled maintenance on Sunday"
             maxLength={120}
-            style={{ padding: 10, borderRadius: 8, fontSize: 13,
-                     border: '1px solid var(--border,#e5e7eb)' }}
           />
           <textarea
+            className="input"
             value={noticeBody}
             onChange={e => setNoticeBody(e.target.value)}
             placeholder="Details (optional)"
             rows={2}
             maxLength={600}
-            style={{ resize: 'vertical', padding: 10, borderRadius: 8, fontSize: 13,
-                     fontFamily: 'inherit', border: '1px solid var(--border,#e5e7eb)' }}
           />
           <div style={{ display: 'flex', gap: 8 }}>
             <input
+              className="input"
+              type="email"
               value={noticeTo}
               onChange={e => setNoticeTo(e.target.value)}
               placeholder="One traveller's email — leave blank to send to everyone"
-              style={{ flex: 1, padding: 10, borderRadius: 8, fontSize: 13,
-                       border: '1px solid var(--border,#e5e7eb)' }}
             />
             <button className="btn btn-primary" onClick={sendNotice}
                     disabled={noticeSending || !noticeTitle.trim()}>
@@ -246,13 +244,12 @@ export default function Support() {
                 </div>
                 <div style={{ display: 'flex', gap: 8, padding: 12, borderTop: '1px solid var(--border,#e5e7eb)' }}>
                   <textarea
+                    className="input"
                     value={reply}
                     onChange={e => setReply(e.target.value)}
                     placeholder="Write a reply…"
                     rows={2}
                     maxLength={2000}
-                    style={{ flex: 1, resize: 'vertical', padding: 10, borderRadius: 8,
-                             border: '1px solid var(--border,#e5e7eb)', fontFamily: 'inherit', fontSize: 13 }}
                   />
                   <button className="btn btn-primary" onClick={send} disabled={sending || !reply.trim()}>
                     <Send size={15} style={{ verticalAlign: -2, marginRight: 6 }} />
