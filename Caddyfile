@@ -17,6 +17,22 @@ api.goyonders.com {
 		lb_try_duration 20s
 		lb_try_interval 500ms
 
+		# fail_duration is what makes the two lines above do anything.
+		# Caddy only RETRIES when the load balancer has no available upstream
+		# to hand it; with a single backend and no passive health checking,
+		# that upstream always counts as available, so a refused connection
+		# returns 502 on the first try.
+		#
+		# Measured across a `docker compose restart backend`: without this,
+		# 12 of 12 requests failed instantly. With it, requests wait and the
+		# 3rd succeeds. It is an improvement, NOT a cure — the first second
+		# or two of a restart can still surface an error, because while the
+		# container is down the name does not resolve at all. Eliminating it
+		# entirely needs a second replica to fail over to, which this
+		# single free-tier VM has no room for.
+		fail_duration 1s
+		max_fails 1
+
 		# Give up on a single attempt quickly so the retry loop gets going
 		# rather than sitting on a dead socket.
 		transport http {
