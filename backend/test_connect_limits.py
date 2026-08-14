@@ -4,8 +4,11 @@ These three landed together because they are the same concern from different
 angles: who can reach whom, how often, and whether the app can tell a read
 profile from a reflex.
 """
+import asyncio
 import os
 import sys
+
+import pytest
 from datetime import datetime, timedelta
 
 os.environ.setdefault("GOYO_DATABASE_URL", "sqlite:///./_test_limits.db")
@@ -374,3 +377,114 @@ def test_a_path_outside_the_voice_prefix_is_refused():
     finally:
         main._delete_voice_object.__globals__["_USE_R2"] = False
     assert seen == []
+
+
+# ── Sending a message ───────────────────────────────────────────────────────
+# These exist because the voice-note change shipped a NameError on this exact
+# path: the edit that defined `audio_url` landed in the intro handler instead
+# of the chat one, so every text message returned 500 in production while the
+# whole suite stayed green. Nothing here covered the happy path of sending.
+
+# A real key shape — the server now insists the reference is exactly what
+# connect_voice_upload hands out, so "abc.bin" is correctly refused.
+VOICE_KEY = "/uploads/voice/2f1c9e6a-73b4-4d5e-9a01-8c7d6e5f4a3b.bin"
+
+
+def _chat_pair(db):
+    db.query(main.ConnectMessage).delete()
+    db.query(main.ConnectMatch).delete()
+    # Notifications too: without this a later test reads one left behind by an
+    # earlier send and asserts against the wrong message.
+    db.query(main.ConnectNotification).delete()
+    db.commit()
+    _user(db, "a@x.com", "A")
+    _user(db, "b@x.com", "B")
+    db.add(main.ConnectMatch(user_a="a@x.com", user_b="b@x.com",
+                             created_at=main._now_str()))
+    db.commit()
+    return db.query(main.ConnectMatch).first()
+
+
+def _send(db, match_id, **kw):
+    payload = {"sender_email": "a@x.com", "text": "", "encrypted": False}
+    payload.update(kw)
+    return asyncio.run(main.connect_chat_send(
+        match_id, main.ChatSendSchema(**payload),
+        _AuthedRequest(payload["sender_email"]), db))
+
+
+def test_a_plain_text_message_sends():
+    db = _fresh_db()
+    match = _chat_pair(db)
+    _send(db, match.id, text="meet at the castle at six")
+    rows = db.query(main.ConnectMessage).all()
+    assert len(rows) == 1
+    assert rows[0].text == "meet at the castle at six"
+    assert rows[0].audio_url is None
+
+
+def test_an_encrypted_message_sends_and_skips_the_word_filter():
+    db = _fresh_db()
+    match = _chat_pair(db)
+    # Ciphertext is meaningless to contains_banned_words; running it would
+    # reject perfectly innocent messages at random.
+    _send(db, match.id, text="c2VhbGVkLWJsb2I=", encrypted=True)
+    row = db.query(main.ConnectMessage).first()
+    assert row.encrypted is True
+
+
+def test_a_voice_note_sends_with_no_words_at_all():
+    db = _fresh_db()
+    match = _chat_pair(db)
+    _send(db, match.id, text="", audio_url=VOICE_KEY, audio_secs=9)
+    row = db.query(main.ConnectMessage).first()
+    assert row.audio_url == VOICE_KEY
+    assert row.audio_secs == 9
+    # ...and the other side is told a voice message arrived, not "New message".
+    note = db.query(main.ConnectNotification).filter(
+        main.ConnectNotification.user_email == "b@x.com").first()
+    assert "Voice" in note.payload
+
+
+def test_a_message_with_neither_words_nor_audio_is_refused():
+    db = _fresh_db()
+    match = _chat_pair(db)
+    with pytest.raises(main.HTTPException) as exc:
+        _send(db, match.id, text="   ")
+    assert exc.value.status_code == 400
+
+
+def test_a_recording_reference_outside_the_voice_prefix_is_refused():
+    """The path is stored and later fed to a delete. It must be ours."""
+    db = _fresh_db()
+    match = _chat_pair(db)
+    for bad in ("/uploads/profile.jpg", "https://elsewhere/x.bin",
+                # startswith() would have let this one through.
+                "/uploads/voice/../secret.jpg",
+                VOICE_KEY + "?x=1",
+                "/uploads/voice/not-a-uuid.bin"):
+        with pytest.raises(main.HTTPException) as exc:
+            _send(db, match.id, text="", audio_url=bad)
+        assert exc.value.status_code == 400, bad
+
+
+def test_the_voice_note_duration_cannot_exceed_the_cap():
+    db = _fresh_db()
+    match = _chat_pair(db)
+    _send(db, match.id, text="", audio_url=VOICE_KEY, audio_secs=99999)
+    assert db.query(main.ConnectMessage).first().audio_secs == main.VOICE_MAX_SECS
+
+
+def test_an_intro_still_sends():
+    """The intro handler was collateral damage from the same mis-edit —
+    it briefly referenced data.audio_url, which IntroSendSchema has not got."""
+    db = _fresh_db()
+    db.query(main.IntroMessage).delete()
+    db.commit()
+    _user(db, "a@x.com", "A")
+    _user(db, "b@x.com", "B")
+    asyncio.run(main.connect_send_intro(
+        main.IntroSendSchema(sender_email="a@x.com", target_email="b@x.com",
+                             text="hello, fellow traveller"),
+        _AuthedRequest("a@x.com"), db))
+    assert db.query(main.IntroMessage).count() == 1

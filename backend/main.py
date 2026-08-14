@@ -6869,7 +6869,10 @@ class IntroSendSchema(BaseModel):
 async def connect_send_intro(data: IntroSendSchema, request: Request,
                              db: Session = Depends(get_db)):
     require_self(request, data.sender_email)   # messaging AS someone else
-    target_email = _resolve_subject(db, data.target_id, target_email)
+    # data.target_email, not target_email: the local name is what we are
+    # assigning here, so reading it as the argument is a use-before-assignment
+    # that takes down every intro with an UnboundLocalError.
+    target_email = _resolve_subject(db, data.target_id, data.target_email)
     if data.sender_email == target_email:
         raise HTTPException(status_code=400, detail="Cannot message yourself")
     sender = _get_profile_or_404(db, data.sender_email)
@@ -6879,12 +6882,7 @@ async def connect_send_intro(data: IntroSendSchema, request: Request,
                             detail="You can't message this traveller")
 
     text = data.text.strip()
-    audio_url = (data.audio_url or "").strip()
-    if audio_url and not audio_url.startswith("/uploads/voice/"):
-        raise HTTPException(status_code=400, detail="Bad recording reference")
-    # A voice note carries no words, so "empty" only means empty when there is
-    # no clip attached either.
-    if not text and not audio_url:
+    if not text:
         raise HTTPException(status_code=400, detail="Message is empty")
     if len(text.split()) > MAX_INTRO_WORDS:
         raise HTTPException(
@@ -7048,6 +7046,10 @@ class ChatSendSchema(BaseModel):
 VOICE_MAX_SECS = 60
 VOICE_MAX_BYTES = 1024 * 1024          # 1 MB — ~4x a 60s AAC clip at 32 kbps
 VOICE_RETENTION_DAYS = 30
+# Exactly what connect_voice_upload produces: /uploads/voice/<uuid4>.bin.
+# Anchored, so no traversal or query string can ride along.
+_VOICE_KEY_RE = _re.compile(
+    r"/uploads/voice/[0-9a-fA-F-]{36}\.bin")
 
 @app.post("/api/connect/voice")
 async def connect_voice_upload(request: Request,
@@ -7138,7 +7140,16 @@ async def connect_chat_send(match_id: int, data: ChatSendSchema,
     require_self(request, data.sender_email)   # posting AS someone else
     match = _match_or_403(db, match_id, data.sender_email)
     text = data.text.strip()
-    if not text:
+    audio_url = (data.audio_url or "").strip()
+    # startswith alone is not enough: "/uploads/voice/../profile.jpg" passes it
+    # while pointing outside the prefix. The stored value is later handed to a
+    # delete and served to the other traveller, so it has to be exactly the
+    # shape connect_voice_upload hands out and nothing else.
+    if audio_url and not _VOICE_KEY_RE.fullmatch(audio_url):
+        raise HTTPException(status_code=400, detail="Bad recording reference")
+    # A voice note carries no words, so "empty" only means empty when there is
+    # no clip attached either.
+    if not text and not audio_url:
         raise HTTPException(status_code=400, detail="Message is empty")
     if len(text) > 2000:
         raise HTTPException(status_code=400, detail="Message too long (2000 chars max)")
