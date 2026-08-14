@@ -19,7 +19,7 @@ import 'services/connect_crypto.dart';
 import 'services/message_filter.dart';
 import 'services/app_routing.dart';
 import 'services/voice_note_service.dart';
-import 'package:just_audio/just_audio.dart' show PlayerState;
+import 'widgets/message_bubble.dart';
 import 'services/connect_service.dart';
 import 'widgets/user_avatar.dart';
 
@@ -4418,15 +4418,31 @@ class _ChatScreenState extends State<_ChatScreen> {
   /// different device or replaced their key, and saying so is better than a
   /// blank bubble or a wall of base64.
   Future<Map<String, dynamic>> _readable(Map<String, dynamic> m) async {
-    if (m['encrypted'] != true) return m;
     final peerKey = widget.other['identity_key']?.toString();
-    final clear = await ConnectCrypto.decrypt(peerKey, (m['text'] ?? '').toString());
-    return {
-      ...m,
-      'text': clear ?? "Message can't be read on this device",
-      'undecryptable': clear == null,
-      'encrypted': false,
-    };
+    final out = Map<String, dynamic>.from(m);
+
+    // A quoted message is stored sealed like any other, so the quote has to be
+    // opened here too — otherwise replies show a line of base64 above them.
+    final quote = out['reply_to'];
+    if (quote is Map) {
+      final q = Map<String, dynamic>.from(quote);
+      if (q['encrypted'] == true) {
+        final clear =
+            await ConnectCrypto.decrypt(peerKey, (q['text'] ?? '').toString());
+        q['text'] = clear ?? 'Message';
+        q['encrypted'] = false;
+      }
+      if (q['voice'] == true) q['text'] = 'Voice note';
+      out['reply_to'] = q;
+    }
+
+    if (m['encrypted'] != true) return out;
+    final clear =
+        await ConnectCrypto.decrypt(peerKey, (m['text'] ?? '').toString());
+    out['text'] = clear ?? "Message can't be read on this device";
+    out['undecryptable'] = clear == null;
+    out['encrypted'] = false;
+    return out;
   }
 
   /// Shown once per conversation so the promise is legible, and so the two
@@ -4516,6 +4532,121 @@ class _ChatScreenState extends State<_ChatScreen> {
     });
   }
 
+  /// The message being answered, or null. Set by swiping a bubble or by the
+  /// Reply entry in its long-press menu; cleared once the reply is sent.
+  Map<String, dynamic>? _replyingTo;
+
+  /// The one message currently in text-selection mode.
+  ///
+  /// Selection is per-message and opt-in because it has to take the gestures
+  /// over: while a bubble is selectable, dragging inside it moves selection
+  /// handles rather than swiping to reply.
+  int? _selectingId;
+
+  /// Toggle a heart. The count moves immediately and is corrected by the
+  /// server's answer, so a double-tap never feels like it did nothing.
+  Future<void> _toggleLike(Map<String, dynamic> m) async {
+    final id = m['id'];
+    if (id is! int) return;
+    final wasLiked = m['liked_by_me'] == true;
+
+    void applyLocal(bool liked) {
+      m['liked_by_me'] = liked;
+      m['likes'] = ((m['likes'] as int?) ?? 0) + (liked ? 1 : -1);
+    }
+
+    setState(() => applyLocal(!wasLiked));
+    HapticFeedback.selectionClick();
+    try {
+      final res = await http.post(
+        Uri.parse('${ApiConfig.baseUrl}/api/connect/chat/'
+            '${widget.matchId}/messages/$id/like'),
+        headers: {'Content-Type': 'application/json'},
+        body: jsonEncode({'email': widget.email}),
+      );
+      if (!mounted) return;
+      if (res.statusCode == 200) {
+        final body = jsonDecode(res.body);
+        setState(() {
+          m['liked_by_me'] = body['liked'] == true;
+          m['likes'] = body['likes'] ?? m['likes'];
+        });
+      } else {
+        setState(() => applyLocal(wasLiked));   // put it back
+      }
+    } catch (_) {
+      if (mounted) setState(() => applyLocal(wasLiked));
+    }
+  }
+
+  /// Sits above the composer while a reply is being written, so what you are
+  /// answering stays visible as you type it.
+  Widget _replyBar() {
+    final r = _replyingTo!;
+    final isVoice = (r['audio_url'] ?? '').toString().isNotEmpty;
+    return Container(
+      width: double.infinity,
+      color: GoYo.card,
+      padding: const EdgeInsets.fromLTRB(16, 8, 8, 0),
+      child: Container(
+        padding: const EdgeInsets.fromLTRB(10, 7, 4, 7),
+        decoration: BoxDecoration(
+          color: GoYo.bg,
+          borderRadius: BorderRadius.circular(10),
+          border: Border(left: BorderSide(color: GoYo.teal, width: 3)),
+        ),
+        child: Row(
+          children: [
+            Expanded(
+              child: Column(
+                crossAxisAlignment: CrossAxisAlignment.start,
+                mainAxisSize: MainAxisSize.min,
+                children: [
+                  Text(
+                    r['mine'] == true
+                        ? 'Replying to yourself'
+                        : 'Replying to ${widget.other['display_name'] ?? 'them'}',
+                    style: TextStyle(
+                        fontSize: 10.5,
+                        fontWeight: FontWeight.w700,
+                        color: GoYo.tealDark),
+                  ),
+                  const SizedBox(height: 2),
+                  Row(
+                    children: [
+                      if (isVoice)
+                        Padding(
+                          padding: const EdgeInsets.only(right: 4),
+                          child: Icon(Icons.mic_rounded,
+                              size: 12, color: GoYo.textMuted),
+                        ),
+                      Expanded(
+                        child: Text(
+                          isVoice
+                              ? 'Voice note'
+                              : (r['text'] ?? '').toString(),
+                          maxLines: 1,
+                          overflow: TextOverflow.ellipsis,
+                          style:
+                              TextStyle(fontSize: 12, color: GoYo.textMuted),
+                        ),
+                      ),
+                    ],
+                  ),
+                ],
+              ),
+            ),
+            IconButton(
+              icon: Icon(Icons.close_rounded, size: 18, color: GoYo.textMuted),
+              visualDensity: VisualDensity.compact,
+              onPressed: () => setState(() => _replyingTo = null),
+            ),
+          ],
+        ),
+      ),
+    );
+  }
+
   // ── Voice notes ────────────────────────────────────────────────────────
   bool _recording = false;
   int _recordSecs = 0;
@@ -4601,13 +4732,17 @@ class _ChatScreenState extends State<_ChatScreen> {
           'encrypted': false,
           'audio_url': upload.url,
           'audio_secs': upload.seconds,
+          'reply_to_id': _replyingTo?['id'],
         }),
       );
       if (res.statusCode == 200 && mounted) {
         final sent = Map<String, dynamic>.from(jsonDecode(res.body));
         sent['audio_url'] = upload.url;
         sent['audio_secs'] = upload.seconds;
-        setState(() => _messages.add(sent));
+        setState(() {
+          _messages.add(sent);
+          _replyingTo = null;
+        });
         _scrollToEnd();
       }
     } catch (e) {
@@ -4622,18 +4757,22 @@ class _ChatScreenState extends State<_ChatScreen> {
 
   /// What a long-press on a message offers.
   ///
-  /// Copy is available on anything with words — including your own messages,
-  /// which is usually what people want to copy. Report is not offered on your
-  /// own, because reporting yourself means nothing, and not on a voice note,
-  /// because there is no text to quote as evidence; the profile-level report
-  /// covers that case.
+  /// There is no blunt "Copy message" any more. Copying goes through Select
+  /// text, which turns the bubble into real selectable text with the
+  /// platform's own handles and toolbar — so an address, a time or half a
+  /// sentence can be taken instead of the whole thing.
+  ///
+  /// Report is not offered on your own messages, because reporting yourself
+  /// means nothing, nor on a voice note, because there is no text to quote as
+  /// evidence; the profile-level report covers that.
   Future<void> _messageActions(Map<String, dynamic> m) async {
     final text = (m['text'] ?? '').toString();
     final isVoice = (m['audio_url'] ?? '').toString().isNotEmpty;
     final mine = m['mine'] == true;
-    final canCopy = !isVoice && text.isNotEmpty && m['undecryptable'] != true;
-    if (!canCopy && mine) return;
+    final hasWords = !isVoice && text.isNotEmpty && m['undecryptable'] != true;
+    final liked = m['liked_by_me'] == true;
 
+    HapticFeedback.mediumImpact();
     final choice = await showModalBottomSheet<String>(
       context: context,
       backgroundColor: GoYo.card,
@@ -4644,12 +4783,33 @@ class _ChatScreenState extends State<_ChatScreen> {
           mainAxisSize: MainAxisSize.min,
           children: [
             const SizedBox(height: 8),
-            if (canCopy)
+            ListTile(
+              dense: true,
+              leading: Icon(
+                  liked
+                      ? Icons.favorite_rounded
+                      : Icons.favorite_border_rounded,
+                  size: 20,
+                  color: liked ? GoYo.danger : null),
+              title: Text(liked ? 'Remove like' : 'Like',
+                  style: const TextStyle(fontSize: 14)),
+              onTap: () => Navigator.pop(ctx, 'like'),
+            ),
+            ListTile(
+              dense: true,
+              leading: const Icon(Icons.reply_rounded, size: 20),
+              title: const Text('Reply', style: TextStyle(fontSize: 14)),
+              onTap: () => Navigator.pop(ctx, 'reply'),
+            ),
+            if (hasWords)
               ListTile(
                 dense: true,
-                leading: const Icon(Icons.copy_rounded, size: 20),
-                title: const Text('Copy', style: TextStyle(fontSize: 14)),
-                onTap: () => Navigator.pop(ctx, 'copy'),
+                leading: const Icon(Icons.text_fields_rounded, size: 20),
+                title:
+                    const Text('Select text', style: TextStyle(fontSize: 14)),
+                subtitle: Text('Take just the part you want',
+                    style: TextStyle(fontSize: 11, color: GoYo.textMuted)),
+                onTap: () => Navigator.pop(ctx, 'select'),
               ),
             if (!mine && !isVoice)
               ListTile(
@@ -4664,14 +4824,20 @@ class _ChatScreenState extends State<_ChatScreen> {
         ),
       ),
     );
-    if (!mounted) return;
-    if (choice == 'copy') {
-      await Clipboard.setData(ClipboardData(text: text));
-      if (!mounted) return;
-      ScaffoldMessenger.of(context).showSnackBar(
-          const SnackBar(content: Text('Copied'), duration: Duration(seconds: 1)));
-    } else if (choice == 'report') {
-      await _reportMessage(text);
+    if (!mounted || choice == null) return;
+    switch (choice) {
+      case 'like':
+        await _toggleLike(m);
+        break;
+      case 'reply':
+        setState(() => _replyingTo = m);
+        break;
+      case 'select':
+        setState(() => _selectingId = m['id'] as int?);
+        break;
+      case 'report':
+        await _reportMessage(text);
+        break;
     }
   }
 
@@ -4786,6 +4952,7 @@ class _ChatScreenState extends State<_ChatScreen> {
           'sender_email': widget.email,
           'text': sealed ?? text,
           'encrypted': sealed != null,
+          'reply_to_id': _replyingTo?['id'],
         }),
       );
       if (res.statusCode == 200 && mounted) {
@@ -4794,7 +4961,24 @@ class _ChatScreenState extends State<_ChatScreen> {
         // Show what was typed, not the blob we just sent.
         sent['text'] = text;
         sent['encrypted'] = false;
-        setState(() => _messages.add(sent));
+        // The server does not echo the quote back, and re-fetching the whole
+        // conversation just to draw it would be a round trip for something
+        // already on screen.
+        if (_replyingTo != null) {
+          sent['reply_to'] = {
+            'id': _replyingTo!['id'],
+            'mine': _replyingTo!['mine'],
+            'text': (_replyingTo!['audio_url'] ?? '').toString().isNotEmpty
+                ? 'Voice note'
+                : (_replyingTo!['text'] ?? '').toString(),
+            'voice': (_replyingTo!['audio_url'] ?? '').toString().isNotEmpty,
+            'encrypted': false,
+          };
+        }
+        setState(() {
+          _messages.add(sent);
+          _replyingTo = null;
+        });
         _scrollToEnd();
       } else if (mounted) {
         String detail = 'Message not sent.';
@@ -4915,73 +5099,22 @@ class _ChatScreenState extends State<_ChatScreen> {
                       final m = _messages[i];
                       // The server marks each message as ours or theirs; it no longer sends
                       // the other person's address with every line.
-                      final mine = m['mine'] == true;
-                      return Align(
-                        alignment: mine
-                            ? Alignment.centerRight
-                            : Alignment.centerLeft,
-                        child: GestureDetector(
-                          // One long-press, one menu: copying and reporting are
-                          // both things people reach for on a message, and
-                          // binding either of them to the gesture alone would
-                          // make the other unreachable.
-                          onLongPress: () => _messageActions(m),
-                          child: Container(
-                          margin: const EdgeInsets.symmetric(vertical: 3),
-                          padding: const EdgeInsets.symmetric(
-                              horizontal: 13, vertical: 9),
-                          constraints: BoxConstraints(
-                              maxWidth:
-                                  MediaQuery.of(context).size.width * 0.72),
-                          decoration: BoxDecoration(
-                            color: mine ? GoYo.navy : GoYo.card,
-                            borderRadius: BorderRadius.only(
-                              topLeft: const Radius.circular(16),
-                              topRight: const Radius.circular(16),
-                              bottomLeft: Radius.circular(mine ? 16 : 4),
-                              bottomRight: Radius.circular(mine ? 4 : 16),
-                            ),
-                            border: mine ? null : Border.all(color: GoYo.line),
-                          ),
-                          child: Column(
-                            crossAxisAlignment: CrossAxisAlignment.end,
-                            children: [
-                              if ((m['audio_url'] ?? '').toString().isNotEmpty)
-                                VoiceBubble(
-                                  audioUrl: m['audio_url'].toString(),
-                                  seconds: (m['audio_secs'] as int?) ?? 0,
-                                  peerKey: widget.other['identity_key']
-                                      ?.toString(),
-                                  mine: mine,
-                                )
-                              else
-                                Text(m['text'] ?? '',
-                                    style: TextStyle(
-                                        fontSize: 13.5,
-                                        height: 1.3,
-                                        color:
-                                            mine ? Colors.white : GoYo.ink)),
-                              const SizedBox(height: 2),
-                              Text(
-                                (m['created_at'] ?? '')
-                                    .toString()
-                                    .split(' ')
-                                    .last
-                                    .substring(0, 5),
-                                style: TextStyle(
-                                    fontSize: 9.5,
-                                    color: mine
-                                        ? Colors.white.withValues(alpha: 0.6)
-                                        : GoYo.textMuted),
-                              ),
-                            ],
-                          ),
-                        ),
-                        ),
+                      return MessageBubble(
+                        key: ValueKey(m['id'] ?? i),
+                        message: m,
+                        peerKey: widget.other['identity_key']?.toString(),
+                        selecting: _selectingId != null &&
+                            _selectingId == m['id'],
+                        onReply: () => setState(() => _replyingTo = m),
+                        onLike: () => _toggleLike(m),
+                        onMenu: () => _messageActions(m),
+                        onExitSelection: () =>
+                            setState(() => _selectingId = null),
                       );
                     },
                   ),
           ),
+          if (_replyingTo != null) _replyBar(),
           if (_recording)
             Container(
               width: double.infinity,
@@ -5476,162 +5609,4 @@ class _MatchProfilePageState extends State<_MatchProfilePage> {
             style: GoogleFonts.inter(
                 fontSize: 14.5, fontWeight: FontWeight.w800, color: GoYo.ink)),
       );
-}
-
-
-// ═══════════════════════════════════════════════════════════════════════════
-// Voice note bubble — fetch, decrypt, play
-// ═══════════════════════════════════════════════════════════════════════════
-
-/// A single voice note inside a chat bubble.
-///
-/// The clip is not fetched until it is played. Downloading every note on
-/// entering a conversation would burn mobile data on messages nobody opened,
-/// and decrypting them all would put readable audio on disk for no reason.
-class VoiceBubble extends StatefulWidget {
-  final String audioUrl;
-  final int seconds;
-  final String? peerKey;
-  final bool mine;
-
-  const VoiceBubble({
-    super.key,
-    required this.audioUrl,
-    required this.seconds,
-    required this.peerKey,
-    required this.mine,
-  });
-
-  @override
-  State<VoiceBubble> createState() => _VoiceBubbleState();
-}
-
-class _VoiceBubbleState extends State<VoiceBubble> {
-  bool _loading = false;
-  bool _failed = false;
-  StreamSubscription<PlayerState>? _stateSub;
-
-  @override
-  void initState() {
-    super.initState();
-    _stateSub = VoicePlayer.stateStream.listen((_) {
-      if (mounted) setState(() {});
-    });
-  }
-
-  @override
-  void dispose() {
-    _stateSub?.cancel();
-    super.dispose();
-  }
-
-  bool get _isMine => VoicePlayer.currentUrl == widget.audioUrl;
-  bool get _playing => _isMine && VoicePlayer.player.playing;
-
-  Future<void> _toggle() async {
-    if (_loading) return;
-    if (_playing) {
-      await VoicePlayer.player.pause();
-      if (mounted) setState(() {});
-      return;
-    }
-    setState(() {
-      _loading = true;
-      _failed = false;
-    });
-    // Unlock first: the clip is sealed with the same key as the text, so
-    // playing one is the same private-key operation as reading a message.
-    final ok = await ConnectCrypto.unlock(reason: 'Unlock to play this note');
-    final file = ok
-        ? await VoiceNoteService.fetchDecrypted(
-            audioUrl: widget.audioUrl, peerPublicKey: widget.peerKey)
-        : null;
-    if (!mounted) return;
-    if (file == null) {
-      setState(() {
-        _loading = false;
-        _failed = true;
-      });
-      return;
-    }
-    await VoicePlayer.play(widget.audioUrl, file);
-    if (mounted) setState(() => _loading = false);
-  }
-
-  String get _label {
-    final s = widget.seconds;
-    if (s <= 0) return 'Voice note';
-    return '0:${s.toString().padLeft(2, '0')}';
-  }
-
-  @override
-  Widget build(BuildContext context) {
-    final fg = widget.mine ? Colors.white : GoYo.ink;
-    final dim = widget.mine
-        ? Colors.white.withValues(alpha: 0.55)
-        : GoYo.textMuted;
-    return SizedBox(
-      width: 168,
-      child: Row(
-        mainAxisSize: MainAxisSize.min,
-        children: [
-          GestureDetector(
-            onTap: _toggle,
-            child: Container(
-              width: 32,
-              height: 32,
-              decoration: BoxDecoration(
-                color: widget.mine
-                    ? Colors.white.withValues(alpha: 0.18)
-                    : GoYo.teal.withValues(alpha: 0.22),
-                shape: BoxShape.circle,
-              ),
-              child: _loading
-                  ? Padding(
-                      padding: const EdgeInsets.all(8),
-                      child: CircularProgressIndicator(
-                          strokeWidth: 2, color: fg))
-                  : Icon(
-                      _failed
-                          ? Icons.lock_rounded
-                          : _playing
-                              ? Icons.pause_rounded
-                              : Icons.play_arrow_rounded,
-                      size: 19,
-                      color: fg),
-            ),
-          ),
-          const SizedBox(width: 9),
-          Expanded(
-            child: Column(
-              crossAxisAlignment: CrossAxisAlignment.start,
-              mainAxisSize: MainAxisSize.min,
-              children: [
-                // A real waveform would mean decoding audio we have not
-                // downloaded yet. This is honest decoration: it says "voice
-                // note" without pretending to describe the sound.
-                Row(
-                  children: List.generate(18, (i) {
-                    final h = 5.0 + ((i * 7) % 13);
-                    return Container(
-                      width: 2.5,
-                      height: h,
-                      margin: const EdgeInsets.only(right: 2.5),
-                      decoration: BoxDecoration(
-                        color: _playing ? fg : dim,
-                        borderRadius: BorderRadius.circular(2),
-                      ),
-                    );
-                  }),
-                ),
-                const SizedBox(height: 3),
-                Text(_failed ? "Can't be played here" : _label,
-                    style: TextStyle(fontSize: 10.5, color: dim)),
-              ],
-            ),
-          ),
-        ],
-      ),
-    );
-  }
 }

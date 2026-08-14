@@ -4072,6 +4072,12 @@ def purge_personal_data(db: Session, email: str) -> dict:
     if doomed_audio:
         _n("connect_voice_objects", len(doomed_audio))
     if match_ids:
+        doomed_ids = [m.id for m in db.query(ConnectMessage.id)
+                      .filter(ConnectMessage.match_id.in_(match_ids)).all()]
+        if doomed_ids:
+            _n("connect_message_likes", db.query(MessageLike)
+               .filter(MessageLike.message_id.in_(doomed_ids))
+               .delete(synchronize_session=False))
         _n("connect_messages", db.query(ConnectMessage)
            .filter(ConnectMessage.match_id.in_(match_ids))
            .delete(synchronize_session=False))
@@ -5644,6 +5650,24 @@ class ConnectMessage(Base):
     # the bubble can size itself without downloading the whole thing.
     audio_url = Column(String, nullable=True)
     audio_secs = Column(Integer, nullable=True)
+    # The message this one answers. Nullable and deliberately not a foreign
+    # key: the quoted message can be deleted or expire (a voice note does
+    # after 30 days) and the reply should survive that as a plain message.
+    reply_to_id = Column(Integer, nullable=True, index=True)
+
+class MessageLike(Base):
+    """One person's like on one message.
+
+    A row rather than a flag on the message: both people in a conversation can
+    like the same message, and a boolean cannot say who did.
+    """
+    __tablename__ = "connect_message_likes"
+    id = Column(Integer, primary_key=True, index=True)
+    message_id = Column(Integer, index=True)
+    user_email = Column(String, index=True)
+    created_at = Column(String)
+    __table_args__ = (UniqueConstraint("message_id", "user_email",
+                                       name="_like_once_uc"),)
 
 class ConnectReport(Base):
     __tablename__ = "connect_reports"
@@ -5789,6 +5813,7 @@ with engine.connect() as _conn:
         # Voice notes: the encrypted audio object and how long it runs.
         "ALTER TABLE connect_messages ADD COLUMN audio_url VARCHAR",
         "ALTER TABLE connect_messages ADD COLUMN audio_secs INTEGER",
+        "ALTER TABLE connect_messages ADD COLUMN reply_to_id INTEGER",
         # Email codes gained a purpose ("admin" sign-in vs "signup" confirmation).
         "ALTER TABLE login_codes ADD COLUMN purpose VARCHAR DEFAULT 'admin'",
         "UPDATE login_codes SET purpose = 'admin' WHERE purpose IS NULL",
@@ -7078,6 +7103,7 @@ class ChatSendSchema(BaseModel):
     encrypted: bool = False
     sender_email: str
     text: str
+    reply_to_id: Optional[int] = None
     # Set for a voice note: the key of an already-uploaded encrypted clip.
     audio_url: str = ""
     audio_secs: int = 0
@@ -7165,6 +7191,30 @@ def connect_chat_messages(match_id: int, email: str, mark_read: bool = True, db:
             if m.sender_email != email and not m.read:
                 m.read = True
         db.commit()
+    by_id = {m.id: m for m in msgs}
+    likes = (db.query(MessageLike)
+             .filter(MessageLike.message_id.in_(list(by_id) or [-1])).all())
+    like_count, liked_by_me = {}, set()
+    for lk in likes:
+        like_count[lk.message_id] = like_count.get(lk.message_id, 0) + 1
+        if lk.user_email == email:
+            liked_by_me.add(lk.message_id)
+
+    def quoted(mid):
+        """The message being replied to, as much of it as we can honestly say.
+
+        The text is whatever is stored — ciphertext for an encrypted chat —
+        so the quote is decrypted on the device exactly like the message it
+        quotes. A reply to something since deleted or expired returns None
+        and the client just shows the reply on its own.
+        """
+        src = by_id.get(mid)
+        if src is None:
+            return None
+        return {"id": src.id, "mine": src.sender_email == email,
+                "text": src.text, "encrypted": bool(src.encrypted),
+                "voice": bool(src.audio_url)}
+
     return {
         "messages": [
             # "mine" rather than an address: the only thing a chat needs to
@@ -7173,10 +7223,44 @@ def connect_chat_messages(match_id: int, email: str, mark_read: bool = True, db:
             {"id": m.id, "mine": m.sender_email == email, "text": m.text,
              "encrypted": bool(m.encrypted),
              "audio_url": m.audio_url, "audio_secs": m.audio_secs,
-             "created_at": m.created_at, "read": m.read}
+             "created_at": m.created_at, "read": m.read,
+             "reply_to": quoted(m.reply_to_id) if m.reply_to_id else None,
+             "likes": like_count.get(m.id, 0),
+             "liked_by_me": m.id in liked_by_me}
             for m in msgs
         ]
     }
+
+class MessageLikeSchema(BaseModel):
+    email: str
+
+@app.post("/api/connect/chat/{match_id}/messages/{message_id}/like")
+def connect_toggle_like(match_id: int, message_id: int,
+                        data: MessageLikeSchema, request: Request,
+                        db: Session = Depends(get_db)):
+    """Toggle a like. Returns the new state so the client never guesses."""
+    require_self(request, data.email)
+    _match_or_403(db, match_id, data.email)
+    msg = db.query(ConnectMessage).filter(
+        ConnectMessage.id == message_id,
+        ConnectMessage.match_id == match_id).first()
+    if msg is None:
+        raise HTTPException(status_code=404, detail="No such message")
+
+    existing = db.query(MessageLike).filter(
+        MessageLike.message_id == message_id,
+        MessageLike.user_email == data.email).first()
+    if existing is not None:
+        db.delete(existing)
+        liked = False
+    else:
+        db.add(MessageLike(message_id=message_id, user_email=data.email,
+                           created_at=_now_str()))
+        liked = True
+    db.commit()
+    count = db.query(MessageLike).filter(
+        MessageLike.message_id == message_id).count()
+    return {"liked": liked, "likes": count}
 
 @app.post("/api/connect/chat/{match_id}/messages")
 async def connect_chat_send(match_id: int, data: ChatSendSchema,
@@ -7208,9 +7292,23 @@ async def connect_chat_send(match_id: int, data: ChatSendSchema,
         raise HTTPException(status_code=400,
                             detail="Message contains inappropriate language")
 
+    # A reply may only point at a message in THIS conversation. Without the
+    # match_id filter, an id from someone else's chat would be accepted and
+    # then quoted straight back to both people here.
+    reply_to_id = None
+    if data.reply_to_id:
+        parent = db.query(ConnectMessage).filter(
+            ConnectMessage.id == data.reply_to_id,
+            ConnectMessage.match_id == match_id).first()
+        if parent is None:
+            raise HTTPException(status_code=400,
+                                detail="Replying to a message that is not here")
+        reply_to_id = parent.id
+
     msg = ConnectMessage(match_id=match_id, sender_email=data.sender_email,
                          text=text, created_at=_now_str(),
                          encrypted=data.encrypted,
+                         reply_to_id=reply_to_id,
                          audio_url=audio_url or None,
                          audio_secs=(max(1, min(VOICE_MAX_SECS,
                                                 data.audio_secs))

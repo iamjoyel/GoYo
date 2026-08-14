@@ -1,3 +1,4 @@
+import 'dart:async';
 import 'dart:io';
 
 import 'package:flutter/foundation.dart';
@@ -200,14 +201,37 @@ class VoicePlayer {
   static Stream<PlayerState> get stateStream => _player.playerStateStream;
   static Stream<Duration> get positionStream => _player.positionStream;
 
+  /// Start (or resume) [url]. Returns once playback has STARTED.
+  ///
+  /// The one thing not to do here is `await _player.play()`. In just_audio
+  /// that future completes when the clip *finishes*, not when it begins — so
+  /// awaiting it pins the caller for the whole recording. The bubble did
+  /// exactly that: its spinner never cleared and its guard stayed latched, so
+  /// a playing note showed a loading ring and refused to pause.
   static Future<void> play(String url, File file) async {
-    if (_currentUrl == url && _player.playing) {
-      await _player.pause();
+    if (_currentUrl == url) {
+      if (_player.playing) {
+        await _player.pause();
+        return;
+      }
+      // Resuming after it ran to the end: without this the play button does
+      // nothing, because the position is already sitting at the end.
+      if (_player.processingState == ProcessingState.completed) {
+        await _player.seek(Duration.zero);
+      }
+      unawaited(_player.play());
       return;
     }
     _currentUrl = url;
     await _player.setFilePath(file.path);
-    await _player.play();
+    unawaited(_player.play());
+  }
+
+  /// Pause without forgetting where we are, so play resumes mid-clip.
+  static Future<void> pause() async {
+    try {
+      await _player.pause();
+    } catch (_) {}
   }
 
   static Future<void> stop() async {

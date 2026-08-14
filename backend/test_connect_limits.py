@@ -549,3 +549,95 @@ def test_the_orphan_sweep_survives_a_storage_outage(monkeypatch):
     monkeypatch.setattr(main, "_USE_R2", True)
     monkeypatch.setattr(main, "_r2_client", _boom)
     assert main.sweep_orphaned_voice_objects(db) == 0
+
+
+# ── Replies and likes ───────────────────────────────────────────────────────
+
+def test_a_reply_points_at_the_message_it_answers():
+    db = _fresh_db()
+    match = _chat_pair(db)
+    _send(db, match.id, text="are you around on Friday?")
+    first = db.query(main.ConnectMessage).first()
+    _send(db, match.id, text="yes, all day", reply_to_id=first.id)
+
+    out = main.connect_chat_messages(match.id, "a@x.com", True, db)["messages"]
+    assert out[1]["reply_to"]["id"] == first.id
+    assert out[1]["reply_to"]["text"] == "are you around on Friday?"
+    assert out[0]["reply_to"] is None
+
+
+def test_you_cannot_quote_a_message_from_someone_elses_chat():
+    """The id alone must not be enough — it would leak the other chat's text
+    straight back into this one for both people to read."""
+    db = _fresh_db()
+    match = _chat_pair(db)
+    _user(db, "c@x.com", "C")
+    db.add(main.ConnectMatch(user_a="a@x.com", user_b="c@x.com",
+                             created_at=main._now_str()))
+    db.commit()
+    other = db.query(main.ConnectMatch).filter(
+        main.ConnectMatch.user_b == "c@x.com").first()
+    db.add(main.ConnectMessage(match_id=other.id, sender_email="c@x.com",
+                               text="private to the other chat",
+                               created_at=main._now_str()))
+    db.commit()
+    outsider = db.query(main.ConnectMessage).filter(
+        main.ConnectMessage.match_id == other.id).first()
+
+    with pytest.raises(main.HTTPException) as exc:
+        _send(db, match.id, text="sneaky", reply_to_id=outsider.id)
+    assert exc.value.status_code == 400
+
+
+def test_a_reply_outlives_the_message_it_quoted():
+    """Voice notes expire after 30 days; the replies to them must not vanish
+    or start pointing at whatever later took that id."""
+    db = _fresh_db()
+    match = _chat_pair(db)
+    _send(db, match.id, text="the original")
+    original = db.query(main.ConnectMessage).first()
+    _send(db, match.id, text="answering it", reply_to_id=original.id)
+    db.delete(original)
+    db.commit()
+
+    out = main.connect_chat_messages(match.id, "a@x.com", True, db)["messages"]
+    assert len(out) == 1
+    assert out[0]["text"] == "answering it"
+    assert out[0]["reply_to"] is None
+
+
+def test_liking_a_message_toggles_and_counts_both_people():
+    db = _fresh_db()
+    db.query(main.MessageLike).delete()
+    db.commit()
+    match = _chat_pair(db)
+    _send(db, match.id, text="worth a heart")
+    msg = db.query(main.ConnectMessage).first()
+
+    def like(who):
+        return main.connect_toggle_like(
+            match.id, msg.id, main.MessageLikeSchema(email=who),
+            _AuthedRequest(who), db)
+
+    assert like("a@x.com") == {"liked": True, "likes": 1}
+    assert like("b@x.com") == {"liked": True, "likes": 2}
+    assert like("a@x.com") == {"liked": False, "likes": 1}
+
+    out = main.connect_chat_messages(match.id, "b@x.com", True, db)["messages"]
+    assert out[0]["likes"] == 1
+    assert out[0]["liked_by_me"] is True
+    mine = main.connect_chat_messages(match.id, "a@x.com", True, db)["messages"]
+    assert mine[0]["liked_by_me"] is False
+
+
+def test_an_outsider_cannot_like_into_a_conversation():
+    db = _fresh_db()
+    match = _chat_pair(db)
+    _user(db, "c@x.com", "C")
+    _send(db, match.id, text="not yours to react to")
+    msg = db.query(main.ConnectMessage).first()
+    with pytest.raises(main.HTTPException) as exc:
+        main.connect_toggle_like(match.id, msg.id,
+                                 main.MessageLikeSchema(email="c@x.com"),
+                                 _AuthedRequest("c@x.com"), db)
+    assert exc.value.status_code == 403
