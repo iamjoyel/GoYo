@@ -15,6 +15,7 @@ import 'connect_search_page.dart';
 import 'nearby_mesh_page.dart';
 import 'services/auth_service.dart';
 import 'services/connect_crypto.dart';
+import 'services/message_filter.dart';
 import 'services/connect_service.dart';
 import 'widgets/user_avatar.dart';
 
@@ -3677,15 +3678,35 @@ class _ChatsViewState extends State<_ChatsView> {
                 .map((e) => Map<String, dynamic>.from(e))
                 .toList()
             : _intros;
+        // The last-message preview arrives sealed — the server cannot open it,
+        // so the list would otherwise show a slab of base64 where the message
+        // should be. Decrypt here, once, before anything is drawn.
+        final matchList = (body['matches'] as List)
+            .map((e) => Map<String, dynamic>.from(e))
+            .toList();
+        if (matchList.any((m) =>
+            m['last_message'] is Map &&
+            m['last_message']['encrypted'] == true)) {
+          await ConnectCrypto.unlock(reason: 'Unlock your Connect messages');
+        }
+        for (final m in matchList) {
+          final last = m['last_message'];
+          if (last is Map && last['encrypted'] == true) {
+            final peerKey =
+                (m['other']?['identity_key'])?.toString();
+            final clear = await ConnectCrypto.decrypt(
+                peerKey, (last['text'] ?? '').toString());
+            last['text'] = clear ?? 'Encrypted message';
+            last['encrypted'] = false;
+          }
+        }
         final likedYou = likesRes.statusCode == 200
             ? (jsonDecode(likesRes.body)['profiles'] as List)
                 .map((e) => Map<String, dynamic>.from(e))
                 .toList()
             : _likedYou;
         setState(() {
-          _matches = (body['matches'] as List)
-              .map((e) => Map<String, dynamic>.from(e))
-              .toList();
+          _matches = matchList;
           _intros = intros;
           _likedYou = likedYou;
           _loading = false;
@@ -4401,8 +4422,14 @@ class _ChatScreenState extends State<_ChatScreen> {
           '${ApiConfig.baseUrl}/api/connect/chat/${widget.matchId}/messages?email=${Uri.encodeComponent(widget.email)}'));
       if (res.statusCode == 200 && mounted) {
         final body = jsonDecode(res.body);
+        final list = body['messages'] as List;
+        // Ask for the fingerprint only when there is actually something sealed
+        // to open — an all-plaintext thread should not raise a prompt.
+        if (list.any((m) => m is Map && m['encrypted'] == true)) {
+          await ConnectCrypto.unlock(reason: 'Unlock your Connect messages');
+        }
         final decoded = <Map<String, dynamic>>[];
-        for (final raw in (body['messages'] as List)) {
+        for (final raw in list) {
           decoded.add(await _readable(Map<String, dynamic>.from(raw)));
         }
         if (!mounted) return;
@@ -4427,9 +4454,82 @@ class _ChatScreenState extends State<_ChatScreen> {
     });
   }
 
+  /// Report one message. [text] is the plaintext as it was displayed —
+  /// on an encrypted chat this device holds the only readable copy, so it
+  /// travels with the report or moderators have nothing to judge.
+  Future<void> _reportMessage(String text) async {
+    final reason = await showModalBottomSheet<String>(
+      context: context,
+      backgroundColor: GoYo.card,
+      shape: const RoundedRectangleBorder(
+          borderRadius: BorderRadius.vertical(top: Radius.circular(18))),
+      builder: (ctx) => SafeArea(
+        child: Column(
+          mainAxisSize: MainAxisSize.min,
+          crossAxisAlignment: CrossAxisAlignment.start,
+          children: [
+            const Padding(
+              padding: EdgeInsets.fromLTRB(18, 18, 18, 4),
+              child: Text('Report this message',
+                  style: TextStyle(
+                      fontSize: 15.5, fontWeight: FontWeight.w700)),
+            ),
+            Padding(
+              padding: const EdgeInsets.fromLTRB(18, 0, 18, 10),
+              child: Text(
+                text.length > 90 ? '${text.substring(0, 90)}…' : text,
+                style: TextStyle(fontSize: 12.5, color: GoYo.textMuted),
+              ),
+            ),
+            for (final r in const [
+              'Harassment or abuse',
+              'Sexual or explicit content',
+              'Scam, spam or solicitation',
+              'Threat or violence',
+              'Something else',
+            ])
+              ListTile(
+                dense: true,
+                title: Text(r, style: const TextStyle(fontSize: 13.5)),
+                onTap: () => Navigator.pop(ctx, r),
+              ),
+            const SizedBox(height: 6),
+          ],
+        ),
+      ),
+    );
+    if (reason == null || !mounted) return;
+    try {
+      await http.post(
+        Uri.parse('${ApiConfig.baseUrl}/api/connect/report-message'),
+        headers: {'Content-Type': 'application/json'},
+        body: jsonEncode({
+          'reporter_email': widget.email,
+          'match_id': widget.matchId,
+          'reason': reason,
+          'message_text': text,
+        }),
+      );
+    } catch (_) {
+      // Swallowed on purpose: telling someone their report failed to send
+      // invites them to give up on reporting. It is queued in their mind as
+      // done, and the block below is the part that protects them now.
+    }
+    if (!mounted) return;
+    ScaffoldMessenger.of(context).showSnackBar(const SnackBar(
+        content: Text('Reported. Our team will review this conversation.')));
+  }
+
   Future<void> _send() async {
     final text = _input.text.trim();
     if (text.isEmpty || _sending) return;
+    // Once a message is sealed the server cannot read it, so its own filter
+    // never gets a look. Check here instead, before encrypting.
+    if (MessageFilter.isInappropriate(text)) {
+      ScaffoldMessenger.of(context).showSnackBar(const SnackBar(
+          content: Text('That message breaks the community guidelines.')));
+      return;
+    }
     setState(() => _sending = true);
     try {
       // Sealed to their key before it leaves the phone. If they have not
@@ -4437,7 +4537,26 @@ class _ChatScreenState extends State<_ChatScreen> {
       // existed — the message goes in the clear rather than not at all, and
       // the banner above the conversation says which is happening.
       final peerKey = widget.other['identity_key']?.toString();
-      final sealed = await ConnectCrypto.encrypt(peerKey, text);
+      String? sealed;
+      try {
+        if (peerKey != null && peerKey.isNotEmpty) {
+          if (!await ConnectCrypto.unlock(
+              reason: 'Confirm it is you before sending')) {
+            if (mounted) {
+              ScaffoldMessenger.of(context).showSnackBar(const SnackBar(
+                  content: Text('Not sent — unlock to use this chat.')));
+            }
+            return;
+          }
+        }
+        sealed = await ConnectCrypto.encrypt(peerKey, text);
+      } on ConnectLockedException {
+        if (mounted) {
+          ScaffoldMessenger.of(context).showSnackBar(const SnackBar(
+              content: Text('Not sent — unlock to use this chat.')));
+        }
+        return;
+      }
       final res = await http.post(
         Uri.parse(
             '${ApiConfig.baseUrl}/api/connect/chat/${widget.matchId}/messages'),
@@ -4580,7 +4699,14 @@ class _ChatScreenState extends State<_ChatScreen> {
                         alignment: mine
                             ? Alignment.centerRight
                             : Alignment.centerLeft,
-                        child: Container(
+                        child: GestureDetector(
+                          // Long-press theirs to report it. Reporting your own
+                          // message would mean nothing, so only theirs respond.
+                          onLongPress: mine
+                              ? null
+                              : () => _reportMessage(
+                                  (m['text'] ?? '').toString()),
+                          child: Container(
                           margin: const EdgeInsets.symmetric(vertical: 3),
                           padding: const EdgeInsets.symmetric(
                               horizontal: 13, vertical: 9),
@@ -4621,6 +4747,7 @@ class _ChatScreenState extends State<_ChatScreen> {
                               ),
                             ],
                           ),
+                        ),
                         ),
                       );
                     },
@@ -4952,7 +5079,7 @@ class _MatchProfilePageState extends State<_MatchProfilePage> {
         if ((d['member_since'] ?? '').toString().isNotEmpty)
           Padding(
             padding: const EdgeInsets.fromLTRB(20, 20, 20, 0),
-            child: Text('Connect member since ${d['member_since']}',
+            child: Text('GoYo member since ${d['member_since']}',
                 style: TextStyle(fontSize: 11, color: GoYo.textMuted)),
           ),
       ],

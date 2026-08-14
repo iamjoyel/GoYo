@@ -3,7 +3,24 @@ import 'dart:math';
 import 'dart:typed_data';
 
 import 'package:cryptography/cryptography.dart';
+import 'package:flutter/services.dart';
 import 'package:flutter_secure_storage/flutter_secure_storage.dart';
+import 'package:local_auth/local_auth.dart';
+
+import '../widgets/biometric_auth_sheet.dart';
+
+/// Thrown when the private key is asked to do work before the person holding
+/// the phone has been verified.
+///
+/// This is deliberately not folded into the "returns null" path that means
+/// *no key available*: that path falls back to sending in the clear, and a
+/// locked device silently downgrading to plaintext would be the worst possible
+/// outcome. Callers must handle this one separately.
+class ConnectLockedException implements Exception {
+  const ConnectLockedException();
+  @override
+  String toString() => 'Connect key is locked';
+}
 
 /// End-to-end encryption for Connect chats.
 ///
@@ -31,6 +48,69 @@ class ConnectCrypto {
 
   static final _x = X25519();
   static final _cipher = Chacha20.poly1305Aead();
+
+  /// How long one biometric check is good for.
+  ///
+  /// Challenging on every message would make people turn the feature off; not
+  /// challenging again at all would mean a phone handed to someone for two
+  /// minutes stays readable for the rest of the day.
+  static const _unlockWindow = Duration(minutes: 5);
+  static DateTime? _unlockedAt;
+
+  static bool get isUnlocked {
+    final at = _unlockedAt;
+    if (at == null) return false;
+    if (DateTime.now().difference(at) > _unlockWindow) {
+      lock();
+      return false;
+    }
+    return true;
+  }
+
+  /// Verify the device holder before the private key will decrypt anything.
+  ///
+  /// Returns true when the session is (or becomes) unlocked. On a device with
+  /// no screen lock at all there is nothing to challenge with, so this allows
+  /// the work rather than making Connect unusable — the key is still confined
+  /// to the keystore; it just is not additionally gated.
+  static Future<bool> unlock({String reason = 'Unlock your messages'}) async {
+    if (isUnlocked) {
+      _unlockedAt = DateTime.now(); // sliding window while in use
+      return true;
+    }
+    if (!await BiometricAvailability.isAvailable()) {
+      _unlockedAt = DateTime.now();
+      return true;
+    }
+    bool ok;
+    try {
+      ok = await LocalAuthentication().authenticate(
+        localizedReason: reason,
+        options: const AuthenticationOptions(
+          stickyAuth: true,
+          // PIN/pattern must be allowed: locking someone out of their own
+          // conversations because a fingerprint sensor is wet helps nobody.
+          biometricOnly: false,
+        ),
+      );
+    } on PlatformException {
+      ok = false;
+    } on MissingPluginException {
+      // No platform channel (tests, desktop) — do not hard-fail the feature.
+      ok = true;
+    }
+    if (ok) _unlockedAt = DateTime.now();
+    return ok;
+  }
+
+  /// Forget the verification and drop the key from memory.
+  ///
+  /// Clearing [_pair] matters: leaving the derived key sitting in RAM while
+  /// flipping a boolean would be a lock in name only.
+  static void lock() {
+    _unlockedAt = null;
+    _pair = null;
+  }
 
   /// Keystore-backed (Android EncryptedSharedPreferences / iOS Keychain) — a
   /// private key in plain preferences would undo the whole exercise.
@@ -76,6 +156,9 @@ class ConnectCrypto {
   }
 
   static Future<SecretKey> _sharedKey(String peerPublicKeyB64) async {
+    // The public half is handed out freely; this is where the private half
+    // does work, so this is where being the phone's owner is checked.
+    if (!isUnlocked) throw const ConnectLockedException();
     final shared = await _x.sharedSecretKey(
       keyPair: await _keyPair(),
       remotePublicKey: SimplePublicKey(base64Decode(peerPublicKeyB64),
@@ -106,6 +189,8 @@ class ConnectCrypto {
         ..add(box.mac.bytes)
         ..add(box.cipherText);
       return base64Encode(out.toBytes());
+    } on ConnectLockedException {
+      rethrow;   // null here would mean "send it in the clear instead"
     } catch (_) {
       return null;
     }
@@ -130,6 +215,8 @@ class ConnectCrypto {
         secretKey: key,
       );
       return utf8.decode(clear);
+    } on ConnectLockedException {
+      return null;   // shown as locked, not as a failed message
     } catch (_) {
       return null;
     }

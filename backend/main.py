@@ -6497,8 +6497,60 @@ def connect_profile_details(email: str, viewer: str, db: Session = Depends(get_d
         except Exception:
             continue
     out["traveled_places"] = traveled[:15]
-    out["member_since"] = p.created_at
+    # When they joined GoYo, not when they set up a Connect profile — the
+    # Connect date makes a long-standing traveller look brand new. Date only:
+    # the hour someone signed up is nobody's business.
+    joiner = db.query(User).filter(User.email == email).first()
+    out["member_since"] = ((joiner.joined if joiner and joiner.joined
+                            else p.created_at) or "")[:10]
     return out
+
+class MessageReportSchema(BaseModel):
+    reporter_email: str
+    match_id: int
+    reason: str
+    # The message as the reporter read it. Required for encrypted chats: the
+    # server never saw the plaintext, so without this a report says only that
+    # somebody was upset, with nothing to act on.
+    message_text: str = ""
+
+@app.post("/api/connect/report-message")
+def connect_report_message(data: MessageReportSchema, request: Request,
+                           db: Session = Depends(get_db)):
+    """Report a specific message in a chat.
+
+    Reporting a person was already possible; this reports what was actually
+    said, which matters more now that encrypted conversations cannot be read
+    server-side. The reporter's own copy is the evidence.
+    """
+    require_self(request, data.reporter_email)
+    match = _match_or_403(db, data.match_id, data.reporter_email)
+    other = (match.user_b if match.user_a == data.reporter_email
+             else match.user_a)
+
+    existing = (db.query(ConnectReport)
+                .filter(ConnectReport.reporter_email == data.reporter_email,
+                        ConnectReport.reported_email == other).first())
+    reason = sanitize_text(data.reason).strip()[:200]
+    quoted = sanitize_text(data.message_text).strip()[:500]
+    detail = f'{reason} — "{quoted}"' if quoted else reason
+    if existing:
+        # Keep the newest evidence rather than silently dropping it.
+        existing.reason = detail[:500]
+        db.commit()
+        return {"status": "received"}
+
+    db.add(ConnectReport(reporter_email=data.reporter_email,
+                         reported_email=other, reason=detail[:500],
+                         created_at=_now_str()))
+    db.commit()
+    reported_profile = db.query(ConnectProfile).filter(
+        ConnectProfile.user_email == other).first()
+    if reported_profile is not None:
+        _apply_trust_penalty(db, reported_profile, TRUST_REPORT_PENALTY)
+    _audit("system", "message_report", target=other, detail=reason,
+           severity="warning")
+    return {"status": "received"}
 
 class IdentityKeySchema(BaseModel):
     email: str

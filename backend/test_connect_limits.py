@@ -161,3 +161,73 @@ def test_handles_cannot_be_reversed_without_the_database():
             pass          # undecodable is exactly what we want
     assert "ada" not in handle.lower()
     db.close()
+
+
+class _AuthedRequest:
+    """A Request stand-in carrying a genuine session token for `email`.
+
+    Built with main.create_session_token rather than a stub, so these tests
+    exercise the real require_self path — a fake that always returned the
+    right email would test nothing about authorisation.
+    """
+
+    def __init__(self, email):
+        self.headers = {
+            "authorization": f"Bearer {main.create_session_token(email)}"}
+        self.client = None
+        self.url = None
+
+
+def test_message_report_carries_the_text_the_reporter_saw():
+    """An encrypted chat is unreadable server-side.
+
+    Without the reporter's own copy travelling with the report, moderation
+    would receive "somebody is upset about something" and nothing more.
+    """
+    db = _fresh_db()
+    db.query(main.ConnectReport).delete()
+    db.query(main.ConnectMatch).delete()
+    db.commit()
+    _user(db, "a@x.com", "A")
+    _user(db, "b@x.com", "B")
+    db.add(main.ConnectMatch(user_a="a@x.com", user_b="b@x.com",
+                             created_at=main._now_str()))
+    db.commit()
+    match = db.query(main.ConnectMatch).first()
+
+    main.connect_report_message(
+        main.MessageReportSchema(reporter_email="a@x.com", match_id=match.id,
+                                 reason="Harassment or abuse",
+                                 message_text="you are a bitch"),
+        _AuthedRequest("a@x.com"), db)
+
+    report = db.query(main.ConnectReport).filter(
+        main.ConnectReport.reporter_email == "a@x.com").first()
+    assert report is not None
+    assert report.reported_email == "b@x.com"
+    assert "Harassment" in report.reason
+    assert "you are a bitch" in report.reason, \
+        "the quoted message is the only evidence an encrypted chat can produce"
+
+
+def test_a_stranger_cannot_report_into_someone_elses_chat():
+    """The reporting endpoint must not become a way to read match membership."""
+    db = _fresh_db()
+    db.query(main.ConnectReport).delete()
+    db.query(main.ConnectMatch).delete()
+    db.commit()
+    for e, n in (("a@x.com", "A"), ("b@x.com", "B"), ("c@x.com", "C")):
+        _user(db, e, n)
+    db.add(main.ConnectMatch(user_a="a@x.com", user_b="b@x.com",
+                             created_at=main._now_str()))
+    db.commit()
+    match = db.query(main.ConnectMatch).first()
+
+    import pytest
+    with pytest.raises(main.HTTPException) as exc:
+        main.connect_report_message(
+            main.MessageReportSchema(reporter_email="c@x.com",
+                                     match_id=match.id, reason="spam",
+                                     message_text="x"),
+            _AuthedRequest("c@x.com"), db)
+    assert exc.value.status_code == 403

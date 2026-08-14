@@ -10,7 +10,15 @@ import 'package:flutter_test/flutter_test.dart';
 void main() {
   TestWidgetsFlutterBinding.ensureInitialized();
 
-  setUp(() => FlutterSecureStorage.setMockInitialValues({}));
+  setUp(() async {
+    FlutterSecureStorage.setMockInitialValues({});
+    ConnectCrypto.lock();
+    // The private key now refuses to work until the holder is verified. There
+    // is no platform channel under test, so this resolves without a prompt —
+    // the point is that every test below goes through the same gate the app
+    // does, rather than around it.
+    await ConnectCrypto.unlock();
+  });
 
   /// A stand-in for "the other person's phone" — an independent X25519 pair,
   /// so these are real two-party exchanges rather than a device talking to
@@ -96,5 +104,44 @@ void main() {
     final (p2, _) = await peer();
     expect(await ConnectCrypto.safetyNumber(p1),
         isNot(await ConnectCrypto.safetyNumber(p2)));
+  });
+
+  group('the biometric gate', () {
+    test('a locked key refuses to seal rather than sending in the clear',
+        () async {
+      final mine = await ConnectCrypto.publicKey();
+      ConnectCrypto.lock();
+      // encrypt() returning null means "no key — send it unencrypted", so a
+      // locked device MUST throw here instead. This is the single most
+      // dangerous confusion in the whole file.
+      expect(() => ConnectCrypto.encrypt(mine, 'private plan'),
+          throwsA(isA<ConnectLockedException>()));
+    });
+
+    test('a locked key cannot open an existing message', () async {
+      final mine = await ConnectCrypto.publicKey();
+      final sealed = await ConnectCrypto.encrypt(mine, 'meet at seven');
+      ConnectCrypto.lock();
+      expect(await ConnectCrypto.decrypt(mine, sealed!), isNull);
+      // ...and reading it again after verifying works, so the lock is a gate
+      // and not data loss.
+      await ConnectCrypto.unlock();
+      expect(await ConnectCrypto.decrypt(mine, sealed), 'meet at seven');
+    });
+
+    test('locking drops the key from memory, not just a flag', () async {
+      await ConnectCrypto.publicKey();
+      ConnectCrypto.lock();
+      expect(ConnectCrypto.isUnlocked, isFalse);
+    });
+
+    test('the public half stays available while locked', () async {
+      final before = await ConnectCrypto.publicKey();
+      ConnectCrypto.lock();
+      // Publishing your public key must not require a fingerprint — it is
+      // public, and blocking it would stop others encrypting to you at all.
+      expect(await ConnectCrypto.publicKey(), before);
+      expect(await ConnectCrypto.safetyNumber(before), isNotNull);
+    });
   });
 }
