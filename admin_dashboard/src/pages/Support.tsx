@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useState } from 'react';
+import { useCallback, useEffect, useMemo, useState } from 'react';
 import { Megaphone, MessageSquare, Send } from 'lucide-react';
 import { api, errorMessage, type SupportThread } from '../api';
 import { useToast } from '../components/toast-context';
@@ -60,26 +60,26 @@ export default function Support() {
     }
   };
 
-  const load = async () => {
-    try {
-      const data = await api.supportThreads();
-      setThreads(data.threads);
-      setWaiting(data.waiting);
-      setSelected(prev => prev ?? data.threads[0]?.email ?? null);
-    } catch (err) {
-      toast.error(errorMessage(err, 'Could not load support threads'));
-    } finally {
-      setLoading(false);
-    }
-  };
+  // Promise chain rather than async/await, so the state updates land in a
+  // callback instead of synchronously in whatever called this — the same shape
+  // the other pages use, and what react-hooks/set-state-in-effect asks for.
+  const load = useCallback(() => {
+    api.supportThreads()
+      .then(data => {
+        setThreads(data.threads);
+        setWaiting(data.waiting);
+        setSelected(prev => prev ?? data.threads[0]?.email ?? null);
+      })
+      .catch(err => toast.error(errorMessage(err, 'Could not load support threads')))
+      .finally(() => setLoading(false));
+  }, [toast]);
 
   useEffect(() => {
     load();
     // Someone waiting on an answer should not depend on the admin refreshing.
     const timer = setInterval(load, 30000);
     return () => clearInterval(timer);
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, []);
+  }, [load]);
 
   // Unanswered first, then most recently active.
   const ordered = useMemo(

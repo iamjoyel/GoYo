@@ -1,10 +1,7 @@
 // Lightweight, dependency-free SVG charts for the analytics page. Themed via
 // the dashboard's CSS variables; a categorical palette covers multi-series.
 
-export const CHART_COLORS = [
-  '#4ee2d6', '#6c8cff', '#ffb020', '#ff6b6b',
-  '#a879ff', '#2dd4a7', '#f78fb3', '#7bd3ff',
-];
+import { CHART_COLORS } from './chart-colors';
 
 interface Slice { label: string; value: number }
 
@@ -15,7 +12,16 @@ export function DonutChart({ data, size = 150 }: { data: Slice[]; size?: number 
   const stroke = size * 0.26;
   const radius = r - stroke / 2;
   const circ = 2 * Math.PI * radius;
-  let offset = 0;
+  // Each arc starts where the previous ones ended. Accumulating that with a
+  // `let` inside the map mutated a render-scoped variable, which React can
+  // re-run or bail out of at will — so the offsets are worked out here, once,
+  // and the map below stays a pure transform.
+  const arcs = data.reduce<{ len: number; offset: number }[]>((acc, d) => {
+    const prev = acc[acc.length - 1];
+    const len = total === 0 ? 0 : (d.value / total) * circ;
+    acc.push({ len, offset: prev ? prev.offset + prev.len : 0 });
+    return acc;
+  }, []);
 
   if (total === 0) {
     return <div className="empty-state" style={{ padding: 24, fontSize: 13 }}>No data yet</div>;
@@ -25,22 +31,17 @@ export function DonutChart({ data, size = 150 }: { data: Slice[]; size?: number 
     <div style={{ display: 'flex', alignItems: 'center', gap: 16, flexWrap: 'wrap' }}>
       <svg width={size} height={size} viewBox={`0 0 ${size} ${size}`} style={{ flexShrink: 0 }}>
         <g transform={`rotate(-90 ${r} ${r})`}>
-          {data.map((d, i) => {
-            const len = (d.value / total) * circ;
-            const el = (
-              <circle
-                key={d.label}
-                cx={r} cy={r} r={radius}
-                fill="none"
-                stroke={CHART_COLORS[i % CHART_COLORS.length]}
-                strokeWidth={stroke}
-                strokeDasharray={`${len} ${circ - len}`}
-                strokeDashoffset={-offset}
-              />
-            );
-            offset += len;
-            return el;
-          })}
+          {data.map((d, i) => (
+            <circle
+              key={d.label}
+              cx={r} cy={r} r={radius}
+              fill="none"
+              stroke={CHART_COLORS[i % CHART_COLORS.length]}
+              strokeWidth={stroke}
+              strokeDasharray={`${arcs[i].len} ${circ - arcs[i].len}`}
+              strokeDashoffset={-arcs[i].offset}
+            />
+          ))}
         </g>
         <text x={r} y={r - 4} textAnchor="middle" fontSize={size * 0.22} fontWeight={800} fill="var(--text)">{total}</text>
         <text x={r} y={r + 14} textAnchor="middle" fontSize={size * 0.09} fill="var(--muted)">total</text>

@@ -2,7 +2,8 @@ import { useEffect, useState } from 'react';
 import { Activity, Users, MapPin, Flag, Gauge, ShieldAlert, Clock } from 'lucide-react';
 import { api } from '../api';
 import type { Analytics as AnalyticsData, AuditEntry } from '../api';
-import { DonutChart, BarList, AreaChart, CHART_COLORS } from '../components/Charts';
+import { DonutChart, BarList, AreaChart } from '../components/Charts';
+import { CHART_COLORS } from '../components/chart-colors';
 
 type Series = 'sessions_by_day' | 'dau_by_day' | 'visits_by_day';
 const SERIES_LABEL: Record<Series, string> = {
