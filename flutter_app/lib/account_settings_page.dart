@@ -135,22 +135,12 @@ class _AccountSettingsPageState extends State<AccountSettingsPage> {
                     _diagnostics,
                     _toggleDiagnostics,
                   ),
-                  _divider(),
-                  _item(
-                    context,
-                    Icons.credit_card_rounded,
-                    'Payments',
-                    'Cards and payment methods',
-                    null,
-                  ),
-                  _divider(),
-                  _item(
-                    context,
-                    Icons.accessibility_new_rounded,
-                    'Accessibility',
-                    'Display and interaction options',
-                    null,
-                  ),
+                  // "Payments — cards and payment methods" and "Accessibility"
+                  // were removed: both led to an empty placeholder, and a
+                  // settings row promising to store card details is worse than
+                  // absent when the app takes no payments at all and has told
+                  // Google exactly that. They belong back here when they do
+                  // something.
                 ],
               ),
             ),

@@ -841,7 +841,14 @@ class _ProfileSetupFormState extends State<_ProfileSetupForm> {
         saved['show_drugs'] = _showDrugs;
         setState(() => _saved = saved);
         widget.onSaved(saved);
-        _snack('Profile saved! Now add your main photo.');
+        // "Now add your main photo" is only true the first time. Telling
+        // someone who already has one to add it made every later edit look
+        // like it had failed to save something.
+        final hasMainPhoto =
+            ((saved['images'] ?? {})['main'] ?? '').toString().isNotEmpty;
+        _snack(hasMainPhoto
+            ? 'Profile saved.'
+            : 'Profile saved. Add your main photo so travellers can see you.');
       } else {
         String detail = res.body;
         try {
@@ -999,7 +1006,7 @@ class _ProfileSetupFormState extends State<_ProfileSetupForm> {
           body: SafeArea(
             child: Padding(
               padding: const EdgeInsets.fromLTRB(12, 4, 12, 16),
-              child: _ProfileCard(profile: p, onReport: null),
+              child: ProfileCard(profile: p, onReport: null),
             ),
           ),
         ),
@@ -2193,24 +2200,14 @@ class _DiscoverViewState extends State<_DiscoverView> {
   /// Like a specific traveller (used by the Nearby list). Returns true if it
   /// produced a mutual match (a celebration is shown in that case).
   Future<bool> _likeEmail(String targetEmail) async {
-    try {
-      final res = await http.post(
-        Uri.parse('${ApiConfig.baseUrl}/api/connect/swipe'),
-        headers: {'Content-Type': 'application/json'},
-        body: jsonEncode({
-          'swiper_email': widget.email,
-          'target_email': targetEmail,
-          'action': 'like',
-        }),
-      );
-      if (res.statusCode == 200) {
-        final r = Map<String, dynamic>.from(jsonDecode(res.body));
-        if (r['matched'] == true) {
-          _showLocalMatch(Map<String, dynamic>.from(r['other'] ?? {}));
-          return true;
-        }
-      }
-    } catch (_) {}
+    // One implementation, shared with the search results — see
+    // ConnectService.like, so a like cannot behave differently depending on
+    // which screen sent it.
+    final r = await ConnectService.like(widget.email, targetEmail);
+    if (r != null && r['matched'] == true) {
+      _showLocalMatch(Map<String, dynamic>.from(r['other'] ?? {}));
+      return true;
+    }
     return false;
   }
 
@@ -3011,7 +3008,7 @@ class _DiscoverViewState extends State<_DiscoverView> {
                       children: [
                         if (_index + 1 < _profiles.length)
                           Positioned.fill(
-                            child: _ProfileCard(
+                            child: ProfileCard(
                               profile: _profiles[_index + 1],
                               onReport: null,
                               bottomInset: _cardBottomInset,
@@ -3224,7 +3221,7 @@ class _DiscoverViewState extends State<_DiscoverView> {
           children: [
             Positioned.fill(
               // Report lives in the glass utility strip now.
-              child: _ProfileCard(
+              child: ProfileCard(
                 profile: _top!,
                 onReport: null,
                 bottomInset: _cardBottomInset,
@@ -3320,7 +3317,7 @@ class _DiscoverViewState extends State<_DiscoverView> {
   }
 }
 
-class _ProfileCard extends StatelessWidget {
+class ProfileCard extends StatelessWidget {
   final Map<String, dynamic> profile;
   final VoidCallback? onReport;
 
@@ -3329,7 +3326,8 @@ class _ProfileCard extends StatelessWidget {
   final double bottomInset;
   final BorderRadius? borderRadius;
 
-  const _ProfileCard({
+  const ProfileCard({
+    super.key,
     required this.profile,
     required this.onReport,
     this.bottomInset = 16,

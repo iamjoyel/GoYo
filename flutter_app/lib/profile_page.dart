@@ -8,7 +8,6 @@ import 'dart:convert';
 import 'api_config.dart';
 import 'app_theme.dart';
 import 'services/app_sync.dart';
-import 'coming_soon_page.dart';
 import 'account_settings_page.dart';
 import 'refer_friend_page.dart';
 import 'help_page.dart';
@@ -532,12 +531,10 @@ class _ProfilePageState extends State<ProfilePage> {
                         builder: (_) => const ReferFriendPage()),
                   ),
                 ),
-                _menuItem(
-                  Icons.account_balance_wallet_rounded,
-                  'Wallet',
-                  'Payments and credits',
-                  () => _openComingSoon('Wallet'),
-                ),
+                // "Wallet — payments and credits" removed for the same reason
+                // as the Payments row in Account settings: it advertised money
+                // handling the app does not do, on a listing that declares no
+                // financial features.
               ]),
               const SizedBox(height: 20),
 
@@ -769,14 +766,6 @@ class _ProfilePageState extends State<ProfilePage> {
     );
   }
 
-  void _openComingSoon(String title) {
-    Navigator.push(
-      context,
-      MaterialPageRoute(
-        builder: (context) => ComingSoonPage(featureName: title),
-      ),
-    );
-  }
 
   void _openLegal(LegalDoc doc) {
     Navigator.push(

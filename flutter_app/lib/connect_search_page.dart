@@ -6,7 +6,9 @@ import 'package:google_fonts/google_fonts.dart';
 
 import 'api_config.dart';
 import 'app_theme.dart';
+import 'connect_page.dart' show ProfileCard;
 import 'services/auth_service.dart';
+import 'services/connect_service.dart';
 import 'services/secure_http.dart' as http;
 
 /// Find a traveller by username.
@@ -29,6 +31,9 @@ class _ConnectSearchPageState extends State<ConnectSearchPage> {
   List<Map<String, dynamic>> _results = const [];
   bool _searching = false;
   String? _message;
+  /// Emails with a like in flight, and ones already sent this session.
+  final Set<String> _connecting = {};
+  final Set<String> _connected = {};
 
   @override
   void dispose() {
@@ -187,6 +192,88 @@ class _ConnectSearchPageState extends State<ConnectSearchPage> {
     );
   }
 
+  /// Send a like without leaving the results.
+  ///
+  /// The button is optimistic about the *request* but never about the
+  /// outcome: it says "Request sent" for a one-way like and only claims a
+  /// match when the server says it was mutual.
+  Future<void> _connect(Map<String, dynamic> p) async {
+    final target = (p['email'] ?? '').toString();
+    if (target.isEmpty || _connecting.contains(target)) return;
+    setState(() => _connecting.add(target));
+    final result = await ConnectService.like(widget.email, target);
+    if (!mounted) return;
+    setState(() {
+      _connecting.remove(target);
+      if (result != null) _connected.add(target);
+    });
+    final name = (p['display_name'] ?? 'They').toString();
+    ScaffoldMessenger.of(context).showSnackBar(SnackBar(
+      content: Text(
+        result == null
+            ? "Couldn't send that. Please try again."
+            : result['matched'] == true
+                ? "You're connected with $name — say hello from Chats."
+                : 'Request sent. You will match if $name connects back.',
+      ),
+    ));
+  }
+
+  /// The same card Discover shows. Deliberately not the matched-profile view:
+  /// that one needs a match and returns 403 for a stranger, which is exactly
+  /// who a search result is.
+  void _openProfile(Map<String, dynamic> p) {
+    final target = (p['email'] ?? '').toString();
+    final connected = _connected.contains(target) || p['already_swiped'] == true;
+    Navigator.push(
+      context,
+      MaterialPageRoute(
+        builder: (_) => Scaffold(
+          backgroundColor: GoYo.bg,
+          appBar: AppBar(
+            backgroundColor: GoYo.card,
+            iconTheme: IconThemeData(color: GoYo.ink),
+            title: Text((p['display_name'] ?? 'Traveller').toString(),
+                style: GoogleFonts.inter(
+                    fontWeight: FontWeight.w800, color: GoYo.ink)),
+          ),
+          body: SafeArea(
+            child: Padding(
+              padding: const EdgeInsets.fromLTRB(16, 12, 16, 16),
+              child: Column(
+                children: [
+                  Expanded(child: ProfileCard(profile: p, onReport: null)),
+                  const SizedBox(height: 12),
+                  SizedBox(
+                    width: double.infinity,
+                    child: ElevatedButton.icon(
+                      onPressed: connected
+                          ? null
+                          : () {
+                              Navigator.pop(context);
+                              _connect(p);
+                            },
+                      icon: const Icon(Icons.favorite_rounded, size: 18),
+                      label: Text(connected ? 'Request sent' : 'Connect'),
+                      style: ElevatedButton.styleFrom(
+                        backgroundColor: GoYo.teal,
+                        foregroundColor: GoYo.navy,
+                        disabledBackgroundColor: GoYo.line,
+                        padding: const EdgeInsets.symmetric(vertical: 14),
+                        shape: RoundedRectangleBorder(
+                            borderRadius: BorderRadius.circular(14)),
+                      ),
+                    ),
+                  ),
+                ],
+              ),
+            ),
+          ),
+        ),
+      ),
+    );
+  }
+
   Widget _resultTile(Map<String, dynamic> p) {
     final username = (p['user_name'] ?? '').toString();
     final display = (p['display_name'] ?? '').toString();
@@ -194,9 +281,15 @@ class _ConnectSearchPageState extends State<ConnectSearchPage> {
         ?.toString();
     final age = p['age'];
     final home = (p['home_name'] ?? '').toString();
-    final already = p['already_swiped'] == true;
+    final target = (p['email'] ?? '').toString();
+    final busy = _connecting.contains(target);
+    // "already_swiped" covers a like sent in a previous session; _connected
+    // covers one sent in this one.
+    final done = _connected.contains(target) || p['already_swiped'] == true;
 
-    return Container(
+    return GestureDetector(
+      onTap: () => _openProfile(p),
+      child: Container(
       margin: const EdgeInsets.only(bottom: 10),
       padding: const EdgeInsets.all(12),
       decoration: BoxDecoration(
@@ -253,14 +346,35 @@ class _ConnectSearchPageState extends State<ConnectSearchPage> {
               ],
             ),
           ),
-          if (already)
-            Padding(
-              padding: const EdgeInsets.only(left: 8),
-              child: Text('Already\nswiped',
-                  textAlign: TextAlign.right,
-                  style: TextStyle(fontSize: 10.5, color: GoYo.textMuted)),
+          const SizedBox(width: 8),
+          // Connect without opening the profile first — the point of search is
+          // that you already know who you are looking for.
+          SizedBox(
+            height: 34,
+            child: ElevatedButton(
+              onPressed: (busy || done) ? null : () => _connect(p),
+              style: ElevatedButton.styleFrom(
+                backgroundColor: GoYo.teal,
+                foregroundColor: GoYo.navy,
+                disabledBackgroundColor: GoYo.line,
+                disabledForegroundColor: GoYo.textMuted,
+                padding: const EdgeInsets.symmetric(horizontal: 14),
+                shape: RoundedRectangleBorder(
+                    borderRadius: BorderRadius.circular(10)),
+                textStyle: const TextStyle(
+                    fontSize: 12.5, fontWeight: FontWeight.w800),
+              ),
+              child: busy
+                  ? const SizedBox(
+                      width: 14,
+                      height: 14,
+                      child: CircularProgressIndicator(
+                          strokeWidth: 2, color: GoYo.navy))
+                  : Text(done ? 'Sent' : 'Connect'),
             ),
+          ),
         ],
+      ),
       ),
     );
   }

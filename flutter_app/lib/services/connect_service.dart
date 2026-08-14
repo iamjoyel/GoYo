@@ -6,6 +6,8 @@ import 'package:shared_preferences/shared_preferences.dart';
 import 'package:web_socket_channel/web_socket_channel.dart';
 
 import '../api_config.dart';
+import 'auth_service.dart';
+import 'secure_http.dart' as http;
 
 /// Live events pushed by the Connect backend over `/ws/connect/{email}`:
 /// `{"type": "match", ...}` and `{"type": "message", ...}`.
@@ -32,6 +34,35 @@ class ConnectService {
   final ValueNotifier<int> unreadCount = ValueNotifier<int>(0);
 
   bool get isConnected => _channel != null;
+
+  /// Like a traveller. Returns the server's result, or null if the call did
+  /// not get through.
+  ///
+  /// Lives here rather than in a page because two screens now do it — the
+  /// swipe deck and the search results — and a "like" that behaves differently
+  /// depending on where it was tapped would be a bug waiting to happen.
+  /// `{'matched': true, 'other': {...}}` means it was mutual.
+  static Future<Map<String, dynamic>?> like(
+      String swiperEmail, String targetEmail) async {
+    try {
+      final res = await http.post(
+        Uri.parse('${ApiConfig.baseUrl}/api/connect/swipe'),
+        headers: {
+          'Content-Type': 'application/json',
+          ...await AuthService.authHeaders(),
+        },
+        body: jsonEncode({
+          'swiper_email': swiperEmail,
+          'target_email': targetEmail,
+          'action': 'like',
+        }),
+      ).timeout(const Duration(seconds: 20));
+      if (res.statusCode == 200) {
+        return Map<String, dynamic>.from(jsonDecode(res.body));
+      }
+    } catch (_) {}
+    return null;
+  }
 
   /// Opens (or re-targets) the live connection for [email].
   void connect(String email) {
