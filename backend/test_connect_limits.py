@@ -686,3 +686,129 @@ def test_an_id_alone_cannot_delete_someone_elses_notification():
         "n@x.com", theirs_id, db)["cleared"] == 0
     assert db.query(main.ConnectNotification).filter(
         main.ConnectNotification.id == theirs_id).count() == 1
+
+
+# ── Editing and retracting ──────────────────────────────────────────────────
+
+def _edit(db, match_id, msg_id, text, who="a@x.com"):
+    return main.connect_edit_message(
+        match_id, msg_id, main.MessageEditSchema(email=who, text=text),
+        _AuthedRequest(who), db)
+
+
+def _delete(db, match_id, msg_id, who="a@x.com"):
+    return main.connect_delete_message(
+        match_id, msg_id, who, _AuthedRequest(who), db)
+
+
+def test_you_can_fix_a_message_you_just_sent():
+    db = _fresh_db()
+    match = _chat_pair(db)
+    _send(db, match.id, text="see you at si")
+    m = db.query(main.ConnectMessage).first()
+    _edit(db, match.id, m.id, "see you at six")
+
+    out = main.connect_chat_messages(match.id, "a@x.com", True, db)["messages"]
+    assert out[0]["text"] == "see you at six"
+    assert out[0]["edited"] is True, "the other person deserves to know"
+
+
+def test_you_cannot_edit_someone_elses_message():
+    db = _fresh_db()
+    match = _chat_pair(db)
+    _send(db, match.id, text="mine")
+    m = db.query(main.ConnectMessage).first()
+    with pytest.raises(main.HTTPException) as exc:
+        _edit(db, match.id, m.id, "not yours to rewrite", who="b@x.com")
+    assert exc.value.status_code == 403
+
+
+def test_the_window_closes():
+    db = _fresh_db()
+    match = _chat_pair(db)
+    _send(db, match.id, text="ancient history")
+    m = db.query(main.ConnectMessage).first()
+    old = (datetime.now() - main.EDIT_WINDOW - timedelta(minutes=1)
+           ).strftime("%Y-%m-%d %H:%M:%S")
+    m.created_at = old
+    db.commit()
+
+    for act in (lambda: _edit(db, match.id, m.id, "rewriting the past"),
+                lambda: _delete(db, match.id, m.id)):
+        with pytest.raises(main.HTTPException) as exc:
+            act()
+        assert exc.value.status_code == 403
+
+
+def test_an_unparseable_timestamp_does_not_become_an_open_window():
+    db = _fresh_db()
+    match = _chat_pair(db)
+    _send(db, match.id, text="odd stamp")
+    m = db.query(main.ConnectMessage).first()
+    m.created_at = "not a date"
+    db.commit()
+    with pytest.raises(main.HTTPException) as exc:
+        _edit(db, match.id, m.id, "sneaking in")
+    assert exc.value.status_code == 400
+
+
+def test_retracting_leaves_a_tombstone_not_a_gap():
+    db = _fresh_db()
+    match = _chat_pair(db)
+    _send(db, match.id, text="something regrettable")
+    m = db.query(main.ConnectMessage).first()
+    _delete(db, match.id, m.id)
+
+    out = main.connect_chat_messages(match.id, "b@x.com", True, db)["messages"]
+    assert len(out) == 1, "the row stays so replies to it still resolve"
+    assert out[0]["deleted"] is True
+    assert out[0]["text"] == "", "the content itself must actually be gone"
+
+
+def test_a_retracted_message_cannot_be_edited_back_into_existence():
+    db = _fresh_db()
+    match = _chat_pair(db)
+    _send(db, match.id, text="gone")
+    m = db.query(main.ConnectMessage).first()
+    _delete(db, match.id, m.id)
+    with pytest.raises(main.HTTPException) as exc:
+        _edit(db, match.id, m.id, "back again")
+    assert exc.value.status_code == 400
+
+
+def test_retracting_a_voice_note_removes_the_recording_too(monkeypatch):
+    db = _fresh_db()
+    match = _chat_pair(db)
+    gone = []
+    monkeypatch.setattr(main, "_delete_voice_object", lambda u: gone.append(u))
+    _send(db, match.id, text="", audio_url=VOICE_KEY, audio_secs=4)
+    m = db.query(main.ConnectMessage).first()
+    _delete(db, match.id, m.id)
+    assert gone == [VOICE_KEY], \
+        "a retracted recording of someone's voice must leave the bucket"
+    assert db.query(main.ConnectMessage).first().audio_url is None
+
+
+def test_a_voice_note_cannot_be_edited():
+    db = _fresh_db()
+    match = _chat_pair(db)
+    _send(db, match.id, text="", audio_url=VOICE_KEY, audio_secs=4)
+    m = db.query(main.ConnectMessage).first()
+    with pytest.raises(main.HTTPException) as exc:
+        _edit(db, match.id, m.id, "words where a recording was")
+    assert exc.value.status_code == 400
+
+
+def test_a_quote_of_a_retracted_message_does_not_show_its_old_text():
+    """Retracting must not leave the words visible in whatever quoted them."""
+    db = _fresh_db()
+    match = _chat_pair(db)
+    _send(db, match.id, text="the regrettable original")
+    original = db.query(main.ConnectMessage).first()
+    _send(db, match.id, text="quoting it", reply_to_id=original.id)
+    _delete(db, match.id, original.id)
+
+    out = main.connect_chat_messages(match.id, "b@x.com", True, db)["messages"]
+    reply = [m for m in out if m["text"] == "quoting it"][0]
+    assert reply["reply_to"]["deleted"] is True
+    assert "regrettable" not in reply["reply_to"]["text"]

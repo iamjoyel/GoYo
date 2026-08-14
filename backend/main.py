@@ -5650,6 +5650,12 @@ class ConnectMessage(Base):
     # the bubble can size itself without downloading the whole thing.
     audio_url = Column(String, nullable=True)
     audio_secs = Column(Integer, nullable=True)
+    # Set when the sender edits or retracts, both capped to EDIT_WINDOW.
+    # A retraction is a tombstone rather than a row delete: the other person
+    # should see that something was taken back, not find a silent gap, and
+    # replies that quote it keep pointing somewhere real.
+    edited_at = Column(String, nullable=True)
+    deleted_at = Column(String, nullable=True)
     # The message this one answers. Nullable and deliberately not a foreign
     # key: the quoted message can be deleted or expire (a voice note does
     # after 30 days) and the reply should survive that as a plain message.
@@ -5814,6 +5820,8 @@ with engine.connect() as _conn:
         "ALTER TABLE connect_messages ADD COLUMN audio_url VARCHAR",
         "ALTER TABLE connect_messages ADD COLUMN audio_secs INTEGER",
         "ALTER TABLE connect_messages ADD COLUMN reply_to_id INTEGER",
+        "ALTER TABLE connect_messages ADD COLUMN edited_at VARCHAR",
+        "ALTER TABLE connect_messages ADD COLUMN deleted_at VARCHAR",
         # Email codes gained a purpose ("admin" sign-in vs "signup" confirmation).
         "ALTER TABLE login_codes ADD COLUMN purpose VARCHAR DEFAULT 'admin'",
         "UPDATE login_codes SET purpose = 'admin' WHERE purpose IS NULL",
@@ -7088,8 +7096,10 @@ def connect_matches(email: str, db: Session = Depends(get_db)):
                 # A voice note has no words at all, so it is labelled instead:
                 # decrypting one just to caption the list would mean pulling
                 # every clip on every refresh.
-                "text": "" if last.audio_url else last.text,
+                "text": ("" if (last.audio_url or last.deleted_at)
+                         else last.text),
                 "voice": bool(last.audio_url),
+                "deleted": bool(last.deleted_at),
                 "encrypted": bool(last.encrypted) and not last.audio_url,
                 "mine": last.sender_email == email,
                 "created_at": last.created_at,
@@ -7111,6 +7121,11 @@ class ChatSendSchema(BaseModel):
 # A voice note is capped hard, for three separate reasons that happen to agree:
 # storage cost, the awkwardness of a five-minute monologue, and the fact that
 # the recipient must download the whole blob before a single second plays.
+# How long a sender can still change their mind. Long enough to catch a typo
+# or a message sent to the wrong chat, short enough that a conversation cannot
+# be quietly rewritten days later.
+EDIT_WINDOW = timedelta(minutes=10)
+
 VOICE_MAX_SECS = 60
 VOICE_MAX_BYTES = 1024 * 1024          # 1 MB — ~4x a 60s AAC clip at 32 kbps
 VOICE_RETENTION_DAYS = 30
@@ -7211,9 +7226,13 @@ def connect_chat_messages(match_id: int, email: str, mark_read: bool = True, db:
         src = by_id.get(mid)
         if src is None:
             return None
+        if src.deleted_at:
+            return {"id": src.id, "mine": src.sender_email == email,
+                    "text": "", "encrypted": False, "voice": False,
+                    "deleted": True}
         return {"id": src.id, "mine": src.sender_email == email,
                 "text": src.text, "encrypted": bool(src.encrypted),
-                "voice": bool(src.audio_url)}
+                "voice": bool(src.audio_url), "deleted": False}
 
     return {
         "messages": [
@@ -7226,10 +7245,99 @@ def connect_chat_messages(match_id: int, email: str, mark_read: bool = True, db:
              "created_at": m.created_at, "read": m.read,
              "reply_to": quoted(m.reply_to_id) if m.reply_to_id else None,
              "likes": like_count.get(m.id, 0),
-             "liked_by_me": m.id in liked_by_me}
+             "liked_by_me": m.id in liked_by_me,
+             "edited": bool(m.edited_at),
+             "deleted": bool(m.deleted_at)}
             for m in msgs
         ]
     }
+
+class MessageEditSchema(BaseModel):
+    email: str
+    text: str
+    encrypted: bool = False
+
+def _own_recent_message(db: Session, match_id: int, message_id: int,
+                        email: str) -> ConnectMessage:
+    """The message, if this caller may still change it.
+
+    Three conditions, each its own refusal so the client can say which:
+    it must be theirs, it must not already be retracted, and it must be
+    inside EDIT_WINDOW.
+    """
+    msg = db.query(ConnectMessage).filter(
+        ConnectMessage.id == message_id,
+        ConnectMessage.match_id == match_id).first()
+    if msg is None:
+        raise HTTPException(status_code=404, detail="No such message")
+    if msg.sender_email != email:
+        raise HTTPException(status_code=403,
+                            detail="You can only change your own messages")
+    if msg.deleted_at:
+        raise HTTPException(status_code=400, detail="Message was deleted")
+    try:
+        sent = datetime.strptime(msg.created_at, "%Y-%m-%d %H:%M:%S")
+    except (TypeError, ValueError):
+        # An unparseable timestamp must not become an unlimited edit window.
+        raise HTTPException(status_code=400, detail="Message is too old")
+    if datetime.now() - sent > EDIT_WINDOW:
+        mins = int(EDIT_WINDOW.total_seconds() // 60)
+        raise HTTPException(
+            status_code=403,
+            detail=f"Messages can only be changed within {mins} minutes")
+    return msg
+
+@app.patch("/api/connect/chat/{match_id}/messages/{message_id}")
+def connect_edit_message(match_id: int, message_id: int,
+                         data: MessageEditSchema, request: Request,
+                         db: Session = Depends(get_db)):
+    """Change the words of a message you just sent."""
+    require_self(request, data.email)
+    _match_or_403(db, match_id, data.email)
+    msg = _own_recent_message(db, match_id, message_id, data.email)
+    if msg.audio_url:
+        raise HTTPException(status_code=400,
+                            detail="A voice note can't be edited")
+    text = data.text.strip()
+    if not text:
+        raise HTTPException(status_code=400, detail="Message is empty")
+    if len(text) > 2000:
+        raise HTTPException(status_code=400,
+                            detail="Message too long (2000 chars max)")
+    # Same bargain as sending: ciphertext cannot be filtered, plaintext is.
+    if not data.encrypted and contains_banned_words(text):
+        raise HTTPException(status_code=400,
+                            detail="Message contains inappropriate language")
+    msg.text = text
+    msg.encrypted = data.encrypted
+    msg.edited_at = _now_str()
+    db.commit()
+    return {"status": "ok", "edited_at": msg.edited_at}
+
+@app.delete("/api/connect/chat/{match_id}/messages/{message_id}")
+def connect_delete_message(match_id: int, message_id: int, email: str,
+                           request: Request, db: Session = Depends(get_db)):
+    """Retract a message you just sent.
+
+    A tombstone, not a row delete: the other person sees that something was
+    taken back rather than finding a silent gap, and a reply quoting it still
+    points at a real row. The content itself goes — text cleared, voice object
+    removed from the bucket — so retracting genuinely removes it.
+    """
+    require_self(request, email)
+    _match_or_403(db, match_id, email)
+    msg = _own_recent_message(db, match_id, message_id, email)
+    if msg.audio_url:
+        _delete_voice_object(msg.audio_url)
+        msg.audio_url = None
+        msg.audio_secs = None
+    msg.text = ""
+    msg.encrypted = False
+    msg.deleted_at = _now_str()
+    db.query(MessageLike).filter(
+        MessageLike.message_id == message_id).delete(synchronize_session=False)
+    db.commit()
+    return {"status": "ok"}
 
 class MessageLikeSchema(BaseModel):
     email: str

@@ -13,6 +13,8 @@ void main() {
     int likes = 0,
     bool likedByMe = false,
     String? audioUrl,
+    bool edited = false,
+    bool deleted = false,
   }) =>
       {
         'id': 7,
@@ -22,6 +24,8 @@ void main() {
         'reply_to': replyTo,
         'likes': likes,
         'liked_by_me': likedByMe,
+        'edited': edited,
+        'deleted': deleted,
         'audio_url': ?audioUrl,
       };
 
@@ -32,6 +36,8 @@ void main() {
     VoidCallback? onLike,
     VoidCallback? onMenu,
     VoidCallback? onReport,
+    VoidCallback? onEdit,
+    VoidCallback? onDelete,
   }) async {
     await tester.pumpWidget(MaterialApp(
       home: Scaffold(
@@ -42,6 +48,8 @@ void main() {
           onLike: onLike ?? () {},
           onMenu: onMenu ?? () {},
           onReport: onReport,
+          onEdit: onEdit,
+          onDelete: onDelete,
         ),
       ),
     ));
@@ -158,6 +166,95 @@ void main() {
       await pump(tester, msg());
       expect(find.byType(SelectableText), findsOneWidget,
           reason: 'there is no mode to enter — it is always selectable');
+    });
+  });
+
+  group('the toolbar puts this app first', () {
+    // The bug: Android pads the selection toolbar with every PROCESS_TEXT
+    // handler installed on the phone — Share, Ask ChatGPT, Read aloud — so
+    // appending the app's actions at the end buried them behind the overflow
+    // menu. Observed on a real device: only Copy and three OEM actions showed.
+    testWidgets('app actions come before the platform extras',
+        (tester) async {
+      await pump(tester, msg(mine: true),
+          onEdit: () {}, onDelete: () {});
+      await tester.longPress(find.text('see you at six'));
+      await tester.pumpAndSettle();
+
+      final labels = tester
+          .widgetList<Text>(find.descendant(
+              of: find.byType(AdaptiveTextSelectionToolbar),
+              matching: find.byType(Text)))
+          .map((t) => t.data)
+          .whereType<String>()
+          .toList();
+
+      expect(labels, contains('Copy'), reason: 'the one people reach for');
+      for (final action in ['Reply', 'Edit', 'Delete', 'Like']) {
+        expect(labels, contains(action), reason: 'buried: \$action');
+      }
+      // Copy leads, then the chat's own actions.
+      expect(labels.indexOf('Copy'), lessThan(labels.indexOf('Reply')));
+
+      // The load-bearing assertion. A test device has no PROCESS_TEXT
+      // handlers installed, so nothing overflows here and simply listing the
+      // labels cannot reproduce what the phone showed. What DOES reproduce it
+      // is the ordering: every platform button other than Copy must come
+      // after this app's, because on a real phone that tail is where Share,
+      // Ask ChatGPT and Read aloud land — and anything after them is behind
+      // the overflow menu.
+      final selectAll = labels.indexOf('Select all');
+      if (selectAll >= 0) {
+        expect(labels.indexOf('Reply'), lessThan(selectAll),
+            reason: 'app actions must precede the platform tail');
+        expect(labels.indexOf('Like'), lessThan(selectAll));
+      }
+    });
+
+    testWidgets('Edit and Delete are hidden on messages that are not yours',
+        (tester) async {
+      await pump(tester, msg(), onReport: () {});
+      await tester.longPress(find.text('see you at six'));
+      await tester.pumpAndSettle();
+      expect(find.text('Edit'), findsNothing);
+      expect(find.text('Delete'), findsNothing);
+      expect(find.text('Report'), findsOneWidget);
+    });
+
+    testWidgets('Edit is hidden once the window has closed', (tester) async {
+      // The page passes null when the window is up; the bubble must respect
+      // that rather than offering something the server will refuse.
+      await pump(tester, msg(mine: true));
+      await tester.longPress(find.text('see you at six'));
+      await tester.pumpAndSettle();
+      expect(find.text('Edit'), findsNothing);
+      expect(find.text('Delete'), findsNothing);
+    });
+  });
+
+  group('edited and deleted messages', () {
+    testWidgets('an edited message says so', (tester) async {
+      await pump(tester, msg(edited: true));
+      expect(find.text('edited'), findsOneWidget);
+    });
+
+    testWidgets('a deleted message reads as deleted, not as a blank bubble',
+        (tester) async {
+      await pump(tester, msg(deleted: true, text: ''));
+      expect(find.text('Message deleted'), findsOneWidget);
+      expect(find.byType(SelectableText), findsNothing,
+          reason: 'nothing left to select');
+    });
+
+    testWidgets('your own deletion is worded as yours', (tester) async {
+      await pump(tester, msg(mine: true, deleted: true, text: ''));
+      expect(find.text('You deleted this'), findsOneWidget);
+    });
+
+    testWidgets('a deleted message does not also claim to be edited',
+        (tester) async {
+      await pump(tester, msg(deleted: true, edited: true, text: ''));
+      expect(find.text('edited'), findsNothing);
     });
   });
 

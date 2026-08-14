@@ -4585,6 +4585,155 @@ class _ChatScreenState extends State<_ChatScreen> {
   /// True when this account's encryption identity is gone from the keystore.
   bool _keyLost = false;
 
+  /// How long after sending a message can still be changed. Mirrors the
+  /// server's EDIT_WINDOW — the server is what enforces it; this only decides
+  /// whether the option is worth offering.
+  static const _editWindow = Duration(minutes: 10);
+
+  /// Whether [m] is still the sender's to change.
+  ///
+  /// Parsed from the server's timestamp rather than a local clock, so a phone
+  /// with the wrong time does not get a longer or shorter window than anyone
+  /// else — and an unparseable one is treated as too old rather than forever.
+  bool _stillEditable(Map<String, dynamic> m) {
+    if (m['mine'] != true || m['deleted'] == true) return false;
+    final sent = DateTime.tryParse((m['created_at'] ?? '').toString());
+    if (sent == null) return false;
+    return DateTime.now().difference(sent) <= _editWindow;
+  }
+
+  Future<void> _editMessage(Map<String, dynamic> m) async {
+    final controller =
+        TextEditingController(text: (m['text'] ?? '').toString());
+    final updated = await showDialog<String>(
+      context: context,
+      builder: (ctx) => AlertDialog(
+        title: const Text('Edit message'),
+        content: TextField(
+          controller: controller,
+          autofocus: true,
+          minLines: 1,
+          maxLines: 5,
+          maxLength: 2000,
+          decoration: const InputDecoration(border: OutlineInputBorder()),
+        ),
+        actions: [
+          TextButton(
+              onPressed: () => Navigator.pop(ctx),
+              child: const Text('Cancel')),
+          TextButton(
+              onPressed: () => Navigator.pop(ctx, controller.text.trim()),
+              child: const Text('Save')),
+        ],
+      ),
+    );
+    controller.dispose();
+    if (updated == null || updated.isEmpty || !mounted) return;
+    if (updated == (m['text'] ?? '').toString()) return;
+    if (MessageFilter.isInappropriate(updated)) {
+      ScaffoldMessenger.of(context).showSnackBar(const SnackBar(
+          content: Text('That message breaks the community guidelines.')));
+      return;
+    }
+
+    // Re-sealed before it goes, exactly like sending: an edit must not be the
+    // hole through which plaintext reaches the server.
+    final peerKey = widget.other['identity_key']?.toString();
+    String? sealed;
+    try {
+      if (peerKey != null && peerKey.isNotEmpty) {
+        if (!await ConnectCrypto.unlock(reason: 'Confirm it is you to edit')) {
+          return;
+        }
+      }
+      sealed = await ConnectCrypto.encrypt(peerKey, updated);
+    } on ConnectLockedException {
+      return;
+    }
+
+    try {
+      final res = await http.patch(
+        Uri.parse('${ApiConfig.baseUrl}/api/connect/chat/'
+            '${widget.matchId}/messages/${m['id']}'),
+        headers: {'Content-Type': 'application/json'},
+        body: jsonEncode({
+          'email': widget.email,
+          'text': sealed ?? updated,
+          'encrypted': sealed != null,
+        }),
+      );
+      if (!mounted) return;
+      if (res.statusCode == 200) {
+        setState(() {
+          m['text'] = updated;
+          m['edited'] = true;
+        });
+      } else {
+        String detail = 'Could not edit.';
+        try {
+          detail = (jsonDecode(res.body)['detail'] ?? detail).toString();
+        } catch (_) {}
+        ScaffoldMessenger.of(context)
+            .showSnackBar(SnackBar(content: Text(detail)));
+      }
+    } catch (e) {
+      if (mounted) {
+        ScaffoldMessenger.of(context)
+            .showSnackBar(SnackBar(content: Text('Edit failed: $e')));
+      }
+    }
+  }
+
+  Future<void> _deleteMessage(Map<String, dynamic> m) async {
+    final ok = await showDialog<bool>(
+      context: context,
+      builder: (ctx) => AlertDialog(
+        title: const Text('Delete this message?'),
+        content: const Text(
+            'It will be removed for both of you. They will see that a '
+            'message was deleted.'),
+        actions: [
+          TextButton(
+              onPressed: () => Navigator.pop(ctx, false),
+              child: const Text('Cancel')),
+          TextButton(
+              onPressed: () => Navigator.pop(ctx, true),
+              child: Text('Delete', style: TextStyle(color: GoYo.danger))),
+        ],
+      ),
+    );
+    if (ok != true || !mounted) return;
+    try {
+      final res = await http.delete(
+        Uri.parse('${ApiConfig.baseUrl}/api/connect/chat/'
+            '${widget.matchId}/messages/${m['id']}'
+            '?email=${Uri.encodeComponent(widget.email)}'),
+      );
+      if (!mounted) return;
+      if (res.statusCode == 200) {
+        setState(() {
+          m['deleted'] = true;
+          m['text'] = '';
+          m['audio_url'] = null;
+          m['likes'] = 0;
+          m['liked_by_me'] = false;
+        });
+      } else {
+        String detail = 'Could not delete.';
+        try {
+          detail = (jsonDecode(res.body)['detail'] ?? detail).toString();
+        } catch (_) {}
+        ScaffoldMessenger.of(context)
+            .showSnackBar(SnackBar(content: Text(detail)));
+      }
+    } catch (e) {
+      if (mounted) {
+        ScaffoldMessenger.of(context)
+            .showSnackBar(SnackBar(content: Text('Delete failed: $e')));
+      }
+    }
+  }
+
   /// Explains why nothing decrypts, and offers the only way out.
   ///
   /// Shown instead of leaving a column of "Message can't be read" with no
@@ -5201,6 +5350,13 @@ class _ChatScreenState extends State<_ChatScreen> {
                             ? null
                             : () => _reportMessage(
                                 (m['text'] ?? '').toString()),
+                        // Offered only while the window is open, so the menu
+                        // never shows an action the server will refuse.
+                        onEdit: _stillEditable(m) && !isVoice
+                            ? () => _editMessage(m)
+                            : null,
+                        onDelete:
+                            _stillEditable(m) ? () => _deleteMessage(m) : null,
                       );
                     },
                   ),

@@ -246,6 +246,12 @@ class MessageBubble extends StatefulWidget {
   /// is how "you cannot report your own message" is expressed.
   final VoidCallback? onReport;
 
+  /// Editing and retracting are the sender's own, and only for a short while
+  /// after sending. Null hides the action — the window having closed and the
+  /// message not being yours look the same from here on purpose.
+  final VoidCallback? onEdit;
+  final VoidCallback? onDelete;
+
   const MessageBubble({
     super.key,
     required this.message,
@@ -254,6 +260,8 @@ class MessageBubble extends StatefulWidget {
     required this.onLike,
     required this.onMenu,
     this.onReport,
+    this.onEdit,
+    this.onDelete,
   });
 
   @override
@@ -358,6 +366,20 @@ class _MessageBubbleState extends State<MessageBubble>
               peerKey: widget.peerKey,
               mine: mine,
             )
+          else if (m['deleted'] == true)
+            Row(
+              mainAxisSize: MainAxisSize.min,
+              children: [
+                Icon(Icons.block_rounded,
+                    size: 13, color: fg.withValues(alpha: 0.55)),
+                const SizedBox(width: 5),
+                Text(mine ? 'You deleted this' : 'Message deleted',
+                    style: TextStyle(
+                        fontSize: 13,
+                        fontStyle: FontStyle.italic,
+                        color: fg.withValues(alpha: 0.6))),
+              ],
+            )
           else
             // Always selectable. Long-pressing selects the word under the
             // finger and raises the toolbar in the same gesture, and
@@ -387,6 +409,14 @@ class _MessageBubbleState extends State<MessageBubble>
                         style: TextStyle(fontSize: 9.5, color: dim)),
                   ),
                 const SizedBox(width: 5),
+              ],
+              if (m['edited'] == true && m['deleted'] != true) ...[
+                Text('edited',
+                    style: TextStyle(
+                        fontSize: 9.5,
+                        fontStyle: FontStyle.italic,
+                        color: dim)),
+                const SizedBox(width: 4),
               ],
               Text(_clockOf(m['created_at']),
                   style: TextStyle(fontSize: 9.5, color: dim)),
@@ -437,36 +467,47 @@ class _MessageBubbleState extends State<MessageBubble>
   /// already wired to the selection, positioned by the platform and worded in
   /// the device's language; Reply and Report are appended to them.
   Widget _toolbar(BuildContext context, EditableTextState state) {
-    final items = <ContextMenuButtonItem>[
-      ...state.contextMenuButtonItems,
-      ContextMenuButtonItem(
-        label: 'Reply',
-        onPressed: () {
-          // Drop the selection first, or the handles stay up over a bubble
-          // the user has finished with.
-          state.hideToolbar();
-          widget.onReply();
-        },
-      ),
-      ContextMenuButtonItem(
-        label: widget.message['liked_by_me'] == true ? 'Unlike' : 'Like',
-        onPressed: () {
-          state.hideToolbar();
-          widget.onLike();
-        },
-      ),
-      if (widget.onReport != null)
+    ContextMenuButtonItem act(String label, VoidCallback run) =>
         ContextMenuButtonItem(
-          label: 'Report',
+          label: label,
           onPressed: () {
+            // Drop the selection first, or the handles stay up over a bubble
+            // the user has finished with.
             state.hideToolbar();
-            widget.onReport!();
+            run();
           },
-        ),
-    ];
+        );
+
+    // Android pads this list with every PROCESS_TEXT handler the phone has
+    // installed — "Share", "Ask ChatGPT", "Read aloud" — so appending the
+    // app's own actions at the end put them behind the overflow menu, where
+    // nobody found them. Copy comes first because it is the one thing people
+    // reach for, then the actions that belong to a chat; the platform's
+    // extras keep whatever room is left.
+    final platform = state.contextMenuButtonItems;
+    final copy = platform
+        .where((b) => b.type == ContextMenuButtonType.copy)
+        .toList();
+    final rest = platform
+        .where((b) => b.type != ContextMenuButtonType.copy)
+        .toList();
+
+    final mine = widget.message['mine'] == true;
+    final isVoice = (widget.message['audio_url'] ?? '').toString().isNotEmpty;
+
     return AdaptiveTextSelectionToolbar.buttonItems(
       anchors: state.contextMenuAnchors,
-      buttonItems: items,
+      buttonItems: [
+        ...copy,
+        act('Reply', widget.onReply),
+        if (mine && !isVoice && widget.onEdit != null)
+          act('Edit', widget.onEdit!),
+        if (mine && widget.onDelete != null) act('Delete', widget.onDelete!),
+        act(widget.message['liked_by_me'] == true ? 'Unlike' : 'Like',
+            widget.onLike),
+        if (widget.onReport != null) act('Report', widget.onReport!),
+        ...rest,
+      ],
     );
   }
 
