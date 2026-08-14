@@ -3,5 +3,24 @@
 # api.goyonders.com pointing at this VM (Cloudflare "DNS only" / grey cloud so
 # the ACME HTTP challenge reaches Caddy).
 api.goyonders.com {
-	reverse_proxy backend:8000
+	reverse_proxy backend:8000 {
+		# Deploying restarts the backend container, and every request that
+		# lands in that window used to come back 504 — measured: 49 in one
+		# afternoon of deploys, which a tester experiences as the app being
+		# broken. Waiting up to 20s for the upstream to come back turns a
+		# restart into a pause instead of an error.
+		#
+		# This only ever retries a request whose CONNECTION failed, so a
+		# request that already reached the app is never replayed: no
+		# duplicate message, report or like. Responses the app itself
+		# produced — including its own 5xx — are passed straight through.
+		lb_try_duration 20s
+		lb_try_interval 500ms
+
+		# Give up on a single attempt quickly so the retry loop gets going
+		# rather than sitting on a dead socket.
+		transport http {
+			dial_timeout 3s
+		}
+	}
 }

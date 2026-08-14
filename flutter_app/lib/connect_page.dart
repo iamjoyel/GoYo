@@ -4536,13 +4536,6 @@ class _ChatScreenState extends State<_ChatScreen> {
   /// Reply entry in its long-press menu; cleared once the reply is sent.
   Map<String, dynamic>? _replyingTo;
 
-  /// The one message currently in text-selection mode.
-  ///
-  /// Selection is per-message and opt-in because it has to take the gestures
-  /// over: while a bubble is selectable, dragging inside it moves selection
-  /// handles rather than swiping to reply.
-  int? _selectingId;
-
   /// Toggle a heart. The count moves immediately and is corrected by the
   /// server's answer, so a double-tap never feels like it did nothing.
   Future<void> _toggleLike(Map<String, dynamic> m) async {
@@ -4769,7 +4762,6 @@ class _ChatScreenState extends State<_ChatScreen> {
     final text = (m['text'] ?? '').toString();
     final isVoice = (m['audio_url'] ?? '').toString().isNotEmpty;
     final mine = m['mine'] == true;
-    final hasWords = !isVoice && text.isNotEmpty && m['undecryptable'] != true;
     final liked = m['liked_by_me'] == true;
 
     HapticFeedback.mediumImpact();
@@ -4801,16 +4793,6 @@ class _ChatScreenState extends State<_ChatScreen> {
               title: const Text('Reply', style: TextStyle(fontSize: 14)),
               onTap: () => Navigator.pop(ctx, 'reply'),
             ),
-            if (hasWords)
-              ListTile(
-                dense: true,
-                leading: const Icon(Icons.text_fields_rounded, size: 20),
-                title:
-                    const Text('Select text', style: TextStyle(fontSize: 14)),
-                subtitle: Text('Take just the part you want',
-                    style: TextStyle(fontSize: 11, color: GoYo.textMuted)),
-                onTap: () => Navigator.pop(ctx, 'select'),
-              ),
             if (!mine && !isVoice)
               ListTile(
                 dense: true,
@@ -4831,9 +4813,6 @@ class _ChatScreenState extends State<_ChatScreen> {
         break;
       case 'reply':
         setState(() => _replyingTo = m);
-        break;
-      case 'select':
-        setState(() => _selectingId = m['id'] as int?);
         break;
       case 'report':
         await _reportMessage(text);
@@ -5099,17 +5078,23 @@ class _ChatScreenState extends State<_ChatScreen> {
                       final m = _messages[i];
                       // The server marks each message as ours or theirs; it no longer sends
                       // the other person's address with every line.
+                      final mine = m['mine'] == true;
+                      final isVoice =
+                          (m['audio_url'] ?? '').toString().isNotEmpty;
                       return MessageBubble(
                         key: ValueKey(m['id'] ?? i),
                         message: m,
                         peerKey: widget.other['identity_key']?.toString(),
-                        selecting: _selectingId != null &&
-                            _selectingId == m['id'],
                         onReply: () => setState(() => _replyingTo = m),
                         onLike: () => _toggleLike(m),
                         onMenu: () => _messageActions(m),
-                        onExitSelection: () =>
-                            setState(() => _selectingId = null),
+                        // Reporting yourself means nothing, and a voice note
+                        // has no text to quote as evidence — the
+                        // profile-level report covers that.
+                        onReport: (mine || isVoice)
+                            ? null
+                            : () => _reportMessage(
+                                (m['text'] ?? '').toString()),
                       );
                     },
                   ),

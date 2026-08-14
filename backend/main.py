@@ -7561,6 +7561,25 @@ def connect_notifications_seen(email: str, db: Session = Depends(get_db)):
     db.commit()
     return {"status": "ok"}
 
+@app.delete("/api/connect/notifications/{email}/{notif_id}")
+def connect_notification_dismiss(email: str, notif_id: int,
+                                 db: Session = Depends(get_db)):
+    """Remove one notification.
+
+    Scoped by user_email as well as id, so an id alone cannot delete someone
+    else's — the middleware proves who the caller is, and this makes sure the
+    row they are deleting is actually theirs.
+
+    Idempotent on purpose: a swipe that is retried after a dropped connection
+    should not come back as an error the second time.
+    """
+    removed = (db.query(ConnectNotification)
+               .filter(ConnectNotification.id == notif_id,
+                       ConnectNotification.user_email == email)
+               .delete(synchronize_session=False))
+    db.commit()
+    return {"status": "ok", "cleared": removed}
+
 @app.delete("/api/connect/notifications/{email}")
 def connect_notifications_clear(email: str, db: Session = Depends(get_db)):
     """Clear the list on purpose — the only thing that removes a pinned notice.

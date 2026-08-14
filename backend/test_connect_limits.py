@@ -641,3 +641,48 @@ def test_an_outsider_cannot_like_into_a_conversation():
                                  main.MessageLikeSchema(email="c@x.com"),
                                  _AuthedRequest("c@x.com"), db)
     assert exc.value.status_code == 403
+
+
+def test_one_notification_can_be_dismissed_without_touching_the_rest():
+    db = _notif_db()
+    keep = _add_notif(db, type="match")
+    drop = _add_notif(db, type="message")
+    pin = _add_notif(db, type="admin", pinned=True)
+
+    keep_id, drop_id, pin_id = keep.id, drop.id, pin.id
+    assert main.connect_notification_dismiss(
+        "n@x.com", drop_id, db)["cleared"] == 1
+    left = {n["id"] for n in _visible(db)}
+    assert left == {keep_id, pin_id}
+    # A pinned team notice is dismissible one at a time too — being exempt
+    # from the clock is not the same as being impossible to get rid of.
+    assert main.connect_notification_dismiss(
+        "n@x.com", pin_id, db)["cleared"] == 1
+    assert {n["id"] for n in _visible(db)} == {keep_id}
+
+
+def test_dismissing_the_same_notification_twice_is_not_an_error():
+    """A swipe retried after a dropped connection must not fail the second
+    time — the row is already gone, which is the outcome that was wanted."""
+    db = _notif_db()
+    # Read the id BEFORE deleting: the ORM object is expired afterwards and
+    # touching it raises ObjectDeletedError.
+    nid = _add_notif(db).id
+    assert main.connect_notification_dismiss("n@x.com", nid, db)["cleared"] == 1
+    assert main.connect_notification_dismiss("n@x.com", nid, db)["cleared"] == 0
+
+
+def test_an_id_alone_cannot_delete_someone_elses_notification():
+    db = _notif_db()
+    _user(db, "other@x.com", "O")
+    theirs = main.ConnectNotification(
+        user_email="other@x.com", type="message", payload='{"text":"hi"}',
+        created_at=main._now_str(), seen=False)
+    db.add(theirs)
+    db.commit()
+    # The middleware proves who is calling; this proves the row is theirs.
+    theirs_id = theirs.id
+    assert main.connect_notification_dismiss(
+        "n@x.com", theirs_id, db)["cleared"] == 0
+    assert db.query(main.ConnectNotification).filter(
+        main.ConnectNotification.id == theirs_id).count() == 1

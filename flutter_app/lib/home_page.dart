@@ -687,6 +687,33 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
     Navigator.of(context).maybePop();
   }
 
+  /// What shows behind a notification as it is swiped away.
+  Widget _dismissBackdrop(Alignment align) => Container(
+        margin: const EdgeInsets.only(bottom: 8),
+        padding: const EdgeInsets.symmetric(horizontal: 18),
+        alignment: align,
+        decoration: BoxDecoration(
+          color: GoYo.danger.withValues(alpha: 0.12),
+          borderRadius: BorderRadius.circular(14),
+        ),
+        child: Icon(Icons.delete_sweep_rounded, size: 19, color: GoYo.danger),
+      );
+
+  /// Remove one notification server-side after it has been swiped away.
+  ///
+  /// Deliberately quiet: the row has already gone from the list, and an error
+  /// message about a notification the person has just dismissed is noise about
+  /// something they no longer care about. The next fetch reconciles.
+  Future<void> _dismissNotification(Map<String, dynamic> n) async {
+    final id = n['id'];
+    if (id == null || _userEmail == null || _userEmail!.isEmpty) return;
+    try {
+      await http.delete(Uri.parse(
+          '${ApiConfig.baseUrl}/api/connect/notifications/'
+          '${Uri.encodeComponent(_userEmail!)}/$id'));
+    } catch (_) {}
+  }
+
   /// Clear the list by hand. The only thing that removes a pinned team notice,
   /// and the reason those can safely outlive the one-hour grace period.
   Future<void> _clearAllNotifications() async {
@@ -720,7 +747,11 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
       isScrollControlled: true,
       shape: const RoundedRectangleBorder(
           borderRadius: BorderRadius.vertical(top: Radius.circular(24))),
-      builder: (ctx) => SafeArea(
+      // StatefulBuilder because a modal sheet does not rebuild when the page
+      // behind it calls setState — without it, swiping a notification away
+      // would delete the row and leave it on screen.
+      builder: (ctx) => StatefulBuilder(
+        builder: (ctx, setSheetState) => SafeArea(
         child: Padding(
           padding: const EdgeInsets.fromLTRB(20, 16, 20, 20),
           child: Column(
@@ -783,7 +814,26 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
                     shrinkWrap: true,
                     children: [
                       if (_appUpdate != null)
-                        Container(
+                        Dismissible(
+                          key: ValueKey('update-${_appUpdate!['id']}'),
+                          direction: DismissDirection.horizontal,
+                          background:
+                              _dismissBackdrop(Alignment.centerLeft),
+                          secondaryBackground:
+                              _dismissBackdrop(Alignment.centerRight),
+                          // Remembered per device rather than deleted: the
+                          // notice is app config, not a row belonging to
+                          // anyone, so dismissing it means "not again on this
+                          // phone".
+                          onDismissed: (_) async {
+                            final id = _appUpdate!['id'];
+                            setSheetState(() => _appUpdate = null);
+                            setState(() {});
+                            final prefs =
+                                await SharedPreferences.getInstance();
+                            await prefs.setString('dismissed_update_id', id);
+                          },
+                          child: Container(
                           margin: const EdgeInsets.only(bottom: 8),
                           padding: const EdgeInsets.all(12),
                           decoration: BoxDecoration(
@@ -827,6 +877,7 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
                             ],
                           ),
                         ),
+                        ),
                       ..._notifications.map((n) {
                         final (icon, color, title, body) =
                             _describeNotification(n);
@@ -835,7 +886,25 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
                         // they should not look like a message that vanished
                         // on its own an hour later.
                         final pinned = n['pinned'] == true;
-                        return GestureDetector(
+                        return Dismissible(
+                          // Keyed by the server id so the right row animates
+                          // out; a list index would dismiss whichever
+                          // notification happened to slide into that slot.
+                          key: ValueKey(n['id'] ?? identityHashCode(n)),
+                          direction: DismissDirection.horizontal,
+                          background: _dismissBackdrop(Alignment.centerLeft),
+                          secondaryBackground:
+                              _dismissBackdrop(Alignment.centerRight),
+                          onDismissed: (_) {
+                            // Off the list first, then tell the server. The
+                            // row is already gone visually and re-adding it on
+                            // a network blip would be worse than leaving it
+                            // deleted — the next refresh reconciles either way.
+                            setSheetState(() => _notifications.remove(n));
+                            setState(() {});
+                            _dismissNotification(n);
+                          },
+                          child: GestureDetector(
                           onTap: () => _openNotification(n),
                           child: Container(
                           margin: const EdgeInsets.only(bottom: 8),
@@ -908,6 +977,7 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
                             ],
                           ),
                         ),
+                        ),
                         );
                       }),
                     ],
@@ -915,6 +985,7 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
                 ),
             ],
           ),
+        ),
         ),
       ),
     );

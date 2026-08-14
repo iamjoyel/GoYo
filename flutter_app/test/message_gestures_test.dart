@@ -28,22 +28,20 @@ void main() {
   Future<void> pump(
     WidgetTester tester,
     Map<String, dynamic> m, {
-    bool selecting = false,
     VoidCallback? onReply,
     VoidCallback? onLike,
     VoidCallback? onMenu,
-    VoidCallback? onExit,
+    VoidCallback? onReport,
   }) async {
     await tester.pumpWidget(MaterialApp(
       home: Scaffold(
         body: MessageBubble(
           message: m,
           peerKey: null,
-          selecting: selecting,
           onReply: onReply ?? () {},
           onLike: onLike ?? () {},
           onMenu: onMenu ?? () {},
-          onExitSelection: onExit ?? () {},
+          onReport: onReport,
         ),
       ),
     ));
@@ -96,51 +94,70 @@ void main() {
       expect(likes, 1);
     });
 
-    testWidgets('long-press opens the menu, and does not also like',
+    testWidgets('long-press on text selects rather than raising a sheet',
         (tester) async {
       var menus = 0, likes = 0;
       await pump(tester, msg(), onMenu: () => menus++, onLike: () => likes++);
+      await tester.longPress(find.text('see you at six'));
+      await tester.pumpAndSettle();
+      // The sheet belongs to voice notes now. On text the SelectableText owns
+      // the gesture, so selection and the toolbar arrive together.
+      expect(menus, 0);
+      expect(likes, 0);
+      expect(find.text('Reply'), findsOneWidget,
+          reason: 'app actions must sit in the selection toolbar');
+      expect(find.text('Copy'), findsOneWidget,
+          reason: 'the platform buttons must still be there');
+    });
+
+    testWidgets('long-press on a voice note raises the sheet instead',
+        (tester) async {
+      var menus = 0;
+      await pump(tester, msg(audioUrl: '/uploads/voice/x.bin', text: ''),
+          onMenu: () => menus++);
       await tester.longPress(find.byType(MessageBubble));
       await tester.pumpAndSettle();
-      expect(menus, 1);
-      expect(likes, 0);
+      expect(menus, 1, reason: 'no text there to select, so a sheet it is');
     });
   });
 
-  group('selection mode', () {
-    testWidgets('renders selectable text and gives up its gestures',
+  group('the selection toolbar', () {
+    testWidgets('Report appears only when it is allowed', (tester) async {
+      await pump(tester, msg(), onReport: () {});
+      await tester.longPress(find.text('see you at six'));
+      await tester.pumpAndSettle();
+      expect(find.text('Report'), findsOneWidget);
+
+      // Your own message: nothing to report, so the button is not offered.
+      await pump(tester, msg(mine: true));
+      await tester.longPress(find.text('see you at six'));
+      await tester.pumpAndSettle();
+      expect(find.text('Report'), findsNothing);
+    });
+
+    testWidgets('Reply from the toolbar fires reply', (tester) async {
+      var replies = 0;
+      await pump(tester, msg(), onReply: () => replies++);
+      await tester.longPress(find.text('see you at six'));
+      await tester.pumpAndSettle();
+      await tester.tap(find.text('Reply'));
+      await tester.pumpAndSettle();
+      expect(replies, 1);
+    });
+
+    testWidgets('the like button says what it will do', (tester) async {
+      await pump(tester, msg(likes: 1, likedByMe: true));
+      await tester.longPress(find.text('see you at six'));
+      await tester.pumpAndSettle();
+      expect(find.text('Unlike'), findsOneWidget);
+      expect(find.text('Like'), findsNothing);
+    });
+
+    testWidgets('text is selectable without any button being tapped first',
         (tester) async {
-      var replies = 0, menus = 0;
-      await pump(tester, msg(),
-          selecting: true, onReply: () => replies++, onMenu: () => menus++);
-      expect(find.byType(SelectableText), findsOneWidget);
-
-      // A drag here has to move selection handles, so the bubble must not
-      // steal it to swipe — and a long-press must extend the selection
-      // rather than reopen the menu underneath it.
-      //
-      // warnIfMissed is off because missing is the expected outcome: there is
-      // no GestureDetector to hit in this mode. The assertions still
-      // discriminate — were one present, the drag would land and reply.
-      await tester.drag(find.byType(MessageBubble), const Offset(80, 0),
-          warnIfMissed: false);
-      await tester.longPress(find.byType(MessageBubble), warnIfMissed: false);
-      await tester.pumpAndSettle();
-      expect(replies, 0);
-      expect(menus, 0);
-    });
-
-    testWidgets('offers a way back out', (tester) async {
-      var exits = 0;
-      await pump(tester, msg(), selecting: true, onExit: () => exits++);
-      await tester.tap(find.text('Done selecting'));
-      await tester.pumpAndSettle();
-      expect(exits, 1);
-    });
-
-    testWidgets('normal bubbles are not selectable', (tester) async {
       await pump(tester, msg());
-      expect(find.byType(SelectableText), findsNothing);
+      expect(find.byType(SelectableText), findsOneWidget,
+          reason: 'there is no mode to enter — it is always selectable');
     });
   });
 

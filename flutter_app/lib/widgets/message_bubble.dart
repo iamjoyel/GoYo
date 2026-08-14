@@ -219,37 +219,41 @@ class _VoiceBubbleState extends State<VoiceBubble> {
 // Message bubble — swipe to reply, double-tap to like, long-press for the menu
 // ═══════════════════════════════════════════════════════════════════════════
 
-/// One message, with the three gestures a chat is expected to have.
-///
-/// They are kept from fighting each other by design rather than by luck:
+/// One message, with the gestures a chat is expected to have.
 ///
 ///  * **Horizontal drag** slides the bubble toward a reply arrow and fires
 ///    once past a threshold. A drag, not a fling, so a slow deliberate swipe
 ///    works as well as a flick.
 ///  * **Double-tap** likes.
-///  * **Long-press** opens the menu.
-///
-/// While [selecting] is set, the bubble gives its gestures up entirely: a
-/// horizontal drag has to move the selection handles, not the bubble, and a
-/// long-press has to extend the selection rather than reopen the menu.
+///  * **Long-press on the text** selects the word under the finger AND raises
+///    the menu, in one gesture — the selection handles and the actions arrive
+///    together, so copying part of a message costs nothing extra. This
+///    replaced a two-step "long-press, then tap Select text": the extra tap
+///    bought nothing, because the platform's own toolbar already had room for
+///    Reply and Report alongside Copy.
+///  * **Long-press on a voice note** raises the same actions as a sheet,
+///    since there is no text there to select.
 class MessageBubble extends StatefulWidget {
   final Map<String, dynamic> message;
   final String? peerKey;
-  final bool selecting;
   final VoidCallback onReply;
   final VoidCallback onLike;
+
+  /// Raised for a voice note, which has no text to hang a toolbar off.
   final VoidCallback onMenu;
-  final VoidCallback onExitSelection;
+
+  /// Reporting is offered inside the selection toolbar; null hides it, which
+  /// is how "you cannot report your own message" is expressed.
+  final VoidCallback? onReport;
 
   const MessageBubble({
     super.key,
     required this.message,
     required this.peerKey,
-    required this.selecting,
     required this.onReply,
     required this.onLike,
     required this.onMenu,
-    required this.onExitSelection,
+    this.onReport,
   });
 
   @override
@@ -340,11 +344,7 @@ class _MessageBubbleState extends State<MessageBubble>
           bottomLeft: Radius.circular(mine ? 16 : 4),
           bottomRight: Radius.circular(mine ? 4 : 16),
         ),
-        border: mine
-            ? null
-            : Border.all(
-                color: widget.selecting ? GoYo.teal : GoYo.line,
-                width: widget.selecting ? 1.4 : 1),
+        border: mine ? null : Border.all(color: GoYo.line),
       ),
       child: Column(
         crossAxisAlignment: CrossAxisAlignment.end,
@@ -358,18 +358,16 @@ class _MessageBubbleState extends State<MessageBubble>
               peerKey: widget.peerKey,
               mine: mine,
             )
-          else if (widget.selecting)
-            // The point of Select text: real handles and the platform's own
-            // copy toolbar, so part of a message can be taken rather than all
-            // of it.
+          else
+            // Always selectable. Long-pressing selects the word under the
+            // finger and raises the toolbar in the same gesture, and
+            // contextMenuBuilder puts this app's actions in that toolbar
+            // beside Copy — so there is no separate menu to open first.
             SelectableText(
               (m['text'] ?? '').toString(),
-              autofocus: true,
               style: TextStyle(fontSize: 13.5, height: 1.3, color: fg),
-            )
-          else
-            Text((m['text'] ?? '').toString(),
-                style: TextStyle(fontSize: 13.5, height: 1.3, color: fg)),
+              contextMenuBuilder: _toolbar,
+            ),
           const SizedBox(height: 2),
           Row(
             mainAxisSize: MainAxisSize.min,
@@ -398,33 +396,11 @@ class _MessageBubbleState extends State<MessageBubble>
       ),
     );
 
-    if (widget.selecting) {
-      return Align(
-        alignment: mine ? Alignment.centerRight : Alignment.centerLeft,
-        child: Column(
-          crossAxisAlignment:
-              mine ? CrossAxisAlignment.end : CrossAxisAlignment.start,
-          children: [
-            body,
-            Padding(
-              padding: const EdgeInsets.only(bottom: 4),
-              child: TextButton(
-                onPressed: widget.onExitSelection,
-                style: TextButton.styleFrom(
-                    minimumSize: const Size(0, 28),
-                    padding: const EdgeInsets.symmetric(horizontal: 8),
-                    tapTargetSize: MaterialTapTargetSize.shrinkWrap),
-                child: Text('Done selecting',
-                    style: TextStyle(fontSize: 11.5, color: GoYo.tealDark)),
-              ),
-            ),
-          ],
-        ),
-      );
-    }
-
     return GestureDetector(
-      onLongPress: widget.onMenu,
+      // Only a voice note needs a long-press here. On a text message the
+      // SelectableText inside owns that gesture — taking it at this level
+      // would stop selection ever starting.
+      onLongPress: isVoice ? widget.onMenu : null,
       onDoubleTap: widget.onLike,
       onHorizontalDragUpdate: _onDragUpdate,
       onHorizontalDragEnd: _onDragEnd,
@@ -451,6 +427,46 @@ class _MessageBubbleState extends State<MessageBubble>
           ),
         ],
       ),
+    );
+  }
+
+  /// The selection toolbar: the platform's own buttons, plus this app's.
+  ///
+  /// Reusing the real toolbar rather than drawing a bespoke sheet is what
+  /// makes one long-press do both jobs. Copy, Select all and Share arrive
+  /// already wired to the selection, positioned by the platform and worded in
+  /// the device's language; Reply and Report are appended to them.
+  Widget _toolbar(BuildContext context, EditableTextState state) {
+    final items = <ContextMenuButtonItem>[
+      ...state.contextMenuButtonItems,
+      ContextMenuButtonItem(
+        label: 'Reply',
+        onPressed: () {
+          // Drop the selection first, or the handles stay up over a bubble
+          // the user has finished with.
+          state.hideToolbar();
+          widget.onReply();
+        },
+      ),
+      ContextMenuButtonItem(
+        label: widget.message['liked_by_me'] == true ? 'Unlike' : 'Like',
+        onPressed: () {
+          state.hideToolbar();
+          widget.onLike();
+        },
+      ),
+      if (widget.onReport != null)
+        ContextMenuButtonItem(
+          label: 'Report',
+          onPressed: () {
+            state.hideToolbar();
+            widget.onReport!();
+          },
+        ),
+    ];
+    return AdaptiveTextSelectionToolbar.buttonItems(
+      anchors: state.contextMenuAnchors,
+      buttonItems: items,
     );
   }
 
