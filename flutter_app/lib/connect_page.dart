@@ -1776,6 +1776,20 @@ class _DiscoverViewState extends State<_DiscoverView> {
 
   /// Left = pass (next user), right = connect; star is a priority like that
   /// also surfaces you at the top of their deck.
+  /// When the current card came to the top — the basis for dwell_ms.
+  ///
+  /// Sent with every swipe so the server can tell a considered decision from
+  /// one made before the profile could possibly have been read. It is a
+  /// duration, not an identity: no timestamp leaves the device.
+  DateTime _cardShownAt = DateTime.now();
+
+  int _dwellMs() {
+    final ms = DateTime.now().difference(_cardShownAt).inMilliseconds;
+    // A card can be rebuilt without the person having looked away; clamp so a
+    // stale clock cannot report an absurd think-time.
+    return ms.clamp(0, 120000);
+  }
+
   Future<void> _resolve(String action) async {
     final target = _top;
     if (target == null || _resolving) return;
@@ -1792,8 +1806,10 @@ class _DiscoverViewState extends State<_DiscoverView> {
         headers: {'Content-Type': 'application/json'},
         body: jsonEncode({
           'swiper_email': widget.email,
-          'target_email': target['email'],
+          'target_id': target['id'],
           'action': action,
+          'source': 'deck',
+          'dwell_ms': _dwellMs(),
         }),
       );
       if (res.statusCode == 200) {
@@ -1806,6 +1822,7 @@ class _DiscoverViewState extends State<_DiscoverView> {
     setState(() {
       if (action == 'pass') _passedHistory.add(target);
       _index++;
+      _cardShownAt = DateTime.now();
       _drag = Offset.zero;
       _fling = 0;
       _flingAction = '';
@@ -1832,7 +1849,7 @@ class _DiscoverViewState extends State<_DiscoverView> {
         headers: {'Content-Type': 'application/json'},
         body: jsonEncode({
           'swiper_email': widget.email,
-          'target_email': last['email'],
+          'target_id': last['id'],
         }),
       );
       if (!mounted) return;
@@ -1944,7 +1961,7 @@ class _DiscoverViewState extends State<_DiscoverView> {
                                 },
                                 body: jsonEncode({
                                   'sender_email': widget.email,
-                                  'target_email': target['email'],
+                                  'target_id': target['id'],
                                   'text': controller.text.trim(),
                                 }),
                               );
@@ -2094,7 +2111,7 @@ class _DiscoverViewState extends State<_DiscoverView> {
         headers: {'Content-Type': 'application/json'},
         body: jsonEncode({
           'blocker_email': widget.email,
-          'blocked_email': target['email'],
+          'blocked_id': target['id'],
         }),
       );
       if (res.statusCode != 200) {
@@ -2110,6 +2127,7 @@ class _DiscoverViewState extends State<_DiscoverView> {
     // Blocked profiles never come back, so move on without a "pass" swipe.
     setState(() {
       _index++;
+      _cardShownAt = DateTime.now();
       _drag = Offset.zero;
     });
   }
@@ -2177,7 +2195,7 @@ class _DiscoverViewState extends State<_DiscoverView> {
         headers: {'Content-Type': 'application/json'},
         body: jsonEncode({
           'reporter_email': widget.email,
-          'reported_email': target['email'],
+          'reported_id': target['id'],
           'reason': reason,
         }),
       );
@@ -2188,6 +2206,7 @@ class _DiscoverViewState extends State<_DiscoverView> {
     // Reported profiles never reappear; skip past without a "pass" swipe.
     setState(() {
       _index++;
+      _cardShownAt = DateTime.now();
       _drag = Offset.zero;
     });
   }
@@ -2199,11 +2218,17 @@ class _DiscoverViewState extends State<_DiscoverView> {
 
   /// Like a specific traveller (used by the Nearby list). Returns true if it
   /// produced a mutual match (a celebration is shown in that case).
-  Future<bool> _likeEmail(String targetEmail) async {
+  Future<bool> _likeProfile(Map<String, dynamic> p,
+      {String source = 'deck'}) async {
     // One implementation, shared with the search results — see
     // ConnectService.like, so a like cannot behave differently depending on
     // which screen sent it.
-    final r = await ConnectService.like(widget.email, targetEmail);
+    final r = await ConnectService.like(
+        widget.email, (p['id'] ?? '').toString(), source: source);
+    if (r != null && r['limited'] == true) {
+      _showSnack(r['detail'].toString());
+      return false;
+    }
     if (r != null && r['matched'] == true) {
       _showLocalMatch(Map<String, dynamic>.from(r['other'] ?? {}));
       return true;
@@ -2368,7 +2393,7 @@ class _DiscoverViewState extends State<_DiscoverView> {
                                 onTap: () async {
                                   final nm = name;
                                   final matched =
-                                      await _likeEmail(p['email']);
+                                      await _likeProfile(p, source: 'nearby');
                                   if (!ctx.mounted) return;
                                   setSheet(() => people.removeAt(i));
                                   if (!matched) {
@@ -3647,7 +3672,7 @@ class _ChatsViewState extends State<_ChatsView> {
             headers: {'Content-Type': 'application/json'},
             body: jsonEncode({
               'swiper_email': widget.email,
-              'target_email': sender['email'],
+              'target_id': sender['id'],
               'action': action,
             }),
           );

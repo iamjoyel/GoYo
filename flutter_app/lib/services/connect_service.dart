@@ -42,8 +42,17 @@ class ConnectService {
   /// swipe deck and the search results — and a "like" that behaves differently
   /// depending on where it was tapped would be a bug waiting to happen.
   /// `{'matched': true, 'other': {...}}` means it was mutual.
+  /// [source] is 'deck', 'nearby' or 'search' — each has its own daily budget,
+  /// and [dwellMs] is how long the profile was on screen before the decision.
+  ///
+  /// Returns `{limited: true, detail: ...}` when the daily budget is spent, so
+  /// the caller can say so rather than showing a generic failure.
   static Future<Map<String, dynamic>?> like(
-      String swiperEmail, String targetEmail) async {
+    String swiperEmail,
+    String targetId, {
+    String source = 'deck',
+    int? dwellMs,
+  }) async {
     try {
       final res = await http.post(
         Uri.parse('${ApiConfig.baseUrl}/api/connect/swipe'),
@@ -53,12 +62,21 @@ class ConnectService {
         },
         body: jsonEncode({
           'swiper_email': swiperEmail,
-          'target_email': targetEmail,
+          'target_id': targetId,
           'action': 'like',
+          'source': source,
+          'dwell_ms': ?dwellMs,
         }),
       ).timeout(const Duration(seconds: 20));
       if (res.statusCode == 200) {
         return Map<String, dynamic>.from(jsonDecode(res.body));
+      }
+      if (res.statusCode == 429) {
+        String detail = 'You have reached today\'s limit.';
+        try {
+          detail = (jsonDecode(res.body)['detail'] ?? detail).toString();
+        } catch (_) {}
+        return {'limited': true, 'detail': detail};
       }
     } catch (_) {}
     return null;

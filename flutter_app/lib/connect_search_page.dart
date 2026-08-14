@@ -35,6 +35,16 @@ class _ConnectSearchPageState extends State<ConnectSearchPage> {
   final Set<String> _connecting = {};
   final Set<String> _connected = {};
 
+  /// When the current results were rendered — the basis for dwell_ms.
+  ///
+  /// For search the meaningful measure is how long the person looked before
+  /// connecting, so the clock restarts with each new result set and again
+  /// whenever a profile is opened.
+  DateTime _shownAt = DateTime.now();
+
+  int _dwellMs() =>
+      DateTime.now().difference(_shownAt).inMilliseconds.clamp(0, 120000);
+
   @override
   void dispose() {
     _debounce?.cancel();
@@ -75,6 +85,7 @@ class _ConnectSearchPageState extends State<ConnectSearchPage> {
         final list =
             (data['profiles'] as List).cast<Map<String, dynamic>>();
         setState(() {
+          _shownAt = DateTime.now();
           _results = list;
           _message = list.isEmpty
               ? 'No traveller found with that username.'
@@ -198,23 +209,28 @@ class _ConnectSearchPageState extends State<ConnectSearchPage> {
   /// outcome: it says "Request sent" for a one-way like and only claims a
   /// match when the server says it was mutual.
   Future<void> _connect(Map<String, dynamic> p) async {
-    final target = (p['email'] ?? '').toString();
+    final target = (p['id'] ?? '').toString();
     if (target.isEmpty || _connecting.contains(target)) return;
     setState(() => _connecting.add(target));
-    final result = await ConnectService.like(widget.email, target);
+    final result = await ConnectService.like(widget.email, target,
+        source: 'search', dwellMs: _dwellMs());
     if (!mounted) return;
+    final limited = result != null && result['limited'] == true;
     setState(() {
       _connecting.remove(target);
-      if (result != null) _connected.add(target);
+      // A refused request was never sent, so it must not look sent.
+      if (result != null && !limited) _connected.add(target);
     });
     final name = (p['display_name'] ?? 'They').toString();
     ScaffoldMessenger.of(context).showSnackBar(SnackBar(
       content: Text(
         result == null
             ? "Couldn't send that. Please try again."
-            : result['matched'] == true
-                ? "You're connected with $name — say hello from Chats."
-                : 'Request sent. You will match if $name connects back.',
+            : limited
+                ? result['detail'].toString()
+                : result['matched'] == true
+                    ? "You're connected with $name — say hello from Chats."
+                    : 'Request sent. You will match if $name connects back.',
       ),
     ));
   }
@@ -223,7 +239,8 @@ class _ConnectSearchPageState extends State<ConnectSearchPage> {
   /// that one needs a match and returns 403 for a stranger, which is exactly
   /// who a search result is.
   void _openProfile(Map<String, dynamic> p) {
-    final target = (p['email'] ?? '').toString();
+    _shownAt = DateTime.now();
+    final target = (p['id'] ?? '').toString();
     final connected = _connected.contains(target) || p['already_swiped'] == true;
     Navigator.push(
       context,
@@ -281,7 +298,7 @@ class _ConnectSearchPageState extends State<ConnectSearchPage> {
         ?.toString();
     final age = p['age'];
     final home = (p['home_name'] ?? '').toString();
-    final target = (p['email'] ?? '').toString();
+    final target = (p['id'] ?? '').toString();
     final busy = _connecting.contains(target);
     // "already_swiped" covers a like sent in a previous session; _connected
     // covers one sent in this one.

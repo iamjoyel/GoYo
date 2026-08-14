@@ -2082,6 +2082,49 @@ def get_analytics(db: Session = Depends(get_db)):
             MeshReport.status == "Pending").count(),
     }
 
+    # ── Swiping behaviour (last 7 days) ──
+    # Two people can send the same number of likes and mean completely
+    # different things by them. These are the signals that tell them apart:
+    # how much of the deck someone likes, and whether the profile was on
+    # screen long enough to have been read. Reported, not acted on — a fast
+    # swiper is not necessarily abusive, and auto-penalising on this would
+    # quietly punish decisive people.
+    # Swipe timestamps are written by _now_str() as "YYYY-MM-DD HH:MM:SS", not
+    # ISO — comparing against an ISO string would sort wrong at the boundary
+    # (a space sorts before "T") and quietly drop the most recent day.
+    swipe_cutoff = (now - timedelta(days=7)).strftime("%Y-%m-%d %H:%M:%S")
+    recent_swipes = (db.query(SwipeAction)
+                     .filter(SwipeAction.created_at >= swipe_cutoff).all())
+    by_user: dict = {}
+    for sw in recent_swipes:
+        u = by_user.setdefault(sw.swiper_email,
+                               {"likes": 0, "passes": 0, "dwells": []})
+        if sw.action in ("like", "star"):
+            u["likes"] += 1
+        else:
+            u["passes"] += 1
+        if sw.dwell_ms:
+            u["dwells"].append(sw.dwell_ms)
+    behaviour = []
+    for email, u in by_user.items():
+        total = u["likes"] + u["passes"]
+        if total < 5:
+            continue          # too little to say anything about
+        dwells = sorted(u["dwells"])
+        median = dwells[len(dwells) // 2] if dwells else None
+        like_rate = round(100.0 * u["likes"] / total)
+        behaviour.append({
+            "user": email,
+            "swipes": total,
+            "like_rate": like_rate,
+            "median_dwell_ms": median,
+            # Likes almost everything, almost instantly: the shape of someone
+            # working through the deck rather than looking at it.
+            "indiscriminate": like_rate >= 90 and median is not None
+                              and median < CONSIDERED_DWELL_MS,
+        })
+    behaviour.sort(key=lambda b: (not b["indiscriminate"], -b["swipes"]))
+
     # ── Client-side health (real devices, last 7 days, release builds only) ──
     week_ago = (now - timedelta(days=7)).isoformat()
     tq = (db.query(TelemetryEvent)
@@ -2181,6 +2224,7 @@ def get_analytics(db: Session = Depends(get_db)):
         "places_by_category": places_by_category,
         "devices": devices,
         "connect": connect,
+        "behaviour": behaviour,
         "issues": issues,
         "performance": perf,
         "client": client,
@@ -5367,6 +5411,14 @@ class ConnectProfile(Base):
     show_drugs = Column(Boolean, default=True)
     user_id = Column(Integer, ForeignKey("users.id"), unique=True)
     user = relationship("User", back_populates="connect_profile")
+    # Opaque handle used by clients instead of the email address.
+    #
+    # Discovery hands out profiles in bulk — a deck, a nearby list, a username
+    # search — and every one of those responses used to carry the person's real
+    # email, which made harvesting addresses a matter of scrolling. The email
+    # stays the internal key (it is what every swipe, match and block row is
+    # written against); this is what leaves the server.
+    public_id = Column(String, unique=True, index=True, nullable=True)
 
 
 class SwipeAction(Base):
@@ -5374,8 +5426,17 @@ class SwipeAction(Base):
     id = Column(Integer, primary_key=True, index=True)
     swiper_email = Column(String, index=True)
     target_email = Column(String, index=True)
-    action = Column(String)          # like | pass
-    created_at = Column(String)
+    action = Column(String)          # like | pass | star
+    created_at = Column(String, index=True)
+    # Where the swipe came from — the deck, a username search, or the nearby
+    # list. Kept because the limits differ: a search like is aimed at a
+    # specific person and is scarcer than a deck swipe.
+    source = Column(String, default="deck", index=True)
+    # How long the profile was on screen before the decision, in milliseconds.
+    # This is what separates "read the profile, then liked" from "liked
+    # everything as fast as the thumb moves"; it is a behavioural signal, not
+    # a limit in itself.
+    dwell_ms = Column(Integer, nullable=True)
     __table_args__ = (UniqueConstraint('swiper_email', 'target_email', name='_swipe_pair_uc'),)
 
 class ConnectMatch(Base):
@@ -5507,6 +5568,11 @@ with engine.connect() as _conn:
         "ALTER TABLE users ADD COLUMN gender VARCHAR",
         "UPDATE users SET dob = (SELECT dob FROM connect_profiles WHERE connect_profiles.user_email = users.email) WHERE dob IS NULL",
         "UPDATE users SET gender = (SELECT gender FROM connect_profiles WHERE connect_profiles.user_email = users.email) WHERE gender IS NULL",
+        # Connect profiles gained an opaque public id, and swipes gained the
+        # source + dwell columns behind the daily like limits.
+        "ALTER TABLE connect_profiles ADD COLUMN public_id VARCHAR",
+        "ALTER TABLE connect_swipes ADD COLUMN source VARCHAR DEFAULT 'deck'",
+        "ALTER TABLE connect_swipes ADD COLUMN dwell_ms INTEGER",
         # Email codes gained a purpose ("admin" sign-in vs "signup" confirmation).
         "ALTER TABLE login_codes ADD COLUMN purpose VARCHAR DEFAULT 'admin'",
         "UPDATE login_codes SET purpose = 'admin' WHERE purpose IS NULL",
@@ -5687,6 +5753,18 @@ def _calculate_age(dob_str: str) -> int:
     except Exception:
         return 0
 
+def _discovery_profile(db: Session, p: "ConnectProfile") -> dict:
+    """A profile as handed to Discover, Nearby and search.
+
+    Identical to the normal public view minus the email address. These three
+    endpoints return strangers in bulk, so leaving the address in made
+    collecting them a matter of scrolling; everything the client needs to act
+    (swipe, intro, report, block) now goes through the opaque handle instead.
+    """
+    entry = _public_profile(db, p, for_discover=True)
+    entry.pop("email", None)
+    return entry
+
 def _public_profile(db: Session, p: "ConnectProfile", for_discover: bool = False, is_owner: bool = False):
     """Public view — trust score and shadowban state are moderation-internal
     and must never leak. The dp is the account picture from the profile page
@@ -5720,6 +5798,10 @@ def _public_profile(db: Session, p: "ConnectProfile", for_discover: bool = False
     drugs_val = p.drugs or "Prefer not to say" if (is_owner or s_drugs) else "Prefer not to say"
 
     return {
+        # The handle clients act with. `email` is still included below for the
+        # owner's own record and for builds that predate handles, but discovery
+        # responses drop it — see the caller.
+        "id": _public_id_for(db, p),
         "email": p.user_email,
         "first_name": first,
         "display_name": first,
@@ -5754,6 +5836,67 @@ def _public_profile(db: Session, p: "ConnectProfile", for_discover: bool = False
         "show_smoking": s_smoke,
         "show_drugs": s_drugs,
     }
+
+# ── Opaque profile handles ───────────────────────────────────────────────────
+def _public_id_for(db: Session, p: "ConnectProfile") -> str:
+    """This profile's public handle, minting one on first use.
+
+    Generated lazily rather than in a migration so existing rows pick one up
+    the first time they are served, with no backfill pass to get wrong.
+    """
+    if not p.public_id:
+        p.public_id = secrets.token_urlsafe(16)
+        db.commit()
+    return p.public_id
+
+def _email_for_public_id(db: Session, public_id: str) -> Optional[str]:
+    """Resolve a public handle back to the internal key. None if unknown."""
+    pid = sanitize_text(public_id or "").strip()
+    if not pid:
+        return None
+    p = (db.query(ConnectProfile)
+         .filter(ConnectProfile.public_id == pid).first())
+    return p.user_email if p else None
+
+def _resolve_subject(db: Session, public_id: Optional[str],
+                     legacy_email: Optional[str], label: str = "traveller") -> str:
+    """Accept either the new handle or the old raw email.
+
+    Installed builds still send an email they were given before handles
+    existed, and breaking Connect for everyone who has not updated would be a
+    worse outcome than a short overlap. New clients send `..._id`.
+    """
+    if public_id:
+        email = _email_for_public_id(db, public_id)
+        if not email:
+            raise HTTPException(status_code=404, detail=f"No such {label}")
+        return email
+    if legacy_email:
+        return legacy_email.strip().lower()
+    raise HTTPException(status_code=400, detail=f"No {label} given")
+
+# ── Daily like limits ────────────────────────────────────────────────────────
+# Two separate budgets, because the two actions mean different things. A deck
+# swipe is a quick yes/no on whoever comes up; a search like is aimed at a
+# specific person you went looking for, which is the one worth rationing
+# hardest — it is also the one that scales into unsolicited contact.
+DAILY_LIKE_LIMIT = {"deck": 50, "nearby": 20, "search": 10}
+# Under this, a profile cannot plausibly have been read before deciding.
+CONSIDERED_DWELL_MS = 1500
+
+def _likes_today(db: Session, email: str, source: str) -> int:
+    today = datetime.now().strftime("%Y-%m-%d")
+    return (db.query(SwipeAction)
+            .filter(SwipeAction.swiper_email == email,
+                    SwipeAction.action.in_(("like", "star")),
+                    SwipeAction.source == source,
+                    SwipeAction.created_at.startswith(today))
+            .count())
+
+def _like_budget(db: Session, email: str, source: str) -> dict:
+    limit = DAILY_LIKE_LIMIT.get(source, DAILY_LIKE_LIMIT["deck"])
+    used = _likes_today(db, email, source)
+    return {"limit": limit, "used": used, "remaining": max(0, limit - used)}
 
 def _get_profile_or_404(db: Session, email: str) -> "ConnectProfile":
     p = db.query(ConnectProfile).filter(ConnectProfile.user_email == email).first()
@@ -6113,7 +6256,7 @@ def connect_discover(
         starred_you = c.user_email in starred_me
         if starred_you:
             score -= 100000  # priority star: always surfaces first
-        entry = _public_profile(db, c, for_discover=True)
+        entry = _discovery_profile(db, c)
         entry["distance_km"] = round(dist, 1)
         entry["shared_interests"] = shared
         entry["starred_you"] = starred_you
@@ -6159,7 +6302,7 @@ def connect_search(email: str, q: str, limit: int = 30,
         haystack = f"{username} {display}".lower()
         if term not in haystack:
             continue
-        entry = _public_profile(db, c, for_discover=True)
+        entry = _discovery_profile(db, c)
         entry["user_name"] = username
         # Someone already swiped on stays findable — you may be looking for a
         # person you passed — but the client can tell and not re-offer a like.
@@ -6217,7 +6360,7 @@ def connect_nearby(
         dist = calculate_haversine_km(lat, lon, c.home_lat, c.home_lon)
         if dist > radius_km:
             continue
-        entry = _public_profile(db, c, for_discover=True)
+        entry = _discovery_profile(db, c)
         entry["distance_km"] = round(dist, 1)
         out.append((dist, entry))
     out.sort(key=lambda t: t[0])
@@ -6284,8 +6427,11 @@ def connect_profile_details(email: str, viewer: str, db: Session = Depends(get_d
 # ── Swipe + mutual-opt-in matching ───────────────────────────────────────────
 class SwipeSchema(BaseModel):
     swiper_email: str
-    target_email: str
-    action: str  # like | pass
+    target_id: Optional[str] = None       # opaque handle (current clients)
+    target_email: Optional[str] = None    # legacy, pre-handle builds
+    action: str  # like | pass | star
+    source: str = "deck"                  # deck | nearby | search
+    dwell_ms: Optional[int] = None        # time the profile was on screen
 
 @app.post("/api/connect/swipe")
 async def connect_swipe(data: SwipeSchema, request: Request,
@@ -6295,53 +6441,72 @@ async def connect_swipe(data: SwipeSchema, request: Request,
     # the swiper to the top of the target's discovery deck.
     if data.action not in ("like", "pass", "star"):
         raise HTTPException(status_code=400, detail="action must be 'like', 'pass' or 'star'")
-    if data.swiper_email == data.target_email:
+    target_email = _resolve_subject(db, data.target_id, data.target_email)
+    source = data.source if data.source in DAILY_LIKE_LIMIT else "deck"
+    if data.swiper_email == target_email:
         raise HTTPException(status_code=400, detail="Cannot swipe on yourself")
+
+    # Passing costs nothing — the budget is on saying yes, which is what
+    # reaches another person. Checked before anything is written so a refused
+    # like leaves no trace and can be retried tomorrow.
+    if data.action in ("like", "star"):
+        budget = _like_budget(db, data.swiper_email, source)
+        if budget["remaining"] <= 0:
+            raise HTTPException(
+                status_code=429,
+                detail=("You have used today's "
+                        f"{budget['limit']} "
+                        + ("search connects" if source == "search" else "likes")
+                        + ". More tomorrow — it keeps Connect feeling human."))
     swiper = _get_profile_or_404(db, data.swiper_email)
-    target = _get_profile_or_404(db, data.target_email)
+    target = _get_profile_or_404(db, target_email)
     # Discover already omits blocked travellers, but this endpoint can be
     # called directly — without this, a block could still be turned into a
     # match.
-    if data.target_email in _blocked_emails(db, data.swiper_email):
+    if target_email in _blocked_emails(db, data.swiper_email):
         raise HTTPException(status_code=403,
                             detail="This traveller is unavailable")
 
     swipe = (
         db.query(SwipeAction)
         .filter(SwipeAction.swiper_email == data.swiper_email,
-                SwipeAction.target_email == data.target_email)
+                SwipeAction.target_email == target_email)
         .first()
     )
     if swipe:
         swipe.action = data.action
         swipe.created_at = _now_str()
+        swipe.source = source
+        swipe.dwell_ms = data.dwell_ms
     else:
-        db.add(SwipeAction(swiper_email=data.swiper_email, target_email=data.target_email,
-                           action=data.action, created_at=_now_str()))
+        db.add(SwipeAction(swiper_email=data.swiper_email, target_email=target_email,
+                           action=data.action, created_at=_now_str(),
+                           source=source, dwell_ms=data.dwell_ms))
     db.commit()
 
+    budget = _like_budget(db, data.swiper_email, source)
     if data.action == "pass":
-        return {"matched": False}
+        return {"matched": False, "budget": budget}
 
     reciprocal = (
         db.query(SwipeAction)
-        .filter(SwipeAction.swiper_email == data.target_email,
+        .filter(SwipeAction.swiper_email == target_email,
                 SwipeAction.target_email == data.swiper_email,
                 SwipeAction.action.in_(["like", "star"]))
         .first()
     )
     # Shadowbanned accounts keep swiping normally but silently never match.
     if not reciprocal or swiper.shadowbanned or target.shadowbanned:
-        return {"matched": False}
+        return {"matched": False, "budget": budget}
 
-    a, b = sorted([data.swiper_email, data.target_email])
+    a, b = sorted([data.swiper_email, target_email])
     match = db.query(ConnectMatch).filter(ConnectMatch.user_a == a, ConnectMatch.user_b == b).first()
     if not match:
         match = ConnectMatch(user_a=a, user_b=b, created_at=_now_str())
         db.add(match)
         db.commit()
         db.refresh(match)
-        for who, other in ((data.swiper_email, target), (data.target_email, swiper)):
+        for who, other in ((data.swiper_email, target), (target_email, swiper)):
             payload = pyjson.dumps({
                 "match_id": match.id,
                 "other": _public_profile(db, other),
@@ -6349,18 +6514,20 @@ async def connect_swipe(data: SwipeSchema, request: Request,
             db.add(ConnectNotification(user_email=who, type="match",
                                        payload=payload, created_at=_now_str()))
         db.commit()
-        for who, other in ((data.swiper_email, target), (data.target_email, swiper)):
+        for who, other in ((data.swiper_email, target), (target_email, swiper)):
             await _connect_ws.send(who, {
                 "type": "match",
                 "match_id": match.id,
                 "other": _public_profile(db, other),
             })
 
-    return {"matched": True, "match_id": match.id, "other": _public_profile(db, target)}
+    return {"matched": True, "match_id": match.id,
+            "other": _public_profile(db, target), "budget": budget}
 
 class SwipeUndoSchema(BaseModel):
     swiper_email: str
-    target_email: str
+    target_id: Optional[str] = None
+    target_email: Optional[str] = None
 
 @app.post("/api/connect/swipe/undo")
 def connect_swipe_undo(data: SwipeUndoSchema, request: Request,
@@ -6368,10 +6535,11 @@ def connect_swipe_undo(data: SwipeUndoSchema, request: Request,
     """Take back a pass so the profile shows up in Discover again. Only
     passes can be undone — likes/stars may already have produced a match."""
     require_self(request, data.swiper_email)
+    target_email = _resolve_subject(db, data.target_id, target_email)
     swipe = (
         db.query(SwipeAction)
         .filter(SwipeAction.swiper_email == data.swiper_email,
-                SwipeAction.target_email == data.target_email,
+                SwipeAction.target_email == target_email,
                 SwipeAction.action == "pass")
         .first()
     )
@@ -6386,18 +6554,20 @@ MAX_INTRO_WORDS = 30
 
 class IntroSendSchema(BaseModel):
     sender_email: str
-    target_email: str
+    target_id: Optional[str] = None
+    target_email: Optional[str] = None
     text: str
 
 @app.post("/api/connect/intro")
 async def connect_send_intro(data: IntroSendSchema, request: Request,
                              db: Session = Depends(get_db)):
     require_self(request, data.sender_email)   # messaging AS someone else
-    if data.sender_email == data.target_email:
+    target_email = _resolve_subject(db, data.target_id, target_email)
+    if data.sender_email == target_email:
         raise HTTPException(status_code=400, detail="Cannot message yourself")
     sender = _get_profile_or_404(db, data.sender_email)
-    _get_profile_or_404(db, data.target_email)
-    if data.target_email in _blocked_emails(db, data.sender_email):
+    _get_profile_or_404(db, target_email)
+    if target_email in _blocked_emails(db, data.sender_email):
         raise HTTPException(status_code=403,
                             detail="You can't message this traveller")
 
@@ -6414,14 +6584,14 @@ async def connect_send_intro(data: IntroSendSchema, request: Request,
     existing = (
         db.query(IntroMessage)
         .filter(IntroMessage.sender_email == data.sender_email,
-                IntroMessage.target_email == data.target_email)
+                IntroMessage.target_email == target_email)
         .first()
     )
     if existing:
         raise HTTPException(status_code=400, detail="You already sent them an intro message")
 
     db.add(IntroMessage(sender_email=data.sender_email,
-                        target_email=data.target_email,
+                        target_email=target_email,
                         text=text, created_at=_now_str()))
     db.commit()
 
@@ -6430,14 +6600,14 @@ async def connect_send_intro(data: IntroSendSchema, request: Request,
     # goes out.
     if not sender.shadowbanned:
         db.add(ConnectNotification(
-            user_email=data.target_email, type="intro",
+            user_email=target_email, type="intro",
             payload=pyjson.dumps({"sender": data.sender_email, "text": text[:120]}),
             created_at=_now_str(),
         ))
         db.commit()
-        await _connect_ws.send(data.target_email, {
+        await _connect_ws.send(target_email, {
             "type": "intro",
-            "sender": _public_profile(db, sender, for_discover=True),
+            "sender": _discovery_profile(db, sender),
             "text": text,
         })
     return {"status": "sent"}
@@ -6467,7 +6637,7 @@ def connect_intros(email: str, db: Session = Depends(get_db)):
             "id": i.id,
             "text": i.text,
             "created_at": i.created_at,
-            "sender": _public_profile(db, sender, for_discover=True),
+            "sender": _discovery_profile(db, sender),
         })
         if not i.read:
             i.read = True
@@ -6610,12 +6780,14 @@ async def connect_chat_send(match_id: int, data: ChatSendSchema,
 # ── Reports & automated moderation ───────────────────────────────────────────
 class ReportSchema(BaseModel):
     reporter_email: str
-    reported_email: str
+    reported_id: Optional[str] = None
+    reported_email: Optional[str] = None
     reason: str
 
 class BlockSchema(BaseModel):
     blocker_email: str
-    blocked_email: str
+    blocked_id: Optional[str] = None
+    blocked_email: Optional[str] = None
 
 def _blocked_emails(db: Session, email: str) -> set:
     """Everyone invisible to `email` because of a block, in EITHER direction.
@@ -6639,8 +6811,9 @@ def connect_block(data: BlockSchema, request: Request,
     """Block a traveller: they disappear from your Discover and Nearby decks
     and from your matches, and neither of you can message the other."""
     require_self(request, data.blocker_email)
+    blocked_email_in = _resolve_subject(db, data.blocked_id, blocked_email_in)
     blocker = (data.blocker_email or "").strip().lower()
-    blocked = (data.blocked_email or "").strip().lower()
+    blocked = (blocked_email_in or "").strip().lower()
     if not blocked:
         raise HTTPException(status_code=400, detail="No one to block")
     if blocker == blocked:
@@ -6666,8 +6839,9 @@ def connect_unblock(data: BlockSchema, request: Request,
     """Undo a block you made. Only the blocker can lift it — being blocked is
     not something the blocked party gets to reverse."""
     require_self(request, data.blocker_email)
+    blocked_email_in = _resolve_subject(db, data.blocked_id, blocked_email_in)
     blocker = (data.blocker_email or "").strip().lower()
-    blocked = (data.blocked_email or "").strip().lower()
+    blocked = (blocked_email_in or "").strip().lower()
     (db.query(ConnectBlock)
        .filter(ConnectBlock.blocker_email == blocker,
                ConnectBlock.blocked_email == blocked).delete())
@@ -6701,22 +6875,23 @@ def connect_blocks(email: str, request: Request,
 def connect_report(data: ReportSchema, request: Request,
                    db: Session = Depends(get_db)):
     require_self(request, data.reporter_email)  # framing someone else
-    if data.reporter_email == data.reported_email:
+    reported_email = _resolve_subject(db, data.reported_id, reported_email)
+    if data.reporter_email == reported_email:
         raise HTTPException(status_code=400, detail="Cannot report yourself")
     _get_profile_or_404(db, data.reporter_email)
-    reported = _get_profile_or_404(db, data.reported_email)
+    reported = _get_profile_or_404(db, reported_email)
 
     existing = (
         db.query(ConnectReport)
         .filter(ConnectReport.reporter_email == data.reporter_email,
-                ConnectReport.reported_email == data.reported_email)
+                ConnectReport.reported_email == reported_email)
         .first()
     )
     if existing:
         return {"status": "received"}  # idempotent; no double penalty
 
     db.add(ConnectReport(reporter_email=data.reporter_email,
-                         reported_email=data.reported_email,
+                         reported_email=reported_email,
                          reason=data.reason.strip()[:500], created_at=_now_str()))
     db.commit()
     _apply_trust_penalty(db, reported, TRUST_REPORT_PENALTY)
