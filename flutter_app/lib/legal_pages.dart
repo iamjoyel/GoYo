@@ -50,6 +50,9 @@ class _LegalContent {
 
 // Shared metadata. Update these two lines whenever the policy changes.
 const String _kEffectiveDate = "July 28, 2026";
+// Bumped whenever the text materially changes — Section 14 promises
+// this date moves, so it is part of the policy, not decoration.
+const String _kLastUpdated = "August 14, 2026";
 const String _kContactEmail = "support@goyonders.com";
 const String _kPrivacyEmail = "privacy@goyonders.com";
 
@@ -119,7 +122,7 @@ class LegalDocumentPage extends StatelessWidget {
                       borderRadius: BorderRadius.circular(10),
                     ),
                     child: Text(
-                      "Effective $_kEffectiveDate  ·  Last updated $_kEffectiveDate",
+                      "Effective $_kEffectiveDate  ·  Last updated $_kLastUpdated",
                       style: TextStyle(
                         fontSize: 11.5,
                         fontWeight: FontWeight.w700,
@@ -274,7 +277,8 @@ const _LegalContent _privacyContent = _LegalContent(
       "Account and identity data: your email address, your password (which we store only in a securely hashed form and never in plain text), and your chosen username.",
       "Profile and personal details: your legal first and last name, date of birth, gender, phone number, and postal or mailing address, where you choose to add them.",
       "Profile photo and images: your profile picture, photos you upload when you check in to a place, and the photos you add to your Connect profile.",
-      "Connect (traveller matching) data: your display name, age, gender, a short bio, your interests, your \"home\" location and its label, and any content you exchange — including the messages you send in Connect chats and any reports you file about other users.",
+      "Connect (traveller matching) data: your display name, age, gender, a short bio, your interests, your \"home\" location and its label, and any content you exchange — including the messages you send in Connect chats and any reports you file about other users. Connect chats and voice notes are end-to-end encrypted: they are sealed on your device using a key that only you and the traveller you are chatting with hold, so we store and deliver them without being able to read or listen to them.",
+      "Voice notes: if you record a voice note in a Connect chat, we receive and store that recording. It is encrypted on your device before it is sent, so what we hold is an unreadable file that we cannot play back. We use your microphone only while you are holding the record button down, never in the background and never anywhere else in the app. Voice notes are deleted automatically 30 days after they are sent.",
       "Content you create: places or spots you add to the map (including their coordinates and descriptions), ratings and reviews, saved places, and itineraries you build.",
       "Communications: the contents of messages you send us when you request help or support, and information you submit in account-deletion requests (including any reason you provide).",
     ]),
@@ -288,6 +292,7 @@ const _LegalContent _privacyContent = _LegalContent(
       "Device and technical data: your device name and model, app version, operating system, and session/authentication tokens.",
       "Diagnostics: if you leave \"Share diagnostics\" switched on in Account settings, the app reports crashes (the error and a stack trace), how long it takes to start, and how long requests to our servers take, along with your app version, operating system and device model. These reports are sent only to GoYo — we use no third-party crash or analytics service. They are labelled with a random identifier created on your device, not with your name or email, so several reports about one fault can be recognised as the same problem; turning the setting off deletes that identifier. Addresses in the report are stripped of anything identifying before it leaves your device, and reports never include your location, your messages, your photos or what you searched for. We keep them for 90 days.",
       "Login and activity data: sign-in timestamps, the device used, usage of features, spots you complete, and your XP, levels, GoYo Coins and referral activity.",
+      "Connect activity signals: which travellers you like, pass or star, where in the app you did it (the swipe deck, a username search or the nearby list), and how long a profile was on screen before you decided. We use these to apply daily limits and to tell a considered decision from indiscriminate liking, which helps us find spam and harassment.",
       "Local storage: we store some data on your device (for example cached content, offline check-in queues, session tokens and your preferences) so the app works reliably and offline.",
     ]),
 
@@ -306,7 +311,7 @@ const _LegalContent _privacyContent = _LegalContent(
     _Section("3. How We Collect Your Information"),
     _P("We collect information in three main ways:"),
     _Bullets([
-      "Directly from you — when you register, edit your profile, add a place, upload a photo, build an itinerary, set up a Connect profile, send a Connect message, use the referral feature, contact support, or submit a deletion request.",
+      "Directly from you — when you register, edit your profile, add a place, upload a photo, build an itinerary, set up a Connect profile, send a Connect message, record a voice note, use the referral feature, contact support, or submit a deletion request.",
       "Automatically — through our servers and app, which record technical and log data such as your IP address, approximate location from your IP, device information, session tokens and usage, as described above.",
       "From third parties — such as Google or Apple when you choose to sign in with them, and our mapping providers when coordinates are converted into place names and routes.",
     ]),
@@ -332,7 +337,7 @@ const _LegalContent _privacyContent = _LegalContent(
     _P("We use trusted third parties to run the Service. They may process your data only on our instructions and to provide services to us:"),
     _Bullets([
       "Supabase — hosts our database, which stores your account and profile data.",
-      "Cloudflare R2 — stores the photos and images you upload.",
+      "Cloudflare R2 — stores the photos and images you upload, and the encrypted voice notes you send in Connect chats.",
       "Resend — sends our transactional emails, such as sign-in verification codes.",
       "Google and Apple — provide optional sign-in.",
       "OpenStreetMap / Nominatim — reverse-geocode coordinates into place names. Map data © OpenStreetMap contributors.",
@@ -359,6 +364,7 @@ const _LegalContent _privacyContent = _LegalContent(
 
     _Section("9. Data Retention"),
     _P("We keep your personal information for as long as your account is active and as long as needed to provide the Service. When you ask us to delete your account, your account is first deactivated and enters a 30-day window during which it can be restored by signing back in. Once that window closes, your personal data is permanently erased — including your profile, uploaded photos, Connect profile and conversations, saved places and itineraries, ratings, check-in history and sign-in records with their IP addresses. It is not archived, and we cannot recover it for you afterwards."),
+    _P("Voice notes in Connect chats are deleted automatically 30 days after they are sent, whether or not you close your account; deleting your account removes any that remain, along with the stored files themselves."),
     _P("We may retain a minimal record of a deleted account (such as the email and limited coin-integrity data) for up to 5 years to prevent fraud and abuse, protect the integrity of the coin system, and comply with legal obligations, after which the email is treated as new again. We also retain security logs, such as sign-in events, for a limited period to protect the Service. We keep backups for a limited time as part of routine operations."),
 
     _Section("10. Your Rights and Choices"),
@@ -375,7 +381,7 @@ const _LegalContent _privacyContent = _LegalContent(
     _P("If you are a California resident, you have rights under the CCPA/CPRA, including the right to know, delete, and correct your personal information, and the right to opt out of any \"sale\" or \"sharing\" of personal information (note that we do not sell your personal information). You will not be discriminated against for exercising your rights. To exercise any right, use the in-app tools or contact us at $_kPrivacyEmail. We may need to verify your identity before acting on your request."),
 
     _Section("11. Data Security"),
-    _P("We take reasonable technical and organisational measures to protect your information. These include storing passwords only in hashed form, encrypting all data in transit and blocking unencrypted connections outright, keeping any device passkey in your phone's secure keystore, sanitising and validating input to block malicious content, screening and re-encoding uploaded images, cryptographically sealing sensitive ledgers to detect tampering, restricting administrative access with authenticated sessions, and rate-limiting sign-in attempts. No method of transmission or storage is completely secure, so we cannot guarantee absolute security, but we work continually to protect your data."),
+    _P("We take reasonable technical and organisational measures to protect your information. These include storing passwords only in hashed form, encrypting all data in transit and blocking unencrypted connections outright, end-to-end encrypting Connect chats and voice notes so they cannot be read on our servers, requiring your fingerprint, face or device PIN before the key that opens them will be used, keeping any device passkey in your phone's secure keystore, sanitising and validating input to block malicious content, screening and re-encoding uploaded images, cryptographically sealing sensitive ledgers to detect tampering, restricting administrative access with authenticated sessions, and rate-limiting sign-in attempts. No method of transmission or storage is completely secure, so we cannot guarantee absolute security, but we work continually to protect your data."),
 
     _Section("12. International Data Transfers"),
     _P("GoYo and our service providers may store and process your information in countries other than the one in which you live, including countries whose data-protection laws differ from yours. Where required, we put appropriate safeguards in place for such transfers."),

@@ -1,5 +1,5 @@
 import PageLayout from './PageLayout.jsx'
-import { legalDocs, EFFECTIVE_DATE } from '../lib/legalContent.js'
+import { legalDocs, EFFECTIVE_DATE, LAST_UPDATED } from '../lib/legalContent.js'
 
 function Block({ block }) {
   switch (block.type) {
@@ -29,7 +29,7 @@ export default function LegalPage({ docId }) {
       <article className="prose">
         <h1>{content.title}</h1>
         <p className="legal-effective">
-          Effective {EFFECTIVE_DATE} · Last updated {EFFECTIVE_DATE}
+          Effective {EFFECTIVE_DATE} · Last updated {LAST_UPDATED}
         </p>
         <p className="prose-lead">{content.subtitle}</p>
         {content.blocks.map((b, i) => (
