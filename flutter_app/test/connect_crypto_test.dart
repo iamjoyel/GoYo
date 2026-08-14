@@ -241,4 +241,51 @@ void main() {
       expect(await ConnectCrypto.publicKey(), first);
     });
   });
+
+  group('a reinstall is explained, not left as a wall of failures', () {
+    // Wiping the app takes the marker with the seed, so identityLost() sees a
+    // brand-new account and says nothing is wrong. What gives it away is the
+    // server still holding the key the account published before.
+
+    test('a mismatch with the published key is remembered', () async {
+      SharedPreferences.setMockInitialValues({});
+      FlutterSecureStorage.setMockInitialValues({});
+      ConnectCrypto.lock();
+      await ConnectCrypto.bindAccount('ada@example.com');
+      await ConnectCrypto.unlock();
+
+      expect(await ConnectCrypto.historyUnreadable(), isFalse);
+      await ConnectCrypto.noteKeyMismatch();
+      expect(await ConnectCrypto.historyUnreadable(), isTrue);
+
+      // The key itself is healthy — this is not the lost-key case, and
+      // offering to mint a new one would imply a fix that does not exist.
+      expect(await ConnectCrypto.identityLost(), isFalse);
+    });
+
+    test('the notice can be acknowledged and stays gone', () async {
+      SharedPreferences.setMockInitialValues({});
+      FlutterSecureStorage.setMockInitialValues({});
+      ConnectCrypto.lock();
+      await ConnectCrypto.bindAccount('bob@example.com');
+      await ConnectCrypto.noteKeyMismatch();
+      await ConnectCrypto.clearHistoryNotice();
+      expect(await ConnectCrypto.historyUnreadable(), isFalse);
+    });
+
+    test('the notice is per account, not per phone', () async {
+      SharedPreferences.setMockInitialValues({});
+      FlutterSecureStorage.setMockInitialValues({});
+      ConnectCrypto.lock();
+      await ConnectCrypto.bindAccount('one@example.com');
+      await ConnectCrypto.noteKeyMismatch();
+
+      await ConnectCrypto.bindAccount('two@example.com');
+      expect(await ConnectCrypto.historyUnreadable(), isFalse,
+          reason: 'one account reinstalling says nothing about another');
+
+      await ConnectCrypto.bindAccount('one@example.com');
+      expect(await ConnectCrypto.historyUnreadable(), isTrue);
+    });
+  });
 }

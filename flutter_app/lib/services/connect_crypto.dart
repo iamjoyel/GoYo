@@ -247,6 +247,32 @@ class ConnectCrypto {
     }
   }
 
+  /// Record that this device's key differs from the one the account last
+  /// published — so the older messages cannot be opened here.
+  ///
+  /// This is the reinstall case, and [identityLost] cannot see it: wiping the
+  /// app takes the marker with the seed, so a fresh install looks exactly like
+  /// a brand-new account. What gives it away is the server, which still holds
+  /// the public key this account was using before. A mismatch there means
+  /// history exists that this phone has no way to read, and saying so is the
+  /// difference between an explanation and a column of "can't be read".
+  static Future<void> noteKeyMismatch() async {
+    final prefs = await SharedPreferences.getInstance();
+    await prefs.setBool('history_unreadable_$_seedKeyName', true);
+  }
+
+  /// True when older messages were sealed with a key this device does not have.
+  static Future<bool> historyUnreadable() async {
+    final prefs = await SharedPreferences.getInstance();
+    return prefs.getBool('history_unreadable_$_seedKeyName') ?? false;
+  }
+
+  /// Acknowledge the above — the explanation has been read, stop showing it.
+  static Future<void> clearHistoryNotice() async {
+    final prefs = await SharedPreferences.getInstance();
+    await prefs.remove('history_unreadable_$_seedKeyName');
+  }
+
   /// Throw the old identity away and start again. Destroys the ability to read
   /// existing messages, which is why nothing calls this automatically.
   static Future<void> resetIdentity() async {

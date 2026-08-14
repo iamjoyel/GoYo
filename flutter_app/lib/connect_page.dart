@@ -155,7 +155,12 @@ class _ConnectPageState extends State<ConnectPage> {
   Future<void> _publishIdentityKey() async {
     try {
       final key = await ConnectCrypto.publicKey();
-      if (_profile != null && _profile!['identity_key'] == key) return;
+      final published = (_profile?['identity_key'] ?? '').toString();
+      if (published == key) return;
+      // The account already had a DIFFERENT key: this phone is not the one
+      // that sealed the older messages — a reinstall, or a new device. Note it
+      // before overwriting, because publishing is what erases the evidence.
+      if (published.isNotEmpty) await ConnectCrypto.noteKeyMismatch();
       await http.put(
         Uri.parse('${ApiConfig.baseUrl}/api/connect/identity-key'),
         headers: {
@@ -4510,7 +4515,17 @@ class _ChatScreenState extends State<_ChatScreen> {
         // can say so plainly instead of stamping "can't be read" on each line
         // with no explanation and no way forward.
         final lost = await ConnectCrypto.identityLost();
-        if (mounted && lost != _keyLost) setState(() => _keyLost = lost);
+        // Two different ways to end up unable to read: the key was lost in
+        // place (keystore failure), or this is a different install than the
+        // one that wrote the messages. Both leave the same wall of
+        // undecryptable bubbles, so both get the same explanation.
+        final stale = lost || await ConnectCrypto.historyUnreadable();
+        if (mounted && (lost != _keyLost || stale != _historyStale)) {
+          setState(() {
+            _keyLost = lost;
+            _historyStale = stale;
+          });
+        }
         // Ask for the fingerprint only when there is actually something sealed
         // to open — an all-plaintext thread should not raise a prompt.
         if (list.any((m) => m is Map && m['encrypted'] == true)) {
@@ -4581,6 +4596,10 @@ class _ChatScreenState extends State<_ChatScreen> {
       if (mounted) setState(() => applyLocal(wasLiked));
     }
   }
+
+  /// True when older messages were sealed with a key this install lacks —
+  /// covers both a lost key and a reinstall.
+  bool _historyStale = false;
 
   /// True when this account's encryption identity is gone from the keystore.
   bool _keyLost = false;
@@ -4753,26 +4772,43 @@ class _ChatScreenState extends State<_ChatScreen> {
                 crossAxisAlignment: CrossAxisAlignment.start,
                 mainAxisSize: MainAxisSize.min,
                 children: [
-                  Text('This phone lost its encryption key',
+                  Text(
+                      _keyLost
+                          ? 'This phone lost its encryption key'
+                          : 'Older messages were sent to a different phone',
                       style: TextStyle(
                           fontSize: 12.5,
                           fontWeight: FontWeight.w800,
                           color: GoYo.ink)),
                   const SizedBox(height: 2),
                   Text(
-                      'Earlier messages were sealed with it and cannot be '
-                      'opened by anyone. Start a new key to keep chatting.',
+                      _keyLost
+                          ? 'Earlier messages were sealed with it and cannot '
+                              'be opened by anyone. Start a new key to keep '
+                              'chatting.'
+                          : 'Reinstalling creates a new key, and the old one '
+                              'stayed on the previous install. New messages '
+                              'are fine; the earlier ones cannot be opened '
+                              'here.',
                       style:
                           TextStyle(fontSize: 11.5, color: GoYo.textMuted)),
                 ],
               ),
             ),
             TextButton(
-              onPressed: _resetEncryptionKey,
+              // A reinstall does not need a new key — it already has a working
+              // one. Offering "New key" there would imply the situation is
+              // fixable when the only honest answer is that it is not.
+              onPressed: _keyLost
+                  ? _resetEncryptionKey
+                  : () async {
+                      await ConnectCrypto.clearHistoryNotice();
+                      if (mounted) setState(() => _historyStale = false);
+                    },
               style: TextButton.styleFrom(
                   minimumSize: const Size(0, 32),
                   padding: const EdgeInsets.symmetric(horizontal: 10)),
-              child: Text('New key',
+              child: Text(_keyLost ? 'New key' : 'Got it',
                   style: TextStyle(
                       fontSize: 12,
                       fontWeight: FontWeight.w700,
@@ -4815,8 +4851,12 @@ class _ChatScreenState extends State<_ChatScreen> {
         },
         body: jsonEncode({'email': widget.email, 'identity_key': key}),
       );
+      await ConnectCrypto.clearHistoryNotice();
       if (!mounted) return;
-      setState(() => _keyLost = false);
+      setState(() {
+        _keyLost = false;
+        _historyStale = false;
+      });
       ScaffoldMessenger.of(context).showSnackBar(const SnackBar(
           content: Text('New encryption key created.')));
     } catch (e) {
@@ -5361,7 +5401,7 @@ class _ChatScreenState extends State<_ChatScreen> {
                     },
                   ),
           ),
-          if (_keyLost) _keyLostBanner(),
+          if (_historyStale) _keyLostBanner(),
           if (_replyingTo != null) _replyBar(),
           if (_recording)
             Container(

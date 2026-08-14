@@ -7100,7 +7100,11 @@ def connect_matches(email: str, db: Session = Depends(get_db)):
                          else last.text),
                 "voice": bool(last.audio_url),
                 "deleted": bool(last.deleted_at),
-                "encrypted": bool(last.encrypted) and not last.audio_url,
+                # A withdrawn message carries no ciphertext, so leaving this
+                # true would send the client off to decrypt an empty string
+                # and print "can't be read" where it should say "deleted".
+                "encrypted": bool(last.encrypted) and not last.audio_url
+                             and not last.deleted_at,
                 "mine": last.sender_email == email,
                 "created_at": last.created_at,
             } if last else None,
