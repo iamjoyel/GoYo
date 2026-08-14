@@ -260,6 +260,11 @@ class _MainScreenState extends State<MainScreen> {
         HomePage(
           onExploreTap: () => setState(() => _selectedIndex = 1),
           onOpenItinerary: () => setState(() => _showItinerary = true),
+          // Tapping a chat notification has to leave the Home tab; the
+          // destination it wants is published via AppRouting and picked up by
+          // whichever page owns it.
+          onOpenConnect: () => setState(() => _selectedIndex = 2),
+          onOpenProfile: () => setState(() => _selectedIndex = 3),
         ),
         // Non-const so theme toggles rebuild the tab with the new palette.
         ExplorePage(),

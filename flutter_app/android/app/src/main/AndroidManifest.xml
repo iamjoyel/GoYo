@@ -5,6 +5,10 @@
     <!-- Offline Nearby Chat: Bluetooth LE discovery + advertising (Android 12+),
          with legacy fallbacks for Android 11 and below. neverForLocation means
          we don't use Bluetooth to derive physical location. -->
+    <!-- Voice notes in Connect chats. Recording only ever starts from a
+         deliberate press-and-hold on the mic button; nothing listens in the
+         background, which is why there is no FOREGROUND_SERVICE_MICROPHONE. -->
+    <uses-permission android:name="android.permission.RECORD_AUDIO" />
     <uses-permission android:name="android.permission.BLUETOOTH_SCAN" android:usesPermissionFlags="neverForLocation" />
     <uses-permission android:name="android.permission.BLUETOOTH_ADVERTISE" />
     <uses-permission android:name="android.permission.BLUETOOTH_CONNECT" />

@@ -66,6 +66,11 @@ dependencies:
   permission_handler: ^12.0.0
   cryptography: ^2.7.0
   battery_plus: ^6.0.0  # battery-aware power saving for the BLE mesh
+  # Voice notes in Connect chats. Recorded to a temp file, encrypted with the
+  # same X25519/ChaCha20 key as the text, uploaded as an opaque blob, and
+  # played back from a decrypted temp file that is deleted afterwards.
+  record: ^6.1.1
+  just_audio: ^0.9.46
 
 dev_dependencies:
   flutter_test:

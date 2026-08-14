@@ -14,8 +14,12 @@ import 'app_theme.dart';
 import 'connect_search_page.dart';
 import 'nearby_mesh_page.dart';
 import 'services/auth_service.dart';
+import 'package:flutter/services.dart';
 import 'services/connect_crypto.dart';
 import 'services/message_filter.dart';
+import 'services/app_routing.dart';
+import 'services/voice_note_service.dart';
+import 'package:just_audio/just_audio.dart' show PlayerState;
 import 'services/connect_service.dart';
 import 'widgets/user_avatar.dart';
 
@@ -63,10 +67,62 @@ class _ConnectPageState extends State<ConnectPage> {
   void initState() {
     super.initState();
     _init();
+    AppRouting.openChatMatchId.addListener(_handleChatIntent);
+    AppRouting.openChatsList.addListener(_handleChatsListIntent);
+    // The tab may already have an intent waiting: the notification is tapped
+    // on Home, which switches to Connect, so by the time this runs the value
+    // is set. Without this the very first redirect of a session is dropped.
+    _handleChatIntent();
+    _handleChatsListIntent();
+  }
+
+  void _handleChatsListIntent() {
+    if (!AppRouting.openChatsList.value) return;
+    AppRouting.consumeChatsList();
+    if (mounted) setState(() => _subPage = 1);
+  }
+
+  Future<void> _handleChatIntent() async {
+    final matchId = AppRouting.openChatMatchId.value;
+    if (matchId == null) return;
+    AppRouting.consumeChat();
+    if (!mounted) return;
+    setState(() => _subPage = 1);
+    final email = _email;
+    if (email == null || email.isEmpty) return;
+    // Look the conversation up rather than trusting the notification payload:
+    // it may be hours old, and the chat needs the other person's current
+    // identity key or nothing in it will decrypt.
+    try {
+      final res = await http.get(Uri.parse(
+          '${ApiConfig.baseUrl}/api/connect/matches/${Uri.encodeComponent(email)}'));
+      if (res.statusCode != 200 || !mounted) return;
+      final matches = (jsonDecode(res.body)['matches'] as List);
+      final hit = matches.firstWhere(
+        (m) => m['match_id'] == matchId,
+        orElse: () => null,
+      );
+      if (hit == null || !mounted) return;
+      await Navigator.push(
+        context,
+        MaterialPageRoute(
+          builder: (_) => _ChatScreen(
+              email: email,
+              matchId: matchId,
+              other: Map<String, dynamic>.from(hit['other'])),
+        ),
+      );
+      _chatsKey.currentState?.refresh();
+    } catch (_) {
+      // A failed lookup still leaves them on the Chats list, which is the
+      // right place to be — better than a dead end or an error dialog.
+    }
   }
 
   @override
   void dispose() {
+    AppRouting.openChatMatchId.removeListener(_handleChatIntent);
+    AppRouting.openChatsList.removeListener(_handleChatsListIntent);
     _eventSub?.cancel();
     super.dispose();
   }
@@ -4345,8 +4401,14 @@ class _ChatScreenState extends State<_ChatScreen> {
   @override
   void dispose() {
     _sub?.cancel();
+    _recordTimer?.cancel();
     _input.dispose();
     _scroll.dispose();
+    // Leaving the conversation must not leave decrypted copies of voice notes
+    // sitting in the cache, and an abandoned recording must not survive at all.
+    VoiceNoteService.cancel();
+    VoicePlayer.stop();
+    VoiceNoteService.clearPlaybackCache();
     super.dispose();
   }
 
@@ -4452,6 +4514,165 @@ class _ChatScreenState extends State<_ChatScreen> {
         _scroll.jumpTo(_scroll.position.maxScrollExtent);
       }
     });
+  }
+
+  // ── Voice notes ────────────────────────────────────────────────────────
+  bool _recording = false;
+  int _recordSecs = 0;
+  Timer? _recordTimer;
+
+  Future<void> _startRecording() async {
+    if (_recording || _sending) return;
+    final peerKey = widget.other['identity_key']?.toString();
+    // No key, no voice note. A text message falls back to plaintext when the
+    // other side has no key yet; a recording of someone's voice does not get
+    // that fallback, so refuse rather than send it in the clear.
+    if (peerKey == null || peerKey.isEmpty) {
+      ScaffoldMessenger.of(context).showSnackBar(const SnackBar(
+          content: Text(
+              'Voice notes need both of you on the latest app version.')));
+      return;
+    }
+    if (!await ConnectCrypto.unlock(reason: 'Confirm it is you to record')) {
+      return;
+    }
+    if (!await VoiceNoteService.start()) {
+      if (!mounted) return;
+      ScaffoldMessenger.of(context).showSnackBar(const SnackBar(
+          content: Text('Microphone permission is needed to record.')));
+      return;
+    }
+    HapticFeedback.mediumImpact();
+    if (!mounted) return;
+    setState(() {
+      _recording = true;
+      _recordSecs = 0;
+    });
+    _recordTimer?.cancel();
+    _recordTimer = Timer.periodic(const Duration(seconds: 1), (t) {
+      if (!mounted) return;
+      setState(() => _recordSecs++);
+      // Stop at the cap ourselves rather than letting the server reject an
+      // upload the user already waited through.
+      if (_recordSecs >= VoiceNoteService.maxSeconds) {
+        _finishRecording(send: true);
+      }
+    });
+  }
+
+  Future<void> _finishRecording({required bool send}) async {
+    if (!_recording) return;
+    _recordTimer?.cancel();
+    final secs = _recordSecs;
+    setState(() {
+      _recording = false;
+      _recordSecs = 0;
+    });
+
+    // Under a second is almost always a mis-press, and sending it would just
+    // put a blip in the conversation neither person wanted.
+    if (!send || secs < 1) {
+      await VoiceNoteService.cancel();
+      return;
+    }
+
+    setState(() => _sending = true);
+    try {
+      final upload = await VoiceNoteService.stopAndUpload(
+        peerPublicKey: widget.other['identity_key'].toString(),
+        senderEmail: widget.email,
+        matchId: widget.matchId,
+        seconds: secs,
+      );
+      if (upload == null) {
+        if (mounted) {
+          ScaffoldMessenger.of(context).showSnackBar(const SnackBar(
+              content: Text("Voice note couldn't be sent.")));
+        }
+        return;
+      }
+      final res = await http.post(
+        Uri.parse(
+            '${ApiConfig.baseUrl}/api/connect/chat/${widget.matchId}/messages'),
+        headers: {'Content-Type': 'application/json'},
+        body: jsonEncode({
+          'sender_email': widget.email,
+          'text': '',
+          'encrypted': false,
+          'audio_url': upload.url,
+          'audio_secs': upload.seconds,
+        }),
+      );
+      if (res.statusCode == 200 && mounted) {
+        final sent = Map<String, dynamic>.from(jsonDecode(res.body));
+        sent['audio_url'] = upload.url;
+        sent['audio_secs'] = upload.seconds;
+        setState(() => _messages.add(sent));
+        _scrollToEnd();
+      }
+    } catch (e) {
+      if (mounted) {
+        ScaffoldMessenger.of(context)
+            .showSnackBar(SnackBar(content: Text('Send failed: $e')));
+      }
+    } finally {
+      if (mounted) setState(() => _sending = false);
+    }
+  }
+
+  /// What a long-press on a message offers.
+  ///
+  /// Copy is available on anything with words — including your own messages,
+  /// which is usually what people want to copy. Report is not offered on your
+  /// own, because reporting yourself means nothing, and not on a voice note,
+  /// because there is no text to quote as evidence; the profile-level report
+  /// covers that case.
+  Future<void> _messageActions(Map<String, dynamic> m) async {
+    final text = (m['text'] ?? '').toString();
+    final isVoice = (m['audio_url'] ?? '').toString().isNotEmpty;
+    final mine = m['mine'] == true;
+    final canCopy = !isVoice && text.isNotEmpty && m['undecryptable'] != true;
+    if (!canCopy && mine) return;
+
+    final choice = await showModalBottomSheet<String>(
+      context: context,
+      backgroundColor: GoYo.card,
+      shape: const RoundedRectangleBorder(
+          borderRadius: BorderRadius.vertical(top: Radius.circular(18))),
+      builder: (ctx) => SafeArea(
+        child: Column(
+          mainAxisSize: MainAxisSize.min,
+          children: [
+            const SizedBox(height: 8),
+            if (canCopy)
+              ListTile(
+                dense: true,
+                leading: const Icon(Icons.copy_rounded, size: 20),
+                title: const Text('Copy', style: TextStyle(fontSize: 14)),
+                onTap: () => Navigator.pop(ctx, 'copy'),
+              ),
+            if (!mine && !isVoice)
+              ListTile(
+                dense: true,
+                leading: Icon(Icons.flag_rounded, size: 20, color: GoYo.danger),
+                title: Text('Report message',
+                    style: TextStyle(fontSize: 14, color: GoYo.danger)),
+                onTap: () => Navigator.pop(ctx, 'report'),
+              ),
+            const SizedBox(height: 6),
+          ],
+        ),
+      ),
+    );
+    if (!mounted) return;
+    if (choice == 'copy') {
+      await Clipboard.setData(ClipboardData(text: text));
+      if (!mounted) return;
+      ScaffoldMessenger.of(context).showSnackBar(
+          const SnackBar(content: Text('Copied'), duration: Duration(seconds: 1)));
+    } else if (choice == 'report') {
+      await _reportMessage(text);
+    }
   }
 
   /// Report one message. [text] is the plaintext as it was displayed —
@@ -4700,12 +4921,11 @@ class _ChatScreenState extends State<_ChatScreen> {
                             ? Alignment.centerRight
                             : Alignment.centerLeft,
                         child: GestureDetector(
-                          // Long-press theirs to report it. Reporting your own
-                          // message would mean nothing, so only theirs respond.
-                          onLongPress: mine
-                              ? null
-                              : () => _reportMessage(
-                                  (m['text'] ?? '').toString()),
+                          // One long-press, one menu: copying and reporting are
+                          // both things people reach for on a message, and
+                          // binding either of them to the gesture alone would
+                          // make the other unreachable.
+                          onLongPress: () => _messageActions(m),
                           child: Container(
                           margin: const EdgeInsets.symmetric(vertical: 3),
                           padding: const EdgeInsets.symmetric(
@@ -4726,12 +4946,21 @@ class _ChatScreenState extends State<_ChatScreen> {
                           child: Column(
                             crossAxisAlignment: CrossAxisAlignment.end,
                             children: [
-                              Text(m['text'] ?? '',
-                                  style: TextStyle(
-                                      fontSize: 13.5,
-                                      height: 1.3,
-                                      color:
-                                          mine ? Colors.white : GoYo.ink)),
+                              if ((m['audio_url'] ?? '').toString().isNotEmpty)
+                                VoiceBubble(
+                                  audioUrl: m['audio_url'].toString(),
+                                  seconds: (m['audio_secs'] as int?) ?? 0,
+                                  peerKey: widget.other['identity_key']
+                                      ?.toString(),
+                                  mine: mine,
+                                )
+                              else
+                                Text(m['text'] ?? '',
+                                    style: TextStyle(
+                                        fontSize: 13.5,
+                                        height: 1.3,
+                                        color:
+                                            mine ? Colors.white : GoYo.ink)),
                               const SizedBox(height: 2),
                               Text(
                                 (m['created_at'] ?? '')
@@ -4753,6 +4982,27 @@ class _ChatScreenState extends State<_ChatScreen> {
                     },
                   ),
           ),
+          if (_recording)
+            Container(
+              width: double.infinity,
+              color: GoYo.danger.withValues(alpha: 0.12),
+              padding: const EdgeInsets.symmetric(horizontal: 18, vertical: 8),
+              child: Row(
+                children: [
+                  Icon(Icons.fiber_manual_record_rounded,
+                      size: 12, color: GoYo.danger),
+                  const SizedBox(width: 8),
+                  Text('Recording  ${_recordSecs}s',
+                      style: TextStyle(
+                          fontSize: 12.5,
+                          fontWeight: FontWeight.w700,
+                          color: GoYo.danger)),
+                  const Spacer(),
+                  Text('release to send · slide away to cancel',
+                      style: TextStyle(fontSize: 10.5, color: GoYo.textMuted)),
+                ],
+              ),
+            ),
           SafeArea(
             child: Container(
               padding: const EdgeInsets.fromLTRB(16, 8, 12, 12),
@@ -4778,28 +5028,57 @@ class _ChatScreenState extends State<_ChatScreen> {
                         contentPadding: const EdgeInsets.symmetric(
                             horizontal: 16, vertical: 10),
                       ),
+                      onChanged: (_) => setState(() {}),
                       onSubmitted: (_) => _send(),
                     ),
                   ),
                   const SizedBox(width: 8),
-                  GestureDetector(
-                    onTap: _send,
-                    child: Container(
-                      width: 42,
-                      height: 42,
-                      decoration: const BoxDecoration(
-                        color: GoYo.teal,
-                        shape: BoxShape.circle,
+                  // Mic while there is nothing typed, send once there is. Two
+                  // permanent buttons in a row this narrow leaves the text
+                  // field too cramped to read what you are writing.
+                  if (_input.text.trim().isEmpty && !_sending)
+                    GestureDetector(
+                      onLongPressStart: (_) => _startRecording(),
+                      onLongPressEnd: (_) => _finishRecording(send: true),
+                      onLongPressCancel: () => _finishRecording(send: false),
+                      onTap: () => ScaffoldMessenger.of(context).showSnackBar(
+                          const SnackBar(
+                              content: Text('Hold to record a voice note'),
+                              duration: Duration(seconds: 2))),
+                      child: Container(
+                        width: 42,
+                        height: 42,
+                        decoration: BoxDecoration(
+                          color: _recording ? GoYo.danger : GoYo.teal,
+                          shape: BoxShape.circle,
+                        ),
+                        child: Icon(
+                            _recording
+                                ? Icons.mic_rounded
+                                : Icons.mic_none_rounded,
+                            size: 20,
+                            color: _recording ? Colors.white : GoYo.navy),
                       ),
-                      child: _sending
-                          ? const Padding(
-                              padding: EdgeInsets.all(11),
-                              child: CircularProgressIndicator(
-                                  strokeWidth: 2, color: GoYo.navy))
-                          : Icon(Icons.send_rounded,
-                              size: 20, color: GoYo.navy),
+                    )
+                  else
+                    GestureDetector(
+                      onTap: _send,
+                      child: Container(
+                        width: 42,
+                        height: 42,
+                        decoration: const BoxDecoration(
+                          color: GoYo.teal,
+                          shape: BoxShape.circle,
+                        ),
+                        child: _sending
+                            ? const Padding(
+                                padding: EdgeInsets.all(11),
+                                child: CircularProgressIndicator(
+                                    strokeWidth: 2, color: GoYo.navy))
+                            : Icon(Icons.send_rounded,
+                                size: 20, color: GoYo.navy),
+                      ),
                     ),
-                  ),
                 ],
               ),
             ),
@@ -5199,3 +5478,160 @@ class _MatchProfilePageState extends State<_MatchProfilePage> {
       );
 }
 
+
+// ═══════════════════════════════════════════════════════════════════════════
+// Voice note bubble — fetch, decrypt, play
+// ═══════════════════════════════════════════════════════════════════════════
+
+/// A single voice note inside a chat bubble.
+///
+/// The clip is not fetched until it is played. Downloading every note on
+/// entering a conversation would burn mobile data on messages nobody opened,
+/// and decrypting them all would put readable audio on disk for no reason.
+class VoiceBubble extends StatefulWidget {
+  final String audioUrl;
+  final int seconds;
+  final String? peerKey;
+  final bool mine;
+
+  const VoiceBubble({
+    super.key,
+    required this.audioUrl,
+    required this.seconds,
+    required this.peerKey,
+    required this.mine,
+  });
+
+  @override
+  State<VoiceBubble> createState() => _VoiceBubbleState();
+}
+
+class _VoiceBubbleState extends State<VoiceBubble> {
+  bool _loading = false;
+  bool _failed = false;
+  StreamSubscription<PlayerState>? _stateSub;
+
+  @override
+  void initState() {
+    super.initState();
+    _stateSub = VoicePlayer.stateStream.listen((_) {
+      if (mounted) setState(() {});
+    });
+  }
+
+  @override
+  void dispose() {
+    _stateSub?.cancel();
+    super.dispose();
+  }
+
+  bool get _isMine => VoicePlayer.currentUrl == widget.audioUrl;
+  bool get _playing => _isMine && VoicePlayer.player.playing;
+
+  Future<void> _toggle() async {
+    if (_loading) return;
+    if (_playing) {
+      await VoicePlayer.player.pause();
+      if (mounted) setState(() {});
+      return;
+    }
+    setState(() {
+      _loading = true;
+      _failed = false;
+    });
+    // Unlock first: the clip is sealed with the same key as the text, so
+    // playing one is the same private-key operation as reading a message.
+    final ok = await ConnectCrypto.unlock(reason: 'Unlock to play this note');
+    final file = ok
+        ? await VoiceNoteService.fetchDecrypted(
+            audioUrl: widget.audioUrl, peerPublicKey: widget.peerKey)
+        : null;
+    if (!mounted) return;
+    if (file == null) {
+      setState(() {
+        _loading = false;
+        _failed = true;
+      });
+      return;
+    }
+    await VoicePlayer.play(widget.audioUrl, file);
+    if (mounted) setState(() => _loading = false);
+  }
+
+  String get _label {
+    final s = widget.seconds;
+    if (s <= 0) return 'Voice note';
+    return '0:${s.toString().padLeft(2, '0')}';
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final fg = widget.mine ? Colors.white : GoYo.ink;
+    final dim = widget.mine
+        ? Colors.white.withValues(alpha: 0.55)
+        : GoYo.textMuted;
+    return SizedBox(
+      width: 168,
+      child: Row(
+        mainAxisSize: MainAxisSize.min,
+        children: [
+          GestureDetector(
+            onTap: _toggle,
+            child: Container(
+              width: 32,
+              height: 32,
+              decoration: BoxDecoration(
+                color: widget.mine
+                    ? Colors.white.withValues(alpha: 0.18)
+                    : GoYo.teal.withValues(alpha: 0.22),
+                shape: BoxShape.circle,
+              ),
+              child: _loading
+                  ? Padding(
+                      padding: const EdgeInsets.all(8),
+                      child: CircularProgressIndicator(
+                          strokeWidth: 2, color: fg))
+                  : Icon(
+                      _failed
+                          ? Icons.lock_rounded
+                          : _playing
+                              ? Icons.pause_rounded
+                              : Icons.play_arrow_rounded,
+                      size: 19,
+                      color: fg),
+            ),
+          ),
+          const SizedBox(width: 9),
+          Expanded(
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              mainAxisSize: MainAxisSize.min,
+              children: [
+                // A real waveform would mean decoding audio we have not
+                // downloaded yet. This is honest decoration: it says "voice
+                // note" without pretending to describe the sound.
+                Row(
+                  children: List.generate(18, (i) {
+                    final h = 5.0 + ((i * 7) % 13);
+                    return Container(
+                      width: 2.5,
+                      height: h,
+                      margin: const EdgeInsets.only(right: 2.5),
+                      decoration: BoxDecoration(
+                        color: _playing ? fg : dim,
+                        borderRadius: BorderRadius.circular(2),
+                      ),
+                    );
+                  }),
+                ),
+                const SizedBox(height: 3),
+                Text(_failed ? "Can't be played here" : _label,
+                    style: TextStyle(fontSize: 10.5, color: dim)),
+              ],
+            ),
+          ),
+        ],
+      ),
+    );
+  }
+}

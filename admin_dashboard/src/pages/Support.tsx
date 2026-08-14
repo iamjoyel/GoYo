@@ -1,5 +1,5 @@
 import { useEffect, useMemo, useState } from 'react';
-import { MessageSquare, Send } from 'lucide-react';
+import { Megaphone, MessageSquare, Send } from 'lucide-react';
 import { api, errorMessage, type SupportThread } from '../api';
 import { useToast } from '../components/toast-context';
 
@@ -31,6 +31,34 @@ export default function Support() {
   const [reply, setReply] = useState('');
   const [loading, setLoading] = useState(true);
   const [sending, setSending] = useState(false);
+
+  // Broadcast notice — pinned in the app's notification centre until the
+  // traveller clears it, so it is the channel for things people must not miss.
+  const [noticeTitle, setNoticeTitle] = useState('');
+  const [noticeBody, setNoticeBody] = useState('');
+  const [noticeTo, setNoticeTo] = useState('');
+  const [noticeSending, setNoticeSending] = useState(false);
+
+  const sendNotice = async () => {
+    const title = noticeTitle.trim();
+    if (!title) return;
+    // This reaches every traveller at once and cannot be recalled, so it asks
+    // first — a broadcast sent by a slipped click has no undo.
+    const who = noticeTo.trim() ? noticeTo.trim() : 'EVERY traveller';
+    if (!window.confirm(`Send "${title}" to ${who}?`)) return;
+    setNoticeSending(true);
+    try {
+      const res = await api.sendNotice(title, noticeBody.trim(), noticeTo.trim());
+      toast.success(`Notice sent to ${res.recipients} traveller(s)`);
+      setNoticeTitle('');
+      setNoticeBody('');
+      setNoticeTo('');
+    } catch (err) {
+      toast.error(errorMessage(err, 'Could not send the notice'));
+    } finally {
+      setNoticeSending(false);
+    }
+  };
 
   const load = async () => {
     try {
@@ -93,6 +121,50 @@ export default function Support() {
             ? 'No questions waiting for a reply.'
             : `${waiting} conversation${waiting === 1 ? '' : 's'} waiting for a reply.`}
         </p>
+      </div>
+
+      <div className="panel" style={{ marginBottom: 16 }}>
+        <div className="panel-head">
+          <h2>
+            <Megaphone size={16} style={{ verticalAlign: -3, marginRight: 7 }} />
+            Send a notice
+          </h2>
+          <span style={{ fontSize: 12, color: 'var(--muted)' }}>
+            Stays pinned in the app until the traveller clears it
+          </span>
+        </div>
+        <div className="panel-body" style={{ display: 'grid', gap: 8 }}>
+          <input
+            value={noticeTitle}
+            onChange={e => setNoticeTitle(e.target.value)}
+            placeholder="Title — e.g. Scheduled maintenance on Sunday"
+            maxLength={120}
+            style={{ padding: 10, borderRadius: 8, fontSize: 13,
+                     border: '1px solid var(--border,#e5e7eb)' }}
+          />
+          <textarea
+            value={noticeBody}
+            onChange={e => setNoticeBody(e.target.value)}
+            placeholder="Details (optional)"
+            rows={2}
+            maxLength={600}
+            style={{ resize: 'vertical', padding: 10, borderRadius: 8, fontSize: 13,
+                     fontFamily: 'inherit', border: '1px solid var(--border,#e5e7eb)' }}
+          />
+          <div style={{ display: 'flex', gap: 8 }}>
+            <input
+              value={noticeTo}
+              onChange={e => setNoticeTo(e.target.value)}
+              placeholder="One traveller's email — leave blank to send to everyone"
+              style={{ flex: 1, padding: 10, borderRadius: 8, fontSize: 13,
+                       border: '1px solid var(--border,#e5e7eb)' }}
+            />
+            <button className="btn btn-primary" onClick={sendNotice}
+                    disabled={noticeSending || !noticeTitle.trim()}>
+              {noticeSending ? 'Sending…' : 'Send notice'}
+            </button>
+          </div>
+        </div>
       </div>
 
       {loading ? (

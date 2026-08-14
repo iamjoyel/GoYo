@@ -7,6 +7,7 @@ import 'dart:convert';
 import 'package:carousel_slider/carousel_slider.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 import 'api_config.dart';
+import 'services/app_routing.dart';
 import 'app_theme.dart';
 import 'coming_soon_page.dart';
 import 'models/itinerary_state.dart';
@@ -38,7 +39,14 @@ class HomePage extends StatefulWidget {
   /// Opens the itinerary overlay (used by the Upcoming Trip card).
   final VoidCallback? onOpenItinerary;
 
-  const HomePage({super.key, this.onExploreTap, this.onOpenItinerary});
+  /// Switch to the Connect tab — where a tapped chat notification leads.
+  final VoidCallback? onOpenConnect;
+
+  /// Switch to the Profile tab, for notices about a place someone submitted.
+  final VoidCallback? onOpenProfile;
+
+  const HomePage({super.key, this.onExploreTap, this.onOpenItinerary,
+      this.onOpenConnect, this.onOpenProfile});
 
   @override
   State<HomePage> createState() => _HomePageState();
@@ -63,8 +71,14 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
   String? _userEmail;
   List<Map<String, dynamic>> _notifications = [];
   Map<String, dynamic>? _appUpdate;
+  /// The badge counts what has NOT been looked at yet.
+  ///
+  /// The list itself keeps showing items for an hour after viewing, so
+  /// counting its length would leave a red dot on the bell long after the
+  /// person dealt with everything in it.
   int get _notifCount =>
-      _notifications.length + (_appUpdate != null ? 1 : 0);
+      _notifications.where((n) => n['seen'] != true).length +
+          (_appUpdate != null ? 1 : 0);
 
   @override
   void initState() {
@@ -130,7 +144,9 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
     } catch (_) {}
     if (mounted) {
       setState(() {
-        _notifications = [];
+        // Not cleared: viewing no longer deletes anything. The list is
+        // refetched on the next open, where the server decides what is still
+        // within its hour and what is pinned.
         _appUpdate = null;
       });
     }
@@ -611,6 +627,13 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
           'Intro message',
           payload['text']?.toString() ?? 'Someone said hi without connecting.',
         );
+      case 'admin':
+        return (
+          Icons.campaign_rounded,
+          GoYo.amber,
+          payload['title']?.toString() ?? 'A note from GoYo',
+          payload['body']?.toString() ?? '',
+        );
       case 'place_rejected':
         final place = payload['place_name']?.toString() ?? 'Your place';
         final reason = payload['reason']?.toString() ?? 'No reason provided.';
@@ -627,6 +650,61 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
           'Notification',
           '',
         );
+    }
+  }
+
+  /// Where a notification leads when tapped.
+  ///
+  /// A notification that announces something and then cannot take you to it
+  /// is just an interruption. Team notices are the exception: they are the
+  /// message, so there is nowhere else to go.
+  void _openNotification(Map<String, dynamic> n) {
+    final payload = n['payload'] is Map
+        ? Map<String, dynamic>.from(n['payload'])
+        : <String, dynamic>{};
+    switch (n['type']) {
+      case 'match':
+      case 'message':
+        final id = payload['match_id'];
+        if (id is int) {
+          AppRouting.goToChat(id);
+        } else {
+          AppRouting.goToChatsList();
+        }
+        widget.onOpenConnect?.call();
+        break;
+      case 'intro':
+        // Intros live in the Chats list; there is no conversation to open yet.
+        AppRouting.goToChatsList();
+        widget.onOpenConnect?.call();
+        break;
+      case 'place_rejected':
+        widget.onOpenProfile?.call();
+        break;
+      default:
+        return;   // team notices stay put
+    }
+    Navigator.of(context).maybePop();
+  }
+
+  /// Clear the list by hand. The only thing that removes a pinned team notice,
+  /// and the reason those can safely outlive the one-hour grace period.
+  Future<void> _clearAllNotifications() async {
+    final prefs = await SharedPreferences.getInstance();
+    if (_appUpdate != null) {
+      await prefs.setString('dismissed_update_id', _appUpdate!['id']);
+    }
+    if (_userEmail != null && _userEmail!.isNotEmpty) {
+      try {
+        await http.delete(Uri.parse(
+            '${ApiConfig.baseUrl}/api/connect/notifications/${Uri.encodeComponent(_userEmail!)}'));
+      } catch (_) {}
+    }
+    if (mounted) {
+      setState(() {
+        _notifications = [];
+        _appUpdate = null;
+      });
     }
   }
 
@@ -661,9 +739,21 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
                           color: GoYo.ink)),
                   const Spacer(),
                   if (hasAny)
-                    Text('cleared after viewing',
-                        style: TextStyle(
-                            fontSize: 10.5, color: GoYo.textMuted)),
+                    TextButton(
+                      style: TextButton.styleFrom(
+                          padding: const EdgeInsets.symmetric(horizontal: 8),
+                          minimumSize: const Size(0, 32),
+                          tapTargetSize: MaterialTapTargetSize.shrinkWrap),
+                      onPressed: () async {
+                        Navigator.pop(ctx);
+                        await _clearAllNotifications();
+                      },
+                      child: Text('Clear all',
+                          style: TextStyle(
+                              fontSize: 12,
+                              fontWeight: FontWeight.w700,
+                              color: GoYo.tealDark)),
+                    ),
                 ],
               ),
               const SizedBox(height: 10),
@@ -740,13 +830,25 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
                       ..._notifications.map((n) {
                         final (icon, color, title, body) =
                             _describeNotification(n);
-                        return Container(
+                        // Team notices are held apart on purpose: they stay
+                        // until cleared while everything else ages out, so
+                        // they should not look like a message that vanished
+                        // on its own an hour later.
+                        final pinned = n['pinned'] == true;
+                        return GestureDetector(
+                          onTap: () => _openNotification(n),
+                          child: Container(
                           margin: const EdgeInsets.only(bottom: 8),
                           padding: const EdgeInsets.all(12),
                           decoration: BoxDecoration(
-                            color: GoYo.bg,
+                            color: pinned
+                                ? GoYo.amber.withValues(alpha: 0.10)
+                                : GoYo.bg,
                             borderRadius: BorderRadius.circular(14),
-                            border: Border.all(color: GoYo.line),
+                            border: Border.all(
+                                color: pinned
+                                    ? GoYo.amber.withValues(alpha: 0.5)
+                                    : GoYo.line),
                           ),
                           child: Row(
                             crossAxisAlignment: CrossAxisAlignment.start,
@@ -768,6 +870,15 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
                                                       FontWeight.w800,
                                                   color: GoYo.ink)),
                                         ),
+                                        if (pinned)
+                                          Padding(
+                                            padding: const EdgeInsets.only(
+                                                right: 4),
+                                            child: Icon(
+                                                Icons.push_pin_rounded,
+                                                size: 11,
+                                                color: GoYo.amber),
+                                          ),
                                         Text(
                                             (n['created_at'] ?? '')
                                                 .toString()
@@ -796,6 +907,7 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
                               ),
                             ],
                           ),
+                        ),
                         );
                       }),
                     ],

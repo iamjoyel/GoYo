@@ -177,18 +177,30 @@ class ConnectCrypto {
   /// in the clear rather than dropping the message, because a chat that
   /// silently fails is worse than one a matched pair can still hold.
   static Future<String?> encrypt(String? peerPublicKeyB64, String text) async {
+    final sealed = await encryptBytes(peerPublicKeyB64, utf8.encode(text));
+    return sealed == null ? null : base64Encode(sealed);
+  }
+
+  /// Seal arbitrary bytes — a voice recording, in practice.
+  ///
+  /// Same key, same framing as [encrypt]; the difference is that the result
+  /// stays binary instead of being base64'd. Audio is large enough that the
+  /// 33% base64 tax would be paid in bucket storage and in the recipient's
+  /// mobile data, twice, for nothing.
+  static Future<Uint8List?> encryptBytes(
+      String? peerPublicKeyB64, List<int> data) async {
     if (peerPublicKeyB64 == null || peerPublicKeyB64.isEmpty) return null;
     try {
       final key = await _sharedKey(peerPublicKeyB64);
-      final box = await _cipher.encrypt(utf8.encode(text), secretKey: key);
-      // [nonceLen][nonce][macLen][mac][cipher], base64 for transport.
+      final box = await _cipher.encrypt(data, secretKey: key);
+      // [nonceLen][nonce][macLen][mac][cipher]
       final out = BytesBuilder()
         ..addByte(box.nonce.length)
         ..add(box.nonce)
         ..addByte(box.mac.bytes.length)
         ..add(box.mac.bytes)
         ..add(box.cipherText);
-      return base64Encode(out.toBytes());
+      return out.toBytes();
     } on ConnectLockedException {
       rethrow;   // null here would mean "send it in the clear instead"
     } catch (_) {
@@ -199,10 +211,21 @@ class ConnectCrypto {
   /// Open a sealed blob. Returns null if it cannot be read on this device —
   /// a different device wrote it, or the key has since been replaced.
   static Future<String?> decrypt(String? peerPublicKeyB64, String blob) async {
+    try {
+      final clear = await decryptBytes(peerPublicKeyB64, base64Decode(blob));
+      return clear == null ? null : utf8.decode(clear);
+    } catch (_) {
+      return null;   // not valid base64, or not valid UTF-8 underneath
+    }
+  }
+
+  /// Open a sealed byte blob. Null when this device cannot read it.
+  static Future<Uint8List?> decryptBytes(
+      String? peerPublicKeyB64, List<int> blob) async {
     if (peerPublicKeyB64 == null || peerPublicKeyB64.isEmpty) return null;
     try {
       final key = await _sharedKey(peerPublicKeyB64);
-      final bytes = base64Decode(blob);
+      final bytes = blob;
       var i = 0;
       final nLen = bytes[i++];
       final nonce = bytes.sublist(i, i + nLen);
@@ -214,7 +237,7 @@ class ConnectCrypto {
         SecretBox(bytes.sublist(i), nonce: nonce, mac: Mac(mac)),
         secretKey: key,
       );
-      return utf8.decode(clear);
+      return Uint8List.fromList(clear);
     } on ConnectLockedException {
       return null;   // shown as locked, not as a failed message
     } catch (_) {

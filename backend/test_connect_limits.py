@@ -231,3 +231,146 @@ def test_a_stranger_cannot_report_into_someone_elses_chat():
                                      message_text="x"),
             _AuthedRequest("c@x.com"), db)
     assert exc.value.status_code == 403
+
+
+# ── Notification lifetime ───────────────────────────────────────────────────
+# Viewing used to delete these outright. The contract now is: a viewed
+# notification lingers for an hour, a team notice stays until cleared by hand,
+# and "clear all" is the only thing that removes the latter.
+
+def _notif_db():
+    db = _fresh_db()
+    db.query(main.ConnectNotification).delete()
+    db.commit()
+    _user(db, "n@x.com", "N")
+    return db
+
+
+def _add_notif(db, **kw):
+    row = main.ConnectNotification(
+        user_email="n@x.com", type=kw.get("type", "message"),
+        payload='{"text": "hi"}', created_at=kw.get("created_at", main._now_str()),
+        seen=kw.get("seen", False), seen_at=kw.get("seen_at"),
+        pinned=kw.get("pinned", False))
+    db.add(row)
+    db.commit()
+    return row
+
+
+def _visible(db):
+    return main.connect_notifications("n@x.com", True, db)["notifications"]
+
+
+def test_a_viewed_notification_survives_the_hour_then_drops_off():
+    db = _notif_db()
+    _add_notif(db)
+    main.connect_notifications_seen("n@x.com", db)
+    assert len(_visible(db)) == 1, \
+        "viewing must no longer destroy the thing you came back for"
+
+    # Wind the clock past the grace period.
+    stale = (datetime.now() - main.NOTIFICATION_GRACE
+             - timedelta(minutes=1)).strftime("%Y-%m-%d %H:%M:%S")
+    db.query(main.ConnectNotification).update({"seen_at": stale})
+    db.commit()
+    assert _visible(db) == []
+
+
+def test_a_pinned_notice_ignores_the_clock_entirely():
+    db = _notif_db()
+    _add_notif(db, type="admin", pinned=True)
+    main.connect_notifications_seen("n@x.com", db)
+    long_ago = (datetime.now() - timedelta(days=9)).strftime("%Y-%m-%d %H:%M:%S")
+    db.query(main.ConnectNotification).update({"seen_at": long_ago})
+    db.commit()
+    shown = _visible(db)
+    assert len(shown) == 1 and shown[0]["pinned"] is True, \
+        "a team notice must not expire on its own — that is its whole purpose"
+
+
+def test_clear_all_is_what_removes_a_pinned_notice():
+    db = _notif_db()
+    _add_notif(db, type="admin", pinned=True)
+    _add_notif(db, type="message")
+    assert main.connect_notifications_clear("n@x.com", db)["cleared"] == 2
+    assert _visible(db) == []
+
+
+def test_expiry_sweep_spares_pinned_notices():
+    db = _notif_db()
+    old = (datetime.now() - timedelta(days=main.NOTIFICATION_MAX_AGE_DAYS + 5)
+           ).strftime("%Y-%m-%d %H:%M:%S")
+    _add_notif(db, type="message", created_at=old)
+    _add_notif(db, type="admin", created_at=old, pinned=True)
+    assert main.expire_notifications(db) == 1
+    left = db.query(main.ConnectNotification).all()
+    assert len(left) == 1 and left[0].pinned is True
+
+
+# ── Voice notes ─────────────────────────────────────────────────────────────
+# The only thing in the app that grows without bound per conversation, so the
+# sweep that bounds it is the part worth pinning down.
+
+def test_old_voice_notes_are_deleted_object_and_all(tmp_path, monkeypatch):
+    db = _fresh_db()
+    db.query(main.ConnectMessage).delete()
+    db.commit()
+
+    deleted = []
+    monkeypatch.setattr(main, "_delete_voice_object", lambda url: deleted.append(url))
+
+    old = (datetime.now() - timedelta(days=main.VOICE_RETENTION_DAYS + 1)
+           ).strftime("%Y-%m-%d %H:%M:%S")
+    db.add(main.ConnectMessage(match_id=1, sender_email="a@x.com", text="sealed",
+                               encrypted=True, created_at=old,
+                               audio_url="/uploads/voice/old.bin", audio_secs=12))
+    db.add(main.ConnectMessage(match_id=1, sender_email="a@x.com", text="sealed",
+                               encrypted=True, created_at=main._now_str(),
+                               audio_url="/uploads/voice/new.bin", audio_secs=8))
+    db.commit()
+
+    assert main.expire_voice_notes(db) == 1
+    assert deleted == ["/uploads/voice/old.bin"], \
+        "deleting the row without the object leaves paid-for bytes nobody can reach"
+
+    rows = {m.audio_url: m for m in db.query(main.ConnectMessage).all()}
+    assert "/uploads/voice/new.bin" in rows
+    # The expired one keeps its bubble so the conversation does not lose a turn.
+    assert len([m for m in rows.values() if m.audio_url is None]) == 1
+
+
+def test_voice_object_keys_keep_their_prefix():
+    """delete_upload() takes a basename, which would silently miss these.
+
+    "voice/<uuid>.bin" would become "<uuid>.bin", the R2 delete would match
+    nothing, and the sweep would report success while the bytes stayed.
+    """
+    seen = {}
+
+    class _FakeR2:
+        def delete_object(self, Bucket, Key):
+            seen["key"] = Key
+
+    main._delete_voice_object.__globals__["_USE_R2"] = True
+    main._delete_voice_object.__globals__["_r2_client"] = lambda: _FakeR2()
+    main._delete_voice_object.__globals__["R2_BUCKET"] = "b"
+    try:
+        main._delete_voice_object("/uploads/voice/abc-123.bin")
+    finally:
+        main._delete_voice_object.__globals__["_USE_R2"] = False
+    assert seen["key"] == "voice/abc-123.bin"
+
+
+def test_a_path_outside_the_voice_prefix_is_refused():
+    """Never let a stored path talk the server into deleting something else."""
+    seen = []
+    main._delete_voice_object.__globals__["_USE_R2"] = True
+    main._delete_voice_object.__globals__["_r2_client"] = lambda: (_ for _ in ()).throw(
+        AssertionError("must not reach the bucket"))
+    try:
+        for bad in ("/uploads/profile.jpg", "/uploads/voice/../profile.jpg",
+                    "", None, "https://elsewhere/x.bin"):
+            main._delete_voice_object(bad)   # must not raise, must not delete
+    finally:
+        main._delete_voice_object.__globals__["_USE_R2"] = False
+    assert seen == []

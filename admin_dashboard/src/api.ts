@@ -307,6 +307,14 @@ export const api = {
   supportReply: (email: string, text: string) =>
     axios.post<{ status: string }>(`${ADMIN}/support/reply`, { email, text }).then(res => res.data),
 
+  // Notices pushed into the app's notification centre. Unlike a match or a
+  // message these are pinned: they survive being viewed and only leave when
+  // the traveller clears their notifications.
+  sendNotice: (title: string, body: string, email?: string) =>
+    axios.post<{ status: string; recipients: number }>(
+      `${ADMIN}/notices`, { title, body, email: email ?? '' }
+    ).then(res => res.data),
+
   // Uploads
   uploadImage: (file: File) => {
     const formData = new FormData();

@@ -6,7 +6,7 @@ from fastapi.staticfiles import StaticFiles
 from starlette.middleware.base import BaseHTTPMiddleware
 import re
 from pydantic import BaseModel, model_validator
-from sqlalchemy import create_engine, Column, Integer, String, Boolean, Float, UniqueConstraint, ForeignKey, Table, text, func
+from sqlalchemy import create_engine, Column, Integer, String, Boolean, Float, UniqueConstraint, ForeignKey, Table, text, func, or_
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.declarative import declarative_base
 from sqlalchemy.orm import sessionmaker, Session, relationship
@@ -2818,6 +2818,51 @@ class SupportReplySchema(BaseModel):
     email: str
     text: str
 
+class AdminNoticeSchema(BaseModel):
+    title: str
+    body: str = ""
+    # Blank sends to everyone; an address sends to one person.
+    email: str = ""
+
+@app.post("/api/admin/notices")
+def admin_send_notice(data: AdminNoticeSchema,
+                      actor: str = Depends(admin_actor),
+                      db: Session = Depends(get_db)):
+    """Send a notice from the GoYo team into the in-app notification centre.
+
+    These are pinned: unlike a match or a message, they survive being viewed
+    and the one-hour grace period, and leave only when the traveller clears
+    their notifications. That is the whole point — it is the channel for
+    things people must not miss, so it must not expire on its own.
+    """
+    title = sanitize_text(data.title).strip()[:120]
+    if not title:
+        raise HTTPException(status_code=400, detail="Title is required")
+    body = sanitize_text(data.body).strip()[:600]
+    payload = pyjson.dumps({"title": title, "body": body})
+
+    one = (data.email or "").strip().lower()
+    if one:
+        recipients = [one] if db.query(User).filter(
+            User.email == one).first() else []
+        if not recipients:
+            raise HTTPException(status_code=404, detail="No such user")
+    else:
+        # Everyone with a live account. Deleted/suspended addresses would only
+        # accumulate rows nobody will ever read.
+        recipients = [r[0] for r in db.query(User.email)
+                      .filter(User.status == "Active").all()]
+
+    now = _now_str()
+    for who in recipients:
+        db.add(ConnectNotification(user_email=who, type="admin",
+                                   payload=payload, created_at=now,
+                                   seen=False, pinned=True))
+    db.commit()
+    _audit(actor, "admin_notice",
+           target=one or f"{len(recipients)} travellers", detail=title)
+    return {"status": "sent", "recipients": len(recipients)}
+
 @app.post("/api/admin/support/reply")
 def admin_support_reply(data: SupportReplySchema,
                         actor: str = Depends(admin_actor),
@@ -4014,6 +4059,18 @@ def purge_personal_data(db: Session, email: str) -> dict:
     match_ids = [m.id for m in db.query(ConnectMatch)
                  .filter((ConnectMatch.user_a == email) |
                          (ConnectMatch.user_b == email)).all()]
+    # Voice objects live in the bucket, not the table. Deleting the rows alone
+    # would leave recordings of a deleted person's voice sitting in R2 with
+    # nothing left pointing at them — unreachable, unaccounted for, and still
+    # there. Collect the keys before the rows that name them are gone.
+    doomed_audio = [m.audio_url for m in db.query(ConnectMessage)
+                    .filter(or_(ConnectMessage.match_id.in_(match_ids or [-1]),
+                                ConnectMessage.sender_email == email))
+                    .all() if m.audio_url]
+    for url in doomed_audio:
+        _delete_voice_object(url)
+    if doomed_audio:
+        _n("connect_voice_objects", len(doomed_audio))
     if match_ids:
         _n("connect_messages", db.query(ConnectMessage)
            .filter(ConnectMessage.match_id.in_(match_ids))
@@ -4142,7 +4199,80 @@ def run_deletion_maintenance(db: Session) -> dict:
                    detail=f"{sum(counts.values())} rows across "
                           f"{len(counts)} tables", severity="info")
             purged += 1
-    return {"purged": purged, "ledger_expired": expired}
+    return {"purged": purged, "ledger_expired": expired,
+            "voice_notes_expired": expire_voice_notes(db),
+            "notifications_expired": expire_notifications(db)}
+
+
+def expire_voice_notes(db: Session) -> int:
+    """Delete voice clips older than VOICE_RETENTION_DAYS, object and all.
+
+    Photos are kept because a profile picture is meant to persist. A voice
+    note is the opposite: it is a passing remark, it is the only thing in the
+    app that grows without bound per conversation, and nobody scrolls back
+    three months to replay one. Without this the bucket only ever fills up.
+    """
+    cutoff = ((datetime.now() - timedelta(days=VOICE_RETENTION_DAYS))
+              .strftime("%Y-%m-%d %H:%M:%S"))
+    stale = (db.query(ConnectMessage)
+             .filter(ConnectMessage.audio_url != None,      # noqa: E711
+                     ConnectMessage.audio_url != "",
+                     ConnectMessage.created_at < cutoff).all())
+    removed = 0
+    for msg in stale:
+        _delete_voice_object(msg.audio_url)
+        msg.audio_url = None
+        msg.audio_secs = None
+        # The bubble stays, so the conversation does not silently lose a turn.
+        msg.text = ""
+        msg.encrypted = False
+        removed += 1
+    if removed:
+        db.commit()
+    return removed
+
+
+def _delete_voice_object(url: Optional[str]):
+    """Remove one voice object.
+
+    Not delete_upload(): that takes os.path.basename, which would turn
+    "voice/<uuid>.bin" into "<uuid>.bin" and delete nothing in R2 while
+    reporting success — the rows would clear and the bytes would stay.
+    """
+    if not url or not url.startswith("/uploads/voice/"):
+        return
+    key = url[len("/uploads/"):]
+    if ".." in key:
+        return
+    if _USE_R2:
+        try:
+            _r2_client().delete_object(Bucket=R2_BUCKET, Key=key)
+        except Exception:
+            pass
+        return
+    try:
+        path = os.path.join("uploads", key)
+        if os.path.isfile(path):
+            os.remove(path)
+    except OSError:
+        pass
+
+
+def expire_notifications(db: Session) -> int:
+    """Drop notifications nobody is coming back for.
+
+    Pinned team notices are exempt — they leave when the traveller clears
+    them, which is the promise made when they were sent.
+    """
+    cutoff = ((datetime.now() - timedelta(days=NOTIFICATION_MAX_AGE_DAYS))
+              .strftime("%Y-%m-%d %H:%M:%S"))
+    removed = (db.query(ConnectNotification)
+               .filter(ConnectNotification.pinned == False,   # noqa: E712
+                       ConnectNotification.created_at < cutoff)
+               .delete(synchronize_session=False))
+    if removed:
+        db.commit()
+    return removed
 
 # ── Scheduled maintenance ────────────────────────────────────────────────────
 # Erasure is on a 30-day clock, so it cannot depend on when the container was
@@ -5467,6 +5597,11 @@ class ConnectMessage(Base):
     encrypted = Column(Boolean, default=False)
     created_at = Column(String)
     read = Column(Boolean, default=False)
+    # Voice notes. The object at audio_url is ciphertext — we store and serve
+    # bytes we cannot interpret — and audio_secs is kept in the clear only so
+    # the bubble can size itself without downloading the whole thing.
+    audio_url = Column(String, nullable=True)
+    audio_secs = Column(Integer, nullable=True)
 
 class ConnectReport(Base):
     __tablename__ = "connect_reports"
@@ -5529,10 +5664,24 @@ class ConnectNotification(Base):
     __tablename__ = "connect_notifications"
     id = Column(Integer, primary_key=True, index=True)
     user_email = Column(String, index=True)
-    type = Column(String)            # match | message | intro
+    type = Column(String)            # match | message | intro | admin
     payload = Column(String)         # JSON blob for the client
     created_at = Column(String)
     seen = Column(Boolean, default=False)
+    # When it was viewed. Viewing used to delete a notification outright, so
+    # anyone who opened the sheet on the bus lost the thing they meant to come
+    # back to. It now lingers for NOTIFICATION_GRACE after being seen.
+    seen_at = Column(String, nullable=True)
+    # Notices from the GoYo team. These outlive the grace period entirely and
+    # only leave when the person clears them, because "we are changing the
+    # refund policy" should not vanish because they glanced at the bell.
+    pinned = Column(Boolean, default=False)
+
+# How long a viewed notification stays visible before it drops off by itself.
+NOTIFICATION_GRACE = timedelta(hours=1)
+# ...and how long the row survives at all. Unread notifications from months ago
+# are not a backlog, they are litter; pinned notices are exempt.
+NOTIFICATION_MAX_AGE_DAYS = 30
 
 class IntroMessage(Base):
     """One short hello sent without connecting — capped at 30 words, one per
@@ -5591,6 +5740,13 @@ with engine.connect() as _conn:
         "ALTER TABLE connect_messages ADD COLUMN encrypted BOOLEAN DEFAULT FALSE",
         "ALTER TABLE connect_swipes ADD COLUMN source VARCHAR DEFAULT 'deck'",
         "ALTER TABLE connect_swipes ADD COLUMN dwell_ms INTEGER",
+        # Notifications linger for an hour after viewing instead of being
+        # deleted, and team notices are pinned until cleared by hand.
+        "ALTER TABLE connect_notifications ADD COLUMN seen_at VARCHAR",
+        "ALTER TABLE connect_notifications ADD COLUMN pinned BOOLEAN DEFAULT FALSE",
+        # Voice notes: the encrypted audio object and how long it runs.
+        "ALTER TABLE connect_messages ADD COLUMN audio_url VARCHAR",
+        "ALTER TABLE connect_messages ADD COLUMN audio_secs INTEGER",
         # Email codes gained a purpose ("admin" sign-in vs "signup" confirmation).
         "ALTER TABLE login_codes ADD COLUMN purpose VARCHAR DEFAULT 'admin'",
         "UPDATE login_codes SET purpose = 'admin' WHERE purpose IS NULL",
@@ -6723,7 +6879,12 @@ async def connect_send_intro(data: IntroSendSchema, request: Request,
                             detail="You can't message this traveller")
 
     text = data.text.strip()
-    if not text:
+    audio_url = (data.audio_url or "").strip()
+    if audio_url and not audio_url.startswith("/uploads/voice/"):
+        raise HTTPException(status_code=400, detail="Bad recording reference")
+    # A voice note carries no words, so "empty" only means empty when there is
+    # no clip attached either.
+    if not text and not audio_url:
         raise HTTPException(status_code=400, detail="Message is empty")
     if len(text.split()) > MAX_INTRO_WORDS:
         raise HTTPException(
@@ -6859,8 +7020,12 @@ def connect_matches(email: str, db: Session = Depends(get_db)):
             "last_message": {
                 # Ciphertext when encrypted — the preview is decrypted on the
                 # device, because the server has nothing to decrypt it with.
-                "text": last.text,
-                "encrypted": bool(last.encrypted),
+                # A voice note has no words at all, so it is labelled instead:
+                # decrypting one just to caption the list would mean pulling
+                # every clip on every refresh.
+                "text": "" if last.audio_url else last.text,
+                "voice": bool(last.audio_url),
+                "encrypted": bool(last.encrypted) and not last.audio_url,
                 "mine": last.sender_email == email,
                 "created_at": last.created_at,
             } if last else None,
@@ -6873,6 +7038,72 @@ class ChatSendSchema(BaseModel):
     encrypted: bool = False
     sender_email: str
     text: str
+    # Set for a voice note: the key of an already-uploaded encrypted clip.
+    audio_url: str = ""
+    audio_secs: int = 0
+
+# A voice note is capped hard, for three separate reasons that happen to agree:
+# storage cost, the awkwardness of a five-minute monologue, and the fact that
+# the recipient must download the whole blob before a single second plays.
+VOICE_MAX_SECS = 60
+VOICE_MAX_BYTES = 1024 * 1024          # 1 MB — ~4x a 60s AAC clip at 32 kbps
+VOICE_RETENTION_DAYS = 30
+
+@app.post("/api/connect/voice")
+async def connect_voice_upload(request: Request,
+                               file: UploadFile = File(...),
+                               sender_email: str = Form(...),
+                               match_id: int = Form(...),
+                               db: Session = Depends(get_db)):
+    """Accept one encrypted voice clip and return the key to reference it.
+
+    The body is ciphertext, so none of the usual upload defences apply: there
+    are no magic bytes to sniff and no decoder to validate with, because
+    correctly encrypted audio is indistinguishable from noise. What is left is
+    the part that actually bounds the risk — proving the caller belongs to
+    this conversation, and a hard size cap. Anything claiming to be audio but
+    readable by us is rejected rather than stored: it means the client failed
+    to encrypt, and quietly keeping a plaintext recording of someone's voice
+    would break the promise the padlock makes.
+    """
+    require_self(request, sender_email)
+    _match_or_403(db, match_id, sender_email)
+
+    data = await file.read(VOICE_MAX_BYTES + 1)
+    if not data:
+        raise HTTPException(status_code=400, detail="Empty recording")
+    if len(data) > VOICE_MAX_BYTES:
+        raise HTTPException(status_code=413,
+                            detail="Recording too large (60 seconds max)")
+    # Plaintext audio containers all announce themselves in the first bytes;
+    # ciphertext cannot. Written as hex rather than escapes so this list keeps
+    # its meaning through every editor and shell that touches the file.
+    _AUDIO_MAGIC = (
+        bytes.fromhex("0000001866747970"),   # MP4/M4A  ....ftyp
+        bytes.fromhex("0000002066747970"),   # MP4/M4A  ....ftyp
+        b"OggS", b"RIFF", b"ID3",
+        bytes.fromhex("fffb"),               # MPEG frame header
+    )
+    for magic in _AUDIO_MAGIC:
+        if data.startswith(magic):
+            raise HTTPException(
+                status_code=400,
+                detail="Recording was not encrypted")
+
+    key = f"voice/{uuid.uuid4()}.bin"
+    if _USE_R2:
+        _r2_client().put_object(
+            Bucket=R2_BUCKET, Key=key, Body=data,
+            ContentType="application/octet-stream",
+            # Short cache: these are deleted after VOICE_RETENTION_DAYS, and a
+            # year-long immutable cache would outlive the object itself.
+            CacheControl="private, max-age=86400",
+        )
+    else:
+        os.makedirs(os.path.join("uploads", "voice"), exist_ok=True)
+        with open(os.path.join("uploads", key), "wb") as f:
+            f.write(data)
+    return {"audio_url": f"/uploads/{key}", "bytes": len(data)}
 
 @app.get("/api/connect/chat/{match_id}/messages")
 def connect_chat_messages(match_id: int, email: str, mark_read: bool = True, db: Session = Depends(get_db)):
@@ -6895,6 +7126,7 @@ def connect_chat_messages(match_id: int, email: str, mark_read: bool = True, db:
             # email with every message was a needless copy of it.
             {"id": m.id, "mine": m.sender_email == email, "text": m.text,
              "encrypted": bool(m.encrypted),
+             "audio_url": m.audio_url, "audio_secs": m.audio_secs,
              "created_at": m.created_at, "read": m.read}
             for m in msgs
         ]
@@ -6923,7 +7155,11 @@ async def connect_chat_send(match_id: int, data: ChatSendSchema,
 
     msg = ConnectMessage(match_id=match_id, sender_email=data.sender_email,
                          text=text, created_at=_now_str(),
-                         encrypted=data.encrypted)
+                         encrypted=data.encrypted,
+                         audio_url=audio_url or None,
+                         audio_secs=(max(1, min(VOICE_MAX_SECS,
+                                                data.audio_secs))
+                                     if audio_url else None))
     db.add(msg)
     db.commit()
     db.refresh(msg)
@@ -6934,7 +7170,8 @@ async def connect_chat_send(match_id: int, data: ChatSendSchema,
         payload=pyjson.dumps({
             "match_id": match_id, "sender": data.sender_email,
             # An encrypted message has no preview we could honestly show.
-            "text": "New message" if data.encrypted else text[:120],
+            "text": ("Voice message" if audio_url
+                     else "New message" if data.encrypted else text[:120]),
         }),
         created_at=_now_str(),
     ))
@@ -6944,6 +7181,7 @@ async def connect_chat_send(match_id: int, data: ChatSendSchema,
         "match_id": match_id,
         "message": {"id": msg.id, "mine": False, "text": msg.text,
                     "encrypted": bool(msg.encrypted),
+                    "audio_url": msg.audio_url, "audio_secs": msg.audio_secs,
                     "created_at": msg.created_at},
     })
     return {"id": msg.id, "mine": True, "text": msg.text,
@@ -7134,31 +7372,54 @@ def connect_notifications(email: str, unseen_only: bool = True, db: Session = De
         return {"notifications": []}
     q = db.query(ConnectNotification).filter(ConnectNotification.user_email == email)
     if unseen_only:
-        q = q.filter(ConnectNotification.seen == False)
+        # "Unseen only" no longer means "never looked at". A notification stays
+        # for NOTIFICATION_GRACE after being viewed, so opening the sheet to
+        # check one does not destroy the other four. Pinned team notices ignore
+        # the clock entirely and leave only when cleared by hand.
+        cutoff = (datetime.now() - NOTIFICATION_GRACE).strftime("%Y-%m-%d %H:%M:%S")
+        q = q.filter(or_(
+            ConnectNotification.seen == False,
+            ConnectNotification.pinned == True,
+            ConnectNotification.seen_at >= cutoff,
+        ))
     notifs = q.order_by(ConnectNotification.id.desc()).limit(50).all()
     return {
         "notifications": [
             {"id": n.id, "type": n.type, "payload": pyjson.loads(n.payload),
-             "created_at": n.created_at, "seen": n.seen}
+             "created_at": n.created_at, "seen": n.seen,
+             "pinned": bool(n.pinned)}
             for n in notifs
         ]
     }
 
 @app.post("/api/connect/notifications/{email}/seen")
 def connect_notifications_seen(email: str, db: Session = Depends(get_db)):
-    """Marks everything seen. Message/intro notifications are deleted
-    outright — once viewed they're gone, per the notification-centre
-    contract; match notifications just flip to seen."""
-    db.query(ConnectNotification).filter(
-        ConnectNotification.user_email == email,
-        ConnectNotification.type.in_(["message", "intro", "place_rejected"]),
-    ).delete(synchronize_session=False)
+    """Stamp everything as viewed, without deleting anything.
+
+    This used to delete message/intro/place notices on sight, which meant a
+    glance at the bell was indistinguishable from dealing with them. Now the
+    stamp starts a one-hour clock (see connect_notifications) and the traveller
+    can clear the list themselves whenever they like.
+    """
     db.query(ConnectNotification).filter(
         ConnectNotification.user_email == email,
         ConnectNotification.seen == False,
-    ).update({"seen": True})
+    ).update({"seen": True, "seen_at": _now_str()}, synchronize_session=False)
     db.commit()
     return {"status": "ok"}
+
+@app.delete("/api/connect/notifications/{email}")
+def connect_notifications_clear(email: str, db: Session = Depends(get_db)):
+    """Clear the list on purpose — the only thing that removes a pinned notice.
+
+    Ownership is enforced by OwnershipGuardMiddleware, which treats the
+    {email} in /api/connect/notifications/ as the caller and demands a token.
+    """
+    removed = db.query(ConnectNotification).filter(
+        ConnectNotification.user_email == email,
+    ).delete(synchronize_session=False)
+    db.commit()
+    return {"status": "ok", "cleared": removed}
 
 # ── App update notices (config-driven, shown in the notification centre) ─────
 @app.get("/api/app/app-updates")
