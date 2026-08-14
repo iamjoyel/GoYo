@@ -56,6 +56,35 @@ const String _kLastUpdated = "August 14, 2026";
 const String _kContactEmail = "support@goyonders.com";
 const String _kPrivacyEmail = "privacy@goyonders.com";
 
+// ── Exposed so the disclosure test can read the policy as prose ─────────────
+// The policy is checked against the Play Data safety declaration on review,
+// and it is the thing that silently goes stale when the app starts collecting
+// something new. test/legal_disclosure_test.dart asserts the text still names
+// everything the app does; these three make that readable without a widget.
+
+/// The whole Privacy Policy flattened into plain text.
+String privacyPolicyPlainText() {
+  final out = StringBuffer(_privacyContent.subtitle);
+  for (final b in _privacyContent.blocks) {
+    out.writeln();
+    if (b is _Section) {
+      out.writeln(b.text);
+    } else if (b is _Sub) {
+      out.writeln(b.text);
+    } else if (b is _P) {
+      out.writeln(b.text);
+    } else if (b is _Bullets) {
+      for (final item in b.items) {
+        out.writeln(item);
+      }
+    }
+  }
+  return out.toString();
+}
+
+const String privacyEffectiveDate = _kEffectiveDate;
+const String privacyLastUpdated = _kLastUpdated;
+
 // ─────────────────────────────────────────────────────────────────────────────
 // The page
 // ─────────────────────────────────────────────────────────────────────────────
