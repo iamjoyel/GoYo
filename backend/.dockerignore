@@ -8,3 +8,6 @@ goyo.db.bak
 coin_secret.key
 uploads/
 test_itinerary_engine.py
+# The Dockerfile now copies *.py, so keep tests out of the image: they are
+# not runtime code and they pull in pytest, which is not installed there.
+test_*.py

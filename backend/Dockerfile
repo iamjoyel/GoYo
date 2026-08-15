@@ -12,7 +12,11 @@ WORKDIR /app
 COPY requirements.txt .
 RUN pip install --no-cache-dir -r requirements.txt
 
-COPY main.py .
+# Every module, not just main.py. This copied a single file until key_service
+# was split out and the image shipped without it — the container started, every
+# worker died on the import, and the API served 502 until it was noticed. A
+# glob costs nothing and cannot go stale the next time a module is added.
+COPY *.py .
 
 # goyo.db / uploads / coin_secret.key land in the working directory —
 # mount a volume over /app/data and run from there to persist state.
