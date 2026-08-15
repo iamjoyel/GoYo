@@ -6,6 +6,7 @@ from fastapi.staticfiles import StaticFiles
 from starlette.middleware.base import BaseHTTPMiddleware
 import re
 from pydantic import BaseModel, model_validator
+import key_service
 from sqlalchemy import create_engine, Column, Integer, String, Boolean, Float, UniqueConstraint, ForeignKey, Table, text, func, or_
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.declarative import declarative_base
@@ -4078,11 +4079,20 @@ def purge_personal_data(db: Session, email: str) -> dict:
             _n("connect_message_likes", db.query(MessageLike)
                .filter(MessageLike.message_id.in_(doomed_ids))
                .delete(synchronize_session=False))
+        _n("connect_chat_keys", db.query(ChatKey)
+           .filter(ChatKey.match_id.in_(match_ids))
+           .delete(synchronize_session=False))
         _n("connect_messages", db.query(ConnectMessage)
            .filter(ConnectMessage.match_id.in_(match_ids))
            .delete(synchronize_session=False))
     _n("connect_messages_orphaned", db.query(ConnectMessage)
        .filter(ConnectMessage.sender_email == email)
+       .delete(synchronize_session=False))
+    _n("connect_chat_keys_owned", db.query(ChatKey)
+       .filter(ChatKey.user_email == email)
+       .delete(synchronize_session=False))
+    _n("connect_master_key", db.query(UserMasterKey)
+       .filter(UserMasterKey.user_email == email)
        .delete(synchronize_session=False))
     _n("connect_matches", db.query(ConnectMatch)
        .filter((ConnectMatch.user_a == email) | (ConnectMatch.user_b == email))
@@ -5596,7 +5606,6 @@ class ConnectProfile(Base):
     # X25519 public key this traveller's device published, base64. Other
     # devices encrypt to it; the matching private key never leaves the phone,
     # so the server cannot read what it stores.
-    identity_key = Column(String, nullable=True)
     # Opaque handle used by clients instead of the email address.
     #
     # Discovery hands out profiles in bulk — a deck, a nearby list, a username
@@ -5660,6 +5669,39 @@ class ConnectMessage(Base):
     # key: the quoted message can be deleted or expire (a voice note does
     # after 30 days) and the reply should survive that as a plain message.
     reply_to_id = Column(Integer, nullable=True, index=True)
+
+class UserMasterKey(Base):
+    """One traveller's master key, wrapped with the server's env secret.
+
+    This is what makes reinstalling recoverable: signing back in with the same
+    Google account fetches this row, and the master key unlocks every chat key
+    the account holds. The cost of that convenience is stated plainly in
+    key_service — the server can decrypt, so this is recoverable encryption
+    rather than end-to-end.
+    """
+    __tablename__ = "connect_master_keys"
+    id = Column(Integer, primary_key=True, index=True)
+    user_email = Column(String, unique=True, index=True)
+    wrapped_key = Column(String)
+    created_at = Column(String)
+
+
+class ChatKey(Base):
+    """One conversation's key, wrapped under one participant's master key.
+
+    A row per participant rather than a row per conversation: the same chat key
+    sealed separately for each side, so one person's copy can be reissued
+    without re-keying the conversation for the other.
+    """
+    __tablename__ = "connect_chat_keys"
+    id = Column(Integer, primary_key=True, index=True)
+    match_id = Column(Integer, index=True)
+    user_email = Column(String, index=True)
+    wrapped_key = Column(String)
+    created_at = Column(String)
+    __table_args__ = (UniqueConstraint("match_id", "user_email",
+                                       name="_chat_key_per_member_uc"),)
+
 
 class MessageLike(Base):
     """One person's like on one message.
@@ -5804,7 +5846,6 @@ with engine.connect() as _conn:
         # Connect profiles gained an opaque public id, and swipes gained the
         # source + dwell columns behind the daily like limits.
         "ALTER TABLE connect_profiles ADD COLUMN public_id VARCHAR",
-        "ALTER TABLE connect_profiles ADD COLUMN identity_key VARCHAR",
         # DEFAULT FALSE, not DEFAULT 0: Postgres rejects an integer literal for
         # a boolean, the ALTER then fails, and the try/except around this list
         # swallows it — leaving the model expecting a column the table has not
@@ -6014,7 +6055,6 @@ def _discovery_profile(db: Session, p: "ConnectProfile") -> dict:
     entry.pop("email", None)
     # Their public key, so this device can encrypt to them without a round
     # trip. Public by design — it is useless without the private half.
-    entry["identity_key"] = p.identity_key
     return entry
 
 def _public_profile(db: Session, p: "ConnectProfile", for_discover: bool = False, is_owner: bool = False):
@@ -6783,29 +6823,6 @@ def connect_report_message(data: MessageReportSchema, request: Request,
            severity="warning")
     return {"status": "received"}
 
-class IdentityKeySchema(BaseModel):
-    email: str
-    identity_key: str
-
-@app.put("/api/connect/identity-key")
-def set_identity_key(data: IdentityKeySchema, request: Request,
-                     db: Session = Depends(get_db)):
-    """Publish this device's public key so others can encrypt to it.
-
-    Only the public half is ever sent. Replacing it is allowed — a new device
-    means a new key — but it makes older messages unreadable, which is the
-    unavoidable cost of the server not holding anything that could decrypt
-    them.
-    """
-    require_self(request, data.email)
-    key = sanitize_text(data.identity_key).strip()[:200]
-    if not key:
-        raise HTTPException(status_code=400, detail="No key given")
-    p = _get_profile_or_404(db, data.email.strip().lower())
-    p.identity_key = key
-    db.commit()
-    return {"status": "ok"}
-
 # ── Swipe + mutual-opt-in matching ───────────────────────────────────────────
 class SwipeSchema(BaseModel):
     swiper_email: str
@@ -7342,6 +7359,118 @@ def connect_delete_message(match_id: int, message_id: int, email: str,
         MessageLike.message_id == message_id).delete(synchronize_session=False)
     db.commit()
     return {"status": "ok"}
+
+# ── Key custody ─────────────────────────────────────────────────────────────
+# See key_service for the design and, importantly, for what it does and does
+# not protect against.
+
+def _master_key_for(db: Session, email: str) -> bytes:
+    """This traveller's master key, creating one on first use.
+
+    Called on sign-in and before any chat key is issued. Generating it here
+    rather than on the phone means a reinstall has something to come back to;
+    that is the entire point of the scheme.
+    """
+    email = email.strip().lower()
+    row = db.query(UserMasterKey).filter(
+        UserMasterKey.user_email == email).first()
+    if row is not None:
+        master = key_service.unwrap_master(email, row.wrapped_key)
+        if master is not None:
+            return master
+        # The row exists but will not open. Replacing it would silently orphan
+        # every chat key it wraps, which is precisely the failure this whole
+        # rewrite exists to remove — so refuse loudly instead.
+        _audit("system", "master_key_unwrap_failed", target=email,
+               severity="critical")
+        raise HTTPException(
+            status_code=500,
+            detail="Encryption keys are unavailable — please contact support")
+
+    master = key_service.new_key()
+    db.add(UserMasterKey(user_email=email,
+                         wrapped_key=key_service.wrap_master(email, master),
+                         created_at=_now_str()))
+    db.commit()
+    _audit("system", "master_key_created", target=email, severity="info")
+    return master
+
+
+class MasterKeySchema(BaseModel):
+    email: str
+
+
+@app.post("/api/connect/master-key")
+def connect_master_key(data: MasterKeySchema, request: Request,
+                       db: Session = Depends(get_db)):
+    """Hand the signed-in traveller their master key.
+
+    POST rather than GET on purpose: a key must not end up in a URL, where it
+    would be written to access logs, proxy logs and browser history.
+    """
+    require_self(request, data.email)
+    master = _master_key_for(db, data.email)
+    return {"master_key": key_service.b64(master)}
+
+
+@app.post("/api/connect/chat/{match_id}/key")
+def connect_chat_key(match_id: int, data: MasterKeySchema, request: Request,
+                     db: Session = Depends(get_db)):
+    """The key for this conversation, wrapped under the caller's master key.
+
+    Created on first request and shared by both sides — a conversation has one
+    key, stored once per participant. _match_or_403 is what stops it being
+    handed to anyone who is not in the conversation.
+    """
+    require_self(request, data.email)
+    match = _match_or_403(db, match_id, data.email)
+    email = data.email.strip().lower()
+    master = _master_key_for(db, email)
+
+    mine = db.query(ChatKey).filter(ChatKey.match_id == match_id,
+                                    ChatKey.user_email == email).first()
+    if mine is not None:
+        chat_key = key_service.unwrap_chat_key(email, match_id, master,
+                                               mine.wrapped_key)
+        if chat_key is not None:
+            return {"chat_key": key_service.b64(chat_key)}
+        _audit("system", "chat_key_unwrap_failed", target=email,
+               detail=f"match {match_id}", severity="critical")
+        raise HTTPException(status_code=500,
+                            detail="Encryption keys are unavailable")
+
+    # No copy for this participant yet. If the other side already has one, the
+    # conversation HAS a key and we must reissue that same key — minting a new
+    # one would make everything already sent unreadable for one of them.
+    other = match.user_b if match.user_a == email else match.user_a
+    theirs = db.query(ChatKey).filter(ChatKey.match_id == match_id,
+                                      ChatKey.user_email == other).first()
+    chat_key = None
+    if theirs is not None:
+        their_master = _master_key_for(db, other)
+        chat_key = key_service.unwrap_chat_key(other, match_id, their_master,
+                                               theirs.wrapped_key)
+    if chat_key is None:
+        chat_key = key_service.new_key()
+
+    db.add(ChatKey(match_id=match_id, user_email=email,
+                   wrapped_key=key_service.wrap_chat_key(
+                       email, match_id, master, chat_key),
+                   created_at=_now_str()))
+    try:
+        db.commit()
+    except IntegrityError:
+        # Two devices asked at once; the other transaction won. Read its row.
+        db.rollback()
+        mine = db.query(ChatKey).filter(ChatKey.match_id == match_id,
+                                        ChatKey.user_email == email).first()
+        if mine is None:
+            raise HTTPException(status_code=500,
+                                detail="Encryption keys are unavailable")
+        chat_key = key_service.unwrap_chat_key(email, match_id, master,
+                                               mine.wrapped_key)
+    return {"chat_key": key_service.b64(chat_key)}
+
 
 class MessageLikeSchema(BaseModel):
     email: str

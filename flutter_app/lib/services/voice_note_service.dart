@@ -13,10 +13,9 @@ import 'secure_http.dart' as http;   // the pinned client, as everywhere else
 
 /// Voice notes for Connect chats.
 ///
-/// The recording never exists anywhere we could read it: it is captured to a
-/// temp file, encrypted with the same X25519/ChaCha20 key as the text in the
-/// conversation, and the ciphertext is what gets uploaded. The plaintext temp
-/// file is deleted as soon as it has been sealed.
+/// The recording is captured to a temp file, encrypted with the same chat key
+/// as the text in that conversation, and the ciphertext is what gets uploaded.
+/// The plaintext temp file is deleted as soon as it has been sealed.
 ///
 /// Playback has to go the other way — an audio player needs a real file — so a
 /// decrypted copy exists on disk while it plays and is deleted afterwards. It
@@ -78,7 +77,6 @@ class VoiceNoteService {
   /// upload fails, when encryption is refused, and when the recording turns
   /// out to be too short to be worth sending.
   static Future<VoiceUpload?> stopAndUpload({
-    required String peerPublicKey,
     required String senderEmail,
     required int matchId,
     required int seconds,
@@ -92,10 +90,11 @@ class VoiceNoteService {
       final raw = await file.readAsBytes();
       if (raw.isEmpty) return null;
 
-      // Sealed before it touches the network. A null here means there is no
-      // key for this person — and unlike a text message, which falls back to
-      // plaintext, a recording of someone's voice is never sent in the clear.
-      final sealed = await ConnectCrypto.encryptBytes(peerPublicKey, raw);
+      // Sealed before it touches the network. A null here means this
+      // conversation has no key yet — and unlike a text message, which falls
+      // back to plaintext, a recording of someone's voice is never sent in
+      // the clear.
+      final sealed = await ConnectCrypto.encryptBytes(matchId, raw);
       if (sealed == null) return null;
 
       final url = await _upload(sealed, senderEmail, matchId);
@@ -127,19 +126,18 @@ class VoiceNoteService {
     return match?.group(1);
   }
 
-  /// Fetch, decrypt, and write a playable temp file. Null when it cannot be
-  /// opened on this device — a different phone recorded it, or the key moved.
+  /// Fetch, decrypt, and write a playable temp file. Null when the clip
+  /// cannot be opened — usually because the chat key has not arrived yet.
   static Future<File?> fetchDecrypted({
     required String audioUrl,
-    required String? peerPublicKey,
+    required int matchId,
   }) async {
     try {
       final resolved = ApiConfig.mediaUrl(audioUrl);
       if (resolved == null) return null;
       final res = await http.pinnedClient.get(Uri.parse(resolved));
       if (res.statusCode != 200) return null;
-      final clear =
-          await ConnectCrypto.decryptBytes(peerPublicKey, res.bodyBytes);
+      final clear = await ConnectCrypto.decryptBytes(matchId, res.bodyBytes);
       if (clear == null) return null;
       final dir = await getTemporaryDirectory();
       final out = File('${dir.path}/vn_play_${audioUrl.hashCode}.m4a');

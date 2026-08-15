@@ -65,8 +65,20 @@ void main() {
   });
 
   group('claims that must stay true', () {
-    test('end-to-end encryption is claimed, and the app implements it', () {
-      expect(says('end-to-end'), isTrue);
+    test('no end-to-end claim, because the design is not end-to-end', () {
+      // The server can return a traveller's master key on the strength of a
+      // Google sign-in — that is what makes reinstalling recover history, and
+      // it means GoYo can decrypt. Claiming end-to-end alongside that would
+      // be false, and Play checks the policy against the Data safety form.
+      // If key escrow is ever removed, this expectation flips back.
+      expect(says('end-to-end'), isFalse);
+    });
+
+    test('the policy admits GoYo can read Connect messages', () {
+      expect(says('able to read'), isTrue,
+          reason: 'recoverable encryption has to be disclosed as such');
+      expect(says('signing back in with the same Google account'), isTrue,
+          reason: 'and the reason for it stated');
     });
 
     test('no certificate-pinning claim while _pinnedSha256 is empty', () {

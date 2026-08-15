@@ -21,14 +21,14 @@ import '../services/voice_note_service.dart';
 class VoiceBubble extends StatefulWidget {
   final String audioUrl;
   final int seconds;
-  final String? peerKey;
+  final int matchId;
   final bool mine;
 
   const VoiceBubble({
     super.key,
     required this.audioUrl,
     required this.seconds,
-    required this.peerKey,
+    required this.matchId,
     required this.mine,
   });
 
@@ -104,7 +104,7 @@ class _VoiceBubbleState extends State<VoiceBubble> {
     final ok = await ConnectCrypto.unlock(reason: 'Unlock to play this note');
     final file = ok
         ? await VoiceNoteService.fetchDecrypted(
-            audioUrl: widget.audioUrl, peerPublicKey: widget.peerKey)
+            audioUrl: widget.audioUrl, matchId: widget.matchId)
         : null;
     if (!mounted) return;
     if (file == null) {
@@ -235,7 +235,7 @@ class _VoiceBubbleState extends State<VoiceBubble> {
 ///    since there is no text there to select.
 class MessageBubble extends StatefulWidget {
   final Map<String, dynamic> message;
-  final String? peerKey;
+  final int matchId;
   final VoidCallback onReply;
   final VoidCallback onLike;
 
@@ -255,7 +255,7 @@ class MessageBubble extends StatefulWidget {
   const MessageBubble({
     super.key,
     required this.message,
-    required this.peerKey,
+    required this.matchId,
     required this.onReply,
     required this.onLike,
     required this.onMenu,
@@ -363,7 +363,7 @@ class _MessageBubbleState extends State<MessageBubble>
             VoiceBubble(
               audioUrl: m['audio_url'].toString(),
               seconds: (m['audio_secs'] as int?) ?? 0,
-              peerKey: widget.peerKey,
+              matchId: widget.matchId,
               mine: mine,
             )
           else if (m['deleted'] == true)

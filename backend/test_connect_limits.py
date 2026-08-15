@@ -812,3 +812,123 @@ def test_a_quote_of_a_retracted_message_does_not_show_its_old_text():
     reply = [m for m in out if m["text"] == "quoting it"][0]
     assert reply["reply_to"]["deleted"] is True
     assert "regrettable" not in reply["reply_to"]["text"]
+
+
+# ── Key custody ─────────────────────────────────────────────────────────────
+# The scheme's whole promise is that signing back in restores old
+# conversations. These pin the parts that promise rests on.
+
+def _keys_db():
+    db = _fresh_db()
+    for m in (main.ChatKey, main.UserMasterKey, main.ConnectMatch):
+        db.query(m).delete()
+    db.commit()
+    return db
+
+
+def _master(db, who):
+    return main.connect_master_key(
+        main.MasterKeySchema(email=who), _AuthedRequest(who), db)["master_key"]
+
+
+def _chat_key(db, match_id, who):
+    return main.connect_chat_key(
+        match_id, main.MasterKeySchema(email=who),
+        _AuthedRequest(who), db)["chat_key"]
+
+
+def test_a_master_key_is_created_once_and_returned_every_time_after():
+    """This is the reinstall promise: same account, same key, forever."""
+    db = _keys_db()
+    _user(db, "a@x.com", "A")
+    first = _master(db, "a@x.com")
+    assert first == _master(db, "a@x.com")
+    assert db.query(main.UserMasterKey).count() == 1
+    # And it is stored WRAPPED, never in the clear.
+    row = db.query(main.UserMasterKey).first()
+    assert row.wrapped_key != first
+    assert first not in row.wrapped_key
+
+
+def test_both_sides_of_a_conversation_get_the_same_chat_key():
+    """If they differed, one side could not read what the other wrote."""
+    db = _keys_db()
+    match = _chat_pair(db)
+    assert _chat_key(db, match.id, "a@x.com") == _chat_key(db, match.id,
+                                                           "b@x.com")
+    # Stored once per participant, wrapped differently for each.
+    rows = db.query(main.ChatKey).filter(
+        main.ChatKey.match_id == match.id).all()
+    assert len(rows) == 2
+    assert rows[0].wrapped_key != rows[1].wrapped_key
+
+
+def test_asking_twice_does_not_re_key_the_conversation():
+    db = _keys_db()
+    match = _chat_pair(db)
+    first = _chat_key(db, match.id, "a@x.com")
+    assert _chat_key(db, match.id, "a@x.com") == first
+    assert _chat_key(db, match.id, "b@x.com") == first
+
+
+def test_an_outsider_cannot_obtain_a_chat_key():
+    db = _keys_db()
+    match = _chat_pair(db)
+    _user(db, "c@x.com", "C")
+    with pytest.raises(main.HTTPException) as exc:
+        _chat_key(db, match.id, "c@x.com")
+    assert exc.value.status_code == 403
+
+
+def test_different_conversations_get_different_keys():
+    db = _keys_db()
+    match = _chat_pair(db)
+    _user(db, "c@x.com", "C")
+    db.add(main.ConnectMatch(user_a="a@x.com", user_b="c@x.com",
+                             created_at=main._now_str()))
+    db.commit()
+    other = db.query(main.ConnectMatch).filter(
+        main.ConnectMatch.user_b == "c@x.com").first()
+    assert _chat_key(db, match.id, "a@x.com") != _chat_key(db, other.id,
+                                                           "a@x.com")
+
+
+def test_a_master_key_that_will_not_unwrap_is_refused_not_replaced():
+    """Replacing it would orphan every chat key it wraps — the exact failure
+    this rewrite exists to remove."""
+    db = _keys_db()
+    _user(db, "a@x.com", "A")
+    _master(db, "a@x.com")
+    row = db.query(main.UserMasterKey).first()
+    row.wrapped_key = "not a real wrapped key"
+    db.commit()
+    with pytest.raises(main.HTTPException) as exc:
+        _master(db, "a@x.com")
+    assert exc.value.status_code == 500
+    assert db.query(main.UserMasterKey).count() == 1, "the row must survive"
+
+
+def test_wrapped_rows_are_useless_without_the_server_secret(monkeypatch):
+    """The realistic breach is a database dump. It must yield nothing."""
+    db = _keys_db()
+    match = _chat_pair(db)
+    plain = _chat_key(db, match.id, "a@x.com")
+    stolen = db.query(main.ChatKey).first().wrapped_key
+    stolen_master = db.query(main.UserMasterKey).first().wrapped_key
+
+    monkeypatch.setattr(main.key_service, "WRAP_SECRET", "attacker's guess")
+    assert main.key_service.unwrap_master("a@x.com", stolen_master) is None
+    # ...and the chat row cannot be opened without first opening the master.
+    assert stolen != plain
+
+
+def test_keys_are_deleted_with_the_account():
+    db = _keys_db()
+    match = _chat_pair(db)
+    _chat_key(db, match.id, "a@x.com")
+    _chat_key(db, match.id, "b@x.com")
+    main.purge_personal_data(db, "a@x.com")
+    assert db.query(main.UserMasterKey).filter(
+        main.UserMasterKey.user_email == "a@x.com").count() == 0
+    assert db.query(main.ChatKey).filter(
+        main.ChatKey.user_email == "a@x.com").count() == 0

@@ -148,27 +148,15 @@ class _ConnectPageState extends State<ConnectPage> {
 
   /// Publish this device's public key so other people can encrypt to it.
   ///
-  /// Only the public half leaves the phone; the private key stays in the
-  /// keystore. Failure is silent by design — chat still works, it just falls
-  /// back to unencrypted until the key gets through, and the lock icon in the
-  /// conversation says which state it is in.
-  Future<void> _publishIdentityKey() async {
+  /// Make sure this account has its keys before anything needs them.
+  ///
+  /// Fetching the master key is what CREATES it on a first sign-in, and what
+  /// restores it after a reinstall — so doing it here, once, is what makes a
+  /// returning traveller's history readable again.
+  Future<void> _ensureKeys() async {
     try {
-      final key = await ConnectCrypto.publicKey();
-      final published = (_profile?['identity_key'] ?? '').toString();
-      if (published == key) return;
-      // The account already had a DIFFERENT key: this phone is not the one
-      // that sealed the older messages — a reinstall, or a new device. Note it
-      // before overwriting, because publishing is what erases the evidence.
-      if (published.isNotEmpty) await ConnectCrypto.noteKeyMismatch();
-      await http.put(
-        Uri.parse('${ApiConfig.baseUrl}/api/connect/identity-key'),
-        headers: {
-          'Content-Type': 'application/json',
-          ...await AuthService.authHeaders(),
-        },
-        body: jsonEncode({'email': _email, 'identity_key': key}),
-      );
+      await ConnectCrypto.unlock(reason: 'Unlock your Connect messages');
+      await ConnectCrypto.warmUp();
     } catch (_) {}
   }
 
@@ -185,7 +173,7 @@ class _ConnectPageState extends State<ConnectPage> {
         // Done on every open rather than once: a reinstall generates a new
         // identity, and a stale key on the server would mean messages arriving
         // that this phone cannot open.
-        unawaited(_publishIdentityKey());
+        unawaited(_ensureKeys());
       } else {
         _profile = null;
       }
@@ -3757,10 +3745,8 @@ class _ChatsViewState extends State<_ChatsView> {
         for (final m in matchList) {
           final last = m['last_message'];
           if (last is Map && last['encrypted'] == true) {
-            final peerKey =
-                (m['other']?['identity_key'])?.toString();
             final clear = await ConnectCrypto.decrypt(
-                peerKey, (last['text'] ?? '').toString());
+                m['match_id'] as int, (last['text'] ?? '').toString());
             last['text'] = clear ?? 'Encrypted message';
             last['encrypted'] = false;
           }
@@ -4427,7 +4413,6 @@ class _ChatScreenState extends State<_ChatScreen> {
   /// different device or replaced their key, and saying so is better than a
   /// blank bubble or a wall of base64.
   Future<Map<String, dynamic>> _readable(Map<String, dynamic> m) async {
-    final peerKey = widget.other['identity_key']?.toString();
     final out = Map<String, dynamic>.from(m);
 
     // A quoted message is stored sealed like any other, so the quote has to be
@@ -4436,8 +4421,8 @@ class _ChatScreenState extends State<_ChatScreen> {
     if (quote is Map) {
       final q = Map<String, dynamic>.from(quote);
       if (q['encrypted'] == true) {
-        final clear =
-            await ConnectCrypto.decrypt(peerKey, (q['text'] ?? '').toString());
+        final clear = await ConnectCrypto.decrypt(
+            widget.matchId, (q['text'] ?? '').toString());
         q['text'] = clear ?? 'Message';
         q['encrypted'] = false;
       }
@@ -4446,8 +4431,8 @@ class _ChatScreenState extends State<_ChatScreen> {
     }
 
     if (m['encrypted'] != true) return out;
-    final clear =
-        await ConnectCrypto.decrypt(peerKey, (m['text'] ?? '').toString());
+    final clear = await ConnectCrypto.decrypt(
+        widget.matchId, (m['text'] ?? '').toString());
     out['text'] = clear ?? "Message can't be read on this device";
     out['undecryptable'] = clear == null;
     out['encrypted'] = false;
@@ -4457,15 +4442,14 @@ class _ChatScreenState extends State<_ChatScreen> {
   /// Shown once per conversation so the promise is legible, and so the two
   /// people can compare codes if they want certainty rather than trust.
   Future<void> _showEncryptionInfo() async {
-    final peerKey = widget.other['identity_key']?.toString();
-    final code = await ConnectCrypto.safetyNumber(peerKey);
+    final code = await ConnectCrypto.keyFingerprint(widget.matchId);
     if (!mounted) return;
-    final name = (widget.other['display_name'] ?? 'they').toString();
+
     showDialog(
       context: context,
       builder: (ctx) => AlertDialog(
         backgroundColor: GoYo.card,
-        title: Text(code == null ? 'Not encrypted' : 'End-to-end encrypted',
+        title: Text(code == null ? 'Not encrypted yet' : 'Encrypted',
             style: TextStyle(color: GoYo.ink)),
         content: Column(
           mainAxisSize: MainAxisSize.min,
@@ -4473,13 +4457,16 @@ class _ChatScreenState extends State<_ChatScreen> {
           children: [
             Text(
               code == null
-                  ? "$name's device hasn't set up encryption yet, so these "
-                      'messages are stored on our servers in readable form. '
-                      'They will be encrypted once they update.'
-                  : 'Messages in this chat are sealed on your phone and can '
-                      'only be opened on theirs. GoYo stores them but cannot '
-                      'read them. Compare this code with $name — if both '
-                      'phones show the same one, no one is in the middle.',
+                  ? 'This chat is still setting up its key, so messages are '
+                      'stored in readable form for now. Reopen the chat in a '
+                      'moment.'
+                  : 'Messages and voice notes in this chat are encrypted with '
+                      'a key of their own. GoYo keeps that key so signing in '
+                      'again on a new phone restores your conversations — '
+                      'which does mean we are able to read them, and we only '
+                      'do where we must, such as acting on a report. The code '
+                      "below identifies this chat's key; if it ever changes, "
+                      'the conversation was re-keyed.',
               style: TextStyle(fontSize: 13.5, color: GoYo.textMuted),
             ),
             if (code != null) ...[
@@ -4503,6 +4490,10 @@ class _ChatScreenState extends State<_ChatScreen> {
     );
   }
 
+  /// Whether this conversation has a key — drives the padlock, rather than
+  /// inferring encryption from a decrypt that happened to succeed.
+  bool _encrypted = false;
+
   Future<void> _fetch() async {
     try {
       final res = await http.get(Uri.parse(
@@ -4510,22 +4501,14 @@ class _ChatScreenState extends State<_ChatScreen> {
       if (res.statusCode == 200 && mounted) {
         final body = jsonDecode(res.body);
         final list = body['messages'] as List;
+        final ready = await ConnectCrypto.ready(widget.matchId);
+        if (mounted && ready != _encrypted) {
+          setState(() => _encrypted = ready);
+        }
         // If the keystore has lost this account's identity, every sealed
         // message in the list is unopenable. Detect it once here so the screen
         // can say so plainly instead of stamping "can't be read" on each line
         // with no explanation and no way forward.
-        final lost = await ConnectCrypto.identityLost();
-        // Two different ways to end up unable to read: the key was lost in
-        // place (keystore failure), or this is a different install than the
-        // one that wrote the messages. Both leave the same wall of
-        // undecryptable bubbles, so both get the same explanation.
-        final stale = lost || await ConnectCrypto.historyUnreadable();
-        if (mounted && (lost != _keyLost || stale != _historyStale)) {
-          setState(() {
-            _keyLost = lost;
-            _historyStale = stale;
-          });
-        }
         // Ask for the fingerprint only when there is actually something sealed
         // to open — an all-plaintext thread should not raise a prompt.
         if (list.any((m) => m is Map && m['encrypted'] == true)) {
@@ -4597,16 +4580,6 @@ class _ChatScreenState extends State<_ChatScreen> {
     }
   }
 
-  /// True when older messages were sealed with a key this install lacks —
-  /// covers both a lost key and a reinstall.
-  bool _historyStale = false;
-
-  /// True when this account's encryption identity is gone from the keystore.
-  bool _keyLost = false;
-
-  /// How long after sending a message can still be changed. Mirrors the
-  /// server's EDIT_WINDOW — the server is what enforces it; this only decides
-  /// whether the option is worth offering.
   static const _editWindow = Duration(minutes: 10);
 
   /// Whether [m] is still the sender's to change.
@@ -4657,15 +4630,14 @@ class _ChatScreenState extends State<_ChatScreen> {
 
     // Re-sealed before it goes, exactly like sending: an edit must not be the
     // hole through which plaintext reaches the server.
-    final peerKey = widget.other['identity_key']?.toString();
     String? sealed;
     try {
-      if (peerKey != null && peerKey.isNotEmpty) {
+      {
         if (!await ConnectCrypto.unlock(reason: 'Confirm it is you to edit')) {
           return;
         }
       }
-      sealed = await ConnectCrypto.encrypt(peerKey, updated);
+      sealed = await ConnectCrypto.encrypt(widget.matchId, updated);
     } on ConnectLockedException {
       return;
     }
@@ -4753,120 +4725,6 @@ class _ChatScreenState extends State<_ChatScreen> {
     }
   }
 
-  /// Explains why nothing decrypts, and offers the only way out.
-  ///
-  /// Shown instead of leaving a column of "Message can't be read" with no
-  /// account of itself. The reset is deliberately a decision the person makes:
-  /// it fixes the chat going forward and cannot bring the old messages back,
-  /// and doing that silently is exactly what caused this.
-  Widget _keyLostBanner() => Container(
-        width: double.infinity,
-        color: GoYo.amber.withValues(alpha: 0.14),
-        padding: const EdgeInsets.fromLTRB(16, 10, 12, 10),
-        child: Row(
-          children: [
-            Icon(Icons.key_off_rounded, size: 18, color: GoYo.amber),
-            const SizedBox(width: 10),
-            Expanded(
-              child: Column(
-                crossAxisAlignment: CrossAxisAlignment.start,
-                mainAxisSize: MainAxisSize.min,
-                children: [
-                  Text(
-                      _keyLost
-                          ? 'This phone lost its encryption key'
-                          : 'Older messages were sent to a different phone',
-                      style: TextStyle(
-                          fontSize: 12.5,
-                          fontWeight: FontWeight.w800,
-                          color: GoYo.ink)),
-                  const SizedBox(height: 2),
-                  Text(
-                      _keyLost
-                          ? 'Earlier messages were sealed with it and cannot '
-                              'be opened by anyone. Start a new key to keep '
-                              'chatting.'
-                          : 'Reinstalling creates a new key, and the old one '
-                              'stayed on the previous install. New messages '
-                              'are fine; the earlier ones cannot be opened '
-                              'here.',
-                      style:
-                          TextStyle(fontSize: 11.5, color: GoYo.textMuted)),
-                ],
-              ),
-            ),
-            TextButton(
-              // A reinstall does not need a new key — it already has a working
-              // one. Offering "New key" there would imply the situation is
-              // fixable when the only honest answer is that it is not.
-              onPressed: _keyLost
-                  ? _resetEncryptionKey
-                  : () async {
-                      await ConnectCrypto.clearHistoryNotice();
-                      if (mounted) setState(() => _historyStale = false);
-                    },
-              style: TextButton.styleFrom(
-                  minimumSize: const Size(0, 32),
-                  padding: const EdgeInsets.symmetric(horizontal: 10)),
-              child: Text(_keyLost ? 'New key' : 'Got it',
-                  style: TextStyle(
-                      fontSize: 12,
-                      fontWeight: FontWeight.w700,
-                      color: GoYo.tealDark)),
-            ),
-          ],
-        ),
-      );
-
-  Future<void> _resetEncryptionKey() async {
-    final ok = await showDialog<bool>(
-      context: context,
-      builder: (ctx) => AlertDialog(
-        title: const Text('Start a new encryption key?'),
-        content: const Text(
-            'New messages will be secure again. Messages already in this '
-            'conversation stay unreadable — the key that opened them is gone, '
-            'and nobody can recover it.'),
-        actions: [
-          TextButton(
-              onPressed: () => Navigator.pop(ctx, false),
-              child: const Text('Cancel')),
-          TextButton(
-              onPressed: () => Navigator.pop(ctx, true),
-              child: const Text('Start a new key')),
-        ],
-      ),
-    );
-    if (ok != true || !mounted) return;
-    try {
-      await ConnectCrypto.resetIdentity();
-      // Publish immediately: until the other side has the new public half,
-      // nothing they send can be opened either.
-      final key = await ConnectCrypto.publicKey();
-      await http.put(
-        Uri.parse('${ApiConfig.baseUrl}/api/connect/identity-key'),
-        headers: {
-          'Content-Type': 'application/json',
-          ...await AuthService.authHeaders(),
-        },
-        body: jsonEncode({'email': widget.email, 'identity_key': key}),
-      );
-      await ConnectCrypto.clearHistoryNotice();
-      if (!mounted) return;
-      setState(() {
-        _keyLost = false;
-        _historyStale = false;
-      });
-      ScaffoldMessenger.of(context).showSnackBar(const SnackBar(
-          content: Text('New encryption key created.')));
-    } catch (e) {
-      if (mounted) {
-        ScaffoldMessenger.of(context)
-            .showSnackBar(SnackBar(content: Text('Could not reset: $e')));
-      }
-    }
-  }
-
   /// Sits above the composer while a reply is being written, so what you are
   /// answering stays visible as you type it.
   Widget _replyBar() {
@@ -4942,14 +4800,13 @@ class _ChatScreenState extends State<_ChatScreen> {
 
   Future<void> _startRecording() async {
     if (_recording || _sending) return;
-    final peerKey = widget.other['identity_key']?.toString();
     // No key, no voice note. A text message falls back to plaintext when the
     // other side has no key yet; a recording of someone's voice does not get
     // that fallback, so refuse rather than send it in the clear.
-    if (peerKey == null || peerKey.isEmpty) {
+    if (!await ConnectCrypto.ready(widget.matchId)) {
+      if (!mounted) return;
       ScaffoldMessenger.of(context).showSnackBar(const SnackBar(
-          content: Text(
-              'Voice notes need both of you on the latest app version.')));
+          content: Text('Still setting up this chat — try again in a moment.')));
       return;
     }
     if (!await ConnectCrypto.unlock(reason: 'Confirm it is you to record')) {
@@ -4998,7 +4855,6 @@ class _ChatScreenState extends State<_ChatScreen> {
     setState(() => _sending = true);
     try {
       final upload = await VoiceNoteService.stopAndUpload(
-        peerPublicKey: widget.other['identity_key'].toString(),
         senderEmail: widget.email,
         matchId: widget.matchId,
         seconds: secs,
@@ -5197,10 +5053,10 @@ class _ChatScreenState extends State<_ChatScreen> {
       // published one yet — an older build, or a profile made before this
       // existed — the message goes in the clear rather than not at all, and
       // the banner above the conversation says which is happening.
-      final peerKey = widget.other['identity_key']?.toString();
+
       String? sealed;
       try {
-        if (peerKey != null && peerKey.isNotEmpty) {
+        {
           if (!await ConnectCrypto.unlock(
               reason: 'Confirm it is you before sending')) {
             if (mounted) {
@@ -5210,7 +5066,7 @@ class _ChatScreenState extends State<_ChatScreen> {
             return;
           }
         }
-        sealed = await ConnectCrypto.encrypt(peerKey, text);
+        sealed = await ConnectCrypto.encrypt(widget.matchId, text);
       } on ConnectLockedException {
         if (mounted) {
           ScaffoldMessenger.of(context).showSnackBar(const SnackBar(
@@ -5310,7 +5166,7 @@ class _ChatScreenState extends State<_ChatScreen> {
             tooltip: 'Encryption',
             onPressed: _showEncryptionInfo,
             icon: Icon(
-              (widget.other['identity_key']?.toString().isNotEmpty ?? false)
+              _encrypted
                   ? Icons.lock_rounded
                   : Icons.lock_open_rounded,
               size: 20,
@@ -5379,7 +5235,7 @@ class _ChatScreenState extends State<_ChatScreen> {
                       return MessageBubble(
                         key: ValueKey(m['id'] ?? i),
                         message: m,
-                        peerKey: widget.other['identity_key']?.toString(),
+                        matchId: widget.matchId,
                         onReply: () => setState(() => _replyingTo = m),
                         onLike: () => _toggleLike(m),
                         onMenu: () => _messageActions(m),
@@ -5401,7 +5257,6 @@ class _ChatScreenState extends State<_ChatScreen> {
                     },
                   ),
           ),
-          if (_historyStale) _keyLostBanner(),
           if (_replyingTo != null) _replyBar(),
           if (_recording)
             Container(

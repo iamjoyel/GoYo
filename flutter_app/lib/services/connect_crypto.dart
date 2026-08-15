@@ -1,74 +1,79 @@
 import 'dart:convert';
-import 'dart:math';
 import 'dart:typed_data';
 
 import 'package:cryptography/cryptography.dart';
+import 'package:flutter/foundation.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_secure_storage/flutter_secure_storage.dart';
 import 'package:local_auth/local_auth.dart';
-import 'package:shared_preferences/shared_preferences.dart';
 
+import '../api_config.dart';
 import '../widgets/biometric_auth_sheet.dart';
+import 'auth_service.dart';
+import 'secure_http.dart' as http;
 
-/// Thrown when the private key is asked to do work before the person holding
-/// the phone has been verified.
+/// Encryption for Connect chats.
 ///
-/// This is deliberately not folded into the "returns null" path that means
-/// *no key available*: that path falls back to sending in the clear, and a
-/// locked device silently downgrading to plaintext would be the worst possible
-/// outcome. Callers must handle this one separately.
-class ConnectLockedException implements Exception {
-  const ConnectLockedException();
-  @override
-  String toString() => 'Connect key is locked';
-}
-
-/// Thrown when this account had an encryption identity and the keystore can no
-/// longer produce it.
+/// The shape of it
+/// ---------------
+/// Every traveller has one **master key**, made server-side the first time
+/// they sign in. Every conversation has one **chat key**, shared by both
+/// participants and stored wrapped under each of their master keys. Messages
+/// and voice notes are sealed with the chat key using ChaCha20-Poly1305.
 ///
-/// Distinct from [ConnectLockedException], which means "prove who you are".
-/// This one means the key is GONE: existing messages cannot be opened by
-/// anybody, ever. It exists so that case can be reported instead of papered
-/// over — the previous code answered it by minting a replacement key, which
-/// silently orphaned every message a device had ever sent or received.
-class ConnectKeyUnavailableException implements Exception {
-  const ConnectKeyUnavailableException();
-  @override
-  String toString() => 'Connect identity is missing';
-}
-
-/// End-to-end encryption for Connect chats.
+/// Signing back in with the same Google account fetches the master key, which
+/// unwraps every chat key, which opens every past conversation. That is the
+/// whole reason this design was chosen: the previous one kept the private key
+/// on the device only, so reinstalling — or one keystore failure — lost the
+/// entire history with no way back.
 ///
-/// The device holds an X25519 identity whose private half never leaves it.
-/// Both sides derive the same key from their own private key and the other's
-/// public one (X25519 → HKDF-SHA256), and messages are sealed with
-/// ChaCha20-Poly1305. The server stores and forwards the sealed blob; it has
-/// nothing that could open it.
+/// What this is and is not
+/// -----------------------
+/// The server can hand back the master key on the strength of a sign-in, with
+/// nothing memorised by the user. It follows that **the server can decrypt
+/// messages**. This is recoverable encryption, not end-to-end encryption, and
+/// nothing in the app should tell a traveller otherwise.
 ///
-/// Three things this deliberately does NOT claim:
+/// What it does protect:
 ///
-///  * **It is not proof against a hostile server.** Public keys are handed out
-///    by GoYo, so a server that wanted to read a conversation could serve its
-///    own key instead of your correspondent's. [safetyNumber] exists so two
-///    people can check they hold each other's real keys; until they compare
-///    it, this protects against a stolen database and a curious operator, not
-///    against a determined one.
-///  * **Losing the device loses the history.** There is no key escrow, which
-///    is the point — but it means a reinstall cannot read old messages.
-///  * **The identity is separate from the offline-mesh identity on purpose.**
-///    Reusing that key would tie a Connect account to a person's presence on
-///    the nearby radio, which is meant to be pseudonymous.
+///  * A stolen database. Keys are wrapped with a secret held in the server's
+///    environment, not in a table, so a Postgres dump is ciphertext.
+///  * Other travellers. A chat key is only issued to a participant.
+///  * Anything on the wire, and anything at rest on the phone — the keys sit
+///    in the platform keystore.
+///
+/// What it does not: GoYo itself, or anyone holding both the database and the
+/// server's environment.
 class ConnectCrypto {
   ConnectCrypto._();
 
-  static final _x = X25519();
   static final _cipher = Chacha20.poly1305Aead();
 
-  /// How long one biometric check is good for.
+  /// Keystore-backed (Android EncryptedSharedPreferences / iOS Keychain).
   ///
-  /// Challenging on every message would make people turn the feature off; not
-  /// challenging again at all would mean a phone handed to someone for two
-  /// minutes stays readable for the rest of the day.
+  /// This is now a cache rather than the only copy: everything here can be
+  /// fetched again from the server after a sign-in, which is what makes losing
+  /// it survivable instead of fatal.
+  static const _store = FlutterSecureStorage(
+    aOptions: AndroidOptions(),
+    iOptions: IOSOptions(
+      accessibility: KeychainAccessibility.first_unlock_this_device,
+    ),
+  );
+
+  static String? _account;
+  static Uint8List? _master;
+  static final Map<int, Uint8List> _chatKeys = {};
+
+  static String get _masterCacheKey => 'goyo_master_key_${_account ?? ""}';
+  static String _chatCacheKey(int matchId) =>
+      'goyo_chat_key_${_account ?? ""}_$matchId';
+
+  // ── Biometric gate ────────────────────────────────────────────────────────
+
+  /// How long one check is good for. Challenging on every message would make
+  /// people turn it off; never challenging again would leave a phone handed
+  /// over for two minutes readable all day.
   static const _unlockWindow = Duration(minutes: 5);
   static DateTime? _unlockedAt;
 
@@ -82,12 +87,10 @@ class ConnectCrypto {
     return true;
   }
 
-  /// Verify the device holder before the private key will decrypt anything.
+  /// Verify the device holder before keys are used.
   ///
-  /// Returns true when the session is (or becomes) unlocked. On a device with
-  /// no screen lock at all there is nothing to challenge with, so this allows
-  /// the work rather than making Connect unusable — the key is still confined
-  /// to the keystore; it just is not additionally gated.
+  /// On a device with no screen lock there is nothing to challenge with, so
+  /// this allows the work rather than making Connect unusable.
   static Future<bool> unlock({String reason = 'Unlock your messages'}) async {
     if (isUnlocked) {
       _unlockedAt = DateTime.now(); // sliding window while in use
@@ -111,225 +114,163 @@ class ConnectCrypto {
     } on PlatformException {
       ok = false;
     } on MissingPluginException {
-      // No platform channel (tests, desktop) — do not hard-fail the feature.
-      ok = true;
+      ok = true; // no platform channel (tests, desktop)
     }
     if (ok) _unlockedAt = DateTime.now();
     return ok;
   }
 
-  /// Forget the verification and drop the key from memory.
-  ///
-  /// Clearing [_pair] matters: leaving the derived key sitting in RAM while
-  /// flipping a boolean would be a lock in name only.
+  /// Forget the verification and drop the keys from memory.
   static void lock() {
     _unlockedAt = null;
-    _pair = null;
+    _master = null;
+    _chatKeys.clear();
   }
 
-  /// Keystore-backed (Android EncryptedSharedPreferences / iOS Keychain) — a
-  /// private key in plain preferences would undo the whole exercise.
-  static const _store = FlutterSecureStorage(
-    aOptions: AndroidOptions(),
-    iOptions: IOSOptions(
-      accessibility: KeychainAccessibility.first_unlock_this_device,
-    ),
-  );
-  static const _seedKey = 'connect_identity_seed';
+  // ── Account binding ───────────────────────────────────────────────────────
 
-  static SimpleKeyPair? _pair;
-
-  /// Which account's identity is in use. Set by [bindAccount].
-  static String? _account;
-
-  /// A per-account key name, so two people signing in on one phone do not
-  /// share an encryption identity.
-  ///
-  /// The old build used a single device-wide seed, which meant signing out and
-  /// signing in as someone else inherited the previous account's identity —
-  /// and with it the ability to open their conversations.
-  static String get _seedKeyName {
-    final acct = _account;
-    if (acct == null || acct.isEmpty) return _seedKey;
-    final tag = base64Url
-        .encode(utf8.encode(acct.trim().toLowerCase()))
-        .replaceAll('=', '');
-    return '${_seedKey}_$tag';
-  }
-
-  /// Plain-preferences marker recording that this account HAS an identity.
-  ///
-  /// This is the guard against the failure that lost a device's whole history:
-  /// when the keystore cannot produce the seed, the read looks exactly like
-  /// "this account is new" — and the old code responded by minting a fresh
-  /// identity over the top, orphaning every message ever sent. The marker
-  /// lives outside the keystore precisely so it survives the keystore going
-  /// wrong, and it holds no secret: it is a boolean.
-  static String get _markerName => 'has_identity_$_seedKeyName';
-
-  /// Point the crypto at an account. Call on sign-in and whenever the signed-in
-  /// address becomes known; a different account drops the cached key.
+  /// Point the crypto at an account. Keys are per-account, so switching
+  /// travellers must never carry one person's keys into another's session.
   static Future<void> bindAccount(String? email) async {
     final next = (email ?? '').trim().toLowerCase();
     if (next == (_account ?? '')) return;
     _account = next.isEmpty ? null : next;
-    _pair = null;          // never carry one account's key into another
+    _master = null;
+    _chatKeys.clear();
     _unlockedAt = null;
   }
 
-  static Future<SimpleKeyPair> _keyPair() async {
-    if (_pair != null) return _pair!;
-
-    String? saved;
-    var readThrew = false;
+  /// Wipe this device's cached keys. Nothing is lost — they come back from the
+  /// server on the next sign-in — so this is safe to call on sign-out.
+  static Future<void> forgetCachedKeys() async {
+    final keys = List<int>.from(_chatKeys.keys);
+    lock();
     try {
-      saved = await _store.read(key: _seedKeyName);
-    } catch (_) {
-      readThrew = true;
-    }
-
-    // One-time adoption of the old device-wide seed, so upgrading does not
-    // orphan conversations that are currently readable.
-    if (!readThrew && (saved == null || saved.isEmpty) && _account != null) {
-      try {
-        final legacy = await _store.read(key: _seedKey);
-        if (legacy != null && legacy.isNotEmpty) {
-          await _store.write(key: _seedKeyName, value: legacy);
-          saved = legacy;
-        }
-      } catch (_) {
-        readThrew = true;
+      await _store.delete(key: _masterCacheKey);
+      for (final id in keys) {
+        await _store.delete(key: _chatCacheKey(id));
       }
-    }
-
-    final prefs = await SharedPreferences.getInstance();
-    final hadIdentity = prefs.getBool(_markerName) ?? false;
-
-    if (saved != null && saved.isNotEmpty) {
-      if (!hadIdentity) await prefs.setBool(_markerName, true);
-      return _pair = await _x.newKeyPairFromSeed(base64Decode(saved));
-    }
-
-    // Nothing came back. Whether the store threw or quietly returned nothing,
-    // if we know an identity existed then it has been LOST, not never created
-    // — and minting a replacement here is what silently destroys history.
-    // Refuse, and make the caller surface it; ConnectCrypto.resetIdentity is
-    // the deliberate, informed way out.
-    if (readThrew || hadIdentity) {
-      throw const ConnectKeyUnavailableException();
-    }
-
-    // Genuinely new: no seed, and no record of ever having had one.
-    final r = Random.secure();
-    final seed = List<int>.generate(32, (_) => r.nextInt(256));
-    try {
-      await _store.write(key: _seedKeyName, value: base64Encode(seed));
-      await prefs.setBool(_markerName, true);
-    } catch (_) {
-      // A keystore that will not persist means this identity lasts only for
-      // the session. Messages still encrypt; they just will not be readable
-      // after a restart, which is preferable to falling back to plaintext.
-    }
-    return _pair = await _x.newKeyPairFromSeed(seed);
-  }
-
-  /// True when this account had an identity that the keystore can no longer
-  /// produce — the state where old messages are unreadable and only an
-  /// explicit reset will get the chat working again.
-  static Future<bool> identityLost() async {
-    try {
-      await _keyPair();
-      return false;
-    } on ConnectKeyUnavailableException {
-      return true;
-    } catch (_) {
-      return false;
-    }
-  }
-
-  /// Record that this device's key differs from the one the account last
-  /// published — so the older messages cannot be opened here.
-  ///
-  /// This is the reinstall case, and [identityLost] cannot see it: wiping the
-  /// app takes the marker with the seed, so a fresh install looks exactly like
-  /// a brand-new account. What gives it away is the server, which still holds
-  /// the public key this account was using before. A mismatch there means
-  /// history exists that this phone has no way to read, and saying so is the
-  /// difference between an explanation and a column of "can't be read".
-  static Future<void> noteKeyMismatch() async {
-    final prefs = await SharedPreferences.getInstance();
-    await prefs.setBool('history_unreadable_$_seedKeyName', true);
-  }
-
-  /// True when older messages were sealed with a key this device does not have.
-  static Future<bool> historyUnreadable() async {
-    final prefs = await SharedPreferences.getInstance();
-    return prefs.getBool('history_unreadable_$_seedKeyName') ?? false;
-  }
-
-  /// Acknowledge the above — the explanation has been read, stop showing it.
-  static Future<void> clearHistoryNotice() async {
-    final prefs = await SharedPreferences.getInstance();
-    await prefs.remove('history_unreadable_$_seedKeyName');
-  }
-
-  /// Throw the old identity away and start again. Destroys the ability to read
-  /// existing messages, which is why nothing calls this automatically.
-  static Future<void> resetIdentity() async {
-    _pair = null;
-    _unlockedAt = null;
-    final prefs = await SharedPreferences.getInstance();
-    await prefs.remove(_markerName);
-    try {
-      await _store.delete(key: _seedKeyName);
     } catch (_) {}
-    await _keyPair();      // mints a fresh one, marker included
   }
 
-  /// This device's public key, base64 — published so others can encrypt to it.
-  static Future<String> publicKey() async {
-    final pk = await (await _keyPair()).extractPublicKey();
-    return base64Encode(pk.bytes);
-  }
+  // ── Key retrieval ─────────────────────────────────────────────────────────
 
-  static Future<SecretKey> _sharedKey(String peerPublicKeyB64) async {
-    // The public half is handed out freely; this is where the private half
-    // does work, so this is where being the phone's owner is checked.
-    if (!isUnlocked) throw const ConnectLockedException();
-    final shared = await _x.sharedSecretKey(
-      keyPair: await _keyPair(),
-      remotePublicKey: SimplePublicKey(base64Decode(peerPublicKeyB64),
-          type: KeyPairType.x25519),
-    );
-    return Hkdf(hmac: Hmac.sha256(), outputLength: 32).deriveKey(
-      secretKey: shared,
-      nonce: const [],
-      info: utf8.encode('goyo-connect-chat'),
-    );
-  }
-
-  /// Seal [text] for the holder of [peerPublicKeyB64].
+  /// The master key: cache, then keystore, then server.
   ///
-  /// Returns null when there is no usable key for them — the caller then sends
-  /// in the clear rather than dropping the message, because a chat that
-  /// silently fails is worse than one a matched pair can still hold.
-  static Future<String?> encrypt(String? peerPublicKeyB64, String text) async {
-    final sealed = await encryptBytes(peerPublicKeyB64, utf8.encode(text));
+  /// The server is the source of truth. The two caches in front of it exist so
+  /// that opening a conversation does not wait on the network.
+  static Future<Uint8List?> _masterKey() async {
+    if (_master != null) return _master;
+    final account = _account;
+    if (account == null) return null;
+
+    try {
+      final cached = await _store.read(key: _masterCacheKey);
+      if (cached != null && cached.isNotEmpty) {
+        return _master = base64Decode(cached);
+      }
+    } catch (_) {
+      // A keystore that will not read is no longer fatal: fall through to the
+      // server, which holds the same key. This is exactly the failure that
+      // used to destroy a device's whole history.
+    }
+
+    try {
+      final res = await http.pinnedClient.post(
+        Uri.parse('${ApiConfig.baseUrl}/api/connect/master-key'),
+        headers: {
+          'Content-Type': 'application/json',
+          ...await AuthService.authHeaders(),
+        },
+        body: jsonEncode({'email': account}),
+      );
+      if (res.statusCode != 200) return null;
+      final raw = (jsonDecode(res.body)['master_key'] ?? '').toString();
+      if (raw.isEmpty) return null;
+      _master = base64Decode(raw);
+      try {
+        await _store.write(key: _masterCacheKey, value: raw);
+      } catch (_) {}
+      return _master;
+    } catch (e) {
+      debugPrint('master key unavailable: $e');
+      return null;
+    }
+  }
+
+  /// The key for one conversation. Same lookup order as the master key.
+  static Future<Uint8List?> _chatKey(int matchId) async {
+    final held = _chatKeys[matchId];
+    if (held != null) return held;
+    final account = _account;
+    if (account == null) return null;
+
+    try {
+      final cached = await _store.read(key: _chatCacheKey(matchId));
+      if (cached != null && cached.isNotEmpty) {
+        return _chatKeys[matchId] = base64Decode(cached);
+      }
+    } catch (_) {}
+
+    // Ask for the master key first: a session that cannot produce one has no
+    // business holding chat keys either, and asking now gives a clearer
+    // failure than a decrypt that quietly returns nothing.
+    if (await _masterKey() == null) return null;
+
+    try {
+      final res = await http.pinnedClient.post(
+        Uri.parse('${ApiConfig.baseUrl}/api/connect/chat/$matchId/key'),
+        headers: {
+          'Content-Type': 'application/json',
+          ...await AuthService.authHeaders(),
+        },
+        body: jsonEncode({'email': account}),
+      );
+      if (res.statusCode != 200) return null;
+      final raw = (jsonDecode(res.body)['chat_key'] ?? '').toString();
+      if (raw.isEmpty) return null;
+      final key = base64Decode(raw);
+      _chatKeys[matchId] = key;
+      try {
+        await _store.write(key: _chatCacheKey(matchId), value: raw);
+      } catch (_) {}
+      return key;
+    } catch (e) {
+      debugPrint('chat key unavailable for $matchId: $e');
+      return null;
+    }
+  }
+
+  /// Fetch the master key now, so the first conversation opened does not wait
+  /// on the network — and, on a first sign-in, so the key exists at all.
+  static Future<void> warmUp() async => _masterKey();
+
+  /// True when this conversation can be read and written.
+  ///
+  /// Callers use it to decide whether to show the padlock, rather than
+  /// inferring it from a decrypt that happened to work.
+  static Future<bool> ready(int matchId) async =>
+      await _chatKey(matchId) != null;
+
+  // ── Sealing ───────────────────────────────────────────────────────────────
+
+  /// Seal [text] for conversation [matchId]. Null if the key is unavailable —
+  /// the caller then sends in the clear rather than dropping the message.
+  static Future<String?> encrypt(int matchId, String text) async {
+    final sealed = await encryptBytes(matchId, utf8.encode(text));
     return sealed == null ? null : base64Encode(sealed);
   }
 
   /// Seal arbitrary bytes — a voice recording, in practice.
   ///
-  /// Same key, same framing as [encrypt]; the difference is that the result
-  /// stays binary instead of being base64'd. Audio is large enough that the
-  /// 33% base64 tax would be paid in bucket storage and in the recipient's
-  /// mobile data, twice, for nothing.
-  static Future<Uint8List?> encryptBytes(
-      String? peerPublicKeyB64, List<int> data) async {
-    if (peerPublicKeyB64 == null || peerPublicKeyB64.isEmpty) return null;
+  /// Kept binary rather than base64 because audio is large enough that the
+  /// 33% tax would be paid in bucket storage and in mobile data, twice.
+  static Future<Uint8List?> encryptBytes(int matchId, List<int> data) async {
+    if (!isUnlocked) throw const ConnectLockedException();
+    final key = await _chatKey(matchId);
+    if (key == null) return null;
     try {
-      final key = await _sharedKey(peerPublicKeyB64);
-      final box = await _cipher.encrypt(data, secretKey: key);
+      final box = await _cipher.encrypt(data, secretKey: SecretKey(key));
       // [nonceLen][nonce][macLen][mac][cipher]
       final out = BytesBuilder()
         ..addByte(box.nonce.length)
@@ -338,75 +279,73 @@ class ConnectCrypto {
         ..add(box.mac.bytes)
         ..add(box.cipherText);
       return out.toBytes();
-    } on ConnectLockedException {
-      rethrow;   // null here would mean "send it in the clear instead"
     } catch (_) {
       return null;
     }
   }
 
-  /// Open a sealed blob. Returns null if it cannot be read on this device —
-  /// a different device wrote it, or the key has since been replaced.
-  static Future<String?> decrypt(String? peerPublicKeyB64, String blob) async {
+  /// Open a sealed message. Null when it cannot be read.
+  static Future<String?> decrypt(int matchId, String blob) async {
     try {
-      final clear = await decryptBytes(peerPublicKeyB64, base64Decode(blob));
+      final clear = await decryptBytes(matchId, base64Decode(blob));
       return clear == null ? null : utf8.decode(clear);
     } catch (_) {
-      return null;   // not valid base64, or not valid UTF-8 underneath
+      return null; // not valid base64, or not valid UTF-8 underneath
     }
   }
 
-  /// Open a sealed byte blob. Null when this device cannot read it.
-  static Future<Uint8List?> decryptBytes(
-      String? peerPublicKeyB64, List<int> blob) async {
-    if (peerPublicKeyB64 == null || peerPublicKeyB64.isEmpty) return null;
+  /// Open sealed bytes. Null when they cannot be read on this device.
+  static Future<Uint8List?> decryptBytes(int matchId, List<int> blob) async {
+    final key = await _chatKey(matchId);
+    if (key == null) return null;
     try {
-      final key = await _sharedKey(peerPublicKeyB64);
-      final bytes = blob;
       var i = 0;
-      final nLen = bytes[i++];
-      final nonce = bytes.sublist(i, i + nLen);
+      final nLen = blob[i++];
+      final nonce = blob.sublist(i, i + nLen);
       i += nLen;
-      final mLen = bytes[i++];
-      final mac = bytes.sublist(i, i + mLen);
+      final mLen = blob[i++];
+      final mac = blob.sublist(i, i + mLen);
       i += mLen;
       final clear = await _cipher.decrypt(
-        SecretBox(bytes.sublist(i), nonce: nonce, mac: Mac(mac)),
-        secretKey: key,
+        SecretBox(blob.sublist(i), nonce: nonce, mac: Mac(mac)),
+        secretKey: SecretKey(key),
       );
       return Uint8List.fromList(clear);
-    } on ConnectLockedException {
-      return null;   // shown as locked, not as a failed message
     } catch (_) {
       return null;
     }
   }
 
-  /// A short code both people can read aloud to confirm they hold each
-  /// other's real keys.
+  /// A short code identifying this conversation's key.
   ///
-  /// Derived from both public keys sorted, so both devices compute the same
-  /// value. If the two phones show different codes, something is sitting in
-  /// the middle — this is the only check that turns "the server probably is
-  /// not reading this" into "the server cannot be".
-  static Future<String?> safetyNumber(String? peerPublicKeyB64) async {
-    if (peerPublicKeyB64 == null || peerPublicKeyB64.isEmpty) return null;
-    try {
-      final mine = await publicKey();
-      final pair = [mine, peerPublicKeyB64]..sort();
-      final digest = await Sha256().hash(utf8.encode(pair.join('|')));
-      final digits = digest.bytes
-          .take(10)
-          .map((b) => (b % 100).toString().padLeft(2, '0'))
-          .join();
-      // Grouped in fives so it can be compared without losing your place.
-      final groups = <String>[];
-      for (var i = 0; i < digits.length; i += 5) {
-        groups.add(digits.substring(i, min(i + 5, digits.length)));
-      }
-      return groups.join(' ');
-    } catch (_) {
-      return null;
+  /// Shown so two people can confirm they are on the same key. It is NOT the
+  /// safety number of an end-to-end system: the server issues the key, so this
+  /// detects a conversation that has been re-keyed, not a server that is
+  /// listening. The wording in the UI must not overstate it.
+  static Future<String?> keyFingerprint(int matchId) async {
+    final key = await _chatKey(matchId);
+    if (key == null) return null;
+    final digest = await Sha256().hash(key);
+    final digits = digest.bytes
+        .take(6)
+        .map((b) => (b % 100).toString().padLeft(2, '0'))
+        .join();
+    final groups = <String>[];
+    for (var i = 0; i < digits.length; i += 4) {
+      groups.add(digits.substring(i, i + 4 > digits.length ? digits.length : i + 4));
     }
+    return groups.join(' ');
   }
+}
+
+/// Thrown when a key is asked to do work before the person holding the phone
+/// has been verified.
+///
+/// Deliberately not folded into the "returns null" path that means *no key
+/// available*: that path falls back to sending in the clear, and a locked
+/// device silently downgrading to plaintext would be the worst outcome.
+class ConnectLockedException implements Exception {
+  const ConnectLockedException();
+  @override
+  String toString() => 'Connect keys are locked';
 }

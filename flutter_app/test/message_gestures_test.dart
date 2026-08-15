@@ -43,7 +43,7 @@ void main() {
       home: Scaffold(
         body: MessageBubble(
           message: m,
-          peerKey: null,
+          matchId: 1,
           onReply: onReply ?? () {},
           onLike: onLike ?? () {},
           onMenu: onMenu ?? () {},
