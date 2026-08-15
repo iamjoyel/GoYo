@@ -5870,6 +5870,16 @@ with engine.connect() as _conn:
         # Left NULL on existing rows on purpose: any account already past its
         # restore window is then swept on the next startup.
         "ALTER TABLE deleted_accounts ADD COLUMN purged_at VARCHAR",
+        # Connect chats moved from per-device X25519 identities to per-
+        # conversation keys held in connect_chat_keys, so the published public
+        # key has nothing left to do. Dropping it rather than leaving it to rot
+        # keeps the table honest: a column nobody writes is one somebody later
+        # mistakes for live data. What it held was public halves whose private
+        # counterparts are long gone, so nothing recoverable goes with it.
+        #
+        # DROP COLUMN needs SQLite 3.35+; on an older one this fails and the
+        # rollback below leaves the column in place, which is harmless.
+        "ALTER TABLE connect_profiles DROP COLUMN identity_key",
     ):
         try:
             _conn.execute(text(_stmt))
