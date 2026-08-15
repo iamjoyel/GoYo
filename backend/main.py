@@ -5647,9 +5647,9 @@ class ConnectMessage(Base):
     id = Column(Integer, primary_key=True, index=True)
     match_id = Column(Integer, index=True)
     sender_email = Column(String)
-    # Ciphertext when `encrypted` is set. Messages sent before end-to-end
-    # encryption existed stay readable so old conversations do not turn into
-    # gibberish; new ones are opaque to us.
+    # Ciphertext when `encrypted` is set, sealed with the conversation's chat
+    # key. Messages predating encryption stay readable so old conversations do
+    # not turn into gibberish.
     text = Column(String)
     encrypted = Column(Boolean, default=False)
     created_at = Column(String)
@@ -7534,11 +7534,16 @@ async def connect_chat_send(match_id: int, data: ChatSendSchema,
         raise HTTPException(status_code=400, detail="Message too long (2000 chars max)")
     # Intros were filtered but ongoing chats were not, so anything blocked at
     # the intro stage could simply be said once the match existed.
-    # The language filter cannot run on ciphertext, and pretending otherwise
-    # would be theatre. End-to-end encryption trades server-side content
-    # checks for the server being unable to read anything — which is why
-    # reporting and blocking carry the weight for encrypted conversations,
-    # and why the client filters before sealing as a first pass.
+    #
+    # Encrypted messages still skip this, but the REASON has changed and the
+    # old one is worth correcting rather than leaving to mislead: under the
+    # previous end-to-end design the server genuinely could not read them.
+    # It can now — it holds the chat keys — so filtering here is possible and
+    # is a deliberate omission, not an impossibility. Moderation currently
+    # rests on the client-side filter before sealing (bypassable by anyone
+    # willing to modify the app) plus reporting and blocking. Turning
+    # server-side filtering on would mean decrypting every message in the
+    # send path, which is a real privacy decision rather than a code change.
     if not data.encrypted and contains_banned_words(text):
         raise HTTPException(status_code=400,
                             detail="Message contains inappropriate language")
