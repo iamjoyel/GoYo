@@ -142,3 +142,31 @@ def b64(raw: bytes) -> str:
 
 def unb64(text: str) -> bytes:
     return base64.b64decode(text)
+
+
+# ── Reading a client-sealed message ─────────────────────────────────────────
+# The app seals with ChaCha20-Poly1305 and frames the result as
+# [nonceLen][nonce][macLen][mac][ciphertext], base64. Python's AEAD wants the
+# tag appended to the ciphertext, so the two halves are rejoined here.
+#
+# This exists for ONE purpose: running the language filter over a message on
+# its way in. The plaintext is used for that check and discarded — it is never
+# logged, never stored, and never returned to a caller.
+
+def open_message(chat_key: bytes, blob_b64: str) -> Optional[str]:
+    """Open a sealed message. None if it cannot be read, for any reason."""
+    try:
+        blob = base64.b64decode(blob_b64)
+        i = 0
+        n_len = blob[i]; i += 1
+        nonce = blob[i:i + n_len]; i += n_len
+        m_len = blob[i]; i += 1
+        mac = blob[i:i + m_len]; i += m_len
+        cipher = blob[i:]
+        clear = ChaCha20Poly1305(chat_key).decrypt(nonce, cipher + mac, None)
+        return clear.decode("utf-8")
+    except Exception:
+        # A wrong key, a truncated row, a voice note, a message from before
+        # this scheme — all just "cannot read", which the caller treats as
+        # "cannot check" rather than as a reason to reject.
+        return None

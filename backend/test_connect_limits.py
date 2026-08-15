@@ -690,9 +690,10 @@ def test_an_id_alone_cannot_delete_someone_elses_notification():
 
 # ── Editing and retracting ──────────────────────────────────────────────────
 
-def _edit(db, match_id, msg_id, text, who="a@x.com"):
+def _edit(db, match_id, msg_id, text, who="a@x.com", **kw):
     return main.connect_edit_message(
-        match_id, msg_id, main.MessageEditSchema(email=who, text=text),
+        match_id, msg_id,
+        main.MessageEditSchema(email=who, text=text, **kw),
         _AuthedRequest(who), db)
 
 
@@ -932,3 +933,96 @@ def test_keys_are_deleted_with_the_account():
         main.UserMasterKey.user_email == "a@x.com").count() == 0
     assert db.query(main.ChatKey).filter(
         main.ChatKey.user_email == "a@x.com").count() == 0
+
+
+# ── Server-side filtering of encrypted messages ─────────────────────────────
+# The client filters before sealing, but that runs on the sender's phone and a
+# modified app skips it — which is precisely the sender worth catching. These
+# seal a message the way the app does and check the server opens and judges it.
+
+def _seal_like_the_app(chat_key: bytes, text: str) -> str:
+    """Frame a message exactly as ConnectCrypto.encryptBytes does."""
+    import base64 as _b64, secrets as _sec
+    from cryptography.hazmat.primitives.ciphers.aead import ChaCha20Poly1305
+    nonce = _sec.token_bytes(12)
+    ct = ChaCha20Poly1305(chat_key).encrypt(nonce, text.encode(), None)
+    cipher, mac = ct[:-16], ct[-16:]
+    blob = bytes([len(nonce)]) + nonce + bytes([len(mac)]) + mac + cipher
+    return _b64.b64encode(blob).decode()
+
+
+def _chat_key_bytes(db, match_id, who):
+    return main.key_service.unb64(_chat_key(db, match_id, who))
+
+
+def test_a_banned_word_is_caught_even_when_the_message_is_sealed():
+    db = _keys_db()
+    match = _chat_pair(db)
+    key = _chat_key_bytes(db, match.id, "a@x.com")
+    sealed = _seal_like_the_app(key, "you are a bitch")
+    with pytest.raises(main.HTTPException) as exc:
+        _send(db, match.id, text=sealed, encrypted=True)
+    assert exc.value.status_code == 400
+    assert "inappropriate" in exc.value.detail
+    assert db.query(main.ConnectMessage).count() == 0, "and nothing is stored"
+
+
+def test_an_ordinary_sealed_message_still_goes_through():
+    db = _keys_db()
+    match = _chat_pair(db)
+    key = _chat_key_bytes(db, match.id, "a@x.com")
+    sealed = _seal_like_the_app(key, "want to meet at the beach at six?")
+    _send(db, match.id, text=sealed, encrypted=True)
+    row = db.query(main.ConnectMessage).first()
+    assert row.encrypted is True
+    assert row.text == sealed, "the server stores the ciphertext, not the words"
+
+
+def test_the_plaintext_is_not_stored_anywhere():
+    """The server reads the message to judge it and must keep nothing."""
+    db = _keys_db()
+    match = _chat_pair(db)
+    key = _chat_key_bytes(db, match.id, "a@x.com")
+    secret = "rendezvous at the lighthouse"
+    _send(db, match.id, text=_seal_like_the_app(key, secret), encrypted=True)
+    for row in db.query(main.ConnectMessage).all():
+        assert secret not in (row.text or "")
+    for note in db.query(main.ConnectNotification).all():
+        assert secret not in (note.payload or ""), \
+            "the notification preview must not leak what the filter saw"
+
+
+def test_an_unreadable_message_is_allowed_rather_than_rejected():
+    """A missing or mismatched key means 'cannot check', not 'refuse'.
+
+    Rejecting everything unopenable would break the chat for anyone whose key
+    has not arrived, and the client filter plus reporting still apply.
+    """
+    db = _keys_db()
+    match = _chat_pair(db)
+    stranger_key = main.key_service.new_key()
+    sealed = _seal_like_the_app(stranger_key, "you are a bitch")
+    _send(db, match.id, text=sealed, encrypted=True)
+    assert db.query(main.ConnectMessage).count() == 1
+
+
+def test_the_same_words_cannot_be_edited_in_afterwards():
+    """Otherwise the filter is a formality: send something clean, then edit."""
+    db = _keys_db()
+    match = _chat_pair(db)
+    key = _chat_key_bytes(db, match.id, "a@x.com")
+    _send(db, match.id, text=_seal_like_the_app(key, "perfectly fine"),
+          encrypted=True)
+    mid = db.query(main.ConnectMessage).first().id
+    with pytest.raises(main.HTTPException) as exc:
+        _edit(db, match.id, mid, _seal_like_the_app(key, "you are a bitch"),
+              encrypted=True)
+    assert exc.value.status_code == 400
+
+
+def test_a_voice_note_is_not_treated_as_unreadable_text():
+    """It has no text to check; it must not be blocked for that."""
+    db = _keys_db()
+    match = _chat_pair(db)
+    _send(db, match.id, text="", audio_url=VOICE_KEY, audio_secs=6)
+    assert db.query(main.ConnectMessage).count() == 1

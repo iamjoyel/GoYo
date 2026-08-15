@@ -7335,8 +7335,11 @@ def connect_edit_message(match_id: int, message_id: int,
     if len(text) > 2000:
         raise HTTPException(status_code=400,
                             detail="Message too long (2000 chars max)")
-    # Same bargain as sending: ciphertext cannot be filtered, plaintext is.
-    if not data.encrypted and contains_banned_words(text):
+    # Same rule as sending — otherwise anything blocked on the way in could be
+    # sent clean and then edited into place inside the ten-minute window.
+    check = _readable_for_moderation(db, match_id, data.email, text,
+                                     data.encrypted)
+    if check is not None and contains_banned_words(check):
         raise HTTPException(status_code=400,
                             detail="Message contains inappropriate language")
     msg.text = text
@@ -7482,6 +7485,45 @@ def connect_chat_key(match_id: int, data: MasterKeySchema, request: Request,
     return {"chat_key": key_service.b64(chat_key)}
 
 
+def _readable_for_moderation(db: Session, match_id: int, sender_email: str,
+                             text: str, encrypted: bool) -> Optional[str]:
+    """Open a message just long enough to run the language filter over it.
+
+    The plaintext returned here is checked and dropped: it is never logged,
+    stored, or sent anywhere. This is the one place the server's ability to
+    decrypt is used for anything other than handing keys back.
+
+    Returns None when the message cannot be read — a missing key, a voice
+    note, a message sealed under the old scheme. Callers treat that as
+    "cannot check", not as grounds to reject: refusing everything unreadable
+    would break the conversation for anyone mid-migration, and the client
+    filter plus reporting still apply.
+    """
+    if not encrypted:
+        return text
+    try:
+        email = sender_email.strip().lower()
+        row = db.query(ChatKey).filter(ChatKey.match_id == match_id,
+                                       ChatKey.user_email == email).first()
+        if row is None:
+            return None
+        master_row = db.query(UserMasterKey).filter(
+            UserMasterKey.user_email == email).first()
+        if master_row is None:
+            return None
+        master = key_service.unwrap_master(email, master_row.wrapped_key)
+        if master is None:
+            return None
+        chat_key = key_service.unwrap_chat_key(email, match_id, master,
+                                               row.wrapped_key)
+        if chat_key is None:
+            return None
+        return key_service.open_message(chat_key, text)
+    except Exception:
+        # Moderation must never be the reason a message fails to send.
+        return None
+
+
 class MessageLikeSchema(BaseModel):
     email: str
 
@@ -7535,16 +7577,14 @@ async def connect_chat_send(match_id: int, data: ChatSendSchema,
     # Intros were filtered but ongoing chats were not, so anything blocked at
     # the intro stage could simply be said once the match existed.
     #
-    # Encrypted messages still skip this, but the REASON has changed and the
-    # old one is worth correcting rather than leaving to mislead: under the
-    # previous end-to-end design the server genuinely could not read them.
-    # It can now — it holds the chat keys — so filtering here is possible and
-    # is a deliberate omission, not an impossibility. Moderation currently
-    # rests on the client-side filter before sealing (bypassable by anyone
-    # willing to modify the app) plus reporting and blocking. Turning
-    # server-side filtering on would mean decrypting every message in the
-    # send path, which is a real privacy decision rather than a code change.
-    if not data.encrypted and contains_banned_words(text):
+    # Encrypted messages are checked too. The client filters before sealing,
+    # but that runs on the sender's phone, and anyone willing to modify the
+    # app skips it — which is exactly the sender worth catching. The server
+    # holds the chat keys, so it opens the message, judges it, and drops the
+    # plaintext. Nothing is logged and nothing is kept.
+    check = _readable_for_moderation(db, match_id, data.sender_email,
+                                     text, data.encrypted)
+    if check is not None and contains_banned_words(check):
         raise HTTPException(status_code=400,
                             detail="Message contains inappropriate language")
 
