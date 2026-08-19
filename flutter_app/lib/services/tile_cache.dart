@@ -1,3 +1,4 @@
+import 'dart:async';
 import 'dart:io';
 import 'dart:math';
 import 'dart:ui' as ui;
@@ -36,15 +37,46 @@ class TileCache {
       String url, int z, int x, int y, Map<String, String> headers) async {
     final dir = await _cacheDir;
     final f = _fileFor(dir, z, x, y);
-    if (await f.exists()) return f.readAsBytes();
-    final res = await http.get(Uri.parse(url),
-        headers: {'User-Agent': 'GoYoApp/1.0 (offline maps)', ...headers});
-    if (res.statusCode == 200) {
-      await f.writeAsBytes(res.bodyBytes, flush: false);
+    if (await f.exists()) {
+      final cached = await f.readAsBytes();
+      // A file can exist and still be junk: the app being killed mid-write
+      // used to leave a truncated tile that every later load happily returned,
+      // so one bad moment blanked that tile for good. Anything that does not
+      // look like a PNG is thrown away and re-fetched.
+      if (_looksLikePng(cached)) return cached;
+      try {
+        await f.delete();
+      } catch (_) {}
+    }
+
+    // A timeout matters more than it looks: without one, a request stalled by
+    // a network handover never completes, and the tile stays blank for as long
+    // as the map is open.
+    final res = await http
+        .get(Uri.parse(url),
+            headers: {'User-Agent': 'GoYoApp/1.0 (offline maps)', ...headers})
+        .timeout(const Duration(seconds: 12));
+    if (res.statusCode == 200 && _looksLikePng(res.bodyBytes)) {
+      // Written via a temp file and renamed, so a kill mid-write leaves the
+      // partial file rather than a half-written tile under the real name.
+      // Rename is atomic on the platforms this runs on.
+      try {
+        final tmp = File('${f.path}.part');
+        await tmp.writeAsBytes(res.bodyBytes, flush: true);
+        await tmp.rename(f.path);
+      } catch (_) {
+        // A cache that will not write is not a reason to fail the tile.
+      }
       return res.bodyBytes;
     }
     throw Exception('tile $z/$x/$y unavailable (${res.statusCode})');
   }
+
+  /// PNG magic bytes. Tile servers answer errors with HTML often enough that
+  /// checking is worth the eight bytes it costs.
+  static bool _looksLikePng(Uint8List b) =>
+      b.length > 8 &&
+      b[0] == 0x89 && b[1] == 0x50 && b[2] == 0x4E && b[3] == 0x47;
 
   // ── Slippy-map tile maths ─────────────────────────────────────────────────
   int _lonToX(double lon, int z) =>
@@ -176,10 +208,25 @@ class _CachedTileImage extends ImageProvider<_CachedTileImage> {
   }
 
   Future<ui.Codec> _load(ImageDecoderCallback decode) async {
-    final bytes =
-        await TileCache.instance.tileBytes(url, z, x, y, headers);
-    final buffer = await ui.ImmutableBuffer.fromUint8List(bytes);
-    return decode(buffer);
+    try {
+      final bytes = await TileCache.instance.tileBytes(url, z, x, y, headers);
+      final buffer = await ui.ImmutableBuffer.fromUint8List(bytes);
+      return decode(buffer);
+    } catch (_) {
+      // THE map bug. Flutter's ImageCache remembers a failed load against the
+      // provider's key, and this key is the tile URL — so one failure meant
+      // that tile stayed blank for the rest of the session no matter how many
+      // times it came back into view. Zooming after a while, or a network
+      // handover, is exactly how a handful of tiles fail and never recover.
+      //
+      // Evicting the key on failure is what lets the next pan or zoom try
+      // again. Scheduled after this frame because evicting an image while it
+      // is being resolved re-enters the cache.
+      scheduleMicrotask(() {
+        PaintingBinding.instance.imageCache.evict(this, includeLive: true);
+      });
+      rethrow;
+    }
   }
 
   @override

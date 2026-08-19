@@ -18,6 +18,7 @@ import 'package:flutter/services.dart';
 import 'services/connect_crypto.dart';
 import 'services/message_filter.dart';
 import 'services/app_routing.dart';
+import 'services/server_time.dart';
 import 'services/voice_note_service.dart';
 import 'widgets/message_bubble.dart';
 import 'services/connect_service.dart';
@@ -4589,9 +4590,12 @@ class _ChatScreenState extends State<_ChatScreen> {
   /// else — and an unparseable one is treated as too old rather than forever.
   bool _stillEditable(Map<String, dynamic> m) {
     if (m['mine'] != true || m['deleted'] == true) return false;
-    final sent = DateTime.tryParse((m['created_at'] ?? '').toString());
-    if (sent == null) return false;
-    return DateTime.now().difference(sent) <= _editWindow;
+    // ServerTime, not DateTime.tryParse: the stamp is UTC without a marker,
+    // so parsing it raw made every message look an hour old in BST and the
+    // window never opened.
+    final age = ServerTime.since(m['created_at']);
+    if (age == null) return false;
+    return age <= _editWindow;
   }
 
   Future<void> _editMessage(Map<String, dynamic> m) async {

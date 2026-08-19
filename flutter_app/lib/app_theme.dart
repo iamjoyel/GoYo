@@ -1,26 +1,74 @@
+import 'dart:ui' show PlatformDispatcher;
+
 import 'package:flutter/material.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 
-/// Device-level light/dark switch (not tied to a user account, so it works
-/// without logging in). Persisted in SharedPreferences.
+/// What the traveller chose: follow the phone, or force one of the two.
+enum GoYoTheme { system, light, dark }
+
+/// Device-level theme choice (not tied to an account, so it works before
+/// signing in). Persisted in SharedPreferences.
+///
+/// The value this notifier carries is the RESOLVED brightness — true meaning
+/// dark — because that is what every widget wants. [mode] is the choice
+/// behind it, and the two differ whenever the choice is `system`.
 class ThemeController extends ValueNotifier<bool> {
   ThemeController._() : super(false);
 
   static final ThemeController instance = ThemeController._();
 
+  /// Legacy key: a bare bool from when the only options were on and off.
   static const _prefKey = 'goyo_dark_mode';
+  static const _modeKey = 'goyo_theme_mode';
+
+  GoYoTheme _mode = GoYoTheme.system;
+  GoYoTheme get mode => _mode;
 
   Future<void> load() async {
     final prefs = await SharedPreferences.getInstance();
-    value = prefs.getBool(_prefKey) ?? false;
-    GoYo.dark = value;
+    final saved = prefs.getString(_modeKey);
+    if (saved != null) {
+      _mode = GoYoTheme.values.firstWhere((m) => m.name == saved,
+          orElse: () => GoYoTheme.system);
+    } else if (prefs.containsKey(_prefKey)) {
+      // Carry over a choice made before `system` existed, so nobody's phone
+      // silently changes appearance on update.
+      _mode = (prefs.getBool(_prefKey) ?? false)
+          ? GoYoTheme.dark
+          : GoYoTheme.light;
+      await prefs.setString(_modeKey, _mode.name);
+    }
+    _resolve();
   }
 
-  Future<void> toggle() async {
-    value = !value;
-    GoYo.dark = value;
+  Future<void> setMode(GoYoTheme next) async {
+    _mode = next;
     final prefs = await SharedPreferences.getInstance();
-    await prefs.setBool(_prefKey, value);
+    await prefs.setString(_modeKey, next.name);
+    _resolve();
+  }
+
+  /// Kept so the existing one-tap switches still work: it flips between light
+  /// and dark, leaving `system` behind, which is what tapping a sun/moon
+  /// plainly means.
+  Future<void> toggle() => setMode(value ? GoYoTheme.light : GoYoTheme.dark);
+
+  /// Recompute the resolved brightness. Called on load, on a choice, and when
+  /// the phone's own setting changes while `system` is selected.
+  void _resolve() {
+    final resolved = switch (_mode) {
+      GoYoTheme.light => false,
+      GoYoTheme.dark => true,
+      GoYoTheme.system =>
+        PlatformDispatcher.instance.platformBrightness == Brightness.dark,
+    };
+    GoYo.dark = resolved;
+    value = resolved;          // notifies only when it actually changed
+  }
+
+  /// The phone's light/dark setting moved. Only matters under `system`.
+  void systemBrightnessChanged() {
+    if (_mode == GoYoTheme.system) _resolve();
   }
 }
 

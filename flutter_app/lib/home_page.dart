@@ -8,6 +8,7 @@ import 'package:carousel_slider/carousel_slider.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 import 'api_config.dart';
 import 'services/app_routing.dart';
+import 'services/server_time.dart';
 import 'app_theme.dart';
 import 'coming_soon_page.dart';
 import 'models/itinerary_state.dart';
@@ -949,10 +950,7 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
                                                 color: GoYo.amber),
                                           ),
                                         Text(
-                                            (n['created_at'] ?? '')
-                                                .toString()
-                                                .split(' ')
-                                                .first,
+                                            ServerTime.day(n['created_at']),
                                             style: TextStyle(
                                                 fontSize: 10,
                                                 color: GoYo.textMuted)),

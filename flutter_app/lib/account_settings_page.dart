@@ -119,6 +119,8 @@ class _AccountSettingsPageState extends State<AccountSettingsPage> {
                     const NotificationSettingsPage(),
                   ),
                   _divider(),
+                  _appearanceItem(context),
+                  _divider(),
                   _switchItem(
                     Icons.vibration_rounded,
                     'Nearby spot alerts',
@@ -161,6 +163,63 @@ class _AccountSettingsPageState extends State<AccountSettingsPage> {
         padding: const EdgeInsets.only(left: 62),
         child: Container(height: 1, color: GoYo.line),
       );
+
+  /// Theme choice, with "Use device setting" as a real option rather than an
+  /// implied one. It also decides the launcher icon, which is applied when the
+  /// app is next backgrounded — switching it while running closes the app.
+  Widget _appearanceItem(BuildContext context) {
+    return ValueListenableBuilder<bool>(
+      valueListenable: ThemeController.instance,
+      builder: (context, _, _) {
+        const labels = {
+          GoYoTheme.system: 'Use device setting',
+          GoYoTheme.light: 'Light',
+          GoYoTheme.dark: 'Dark',
+        };
+        final mode = ThemeController.instance.mode;
+        return Padding(
+          padding: const EdgeInsets.fromLTRB(18, 14, 18, 14),
+          child: Row(
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: [
+              Icon(Icons.brightness_6_rounded, size: 21, color: GoYo.tealDark),
+              const SizedBox(width: 14),
+              Expanded(
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: [
+                    Text('Appearance',
+                        style: TextStyle(
+                            fontSize: 14.5,
+                            fontWeight: FontWeight.w700,
+                            color: GoYo.ink)),
+                    const SizedBox(height: 2),
+                    Text(labels[mode]!,
+                        style:
+                            TextStyle(fontSize: 12.5, color: GoYo.textMuted)),
+                    const SizedBox(height: 10),
+                    Wrap(
+                      spacing: 8,
+                      children: [
+                        for (final entry in labels.entries)
+                          ChoiceChip(
+                            label: Text(entry.value,
+                                style: const TextStyle(fontSize: 12.5)),
+                            selected: mode == entry.key,
+                            onSelected: (_) =>
+                                ThemeController.instance.setMode(entry.key),
+                          ),
+                      ],
+                    ),
+                  ],
+                ),
+              ),
+            ],
+          ),
+        );
+      },
+    );
+  }
 
   Widget _switchItem(IconData icon, String title, String subtitle,
       bool value, ValueChanged<bool> onChanged) {

@@ -67,8 +67,17 @@ void main() async {
     // Same pattern for reports filed on the offline mesh — they are written to
     // disk when there is no signal and delivered to moderation once there is.
     MeshReportQueue.instance.init();
-    // Launcher icon follows the system theme (dark -> black icon).
+    // Launcher icon follows the app's theme. The swap itself is deferred
+    // until the app is backgrounded — doing it while running disables the
+    // alias the task was launched from and Android closes the app.
     AppIconService.instance.start();
+    // Under "Use device setting", the phone changing its own theme has to
+    // reach the controller; nothing else is listening for it.
+    WidgetsBinding.instance.platformDispatcher.onPlatformBrightnessChanged =
+        () {
+      ThemeController.instance.systemBrightnessChanged();
+      AppIconService.instance.refresh();
+    };
     runApp(const GoYoApp());
     // First frame is up: that is what "cold start" means to a user.
     WidgetsBinding.instance.addPostFrameCallback(
@@ -100,6 +109,8 @@ class GoYoApp extends StatelessWidget {
     return ValueListenableBuilder<bool>(
       valueListenable: ThemeController.instance,
       builder: (context, dark, _) {
+        // Keep the launcher icon in step with whatever the theme resolved to.
+        AppIconService.instance.refresh();
         final base = ThemeData(
           useMaterial3: true,
           brightness: dark ? Brightness.dark : Brightness.light,

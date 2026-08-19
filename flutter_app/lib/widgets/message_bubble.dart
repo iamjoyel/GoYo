@@ -7,6 +7,7 @@ import 'package:just_audio/just_audio.dart' show PlayerState;
 
 import '../app_theme.dart';
 import '../services/connect_crypto.dart';
+import '../services/server_time.dart';
 import '../services/voice_note_service.dart';
 
 // ═══════════════════════════════════════════════════════════════════════════
@@ -418,7 +419,7 @@ class _MessageBubbleState extends State<MessageBubble>
                         color: dim)),
                 const SizedBox(width: 4),
               ],
-              Text(_clockOf(m['created_at']),
+              Text(ServerTime.clock(m['created_at']),
                   style: TextStyle(fontSize: 9.5, color: dim)),
             ],
           ),
@@ -509,17 +510,6 @@ class _MessageBubbleState extends State<MessageBubble>
         ...rest,
       ],
     );
-  }
-
-  /// "14:32" from a stored timestamp, without assuming one is there.
-  ///
-  /// A locally-appended message can carry a shape the server never sent, and
-  /// substring on a short string throws — in a ListView.builder that paints
-  /// the whole conversation red.
-  static String _clockOf(dynamic raw) {
-    final parts = (raw ?? '').toString().split(' ');
-    if (parts.length < 2 || parts.last.length < 5) return '';
-    return parts.last.substring(0, 5);
   }
 
   /// The quoted message, shown above the reply that answers it.

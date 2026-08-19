@@ -300,10 +300,22 @@ void showPlaceSheet(
           });
         }
 
-        return Container(
-          constraints: BoxConstraints(
-            maxHeight: MediaQuery.of(ctx).size.height * 0.88,
-          ),
+        // DraggableScrollableSheet, not a bare SingleChildScrollView inside a
+        // height-capped Container. The old arrangement worked only while the
+        // content was short enough not to scroll: once it overflowed — a long
+        // description like The Real Mary King's Close at 501 characters — the
+        // inner scroll view won every downward drag and the sheet could not be
+        // pulled closed. Handing the sheet's own controller to the scroll view
+        // is what lets the two share the gesture: scroll while there is more
+        // to see, drag the sheet once it is back at the top.
+        return DraggableScrollableSheet(
+          initialChildSize: 0.72,
+          minChildSize: 0.4,
+          maxChildSize: 0.94,
+          expand: false,
+          snap: true,
+          snapSizes: const [0.72],
+          builder: (ctx, sheetScrollController) => Container(
           decoration: BoxDecoration(
             color: GoYo.card,
             borderRadius: const BorderRadius.vertical(top: Radius.circular(26)),
@@ -315,6 +327,7 @@ void showPlaceSheet(
             ),
           ),
           child: SingleChildScrollView(
+            controller: sheetScrollController,
             padding: const EdgeInsets.fromLTRB(20, 12, 20, 30),
             child: Column(
               mainAxisSize: MainAxisSize.min,
@@ -995,6 +1008,7 @@ void showPlaceSheet(
                 ],
               ],
             ),
+          ),
           ),
         );
       },
