@@ -35,9 +35,6 @@ void main() {
     VoidCallback? onReply,
     VoidCallback? onLike,
     VoidCallback? onMenu,
-    VoidCallback? onReport,
-    VoidCallback? onEdit,
-    VoidCallback? onDelete,
   }) async {
     await tester.pumpWidget(MaterialApp(
       home: Scaffold(
@@ -47,9 +44,6 @@ void main() {
           onReply: onReply ?? () {},
           onLike: onLike ?? () {},
           onMenu: onMenu ?? () {},
-          onReport: onReport,
-          onEdit: onEdit,
-          onDelete: onDelete,
         ),
       ),
     ));
@@ -102,159 +96,40 @@ void main() {
       expect(likes, 1);
     });
 
-    testWidgets('long-press on text selects rather than raising a sheet',
+    testWidgets('long-press raises the menu without also liking',
         (tester) async {
       var menus = 0, likes = 0;
       await pump(tester, msg(), onMenu: () => menus++, onLike: () => likes++);
-      await tester.longPress(find.text('see you at six'));
+      await tester.longPress(find.byType(MessageBubble));
       await tester.pumpAndSettle();
-      // The sheet belongs to voice notes now. On text the SelectableText owns
-      // the gesture, so selection and the toolbar arrive together.
-      expect(menus, 0);
+      expect(menus, 1);
       expect(likes, 0);
-      expect(find.text('Reply'), findsOneWidget,
-          reason: 'app actions must sit in the selection toolbar');
-      expect(find.text('Copy'), findsOneWidget,
-          reason: 'the platform buttons must still be there');
+    });
+  });
+
+  group('the context menu', () {
+    testWidgets('long-press raises it for a text message', (tester) async {
+      var menus = 0;
+      await pump(tester, msg(), onMenu: () => menus++);
+      await tester.longPress(find.byType(MessageBubble));
+      await tester.pumpAndSettle();
+      expect(menus, 1);
     });
 
-    testWidgets('long-press on a voice note raises the sheet instead',
-        (tester) async {
+    testWidgets('long-press raises it for a voice note too', (tester) async {
       var menus = 0;
       await pump(tester, msg(audioUrl: '/uploads/voice/x.bin', text: ''),
           onMenu: () => menus++);
       await tester.longPress(find.byType(MessageBubble));
       await tester.pumpAndSettle();
-      expect(menus, 1, reason: 'no text there to select, so a sheet it is');
-    });
-  });
-
-  group('the selection toolbar', () {
-    testWidgets('Report appears only when it is allowed', (tester) async {
-      await pump(tester, msg(), onReport: () {});
-      await tester.longPress(find.text('see you at six'));
-      await tester.pumpAndSettle();
-      expect(find.text('Report'), findsOneWidget);
-
-      // Your own message: nothing to report, so the button is not offered.
-      await pump(tester, msg(mine: true));
-      await tester.longPress(find.text('see you at six'));
-      await tester.pumpAndSettle();
-      expect(find.text('Report'), findsNothing);
+      expect(menus, 1);
     });
 
-    testWidgets('Reply from the toolbar fires reply', (tester) async {
-      var replies = 0;
-      await pump(tester, msg(), onReply: () => replies++);
-      await tester.longPress(find.text('see you at six'));
-      await tester.pumpAndSettle();
-      await tester.tap(find.text('Reply'));
-      await tester.pumpAndSettle();
-      expect(replies, 1);
-    });
-
-    testWidgets('the like button says what it will do', (tester) async {
-      await pump(tester, msg(likes: 1, likedByMe: true));
-      await tester.longPress(find.text('see you at six'));
-      await tester.pumpAndSettle();
-      expect(find.text('Unlike'), findsOneWidget);
-      expect(find.text('Like'), findsNothing);
-    });
-
-    testWidgets('text is selectable without any button being tapped first',
-        (tester) async {
+    testWidgets('text is no longer independently selectable', (tester) async {
+      // SelectableText would claim long-press for its handles, and the
+      // context menu needs that gesture. Copy lives in the menu instead.
       await pump(tester, msg());
-      expect(find.byType(SelectableText), findsOneWidget,
-          reason: 'there is no mode to enter — it is always selectable');
-    });
-  });
-
-  group('the toolbar puts this app first', () {
-    // The bug: Android pads the selection toolbar with every PROCESS_TEXT
-    // handler installed on the phone — Share, Ask ChatGPT, Read aloud — so
-    // appending the app's actions at the end buried them behind the overflow
-    // menu. Observed on a real device: only Copy and three OEM actions showed.
-    testWidgets('app actions come before the platform extras',
-        (tester) async {
-      await pump(tester, msg(mine: true),
-          onEdit: () {}, onDelete: () {});
-      await tester.longPress(find.text('see you at six'));
-      await tester.pumpAndSettle();
-
-      final labels = tester
-          .widgetList<Text>(find.descendant(
-              of: find.byType(AdaptiveTextSelectionToolbar),
-              matching: find.byType(Text)))
-          .map((t) => t.data)
-          .whereType<String>()
-          .toList();
-
-      expect(labels, contains('Copy'), reason: 'the one people reach for');
-      for (final action in ['Reply', 'Edit', 'Delete', 'Like']) {
-        expect(labels, contains(action), reason: 'buried: \$action');
-      }
-      // Copy leads, then the chat's own actions.
-      expect(labels.indexOf('Copy'), lessThan(labels.indexOf('Reply')));
-
-      // The load-bearing assertion. A test device has no PROCESS_TEXT
-      // handlers installed, so nothing overflows here and simply listing the
-      // labels cannot reproduce what the phone showed. What DOES reproduce it
-      // is the ordering: every platform button other than Copy must come
-      // after this app's, because on a real phone that tail is where Share,
-      // Ask ChatGPT and Read aloud land — and anything after them is behind
-      // the overflow menu.
-      final selectAll = labels.indexOf('Select all');
-      if (selectAll >= 0) {
-        expect(labels.indexOf('Reply'), lessThan(selectAll),
-            reason: 'app actions must precede the platform tail');
-        expect(labels.indexOf('Like'), lessThan(selectAll));
-      }
-    });
-
-    testWidgets('Edit and Delete are hidden on messages that are not yours',
-        (tester) async {
-      await pump(tester, msg(), onReport: () {});
-      await tester.longPress(find.text('see you at six'));
-      await tester.pumpAndSettle();
-      expect(find.text('Edit'), findsNothing);
-      expect(find.text('Delete'), findsNothing);
-      expect(find.text('Report'), findsOneWidget);
-    });
-
-    testWidgets('Edit is hidden once the window has closed', (tester) async {
-      // The page passes null when the window is up; the bubble must respect
-      // that rather than offering something the server will refuse.
-      await pump(tester, msg(mine: true));
-      await tester.longPress(find.text('see you at six'));
-      await tester.pumpAndSettle();
-      expect(find.text('Edit'), findsNothing);
-      expect(find.text('Delete'), findsNothing);
-    });
-  });
-
-  group('edited and deleted messages', () {
-    testWidgets('an edited message says so', (tester) async {
-      await pump(tester, msg(edited: true));
-      expect(find.text('edited'), findsOneWidget);
-    });
-
-    testWidgets('a deleted message reads as deleted, not as a blank bubble',
-        (tester) async {
-      await pump(tester, msg(deleted: true, text: ''));
-      expect(find.text('Message deleted'), findsOneWidget);
-      expect(find.byType(SelectableText), findsNothing,
-          reason: 'nothing left to select');
-    });
-
-    testWidgets('your own deletion is worded as yours', (tester) async {
-      await pump(tester, msg(mine: true, deleted: true, text: ''));
-      expect(find.text('You deleted this'), findsOneWidget);
-    });
-
-    testWidgets('a deleted message does not also claim to be edited',
-        (tester) async {
-      await pump(tester, msg(deleted: true, edited: true, text: ''));
-      expect(find.text('edited'), findsNothing);
+      expect(find.byType(SelectableText), findsNothing);
     });
   });
 

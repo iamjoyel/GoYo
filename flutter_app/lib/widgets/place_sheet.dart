@@ -691,14 +691,7 @@ void showPlaceSheet(
                 if (place.description != null &&
                     place.description!.isNotEmpty) ...[
                   const SizedBox(height: 14),
-                  Text(
-                    place.description!,
-                    style: TextStyle(
-                      fontSize: 14,
-                      color: GoYo.textMuted,
-                      height: 1.5,
-                    ),
-                  ),
+                  _Description(text: place.description!),
                 ],
                 const SizedBox(height: 18),
                 // ── The task: long slide-to-complete bar with a compact
@@ -1014,4 +1007,96 @@ void showPlaceSheet(
       },
     ),
   );
+}
+
+/// A place description that starts folded.
+///
+/// Long entries — The Real Mary King's Close runs to 501 characters — pushed
+/// everything below them off the first screenful, so the slide-to-complete bar
+/// and the Navigate button were only reachable by scrolling past a wall of
+/// prose. Four lines is enough to tell whether the rest is worth reading.
+///
+/// The toggle is only drawn when the text actually overflows: a "Read more"
+/// under three lines that expands to three lines is a lie about there being
+/// more, and a control that does nothing is worse than no control.
+class _Description extends StatefulWidget {
+  final String text;
+  const _Description({required this.text});
+
+  @override
+  State<_Description> createState() => _DescriptionState();
+}
+
+class _DescriptionState extends State<_Description> {
+  static const _collapsedLines = 4;
+  bool _expanded = false;
+
+  @override
+  Widget build(BuildContext context) {
+    final style = TextStyle(fontSize: 14, color: GoYo.textMuted, height: 1.5);
+
+    return LayoutBuilder(
+      builder: (context, constraints) {
+        // Lay the text out at the real width to find out whether it overflows,
+        // rather than guessing from a character count — the same string wraps
+        // differently on a narrow phone and a tablet.
+        final painter = TextPainter(
+          text: TextSpan(text: widget.text, style: style),
+          maxLines: _collapsedLines,
+          textDirection: Directionality.of(context),
+        )..layout(maxWidth: constraints.maxWidth);
+        final overflows = painter.didExceedMaxLines;
+
+        return Column(
+          crossAxisAlignment: CrossAxisAlignment.start,
+          mainAxisSize: MainAxisSize.min,
+          children: [
+            AnimatedSize(
+              duration: const Duration(milliseconds: 220),
+              curve: Curves.easeOutCubic,
+              alignment: Alignment.topCenter,
+              child: Text(
+                widget.text,
+                style: style,
+                maxLines: _expanded ? null : _collapsedLines,
+                overflow: _expanded
+                    ? TextOverflow.visible
+                    : TextOverflow.ellipsis,
+              ),
+            ),
+            if (overflows)
+              GestureDetector(
+                behavior: HitTestBehavior.opaque,
+                onTap: () => setState(() => _expanded = !_expanded),
+                child: Padding(
+                  // Generous vertical padding: the tap target has to clear
+                  // 44px even though the label itself is small.
+                  padding: const EdgeInsets.only(top: 8, bottom: 4),
+                  child: Row(
+                    mainAxisSize: MainAxisSize.min,
+                    children: [
+                      Text(
+                        _expanded ? 'Read less' : 'Read more',
+                        style: TextStyle(
+                          fontSize: 13.5,
+                          fontWeight: FontWeight.w600,
+                          color: GoYo.tealDark,
+                        ),
+                      ),
+                      const SizedBox(width: 2),
+                      AnimatedRotation(
+                        turns: _expanded ? 0.5 : 0,
+                        duration: const Duration(milliseconds: 220),
+                        child: Icon(Icons.keyboard_arrow_down_rounded,
+                            size: 18, color: GoYo.tealDark),
+                      ),
+                    ],
+                  ),
+                ),
+              ),
+          ],
+        );
+      },
+    );
+  }
 }

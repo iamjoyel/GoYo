@@ -241,17 +241,10 @@ class MessageBubble extends StatefulWidget {
   final VoidCallback onLike;
 
   /// Raised for a voice note, which has no text to hang a toolbar off.
+  /// Raises the context menu. Which actions it offers is decided by the chat
+  /// from the message itself, so the bubble does not need to be told about
+  /// each one.
   final VoidCallback onMenu;
-
-  /// Reporting is offered inside the selection toolbar; null hides it, which
-  /// is how "you cannot report your own message" is expressed.
-  final VoidCallback? onReport;
-
-  /// Editing and retracting are the sender's own, and only for a short while
-  /// after sending. Null hides the action — the window having closed and the
-  /// message not being yours look the same from here on purpose.
-  final VoidCallback? onEdit;
-  final VoidCallback? onDelete;
 
   const MessageBubble({
     super.key,
@@ -260,9 +253,6 @@ class MessageBubble extends StatefulWidget {
     required this.onReply,
     required this.onLike,
     required this.onMenu,
-    this.onReport,
-    this.onEdit,
-    this.onDelete,
   });
 
   @override
@@ -382,15 +372,12 @@ class _MessageBubbleState extends State<MessageBubble>
               ],
             )
           else
-            // Always selectable. Long-pressing selects the word under the
-            // finger and raises the toolbar in the same gesture, and
-            // contextMenuBuilder puts this app's actions in that toolbar
-            // beside Copy — so there is no separate menu to open first.
-            SelectableText(
-              (m['text'] ?? '').toString(),
-              style: TextStyle(fontSize: 13.5, height: 1.3, color: fg),
-              contextMenuBuilder: _toolbar,
-            ),
+            // Plain Text, not SelectableText: the popover owns long-press now
+            // and SelectableText would take that gesture for its handles.
+            // Copy moved into the popover, where it sits beside Reply and
+            // Delete rather than behind an overflow chevron.
+            Text((m['text'] ?? '').toString(),
+                style: TextStyle(fontSize: 13.5, height: 1.3, color: fg)),
           const SizedBox(height: 2),
           Row(
             mainAxisSize: MainAxisSize.min,
@@ -428,10 +415,7 @@ class _MessageBubbleState extends State<MessageBubble>
     );
 
     return GestureDetector(
-      // Only a voice note needs a long-press here. On a text message the
-      // SelectableText inside owns that gesture — taking it at this level
-      // would stop selection ever starting.
-      onLongPress: isVoice ? widget.onMenu : null,
+      onLongPress: widget.onMenu,
       onDoubleTap: widget.onLike,
       onHorizontalDragUpdate: _onDragUpdate,
       onHorizontalDragEnd: _onDragEnd,
@@ -458,57 +442,6 @@ class _MessageBubbleState extends State<MessageBubble>
           ),
         ],
       ),
-    );
-  }
-
-  /// The selection toolbar: the platform's own buttons, plus this app's.
-  ///
-  /// Reusing the real toolbar rather than drawing a bespoke sheet is what
-  /// makes one long-press do both jobs. Copy, Select all and Share arrive
-  /// already wired to the selection, positioned by the platform and worded in
-  /// the device's language; Reply and Report are appended to them.
-  Widget _toolbar(BuildContext context, EditableTextState state) {
-    ContextMenuButtonItem act(String label, VoidCallback run) =>
-        ContextMenuButtonItem(
-          label: label,
-          onPressed: () {
-            // Drop the selection first, or the handles stay up over a bubble
-            // the user has finished with.
-            state.hideToolbar();
-            run();
-          },
-        );
-
-    // Android pads this list with every PROCESS_TEXT handler the phone has
-    // installed — "Share", "Ask ChatGPT", "Read aloud" — so appending the
-    // app's own actions at the end put them behind the overflow menu, where
-    // nobody found them. Copy comes first because it is the one thing people
-    // reach for, then the actions that belong to a chat; the platform's
-    // extras keep whatever room is left.
-    final platform = state.contextMenuButtonItems;
-    final copy = platform
-        .where((b) => b.type == ContextMenuButtonType.copy)
-        .toList();
-    final rest = platform
-        .where((b) => b.type != ContextMenuButtonType.copy)
-        .toList();
-
-    final mine = widget.message['mine'] == true;
-    final isVoice = (widget.message['audio_url'] ?? '').toString().isNotEmpty;
-
-    return AdaptiveTextSelectionToolbar.buttonItems(
-      anchors: state.contextMenuAnchors,
-      buttonItems: [
-        ...copy,
-        act('Reply', widget.onReply),
-        if (mine && !isVoice && widget.onEdit != null)
-          act('Edit', widget.onEdit!),
-        if (mine && widget.onDelete != null) act('Delete', widget.onDelete!),
-        act(widget.message['liked_by_me'] == true ? 'Unlike' : 'Like',
-            widget.onLike),
-        if (widget.onReport != null) act('Report', widget.onReport!),
-        ...rest,
-      ],
     );
   }
 

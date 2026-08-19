@@ -19,6 +19,7 @@ import 'services/connect_crypto.dart';
 import 'services/message_filter.dart';
 import 'services/app_routing.dart';
 import 'services/server_time.dart';
+import 'widgets/action_popover.dart';
 import 'services/voice_note_service.dart';
 import 'widgets/message_bubble.dart';
 import 'services/connect_service.dart';
@@ -4903,76 +4904,71 @@ class _ChatScreenState extends State<_ChatScreen> {
     }
   }
 
-  /// What a long-press on a message offers.
+  /// The context menu for a message: an Apple-style floating card rather than
+  /// a bottom sheet.
   ///
-  /// There is no blunt "Copy message" any more. Copying goes through Select
-  /// text, which turns the bubble into real selectable text with the
-  /// platform's own handles and toolbar — so an address, a time or half a
-  /// sentence can be taken instead of the whole thing.
+  /// A sheet slides up from the bottom of the screen with no relationship to
+  /// the message it acts on. This scales up out of the bubble that was
+  /// pressed, over a dimmed and blurred conversation, so what you touched and
+  /// what appeared are obviously the same thing.
   ///
-  /// Report is not offered on your own messages, because reporting yourself
-  /// means nothing, nor on a voice note, because there is no text to quote as
-  /// evidence; the profile-level report covers that.
-  Future<void> _messageActions(Map<String, dynamic> m) async {
+  /// Delete is last and red. There is no undo for it, so the finger has to
+  /// travel past every safe action to reach it.
+  Future<void> _messageActions(Map<String, dynamic> m, {GlobalKey? anchor}) {
     final text = (m['text'] ?? '').toString();
     final isVoice = (m['audio_url'] ?? '').toString().isNotEmpty;
     final mine = m['mine'] == true;
     final liked = m['liked_by_me'] == true;
+    final hasWords = !isVoice && text.isNotEmpty && m['undecryptable'] != true;
+    final editable = _stillEditable(m);
 
-    HapticFeedback.mediumImpact();
-    final choice = await showModalBottomSheet<String>(
+    return ActionPopover.show(
       context: context,
-      backgroundColor: GoYo.card,
-      shape: const RoundedRectangleBorder(
-          borderRadius: BorderRadius.vertical(top: Radius.circular(18))),
-      builder: (ctx) => SafeArea(
-        child: Column(
-          mainAxisSize: MainAxisSize.min,
-          children: [
-            const SizedBox(height: 8),
-            ListTile(
-              dense: true,
-              leading: Icon(
-                  liked
-                      ? Icons.favorite_rounded
-                      : Icons.favorite_border_rounded,
-                  size: 20,
-                  color: liked ? GoYo.danger : null),
-              title: Text(liked ? 'Remove like' : 'Like',
-                  style: const TextStyle(fontSize: 14)),
-              onTap: () => Navigator.pop(ctx, 'like'),
-            ),
-            ListTile(
-              dense: true,
-              leading: const Icon(Icons.reply_rounded, size: 20),
-              title: const Text('Reply', style: TextStyle(fontSize: 14)),
-              onTap: () => Navigator.pop(ctx, 'reply'),
-            ),
-            if (!mine && !isVoice)
-              ListTile(
-                dense: true,
-                leading: Icon(Icons.flag_rounded, size: 20, color: GoYo.danger),
-                title: Text('Report message',
-                    style: TextStyle(fontSize: 14, color: GoYo.danger)),
-                onTap: () => Navigator.pop(ctx, 'report'),
-              ),
-            const SizedBox(height: 6),
-          ],
+      anchorKey: anchor,
+      actions: [
+        PopoverAction(
+          icon: liked ? Icons.favorite_rounded : Icons.favorite_border_rounded,
+          label: liked ? 'Unlike' : 'Like',
+          onSelected: () => _toggleLike(m),
         ),
-      ),
+        PopoverAction(
+          icon: Icons.reply_rounded,
+          label: 'Reply',
+          onSelected: () => setState(() => _replyingTo = m),
+        ),
+        if (hasWords)
+          PopoverAction(
+            icon: Icons.copy_rounded,
+            label: 'Copy',
+            onSelected: () async {
+              await Clipboard.setData(ClipboardData(text: text));
+              if (!mounted) return;
+              ScaffoldMessenger.of(context).showSnackBar(const SnackBar(
+                  content: Text('Copied'),
+                  duration: Duration(seconds: 1)));
+            },
+          ),
+        if (mine && editable && !isVoice)
+          PopoverAction(
+            icon: Icons.edit_rounded,
+            label: 'Edit',
+            onSelected: () => _editMessage(m),
+          ),
+        if (!mine && !isVoice)
+          PopoverAction(
+            icon: Icons.flag_rounded,
+            label: 'Report',
+            onSelected: () => _reportMessage(text),
+          ),
+        if (mine && editable)
+          PopoverAction(
+            icon: Icons.delete_rounded,
+            label: 'Delete',
+            destructive: true,
+            onSelected: () => _deleteMessage(m),
+          ),
+      ],
     );
-    if (!mounted || choice == null) return;
-    switch (choice) {
-      case 'like':
-        await _toggleLike(m);
-        break;
-      case 'reply':
-        setState(() => _replyingTo = m);
-        break;
-      case 'report':
-        await _reportMessage(text);
-        break;
-    }
   }
 
   /// Report one message. [text] is the plaintext as it was displayed —
@@ -5231,11 +5227,6 @@ class _ChatScreenState extends State<_ChatScreen> {
                     itemCount: _messages.length,
                     itemBuilder: (_, i) {
                       final m = _messages[i];
-                      // The server marks each message as ours or theirs; it no longer sends
-                      // the other person's address with every line.
-                      final mine = m['mine'] == true;
-                      final isVoice =
-                          (m['audio_url'] ?? '').toString().isNotEmpty;
                       return MessageBubble(
                         key: ValueKey(m['id'] ?? i),
                         message: m,
@@ -5243,20 +5234,6 @@ class _ChatScreenState extends State<_ChatScreen> {
                         onReply: () => setState(() => _replyingTo = m),
                         onLike: () => _toggleLike(m),
                         onMenu: () => _messageActions(m),
-                        // Reporting yourself means nothing, and a voice note
-                        // has no text to quote as evidence — the
-                        // profile-level report covers that.
-                        onReport: (mine || isVoice)
-                            ? null
-                            : () => _reportMessage(
-                                (m['text'] ?? '').toString()),
-                        // Offered only while the window is open, so the menu
-                        // never shows an action the server will refuse.
-                        onEdit: _stillEditable(m) && !isVoice
-                            ? () => _editMessage(m)
-                            : null,
-                        onDelete:
-                            _stillEditable(m) ? () => _deleteMessage(m) : null,
                       );
                     },
                   ),
