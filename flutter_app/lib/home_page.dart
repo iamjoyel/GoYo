@@ -575,7 +575,7 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
                           horizontal: 4.5, vertical: 1.5),
                       decoration: BoxDecoration(
                         color: GoYo.danger,
-                        borderRadius: BorderRadius.circular(9),
+                        borderRadius: BorderRadius.circular(10),
                         border: Border.all(color: GoYo.card, width: 1.5),
                       ),
                       child: Text(
@@ -1000,7 +1000,7 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
         padding: const EdgeInsets.symmetric(horizontal: 18, vertical: 15),
         decoration: BoxDecoration(
           color: GoYo.card,
-          borderRadius: BorderRadius.circular(16),
+          borderRadius: BorderRadius.circular(14),
           border: Border.all(color: GoYo.line),
           boxShadow: GoYo.softShadow,
         ),
@@ -1092,7 +1092,7 @@ class _HeroBanner extends StatelessWidget {
     return GestureDetector(
       onTap: onExplore,
       child: ClipRRect(
-        borderRadius: BorderRadius.circular(22),
+        borderRadius: BorderRadius.circular(20),
         child: Stack(
           children: [
             Image.network(
@@ -1277,7 +1277,7 @@ class _HighlightsCarouselState extends State<_HighlightsCarousel> {
         padding: const EdgeInsets.all(24),
         decoration: BoxDecoration(
           color: GoYo.card,
-          borderRadius: BorderRadius.circular(18),
+          borderRadius: BorderRadius.circular(20),
           border: Border.all(color: GoYo.line),
         ),
         child: Center(
@@ -1811,7 +1811,7 @@ class _DestinationCard extends StatelessWidget {
                       padding: const EdgeInsets.symmetric(vertical: 9),
                       decoration: BoxDecoration(
                         color: GoYo.teal,
-                        borderRadius: BorderRadius.circular(12),
+                        borderRadius: BorderRadius.circular(10),
                       ),
                       child: Center(
                         child: Text(

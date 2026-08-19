@@ -76,7 +76,7 @@ class _LoginPageState extends State<LoginPage> {
         content: Text(message),
         behavior: SnackBarBehavior.floating,
         backgroundColor: GoYo.navy,
-        shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(12)),
+        shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(10)),
         margin: const EdgeInsets.fromLTRB(20, 0, 20, 20),
       ),
     );
@@ -341,7 +341,7 @@ class _LoginPageState extends State<LoginPage> {
                                 end: Alignment.bottomRight,
                                 colors: [GoYo.teal, Color(0xFF17BBAE)],
                               ),
-                              borderRadius: BorderRadius.circular(22),
+                              borderRadius: BorderRadius.circular(20),
                               boxShadow: [
                                 BoxShadow(
                                   color: GoYo.teal.withValues(alpha: 0.35),
@@ -552,7 +552,7 @@ class _LoginPageState extends State<LoginPage> {
           padding: const EdgeInsets.symmetric(vertical: 14),
           decoration: BoxDecoration(
             color: background,
-            borderRadius: BorderRadius.circular(16),
+            borderRadius: BorderRadius.circular(14),
             border:
                 border != null ? Border.all(color: border, width: 1.5) : null,
             boxShadow: border == null ? null : GoYo.softShadow,

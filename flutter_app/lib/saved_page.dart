@@ -520,7 +520,7 @@ class _SavedPageState extends State<SavedPage> {
                 filled: true,
                 fillColor: GoYo.bg,
                 border: OutlineInputBorder(
-                  borderRadius: BorderRadius.circular(12),
+                  borderRadius: BorderRadius.circular(10),
                   borderSide: BorderSide.none,
                 ),
               ),
@@ -840,7 +840,7 @@ class _SavedPageState extends State<SavedPage> {
                                     color:
                                         GoYo.teal.withValues(alpha: 0.13),
                                     borderRadius:
-                                        BorderRadius.circular(12),
+                                        BorderRadius.circular(10),
                                   ),
                                   child: const Icon(
                                       Icons.offline_pin_rounded,
@@ -921,7 +921,7 @@ class _SavedPageState extends State<SavedPage> {
         padding: const EdgeInsets.all(14),
         decoration: BoxDecoration(
           color: GoYo.card,
-          borderRadius: BorderRadius.circular(18),
+          borderRadius: BorderRadius.circular(20),
           border: Border.all(color: GoYo.line),
           boxShadow: GoYo.softShadow,
         ),
@@ -933,7 +933,7 @@ class _SavedPageState extends State<SavedPage> {
               height: 36,
               decoration: BoxDecoration(
                 color: iconColor.withValues(alpha: 0.13),
-                borderRadius: BorderRadius.circular(11),
+                borderRadius: BorderRadius.circular(10),
               ),
               child: Icon(icon, size: 19, color: iconColor),
             ),
@@ -994,7 +994,7 @@ class _SavedPageState extends State<SavedPage> {
           color: highlighted
               ? GoYo.teal.withValues(alpha: 0.15)
               : GoYo.card,
-          borderRadius: BorderRadius.circular(12),
+          borderRadius: BorderRadius.circular(10),
           border:
               Border.all(color: highlighted ? GoYo.tealDark : GoYo.line),
         ),
@@ -1240,7 +1240,7 @@ class _SavedPageState extends State<SavedPage> {
                                       color:
                                           GoYo.teal.withValues(alpha: 0.13),
                                       borderRadius:
-                                          BorderRadius.circular(12),
+                                          BorderRadius.circular(10),
                                     ),
                                     child: const Icon(Icons.route_rounded,
                                         size: 20, color: GoYo.tealDark),
@@ -1674,7 +1674,7 @@ class _SavedPageState extends State<SavedPage> {
                           foregroundColor: GoYo.navy,
                           elevation: 0,
                           shape: RoundedRectangleBorder(
-                              borderRadius: BorderRadius.circular(12)),
+                              borderRadius: BorderRadius.circular(10)),
                           padding: const EdgeInsets.symmetric(vertical: 8),
                           minimumSize: const Size(0, 34),
                         ),
@@ -1900,7 +1900,7 @@ class _SavedPageState extends State<SavedPage> {
                     const EdgeInsets.symmetric(horizontal: 14, vertical: 9),
                 decoration: BoxDecoration(
                   color: GoYo.teal.withValues(alpha: 0.12),
-                  borderRadius: BorderRadius.circular(12),
+                  borderRadius: BorderRadius.circular(10),
                 ),
                 child: Row(
                   children: [
@@ -2310,7 +2310,7 @@ class _SavedPageState extends State<SavedPage> {
                     color: isOver
                         ? GoYo.teal.withValues(alpha: 0.3)
                         : (isSelected ? GoYo.navy : GoYo.card),
-                    borderRadius: BorderRadius.circular(16),
+                    borderRadius: BorderRadius.circular(14),
                     border: Border.all(
                       color: isOver
                           ? GoYo.tealDark
@@ -2403,7 +2403,7 @@ class _SavedPageState extends State<SavedPage> {
       padding: const EdgeInsets.all(14),
       decoration: BoxDecoration(
         color: GoYo.card,
-        borderRadius: BorderRadius.circular(16),
+        borderRadius: BorderRadius.circular(14),
         border: Border.all(color: GoYo.line),
       ),
       child: Column(
@@ -2620,7 +2620,7 @@ class _SavedPageState extends State<SavedPage> {
                         horizontal: 6, vertical: 2),
                     decoration: BoxDecoration(
                       color: GoYo.tealDark.withValues(alpha: 0.14),
-                      borderRadius: BorderRadius.circular(8),
+                      borderRadius: BorderRadius.circular(10),
                     ),
                     child: Text(
                       'walkable',
@@ -2691,7 +2691,7 @@ class _SavedPageState extends State<SavedPage> {
           end: Alignment.bottomRight,
           colors: [GoYo.navy, Color(0xFF1D2E5C)],
         ),
-        borderRadius: BorderRadius.circular(18),
+        borderRadius: BorderRadius.circular(20),
       ),
       child: Row(
         children: [
@@ -2700,7 +2700,7 @@ class _SavedPageState extends State<SavedPage> {
             height: 42,
             decoration: BoxDecoration(
               color: GoYo.teal.withValues(alpha: 0.18),
-              borderRadius: BorderRadius.circular(13),
+              borderRadius: BorderRadius.circular(14),
             ),
             child: Icon(
               isStart ? Icons.flag_rounded : Icons.night_shelter_rounded,
@@ -2784,14 +2784,14 @@ class _SavedPageState extends State<SavedPage> {
       padding: const EdgeInsets.all(10),
       decoration: BoxDecoration(
         color: GoYo.card,
-        borderRadius: BorderRadius.circular(18),
+        borderRadius: BorderRadius.circular(20),
         border: Border.all(color: GoYo.line),
         boxShadow: GoYo.softShadow,
       ),
       child: Row(
         children: [
           ClipRRect(
-            borderRadius: BorderRadius.circular(13),
+            borderRadius: BorderRadius.circular(14),
             child: spotLeg.imageUrl != null && spotLeg.imageUrl!.isNotEmpty
                 ? Image.network(
                     '${ApiConfig.baseUrl}${spotLeg.imageUrl}',
@@ -2826,7 +2826,7 @@ class _SavedPageState extends State<SavedPage> {
                           horizontal: 7, vertical: 2),
                       decoration: BoxDecoration(
                         color: GoYo.teal.withValues(alpha: 0.13),
-                        borderRadius: BorderRadius.circular(8),
+                        borderRadius: BorderRadius.circular(10),
                       ),
                       child: Text(
                         arrival,
@@ -2906,7 +2906,7 @@ class _SavedPageState extends State<SavedPage> {
         padding: const EdgeInsets.only(right: 22),
         decoration: BoxDecoration(
           color: GoYo.danger,
-          borderRadius: BorderRadius.circular(18),
+          borderRadius: BorderRadius.circular(20),
         ),
         child:
             const Icon(Icons.delete_rounded, color: Colors.white, size: 24),
@@ -3196,7 +3196,7 @@ class _SavedPageState extends State<SavedPage> {
                       foregroundColor: GoYo.navy,
                       padding: const EdgeInsets.symmetric(vertical: 14),
                       shape: RoundedRectangleBorder(
-                          borderRadius: BorderRadius.circular(16)),
+                          borderRadius: BorderRadius.circular(14)),
                     ),
                     icon: const Icon(Icons.route_rounded, size: 19),
                     label: const Text(

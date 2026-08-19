@@ -161,7 +161,7 @@ class _ConnectSearchPageState extends State<ConnectSearchPage> {
                 filled: true,
                 fillColor: GoYo.card,
                 border: OutlineInputBorder(
-                  borderRadius: BorderRadius.circular(22),
+                  borderRadius: BorderRadius.circular(20),
                   borderSide: BorderSide.none,
                 ),
                 contentPadding:

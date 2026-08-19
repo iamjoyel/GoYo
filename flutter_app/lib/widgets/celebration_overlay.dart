@@ -103,7 +103,7 @@ class _CelebrationOverlayState extends State<CelebrationOverlay>
                     end: Alignment.bottomRight,
                     colors: [Color(0xFF123240), Color(0xFF0B1F28)],
                   ),
-                  borderRadius: BorderRadius.circular(28),
+                  borderRadius: BorderRadius.circular(26),
                   border: Border.all(
                       color: const Color(0xFF27C0A8).withValues(alpha: 0.55),
                       width: 1.4),

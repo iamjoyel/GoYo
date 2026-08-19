@@ -124,7 +124,7 @@ class _NearbyBroadcastPageState extends State<NearbyBroadcastPage> {
                                   MediaQuery.of(context).size.width * 0.75),
                           decoration: BoxDecoration(
                             color: m.mine ? GoYo.teal : GoYo.card,
-                            borderRadius: BorderRadius.circular(16),
+                            borderRadius: BorderRadius.circular(14),
                             border: m.mine ? null : Border.all(color: GoYo.line),
                           ),
                           child: Column(
@@ -173,7 +173,7 @@ class _NearbyBroadcastPageState extends State<NearbyBroadcastPage> {
                         filled: true,
                         fillColor: GoYo.card,
                         border: OutlineInputBorder(
-                          borderRadius: BorderRadius.circular(22),
+                          borderRadius: BorderRadius.circular(20),
                           borderSide: BorderSide.none,
                         ),
                         contentPadding: const EdgeInsets.symmetric(

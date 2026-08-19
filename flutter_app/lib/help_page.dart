@@ -319,7 +319,7 @@ class _HelpPageState extends State<HelpPage> {
             BoxConstraints(maxWidth: MediaQuery.of(context).size.width * 0.78),
         decoration: BoxDecoration(
           color: mine ? GoYo.teal : GoYo.card,
-          borderRadius: BorderRadius.circular(16),
+          borderRadius: BorderRadius.circular(14),
           border: mine ? null : Border.all(color: GoYo.line),
         ),
         child: Column(

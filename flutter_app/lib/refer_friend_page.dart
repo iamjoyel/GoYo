@@ -120,7 +120,7 @@ class _ReferFriendPageState extends State<ReferFriendPage> {
                 padding: const EdgeInsets.all(20),
                 decoration: BoxDecoration(
                   color: GoYo.card,
-                  borderRadius: BorderRadius.circular(18),
+                  borderRadius: BorderRadius.circular(20),
                   border: Border.all(color: GoYo.line),
                 ),
                 child: Text(
@@ -174,7 +174,7 @@ class _ReferFriendPageState extends State<ReferFriendPage> {
                 padding: const EdgeInsets.all(18),
                 decoration: BoxDecoration(
                   color: GoYo.card,
-                  borderRadius: BorderRadius.circular(18),
+                  borderRadius: BorderRadius.circular(20),
                   border: Border.all(color: GoYo.line),
                   boxShadow: GoYo.softShadow,
                 ),
@@ -210,7 +210,7 @@ class _ReferFriendPageState extends State<ReferFriendPage> {
                             padding: const EdgeInsets.symmetric(
                                 horizontal: 14, vertical: 10),
                             shape: RoundedRectangleBorder(
-                                borderRadius: BorderRadius.circular(12)),
+                                borderRadius: BorderRadius.circular(10)),
                           ),
                           icon: const Icon(Icons.copy_rounded, size: 16),
                           label: const Text('Copy',
@@ -253,7 +253,7 @@ class _ReferFriendPageState extends State<ReferFriendPage> {
                 padding: const EdgeInsets.all(18),
                 decoration: BoxDecoration(
                   color: GoYo.card,
-                  borderRadius: BorderRadius.circular(18),
+                  borderRadius: BorderRadius.circular(20),
                   border: Border.all(color: GoYo.line),
                 ),
                 child: Column(

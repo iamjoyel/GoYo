@@ -480,7 +480,7 @@ class _ExplorePageState extends State<ExplorePage>
         content: Text(message),
         behavior: SnackBarBehavior.floating,
         backgroundColor: GoYo.navy,
-        shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(12)),
+        shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(10)),
         margin: const EdgeInsets.fromLTRB(20, 0, 20, 20),
       ),
     );
@@ -643,7 +643,7 @@ class _ExplorePageState extends State<ExplorePage>
           filled: true,
           fillColor: GoYo.bg,
           border: OutlineInputBorder(
-            borderRadius: BorderRadius.circular(12),
+            borderRadius: BorderRadius.circular(10),
             borderSide: BorderSide.none,
           ),
           contentPadding:
@@ -694,7 +694,7 @@ class _ExplorePageState extends State<ExplorePage>
                       height: 40,
                       decoration: BoxDecoration(
                         color: GoYo.teal.withValues(alpha: 0.15),
-                        borderRadius: BorderRadius.circular(12),
+                        borderRadius: BorderRadius.circular(10),
                       ),
                       child: const Icon(Icons.add_location_alt_rounded,
                           color: GoYo.tealDark, size: 21),
@@ -841,7 +841,7 @@ class _ExplorePageState extends State<ExplorePage>
                                 horizontal: 12, vertical: 13),
                             decoration: BoxDecoration(
                               color: GoYo.bg,
-                              borderRadius: BorderRadius.circular(12),
+                              borderRadius: BorderRadius.circular(10),
                             ),
                             child: Row(
                               children: [
@@ -878,7 +878,7 @@ class _ExplorePageState extends State<ExplorePage>
                                 horizontal: 12, vertical: 13),
                             decoration: BoxDecoration(
                               color: GoYo.bg,
-                              borderRadius: BorderRadius.circular(12),
+                              borderRadius: BorderRadius.circular(10),
                             ),
                             child: Row(
                               children: [
@@ -946,7 +946,7 @@ class _ExplorePageState extends State<ExplorePage>
                     width: double.infinity,
                     decoration: BoxDecoration(
                       color: GoYo.bg,
-                      borderRadius: BorderRadius.circular(12),
+                      borderRadius: BorderRadius.circular(10),
                       border: Border.all(color: GoYo.line),
                       image: imageUrl != null
                           ? DecorationImage(
@@ -1926,7 +1926,7 @@ class _ExplorePageState extends State<ExplorePage>
       height: 54,
       decoration: BoxDecoration(
         color: GoYo.card,
-        borderRadius: BorderRadius.circular(18),
+        borderRadius: BorderRadius.circular(20),
         boxShadow: [
           BoxShadow(
             color: GoYo.navy.withValues(alpha: 0.12),

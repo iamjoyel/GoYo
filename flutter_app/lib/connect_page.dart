@@ -217,7 +217,7 @@ class _ConnectPageState extends State<ConnectPage> {
       context: context,
       builder: (ctx) => AlertDialog(
         backgroundColor: GoYo.card,
-        shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(24)),
+        shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(20)),
         content: Column(
           mainAxisSize: MainAxisSize.min,
           children: [
@@ -331,7 +331,7 @@ class _ConnectPageState extends State<ConnectPage> {
                     margin: const EdgeInsets.only(right: 10),
                     decoration: BoxDecoration(
                       color: GoYo.card,
-                      borderRadius: BorderRadius.circular(12),
+                      borderRadius: BorderRadius.circular(10),
                       border: Border.all(color: GoYo.line),
                     ),
                     child: Icon(Icons.search_rounded,
@@ -350,7 +350,7 @@ class _ConnectPageState extends State<ConnectPage> {
                     margin: const EdgeInsets.only(right: 10),
                     decoration: BoxDecoration(
                       color: GoYo.card,
-                      borderRadius: BorderRadius.circular(12),
+                      borderRadius: BorderRadius.circular(10),
                       border: Border.all(color: GoYo.line),
                     ),
                     child: Icon(Icons.bluetooth_searching_rounded,
@@ -364,7 +364,7 @@ class _ConnectPageState extends State<ConnectPage> {
                     height: 38,
                     decoration: BoxDecoration(
                       color: GoYo.card,
-                      borderRadius: BorderRadius.circular(12),
+                      borderRadius: BorderRadius.circular(10),
                       border: Border.all(color: GoYo.line),
                     ),
                     child: Icon(Icons.manage_accounts_rounded,
@@ -428,7 +428,7 @@ class _ConnectPageState extends State<ConnectPage> {
           padding: const EdgeInsets.symmetric(vertical: 9),
           decoration: BoxDecoration(
             color: selected ? GoYo.navy : Colors.transparent,
-            borderRadius: BorderRadius.circular(11),
+            borderRadius: BorderRadius.circular(10),
           ),
           child: Row(
             mainAxisAlignment: MainAxisAlignment.center,
@@ -1349,7 +1349,7 @@ class _ProfileSetupFormState extends State<_ProfileSetupForm> {
           padding: const EdgeInsets.all(3),
           decoration: BoxDecoration(
             color: GoYo.bg,
-            borderRadius: BorderRadius.circular(12),
+            borderRadius: BorderRadius.circular(10),
           ),
           child: Row(
             children: [
@@ -2108,7 +2108,7 @@ class _DiscoverViewState extends State<_DiscoverView> {
       context: context,
       builder: (ctx) => AlertDialog(
         backgroundColor: GoYo.card,
-        shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(24)),
+        shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(20)),
         content: Column(
           mainAxisSize: MainAxisSize.min,
           children: [
@@ -2709,7 +2709,7 @@ class _DiscoverViewState extends State<_DiscoverView> {
                           horizontal: 12, vertical: 10),
                       decoration: BoxDecoration(
                         color: GoYo.bg,
-                        borderRadius: BorderRadius.circular(12),
+                        borderRadius: BorderRadius.circular(10),
                       ),
                       child: Row(
                         children: [
@@ -2753,7 +2753,7 @@ class _DiscoverViewState extends State<_DiscoverView> {
                             side: BorderSide(
                                 color: GoYo.teal.withValues(alpha: 0.6)),
                             shape: RoundedRectangleBorder(
-                                borderRadius: BorderRadius.circular(12)),
+                                borderRadius: BorderRadius.circular(10)),
                           ),
                         ),
                       ],
@@ -2771,7 +2771,7 @@ class _DiscoverViewState extends State<_DiscoverView> {
                         filled: true,
                         fillColor: GoYo.bg,
                         border: OutlineInputBorder(
-                          borderRadius: BorderRadius.circular(12),
+                          borderRadius: BorderRadius.circular(10),
                           borderSide: BorderSide.none,
                         ),
                         contentPadding: const EdgeInsets.symmetric(
@@ -3368,7 +3368,7 @@ class _DiscoverViewState extends State<_DiscoverView> {
           padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 6),
           decoration: BoxDecoration(
             border: Border.all(color: color, width: 3),
-            borderRadius: BorderRadius.circular(8),
+            borderRadius: BorderRadius.circular(10),
           ),
           child: Text(text,
               style: TextStyle(
@@ -3398,7 +3398,7 @@ class _DiscoverViewState extends State<_DiscoverView> {
               backgroundColor: GoYo.teal,
               foregroundColor: GoYo.navy,
               shape: RoundedRectangleBorder(
-                  borderRadius: BorderRadius.circular(12)),
+                  borderRadius: BorderRadius.circular(10)),
               padding:
                   const EdgeInsets.symmetric(horizontal: 18, vertical: 11),
             ),
@@ -3413,7 +3413,7 @@ class _DiscoverViewState extends State<_DiscoverView> {
               foregroundColor: GoYo.ink,
               side: BorderSide(color: GoYo.line, width: 1.5),
               shape: RoundedRectangleBorder(
-                  borderRadius: BorderRadius.circular(12)),
+                  borderRadius: BorderRadius.circular(10)),
             ),
             icon: const Icon(Icons.tune_rounded, size: 17),
             label: const Text('Adjust filters',
@@ -3644,7 +3644,7 @@ class ProfileCard extends StatelessWidget {
                                   horizontal: 9, vertical: 4),
                               decoration: BoxDecoration(
                                 color: GoYo.teal.withValues(alpha: 0.25),
-                                borderRadius: BorderRadius.circular(12),
+                                borderRadius: BorderRadius.circular(10),
                               ),
                               child: Text(i,
                                   style: const TextStyle(
@@ -3674,7 +3674,7 @@ class ProfileCard extends StatelessWidget {
         padding: const EdgeInsets.symmetric(horizontal: 9, vertical: 4),
         decoration: BoxDecoration(
           color: Colors.black.withValues(alpha: 0.35),
-          borderRadius: BorderRadius.circular(12),
+          borderRadius: BorderRadius.circular(10),
         ),
         child: Row(
           mainAxisSize: MainAxisSize.min,
@@ -3930,7 +3930,7 @@ class _ChatsViewState extends State<_ChatsView> {
         padding: const EdgeInsets.all(12),
         decoration: BoxDecoration(
           color: GoYo.amber.withValues(alpha: 0.1),
-          borderRadius: BorderRadius.circular(16),
+          borderRadius: BorderRadius.circular(14),
           border: Border.all(color: GoYo.amber.withValues(alpha: 0.45)),
         ),
         child: Row(
@@ -4239,7 +4239,7 @@ class _ChatsViewState extends State<_ChatsView> {
               padding: const EdgeInsets.all(12),
               decoration: BoxDecoration(
                 color: GoYo.card,
-                borderRadius: BorderRadius.circular(16),
+                borderRadius: BorderRadius.circular(14),
                 border: Border.all(color: GoYo.line),
               ),
               child: Row(
@@ -4284,7 +4284,7 @@ class _ChatsViewState extends State<_ChatsView> {
                           horizontal: 8, vertical: 3),
                       decoration: BoxDecoration(
                         color: GoYo.teal,
-                        borderRadius: BorderRadius.circular(12),
+                        borderRadius: BorderRadius.circular(10),
                       ),
                       child: Text('$unread',
                           style: TextStyle(
@@ -4975,45 +4975,41 @@ class _ChatScreenState extends State<_ChatScreen> {
   /// on an encrypted chat this device holds the only readable copy, so it
   /// travels with the report or moderators have nothing to judge.
   Future<void> _reportMessage(String text) async {
-    final reason = await showModalBottomSheet<String>(
+    // A popover, like every other menu now. The quoted message is the header
+    // so it is obvious WHICH message is being reported — the reasons alone
+    // could belong to any of them.
+    String? reason;
+    await ActionPopover.show(
       context: context,
-      backgroundColor: GoYo.card,
-      shape: const RoundedRectangleBorder(
-          borderRadius: BorderRadius.vertical(top: Radius.circular(18))),
-      builder: (ctx) => SafeArea(
-        child: Column(
-          mainAxisSize: MainAxisSize.min,
-          crossAxisAlignment: CrossAxisAlignment.start,
-          children: [
-            const Padding(
-              padding: EdgeInsets.fromLTRB(18, 18, 18, 4),
-              child: Text('Report this message',
-                  style: TextStyle(
-                      fontSize: 15.5, fontWeight: FontWeight.w700)),
-            ),
-            Padding(
-              padding: const EdgeInsets.fromLTRB(18, 0, 18, 10),
-              child: Text(
-                text.length > 90 ? '${text.substring(0, 90)}…' : text,
-                style: TextStyle(fontSize: 12.5, color: GoYo.textMuted),
-              ),
-            ),
-            for (final r in const [
-              'Harassment or abuse',
-              'Sexual or explicit content',
-              'Scam, spam or solicitation',
-              'Threat or violence',
-              'Something else',
-            ])
-              ListTile(
-                dense: true,
-                title: Text(r, style: const TextStyle(fontSize: 13.5)),
-                onTap: () => Navigator.pop(ctx, r),
-              ),
-            const SizedBox(height: 6),
-          ],
-        ),
+      header: Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        mainAxisSize: MainAxisSize.min,
+        children: [
+          Text('Report this message', style: GoYoType.heading),
+          const SizedBox(height: 4),
+          Text(text.length > 80 ? '${text.substring(0, 80)}…' : text,
+              maxLines: 2,
+              overflow: TextOverflow.ellipsis,
+              style: GoYoType.subtle),
+        ],
       ),
+      actions: [
+        for (final r in const [
+          (Icons.report_gmailerrorred_rounded, 'Harassment or abuse'),
+          (Icons.no_adult_content_rounded, 'Sexual or explicit content'),
+          (Icons.link_off_rounded, 'Scam, spam or solicitation'),
+          (Icons.warning_amber_rounded, 'Threat or violence'),
+          (Icons.more_horiz_rounded, 'Something else'),
+        ])
+          PopoverAction(
+            icon: r.$1,
+            label: r.$2,
+            // Reporting is consequential and has no undo, so every reason
+            // carries the destructive treatment rather than only the last.
+            destructive: true,
+            onSelected: () => reason = r.$2,
+          ),
+      ],
     );
     if (reason == null || !mounted) return;
     try {
@@ -5279,7 +5275,7 @@ class _ChatScreenState extends State<_ChatScreen> {
                         filled: true,
                         fillColor: GoYo.bg,
                         border: OutlineInputBorder(
-                          borderRadius: BorderRadius.circular(22),
+                          borderRadius: BorderRadius.circular(20),
                           borderSide: BorderSide.none,
                         ),
                         contentPadding: const EdgeInsets.symmetric(
@@ -5547,7 +5543,7 @@ class _MatchProfilePageState extends State<_MatchProfilePage> {
                     children: [
                       Expanded(
                         child: ClipRRect(
-                          borderRadius: BorderRadius.circular(12),
+                          borderRadius: BorderRadius.circular(10),
                           child: ApiConfig.mediaUrl(img) != null
                               ? Image.network(ApiConfig.mediaUrl(img)!,
                                   width: 120,
@@ -5715,7 +5711,7 @@ class _MatchProfilePageState extends State<_MatchProfilePage> {
             padding: const EdgeInsets.all(14),
             decoration: BoxDecoration(
               color: GoYo.card,
-              borderRadius: BorderRadius.circular(16),
+              borderRadius: BorderRadius.circular(14),
               border: Border.all(color: GoYo.line),
             ),
             child: Column(

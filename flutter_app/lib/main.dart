@@ -665,7 +665,7 @@ class _GlowCapsule extends StatelessWidget {
     return Container(
       decoration: BoxDecoration(
         color: teal.withValues(alpha: dark ? 0.24 : 0.28),
-        borderRadius: BorderRadius.circular(27),
+        borderRadius: BorderRadius.circular(26),
         border: Border.all(
           color: Colors.white.withValues(alpha: dark ? 0.30 : 0.95),
           width: 1.2,

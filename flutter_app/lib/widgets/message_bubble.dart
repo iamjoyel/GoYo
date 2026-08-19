@@ -454,7 +454,7 @@ class _MessageBubbleState extends State<MessageBubble>
       padding: const EdgeInsets.fromLTRB(8, 5, 8, 5),
       decoration: BoxDecoration(
         color: (mine ? Colors.white : GoYo.ink).withValues(alpha: 0.08),
-        borderRadius: BorderRadius.circular(8),
+        borderRadius: BorderRadius.circular(10),
         border: Border(
             left: BorderSide(
                 color: mine ? Colors.white70 : GoYo.teal, width: 2.5)),

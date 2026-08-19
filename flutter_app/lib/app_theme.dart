@@ -120,3 +120,107 @@ class GoYo {
         ),
       ];
 }
+
+// ═══════════════════════════════════════════════════════════════════════════
+// The design system
+// ═══════════════════════════════════════════════════════════════════════════
+//
+// Built to the apple-design standard (see memory: goyo-ui-standard-apple).
+// These exist because the app had grown twelve different corner radii, a dozen
+// ad-hoc text styles and no shared sense of motion — every screen was locally
+// reasonable and the set of them was not. Tokens fix that at the source: a
+// screen that uses them is consistent without anyone policing it.
+
+/// The corner scale. Four steps, each with a job.
+///
+/// Sizes in between were the problem — an 11 next to a 12 next to a 14 reads
+/// as carelessness even when nobody can name why.
+abstract final class GoYoRadius {
+  /// Chips, badges, small inline controls.
+  static const double chip = 10;
+
+  /// The default. Buttons, list rows, popovers, small cards.
+  static const double control = 14;
+
+  /// Cards and panels that hold real content.
+  static const double card = 20;
+
+  /// Sheets and anything that meets the screen edge.
+  static const double sheet = 26;
+
+  /// Fully round — avatars, FABs, pills. Named so the intent is legible
+  /// rather than expressed as an arbitrary large number.
+  static const double pill = 999;
+}
+
+/// Type, with tracking that changes with size.
+///
+/// Letters read too far apart as they grow, so display sizes get negative
+/// tracking and small text gets a touch of positive — a single letterSpacing
+/// across the scale is wrong at one end or the other. Leading moves the other
+/// way: tight on headings, generous on body.
+abstract final class GoYoType {
+  static TextStyle get display => TextStyle(
+        fontSize: 30, height: 1.1, letterSpacing: -0.6,
+        fontWeight: FontWeight.w800, color: GoYo.ink,
+      );
+
+  static TextStyle get title => TextStyle(
+        fontSize: 22, height: 1.18, letterSpacing: -0.4,
+        fontWeight: FontWeight.w800, color: GoYo.ink,
+      );
+
+  static TextStyle get heading => TextStyle(
+        fontSize: 17, height: 1.25, letterSpacing: -0.2,
+        fontWeight: FontWeight.w700, color: GoYo.ink,
+      );
+
+  static TextStyle get body => TextStyle(
+        fontSize: 15, height: 1.45, letterSpacing: 0,
+        fontWeight: FontWeight.w400, color: GoYo.ink,
+      );
+
+  /// Secondary text. Muted rather than smaller wherever possible — shrinking
+  /// text to de-emphasise it costs legibility that weight and colour do not.
+  static TextStyle get subtle => TextStyle(
+        fontSize: 13.5, height: 1.4, letterSpacing: 0,
+        color: GoYo.textMuted,
+      );
+
+  /// Captions, timestamps, counts.
+  static TextStyle get caption => TextStyle(
+        fontSize: 11.5, height: 1.3, letterSpacing: 0.1,
+        color: GoYo.textMuted,
+      );
+
+  /// Section eyebrows. The only place uppercase belongs, and it needs the
+  /// extra tracking or the capitals crowd each other.
+  static TextStyle get label => TextStyle(
+        fontSize: 11, height: 1.2, letterSpacing: 0.7,
+        fontWeight: FontWeight.w700, color: GoYo.textMuted,
+      );
+}
+
+/// Motion.
+///
+/// Springs rather than fixed curves for anything a finger drives, because a
+/// spring can be re-targeted mid-flight and a curve cannot. Critically damped
+/// by default — overshoot on a menu that merely appeared feels wrong; it is
+/// right only when a real flick preceded it.
+abstract final class GoYoMotion {
+  /// The default: settles without bouncing.
+  static const Duration settle = Duration(milliseconds: 320);
+  static const Curve settleCurve = Curves.easeOutCubic;
+
+  /// After a gesture that carried momentum — a flick, a drag release.
+  static const Duration momentum = Duration(milliseconds: 400);
+  static const Curve momentumCurve = Curves.easeOutBack;
+
+  /// Presses. Short enough to feel instant, long enough to be seen.
+  static const Duration press = Duration(milliseconds: 90);
+
+  /// Reduced motion is a gentler equivalent, not the absence of feedback:
+  /// callers swap movement for a cross-fade and keep the duration.
+  static bool calm(BuildContext context) =>
+      MediaQuery.of(context).disableAnimations;
+}

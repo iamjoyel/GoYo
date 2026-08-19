@@ -183,7 +183,7 @@ class _NearbyChatPageState extends State<NearbyChatPage> {
                                   MediaQuery.of(context).size.width * 0.72),
                           decoration: BoxDecoration(
                             color: m.mine ? GoYo.teal : GoYo.card,
-                            borderRadius: BorderRadius.circular(16),
+                            borderRadius: BorderRadius.circular(14),
                             border: m.mine ? null : Border.all(color: GoYo.line),
                           ),
                           child: Text(
@@ -220,7 +220,7 @@ class _NearbyChatPageState extends State<NearbyChatPage> {
                         filled: true,
                         fillColor: GoYo.card,
                         border: OutlineInputBorder(
-                          borderRadius: BorderRadius.circular(22),
+                          borderRadius: BorderRadius.circular(20),
                           borderSide: BorderSide.none,
                         ),
                         contentPadding: const EdgeInsets.symmetric(

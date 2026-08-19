@@ -317,7 +317,7 @@ class _ProfilePageState extends State<ProfilePage> {
               // A frosted, translucent panel (matching the nav bar's glass
               // language) holding the identity, XP progress and shortcuts.
               ClipRRect(
-                borderRadius: BorderRadius.circular(28),
+                borderRadius: BorderRadius.circular(26),
                 child: BackdropFilter(
                   filter: ImageFilter.blur(sigmaX: 18, sigmaY: 18),
                   child: Container(
@@ -326,7 +326,7 @@ class _ProfilePageState extends State<ProfilePage> {
                       color: GoYo.dark
                           ? const Color(0xFF161B28).withValues(alpha: 0.55)
                           : Colors.white.withValues(alpha: 0.55),
-                      borderRadius: BorderRadius.circular(28),
+                      borderRadius: BorderRadius.circular(26),
                       border: Border.all(
                         color: Colors.white.withValues(alpha: GoYo.dark ? 0.14 : 0.75),
                         width: 1.2,
@@ -444,7 +444,7 @@ class _ProfilePageState extends State<ProfilePage> {
                             ),
                             const SizedBox(height: 8),
                             ClipRRect(
-                              borderRadius: BorderRadius.circular(8),
+                              borderRadius: BorderRadius.circular(10),
                               child: TweenAnimationBuilder<double>(
                                 tween: Tween(begin: 0, end: _levelProgress),
                                 duration: const Duration(milliseconds: 700),
@@ -580,7 +580,7 @@ class _ProfilePageState extends State<ProfilePage> {
                   padding: const EdgeInsets.symmetric(vertical: 15),
                   decoration: BoxDecoration(
                     color: GoYo.dangerTint,
-                    borderRadius: BorderRadius.circular(16),
+                    borderRadius: BorderRadius.circular(14),
                   ),
                   child: Row(
                     mainAxisAlignment: MainAxisAlignment.center,
@@ -625,7 +625,7 @@ class _ProfilePageState extends State<ProfilePage> {
         padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 12),
         decoration: BoxDecoration(
           color: GoYo.teal.withValues(alpha: GoYo.dark ? 0.12 : 0.16),
-          borderRadius: BorderRadius.circular(16),
+          borderRadius: BorderRadius.circular(14),
           border: Border.all(
             color: GoYo.teal.withValues(alpha: 0.35),
             width: 1,
@@ -708,7 +708,7 @@ class _ProfilePageState extends State<ProfilePage> {
     return Container(
       decoration: BoxDecoration(
         color: GoYo.card,
-        borderRadius: BorderRadius.circular(18),
+        borderRadius: BorderRadius.circular(20),
         border: Border.all(color: GoYo.line),
         boxShadow: GoYo.softShadow,
       ),
@@ -720,7 +720,7 @@ class _ProfilePageState extends State<ProfilePage> {
       IconData icon, String title, String subtitle, VoidCallback onTap) {
     return InkWell(
       onTap: onTap,
-      borderRadius: BorderRadius.circular(18),
+      borderRadius: BorderRadius.circular(20),
       child: Padding(
         padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 12),
         child: Row(
@@ -730,7 +730,7 @@ class _ProfilePageState extends State<ProfilePage> {
               height: 38,
               decoration: BoxDecoration(
                 color: GoYo.teal.withValues(alpha: 0.13),
-                borderRadius: BorderRadius.circular(11),
+                borderRadius: BorderRadius.circular(10),
               ),
               child: Icon(icon, size: 19, color: GoYo.tealDark),
             ),

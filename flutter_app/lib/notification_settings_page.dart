@@ -106,7 +106,7 @@ class _NotificationSettingsPageState extends State<NotificationSettingsPage> {
               Container(
                 decoration: BoxDecoration(
                   color: GoYo.card,
-                  borderRadius: BorderRadius.circular(18),
+                  borderRadius: BorderRadius.circular(20),
                   border: Border.all(color: GoYo.line),
                   boxShadow: GoYo.softShadow,
                 ),
@@ -163,7 +163,7 @@ class _NotificationSettingsPageState extends State<NotificationSettingsPage> {
             height: 38,
             decoration: BoxDecoration(
               color: GoYo.teal.withValues(alpha: 0.13),
-              borderRadius: BorderRadius.circular(11),
+              borderRadius: BorderRadius.circular(10),
             ),
             child: Icon(icon, size: 19, color: GoYo.tealDark),
           ),

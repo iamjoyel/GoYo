@@ -1,10 +1,10 @@
 import 'package:flutter/material.dart';
-import 'package:google_fonts/google_fonts.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 
 import '../app_theme.dart';
 import '../services/mesh_report_queue.dart';
 import '../services/mesh_service.dart';
+import 'action_popover.dart';
 
 /// The one Report / Block sheet for Offline Nearby, shared by the people list,
 /// the 1:1 chat and the broadcast feed — so the action is in reach wherever a
@@ -29,54 +29,37 @@ Future<void> showMeshModerationSheet(
     return;
   }
 
-  final action = await showModalBottomSheet<String>(
+  String? action;
+  await ActionPopover.show(
     context: context,
-    backgroundColor: GoYo.card,
-    shape: const RoundedRectangleBorder(
-        borderRadius: BorderRadius.vertical(top: Radius.circular(24))),
-    builder: (ctx) => SafeArea(
-      child: Column(
-        mainAxisSize: MainAxisSize.min,
-        children: [
-          Padding(
-            padding: const EdgeInsets.fromLTRB(16, 16, 16, 4),
-            child: Text('Report $name',
-                style: GoogleFonts.inter(
-                    fontSize: 16,
-                    fontWeight: FontWeight.w800,
-                    color: GoYo.ink)),
-          ),
-          Padding(
-            padding: const EdgeInsets.fromLTRB(16, 0, 16, 12),
-            child: Text(
-              'Reports are sent to GoYo moderation. If you have no signal, '
-              'the report is saved and sent as soon as you are back online.',
-              style: TextStyle(fontSize: 11.5, color: GoYo.textMuted),
-            ),
-          ),
-          for (final r in MeshReportQueue.reasons)
-            ListTile(
-              leading: Icon(Icons.flag_rounded, size: 19, color: GoYo.danger),
-              title: Text(r, style: TextStyle(fontSize: 14, color: GoYo.ink)),
-              onTap: () => Navigator.pop(ctx, r),
-            ),
-          Divider(height: 1, color: GoYo.line),
-          ListTile(
-            leading: Icon(Icons.block_rounded, size: 19, color: GoYo.danger),
-            title: Text('Block instead',
-                style: TextStyle(
-                    fontSize: 14,
-                    color: GoYo.ink,
-                    fontWeight: FontWeight.w700)),
-            subtitle: Text(
-                'They disappear from Offline Nearby and can no longer message you',
-                style: TextStyle(fontSize: 11.5, color: GoYo.textMuted)),
-            onTap: () => Navigator.pop(ctx, '__block__'),
-          ),
-          const SizedBox(height: 8),
-        ],
-      ),
+    header: Column(
+      crossAxisAlignment: CrossAxisAlignment.start,
+      mainAxisSize: MainAxisSize.min,
+      children: [
+        Text('Report $name', style: GoYoType.heading),
+        const SizedBox(height: 4),
+        Text(
+          'Reports go to GoYo moderation. With no signal the report is saved '
+          'and sent once you are back online.',
+          style: GoYoType.caption,
+        ),
+      ],
     ),
+    actions: [
+      for (final r in MeshReportQueue.reasons)
+        PopoverAction(
+          icon: Icons.flag_rounded,
+          label: r,
+          destructive: true,
+          onSelected: () => action = r,
+        ),
+      PopoverAction(
+        icon: Icons.block_rounded,
+        label: 'Block instead',
+        destructive: true,
+        onSelected: () => action = '__block__',
+      ),
+    ],
   );
 
   if (action == null || !context.mounted) return;
@@ -93,7 +76,7 @@ Future<void> showMeshModerationSheet(
     reporterEmail: email,
     nodeId: nodeId,
     peerName: name,
-    reason: action,
+    reason: action!,
     context: surface,
     messageText: messageText,
   );

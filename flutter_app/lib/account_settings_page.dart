@@ -81,7 +81,7 @@ class _AccountSettingsPageState extends State<AccountSettingsPage> {
             Container(
               decoration: BoxDecoration(
                 color: GoYo.card,
-                borderRadius: BorderRadius.circular(18),
+                borderRadius: BorderRadius.circular(20),
                 border: Border.all(color: GoYo.line),
                 boxShadow: GoYo.softShadow,
               ),
@@ -174,7 +174,7 @@ class _AccountSettingsPageState extends State<AccountSettingsPage> {
             height: 38,
             decoration: BoxDecoration(
               color: GoYo.teal.withValues(alpha: 0.13),
-              borderRadius: BorderRadius.circular(11),
+              borderRadius: BorderRadius.circular(10),
             ),
             child: Icon(icon, size: 19, color: GoYo.tealDark),
           ),
@@ -222,7 +222,7 @@ class _AccountSettingsPageState extends State<AccountSettingsPage> {
           ),
         );
       },
-      borderRadius: BorderRadius.circular(18),
+      borderRadius: BorderRadius.circular(20),
       child: Padding(
         padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 12),
         child: Row(
@@ -232,7 +232,7 @@ class _AccountSettingsPageState extends State<AccountSettingsPage> {
               height: 38,
               decoration: BoxDecoration(
                 color: GoYo.teal.withValues(alpha: 0.13),
-                borderRadius: BorderRadius.circular(11),
+                borderRadius: BorderRadius.circular(10),
               ),
               child: Icon(icon, size: 19, color: GoYo.tealDark),
             ),

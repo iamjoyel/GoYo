@@ -176,7 +176,7 @@ class _BlockedTravellersPageState extends State<BlockedTravellersPage> {
       padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 12),
       decoration: BoxDecoration(
         color: GoYo.card,
-        borderRadius: BorderRadius.circular(16),
+        borderRadius: BorderRadius.circular(14),
         border: Border.all(color: GoYo.line),
         boxShadow: GoYo.softShadow,
       ),

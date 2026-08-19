@@ -800,7 +800,7 @@ void showPlaceSheet(
                     padding: const EdgeInsets.all(14),
                     decoration: BoxDecoration(
                       color: GoYo.teal.withValues(alpha: 0.1),
-                      borderRadius: BorderRadius.circular(16),
+                      borderRadius: BorderRadius.circular(14),
                       border: Border.all(
                         color: GoYo.teal.withValues(alpha: 0.35),
                       ),
@@ -890,7 +890,7 @@ void showPlaceSheet(
                                     color: GoYo.teal.withValues(alpha: 0.6),
                                   ),
                                   shape: RoundedRectangleBorder(
-                                    borderRadius: BorderRadius.circular(12),
+                                    borderRadius: BorderRadius.circular(10),
                                   ),
                                 ),
                                 icon: const Icon(
@@ -916,7 +916,7 @@ void showPlaceSheet(
                                     color: GoYo.teal.withValues(alpha: 0.6),
                                   ),
                                   shape: RoundedRectangleBorder(
-                                    borderRadius: BorderRadius.circular(12),
+                                    borderRadius: BorderRadius.circular(10),
                                   ),
                                 ),
                                 icon: const Icon(Icons.share_rounded, size: 17),
@@ -979,7 +979,7 @@ void showPlaceSheet(
                       itemCount: photos.length,
                       separatorBuilder: (_, _) => const SizedBox(width: 8),
                       itemBuilder: (_, i) => ClipRRect(
-                        borderRadius: BorderRadius.circular(12),
+                        borderRadius: BorderRadius.circular(10),
                         child: Image.network(
                           '${ApiConfig.baseUrl}${photos[i]['image_url']}',
                           width: 86,

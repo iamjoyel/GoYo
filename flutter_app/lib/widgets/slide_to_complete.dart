@@ -43,7 +43,7 @@ Future<void> showStandCloserPopup(BuildContext context,
             backgroundColor: GoYo.teal,
             foregroundColor: GoYo.navy,
             shape:
-                RoundedRectangleBorder(borderRadius: BorderRadius.circular(12)),
+                RoundedRectangleBorder(borderRadius: BorderRadius.circular(10)),
           ),
           child:
               const Text('Got it', style: TextStyle(fontWeight: FontWeight.w800)),

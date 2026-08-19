@@ -114,4 +114,33 @@ void main() {
     // scannable by shape rather than by reading each word.
     expect(find.byIcon(Icons.circle), findsNWidgets(2));
   });
+
+  testWidgets('a value set in onSelected is readable after the await',
+      (tester) async {
+    // The report flows depend on exactly this: show(), await it, then read a
+    // variable the chosen action assigned. If the callback ran after the
+    // future completed, the caller would silently see null and the report
+    // would never be filed.
+    String? picked;
+    late BuildContext ctx;
+    await tester.pumpWidget(MaterialApp(
+      home: Builder(builder: (c) {
+        ctx = c;
+        return const Scaffold(body: SizedBox());
+      }),
+    ));
+
+    final done = ActionPopover.show(context: ctx, actions: [
+      PopoverAction(
+          icon: Icons.flag,
+          label: 'Harassment',
+          onSelected: () => picked = 'Harassment'),
+    ]);
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('Harassment'));
+    await tester.pumpAndSettle();
+    await done;
+
+    expect(picked, 'Harassment');
+  });
 }

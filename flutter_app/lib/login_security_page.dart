@@ -199,7 +199,7 @@ class _LoginSecurityPageState extends State<LoginSecurityPage> {
             height: 40,
             decoration: BoxDecoration(
               color: GoYo.teal.withValues(alpha: 0.13),
-              borderRadius: BorderRadius.circular(11),
+              borderRadius: BorderRadius.circular(10),
             ),
             child: Icon(Icons.smartphone_rounded, size: 20, color: GoYo.tealDark),
           ),

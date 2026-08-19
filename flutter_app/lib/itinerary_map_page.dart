@@ -657,7 +657,7 @@ class _ItineraryMapPageState extends State<ItineraryMapPage> {
                 const EdgeInsets.symmetric(horizontal: 7, vertical: 2.5),
             decoration: BoxDecoration(
               color: GoYo.navy,
-              borderRadius: BorderRadius.circular(8),
+              borderRadius: BorderRadius.circular(10),
               border: Border.all(color: Colors.white, width: 1.2),
               boxShadow: const [
                 BoxShadow(

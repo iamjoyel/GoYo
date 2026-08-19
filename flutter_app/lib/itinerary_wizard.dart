@@ -263,7 +263,7 @@ class _ItineraryWizardPageState extends State<ItineraryWizardPage> {
                 const SizedBox(height: 8),
                 Expanded(
                   child: ClipRRect(
-                    borderRadius: BorderRadius.circular(16),
+                    borderRadius: BorderRadius.circular(14),
                     child: FlutterMap(
                       options: MapOptions(
                         initialCenter: picked,
@@ -790,7 +790,7 @@ class _ItineraryWizardPageState extends State<ItineraryWizardPage> {
                     padding: const EdgeInsets.all(14),
                     decoration: BoxDecoration(
                       color: GoYo.card,
-                      borderRadius: BorderRadius.circular(16),
+                      borderRadius: BorderRadius.circular(14),
                       border: Border.all(color: GoYo.line),
                     ),
                     child: Row(
@@ -800,7 +800,7 @@ class _ItineraryWizardPageState extends State<ItineraryWizardPage> {
                           height: 36,
                           decoration: BoxDecoration(
                             color: GoYo.teal.withValues(alpha: 0.13),
-                            borderRadius: BorderRadius.circular(11),
+                            borderRadius: BorderRadius.circular(10),
                           ),
                           child: Icon(rows[i].$1,
                               size: 18, color: GoYo.tealDark),
@@ -899,7 +899,7 @@ class _ItineraryWizardPageState extends State<ItineraryWizardPage> {
         padding: const EdgeInsets.all(14),
         decoration: BoxDecoration(
           color: selected ? GoYo.navy : GoYo.card,
-          borderRadius: BorderRadius.circular(16),
+          borderRadius: BorderRadius.circular(14),
           border: Border.all(color: selected ? GoYo.navy : GoYo.line),
         ),
         child: Row(
@@ -1061,7 +1061,7 @@ class _ItineraryWizardPageState extends State<ItineraryWizardPage> {
       padding: const EdgeInsets.all(12),
       decoration: BoxDecoration(
         color: GoYo.card,
-        borderRadius: BorderRadius.circular(16),
+        borderRadius: BorderRadius.circular(14),
         border: Border.all(color: GoYo.line),
       ),
       child: Column(
@@ -1244,7 +1244,7 @@ class _ItineraryWizardPageState extends State<ItineraryWizardPage> {
         padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 10),
         decoration: BoxDecoration(
           color: GoYo.teal.withValues(alpha: 0.1),
-          borderRadius: BorderRadius.circular(12),
+          borderRadius: BorderRadius.circular(10),
         ),
         child: Row(
           children: [
@@ -1312,7 +1312,7 @@ class _ItineraryWizardPageState extends State<ItineraryWizardPage> {
             padding: const EdgeInsets.all(16),
             decoration: BoxDecoration(
               color: GoYo.card,
-              borderRadius: BorderRadius.circular(16),
+              borderRadius: BorderRadius.circular(14),
               border: Border.all(color: GoYo.line),
             ),
             child: Row(
@@ -1756,7 +1756,7 @@ class _ItineraryWizardPageState extends State<ItineraryWizardPage> {
               height: 42,
               decoration: BoxDecoration(
                 color: GoYo.teal.withValues(alpha: 0.16),
-                borderRadius: BorderRadius.circular(13),
+                borderRadius: BorderRadius.circular(14),
               ),
               child: const Icon(Icons.casino_rounded,
                   size: 21, color: GoYo.tealDark),
@@ -1830,7 +1830,7 @@ class _ItineraryWizardPageState extends State<ItineraryWizardPage> {
                   const EdgeInsets.symmetric(horizontal: 12, vertical: 9),
               decoration: BoxDecoration(
                 color: GoYo.bg,
-                borderRadius: BorderRadius.circular(12),
+                borderRadius: BorderRadius.circular(10),
                 border: Border.all(color: GoYo.line),
               ),
               child: Row(
@@ -1856,7 +1856,7 @@ class _ItineraryWizardPageState extends State<ItineraryWizardPage> {
             padding: const EdgeInsets.all(20),
             decoration: BoxDecoration(
               color: GoYo.card,
-              borderRadius: BorderRadius.circular(16),
+              borderRadius: BorderRadius.circular(14),
               border: Border.all(color: GoYo.line),
             ),
             child: Column(
