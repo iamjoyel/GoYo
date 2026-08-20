@@ -359,13 +359,16 @@ p {
 
 .showcase {
   position: relative;
+  /* svh stays fixed while the mobile URL bar animates; dvh reflows and jitters the pin */
   height: 430vh;
+  height: 430svh;
 }
 
 .sc-sticky {
   position: sticky;
   top: 0;
   height: 100vh;
+  height: 100svh;
   overflow: hidden;
   background:
     radial-gradient(60% 50% at 50% 55%, rgba(15, 27, 59, 0.55) 0%, transparent 70%),
