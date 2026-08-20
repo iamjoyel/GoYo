@@ -185,6 +185,24 @@ p {
   color: var(--ink);
 }
 
+.nav-menu-btn {
+  display: none;
+  align-items: center;
+  justify-content: center;
+  width: 44px;
+  height: 44px;
+  padding: 0;
+  background: transparent;
+  border: none;
+  border-radius: 12px;
+  color: var(--ink);
+  cursor: pointer;
+}
+
+.nav-menu {
+  display: none;
+}
+
 .nav-cta {
   background: var(--teal);
   color: #052b26;
@@ -1048,6 +1066,55 @@ p {
     display: none;
   }
 
+  .nav-menu-btn {
+    display: inline-flex;
+  }
+
+  .nav-menu {
+    display: flex;
+    flex-direction: column;
+    position: absolute;
+    top: 100%;
+    right: clamp(20px, 4vw, 44px);
+    min-width: 200px;
+    z-index: 5;
+    background: var(--card);
+    border: 1px solid var(--line);
+    border-radius: 18px;
+    box-shadow: 0 20px 45px rgba(0, 0, 0, 0.4);
+    backdrop-filter: blur(14px);
+    -webkit-backdrop-filter: blur(14px);
+    padding: 10px;
+    opacity: 0;
+    visibility: hidden;
+    transform-origin: top right;
+    transform: scale(0.96) translateY(-6px);
+    transition: opacity 0.18s ease-out, transform 0.18s cubic-bezier(0.16, 1, 0.3, 1),
+      visibility 0.18s;
+    overscroll-behavior: contain;
+  }
+
+  .nav-menu a {
+    display: flex;
+    align-items: center;
+    min-height: 44px;
+    padding: 10px 14px;
+    font-size: 0.92rem;
+    font-weight: 500;
+    color: var(--muted);
+    transition: color 0.2s ease;
+  }
+
+  .nav-menu a:hover {
+    color: var(--ink);
+  }
+
+  .nav-menu.open {
+    opacity: 1;
+    visibility: visible;
+    transform: scale(1) translateY(0);
+  }
+
   .sc-rail {
     display: none;
   }
@@ -1083,7 +1150,8 @@ p {
   .sc-caption,
   .feat-card,
   .store-badge,
-  .nav-cta {
+  .nav-cta,
+  .nav-menu {
     transition-duration: 0.01s;
   }
 }
