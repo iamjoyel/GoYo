@@ -165,7 +165,7 @@ export default function ChatBot() {
     setPos(drag.lastPos)
   }
 
-  const onFabPointerUp = (e) => {
+  const endDrag = (e, cancelled) => {
     const drag = dragRef.current
     if (!drag || drag.pointerId !== e.pointerId) return
     dragRef.current = null
@@ -175,7 +175,9 @@ export default function ChatBot() {
       // capture may already be gone (e.g. pointercancel)
     }
     if (!drag.dragging) return
-    draggedRef.current = true
+    // A cancelled drag is never followed by a click, so arming the guard there
+    // would swallow the next activation — including a keyboard one.
+    draggedRef.current = !cancelled
     try {
       localStorage.setItem(POS_STORAGE_KEY, JSON.stringify(drag.lastPos))
     } catch {
@@ -285,8 +287,8 @@ export default function ChatBot() {
         onClick={handleFabClick}
         onPointerDown={onFabPointerDown}
         onPointerMove={onFabPointerMove}
-        onPointerUp={onFabPointerUp}
-        onPointerCancel={onFabPointerUp}
+        onPointerUp={(e) => endDrag(e, false)}
+        onPointerCancel={(e) => endDrag(e, true)}
         aria-expanded={open}
         aria-label={open ? 'Close chat' : 'Chat with Yondr, the GoYo travel bot'}
       >

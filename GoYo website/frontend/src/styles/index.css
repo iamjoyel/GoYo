@@ -21,6 +21,10 @@
   --muted-day: #5c6678;
   --line-day: #e3e8f0;
 
+  /* Height of the fixed nav bar. The showcase canvas pads by this to keep the
+     phone clear of it, so the two must not drift apart. */
+  --nav-h: 73px;
+
   --font-display: 'Bricolage Grotesque', 'Inter', sans-serif;
   --font-body: 'Inter', system-ui, -apple-system, 'Segoe UI', sans-serif;
   --font-mono: 'IBM Plex Mono', ui-monospace, 'Cascadia Mono', monospace;
@@ -157,6 +161,7 @@ p {
   align-items: center;
   justify-content: space-between;
   gap: 20px;
+  min-height: var(--nav-h);
   padding: 14px clamp(20px, 4vw, 44px);
   transition: background 0.3s ease, border-color 0.3s ease;
   border-bottom: 1px solid transparent;
@@ -1018,7 +1023,7 @@ p {
     grid-row: 1;
     grid-column: 1;
     height: 100%;
-    padding-top: 70px;
+    padding-top: var(--nav-h);
   }
 
   .sc-caption,

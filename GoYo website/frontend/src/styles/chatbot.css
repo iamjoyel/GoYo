@@ -11,7 +11,6 @@
   flex-direction: column;
   align-items: flex-end;
   gap: 8px;
-  touch-action: none;
   transition: opacity 0.25s ease, transform 0.25s ease, visibility 0.25s ease;
 }
 
@@ -27,6 +26,9 @@
 
 .cbot-fab {
   position: relative;
+  /* Only the drag handle suppresses panning. On the wrapper it would also cover
+     the open panel, whose message list scrolls, and kill that scroll on touch. */
+  touch-action: none;
   width: 104px;
   height: 116px;
   padding: 0;
