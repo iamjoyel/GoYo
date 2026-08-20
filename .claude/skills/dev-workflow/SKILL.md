@@ -56,8 +56,14 @@ Write `.claude/workflow/<slug>/design.md`:
 Never build a feature on `main`. Create an isolated worktree so `main` stays runnable:
 
 ```bash
-git -C "O:/GoYo App" worktree add "O:/GoYo worktrees/<slug>" -b feat/<slug>
+git -C "O:/GoYo App" worktree add ".worktrees/<slug>" -b feat/<slug>
 ```
+
+**It must live inside the repo.** `preview_start` refuses any `cwd` outside the project root, so a
+worktree parked elsewhere cannot run a dev server and nothing in it can be verified in the browser.
+`.worktrees/` is excluded locally via `.git/info/exclude` (not `.gitignore`, which would be a commit
+in its own right). To preview from it, add a temporary config to `.claude/launch.json` pointing at
+`.worktrees/<slug>/<component>` and revert that file during phase 7 cleanup.
 
 (The `EnterWorktree` / `ExitWorktree` tools do the same thing — load via `ToolSearch` if preferred.)
 
@@ -118,6 +124,10 @@ For each task in `plan.md`, in order:
 
 A task is done only when both stages pass. Fix findings inside the same task before moving on. If a
 task grows past its 5-minute budget, split it and take the new tasks back through phase 3.
+
+**Parallelise only on disjoint files, and never two browser-driving subagents at once.** They share
+one browser pane, so they fight over viewport size, scroll position and tabs, and their measurements
+come back silently wrong. Run those one at a time.
 
 ## 5 · Test-driven development — red → green → refactor, commit, delete pre-test code
 
