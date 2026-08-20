@@ -11,12 +11,24 @@
   flex-direction: column;
   align-items: flex-end;
   gap: 8px;
+  transition: opacity 0.25s ease, transform 0.25s ease, visibility 0.25s ease;
+}
+
+/* Hidden while the showcase caption card overlaps it (mobile only; panel stays visible if open) */
+.cbot--hidden {
+  opacity: 0;
+  transform: translateY(12px) scale(0.94);
+  visibility: hidden;
+  pointer-events: none;
 }
 
 /* Launcher — the bot itself is the button */
 
 .cbot-fab {
   position: relative;
+  /* Only the drag handle suppresses panning. On the wrapper it would also cover
+     the open panel, whose message list scrolls, and kill that scroll on touch. */
+  touch-action: none;
   width: 104px;
   height: 116px;
   padding: 0;
@@ -51,33 +63,6 @@
 .cbot-canvas {
   width: 100% !important;
   height: 100% !important;
-}
-
-.cbot-bubble {
-  position: absolute;
-  right: calc(100% - 4px);
-  top: 6px;
-  white-space: nowrap;
-  background: var(--card);
-  border: 1px solid var(--line);
-  color: var(--ink);
-  font-size: 0.76rem;
-  font-weight: 500;
-  padding: 7px 12px;
-  border-radius: 14px 14px 4px 14px;
-  box-shadow: 0 10px 26px rgba(0, 0, 0, 0.4);
-  animation: bubblePop 0.45s 1.4s cubic-bezier(0.2, 0.9, 0.3, 1.3) both;
-}
-
-@keyframes bubblePop {
-  from {
-    opacity: 0;
-    transform: translateY(8px) scale(0.9);
-  }
-  to {
-    opacity: 1;
-    transform: translateY(0) scale(1);
-  }
 }
 
 /* Panel */
@@ -335,7 +320,10 @@
 }
 
 @media (prefers-reduced-motion: reduce) {
-  .cbot-bubble,
+  .cbot {
+    transition: none;
+  }
+
   .cbot-panel {
     animation: none;
   }

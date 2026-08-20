@@ -21,6 +21,10 @@
   --muted-day: #5c6678;
   --line-day: #e3e8f0;
 
+  /* Height of the fixed nav bar. The showcase canvas pads by this to keep the
+     phone clear of it, so the two must not drift apart. */
+  --nav-h: 73px;
+
   --font-display: 'Bricolage Grotesque', 'Inter', sans-serif;
   --font-body: 'Inter', system-ui, -apple-system, 'Segoe UI', sans-serif;
   --font-mono: 'IBM Plex Mono', ui-monospace, 'Cascadia Mono', monospace;
@@ -157,6 +161,7 @@ p {
   align-items: center;
   justify-content: space-between;
   gap: 20px;
+  min-height: var(--nav-h);
   padding: 14px clamp(20px, 4vw, 44px);
   transition: background 0.3s ease, border-color 0.3s ease;
   border-bottom: 1px solid transparent;
@@ -183,6 +188,24 @@ p {
 
 .nav-links a:hover {
   color: var(--ink);
+}
+
+.nav-menu-btn {
+  display: none;
+  align-items: center;
+  justify-content: center;
+  width: 44px;
+  height: 44px;
+  padding: 0;
+  background: transparent;
+  border: none;
+  border-radius: 12px;
+  color: var(--ink);
+  cursor: pointer;
+}
+
+.nav-menu {
+  display: none;
 }
 
 .nav-cta {
@@ -359,13 +382,16 @@ p {
 
 .showcase {
   position: relative;
+  /* svh stays fixed while the mobile URL bar animates; dvh reflows and jitters the pin */
   height: 430vh;
+  height: 430svh;
 }
 
 .sc-sticky {
   position: sticky;
   top: 0;
   height: 100vh;
+  height: 100svh;
   overflow: hidden;
   background:
     radial-gradient(60% 50% at 50% 55%, rgba(15, 27, 59, 0.55) 0%, transparent 70%),
@@ -980,14 +1006,39 @@ p {
 /* ─── Responsive ─── */
 
 @media (max-width: 900px) {
+  /* The caption sizes to its text and the phone takes what is left: an fr pair
+     honours a min-content floor, which let a long caption squeeze the canvas to
+     a third of the screen on a 320px-tall device. */
+  .sc-sticky {
+    display: grid;
+    grid-template-rows: minmax(0, 1fr) auto;
+    padding-bottom: max(16px, env(safe-area-inset-bottom));
+  }
+
+  /* Pad past the fixed nav: the phone fills its box, so without this its top
+     bezel and status bar sit behind the bar. */
+  .sc-canvas {
+    position: relative;
+    inset: auto;
+    grid-row: 1;
+    grid-column: 1;
+    height: 100%;
+    padding-top: var(--nav-h);
+  }
+
   .sc-caption,
   .sc-caption--left,
   .sc-caption--right {
-    left: 50%;
+    position: relative;
+    grid-row: 2;
+    grid-column: 1;
+    justify-self: center;
+    align-self: center;
+    left: auto;
     right: auto;
     top: auto;
-    bottom: max(20px, env(safe-area-inset-bottom));
-    transform: translate(-50%, 18px);
+    bottom: auto;
+    transform: translateY(12px);
     width: min(480px, 92vw);
     background: rgba(11, 14, 20, 0.84);
     backdrop-filter: blur(14px);
@@ -998,7 +1049,7 @@ p {
   }
 
   .sc-caption.active {
-    transform: translate(-50%, 0);
+    transform: translateY(0);
   }
 
   .sc-coords {
@@ -1015,9 +1066,122 @@ p {
   }
 }
 
+@media (max-width: 900px) and (max-height: 700px) {
+  /* Short viewports (e.g. 320x568) let the caption's own height starve the
+     phone canvas even further than width alone does. Tighten type and
+     spacing only — no copy is dropped and the grid stays untouched. */
+  .sc-caption,
+  .sc-caption--left,
+  .sc-caption--right {
+    padding: 14px 16px;
+  }
+
+  .sc-waypoint {
+    font-size: 0.64rem;
+    margin-bottom: 4px;
+  }
+
+  .sc-coords {
+    font-size: 0.64rem;
+    margin-bottom: 6px;
+  }
+
+  .sc-title {
+    font-size: 1.3rem;
+    margin-bottom: 6px;
+  }
+
+  .sc-body {
+    font-size: 0.82rem;
+    line-height: 1.4;
+    margin-bottom: 8px;
+  }
+
+  .sc-chips {
+    gap: 5px;
+  }
+
+  .sc-chips span {
+    font-size: 0.7rem;
+    padding: 4px 10px;
+  }
+}
+
 @media (max-width: 640px) {
   .nav-links {
     display: none;
+  }
+
+  /* The wordmark image keeps its fixed 26px height; growing the link's own
+     box via min-height (not a fixed height) reaches a 44px tap target while
+     the logo stays centred inside it. */
+  .nav-logo {
+    display: inline-flex;
+    align-items: center;
+    min-height: 44px;
+  }
+
+  .nav-menu-btn {
+    display: inline-flex;
+  }
+
+  .nav-menu {
+    display: flex;
+    flex-direction: column;
+    position: absolute;
+    top: 100%;
+    right: clamp(20px, 4vw, 44px);
+    min-width: 200px;
+    z-index: 5;
+    background: var(--card);
+    border: 1px solid var(--line);
+    border-radius: 18px;
+    box-shadow: 0 20px 45px rgba(0, 0, 0, 0.4);
+    backdrop-filter: blur(14px);
+    -webkit-backdrop-filter: blur(14px);
+    padding: 10px;
+    opacity: 0;
+    visibility: hidden;
+    transform-origin: top right;
+    transform: scale(0.96) translateY(-6px);
+    transition: opacity 0.18s ease-out, transform 0.18s cubic-bezier(0.16, 1, 0.3, 1),
+      visibility 0.18s;
+    overscroll-behavior: contain;
+  }
+
+  .nav-menu a {
+    display: flex;
+    align-items: center;
+    min-height: 44px;
+    padding: 10px 14px;
+    font-size: 0.92rem;
+    font-weight: 500;
+    color: var(--muted);
+    transition: color 0.2s ease;
+  }
+
+  .nav-menu a:hover {
+    color: var(--ink);
+  }
+
+  .nav-menu.open {
+    opacity: 1;
+    visibility: visible;
+    transform: scale(1) translateY(0);
+  }
+
+  /* Pill grows 3px via min-height instead of the text shifting inside it. */
+  .nav-cta {
+    display: inline-flex;
+    align-items: center;
+    min-height: 44px;
+  }
+
+  /* Vertical padding reaches 44px; bottom is pulled in by the padding-bottom
+     added (26px -> 13px) so the visible text stays anchored where it was. */
+  .scroll-cue {
+    padding: 13px 0;
+    bottom: 13px;
   }
 
   .sc-rail {
@@ -1039,6 +1203,32 @@ p {
   .store-badges--pass {
     justify-content: center;
   }
+
+  /* Footer links already wrap into a tall stack at this width (>=44px), so
+     only width is short for the three narrowest labels. Padding widens every
+     link's own tap box; the container's gap is cut by the same amount added
+     (26px -> 6px, padding 2x10px) so the visible spacing between link text is
+     unchanged. */
+  /* The row is 515px of links in a 375px viewport and body has overflow-x:
+     clip, so About, Privacy Policy and Terms were silently cut off rather than
+     scrollable. Wrapping is what actually makes them reachable on a phone. */
+  .footer-links {
+    flex-wrap: wrap;
+    gap: 6px;
+  }
+
+  .footer-links a {
+    display: inline-flex;
+    align-items: center;
+    min-height: 44px;
+    padding: 0 10px;
+  }
+
+  /* Inline padding widens the hit area without reserving extra line height,
+     so the surrounding footer text does not shift. */
+  .footer-attribution a {
+    padding: 16px 0;
+  }
 }
 
 /* ─── Reduced motion ─── */
@@ -1055,7 +1245,8 @@ p {
   .sc-caption,
   .feat-card,
   .store-badge,
-  .nav-cta {
+  .nav-cta,
+  .nav-menu {
     transition-duration: 0.01s;
   }
 }

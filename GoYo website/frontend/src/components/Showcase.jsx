@@ -5,6 +5,7 @@ import ExploreScreen from './phone/ExploreScreen.jsx'
 import ItineraryScreen from './phone/ItineraryScreen.jsx'
 import ConnectScreen from './phone/ConnectScreen.jsx'
 import usePrefersReducedMotion from '../hooks/usePrefersReducedMotion.js'
+import { progressFor, stageFor } from '../lib/showcaseProgress.js'
 
 const STAGES = [
   {
@@ -41,6 +42,7 @@ const STAGES = [
 
 export default function Showcase() {
   const outerRef = useRef(null)
+  const stickyRef = useRef(null)
   const stageRef = useRef({ progress: 0, stage: 0 })
   const [stage, setStage] = useState(0)
   const [narrow, setNarrow] = useState(false)
@@ -61,9 +63,9 @@ export default function Showcase() {
       const el = outerRef.current
       if (!el) return
       const rect = el.getBoundingClientRect()
-      const total = rect.height - window.innerHeight
-      const p = total > 0 ? Math.min(0.999, Math.max(0, -rect.top / total)) : 0
-      const s = Math.min(2, Math.floor(p * 3))
+      const stickyH = stickyRef.current?.getBoundingClientRect().height ?? 0
+      const p = progressFor(rect, stickyH)
+      const s = stageFor(p, 3)
       stageRef.current = { progress: p, stage: s }
       setStage((prev) => (prev === s ? prev : s))
     }
@@ -82,7 +84,7 @@ export default function Showcase() {
 
   return (
     <section className="showcase" id="experience" ref={outerRef}>
-      <div className="sc-sticky">
+      <div className="sc-sticky" ref={stickyRef}>
         <div className="sc-glow" aria-hidden="true" />
 
         <PhoneCanvas stageRef={stageRef} reduced={reduced} narrow={narrow}>
