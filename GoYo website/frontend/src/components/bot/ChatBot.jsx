@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState } from 'react'
+import { useCallback, useEffect, useRef, useState } from 'react'
 import cx from 'classnames'
 import { X, Send, Mail } from 'lucide-react'
 import TravellerBot from './TravellerBot.jsx'
@@ -7,16 +7,23 @@ import { answer, CONTACT_MAIL_URL, QUICK_QUESTIONS } from '../../lib/botBrain.js
 const GREETING =
   'Hey! I’m Yondr, GoYo’s travel bot. Ask me anything about the app — or tap a question below.'
 
+const POS_STORAGE_KEY = 'yondr-bot-pos'
+const DRAG_THRESHOLD_PX = 4
+
 export default function ChatBot() {
   const [open, setOpen] = useState(false)
-  const [seen, setSeen] = useState(false)
   const [messages, setMessages] = useState([])
   const [typing, setTyping] = useState(false)
   const [input, setInput] = useState('')
+  const [overShowcase, setOverShowcase] = useState(false)
+  const [pos, setPos] = useState(null)
   const gestureRef = useRef({ name: null, id: 0 })
   const listRef = useRef(null)
   const inputRef = useRef(null)
   const timerRef = useRef(null)
+  const wrapRef = useRef(null)
+  const dragRef = useRef(null)
+  const draggedRef = useRef(false)
 
   const gesture = (name) => {
     gestureRef.current = { name, id: gestureRef.current.id + 1 }
@@ -26,7 +33,6 @@ export default function ChatBot() {
     setOpen((prev) => {
       const next = !prev
       if (next) {
-        setSeen(true)
         gesture('wave')
         if (messages.length === 0) {
           setMessages([{ role: 'bot', text: GREETING }])
@@ -79,8 +85,132 @@ export default function ChatBot() {
     return () => window.removeEventListener('keydown', onKey)
   }, [open])
 
+  // Keep the wrapper's dragged position inside the viewport, using its live measured size.
+  const clampToViewport = useCallback((left, top) => {
+    const el = wrapRef.current
+    const w = el ? el.offsetWidth : 0
+    const h = el ? el.offsetHeight : 0
+    const maxLeft = Math.max(0, window.innerWidth - w)
+    const maxTop = Math.max(0, window.innerHeight - h)
+    return { left: Math.min(Math.max(left, 0), maxLeft), top: Math.min(Math.max(top, 0), maxTop) }
+  }, [])
+
+  // Runs once the wrapper DOM node exists, so the saved position can be clamped
+  // against its real measured size — a ref callback, not an effect, fires exactly
+  // on mount without tripping the "no setState in effect" rule.
+  const setWrapRef = useCallback(
+    (node) => {
+      wrapRef.current = node
+      if (!node) return
+      try {
+        const saved = JSON.parse(localStorage.getItem(POS_STORAGE_KEY))
+        if (saved && Number.isFinite(saved.left) && Number.isFinite(saved.top)) {
+          setPos(clampToViewport(saved.left, saved.top))
+        }
+      } catch {
+        // keep the default anchored position
+      }
+    },
+    [clampToViewport],
+  )
+
+  // A window resize can strand a dragged bot outside the new viewport bounds.
+  useEffect(() => {
+    const onResize = () => setPos((p) => (p ? clampToViewport(p.left, p.top) : p))
+    window.addEventListener('resize', onResize)
+    return () => window.removeEventListener('resize', onResize)
+  }, [clampToViewport])
+
+  // The wrapper is a column with the panel above the FAB, so top pins the panel's
+  // top edge: opening the chat grows the box downward by ~480px and a position
+  // clamped against the FAB alone would drop the panel below the fold. Watching
+  // the box itself re-clamps on open, on close, and on any other size change.
+  useEffect(() => {
+    const el = wrapRef.current
+    if (!el) return
+    const ro = new ResizeObserver(() => setPos((p) => (p ? clampToViewport(p.left, p.top) : p)))
+    ro.observe(el)
+    return () => ro.disconnect()
+  }, [clampToViewport])
+
+  const onFabPointerDown = (e) => {
+    if (e.pointerType === 'mouse' && e.button !== 0) return
+    const wrap = wrapRef.current
+    if (!wrap) return
+    // Reset here rather than only in the click handler: a drag ended by
+    // pointercancel is never followed by a click, which would otherwise leave
+    // the flag set and swallow the next legitimate tap.
+    draggedRef.current = false
+    const rect = wrap.getBoundingClientRect()
+    dragRef.current = {
+      pointerId: e.pointerId,
+      startX: e.clientX,
+      startY: e.clientY,
+      originLeft: rect.left,
+      originTop: rect.top,
+      dragging: false,
+      lastPos: null,
+    }
+    e.currentTarget.setPointerCapture(e.pointerId)
+  }
+
+  const onFabPointerMove = (e) => {
+    const drag = dragRef.current
+    if (!drag || drag.pointerId !== e.pointerId) return
+    const dx = e.clientX - drag.startX
+    const dy = e.clientY - drag.startY
+    if (!drag.dragging && Math.hypot(dx, dy) < DRAG_THRESHOLD_PX) return
+    drag.dragging = true
+    drag.lastPos = clampToViewport(drag.originLeft + dx, drag.originTop + dy)
+    setPos(drag.lastPos)
+  }
+
+  const onFabPointerUp = (e) => {
+    const drag = dragRef.current
+    if (!drag || drag.pointerId !== e.pointerId) return
+    dragRef.current = null
+    try {
+      e.currentTarget.releasePointerCapture(e.pointerId)
+    } catch {
+      // capture may already be gone (e.g. pointercancel)
+    }
+    if (!drag.dragging) return
+    draggedRef.current = true
+    try {
+      localStorage.setItem(POS_STORAGE_KEY, JSON.stringify(drag.lastPos))
+    } catch {
+      // position just won't persist
+    }
+  }
+
+  // Swallow the click that follows a real drag; a plain tap still opens the chat.
+  const handleFabClick = () => {
+    if (draggedRef.current) {
+      draggedRef.current = false
+      return
+    }
+    toggle()
+  }
+
+  // Hide the bot while the showcase caption is on screen; not every page has one.
+  useEffect(() => {
+    const showcase = document.querySelector('.showcase')
+    if (!showcase) return
+    // threshold > 0 so the hero, which is exactly one viewport tall, doesn't sit
+    // right on the boundary and flip the bot at the very top of the page
+    const observer = new IntersectionObserver(([entry]) => setOverShowcase(entry.isIntersecting), {
+      threshold: 0.02,
+    })
+    observer.observe(showcase)
+    return () => observer.disconnect()
+  }, [])
+
   return (
-    <div className="cbot">
+    <div
+      ref={setWrapRef}
+      className={cx('cbot', { 'cbot--hidden': overShowcase && !open })}
+      style={pos ? { left: pos.left, top: pos.top, right: 'auto', bottom: 'auto' } : undefined}
+    >
       {open && (
         <div className="cbot-panel" role="dialog" aria-label="Chat with Yondr, the GoYo travel bot">
           <header className="cbot-head">
@@ -152,12 +282,15 @@ export default function ChatBot() {
       <button
         className="cbot-fab"
         type="button"
-        onClick={toggle}
+        onClick={handleFabClick}
+        onPointerDown={onFabPointerDown}
+        onPointerMove={onFabPointerMove}
+        onPointerUp={onFabPointerUp}
+        onPointerCancel={onFabPointerUp}
         aria-expanded={open}
         aria-label={open ? 'Close chat' : 'Chat with Yondr, the GoYo travel bot'}
       >
         <TravellerBot gestureRef={gestureRef} />
-        {!open && !seen && <span className="cbot-bubble">Questions? Ask me!</span>}
       </button>
     </div>
   )

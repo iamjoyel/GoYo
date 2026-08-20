@@ -1061,6 +1061,47 @@ p {
   }
 }
 
+@media (max-width: 900px) and (max-height: 700px) {
+  /* Short viewports (e.g. 320x568) let the caption's own height starve the
+     phone canvas even further than width alone does. Tighten type and
+     spacing only — no copy is dropped and the grid stays untouched. */
+  .sc-caption,
+  .sc-caption--left,
+  .sc-caption--right {
+    padding: 14px 16px;
+  }
+
+  .sc-waypoint {
+    font-size: 0.64rem;
+    margin-bottom: 4px;
+  }
+
+  .sc-coords {
+    font-size: 0.64rem;
+    margin-bottom: 6px;
+  }
+
+  .sc-title {
+    font-size: 1.3rem;
+    margin-bottom: 6px;
+  }
+
+  .sc-body {
+    font-size: 0.82rem;
+    line-height: 1.4;
+    margin-bottom: 8px;
+  }
+
+  .sc-chips {
+    gap: 5px;
+  }
+
+  .sc-chips span {
+    font-size: 0.7rem;
+    padding: 4px 10px;
+  }
+}
+
 @media (max-width: 640px) {
   .nav-links {
     display: none;
