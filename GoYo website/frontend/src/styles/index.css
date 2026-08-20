@@ -983,14 +983,39 @@ p {
 /* ─── Responsive ─── */
 
 @media (max-width: 900px) {
+  /* The caption sizes to its text and the phone takes what is left: an fr pair
+     honours a min-content floor, which let a long caption squeeze the canvas to
+     a third of the screen on a 320px-tall device. */
+  .sc-sticky {
+    display: grid;
+    grid-template-rows: minmax(0, 1fr) auto;
+    padding-bottom: max(16px, env(safe-area-inset-bottom));
+  }
+
+  /* Pad past the fixed nav: the phone fills its box, so without this its top
+     bezel and status bar sit behind the bar. */
+  .sc-canvas {
+    position: relative;
+    inset: auto;
+    grid-row: 1;
+    grid-column: 1;
+    height: 100%;
+    padding-top: 70px;
+  }
+
   .sc-caption,
   .sc-caption--left,
   .sc-caption--right {
-    left: 50%;
+    position: relative;
+    grid-row: 2;
+    grid-column: 1;
+    justify-self: center;
+    align-self: center;
+    left: auto;
     right: auto;
     top: auto;
-    bottom: max(20px, env(safe-area-inset-bottom));
-    transform: translate(-50%, 18px);
+    bottom: auto;
+    transform: translateY(12px);
     width: min(480px, 92vw);
     background: rgba(11, 14, 20, 0.84);
     backdrop-filter: blur(14px);
@@ -1001,7 +1026,7 @@ p {
   }
 
   .sc-caption.active {
-    transform: translate(-50%, 0);
+    transform: translateY(0);
   }
 
   .sc-coords {

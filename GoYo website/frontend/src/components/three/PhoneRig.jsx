@@ -1,5 +1,5 @@
 import { useMemo, useRef } from 'react'
-import { Canvas, useFrame } from '@react-three/fiber'
+import { Canvas, useFrame, useThree } from '@react-three/fiber'
 import { Html } from '@react-three/drei'
 import * as THREE from 'three'
 
@@ -68,6 +68,12 @@ function PhoneBody() {
 
 function PhoneModel({ stageRef, reduced, narrow, children }) {
   const group = useRef()
+  const { viewport } = useThree()
+  // The camera never moves, so the world height it sees is a constant and the
+  // phone already keeps its share of whatever box the canvas occupies — height
+  // needs no correction. Only a box narrower than the phone does, which is why
+  // this guards on width alone rather than on a breakpoint.
+  const fit = Math.min(1, (viewport.width * 0.82) / BODY_W)
 
   useFrame((state, dt) => {
     const g = group.current
@@ -77,7 +83,7 @@ function PhoneModel({ stageRef, reduced, narrow, children }) {
 
     const targetX = narrow ? 0 : STAGE_X[stage]
     const targetRotY = (narrow ? 0 : STAGE_ROT_Y[stage]) + (reduced ? 0 : Math.sin(t * 0.7) * 0.045)
-    const targetY = (narrow ? 46 : 0) + (reduced ? 0 : Math.sin(t * 0.9) * 9)
+    const targetY = reduced ? 0 : Math.sin(t * 0.9) * 9
 
     g.position.x = THREE.MathUtils.damp(g.position.x, targetX, 3, dt)
     g.position.y = THREE.MathUtils.damp(g.position.y, targetY, 2.4, dt)
@@ -91,7 +97,7 @@ function PhoneModel({ stageRef, reduced, narrow, children }) {
   })
 
   return (
-    <group ref={group} scale={narrow ? 0.72 : 1}>
+    <group ref={group} scale={fit}>
       <PhoneBody />
       <Html
         transform
