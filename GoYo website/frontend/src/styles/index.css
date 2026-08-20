@@ -1066,6 +1066,15 @@ p {
     display: none;
   }
 
+  /* The wordmark image keeps its fixed 26px height; growing the link's own
+     box via min-height (not a fixed height) reaches a 44px tap target while
+     the logo stays centred inside it. */
+  .nav-logo {
+    display: inline-flex;
+    align-items: center;
+    min-height: 44px;
+  }
+
   .nav-menu-btn {
     display: inline-flex;
   }
@@ -1115,6 +1124,20 @@ p {
     transform: scale(1) translateY(0);
   }
 
+  /* Pill grows 3px via min-height instead of the text shifting inside it. */
+  .nav-cta {
+    display: inline-flex;
+    align-items: center;
+    min-height: 44px;
+  }
+
+  /* Vertical padding reaches 44px; bottom is pulled in by the padding-bottom
+     added (26px -> 13px) so the visible text stays anchored where it was. */
+  .scroll-cue {
+    padding: 13px 0;
+    bottom: 13px;
+  }
+
   .sc-rail {
     display: none;
   }
@@ -1133,6 +1156,32 @@ p {
 
   .store-badges--pass {
     justify-content: center;
+  }
+
+  /* Footer links already wrap into a tall stack at this width (>=44px), so
+     only width is short for the three narrowest labels. Padding widens every
+     link's own tap box; the container's gap is cut by the same amount added
+     (26px -> 6px, padding 2x10px) so the visible spacing between link text is
+     unchanged. */
+  /* The row is 515px of links in a 375px viewport and body has overflow-x:
+     clip, so About, Privacy Policy and Terms were silently cut off rather than
+     scrollable. Wrapping is what actually makes them reachable on a phone. */
+  .footer-links {
+    flex-wrap: wrap;
+    gap: 6px;
+  }
+
+  .footer-links a {
+    display: inline-flex;
+    align-items: center;
+    min-height: 44px;
+    padding: 0 10px;
+  }
+
+  /* Inline padding widens the hit area without reserving extra line height,
+     so the surrounding footer text does not shift. */
+  .footer-attribution a {
+    padding: 16px 0;
   }
 }
 
