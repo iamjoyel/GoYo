@@ -88,3 +88,9 @@ Thumbs.db
 # Stray background-command logs and IDE plugin skill caches.
 .background_output_*.txt
 .junie/
+
+# Release artefacts: the AAB and the Dart symbol files needed to decode an
+# obfuscated stack trace from a shipped build. Kept out of build/ because
+# `flutter clean` deletes that, and a symbol file is worthless once the build
+# it matches is gone. Too large for git; archive them off-machine instead.
+release-symbols/
