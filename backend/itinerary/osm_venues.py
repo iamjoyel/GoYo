@@ -1,0 +1,190 @@
+"""OpenStreetMap support-venue lookup for the itinerary pipeline (Task B2).
+
+PRODUCT DECISION -- read before adding anything else here: OpenStreetMap is a
+source for SUPPORT venues only -- places to eat during a meal break. GoYo's
+own curated, admin-approved `places` remain the ONLY source of sightseeing
+spots and attractions in the itinerary. This module must never grow into a
+second source of spots to visit; if a future stage wants more OSM categories
+for that purpose, that is a deliberate product call to make explicitly, not
+an incidental expansion of this file.
+
+Today a meal break in a built itinerary is a nameless 45-minute block with
+no location attached. This module turns that into a real nearby place to
+eat -- looked up near wherever the traveller actually is at that hour, with
+coordinates so it can be shown on the route map -- via a live Overpass
+query. Later pipeline stages (not this one) decide which candidate to pick
+and how it gets scheduled; this module only fetches and shapes the raw
+options.
+
+Pure module: no DB session, no main.py import, no third-party imports (see
+itinerary/types.py's module docstring for why the whole package holds to
+that rule). Standard library only -- urllib.request/json.
+
+Overpass endpoint list is intentionally duplicated from main.py rather than
+imported: this module may not import main.py (itinerary/ must stay
+importable, and therefore testable, without booting FastAPI/SQLAlchemy), so
+the only way to reuse "the same list of fallback mirrors" is to redeclare
+it here. Keep it in sync with main.py's OVERPASS_URLS by hand if that list
+changes.
+"""
+
+from __future__ import annotations
+
+import json
+import urllib.parse
+import urllib.request
+
+# Public Overpass instances are fair-use and sometimes 504; try a few in
+# turn, same politeness pattern main.py's road-graph lookup uses (see
+# OVERPASS_URLS near line 3097 in main.py). Duplicated here on purpose --
+# see the module docstring above for why.
+OVERPASS_URLS = [
+    "https://overpass-api.de/api/interpreter",
+    "https://overpass.kumi.systems/api/interpreter",
+    "https://maps.mail.ru/osm/tools/overpass/api/interpreter",
+]
+
+# Same User-Agent main.py's other Overpass calls send -- lets OSM operators
+# attribute traffic to GoYo regardless of which code path made the request.
+_USER_AGENT = "GoYo-App/1.0"
+
+# Amenity tags that count as "somewhere to eat" for a meal break. Deliberately
+# narrow -- bar/pub/food_court etc. are not included; widen only as a
+# considered product decision, not a drive-by addition.
+_FOOD_AMENITIES = ("restaurant", "cafe", "fast_food")
+
+_OVERPASS_TIMEOUT_S = 10  # short -- a slow Overpass mirror must not stall a build
+
+# Cache per (rounded lat, rounded lon, radius_m) -- restaurants near a point
+# do not change between one itinerary build and the next, and re-querying
+# Overpass for the same spot on every day of a multi-day trip would be both
+# slow and rude to a fair-use public service.
+_VENUE_CACHE: dict = {}
+
+
+def _build_query(lat: float, lon: float, radius_m: int) -> str:
+    amenity_pattern = "|".join(_FOOD_AMENITIES)
+    # `around` bounds the search by radius; nwr covers node/way/relation so a
+    # restaurant mapped as a building outline (a way) is not missed. "out
+    # center" gives ways/relations a single center point instead of a full
+    # geometry -- all we need is one coordinate to place the venue on a map.
+    return (
+        f"[out:json][timeout:{_OVERPASS_TIMEOUT_S}];"
+        f'nwr["amenity"~"^({amenity_pattern})$"]'
+        f"(around:{radius_m},{lat},{lon});"
+        "out center;"
+    )
+
+
+def _fetch_overpass(url: str, query: str, timeout: int) -> dict:
+    """One HTTP round-trip to a single Overpass endpoint. Raises on any
+    network/parse problem -- callers decide what "failure" means."""
+    data = urllib.parse.urlencode({"data": query}).encode("utf-8")
+    req = urllib.request.Request(
+        url, data=data, headers={"User-Agent": _USER_AGENT})
+    with urllib.request.urlopen(req, timeout=timeout) as resp:
+        return json.loads(resp.read().decode("utf-8"))
+
+
+def _query_all_endpoints(query: str) -> dict:
+    """Try each configured Overpass mirror in turn, same fallback pattern as
+    main.py's road-graph lookup. Raises the last error only if every mirror
+    failed -- the caller (find_food_venues) turns that into []."""
+    last_err: Exception | None = None
+    for url in OVERPASS_URLS:
+        try:
+            return _fetch_overpass(url, query, _OVERPASS_TIMEOUT_S)
+        except Exception as ex:  # timeout / 504 / rate-limit -- try the next mirror
+            last_err = ex
+    raise last_err if last_err else RuntimeError("no Overpass endpoint configured")
+
+
+def _element_coords(element: dict) -> tuple[float, float] | None:
+    """A node carries lat/lon directly; a way/relation only has them under
+    "center" (that's what `out center` returns). Missing either -> None,
+    treated as unusable rather than crashing the whole lookup."""
+    coords = _as_coords(element.get("lat"), element.get("lon"))
+    if coords is not None:
+        return coords
+    center = element.get("center") or {}
+    return _as_coords(center.get("lat"), center.get("lon"))
+
+
+def _as_coords(lat, lon) -> tuple[float, float] | None:
+    """Coordinates have to prove they are numbers. A non-numeric lat/lon is
+    unusable rather than merely odd -- it would travel all the way into the
+    route map and the distance maths before anything noticed."""
+    try:
+        return float(lat), float(lon)
+    except (TypeError, ValueError):
+        return None
+
+
+def _to_venue(element: dict) -> dict | None:
+    """Shape one raw Overpass element into {name, lat, lon, kind, cuisine},
+    or None when it isn't usable (no name, no coordinates)."""
+    tags = element.get("tags") or {}
+    name = tags.get("name")
+    if not name:
+        return None  # an unnamed node is useless to show a traveller
+    coords = _element_coords(element)
+    if coords is None:
+        return None
+    lat, lon = coords
+    return {
+        "name": name,
+        "lat": lat,
+        "lon": lon,
+        "kind": tags.get("amenity"),
+        "cuisine": tags.get("cuisine"),
+    }
+
+
+def find_food_venues(lat: float, lon: float, radius_m: int, limit: int) -> list[dict]:
+    """Nearby places to eat around (lat, lon), for filling in a meal break.
+
+    Queries Overpass for amenity=restaurant|cafe|fast_food within radius_m
+    metres and returns up to `limit` dicts shaped
+    {name, lat, lon, kind, cuisine}. `cuisine` may be None -- OSM tagging of
+    it is optional and inconsistent.
+
+    Any failure at all -- every mirror down, a timeout, a response that
+    doesn't parse as the expected Overpass shape -- returns [] rather than
+    raising. The scheduler stage falls back to today's generic meal block
+    when this comes back empty, so a flaky OSM mirror degrades the plan
+    instead of breaking the whole itinerary build.
+    """
+    cache_key = (round(lat, 3), round(lon, 3), radius_m)
+    cached = _VENUE_CACHE.get(cache_key)
+    if cached is not None:
+        return cached[:max(0, limit)]
+
+    query = _build_query(lat, lon, radius_m)
+    try:
+        response = _query_all_endpoints(query)
+        elements = response["elements"]
+        if not isinstance(elements, list):
+            raise ValueError("Overpass response 'elements' is not a list")
+    except Exception:
+        # Deliberately broad: a network error, a timeout, a KeyError on a
+        # malformed body, a non-list "elements" -- all mean the same thing
+        # to the caller, "no venue data available right now".
+        return []
+
+    venues = []
+    for element in elements:
+        # Guard each element separately. One malformed row -- a WAF page, a
+        # proxy error body, or schema drift putting a list where a dict
+        # belongs -- must cost the traveller that row, not every restaurant
+        # near them, and must never escape as an exception.
+        try:
+            venue = _to_venue(element)
+        except Exception:
+            continue
+        if venue is not None:
+            venues.append(venue)
+
+    _VENUE_CACHE[cache_key] = venues
+    # Slice semantics would turn a negative limit into "all but the last few",
+    # which no caller means; treat it as "none".
+    return venues[:max(0, limit)]
