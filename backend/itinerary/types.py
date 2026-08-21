@@ -1,0 +1,122 @@
+"""Shared dataclasses for the itinerary pipeline.
+
+Every stage in `itinerary/` (requirements, discovery, enrichment, filtering,
+scoring, routing, scheduling, validation, repair) passes data forward using
+only the types defined here. Keeping the vocabulary in one place — and free
+of any framework import — is what lets each stage be unit-tested in
+isolation, without booting FastAPI, SQLAlchemy or the rest of main.py.
+
+Do NOT import from main.py or any third-party package in this module. If a
+stage needs ORM objects or Pydantic schemas, it converts them into these
+types at its boundary, not the other way around.
+"""
+
+from __future__ import annotations
+
+from dataclasses import dataclass, field
+from typing import Any
+
+
+@dataclass
+class Area:
+    """A resolved geographic area (an OSM relation/way) that bounds discovery."""
+
+    name: str
+    osm_type: str
+    osm_id: int
+    # (south, north, west, east) — matches the order Nominatim/Overpass return.
+    bbox: tuple[float, float, float, float]
+
+
+@dataclass
+class TripRequirements:
+    """Normalized trip ask, after parsing but before any place is looked up."""
+
+    area: Area
+    start_date: str  # ISO date, e.g. "2026-07-01"
+    end_date: str
+    day_windows: list[tuple[str, str]] = field(default_factory=list)  # per-day (start_hhmm, end_hhmm)
+    start_location: dict[str, Any] = field(default_factory=dict)  # name/lat/lon
+    end_location: dict[str, Any] = field(default_factory=dict)  # name/lat/lon
+    pace: str = "moderate"
+    travel_mode: str = "driving"
+    budget_level: str = "any"
+    interests: list[str] = field(default_factory=list)
+    party: dict[str, Any] = field(default_factory=dict)
+    mobility_needs: list[str] = field(default_factory=list)
+    dietary_needs: list[str] = field(default_factory=list)
+    must_see_ids: list[int] = field(default_factory=list)
+    avoid_ids: list[int] = field(default_factory=list)
+    include_meals: bool = True
+    free_time_ratio: float = 0.0
+    extra_buffer_minutes: int = 0
+
+
+@dataclass
+class Candidate:
+    """A place pulled from discovery, before scoring decides whether it fits."""
+
+    place_id: int
+    name: str
+    lat: float
+    lon: float
+    category_names: list[str] = field(default_factory=list)
+    rating: float | None = None
+    num_ratings: int = 0
+    is_paid: bool = False
+    visit_minutes: int = 60
+    hours: Any = None  # filled in by the hours module downstream; shape TBD there
+    weather_suitability: float | None = None
+
+
+@dataclass
+class ScoredCandidate:
+    """A Candidate plus the scoring stage's verdict and its reasoning."""
+
+    candidate: Candidate
+    score: float
+    reasons: list[str] = field(default_factory=list)
+
+
+@dataclass
+class Leg:
+    """One scheduled segment of a day — a stay, a spot visit, a meal, travel between
+    two points, or open/free time."""
+
+    kind: str  # 'stay' | 'spot' | 'meal' | 'travel' | 'free'
+    name: str
+    lat: float
+    lon: float
+    arrival_hhmm: str
+    departure_hhmm: str
+    duration_minutes: int
+    place_id: int | None = None
+    reasons: list[str] = field(default_factory=list)
+    buffers: dict[str, int] = field(default_factory=dict)
+    note: str | None = None
+
+
+@dataclass
+class Day:
+    """One calendar day of the plan: an ordered list of legs plus context."""
+
+    day_index: int
+    date: str  # ISO date
+    legs: list[Leg] = field(default_factory=list)
+    weather: Any | None = None
+    warnings: list[str] = field(default_factory=list)
+
+
+@dataclass
+class Plan:
+    """The pipeline's final output, ready to hand back to main.py for persistence."""
+
+    # v1 plans are the shape already sitting in the `saved_itineraries` table
+    # (built by the legacy engine in main.py) and must keep rendering in the
+    # app forever — so this pipeline stamps its output v2 rather than silently
+    # reusing v1's shape. Callers branch on this field, never on guesswork.
+    schema_version: int = 2
+    days: list[Day] = field(default_factory=list)
+    unscheduled: list[dict[str, Any]] = field(default_factory=list)  # {place_id, reason}
+    repairs: list[str] = field(default_factory=list)
+    summary: dict[str, Any] = field(default_factory=dict)

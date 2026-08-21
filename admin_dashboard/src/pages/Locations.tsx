@@ -2,7 +2,7 @@ import { useCallback, useEffect, useMemo, useState } from 'react';
 import type { ChangeEvent } from 'react';
 import { Plus, Edit2, Trash2, X, MapPin, Clock, Star, Search, Upload, CheckCircle2, XCircle, Hourglass } from 'lucide-react';
 import { api, imageUrl, errorMessage } from '../api';
-import type { Place, Category } from '../api';
+import type { Place, Category, PlaceHourEntry } from '../api';
 import { Modal } from '../components/Modal';
 import { ConfirmDialog } from '../components/ConfirmDialog';
 import { useToast } from '../components/toast-context';
@@ -26,6 +26,13 @@ interface PlaceForm {
   rating?: number;
   num_ratings?: number;
 }
+
+const WEEKDAY_LABELS = ['Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat', 'Sun'];
+
+// Empty full-week shape the editor starts from — matches the always-7-entries
+// contract of GET/PUT .../hours (weekday 0=Monday ... 6=Sunday).
+const emptyWeekHours = (): PlaceHourEntry[] =>
+  Array.from({ length: 7 }, (_, weekday) => ({ weekday, opens: '', closes: '', closed: false }));
 
 const EMPTY_FORM: PlaceForm = {
   place_name: '',
@@ -53,6 +60,13 @@ export function Locations() {
   const [placeModal, setPlaceModal] = useState(false);
   const [placeForm, setPlaceForm] = useState<PlaceForm>(EMPTY_FORM);
   const [saving, setSaving] = useState(false);
+
+  // Weekly (per-weekday) opening hours — separate table/endpoint from the
+  // single opening_time/closing_time/is_24_hours window on the place itself.
+  const [weekHours, setWeekHours] = useState<PlaceHourEntry[]>(emptyWeekHours());
+  const [lastAdmissionMinutes, setLastAdmissionMinutes] = useState('');
+  const [hoursLoading, setHoursLoading] = useState(false);
+  const [hoursSaving, setHoursSaving] = useState(false);
 
   const [catModal, setCatModal] = useState(false);
   const [catEditing, setCatEditing] = useState<Record<number, { name: string; minutes: number; points: number }>>({});
@@ -167,10 +181,51 @@ export function Locations() {
         rating: place.rating,
         num_ratings: place.num_ratings,
       });
+      setWeekHours(emptyWeekHours());
+      setLastAdmissionMinutes('');
+      setHoursLoading(true);
+      api.getPlaceHours(place.id)
+        .then(res => {
+          setWeekHours(res.hours.map(h => ({ ...h, opens: h.opens || '', closes: h.closes || '' })));
+          setLastAdmissionMinutes(res.last_admission_minutes != null ? String(res.last_admission_minutes) : '');
+        })
+        .catch(err => toast.error(errorMessage(err, 'Failed to load weekly hours')))
+        .finally(() => setHoursLoading(false));
     } else {
       setPlaceForm(EMPTY_FORM);
+      setWeekHours(emptyWeekHours());
+      setLastAdmissionMinutes('');
     }
     setPlaceModal(true);
+  };
+
+  const updateWeekHour = (weekday: number, patch: Partial<PlaceHourEntry>) => {
+    setWeekHours(hours => hours.map(h => (h.weekday === weekday ? { ...h, ...patch } : h)));
+  };
+
+  const saveWeekHours = () => {
+    if (!placeForm.id) return;
+    setHoursSaving(true);
+    api.savePlaceHours(placeForm.id, {
+      last_admission_minutes: lastAdmissionMinutes.trim() ? parseInt(lastAdmissionMinutes, 10) : null,
+      hours: weekHours.map(h => ({
+        weekday: h.weekday,
+        // A closed day ignores whatever times it's holding. Otherwise send
+        // opens/closes as-is: closes <= opens is a legitimate overnight
+        // window (e.g. a bar open 22:00-02:00) — the backend deliberately
+        // allows that, so never validate or swap them here.
+        opens: h.closed ? null : (h.opens || null),
+        closes: h.closed ? null : (h.closes || null),
+        closed: h.closed,
+      })),
+    })
+      .then(res => {
+        setWeekHours(res.hours.map(h => ({ ...h, opens: h.opens || '', closes: h.closes || '' })));
+        setLastAdmissionMinutes(res.last_admission_minutes != null ? String(res.last_admission_minutes) : '');
+        toast.success('Weekly hours saved');
+      })
+      .catch(err => toast.error(errorMessage(err, 'Could not save weekly hours')))
+      .finally(() => setHoursSaving(false));
   };
 
   const savePlace = () => {
@@ -602,6 +657,73 @@ export function Locations() {
           <span style={{ fontSize: '0.75rem', color: 'var(--muted)', marginTop: 4, display: 'block' }}>
             Shown on the spot's popup in the app. Leave blank to hide.
           </span>
+        </div>
+        <div className="field">
+          <label>Weekly hours <span style={{ color: 'var(--muted)', fontWeight: 400 }}>(optional)</span></label>
+          {!placeForm.id ? (
+            <div style={{ fontSize: '0.8rem', color: 'var(--muted)', padding: '10px 12px', background: 'var(--surface-3)', borderRadius: 'var(--radius-sm)' }}>
+              Save this location first, then come back to set per-day hours.
+            </div>
+          ) : (
+            <>
+              <span style={{ fontSize: '0.75rem', color: 'var(--muted)', marginBottom: 10, display: 'block' }}>
+                Per-day hours take precedence over the single opening window above, which stays as
+                the fallback for any day left blank here.
+              </span>
+              {hoursLoading ? (
+                <div className="spinner" />
+              ) : (
+                <>
+                  {weekHours.map(entry => (
+                    <div key={entry.weekday} style={{ display: 'flex', gap: 8, alignItems: 'center', marginBottom: 6 }}>
+                      <span style={{ width: 32, fontSize: '0.78rem', fontWeight: 600, color: 'var(--muted)' }}>
+                        {WEEKDAY_LABELS[entry.weekday]}
+                      </span>
+                      <input
+                        type="time"
+                        className="input"
+                        style={{ flex: 1 }}
+                        disabled={entry.closed}
+                        value={entry.opens || ''}
+                        onChange={e => updateWeekHour(entry.weekday, { opens: e.target.value })}
+                      />
+                      <input
+                        type="time"
+                        className="input"
+                        style={{ flex: 1 }}
+                        disabled={entry.closed}
+                        value={entry.closes || ''}
+                        onChange={e => updateWeekHour(entry.weekday, { closes: e.target.value })}
+                      />
+                      <label style={{ display: 'flex', alignItems: 'center', gap: 5, fontSize: '0.75rem', color: 'var(--muted)', whiteSpace: 'nowrap' }}>
+                        <input
+                          type="checkbox"
+                          checked={entry.closed}
+                          onChange={e => updateWeekHour(entry.weekday, { closed: e.target.checked })}
+                        />
+                        Closed
+                      </label>
+                    </div>
+                  ))}
+                  <div style={{ display: 'flex', gap: 10, alignItems: 'center', marginTop: 10, flexWrap: 'wrap' }}>
+                    <span style={{ fontSize: '0.75rem', color: 'var(--muted)' }}>Last admission (minutes before close)</span>
+                    <input
+                      type="number"
+                      min="0"
+                      max="1440"
+                      className="input"
+                      style={{ width: 90 }}
+                      value={lastAdmissionMinutes}
+                      onChange={e => setLastAdmissionMinutes(e.target.value)}
+                    />
+                    <button className="btn btn-ghost" onClick={saveWeekHours} disabled={hoursSaving} style={{ marginLeft: 'auto' }}>
+                      {hoursSaving ? 'Saving…' : 'Save weekly hours'}
+                    </button>
+                  </div>
+                </>
+              )}
+            </>
+          )}
         </div>
         <div className="field">
           <label>Categories</label>

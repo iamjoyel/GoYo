@@ -145,6 +145,21 @@ export interface PlacePayload {
   category_ids: number[];
 }
 
+export interface PlaceHourEntry {
+  weekday: number;        // 0=Monday ... 6=Sunday
+  opens?: string | null;  // "HH:MM", or null when this day has no window
+  // May be <= opens -- that's a legitimate overnight window (e.g. a bar open
+  // 22:00-02:00, closing after midnight), not a data-entry mistake. The
+  // backend deliberately never rejects or swaps this, so don't add that here.
+  closes?: string | null;
+  closed: boolean;
+}
+
+export interface PlaceHours {
+  last_admission_minutes?: number | null;
+  hours: PlaceHourEntry[]; // always exactly 7 entries, one per weekday
+}
+
 export interface DeletionRequest {
   id: number;
   user: string;
@@ -292,6 +307,12 @@ export const api = {
   reviewPlace: (id: number, status: 'approved' | 'rejected' | 'pending', rejection_reason?: string) =>
     axios.put<Place>(`${ADMIN}/places/${id}/status`, { status, rejection_reason }).then(res => res.data),
   deletePlace: (id: number) => axios.delete(`${ADMIN}/places/${id}`).then(res => res.data),
+  // Per-weekday hours (takes precedence over opening_time/closing_time/
+  // is_24_hours above, which stay as the fallback for days with no row
+  // here). Both endpoints always return exactly 7 entries, one per weekday.
+  getPlaceHours: (placeId: number) => axios.get<PlaceHours>(`${ADMIN}/places/${placeId}/hours`).then(res => res.data),
+  savePlaceHours: (placeId: number, data: PlaceHours) =>
+    axios.put<PlaceHours>(`${ADMIN}/places/${placeId}/hours`, data).then(res => res.data),
   // Admin-only, uncached — the panel edits categories and must see them fresh.
   getCategories: () => axios.get<Category[]>(`${ADMIN}/categories`).then(res => res.data),
   createCategory: (data: { name: string; icon_name?: string; default_spending_minutes?: number; points?: number }) =>
