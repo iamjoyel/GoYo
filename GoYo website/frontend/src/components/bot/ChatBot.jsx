@@ -3,12 +3,16 @@ import cx from 'classnames'
 import { X, Send, Mail } from 'lucide-react'
 import TravellerBot from './TravellerBot.jsx'
 import { answer, CONTACT_MAIL_URL, QUICK_QUESTIONS } from '../../lib/botBrain.js'
+import { snapToEdge } from '../../lib/botSnap.js'
 
 const GREETING =
   'Hey! I’m Yondr, GoYo’s travel bot. Ask me anything about the app — or tap a question below.'
 
 const POS_STORAGE_KEY = 'yondr-bot-pos'
 const DRAG_THRESHOLD_PX = 4
+// Matches the left/top transition in chatbot.css, so the class is dropped as
+// the glide finishes rather than lingering and animating the next drag.
+const SNAP_MS = 280
 
 export default function ChatBot() {
   const [open, setOpen] = useState(false)
@@ -17,6 +21,7 @@ export default function ChatBot() {
   const [input, setInput] = useState('')
   const [overShowcase, setOverShowcase] = useState(false)
   const [pos, setPos] = useState(null)
+  const [snapping, setSnapping] = useState(false)
   const gestureRef = useRef({ name: null, id: 0 })
   const listRef = useRef(null)
   const inputRef = useRef(null)
@@ -24,6 +29,9 @@ export default function ChatBot() {
   const wrapRef = useRef(null)
   const dragRef = useRef(null)
   const draggedRef = useRef(false)
+  const snapTimerRef = useRef(null)
+
+  useEffect(() => () => clearTimeout(snapTimerRef.current), [])
 
   const gesture = (name) => {
     gestureRef.current = { name, id: gestureRef.current.id + 1 }
@@ -95,9 +103,25 @@ export default function ChatBot() {
     return { left: Math.min(Math.max(left, 0), maxLeft), top: Math.min(Math.max(top, 0), maxTop) }
   }, [])
 
-  // Runs once the wrapper DOM node exists, so the saved position can be clamped
+  // Which side the bot rests against travels with the position: deriving it at
+  // render time would mean reading layout mid-render, which goes stale.
+  const parkedAt = useCallback(
+    (left, top, width) => {
+      const snapped = snapToEdge(left, width, window.innerWidth)
+      const clamped = clampToViewport(snapped, top)
+      return {
+        left: clamped.left,
+        top: clamped.top,
+        side: snapped + width / 2 < window.innerWidth / 2 ? 'left' : 'right',
+      }
+    },
+    [clampToViewport],
+  )
+
+  // Runs once the wrapper DOM node exists, so the saved position can be parked
   // against its real measured size — a ref callback, not an effect, fires exactly
-  // on mount without tripping the "no setState in effect" rule.
+  // on mount without tripping the "no setState in effect" rule. Re-parking here
+  // matters because the window may be a different size than when it was saved.
   const setWrapRef = useCallback(
     (node) => {
       wrapRef.current = node
@@ -105,21 +129,23 @@ export default function ChatBot() {
       try {
         const saved = JSON.parse(localStorage.getItem(POS_STORAGE_KEY))
         if (saved && Number.isFinite(saved.left) && Number.isFinite(saved.top)) {
-          setPos(clampToViewport(saved.left, saved.top))
+          setPos(parkedAt(saved.left, saved.top, node.offsetWidth))
         }
       } catch {
         // keep the default anchored position
       }
     },
-    [clampToViewport],
+    [parkedAt],
   )
 
-  // A window resize can strand a dragged bot outside the new viewport bounds.
+  // A resize or rotation would otherwise leave a parked bot floating inside the
+  // new viewport, so re-park it on the nearer side rather than only clamping.
   useEffect(() => {
-    const onResize = () => setPos((p) => (p ? clampToViewport(p.left, p.top) : p))
+    const onResize = () =>
+      setPos((p) => (p ? parkedAt(p.left, p.top, wrapRef.current?.offsetWidth ?? 0) : p))
     window.addEventListener('resize', onResize)
     return () => window.removeEventListener('resize', onResize)
-  }, [clampToViewport])
+  }, [parkedAt])
 
   // The wrapper is a column with the panel above the FAB, so top pins the panel's
   // top edge: opening the chat grows the box downward by ~480px and a position
@@ -178,8 +204,17 @@ export default function ChatBot() {
     // A cancelled drag is never followed by a click, so arming the guard there
     // would swallow the next activation — including a keyboard one.
     draggedRef.current = !cancelled
+    // Park against the nearer side rather than leaving the bot stranded over
+    // content. The height the user chose is kept; only the side is decided.
+    const wrap = wrapRef.current
+    const width = wrap ? wrap.offsetWidth : 0
+    const parked = parkedAt(drag.lastPos.left, drag.lastPos.top, width)
+    setSnapping(true)
+    clearTimeout(snapTimerRef.current)
+    snapTimerRef.current = setTimeout(() => setSnapping(false), SNAP_MS)
+    setPos(parked)
     try {
-      localStorage.setItem(POS_STORAGE_KEY, JSON.stringify(drag.lastPos))
+      localStorage.setItem(POS_STORAGE_KEY, JSON.stringify(parked))
     } catch {
       // position just won't persist
     }
@@ -210,7 +245,13 @@ export default function ChatBot() {
   return (
     <div
       ref={setWrapRef}
-      className={cx('cbot', { 'cbot--hidden': overShowcase && !open })}
+      className={cx('cbot', {
+        'cbot--hidden': overShowcase && !open,
+        'cbot--snapping': snapping,
+        // Children hug the right edge by default; parked left they must hug the
+        // left, or opening the panel widens the box and shoves the bot sideways.
+        'cbot--left': pos?.side === 'left',
+      })}
       style={pos ? { left: pos.left, top: pos.top, right: 'auto', bottom: 'auto' } : undefined}
     >
       {open && (
