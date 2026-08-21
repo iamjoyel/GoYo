@@ -65,8 +65,18 @@ class Candidate:
     num_ratings: int = 0
     is_paid: bool = False
     visit_minutes: int = 60
-    hours: Any = None  # filled in by the hours module downstream; shape TBD there
-    weather_suitability: float | None = None
+    hours: Any = None  # WeeklyHours, attached by enrichment
+    # Weather suitability per ISO date, 0..1. Keyed by date because a place is
+    # a good idea on a dry Tuesday and a poor one on a wet Wednesday, and which
+    # day it lands on is not decided until routing — a single figure here would
+    # have to be computed before anything knew which day it described.
+    weather_by_date: dict[str, float] = field(default_factory=dict)
+    # Set when a must-see was pinned from beyond the chosen area's boundary.
+    # A traveller who explicitly asks for a place gets it, but the detour is
+    # real and later stages warn about it — so this is a declared field rather
+    # than an attribute stuck on at runtime, which nothing downstream could
+    # discover without reading discovery.py.
+    outside_area: bool = False
 
 
 @dataclass
