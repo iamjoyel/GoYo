@@ -14,6 +14,20 @@
   transition: opacity 0.25s ease, transform 0.25s ease, visibility 0.25s ease;
 }
 
+/* Only while gliding to a side after a drag: transitioning left/top all the
+   time would make the bot lag the finger during the drag itself. */
+.cbot--snapping {
+  transition: opacity 0.25s ease, transform 0.25s ease, visibility 0.25s ease,
+    left 0.28s cubic-bezier(0.22, 1, 0.36, 1), right 0.28s cubic-bezier(0.22, 1, 0.36, 1),
+    top 0.28s cubic-bezier(0.22, 1, 0.36, 1), bottom 0.28s cubic-bezier(0.22, 1, 0.36, 1);
+}
+
+/* Parked on the left the children must hug that edge — with the default
+   flex-end, opening the panel widens the box and shoves the bot sideways. */
+.cbot--left {
+  align-items: flex-start;
+}
+
 /* Hidden while the showcase caption card overlaps it (mobile only; panel stays visible if open) */
 .cbot--hidden {
   opacity: 0;
@@ -320,7 +334,8 @@
 }
 
 @media (prefers-reduced-motion: reduce) {
-  .cbot {
+  .cbot,
+  .cbot--snapping {
     transition: none;
   }
 
