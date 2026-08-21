@@ -251,7 +251,7 @@ class _ExplorePageState extends State<ExplorePage>
 
     _slideController = AnimationController(
       vsync: this,
-      duration: const Duration(milliseconds: 250),
+      duration: GoYoMotion.quick,
     );
     _slideAnimation = CurvedAnimation(
       parent: _slideController,
@@ -480,7 +480,7 @@ class _ExplorePageState extends State<ExplorePage>
         content: Text(message),
         behavior: SnackBarBehavior.floating,
         backgroundColor: GoYo.navy,
-        shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(10)),
+        shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(GoYoRadius.chip)),
         margin: const EdgeInsets.fromLTRB(20, 0, 20, 20),
       ),
     );
@@ -525,7 +525,7 @@ class _ExplorePageState extends State<ExplorePage>
       // Panning to the user shouldn't leave the sheet covering them.
       if (_sheetController.isAttached && _sheetController.size > 0.22) {
         _sheetController.animateTo(0.2,
-            duration: const Duration(milliseconds: 300), curve: Curves.easeOut);
+            duration: GoYoMotion.settle, curve: Curves.easeOut);
       }
     } catch (_) {
       _showSnack('Could not get a GPS fix — try again outdoors');
@@ -643,7 +643,7 @@ class _ExplorePageState extends State<ExplorePage>
           filled: true,
           fillColor: GoYo.bg,
           border: OutlineInputBorder(
-            borderRadius: BorderRadius.circular(10),
+            borderRadius: BorderRadius.circular(GoYoRadius.chip),
             borderSide: BorderSide.none,
           ),
           contentPadding:
@@ -669,7 +669,7 @@ class _ExplorePageState extends State<ExplorePage>
               24, 14, 24, 20 + MediaQuery.of(ctx).viewInsets.bottom),
           decoration: BoxDecoration(
             color: GoYo.card,
-            borderRadius: BorderRadius.vertical(top: Radius.circular(26)),
+            borderRadius: BorderRadius.vertical(top: Radius.circular(GoYoRadius.sheet)),
           ),
           child: SingleChildScrollView(
             child: Column(
@@ -694,7 +694,7 @@ class _ExplorePageState extends State<ExplorePage>
                       height: 40,
                       decoration: BoxDecoration(
                         color: GoYo.teal.withValues(alpha: 0.15),
-                        borderRadius: BorderRadius.circular(10),
+                        borderRadius: BorderRadius.circular(GoYoRadius.chip),
                       ),
                       child: const Icon(Icons.add_location_alt_rounded,
                           color: GoYo.tealDark, size: 21),
@@ -706,11 +706,7 @@ class _ExplorePageState extends State<ExplorePage>
                         children: [
                           Text(
                             'Add a new place',
-                            style: GoogleFonts.inter(
-                              fontSize: 17,
-                              fontWeight: FontWeight.w800,
-                              color: GoYo.ink,
-                            ),
+                            style: GoYoType.heading,
                           ),
                           Text(
                             'Reviewed by an admin before going public',
@@ -841,7 +837,7 @@ class _ExplorePageState extends State<ExplorePage>
                                 horizontal: 12, vertical: 13),
                             decoration: BoxDecoration(
                               color: GoYo.bg,
-                              borderRadius: BorderRadius.circular(10),
+                              borderRadius: BorderRadius.circular(GoYoRadius.chip),
                             ),
                             child: Row(
                               children: [
@@ -878,7 +874,7 @@ class _ExplorePageState extends State<ExplorePage>
                                 horizontal: 12, vertical: 13),
                             decoration: BoxDecoration(
                               color: GoYo.bg,
-                              borderRadius: BorderRadius.circular(10),
+                              borderRadius: BorderRadius.circular(GoYoRadius.chip),
                             ),
                             child: Row(
                               children: [
@@ -946,7 +942,7 @@ class _ExplorePageState extends State<ExplorePage>
                     width: double.infinity,
                     decoration: BoxDecoration(
                       color: GoYo.bg,
-                      borderRadius: BorderRadius.circular(10),
+                      borderRadius: BorderRadius.circular(GoYoRadius.chip),
                       border: Border.all(color: GoYo.line),
                       image: imageUrl != null
                           ? DecorationImage(
@@ -991,7 +987,7 @@ class _ExplorePageState extends State<ExplorePage>
                           side: BorderSide(color: GoYo.line, width: 1.5),
                           padding: const EdgeInsets.symmetric(vertical: 14),
                           shape: RoundedRectangleBorder(
-                              borderRadius: BorderRadius.circular(14)),
+                              borderRadius: BorderRadius.circular(GoYoRadius.control)),
                         ),
                         child: const Text('Cancel',
                             style: TextStyle(fontWeight: FontWeight.w700)),
@@ -1041,7 +1037,7 @@ class _ExplorePageState extends State<ExplorePage>
                           foregroundColor: GoYo.navy,
                           padding: const EdgeInsets.symmetric(vertical: 14),
                           shape: RoundedRectangleBorder(
-                              borderRadius: BorderRadius.circular(14)),
+                              borderRadius: BorderRadius.circular(GoYoRadius.control)),
                         ),
                         child: const Text('Submit for review',
                             style: TextStyle(fontWeight: FontWeight.w700)),
@@ -1374,7 +1370,7 @@ class _ExplorePageState extends State<ExplorePage>
                   if (_sheetController.size > 0.22) {
                     _sheetController.animateTo(
                       0.2,
-                      duration: const Duration(milliseconds: 300),
+                      duration: GoYoMotion.settle,
                       curve: Curves.easeOut,
                     );
                   }
@@ -1550,7 +1546,7 @@ class _ExplorePageState extends State<ExplorePage>
                   decoration: BoxDecoration(
                     color: GoYo.card,
                     borderRadius: const BorderRadius.vertical(
-                      top: Radius.circular(26),
+                      top: Radius.circular(GoYoRadius.sheet),
                     ),
                     boxShadow: [
                       BoxShadow(
@@ -1576,7 +1572,7 @@ class _ExplorePageState extends State<ExplorePage>
                                 _sheetController.size < 0.4) {
                               _sheetController.animateTo(
                                 0.4,
-                                duration: const Duration(milliseconds: 300),
+                                duration: GoYoMotion.settle,
                                 curve: Curves.easeOut,
                               );
                             }
@@ -1614,12 +1610,7 @@ class _ExplorePageState extends State<ExplorePage>
                                           : 'Top Places to Visit',
                                       maxLines: 1,
                                       overflow: TextOverflow.ellipsis,
-                                      style: GoogleFonts.inter(
-                                        fontSize: 17,
-                                        fontWeight: FontWeight.w800,
-                                        color: GoYo.ink,
-                                        letterSpacing: -0.3,
-                                      ),
+                                      style: GoYoType.heading,
                                     ),
                                   ),
                                   if (_nearbyActive) ...[
@@ -1631,7 +1622,7 @@ class _ExplorePageState extends State<ExplorePage>
                                         color:
                                             GoYo.teal.withValues(alpha: 0.15),
                                         borderRadius:
-                                            BorderRadius.circular(20),
+                                            BorderRadius.circular(GoYoRadius.card),
                                       ),
                                       child: const Text(
                                         'Top rated',
@@ -1648,7 +1639,7 @@ class _ExplorePageState extends State<ExplorePage>
                                         horizontal: 10, vertical: 4),
                                     decoration: BoxDecoration(
                                       color: GoYo.bg,
-                                      borderRadius: BorderRadius.circular(20),
+                                      borderRadius: BorderRadius.circular(GoYoRadius.card),
                                     ),
                                     child: Text(
                                       '${displayPlaces.length} spots',
@@ -1699,7 +1690,7 @@ class _ExplorePageState extends State<ExplorePage>
                                     const EdgeInsets.symmetric(vertical: 12),
                                 decoration: BoxDecoration(
                                   color: GoYo.teal.withValues(alpha: 0.12),
-                                  borderRadius: BorderRadius.circular(14),
+                                  borderRadius: BorderRadius.circular(GoYoRadius.control),
                                 ),
                                 child: Center(
                                   child: Text(
@@ -1744,7 +1735,7 @@ class _ExplorePageState extends State<ExplorePage>
           decoration: BoxDecoration(
             color: GoYo.card,
             borderRadius:
-                const BorderRadius.vertical(top: Radius.circular(24)),
+                const BorderRadius.vertical(top: Radius.circular(GoYoRadius.sheet)),
           ),
           padding: const EdgeInsets.fromLTRB(20, 10, 20, 22),
           child: SafeArea(
@@ -1769,11 +1760,7 @@ class _ExplorePageState extends State<ExplorePage>
                     Expanded(
                       child: Text(
                         'Filters',
-                        style: GoogleFonts.inter(
-                          fontSize: 17,
-                          fontWeight: FontWeight.w800,
-                          color: GoYo.ink,
-                        ),
+                        style: GoYoType.heading,
                       ),
                     ),
                     if (_minRating > 0 || _costFilter != 'any')
@@ -1804,7 +1791,7 @@ class _ExplorePageState extends State<ExplorePage>
                 const SizedBox(height: 6),
                 for (final opt in ratingOptions)
                   InkWell(
-                    borderRadius: BorderRadius.circular(14),
+                    borderRadius: BorderRadius.circular(GoYoRadius.control),
                     onTap: () {
                       setState(() {
                         _minRating = opt;
@@ -1820,7 +1807,7 @@ class _ExplorePageState extends State<ExplorePage>
                         color: _minRating == opt
                             ? GoYo.teal.withValues(alpha: 0.14)
                             : Colors.transparent,
-                        borderRadius: BorderRadius.circular(14),
+                        borderRadius: BorderRadius.circular(GoYoRadius.control),
                       ),
                       child: Row(
                         children: [
@@ -1863,7 +1850,7 @@ class _ExplorePageState extends State<ExplorePage>
                     for (final (value, label, icon) in costOptions) ...[
                       Expanded(
                         child: InkWell(
-                          borderRadius: BorderRadius.circular(14),
+                          borderRadius: BorderRadius.circular(GoYoRadius.control),
                           onTap: () {
                             setState(() {
                               _costFilter = value;
@@ -1878,7 +1865,7 @@ class _ExplorePageState extends State<ExplorePage>
                               color: _costFilter == value
                                   ? GoYo.teal.withValues(alpha: 0.14)
                                   : GoYo.bg,
-                              borderRadius: BorderRadius.circular(14),
+                              borderRadius: BorderRadius.circular(GoYoRadius.control),
                               border: Border.all(
                                 color: _costFilter == value
                                     ? GoYo.tealDark
@@ -1926,7 +1913,7 @@ class _ExplorePageState extends State<ExplorePage>
       height: 54,
       decoration: BoxDecoration(
         color: GoYo.card,
-        borderRadius: BorderRadius.circular(20),
+        borderRadius: BorderRadius.circular(GoYoRadius.card),
         boxShadow: [
           BoxShadow(
             color: GoYo.navy.withValues(alpha: 0.12),
@@ -1988,7 +1975,7 @@ class _ExplorePageState extends State<ExplorePage>
                   color: filterActive
                       ? GoYo.teal.withValues(alpha: 0.16)
                       : Colors.transparent,
-                  borderRadius: BorderRadius.circular(10),
+                  borderRadius: BorderRadius.circular(GoYoRadius.chip),
                 ),
                 child: Row(
                   mainAxisSize: MainAxisSize.min,
@@ -2069,12 +2056,12 @@ class _ExplorePageState extends State<ExplorePage>
                 _resetListWindow();
               }),
               child: AnimatedContainer(
-                duration: const Duration(milliseconds: 180),
+                duration: GoYoMotion.quick,
                 padding: const EdgeInsets.symmetric(horizontal: 15),
                 alignment: Alignment.center,
                 decoration: BoxDecoration(
                   color: selected ? GoYo.navy : GoYo.card,
-                  borderRadius: BorderRadius.circular(30),
+                  borderRadius: BorderRadius.circular(GoYoRadius.pill),
                   boxShadow: [
                     BoxShadow(
                       color: GoYo.navy.withValues(alpha: 0.1),
@@ -2120,7 +2107,7 @@ class _ExplorePageState extends State<ExplorePage>
             height: 44,
             decoration: BoxDecoration(
               color: GoYo.card,
-              borderRadius: BorderRadius.circular(14),
+              borderRadius: BorderRadius.circular(GoYoRadius.control),
               boxShadow: [
                 BoxShadow(
                   color: GoYo.navy.withValues(alpha: 0.14),
@@ -2156,7 +2143,7 @@ class _ExplorePageState extends State<ExplorePage>
         child: Stack(
           children: [
             ClipRRect(
-              borderRadius: BorderRadius.circular(20),
+              borderRadius: BorderRadius.circular(GoYoRadius.card),
               child: place.imageUrl != null && place.imageUrl!.isNotEmpty
                   ? Image.network(
                       '${ApiConfig.baseUrl}${place.imageUrl}',
@@ -2181,7 +2168,7 @@ class _ExplorePageState extends State<ExplorePage>
             Positioned.fill(
               child: DecoratedBox(
                 decoration: BoxDecoration(
-                  borderRadius: BorderRadius.circular(20),
+                  borderRadius: BorderRadius.circular(GoYoRadius.card),
                   gradient: LinearGradient(
                     begin: Alignment.center,
                     end: Alignment.bottomCenter,
@@ -2206,7 +2193,7 @@ class _ExplorePageState extends State<ExplorePage>
                           horizontal: 9, vertical: 5),
                       decoration: BoxDecoration(
                         color: GoYo.card.withValues(alpha: 0.92),
-                        borderRadius: BorderRadius.circular(20),
+                        borderRadius: BorderRadius.circular(GoYoRadius.card),
                       ),
                       child: Row(
                         mainAxisSize: MainAxisSize.min,
@@ -2231,7 +2218,7 @@ class _ExplorePageState extends State<ExplorePage>
                           horizontal: 9, vertical: 5),
                       decoration: BoxDecoration(
                         color: GoYo.teal.withValues(alpha: 0.92),
-                        borderRadius: BorderRadius.circular(20),
+                        borderRadius: BorderRadius.circular(GoYoRadius.card),
                       ),
                       child: Row(
                         mainAxisSize: MainAxisSize.min,
@@ -2300,12 +2287,7 @@ class _ExplorePageState extends State<ExplorePage>
                     place.placeName,
                     maxLines: 1,
                     overflow: TextOverflow.ellipsis,
-                    style: GoogleFonts.inter(
-                      color: Colors.white,
-                      fontSize: 17,
-                      fontWeight: FontWeight.w800,
-                      letterSpacing: -0.3,
-                    ),
+                    style: GoYoType.heading.copyWith(color: Colors.white),
                   ),
                   if ((place.categories ?? []).isNotEmpty) ...[
                     const SizedBox(height: 6),
@@ -2317,7 +2299,7 @@ class _ExplorePageState extends State<ExplorePage>
                               horizontal: 8, vertical: 3),
                           decoration: BoxDecoration(
                             color: Colors.white.withValues(alpha: 0.18),
-                            borderRadius: BorderRadius.circular(20),
+                            borderRadius: BorderRadius.circular(GoYoRadius.card),
                           ),
                           child: Text(
                             c.name,

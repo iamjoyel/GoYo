@@ -67,8 +67,7 @@ class _BlockedTravellersPageState extends State<BlockedTravellersPage> {
       builder: (ctx) => AlertDialog(
         backgroundColor: GoYo.card,
         title: Text('Unblock $name?',
-            style: GoogleFonts.inter(
-                fontSize: 17, fontWeight: FontWeight.w800, color: GoYo.ink)),
+            style: GoYoType.heading),
         content: Text(
           'You may start seeing each other in Discover again. Your old '
           'conversation is not restored.',
@@ -125,8 +124,7 @@ class _BlockedTravellersPageState extends State<BlockedTravellersPage> {
         elevation: 0,
         iconTheme: IconThemeData(color: GoYo.ink),
         title: Text('Blocked travellers',
-            style: GoogleFonts.inter(
-                fontSize: 17, fontWeight: FontWeight.w800, color: GoYo.ink)),
+            style: GoYoType.heading),
       ),
       body: _loading
           ? const Center(child: CircularProgressIndicator(color: GoYo.tealDark))
@@ -176,7 +174,7 @@ class _BlockedTravellersPageState extends State<BlockedTravellersPage> {
       padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 12),
       decoration: BoxDecoration(
         color: GoYo.card,
-        borderRadius: BorderRadius.circular(14),
+        borderRadius: BorderRadius.circular(GoYoRadius.control),
         border: Border.all(color: GoYo.line),
         boxShadow: GoYo.softShadow,
       ),

@@ -266,7 +266,7 @@ class _OfflineMapsPageState extends State<OfflineMapsPage> {
                       margin: const EdgeInsets.all(20),
                       decoration: BoxDecoration(
                         border: Border.all(color: GoYo.teal, width: 2),
-                        borderRadius: BorderRadius.circular(10),
+                        borderRadius: BorderRadius.circular(GoYoRadius.chip),
                       ),
                     ),
                   ),
@@ -355,7 +355,7 @@ class _OfflineMapsPageState extends State<OfflineMapsPage> {
                         padding: const EdgeInsets.all(12),
                         decoration: BoxDecoration(
                           color: GoYo.card,
-                          borderRadius: BorderRadius.circular(14),
+                          borderRadius: BorderRadius.circular(GoYoRadius.control),
                           border: Border.all(color: GoYo.line),
                         ),
                         child: Row(

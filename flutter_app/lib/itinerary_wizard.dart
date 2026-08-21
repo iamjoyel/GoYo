@@ -12,6 +12,7 @@ import 'api_config.dart';
 import 'app_theme.dart';
 import 'models/itinerary_state.dart';
 import 'models/place_model.dart';
+import 'widgets/action_popover.dart';
 
 /// Normal itinerary creation: a guided, multi-page questionnaire that walks
 /// the traveller through ten preference questions (where, when, who, pace,
@@ -239,7 +240,7 @@ class _ItineraryWizardPageState extends State<ItineraryWizardPage> {
       builder: (ctx) => StatefulBuilder(
         builder: (context, setDialogState) => Dialog(
           shape:
-              RoundedRectangleBorder(borderRadius: BorderRadius.circular(20)),
+              RoundedRectangleBorder(borderRadius: BorderRadius.circular(GoYoRadius.card)),
           insetPadding: const EdgeInsets.all(20),
           child: Container(
             width: 600,
@@ -263,7 +264,7 @@ class _ItineraryWizardPageState extends State<ItineraryWizardPage> {
                 const SizedBox(height: 8),
                 Expanded(
                   child: ClipRRect(
-                    borderRadius: BorderRadius.circular(14),
+                    borderRadius: BorderRadius.circular(GoYoRadius.control),
                     child: FlutterMap(
                       options: MapOptions(
                         initialCenter: picked,
@@ -513,7 +514,7 @@ class _ItineraryWizardPageState extends State<ItineraryWizardPage> {
     }
     setState(() => _step++);
     _pageController.animateToPage(_step,
-        duration: const Duration(milliseconds: 240), curve: Curves.easeOut);
+        duration: GoYoMotion.quick, curve: Curves.easeOut);
   }
 
   void _back() {
@@ -531,7 +532,7 @@ class _ItineraryWizardPageState extends State<ItineraryWizardPage> {
     }
     setState(() => _step--);
     _pageController.animateToPage(_step,
-        duration: const Duration(milliseconds: 240), curve: Curves.easeOut);
+        duration: GoYoMotion.quick, curve: Curves.easeOut);
   }
 
   // ── Build ────────────────────────────────────────────────────────────
@@ -613,7 +614,7 @@ class _ItineraryWizardPageState extends State<ItineraryWizardPage> {
                         padding: const EdgeInsets.symmetric(
                             horizontal: 20, vertical: 14),
                         shape: RoundedRectangleBorder(
-                            borderRadius: BorderRadius.circular(14)),
+                            borderRadius: BorderRadius.circular(GoYoRadius.control)),
                       ),
                       child: const Text('Back',
                           style: TextStyle(fontWeight: FontWeight.w700)),
@@ -640,7 +641,7 @@ class _ItineraryWizardPageState extends State<ItineraryWizardPage> {
                         foregroundColor: GoYo.navy,
                         padding: const EdgeInsets.symmetric(vertical: 14),
                         shape: RoundedRectangleBorder(
-                            borderRadius: BorderRadius.circular(14)),
+                            borderRadius: BorderRadius.circular(GoYoRadius.control)),
                       ),
                       label: Text(
                         _generating
@@ -771,10 +772,7 @@ class _ItineraryWizardPageState extends State<ItineraryWizardPage> {
             padding: const EdgeInsets.fromLTRB(20, 16, 20, 12),
             children: [
               Text('Your trip, point by point',
-                  style: GoogleFonts.inter(
-                      fontSize: 20,
-                      fontWeight: FontWeight.w900,
-                      color: GoYo.ink)),
+                  style: GoYoType.title),
               const SizedBox(height: 4),
               Text(
                 'Tap any answer to change just that part, then regenerate.',
@@ -790,7 +788,7 @@ class _ItineraryWizardPageState extends State<ItineraryWizardPage> {
                     padding: const EdgeInsets.all(14),
                     decoration: BoxDecoration(
                       color: GoYo.card,
-                      borderRadius: BorderRadius.circular(14),
+                      borderRadius: BorderRadius.circular(GoYoRadius.control),
                       border: Border.all(color: GoYo.line),
                     ),
                     child: Row(
@@ -800,7 +798,7 @@ class _ItineraryWizardPageState extends State<ItineraryWizardPage> {
                           height: 36,
                           decoration: BoxDecoration(
                             color: GoYo.teal.withValues(alpha: 0.13),
-                            borderRadius: BorderRadius.circular(10),
+                            borderRadius: BorderRadius.circular(GoYoRadius.chip),
                           ),
                           child: Icon(rows[i].$1,
                               size: 18, color: GoYo.tealDark),
@@ -851,7 +849,7 @@ class _ItineraryWizardPageState extends State<ItineraryWizardPage> {
                 foregroundColor: GoYo.navy,
                 padding: const EdgeInsets.symmetric(vertical: 14),
                 shape: RoundedRectangleBorder(
-                    borderRadius: BorderRadius.circular(14)),
+                    borderRadius: BorderRadius.circular(GoYoRadius.control)),
               ),
               label: Text(
                 _generating ? 'Rebuilding your trip…' : 'Regenerate itinerary',
@@ -872,8 +870,7 @@ class _ItineraryWizardPageState extends State<ItineraryWizardPage> {
       padding: const EdgeInsets.fromLTRB(20, 20, 20, 12),
       children: [
         Text(title,
-            style: GoogleFonts.inter(
-                fontSize: 21, fontWeight: FontWeight.w900, color: GoYo.ink)),
+            style: GoYoType.title),
         const SizedBox(height: 4),
         Text(subtitle,
             style:
@@ -894,12 +891,12 @@ class _ItineraryWizardPageState extends State<ItineraryWizardPage> {
     return GestureDetector(
       onTap: onTap,
       child: AnimatedContainer(
-        duration: const Duration(milliseconds: 150),
+        duration: GoYoMotion.quick,
         margin: const EdgeInsets.only(bottom: 10),
         padding: const EdgeInsets.all(14),
         decoration: BoxDecoration(
           color: selected ? GoYo.navy : GoYo.card,
-          borderRadius: BorderRadius.circular(14),
+          borderRadius: BorderRadius.circular(GoYoRadius.control),
           border: Border.all(color: selected ? GoYo.navy : GoYo.line),
         ),
         child: Row(
@@ -942,11 +939,11 @@ class _ItineraryWizardPageState extends State<ItineraryWizardPage> {
     return GestureDetector(
       onTap: onTap,
       child: AnimatedContainer(
-        duration: const Duration(milliseconds: 150),
+        duration: GoYoMotion.quick,
         padding: const EdgeInsets.symmetric(horizontal: 13, vertical: 9),
         decoration: BoxDecoration(
           color: selected ? GoYo.navy : GoYo.bg,
-          borderRadius: BorderRadius.circular(20),
+          borderRadius: BorderRadius.circular(GoYoRadius.card),
           border: Border.all(color: selected ? GoYo.navy : GoYo.line),
         ),
         child: Row(
@@ -981,11 +978,11 @@ class _ItineraryWizardPageState extends State<ItineraryWizardPage> {
         filled: true,
         fillColor: GoYo.card,
         border: OutlineInputBorder(
-          borderRadius: BorderRadius.circular(14),
+          borderRadius: BorderRadius.circular(GoYoRadius.control),
           borderSide: BorderSide(color: GoYo.line),
         ),
         enabledBorder: OutlineInputBorder(
-          borderRadius: BorderRadius.circular(14),
+          borderRadius: BorderRadius.circular(GoYoRadius.control),
           borderSide: BorderSide(color: GoYo.line),
         ),
         contentPadding:
@@ -1061,7 +1058,7 @@ class _ItineraryWizardPageState extends State<ItineraryWizardPage> {
       padding: const EdgeInsets.all(12),
       decoration: BoxDecoration(
         color: GoYo.card,
-        borderRadius: BorderRadius.circular(14),
+        borderRadius: BorderRadius.circular(GoYoRadius.control),
         border: Border.all(color: GoYo.line),
       ),
       child: Column(
@@ -1123,48 +1120,30 @@ class _ItineraryWizardPageState extends State<ItineraryWizardPage> {
   Future<void> _editDayLocation(int i, {required bool isStart}) async {
     final list = isStart ? s.dayStartLocs : s.dayEndLocs;
     final label = 'Day ${i + 1} ${isStart ? 'start' : 'end'}';
-    final action = await showModalBottomSheet<String>(
+    // Three ways to answer one question — a menu, not a sheet. The choice is
+    // read after the await, so the card is gone before anything it opens
+    // (a search dialog, the map picker) is pushed.
+    String? action;
+    await ActionPopover.show(
       context: context,
-      backgroundColor: GoYo.card,
-      shape: const RoundedRectangleBorder(
-          borderRadius: BorderRadius.vertical(top: Radius.circular(24))),
-      builder: (ctx) => SafeArea(
-        child: Column(
-          mainAxisSize: MainAxisSize.min,
-          children: [
-            Padding(
-              padding: const EdgeInsets.all(16),
-              child: Text(label,
-                  style: GoogleFonts.inter(
-                      fontSize: 16,
-                      fontWeight: FontWeight.w800,
-                      color: GoYo.ink)),
-            ),
-            ListTile(
-              leading: Icon(Icons.hotel_rounded,
-                  size: 20, color: GoYo.tealDark),
-              title: Text('Use base',
-                  style: TextStyle(fontSize: 14, color: GoYo.ink)),
-              onTap: () => Navigator.pop(ctx, 'base'),
-            ),
-            ListTile(
-              leading: Icon(Icons.search_rounded,
-                  size: 20, color: GoYo.tealDark),
-              title: Text('Search a place',
-                  style: TextStyle(fontSize: 14, color: GoYo.ink)),
-              onTap: () => Navigator.pop(ctx, 'search'),
-            ),
-            ListTile(
-              leading: Icon(Icons.pin_drop_rounded,
-                  size: 20, color: GoYo.tealDark),
-              title: Text('Pick on the map',
-                  style: TextStyle(fontSize: 14, color: GoYo.ink)),
-              onTap: () => Navigator.pop(ctx, 'map'),
-            ),
-            const SizedBox(height: 8),
-          ],
+      header: Text(label, style: GoYoType.heading),
+      actions: [
+        PopoverAction(
+          icon: Icons.hotel_rounded,
+          label: 'Use base',
+          onSelected: () => action = 'base',
         ),
-      ),
+        PopoverAction(
+          icon: Icons.search_rounded,
+          label: 'Search a place',
+          onSelected: () => action = 'search',
+        ),
+        PopoverAction(
+          icon: Icons.pin_drop_rounded,
+          label: 'Pick on the map',
+          onSelected: () => action = 'map',
+        ),
+      ],
     );
     if (action == null || !mounted) return;
 
@@ -1177,7 +1156,7 @@ class _ItineraryWizardPageState extends State<ItineraryWizardPage> {
         builder: (ctx) => AlertDialog(
           backgroundColor: GoYo.card,
           shape: RoundedRectangleBorder(
-              borderRadius: BorderRadius.circular(20)),
+              borderRadius: BorderRadius.circular(GoYoRadius.card)),
           title: Text(label,
               style: TextStyle(
                   fontSize: 16,
@@ -1234,7 +1213,7 @@ class _ItineraryWizardPageState extends State<ItineraryWizardPage> {
           padding: const EdgeInsets.all(13),
           decoration: BoxDecoration(
             color: GoYo.navy,
-            borderRadius: BorderRadius.circular(14),
+            borderRadius: BorderRadius.circular(GoYoRadius.control),
           ),
           child: const Icon(Icons.pin_drop_rounded, size: 20, color: GoYo.teal),
         ),
@@ -1244,7 +1223,7 @@ class _ItineraryWizardPageState extends State<ItineraryWizardPage> {
         padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 10),
         decoration: BoxDecoration(
           color: GoYo.teal.withValues(alpha: 0.1),
-          borderRadius: BorderRadius.circular(10),
+          borderRadius: BorderRadius.circular(GoYoRadius.chip),
         ),
         child: Row(
           children: [
@@ -1312,7 +1291,7 @@ class _ItineraryWizardPageState extends State<ItineraryWizardPage> {
             padding: const EdgeInsets.all(16),
             decoration: BoxDecoration(
               color: GoYo.card,
-              borderRadius: BorderRadius.circular(14),
+              borderRadius: BorderRadius.circular(GoYoRadius.control),
               border: Border.all(color: GoYo.line),
             ),
             child: Row(
@@ -1374,7 +1353,7 @@ class _ItineraryWizardPageState extends State<ItineraryWizardPage> {
                   const EdgeInsets.symmetric(horizontal: 12, vertical: 10),
               decoration: BoxDecoration(
                 color: GoYo.card,
-                borderRadius: BorderRadius.circular(14),
+                borderRadius: BorderRadius.circular(GoYoRadius.control),
                 border: Border.all(color: GoYo.line),
               ),
               child: Row(
@@ -1451,7 +1430,7 @@ class _ItineraryWizardPageState extends State<ItineraryWizardPage> {
         padding: const EdgeInsets.symmetric(vertical: 8),
         decoration: BoxDecoration(
           color: GoYo.bg,
-          borderRadius: BorderRadius.circular(10),
+          borderRadius: BorderRadius.circular(GoYoRadius.chip),
         ),
         child: Text(
           _timeLabel(t),
@@ -1745,7 +1724,7 @@ class _ItineraryWizardPageState extends State<ItineraryWizardPage> {
         padding: const EdgeInsets.all(12),
         decoration: BoxDecoration(
           color: on ? GoYo.teal.withValues(alpha: 0.12) : GoYo.card,
-          borderRadius: BorderRadius.circular(14),
+          borderRadius: BorderRadius.circular(GoYoRadius.control),
           border: Border.all(
               color: on ? GoYo.tealDark : GoYo.line, width: on ? 1.5 : 1),
         ),
@@ -1756,7 +1735,7 @@ class _ItineraryWizardPageState extends State<ItineraryWizardPage> {
               height: 42,
               decoration: BoxDecoration(
                 color: GoYo.teal.withValues(alpha: 0.16),
-                borderRadius: BorderRadius.circular(14),
+                borderRadius: BorderRadius.circular(GoYoRadius.control),
               ),
               child: const Icon(Icons.casino_rounded,
                   size: 21, color: GoYo.tealDark),
@@ -1830,7 +1809,7 @@ class _ItineraryWizardPageState extends State<ItineraryWizardPage> {
                   const EdgeInsets.symmetric(horizontal: 12, vertical: 9),
               decoration: BoxDecoration(
                 color: GoYo.bg,
-                borderRadius: BorderRadius.circular(10),
+                borderRadius: BorderRadius.circular(GoYoRadius.chip),
                 border: Border.all(color: GoYo.line),
               ),
               child: Row(
@@ -1856,7 +1835,7 @@ class _ItineraryWizardPageState extends State<ItineraryWizardPage> {
             padding: const EdgeInsets.all(20),
             decoration: BoxDecoration(
               color: GoYo.card,
-              borderRadius: BorderRadius.circular(14),
+              borderRadius: BorderRadius.circular(GoYoRadius.control),
               border: Border.all(color: GoYo.line),
             ),
             child: Column(
@@ -1930,7 +1909,7 @@ class _ItineraryWizardPageState extends State<ItineraryWizardPage> {
                 padding: const EdgeInsets.all(10),
                 decoration: BoxDecoration(
                   color: selected ? GoYo.teal.withValues(alpha: 0.1) : GoYo.card,
-                  borderRadius: BorderRadius.circular(14),
+                  borderRadius: BorderRadius.circular(GoYoRadius.control),
                   border: Border.all(
                       color: selected ? GoYo.tealDark : GoYo.line,
                       width: selected ? 1.5 : 1),

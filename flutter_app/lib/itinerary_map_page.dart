@@ -505,7 +505,7 @@ class _ItineraryMapPageState extends State<ItineraryMapPage> {
             height: 42,
             decoration: BoxDecoration(
               color: GoYo.card,
-              borderRadius: BorderRadius.circular(14),
+              borderRadius: BorderRadius.circular(GoYoRadius.control),
               border: Border.all(color: GoYo.line),
               boxShadow: GoYo.softShadow,
             ),
@@ -546,7 +546,7 @@ class _ItineraryMapPageState extends State<ItineraryMapPage> {
           padding: const EdgeInsets.symmetric(horizontal: 16),
           decoration: BoxDecoration(
             color: selected ? GoYo.navy : GoYo.card.withValues(alpha: 0.92),
-            borderRadius: BorderRadius.circular(20),
+            borderRadius: BorderRadius.circular(GoYoRadius.card),
             border: Border.all(
                 color: selected ? GoYo.navy : GoYo.line),
           ),
@@ -573,7 +573,7 @@ class _ItineraryMapPageState extends State<ItineraryMapPage> {
         padding: const EdgeInsets.all(16),
         decoration: BoxDecoration(
           color: GoYo.card,
-          borderRadius: BorderRadius.circular(20),
+          borderRadius: BorderRadius.circular(GoYoRadius.card),
           border: Border.all(color: GoYo.line),
           boxShadow: GoYo.softShadow,
         ),
@@ -610,7 +610,7 @@ class _ItineraryMapPageState extends State<ItineraryMapPage> {
                   foregroundColor: GoYo.dark ? GoYo.navy : Colors.white,
                   padding: const EdgeInsets.symmetric(vertical: 14),
                   shape: RoundedRectangleBorder(
-                      borderRadius: BorderRadius.circular(14)),
+                      borderRadius: BorderRadius.circular(GoYoRadius.control)),
                 ),
                 icon: const Icon(Icons.navigation_rounded, size: 18),
                 label: const Text('Open route in Google Maps',
@@ -657,7 +657,7 @@ class _ItineraryMapPageState extends State<ItineraryMapPage> {
                 const EdgeInsets.symmetric(horizontal: 7, vertical: 2.5),
             decoration: BoxDecoration(
               color: GoYo.navy,
-              borderRadius: BorderRadius.circular(10),
+              borderRadius: BorderRadius.circular(GoYoRadius.chip),
               border: Border.all(color: Colors.white, width: 1.2),
               boxShadow: const [
                 BoxShadow(

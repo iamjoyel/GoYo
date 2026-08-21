@@ -1,0 +1,104 @@
+import 'dart:io';
+
+import 'package:flutter_test/flutter_test.dart';
+
+/// The scale only holds if new code joins it.
+///
+/// Radii and timings written as bare numbers are the way a design system
+/// rots: each one is defensible on its own and the set stops being a set.
+/// These tests read the source and fail on a literal that belongs to a token,
+/// so the next person either uses the token or comes here and argues for the
+/// exception in writing.
+void main() {
+  final lib = Directory('lib');
+
+  Iterable<File> dartFiles() => lib
+      .listSync(recursive: true)
+      .whereType<File>()
+      .where((f) => f.path.endsWith('.dart'))
+      // The tokens themselves have to state their own values somewhere.
+      .where((f) => !f.path.endsWith('app_theme.dart'));
+
+  /// Radii that are a proportion of the thing they round rather than a step
+  /// on the scale: a 4px-tall bar wants a 2px radius whatever the scale says.
+  const allowedRadii = {
+    '2', // grabbers, quote strips, progress tracks
+    '3', // the sign-up step bar, 5px tall
+    '4', // page dots and progress tracks, 7-8px tall
+    '16', // chat bubbles, which carry their own asymmetric shape
+  };
+
+  /// Timings that are not interaction feedback and so are not on the scale.
+  const allowedDurations = {
+    '550', // the celebration badge's elastic pop
+    '700', // the profile level-up flourish
+    '2600', // the confetti fall
+  };
+
+  test('every radius on the scale is written as its token', () {
+    final offenders = <String>[];
+    final radius = RegExp(r'Radius\.circular\(([0-9.]+)\)');
+
+    for (final file in dartFiles()) {
+      final lines = file.readAsLinesSync();
+      for (var i = 0; i < lines.length; i++) {
+        for (final m in radius.allMatches(lines[i])) {
+          if (!allowedRadii.contains(m.group(1))) {
+            offenders.add('${file.path}:${i + 1}  ${m.group(0)}');
+          }
+        }
+      }
+    }
+
+    expect(offenders, isEmpty,
+        reason: 'Use GoYoRadius.chip/control/card/sheet/pill. If this really '
+            'is a proportional radius on a thin element, add it to '
+            'allowedRadii above with the reason.\n${offenders.join('\n')}');
+  });
+
+  test('every interaction timing is written as its token', () {
+    final offenders = <String>[];
+    final ms = RegExp(r'Duration\(milliseconds:\s*([0-9]+)\)');
+    // Waiting is not animating: a timeout or a poll has nothing on screen.
+    final notMotion = RegExp(
+        r'timeout|delay|debounce|Future\.delayed|interval|period|autoplay',
+        caseSensitive: false);
+
+    for (final file in dartFiles()) {
+      final lines = file.readAsLinesSync();
+      for (var i = 0; i < lines.length; i++) {
+        if (notMotion.hasMatch(lines[i])) continue;
+        for (final m in ms.allMatches(lines[i])) {
+          if (!allowedDurations.contains(m.group(1))) {
+            offenders.add('${file.path}:${i + 1}  ${m.group(0)}');
+          }
+        }
+      }
+    }
+
+    expect(offenders, isEmpty,
+        reason: 'Use GoYoMotion.press/quick/settle/momentum. If this is a '
+            'one-off flourish rather than interaction feedback, add it to '
+            'allowedDurations above with the reason.\n${offenders.join('\n')}');
+  });
+
+  test('the scale itself has no duplicate steps', () {
+    // Two names for one value is how a scale starts drifting: callers pick by
+    // feel rather than by meaning, and the two then diverge.
+    final source = File('lib/app_theme.dart').readAsStringSync();
+
+    List<String> valuesIn(String className) {
+      final body = RegExp('abstract final class $className {(.*?)\\n}',
+              dotAll: true)
+          .firstMatch(source)!
+          .group(1)!;
+      return RegExp(r'=\s*([0-9]+);')
+          .allMatches(body)
+          .map((m) => m.group(1)!)
+          .toList();
+    }
+
+    final radii = valuesIn('GoYoRadius');
+    expect(radii.toSet().length, radii.length, reason: 'duplicate radius step');
+  });
+}

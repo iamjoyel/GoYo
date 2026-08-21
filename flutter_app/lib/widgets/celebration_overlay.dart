@@ -2,6 +2,8 @@ import 'dart:math' as math;
 
 import 'package:flutter/material.dart';
 
+import '../app_theme.dart';
+
 /// Full-screen confetti + badge celebration shown when a spot is completed.
 ///
 /// Usage: `CelebrationOverlay.show(context, points: 10, level: 2, leveledUp: true);`
@@ -31,7 +33,7 @@ class CelebrationOverlay extends StatefulWidget {
       barrierDismissible: true,
       barrierLabel: 'celebration',
       barrierColor: Colors.black.withValues(alpha: 0.6),
-      transitionDuration: const Duration(milliseconds: 220),
+      transitionDuration: GoYoMotion.quick,
       pageBuilder: (_, _, _) => CelebrationOverlay(
         points: points,
         level: level,
@@ -103,7 +105,7 @@ class _CelebrationOverlayState extends State<CelebrationOverlay>
                     end: Alignment.bottomRight,
                     colors: [Color(0xFF123240), Color(0xFF0B1F28)],
                   ),
-                  borderRadius: BorderRadius.circular(26),
+                  borderRadius: BorderRadius.circular(GoYoRadius.sheet),
                   border: Border.all(
                       color: const Color(0xFF27C0A8).withValues(alpha: 0.55),
                       width: 1.4),
@@ -146,7 +148,7 @@ class _CelebrationOverlayState extends State<CelebrationOverlay>
                           horizontal: 18, vertical: 8),
                       decoration: BoxDecoration(
                         color: const Color(0xFF27C0A8).withValues(alpha: 0.16),
-                        borderRadius: BorderRadius.circular(30),
+                        borderRadius: BorderRadius.circular(GoYoRadius.pill),
                       ),
                       child: Text(
                         '+${widget.points} XP',

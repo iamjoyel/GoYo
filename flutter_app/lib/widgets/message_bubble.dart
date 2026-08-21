@@ -286,7 +286,7 @@ class _MessageBubbleState extends State<MessageBubble>
   void initState() {
     super.initState();
     _heart = AnimationController(
-        vsync: this, duration: const Duration(milliseconds: 420));
+        vsync: this, duration: GoYoMotion.momentum);
   }
 
   @override
@@ -486,7 +486,7 @@ class _MessageBubbleState extends State<MessageBubble>
       padding: const EdgeInsets.fromLTRB(8, 5, 8, 5),
       decoration: BoxDecoration(
         color: (mine ? Colors.white : GoYo.ink).withValues(alpha: 0.08),
-        borderRadius: BorderRadius.circular(10),
+        borderRadius: BorderRadius.circular(GoYoRadius.chip),
         border: Border(
             left: BorderSide(
                 color: mine ? Colors.white70 : GoYo.teal, width: 2.5)),

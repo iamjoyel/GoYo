@@ -76,7 +76,7 @@ class _LoginPageState extends State<LoginPage> {
         content: Text(message),
         behavior: SnackBarBehavior.floating,
         backgroundColor: GoYo.navy,
-        shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(10)),
+        shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(GoYoRadius.chip)),
         margin: const EdgeInsets.fromLTRB(20, 0, 20, 20),
       ),
     );
@@ -341,7 +341,7 @@ class _LoginPageState extends State<LoginPage> {
                                 end: Alignment.bottomRight,
                                 colors: [GoYo.teal, Color(0xFF17BBAE)],
                               ),
-                              borderRadius: BorderRadius.circular(20),
+                              borderRadius: BorderRadius.circular(GoYoRadius.card),
                               boxShadow: [
                                 BoxShadow(
                                   color: GoYo.teal.withValues(alpha: 0.35),
@@ -367,13 +367,7 @@ class _LoginPageState extends State<LoginPage> {
                           Text(
                             'Your next adventure\nstarts here',
                             textAlign: TextAlign.center,
-                            style: GoogleFonts.inter(
-                              fontSize: 21,
-                              fontWeight: FontWeight.w700,
-                              color: Colors.white.withValues(alpha: 0.92),
-                              height: 1.25,
-                              letterSpacing: -0.4,
-                            ),
+                            style: GoYoType.title.copyWith(color: Colors.white.withValues(alpha: 0.92)),
                           ),
                           const SizedBox(height: 8),
                           Text(
@@ -396,7 +390,7 @@ class _LoginPageState extends State<LoginPage> {
                   padding: const EdgeInsets.fromLTRB(24, 26, 24, 28),
                   decoration: BoxDecoration(
                     color: GoYo.card,
-                    borderRadius: BorderRadius.vertical(top: Radius.circular(30)),
+                    borderRadius: BorderRadius.vertical(top: Radius.circular(GoYoRadius.pill)),
                   ),
                   child: Column(
                     crossAxisAlignment: CrossAxisAlignment.stretch,
@@ -552,7 +546,7 @@ class _LoginPageState extends State<LoginPage> {
           padding: const EdgeInsets.symmetric(vertical: 14),
           decoration: BoxDecoration(
             color: background,
-            borderRadius: BorderRadius.circular(14),
+            borderRadius: BorderRadius.circular(GoYoRadius.control),
             border:
                 border != null ? Border.all(color: border, width: 1.5) : null,
             boxShadow: border == null ? null : GoYo.softShadow,

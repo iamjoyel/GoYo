@@ -1,5 +1,4 @@
 import 'package:flutter/material.dart';
-import 'package:google_fonts/google_fonts.dart';
 import 'app_theme.dart';
 
 /// Which legal document to render.
@@ -115,7 +114,7 @@ class LegalDocumentPage extends StatelessWidget {
                       height: 42,
                       decoration: BoxDecoration(
                         color: GoYo.card,
-                        borderRadius: BorderRadius.circular(14),
+                        borderRadius: BorderRadius.circular(GoYoRadius.control),
                         border: Border.all(color: GoYo.line),
                       ),
                       child: Icon(Icons.arrow_back_rounded,
@@ -126,12 +125,7 @@ class LegalDocumentPage extends StatelessWidget {
                   Expanded(
                     child: Text(
                       content.title,
-                      style: GoogleFonts.inter(
-                        fontSize: 22,
-                        fontWeight: FontWeight.w800,
-                        color: GoYo.ink,
-                        letterSpacing: -0.4,
-                      ),
+                      style: GoYoType.title,
                     ),
                   ),
                 ],
@@ -148,7 +142,7 @@ class LegalDocumentPage extends StatelessWidget {
                         horizontal: 12, vertical: 7),
                     decoration: BoxDecoration(
                       color: GoYo.teal.withValues(alpha: 0.13),
-                      borderRadius: BorderRadius.circular(10),
+                      borderRadius: BorderRadius.circular(GoYoRadius.chip),
                     ),
                     child: Text(
                       "Effective $_kEffectiveDate  ·  Last updated $_kLastUpdated",
@@ -206,13 +200,7 @@ class LegalDocumentPage extends StatelessWidget {
             Expanded(
               child: Text(
                 b.text,
-                style: GoogleFonts.inter(
-                  fontSize: 16.5,
-                  fontWeight: FontWeight.w800,
-                  color: GoYo.ink,
-                  letterSpacing: -0.2,
-                  height: 1.3,
-                ),
+                style: GoYoType.heading,
               ),
             ),
           ],

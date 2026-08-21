@@ -219,6 +219,14 @@ abstract final class GoYoMotion {
   /// Presses. Short enough to feel instant, long enough to be seen.
   static const Duration press = Duration(milliseconds: 90);
 
+  /// A small state change that is not a press and not a transition: a chip
+  /// selecting, a row highlighting, a chevron turning, a caption expanding.
+  ///
+  /// This is the step the scale was missing, and its absence is why the app
+  /// had accumulated nine different values between 120ms and 260ms for the
+  /// same gesture. Nothing at this size earns its own timing.
+  static const Duration quick = Duration(milliseconds: 200);
+
   /// Reduced motion is a gentler equivalent, not the absence of feedback:
   /// callers swap movement for a cross-fade and keep the duration.
   static bool calm(BuildContext context) =>

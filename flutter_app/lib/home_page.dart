@@ -387,11 +387,7 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
                 const SizedBox(height: 16),
                 Text(
                   "We couldn't reach GoYo",
-                  style: GoogleFonts.inter(
-                    fontSize: 18,
-                    fontWeight: FontWeight.w700,
-                    color: GoYo.ink,
-                  ),
+                  style: GoYoType.heading,
                 ),
                 const SizedBox(height: 6),
                 Text(
@@ -534,12 +530,7 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
               Text(
                 userName,
                 overflow: TextOverflow.ellipsis,
-                style: GoogleFonts.inter(
-                  fontSize: 26,
-                  fontWeight: FontWeight.w800,
-                  color: GoYo.ink,
-                  letterSpacing: -0.5,
-                ),
+                style: GoYoType.display,
               ),
             ],
           ),
@@ -575,7 +566,7 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
                           horizontal: 4.5, vertical: 1.5),
                       decoration: BoxDecoration(
                         color: GoYo.danger,
-                        borderRadius: BorderRadius.circular(10),
+                        borderRadius: BorderRadius.circular(GoYoRadius.chip),
                         border: Border.all(color: GoYo.card, width: 1.5),
                       ),
                       child: Text(
@@ -695,7 +686,7 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
         alignment: align,
         decoration: BoxDecoration(
           color: GoYo.danger.withValues(alpha: 0.12),
-          borderRadius: BorderRadius.circular(14),
+          borderRadius: BorderRadius.circular(GoYoRadius.control),
         ),
         child: Icon(Icons.delete_sweep_rounded, size: 19, color: GoYo.danger),
       );
@@ -747,7 +738,7 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
       backgroundColor: GoYo.card,
       isScrollControlled: true,
       shape: const RoundedRectangleBorder(
-          borderRadius: BorderRadius.vertical(top: Radius.circular(24))),
+          borderRadius: BorderRadius.vertical(top: Radius.circular(GoYoRadius.sheet))),
       // StatefulBuilder because a modal sheet does not rebuild when the page
       // behind it calls setState — without it, swiping a notification away
       // would delete the row and leave it on screen.
@@ -765,10 +756,7 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
                       size: 20, color: GoYo.tealDark),
                   const SizedBox(width: 8),
                   Text('Notifications',
-                      style: GoogleFonts.inter(
-                          fontSize: 17,
-                          fontWeight: FontWeight.w800,
-                          color: GoYo.ink)),
+                      style: GoYoType.heading),
                   const Spacer(),
                   if (hasAny)
                     TextButton(
@@ -839,7 +827,7 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
                           padding: const EdgeInsets.all(12),
                           decoration: BoxDecoration(
                             color: GoYo.teal.withValues(alpha: 0.1),
-                            borderRadius: BorderRadius.circular(14),
+                            borderRadius: BorderRadius.circular(GoYoRadius.control),
                             border: Border.all(
                                 color:
                                     GoYo.teal.withValues(alpha: 0.45)),
@@ -914,7 +902,7 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
                             color: pinned
                                 ? GoYo.amber.withValues(alpha: 0.10)
                                 : GoYo.bg,
-                            borderRadius: BorderRadius.circular(14),
+                            borderRadius: BorderRadius.circular(GoYoRadius.control),
                             border: Border.all(
                                 color: pinned
                                     ? GoYo.amber.withValues(alpha: 0.5)
@@ -1000,7 +988,7 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
         padding: const EdgeInsets.symmetric(horizontal: 18, vertical: 15),
         decoration: BoxDecoration(
           color: GoYo.card,
-          borderRadius: BorderRadius.circular(14),
+          borderRadius: BorderRadius.circular(GoYoRadius.control),
           border: Border.all(color: GoYo.line),
           boxShadow: GoYo.softShadow,
         ),
@@ -1037,12 +1025,7 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
           const SizedBox(width: 10),
           Text(
             title,
-            style: GoogleFonts.inter(
-              fontSize: 18,
-              fontWeight: FontWeight.w800,
-              color: GoYo.ink,
-              letterSpacing: -0.3,
-            ),
+            style: GoYoType.heading,
           ),
         ],
       ),
@@ -1092,7 +1075,7 @@ class _HeroBanner extends StatelessWidget {
     return GestureDetector(
       onTap: onExplore,
       child: ClipRRect(
-        borderRadius: BorderRadius.circular(20),
+        borderRadius: BorderRadius.circular(GoYoRadius.card),
         child: Stack(
           children: [
             Image.network(
@@ -1130,13 +1113,7 @@ class _HeroBanner extends StatelessWidget {
                     title,
                     maxLines: 2,
                     overflow: TextOverflow.ellipsis,
-                    style: GoogleFonts.inter(
-                      fontSize: 21,
-                      fontWeight: FontWeight.w800,
-                      color: Colors.white,
-                      letterSpacing: -0.3,
-                      height: 1.15,
-                    ),
+                    style: GoYoType.title.copyWith(color: Colors.white),
                   ),
                   if (subtitle.isNotEmpty) ...[
                     const SizedBox(height: 5),
@@ -1156,7 +1133,7 @@ class _HeroBanner extends StatelessWidget {
                     padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 8),
                     decoration: BoxDecoration(
                       color: GoYo.teal,
-                      borderRadius: BorderRadius.circular(30),
+                      borderRadius: BorderRadius.circular(GoYoRadius.pill),
                     ),
                     child: Row(
                       mainAxisSize: MainAxisSize.min,
@@ -1223,7 +1200,7 @@ class _CategoryChips extends StatelessWidget {
               padding: const EdgeInsets.symmetric(horizontal: 16),
               decoration: BoxDecoration(
                 color: GoYo.card,
-                borderRadius: BorderRadius.circular(30),
+                borderRadius: BorderRadius.circular(GoYoRadius.pill),
                 border: Border.all(color: GoYo.line),
                 boxShadow: GoYo.softShadow,
               ),
@@ -1277,7 +1254,7 @@ class _HighlightsCarouselState extends State<_HighlightsCarousel> {
         padding: const EdgeInsets.all(24),
         decoration: BoxDecoration(
           color: GoYo.card,
-          borderRadius: BorderRadius.circular(20),
+          borderRadius: BorderRadius.circular(GoYoRadius.card),
           border: Border.all(color: GoYo.line),
         ),
         child: Center(
@@ -1308,7 +1285,7 @@ class _HighlightsCarouselState extends State<_HighlightsCarousel> {
               onTap: () =>
                   widget.onTap?.call(Map<String, dynamic>.from(hl as Map)),
               child: ClipRRect(
-              borderRadius: BorderRadius.circular(20),
+              borderRadius: BorderRadius.circular(GoYoRadius.card),
               child: Stack(
                 fit: StackFit.expand,
                 children: [
@@ -1345,11 +1322,7 @@ class _HighlightsCarouselState extends State<_HighlightsCarousel> {
                             hl['title'] ?? '',
                             maxLines: 1,
                             overflow: TextOverflow.ellipsis,
-                            style: GoogleFonts.inter(
-                              fontSize: 16,
-                              fontWeight: FontWeight.w700,
-                              color: Colors.white,
-                            ),
+                            style: GoYoType.heading.copyWith(color: Colors.white),
                           ),
                         ),
                       ],
@@ -1367,7 +1340,7 @@ class _HighlightsCarouselState extends State<_HighlightsCarousel> {
           children: List.generate(widget.highlights.length, (index) {
             final active = index == _current;
             return AnimatedContainer(
-              duration: const Duration(milliseconds: 250),
+              duration: GoYoMotion.quick,
               margin: const EdgeInsets.symmetric(horizontal: 3),
               width: active ? 20 : 7,
               height: 7,
@@ -1443,7 +1416,7 @@ class _UpcomingTripCard extends StatelessWidget {
         padding: const EdgeInsets.all(18),
         decoration: BoxDecoration(
           color: GoYo.card,
-          borderRadius: BorderRadius.circular(20),
+          borderRadius: BorderRadius.circular(GoYoRadius.card),
           border: Border.all(color: GoYo.line),
           boxShadow: GoYo.softShadow,
         ),
@@ -1456,7 +1429,7 @@ class _UpcomingTripCard extends StatelessWidget {
                   height: 44,
                   decoration: BoxDecoration(
                     color: GoYo.teal.withValues(alpha: 0.15),
-                    borderRadius: BorderRadius.circular(14),
+                    borderRadius: BorderRadius.circular(GoYoRadius.control),
                   ),
                   child: const Icon(Icons.route_rounded,
                       color: GoYo.tealDark, size: 23),
@@ -1470,11 +1443,7 @@ class _UpcomingTripCard extends StatelessWidget {
                         destination,
                         maxLines: 1,
                         overflow: TextOverflow.ellipsis,
-                        style: GoogleFonts.inter(
-                          fontSize: 16,
-                          fontWeight: FontWeight.w800,
-                          color: GoYo.ink,
-                        ),
+                        style: GoYoType.heading,
                       ),
                       const SizedBox(height: 3),
                       Text(
@@ -1499,7 +1468,7 @@ class _UpcomingTripCard extends StatelessWidget {
                     color: (started || startsToday)
                         ? GoYo.amber.withValues(alpha: 0.18)
                         : GoYo.teal.withValues(alpha: 0.18),
-                    borderRadius: BorderRadius.circular(20),
+                    borderRadius: BorderRadius.circular(GoYoRadius.card),
                   ),
                   child: Text(
                     startsToday
@@ -1577,7 +1546,7 @@ class _PlanTripCard extends StatelessWidget {
         padding: const EdgeInsets.all(18),
         decoration: BoxDecoration(
           color: GoYo.card,
-          borderRadius: BorderRadius.circular(20),
+          borderRadius: BorderRadius.circular(GoYoRadius.card),
           border: Border.all(color: GoYo.line),
           boxShadow: GoYo.softShadow,
         ),
@@ -1588,7 +1557,7 @@ class _PlanTripCard extends StatelessWidget {
               height: 44,
               decoration: BoxDecoration(
                 color: GoYo.teal.withValues(alpha: 0.15),
-                borderRadius: BorderRadius.circular(14),
+                borderRadius: BorderRadius.circular(GoYoRadius.control),
               ),
               child: const Icon(Icons.add_location_alt_rounded,
                   color: GoYo.tealDark, size: 23),
@@ -1723,7 +1692,7 @@ class _DestinationCard extends StatelessWidget {
         width: 165,
         decoration: BoxDecoration(
           color: GoYo.card,
-          borderRadius: BorderRadius.circular(20),
+          borderRadius: BorderRadius.circular(GoYoRadius.card),
           border: Border.all(color: GoYo.line),
           boxShadow: GoYo.softShadow,
         ),
@@ -1733,7 +1702,7 @@ class _DestinationCard extends StatelessWidget {
             Stack(
               children: [
                 ClipRRect(
-                  borderRadius: const BorderRadius.vertical(top: Radius.circular(20)),
+                  borderRadius: const BorderRadius.vertical(top: Radius.circular(GoYoRadius.card)),
                   child: Image.network(
                     imageUrl,
                     height: 120,
@@ -1754,7 +1723,7 @@ class _DestinationCard extends StatelessWidget {
                         const EdgeInsets.symmetric(horizontal: 9, vertical: 5),
                     decoration: BoxDecoration(
                       color: GoYo.navy.withValues(alpha: 0.82),
-                      borderRadius: BorderRadius.circular(20),
+                      borderRadius: BorderRadius.circular(GoYoRadius.card),
                     ),
                     child: Row(
                       mainAxisSize: MainAxisSize.min,
@@ -1811,7 +1780,7 @@ class _DestinationCard extends StatelessWidget {
                       padding: const EdgeInsets.symmetric(vertical: 9),
                       decoration: BoxDecoration(
                         color: GoYo.teal,
-                        borderRadius: BorderRadius.circular(10),
+                        borderRadius: BorderRadius.circular(GoYoRadius.chip),
                       ),
                       child: Center(
                         child: Text(

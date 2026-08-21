@@ -217,7 +217,7 @@ class _SignupFlowPageState extends State<SignupFlowPage> {
         behavior: SnackBarBehavior.floating,
         backgroundColor: GoYo.navy,
         shape:
-            RoundedRectangleBorder(borderRadius: BorderRadius.circular(10)),
+            RoundedRectangleBorder(borderRadius: BorderRadius.circular(GoYoRadius.chip)),
         margin: const EdgeInsets.fromLTRB(20, 0, 20, 20),
       ),
     );
@@ -241,7 +241,7 @@ class _SignupFlowPageState extends State<SignupFlowPage> {
                 child: SingleChildScrollView(
                   padding: const EdgeInsets.fromLTRB(24, 8, 24, 24),
                   child: AnimatedSwitcher(
-                    duration: const Duration(milliseconds: 220),
+                    duration: GoYoMotion.quick,
                     switchInCurve: Curves.easeOut,
                     transitionBuilder: (child, animation) => FadeTransition(
                       opacity: animation,
@@ -312,7 +312,7 @@ class _SignupFlowPageState extends State<SignupFlowPage> {
               children: List.generate(_stepCount, (i) {
                 return Expanded(
                   child: AnimatedContainer(
-                    duration: const Duration(milliseconds: 260),
+                    duration: GoYoMotion.quick,
                     height: 5,
                     margin: EdgeInsets.only(right: i == _stepCount - 1 ? 0 : 6),
                     decoration: BoxDecoration(
@@ -360,20 +360,14 @@ class _SignupFlowPageState extends State<SignupFlowPage> {
                 GoYo.tealDark.withValues(alpha: 0.16),
               ],
             ),
-            borderRadius: BorderRadius.circular(20),
+            borderRadius: BorderRadius.circular(GoYoRadius.card),
           ),
           child: Icon(icon, color: GoYo.tealDark, size: 27),
         ),
         const SizedBox(height: 18),
         Text(
           title,
-          style: GoogleFonts.inter(
-            fontSize: 25,
-            fontWeight: FontWeight.w800,
-            color: GoYo.ink,
-            letterSpacing: -0.7,
-            height: 1.15,
-          ),
+          style: GoYoType.display,
         ),
         const SizedBox(height: 8),
         Text(
@@ -421,7 +415,7 @@ class _SignupFlowPageState extends State<SignupFlowPage> {
           padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 13),
           decoration: BoxDecoration(
             color: GoYo.tealDark.withValues(alpha: 0.08),
-            borderRadius: BorderRadius.circular(14),
+            borderRadius: BorderRadius.circular(GoYoRadius.control),
           ),
           child: Row(
             children: [
@@ -497,7 +491,7 @@ class _SignupFlowPageState extends State<SignupFlowPage> {
             padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 18),
             decoration: BoxDecoration(
               color: GoYo.card,
-              borderRadius: BorderRadius.circular(14),
+              borderRadius: BorderRadius.circular(GoYoRadius.control),
               border: Border.all(
                 color: dob == null ? GoYo.line : GoYo.tealDark,
                 width: dob == null ? 1.4 : 1.8,
@@ -619,13 +613,13 @@ class _SignupFlowPageState extends State<SignupFlowPage> {
       child: GestureDetector(
         onTap: () => setState(() => _gender = value),
         child: AnimatedContainer(
-          duration: const Duration(milliseconds: 160),
+          duration: GoYoMotion.quick,
           padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 17),
           decoration: BoxDecoration(
             color: selected
                 ? GoYo.tealDark.withValues(alpha: 0.10)
                 : GoYo.card,
-            borderRadius: BorderRadius.circular(14),
+            borderRadius: BorderRadius.circular(GoYoRadius.control),
             border: Border.all(
               color: selected ? GoYo.tealDark : GoYo.line,
               width: selected ? 1.8 : 1.4,
@@ -721,12 +715,12 @@ class _SignupFlowPageState extends State<SignupFlowPage> {
               child: Padding(
                 padding: EdgeInsets.only(right: i == 5 ? 0 : 8),
                 child: AnimatedContainer(
-                  duration: const Duration(milliseconds: 140),
+                  duration: GoYoMotion.quick,
                   height: 58,
                   alignment: Alignment.center,
                   decoration: BoxDecoration(
                     color: GoYo.card,
-                    borderRadius: BorderRadius.circular(14),
+                    borderRadius: BorderRadius.circular(GoYoRadius.control),
                     border: Border.all(
                       color: _codeRejected
                           ? GoYo.danger
@@ -737,11 +731,7 @@ class _SignupFlowPageState extends State<SignupFlowPage> {
                   ),
                   child: Text(
                     filled ? digits[i] : '',
-                    style: GoogleFonts.inter(
-                      fontSize: 23,
-                      fontWeight: FontWeight.w800,
-                      color: GoYo.ink,
-                    ),
+                    style: GoYoType.title,
                   ),
                 ),
               ),
@@ -790,7 +780,7 @@ class _SignupFlowPageState extends State<SignupFlowPage> {
       padding: const EdgeInsets.symmetric(horizontal: 14),
       decoration: BoxDecoration(
         color: GoYo.card,
-        borderRadius: BorderRadius.circular(14),
+        borderRadius: BorderRadius.circular(GoYoRadius.control),
         border: Border.all(color: GoYo.line, width: 1.4),
         boxShadow: GoYo.softShadow,
       ),
@@ -841,13 +831,13 @@ class _SignupFlowPageState extends State<SignupFlowPage> {
               child: Padding(
                 padding: const EdgeInsets.only(right: 11, bottom: 10, top: 1),
                 child: AnimatedContainer(
-                  duration: const Duration(milliseconds: 140),
+                  duration: GoYoMotion.quick,
                   width: 22,
                   height: 22,
                   decoration: BoxDecoration(
                     color:
                         _acceptedLegal ? GoYo.tealDark : Colors.transparent,
-                    borderRadius: BorderRadius.circular(10),
+                    borderRadius: BorderRadius.circular(GoYoRadius.chip),
                     border: Border.all(
                       color: _acceptedLegal ? GoYo.tealDark : GoYo.line,
                       width: 1.8,
@@ -935,7 +925,7 @@ class _SignupFlowPageState extends State<SignupFlowPage> {
               padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 10),
               decoration: BoxDecoration(
                 color: GoYo.dangerTint,
-                borderRadius: BorderRadius.circular(10),
+                borderRadius: BorderRadius.circular(GoYoRadius.chip),
               ),
               child: Row(
                 children: [
@@ -967,7 +957,7 @@ class _SignupFlowPageState extends State<SignupFlowPage> {
               disabledForegroundColor: GoYo.textMuted,
               padding: const EdgeInsets.symmetric(vertical: 16),
               shape: RoundedRectangleBorder(
-                  borderRadius: BorderRadius.circular(14)),
+                  borderRadius: BorderRadius.circular(GoYoRadius.control)),
             ),
             child: _busy
                 ? const SizedBox(

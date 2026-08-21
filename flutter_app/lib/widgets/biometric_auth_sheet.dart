@@ -214,7 +214,7 @@ class _BiometricAuthSheetState extends State<BiometricAuthSheet>
       padding: const EdgeInsets.symmetric(horizontal: 24.0, vertical: 32.0),
       decoration: BoxDecoration(
         color: GoYo.card,
-        borderRadius: const BorderRadius.vertical(top: Radius.circular(24.0)),
+        borderRadius: const BorderRadius.vertical(top: Radius.circular(GoYoRadius.sheet)),
         boxShadow: const [
           BoxShadow(color: Colors.black12, blurRadius: 20.0, spreadRadius: 5.0),
         ],
@@ -230,7 +230,7 @@ class _BiometricAuthSheetState extends State<BiometricAuthSheet>
               height: 4,
               decoration: BoxDecoration(
                 color: GoYo.line,
-                borderRadius: BorderRadius.circular(10),
+                borderRadius: BorderRadius.circular(GoYoRadius.chip),
               ),
             ),
           ),

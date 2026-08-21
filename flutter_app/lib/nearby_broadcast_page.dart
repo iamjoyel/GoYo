@@ -31,7 +31,7 @@ class _NearbyBroadcastPageState extends State<NearbyBroadcastPage> {
     WidgetsBinding.instance.addPostFrameCallback((_) {
       if (_scroll.hasClients) {
         _scroll.animateTo(_scroll.position.maxScrollExtent,
-            duration: const Duration(milliseconds: 200), curve: Curves.easeOut);
+            duration: GoYoMotion.quick, curve: Curves.easeOut);
       }
     });
   }
@@ -124,7 +124,7 @@ class _NearbyBroadcastPageState extends State<NearbyBroadcastPage> {
                                   MediaQuery.of(context).size.width * 0.75),
                           decoration: BoxDecoration(
                             color: m.mine ? GoYo.teal : GoYo.card,
-                            borderRadius: BorderRadius.circular(14),
+                            borderRadius: BorderRadius.circular(GoYoRadius.control),
                             border: m.mine ? null : Border.all(color: GoYo.line),
                           ),
                           child: Column(
@@ -173,7 +173,7 @@ class _NearbyBroadcastPageState extends State<NearbyBroadcastPage> {
                         filled: true,
                         fillColor: GoYo.card,
                         border: OutlineInputBorder(
-                          borderRadius: BorderRadius.circular(20),
+                          borderRadius: BorderRadius.circular(GoYoRadius.card),
                           borderSide: BorderSide.none,
                         ),
                         contentPadding: const EdgeInsets.symmetric(

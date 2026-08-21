@@ -94,7 +94,7 @@ class _NearbyMeshPageState extends State<NearbyMeshPage> {
             padding: const EdgeInsets.all(14),
             decoration: BoxDecoration(
               color: GoYo.teal.withValues(alpha: 0.1),
-              borderRadius: BorderRadius.circular(14),
+              borderRadius: BorderRadius.circular(GoYoRadius.control),
               border: Border.all(color: GoYo.teal.withValues(alpha: 0.3)),
             ),
             child: Row(
@@ -128,7 +128,7 @@ class _NearbyMeshPageState extends State<NearbyMeshPage> {
               filled: true,
               fillColor: GoYo.card,
               border: OutlineInputBorder(
-                borderRadius: BorderRadius.circular(10),
+                borderRadius: BorderRadius.circular(GoYoRadius.chip),
                 borderSide: BorderSide.none,
               ),
               contentPadding:
@@ -144,7 +144,7 @@ class _NearbyMeshPageState extends State<NearbyMeshPage> {
               padding: const EdgeInsets.all(14),
               decoration: BoxDecoration(
                 color: GoYo.card,
-                borderRadius: BorderRadius.circular(14),
+                borderRadius: BorderRadius.circular(GoYoRadius.control),
                 border: Border.all(color: GoYo.line),
               ),
               child: Column(
@@ -224,7 +224,7 @@ class _NearbyMeshPageState extends State<NearbyMeshPage> {
                               horizontal: 10, vertical: 5),
                           decoration: BoxDecoration(
                             color: GoYo.amber.withValues(alpha: 0.15),
-                            borderRadius: BorderRadius.circular(20),
+                            borderRadius: BorderRadius.circular(GoYoRadius.card),
                           ),
                           child: Row(
                             mainAxisSize: MainAxisSize.min,
@@ -259,7 +259,7 @@ class _NearbyMeshPageState extends State<NearbyMeshPage> {
               padding: const EdgeInsets.all(14),
               decoration: BoxDecoration(
                 color: GoYo.card,
-                borderRadius: BorderRadius.circular(14),
+                borderRadius: BorderRadius.circular(GoYoRadius.control),
                 border: Border.all(color: GoYo.line),
               ),
               child: Row(
@@ -309,7 +309,7 @@ class _NearbyMeshPageState extends State<NearbyMeshPage> {
                         padding: const EdgeInsets.all(12),
                         decoration: BoxDecoration(
                           color: GoYo.card,
-                          borderRadius: BorderRadius.circular(14),
+                          borderRadius: BorderRadius.circular(GoYoRadius.control),
                           border: Border.all(color: GoYo.line),
                         ),
                         child: Row(
@@ -372,7 +372,7 @@ class _NearbyMeshPageState extends State<NearbyMeshPage> {
                         padding: const EdgeInsets.all(12),
                         decoration: BoxDecoration(
                           color: GoYo.card,
-                          borderRadius: BorderRadius.circular(14),
+                          borderRadius: BorderRadius.circular(GoYoRadius.control),
                           border: Border.all(
                               color: GoYo.teal.withValues(alpha: 0.4)),
                         ),
@@ -437,7 +437,7 @@ class _NearbyMeshPageState extends State<NearbyMeshPage> {
                         padding: const EdgeInsets.all(12),
                         decoration: BoxDecoration(
                           color: GoYo.card,
-                          borderRadius: BorderRadius.circular(14),
+                          borderRadius: BorderRadius.circular(GoYoRadius.control),
                           border: Border.all(color: GoYo.line),
                         ),
                         child: Row(
@@ -508,7 +508,7 @@ class _NearbyMeshPageState extends State<NearbyMeshPage> {
                         padding: const EdgeInsets.all(12),
                         decoration: BoxDecoration(
                           color: GoYo.card,
-                          borderRadius: BorderRadius.circular(14),
+                          borderRadius: BorderRadius.circular(GoYoRadius.control),
                           border: Border.all(color: GoYo.line),
                         ),
                         child: Row(
@@ -615,7 +615,7 @@ class _NearbyMeshPageState extends State<NearbyMeshPage> {
                       padding: const EdgeInsets.all(10),
                       decoration: BoxDecoration(
                         color: GoYo.card,
-                        borderRadius: BorderRadius.circular(10),
+                        borderRadius: BorderRadius.circular(GoYoRadius.chip),
                         border: Border.all(color: GoYo.line),
                       ),
                       child: Text(lines.reversed.take(40).join('\n'),

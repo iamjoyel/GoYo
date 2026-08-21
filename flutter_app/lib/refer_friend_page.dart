@@ -2,7 +2,6 @@ import 'dart:convert';
 
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
-import 'package:google_fonts/google_fonts.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 
 import 'api_config.dart';
@@ -89,7 +88,7 @@ class _ReferFriendPageState extends State<ReferFriendPage> {
                     height: 42,
                     decoration: BoxDecoration(
                       color: GoYo.card,
-                      borderRadius: BorderRadius.circular(14),
+                      borderRadius: BorderRadius.circular(GoYoRadius.control),
                       border: Border.all(color: GoYo.line),
                     ),
                     child:
@@ -99,12 +98,7 @@ class _ReferFriendPageState extends State<ReferFriendPage> {
                 const SizedBox(width: 14),
                 Text(
                   'Refer a friend',
-                  style: GoogleFonts.inter(
-                    fontSize: 22,
-                    fontWeight: FontWeight.w800,
-                    color: GoYo.ink,
-                    letterSpacing: -0.4,
-                  ),
+                  style: GoYoType.title,
                 ),
               ],
             ),
@@ -120,7 +114,7 @@ class _ReferFriendPageState extends State<ReferFriendPage> {
                 padding: const EdgeInsets.all(20),
                 decoration: BoxDecoration(
                   color: GoYo.card,
-                  borderRadius: BorderRadius.circular(20),
+                  borderRadius: BorderRadius.circular(GoYoRadius.card),
                   border: Border.all(color: GoYo.line),
                 ),
                 child: Text(
@@ -141,7 +135,7 @@ class _ReferFriendPageState extends State<ReferFriendPage> {
                       GoYo.tealDark.withValues(alpha: 0.10),
                     ],
                   ),
-                  borderRadius: BorderRadius.circular(20),
+                  borderRadius: BorderRadius.circular(GoYoRadius.card),
                   border: Border.all(color: GoYo.teal.withValues(alpha: 0.4)),
                 ),
                 child: Column(
@@ -151,11 +145,7 @@ class _ReferFriendPageState extends State<ReferFriendPage> {
                     const SizedBox(height: 10),
                     Text(
                       'Invite friends, earn rewards',
-                      style: GoogleFonts.inter(
-                        fontSize: 18,
-                        fontWeight: FontWeight.w800,
-                        color: GoYo.ink,
-                      ),
+                      style: GoYoType.heading,
                     ),
                     const SizedBox(height: 6),
                     Text(
@@ -174,7 +164,7 @@ class _ReferFriendPageState extends State<ReferFriendPage> {
                 padding: const EdgeInsets.all(18),
                 decoration: BoxDecoration(
                   color: GoYo.card,
-                  borderRadius: BorderRadius.circular(20),
+                  borderRadius: BorderRadius.circular(GoYoRadius.card),
                   border: Border.all(color: GoYo.line),
                   boxShadow: GoYo.softShadow,
                 ),
@@ -193,12 +183,7 @@ class _ReferFriendPageState extends State<ReferFriendPage> {
                         Expanded(
                           child: Text(
                             _code,
-                            style: GoogleFonts.inter(
-                              fontSize: 26,
-                              fontWeight: FontWeight.w900,
-                              letterSpacing: 2,
-                              color: GoYo.tealDark,
-                            ),
+                            style: GoYoType.display.copyWith(color: GoYo.tealDark),
                           ),
                         ),
                         FilledButton.icon(
@@ -210,7 +195,7 @@ class _ReferFriendPageState extends State<ReferFriendPage> {
                             padding: const EdgeInsets.symmetric(
                                 horizontal: 14, vertical: 10),
                             shape: RoundedRectangleBorder(
-                                borderRadius: BorderRadius.circular(10)),
+                                borderRadius: BorderRadius.circular(GoYoRadius.chip)),
                           ),
                           icon: const Icon(Icons.copy_rounded, size: 16),
                           label: const Text('Copy',
@@ -253,7 +238,7 @@ class _ReferFriendPageState extends State<ReferFriendPage> {
                 padding: const EdgeInsets.all(18),
                 decoration: BoxDecoration(
                   color: GoYo.card,
-                  borderRadius: BorderRadius.circular(20),
+                  borderRadius: BorderRadius.circular(GoYoRadius.card),
                   border: Border.all(color: GoYo.line),
                 ),
                 child: Column(

@@ -1,5 +1,4 @@
 import 'package:flutter/material.dart';
-import 'package:google_fonts/google_fonts.dart';
 import 'app_theme.dart';
 import 'blocked_travellers_page.dart';
 import 'placeholder_page.dart';
@@ -58,7 +57,7 @@ class _AccountSettingsPageState extends State<AccountSettingsPage> {
                     height: 42,
                     decoration: BoxDecoration(
                       color: GoYo.card,
-                      borderRadius: BorderRadius.circular(14),
+                      borderRadius: BorderRadius.circular(GoYoRadius.control),
                       border: Border.all(color: GoYo.line),
                     ),
                     child: Icon(Icons.arrow_back_rounded,
@@ -68,12 +67,7 @@ class _AccountSettingsPageState extends State<AccountSettingsPage> {
                 const SizedBox(width: 14),
                 Text(
                   'Account settings',
-                  style: GoogleFonts.inter(
-                    fontSize: 22,
-                    fontWeight: FontWeight.w800,
-                    color: GoYo.ink,
-                    letterSpacing: -0.4,
-                  ),
+                  style: GoYoType.title,
                 ),
               ],
             ),
@@ -81,7 +75,7 @@ class _AccountSettingsPageState extends State<AccountSettingsPage> {
             Container(
               decoration: BoxDecoration(
                 color: GoYo.card,
-                borderRadius: BorderRadius.circular(20),
+                borderRadius: BorderRadius.circular(GoYoRadius.card),
                 border: Border.all(color: GoYo.line),
                 boxShadow: GoYo.softShadow,
               ),
@@ -174,7 +168,7 @@ class _AccountSettingsPageState extends State<AccountSettingsPage> {
             height: 38,
             decoration: BoxDecoration(
               color: GoYo.teal.withValues(alpha: 0.13),
-              borderRadius: BorderRadius.circular(10),
+              borderRadius: BorderRadius.circular(GoYoRadius.chip),
             ),
             child: Icon(icon, size: 19, color: GoYo.tealDark),
           ),
@@ -222,7 +216,7 @@ class _AccountSettingsPageState extends State<AccountSettingsPage> {
           ),
         );
       },
-      borderRadius: BorderRadius.circular(20),
+      borderRadius: BorderRadius.circular(GoYoRadius.card),
       child: Padding(
         padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 12),
         child: Row(
@@ -232,7 +226,7 @@ class _AccountSettingsPageState extends State<AccountSettingsPage> {
               height: 38,
               decoration: BoxDecoration(
                 color: GoYo.teal.withValues(alpha: 0.13),
-                borderRadius: BorderRadius.circular(10),
+                borderRadius: BorderRadius.circular(GoYoRadius.chip),
               ),
               child: Icon(icon, size: 19, color: GoYo.tealDark),
             ),

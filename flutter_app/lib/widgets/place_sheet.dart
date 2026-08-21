@@ -318,7 +318,7 @@ void showPlaceSheet(
           builder: (ctx, sheetScrollController) => Container(
           decoration: BoxDecoration(
             color: GoYo.card,
-            borderRadius: const BorderRadius.vertical(top: Radius.circular(26)),
+            borderRadius: const BorderRadius.vertical(top: Radius.circular(GoYoRadius.sheet)),
             border: Border.all(
               color: isCompleted
                   ? GoYo.teal.withValues(alpha: 0.6)
@@ -348,7 +348,7 @@ void showPlaceSheet(
                 Stack(
                   children: [
                     ClipRRect(
-                      borderRadius: BorderRadius.circular(20),
+                      borderRadius: BorderRadius.circular(GoYoRadius.card),
                       child: AspectRatio(
                         aspectRatio: 1.5,
                         child: Stack(
@@ -426,7 +426,7 @@ void showPlaceSheet(
                                       ),
                                       decoration: BoxDecoration(
                                         color: GoYo.amber,
-                                        borderRadius: BorderRadius.circular(10),
+                                        borderRadius: BorderRadius.circular(GoYoRadius.chip),
                                       ),
                                       child: const Row(
                                         mainAxisSize: MainAxisSize.min,
@@ -459,7 +459,7 @@ void showPlaceSheet(
                                       color: place.isPaid
                                           ? GoYo.amber
                                           : const Color(0xFF16A34A),
-                                      borderRadius: BorderRadius.circular(10),
+                                      borderRadius: BorderRadius.circular(GoYoRadius.chip),
                                     ),
                                     child: Row(
                                       mainAxisSize: MainAxisSize.min,
@@ -526,7 +526,7 @@ void showPlaceSheet(
                                     const Color(0xFF5636D6),
                                   ],
                           ),
-                          borderRadius: BorderRadius.circular(20),
+                          borderRadius: BorderRadius.circular(GoYoRadius.card),
                           boxShadow: [
                             BoxShadow(
                               color: Colors.black.withValues(alpha: 0.3),
@@ -615,7 +615,7 @@ void showPlaceSheet(
                             ),
                             decoration: BoxDecoration(
                               color: GoYo.teal.withValues(alpha: 0.13),
-                              borderRadius: BorderRadius.circular(20),
+                              borderRadius: BorderRadius.circular(GoYoRadius.card),
                             ),
                             child: Text(
                               c.name,
@@ -637,11 +637,7 @@ void showPlaceSheet(
                   children: [
                     Text(
                       avgRating.toStringAsFixed(1),
-                      style: GoogleFonts.inter(
-                        fontSize: 18,
-                        fontWeight: FontWeight.w800,
-                        color: GoYo.ink,
-                      ),
+                      style: GoYoType.heading,
                     ),
                     const SizedBox(width: 8),
                     ...List.generate(5, (index) {
@@ -800,7 +796,7 @@ void showPlaceSheet(
                     padding: const EdgeInsets.all(14),
                     decoration: BoxDecoration(
                       color: GoYo.teal.withValues(alpha: 0.1),
-                      borderRadius: BorderRadius.circular(14),
+                      borderRadius: BorderRadius.circular(GoYoRadius.control),
                       border: Border.all(
                         color: GoYo.teal.withValues(alpha: 0.35),
                       ),
@@ -890,7 +886,7 @@ void showPlaceSheet(
                                     color: GoYo.teal.withValues(alpha: 0.6),
                                   ),
                                   shape: RoundedRectangleBorder(
-                                    borderRadius: BorderRadius.circular(10),
+                                    borderRadius: BorderRadius.circular(GoYoRadius.chip),
                                   ),
                                 ),
                                 icon: const Icon(
@@ -916,7 +912,7 @@ void showPlaceSheet(
                                     color: GoYo.teal.withValues(alpha: 0.6),
                                   ),
                                   shape: RoundedRectangleBorder(
-                                    borderRadius: BorderRadius.circular(10),
+                                    borderRadius: BorderRadius.circular(GoYoRadius.chip),
                                   ),
                                 ),
                                 icon: const Icon(Icons.share_rounded, size: 17),
@@ -979,7 +975,7 @@ void showPlaceSheet(
                       itemCount: photos.length,
                       separatorBuilder: (_, _) => const SizedBox(width: 8),
                       itemBuilder: (_, i) => ClipRRect(
-                        borderRadius: BorderRadius.circular(10),
+                        borderRadius: BorderRadius.circular(GoYoRadius.chip),
                         child: Image.network(
                           '${ApiConfig.baseUrl}${photos[i]['image_url']}',
                           width: 86,
@@ -1052,7 +1048,7 @@ class _DescriptionState extends State<_Description> {
           mainAxisSize: MainAxisSize.min,
           children: [
             AnimatedSize(
-              duration: const Duration(milliseconds: 220),
+              duration: GoYoMotion.quick,
               curve: Curves.easeOutCubic,
               alignment: Alignment.topCenter,
               child: Text(
@@ -1086,7 +1082,7 @@ class _DescriptionState extends State<_Description> {
                       const SizedBox(width: 2),
                       AnimatedRotation(
                         turns: _expanded ? 0.5 : 0,
-                        duration: const Duration(milliseconds: 220),
+                        duration: GoYoMotion.quick,
                         child: Icon(Icons.keyboard_arrow_down_rounded,
                             size: 18, color: GoYo.tealDark),
                       ),

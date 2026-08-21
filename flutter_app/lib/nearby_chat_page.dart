@@ -2,6 +2,7 @@ import 'package:flutter/material.dart';
 
 import 'app_theme.dart';
 import 'services/mesh_service.dart';
+import 'widgets/action_popover.dart';
 import 'widgets/mesh_moderation_sheet.dart';
 
 /// A 1:1 offline nearby chat (end-to-end encrypted) — works for both a direct
@@ -18,6 +19,10 @@ class _NearbyChatPageState extends State<NearbyChatPage> {
   final _input = TextEditingController();
   final _scroll = ScrollController();
 
+  /// Anchors the overflow menu to its button, so the card unfolds out of the
+  /// control that summoned it.
+  final GlobalKey _moreKey = GlobalKey();
+
   ChatTarget get chat => widget.chat;
 
   void _send() {
@@ -28,7 +33,7 @@ class _NearbyChatPageState extends State<NearbyChatPage> {
     WidgetsBinding.instance.addPostFrameCallback((_) {
       if (_scroll.hasClients) {
         _scroll.animateTo(_scroll.position.maxScrollExtent,
-            duration: const Duration(milliseconds: 200), curve: Curves.easeOut);
+            duration: GoYoMotion.quick, curve: Curves.easeOut);
       }
     });
   }
@@ -101,34 +106,30 @@ class _NearbyChatPageState extends State<NearbyChatPage> {
           ],
         ),
         actions: [
-          PopupMenuButton<String>(
+          IconButton(
+            key: _moreKey,
+            tooltip: 'More',
             icon: Icon(Icons.more_vert_rounded, color: GoYo.ink),
-            color: GoYo.card,
-            onSelected: (v) {
-              if (v == 'report') {
-                _openModeration();
-              } else if (v == 'block') {
-                _blockAndClose();
-              }
-            },
-            itemBuilder: (_) => [
-              PopupMenuItem(
-                value: 'report',
-                child: Row(children: [
-                  Icon(Icons.flag_rounded, size: 18, color: GoYo.danger),
-                  const SizedBox(width: 10),
-                  Text('Report', style: TextStyle(color: GoYo.ink)),
-                ]),
-              ),
-              PopupMenuItem(
-                value: 'block',
-                child: Row(children: [
-                  Icon(Icons.block_rounded, size: 18, color: GoYo.danger),
-                  const SizedBox(width: 10),
-                  Text('Block', style: TextStyle(color: GoYo.ink)),
-                ]),
-              ),
-            ],
+            onPressed: () => ActionPopover.show(
+              context: context,
+              anchorKey: _moreKey,
+              actions: [
+                // Reporting is recoverable and Blocking is not, so only the
+                // second is coloured — marking both would make neither read
+                // as the dangerous one.
+                PopoverAction(
+                  icon: Icons.flag_rounded,
+                  label: 'Report',
+                  onSelected: _openModeration,
+                ),
+                PopoverAction(
+                  icon: Icons.block_rounded,
+                  label: 'Block',
+                  destructive: true,
+                  onSelected: _blockAndClose,
+                ),
+              ],
+            ),
           ),
         ],
       ),
@@ -183,7 +184,7 @@ class _NearbyChatPageState extends State<NearbyChatPage> {
                                   MediaQuery.of(context).size.width * 0.72),
                           decoration: BoxDecoration(
                             color: m.mine ? GoYo.teal : GoYo.card,
-                            borderRadius: BorderRadius.circular(14),
+                            borderRadius: BorderRadius.circular(GoYoRadius.control),
                             border: m.mine ? null : Border.all(color: GoYo.line),
                           ),
                           child: Text(
@@ -220,7 +221,7 @@ class _NearbyChatPageState extends State<NearbyChatPage> {
                         filled: true,
                         fillColor: GoYo.card,
                         border: OutlineInputBorder(
-                          borderRadius: BorderRadius.circular(20),
+                          borderRadius: BorderRadius.circular(GoYoRadius.card),
                           borderSide: BorderSide.none,
                         ),
                         contentPadding: const EdgeInsets.symmetric(

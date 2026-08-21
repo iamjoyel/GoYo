@@ -15,6 +15,7 @@ import 'services/local_itinerary_store.dart';
 import 'itinerary_wizard.dart';
 import 'itinerary_map_page.dart';
 import 'explore_page.dart' show matchesTokenPrefixSearch;
+import 'widgets/action_popover.dart';
 import 'widgets/place_sheet.dart';
 import 'package:url_launcher/url_launcher.dart';
 
@@ -42,6 +43,9 @@ class SavedPage extends StatefulWidget {
 }
 
 class _SavedPageState extends State<SavedPage> {
+  /// Anchors the clear-all confirmation to the button that raises it.
+  final GlobalKey _clearAllKey = GlobalKey();
+
   List<PlaceModel> _savedPlaces = [];
   bool _isLoading = true;
   // The user's star ratings, shown/edited by the shared spot sheet.
@@ -502,7 +506,7 @@ class _SavedPageState extends State<SavedPage> {
       builder: (ctx) => AlertDialog(
         backgroundColor: GoYo.card,
         shape:
-            RoundedRectangleBorder(borderRadius: BorderRadius.circular(20)),
+            RoundedRectangleBorder(borderRadius: BorderRadius.circular(GoYoRadius.card)),
         title: Text('Save itinerary',
             style: TextStyle(
                 fontSize: 17, fontWeight: FontWeight.w800, color: GoYo.ink)),
@@ -520,7 +524,7 @@ class _SavedPageState extends State<SavedPage> {
                 filled: true,
                 fillColor: GoYo.bg,
                 border: OutlineInputBorder(
-                  borderRadius: BorderRadius.circular(10),
+                  borderRadius: BorderRadius.circular(GoYoRadius.chip),
                   borderSide: BorderSide.none,
                 ),
               ),
@@ -588,7 +592,7 @@ class _SavedPageState extends State<SavedPage> {
       backgroundColor: GoYo.card,
       isScrollControlled: true,
       shape: const RoundedRectangleBorder(
-          borderRadius: BorderRadius.vertical(top: Radius.circular(24))),
+          borderRadius: BorderRadius.vertical(top: Radius.circular(GoYoRadius.sheet))),
       builder: (ctx) => StatefulBuilder(
         builder: (ctx, setSheet) => SafeArea(
           child: Padding(
@@ -604,10 +608,7 @@ class _SavedPageState extends State<SavedPage> {
                         size: 20, color: GoYo.amber),
                     const SizedBox(width: 8),
                     Text('Quick build',
-                        style: GoogleFonts.inter(
-                            fontSize: 17,
-                            fontWeight: FontWeight.w800,
-                            color: GoYo.ink)),
+                        style: GoYoType.heading),
                   ],
                 ),
                 const SizedBox(height: 4),
@@ -620,7 +621,7 @@ class _SavedPageState extends State<SavedPage> {
                 Container(
                   decoration: BoxDecoration(
                     color: GoYo.bg,
-                    borderRadius: BorderRadius.circular(14),
+                    borderRadius: BorderRadius.circular(GoYoRadius.control),
                   ),
                   padding: const EdgeInsets.symmetric(horizontal: 12),
                   child: Row(
@@ -662,7 +663,7 @@ class _SavedPageState extends State<SavedPage> {
                     padding: const EdgeInsets.all(13),
                     decoration: BoxDecoration(
                       color: GoYo.teal.withValues(alpha: 0.12),
-                      borderRadius: BorderRadius.circular(14),
+                      borderRadius: BorderRadius.circular(GoYoRadius.control),
                     ),
                     child: Row(
                       children: [
@@ -703,7 +704,7 @@ class _SavedPageState extends State<SavedPage> {
                       disabledBackgroundColor: GoYo.line,
                       disabledForegroundColor: GoYo.textMuted,
                       shape: RoundedRectangleBorder(
-                          borderRadius: BorderRadius.circular(14)),
+                          borderRadius: BorderRadius.circular(GoYoRadius.control)),
                       padding: const EdgeInsets.symmetric(vertical: 13),
                     ),
                     label: const Text('Build my trip in one tap',
@@ -729,7 +730,7 @@ class _SavedPageState extends State<SavedPage> {
       backgroundColor: GoYo.card,
       isScrollControlled: true,
       shape: const RoundedRectangleBorder(
-          borderRadius: BorderRadius.vertical(top: Radius.circular(24))),
+          borderRadius: BorderRadius.vertical(top: Radius.circular(GoYoRadius.sheet))),
       builder: (ctx) => StatefulBuilder(
         builder: (ctx, setSheetState) => SafeArea(
           child: Padding(
@@ -744,17 +745,14 @@ class _SavedPageState extends State<SavedPage> {
                         size: 20, color: GoYo.tealDark),
                     const SizedBox(width: 8),
                     Text('Saved itineraries',
-                        style: GoogleFonts.inter(
-                            fontSize: 17,
-                            fontWeight: FontWeight.w800,
-                            color: GoYo.ink)),
+                        style: GoYoType.heading),
                     const SizedBox(width: 8),
                     Container(
                       padding: const EdgeInsets.symmetric(
                           horizontal: 8, vertical: 3),
                       decoration: BoxDecoration(
                         color: GoYo.bg,
-                        borderRadius: BorderRadius.circular(10),
+                        borderRadius: BorderRadius.circular(GoYoRadius.chip),
                       ),
                       child: Text('offline',
                           style: TextStyle(
@@ -825,7 +823,7 @@ class _SavedPageState extends State<SavedPage> {
                             padding: const EdgeInsets.all(12),
                             decoration: BoxDecoration(
                               color: GoYo.bg,
-                              borderRadius: BorderRadius.circular(14),
+                              borderRadius: BorderRadius.circular(GoYoRadius.control),
                               border: Border.all(
                                   color:
                                       isActive ? GoYo.teal : GoYo.line,
@@ -840,7 +838,7 @@ class _SavedPageState extends State<SavedPage> {
                                     color:
                                         GoYo.teal.withValues(alpha: 0.13),
                                     borderRadius:
-                                        BorderRadius.circular(10),
+                                        BorderRadius.circular(GoYoRadius.chip),
                                   ),
                                   child: const Icon(
                                       Icons.offline_pin_rounded,
@@ -921,7 +919,7 @@ class _SavedPageState extends State<SavedPage> {
         padding: const EdgeInsets.all(14),
         decoration: BoxDecoration(
           color: GoYo.card,
-          borderRadius: BorderRadius.circular(20),
+          borderRadius: BorderRadius.circular(GoYoRadius.card),
           border: Border.all(color: GoYo.line),
           boxShadow: GoYo.softShadow,
         ),
@@ -933,7 +931,7 @@ class _SavedPageState extends State<SavedPage> {
               height: 36,
               decoration: BoxDecoration(
                 color: iconColor.withValues(alpha: 0.13),
-                borderRadius: BorderRadius.circular(10),
+                borderRadius: BorderRadius.circular(GoYoRadius.chip),
               ),
               child: Icon(icon, size: 19, color: iconColor),
             ),
@@ -965,7 +963,7 @@ class _SavedPageState extends State<SavedPage> {
         padding: const EdgeInsets.symmetric(vertical: 11),
         decoration: BoxDecoration(
           color: GoYo.bg,
-          borderRadius: BorderRadius.circular(14),
+          borderRadius: BorderRadius.circular(GoYoRadius.control),
           border: Border.all(color: GoYo.line),
         ),
         child: Row(
@@ -994,7 +992,7 @@ class _SavedPageState extends State<SavedPage> {
           color: highlighted
               ? GoYo.teal.withValues(alpha: 0.15)
               : GoYo.card,
-          borderRadius: BorderRadius.circular(10),
+          borderRadius: BorderRadius.circular(GoYoRadius.chip),
           border:
               Border.all(color: highlighted ? GoYo.tealDark : GoYo.line),
         ),
@@ -1082,7 +1080,7 @@ class _SavedPageState extends State<SavedPage> {
       backgroundColor: GoYo.card,
       isScrollControlled: true,
       shape: const RoundedRectangleBorder(
-          borderRadius: BorderRadius.vertical(top: Radius.circular(24))),
+          borderRadius: BorderRadius.vertical(top: Radius.circular(GoYoRadius.sheet))),
       builder: (ctx) => StatefulBuilder(
         builder: (ctx, setSheetState) {
           Future<void> deleteRecord(int id) async {
@@ -1140,11 +1138,7 @@ class _SavedPageState extends State<SavedPage> {
                       const SizedBox(width: 8),
                       Text(
                         'Itinerary history',
-                        style: GoogleFonts.inter(
-                          fontSize: 17,
-                          fontWeight: FontWeight.w800,
-                          color: GoYo.ink,
-                        ),
+                        style: GoYoType.heading,
                       ),
                       const SizedBox(width: 8),
                       Container(
@@ -1152,7 +1146,7 @@ class _SavedPageState extends State<SavedPage> {
                             horizontal: 8, vertical: 3),
                         decoration: BoxDecoration(
                           color: GoYo.bg,
-                          borderRadius: BorderRadius.circular(10),
+                          borderRadius: BorderRadius.circular(GoYoRadius.chip),
                         ),
                         child: Text(
                           '${records.length}/$maxCount',
@@ -1225,7 +1219,7 @@ class _SavedPageState extends State<SavedPage> {
                               padding: const EdgeInsets.all(12),
                               decoration: BoxDecoration(
                                 color: GoYo.bg,
-                                borderRadius: BorderRadius.circular(14),
+                                borderRadius: BorderRadius.circular(GoYoRadius.control),
                                 border: Border.all(
                                     color:
                                         isActive ? GoYo.teal : GoYo.line,
@@ -1240,7 +1234,7 @@ class _SavedPageState extends State<SavedPage> {
                                       color:
                                           GoYo.teal.withValues(alpha: 0.13),
                                       borderRadius:
-                                          BorderRadius.circular(10),
+                                          BorderRadius.circular(GoYoRadius.chip),
                                     ),
                                     child: const Icon(Icons.route_rounded,
                                         size: 20, color: GoYo.tealDark),
@@ -1479,11 +1473,7 @@ class _SavedPageState extends State<SavedPage> {
             const SizedBox(height: 18),
             Text(
               'No saved spots yet',
-              style: GoogleFonts.inter(
-                fontSize: 18,
-                fontWeight: FontWeight.w800,
-                color: GoYo.ink,
-              ),
+              style: GoYoType.heading,
             ),
             const SizedBox(height: 6),
             Text(
@@ -1498,7 +1488,7 @@ class _SavedPageState extends State<SavedPage> {
                 backgroundColor: GoYo.navy,
                 foregroundColor: Colors.white,
                 shape: RoundedRectangleBorder(
-                    borderRadius: BorderRadius.circular(14)),
+                    borderRadius: BorderRadius.circular(GoYoRadius.control)),
                 padding:
                     const EdgeInsets.symmetric(horizontal: 24, vertical: 13),
               ),
@@ -1551,7 +1541,7 @@ class _SavedPageState extends State<SavedPage> {
       child: Container(
         decoration: BoxDecoration(
           color: GoYo.card,
-          borderRadius: BorderRadius.circular(20),
+          borderRadius: BorderRadius.circular(GoYoRadius.card),
           border: Border.all(color: GoYo.line),
           boxShadow: GoYo.softShadow,
         ),
@@ -1588,7 +1578,7 @@ class _SavedPageState extends State<SavedPage> {
                             horizontal: 7, vertical: 3),
                         decoration: BoxDecoration(
                           color: GoYo.card.withValues(alpha: 0.92),
-                          borderRadius: BorderRadius.circular(20),
+                          borderRadius: BorderRadius.circular(GoYoRadius.card),
                         ),
                         child: Row(
                           mainAxisSize: MainAxisSize.min,
@@ -1674,7 +1664,7 @@ class _SavedPageState extends State<SavedPage> {
                           foregroundColor: GoYo.navy,
                           elevation: 0,
                           shape: RoundedRectangleBorder(
-                              borderRadius: BorderRadius.circular(10)),
+                              borderRadius: BorderRadius.circular(GoYoRadius.chip)),
                           padding: const EdgeInsets.symmetric(vertical: 8),
                           minimumSize: const Size(0, 34),
                         ),
@@ -1711,12 +1701,7 @@ class _SavedPageState extends State<SavedPage> {
                 if (_builtPlan == null) ...[
                   Text(
                     'Plan your next trip',
-                    style: GoogleFonts.inter(
-                      fontSize: 22,
-                      fontWeight: FontWeight.w900,
-                      color: GoYo.ink,
-                      letterSpacing: -0.4,
-                    ),
+                    style: GoYoType.title,
                   ),
                   const SizedBox(height: 4),
                   Text(
@@ -1776,7 +1761,7 @@ class _SavedPageState extends State<SavedPage> {
                         horizontal: 14, vertical: 12),
                     decoration: BoxDecoration(
                       color: GoYo.teal.withValues(alpha: 0.12),
-                      borderRadius: BorderRadius.circular(14),
+                      borderRadius: BorderRadius.circular(GoYoRadius.control),
                     ),
                     child: Row(
                       children: [
@@ -1822,12 +1807,7 @@ class _SavedPageState extends State<SavedPage> {
                       'Your trip',
                       maxLines: 1,
                       overflow: TextOverflow.ellipsis,
-                      style: GoogleFonts.inter(
-                        fontSize: 18,
-                        fontWeight: FontWeight.w800,
-                        color: GoYo.ink,
-                        letterSpacing: -0.3,
-                      ),
+                      style: GoYoType.heading,
                     ),
                   ),
                   _planAction(
@@ -1866,7 +1846,7 @@ class _SavedPageState extends State<SavedPage> {
                 padding: const EdgeInsets.all(12),
                 decoration: BoxDecoration(
                   color: GoYo.amber.withValues(alpha: 0.13),
-                  borderRadius: BorderRadius.circular(14),
+                  borderRadius: BorderRadius.circular(GoYoRadius.control),
                   border:
                       Border.all(color: GoYo.amber.withValues(alpha: 0.5)),
                 ),
@@ -1900,7 +1880,7 @@ class _SavedPageState extends State<SavedPage> {
                     const EdgeInsets.symmetric(horizontal: 14, vertical: 9),
                 decoration: BoxDecoration(
                   color: GoYo.teal.withValues(alpha: 0.12),
-                  borderRadius: BorderRadius.circular(10),
+                  borderRadius: BorderRadius.circular(GoYoRadius.chip),
                 ),
                 child: Row(
                   children: [
@@ -2003,7 +1983,7 @@ class _SavedPageState extends State<SavedPage> {
                               color: isDayDone
                                   ? GoYo.tealDark.withValues(alpha: 0.12)
                                   : GoYo.card,
-                              borderRadius: BorderRadius.circular(14),
+                              borderRadius: BorderRadius.circular(GoYoRadius.control),
                               border: Border.all(
                                   color:
                                       isDayDone ? GoYo.tealDark : GoYo.line),
@@ -2121,11 +2101,7 @@ class _SavedPageState extends State<SavedPage> {
                   const SizedBox(height: 14),
                   Text(
                     'Ready to plan your trip?',
-                    style: GoogleFonts.inter(
-                      fontSize: 16,
-                      fontWeight: FontWeight.w800,
-                      color: GoYo.ink,
-                    ),
+                    style: GoYoType.heading,
                   ),
                   const SizedBox(height: 4),
                   Text(
@@ -2303,14 +2279,14 @@ class _SavedPageState extends State<SavedPage> {
               return GestureDetector(
                 onTap: () => setState(() => _selectedDayIndex = index),
                 child: AnimatedContainer(
-                  duration: const Duration(milliseconds: 150),
+                  duration: GoYoMotion.quick,
                   padding:
                       const EdgeInsets.symmetric(horizontal: 18, vertical: 8),
                   decoration: BoxDecoration(
                     color: isOver
                         ? GoYo.teal.withValues(alpha: 0.3)
                         : (isSelected ? GoYo.navy : GoYo.card),
-                    borderRadius: BorderRadius.circular(14),
+                    borderRadius: BorderRadius.circular(GoYoRadius.control),
                     border: Border.all(
                       color: isOver
                           ? GoYo.tealDark
@@ -2373,7 +2349,7 @@ class _SavedPageState extends State<SavedPage> {
       padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 6),
       decoration: BoxDecoration(
         color: GoYo.bg,
-        borderRadius: BorderRadius.circular(10),
+        borderRadius: BorderRadius.circular(GoYoRadius.chip),
       ),
       child: Row(
         mainAxisSize: MainAxisSize.min,
@@ -2403,7 +2379,7 @@ class _SavedPageState extends State<SavedPage> {
       padding: const EdgeInsets.all(14),
       decoration: BoxDecoration(
         color: GoYo.card,
-        borderRadius: BorderRadius.circular(14),
+        borderRadius: BorderRadius.circular(GoYoRadius.control),
         border: Border.all(color: GoYo.line),
       ),
       child: Column(
@@ -2487,7 +2463,7 @@ class _SavedPageState extends State<SavedPage> {
                   const EdgeInsets.symmetric(horizontal: 12, vertical: 6),
               decoration: BoxDecoration(
                 color: GoYo.tealDark.withValues(alpha: 0.1),
-                borderRadius: BorderRadius.circular(20),
+                borderRadius: BorderRadius.circular(GoYoRadius.card),
                 border: Border.all(
                     color: GoYo.tealDark.withValues(alpha: 0.35)),
               ),
@@ -2535,7 +2511,7 @@ class _SavedPageState extends State<SavedPage> {
               padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 6),
               decoration: BoxDecoration(
                 color: GoYo.amber.withValues(alpha: 0.14),
-                borderRadius: BorderRadius.circular(20),
+                borderRadius: BorderRadius.circular(GoYoRadius.card),
               ),
               child: Row(
                 mainAxisSize: MainAxisSize.min,
@@ -2595,7 +2571,7 @@ class _SavedPageState extends State<SavedPage> {
             padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 6),
             decoration: BoxDecoration(
               color: GoYo.teal.withValues(alpha: 0.1),
-              borderRadius: BorderRadius.circular(20),
+              borderRadius: BorderRadius.circular(GoYoRadius.card),
             ),
             child: Row(
               mainAxisSize: MainAxisSize.min,
@@ -2620,7 +2596,7 @@ class _SavedPageState extends State<SavedPage> {
                         horizontal: 6, vertical: 2),
                     decoration: BoxDecoration(
                       color: GoYo.tealDark.withValues(alpha: 0.14),
-                      borderRadius: BorderRadius.circular(10),
+                      borderRadius: BorderRadius.circular(GoYoRadius.chip),
                     ),
                     child: Text(
                       'walkable',
@@ -2691,7 +2667,7 @@ class _SavedPageState extends State<SavedPage> {
           end: Alignment.bottomRight,
           colors: [GoYo.navy, Color(0xFF1D2E5C)],
         ),
-        borderRadius: BorderRadius.circular(20),
+        borderRadius: BorderRadius.circular(GoYoRadius.card),
       ),
       child: Row(
         children: [
@@ -2700,7 +2676,7 @@ class _SavedPageState extends State<SavedPage> {
             height: 42,
             decoration: BoxDecoration(
               color: GoYo.teal.withValues(alpha: 0.18),
-              borderRadius: BorderRadius.circular(14),
+              borderRadius: BorderRadius.circular(GoYoRadius.control),
             ),
             child: Icon(
               isStart ? Icons.flag_rounded : Icons.night_shelter_rounded,
@@ -2745,7 +2721,7 @@ class _SavedPageState extends State<SavedPage> {
                     const EdgeInsets.symmetric(horizontal: 9, vertical: 4),
                 decoration: BoxDecoration(
                   color: GoYo.teal,
-                  borderRadius: BorderRadius.circular(20),
+                  borderRadius: BorderRadius.circular(GoYoRadius.card),
                 ),
                 child: Text(
                   timeStr,
@@ -2784,14 +2760,14 @@ class _SavedPageState extends State<SavedPage> {
       padding: const EdgeInsets.all(10),
       decoration: BoxDecoration(
         color: GoYo.card,
-        borderRadius: BorderRadius.circular(20),
+        borderRadius: BorderRadius.circular(GoYoRadius.card),
         border: Border.all(color: GoYo.line),
         boxShadow: GoYo.softShadow,
       ),
       child: Row(
         children: [
           ClipRRect(
-            borderRadius: BorderRadius.circular(14),
+            borderRadius: BorderRadius.circular(GoYoRadius.control),
             child: spotLeg.imageUrl != null && spotLeg.imageUrl!.isNotEmpty
                 ? Image.network(
                     '${ApiConfig.baseUrl}${spotLeg.imageUrl}',
@@ -2826,7 +2802,7 @@ class _SavedPageState extends State<SavedPage> {
                           horizontal: 7, vertical: 2),
                       decoration: BoxDecoration(
                         color: GoYo.teal.withValues(alpha: 0.13),
-                        borderRadius: BorderRadius.circular(10),
+                        borderRadius: BorderRadius.circular(GoYoRadius.chip),
                       ),
                       child: Text(
                         arrival,
@@ -2906,7 +2882,7 @@ class _SavedPageState extends State<SavedPage> {
         padding: const EdgeInsets.only(right: 22),
         decoration: BoxDecoration(
           color: GoYo.danger,
-          borderRadius: BorderRadius.circular(20),
+          borderRadius: BorderRadius.circular(GoYoRadius.card),
         ),
         child:
             const Icon(Icons.delete_rounded, color: Colors.white, size: 24),
@@ -3019,7 +2995,7 @@ class _SavedPageState extends State<SavedPage> {
                         horizontal: 10, vertical: 4),
                     decoration: BoxDecoration(
                       color: GoYo.bg,
-                      borderRadius: BorderRadius.circular(20),
+                      borderRadius: BorderRadius.circular(GoYoRadius.card),
                     ),
                     child: Text(
                       '${_savedPlaces.length} saved spots',
@@ -3061,7 +3037,7 @@ class _SavedPageState extends State<SavedPage> {
                       height: 42,
                       decoration: BoxDecoration(
                         color: GoYo.card,
-                        borderRadius: BorderRadius.circular(14),
+                        borderRadius: BorderRadius.circular(GoYoRadius.control),
                         border: Border.all(color: GoYo.line),
                         boxShadow: GoYo.softShadow,
                       ),
@@ -3072,12 +3048,7 @@ class _SavedPageState extends State<SavedPage> {
                   const SizedBox(width: 14),
                   Text(
                     'Saved spots',
-                    style: GoogleFonts.inter(
-                      fontSize: 22,
-                      fontWeight: FontWeight.w800,
-                      color: GoYo.ink,
-                      letterSpacing: -0.4,
-                    ),
+                    style: GoYoType.title,
                   ),
                   const SizedBox(width: 10),
                   Container(
@@ -3085,7 +3056,7 @@ class _SavedPageState extends State<SavedPage> {
                         const EdgeInsets.symmetric(horizontal: 10, vertical: 3),
                     decoration: BoxDecoration(
                       color: GoYo.teal.withValues(alpha: 0.15),
-                      borderRadius: BorderRadius.circular(20),
+                      borderRadius: BorderRadius.circular(GoYoRadius.card),
                     ),
                     child: Text(
                       '${_savedPlaces.length}',
@@ -3099,13 +3070,14 @@ class _SavedPageState extends State<SavedPage> {
                   const Spacer(),
                   if (_savedPlaces.isNotEmpty)
                     GestureDetector(
+                      key: _clearAllKey,
                       onTap: () => _confirmClearAll(context),
                       child: Container(
                         width: 42,
                         height: 42,
                         decoration: BoxDecoration(
                           color: GoYo.dangerTint,
-                          borderRadius: BorderRadius.circular(14),
+                          borderRadius: BorderRadius.circular(GoYoRadius.control),
                         ),
                         child: Icon(Icons.delete_sweep_rounded,
                             color: GoYo.danger, size: 20),
@@ -3121,7 +3093,7 @@ class _SavedPageState extends State<SavedPage> {
                   padding: const EdgeInsets.symmetric(horizontal: 14),
                   decoration: BoxDecoration(
                     color: GoYo.card,
-                    borderRadius: BorderRadius.circular(14),
+                    borderRadius: BorderRadius.circular(GoYoRadius.control),
                     border: Border.all(color: GoYo.line),
                     boxShadow: GoYo.softShadow,
                   ),
@@ -3196,7 +3168,7 @@ class _SavedPageState extends State<SavedPage> {
                       foregroundColor: GoYo.navy,
                       padding: const EdgeInsets.symmetric(vertical: 14),
                       shape: RoundedRectangleBorder(
-                          borderRadius: BorderRadius.circular(14)),
+                          borderRadius: BorderRadius.circular(GoYoRadius.control)),
                     ),
                     icon: const Icon(Icons.route_rounded, size: 19),
                     label: const Text(
@@ -3214,92 +3186,33 @@ class _SavedPageState extends State<SavedPage> {
     );
   }
 
+  /// Irreversible, so the question and its consequence stay — but as the
+  /// card's header rather than a sheet. "Keep them" was only ever a way to
+  /// dismiss, which the backdrop already does.
   void _confirmClearAll(BuildContext context) {
-    showModalBottomSheet(
+    ActionPopover.show(
       context: context,
-      backgroundColor: Colors.transparent,
-      builder: (ctx) => Container(
-        padding: const EdgeInsets.fromLTRB(24, 14, 24, 30),
-        decoration: BoxDecoration(
-          color: GoYo.card,
-          borderRadius: BorderRadius.vertical(top: Radius.circular(26)),
-        ),
-        child: Column(
-          mainAxisSize: MainAxisSize.min,
-          children: [
-            Container(
-              width: 42,
-              height: 4,
-              decoration: BoxDecoration(
-                color: GoYo.line,
-                borderRadius: BorderRadius.circular(2),
-              ),
-            ),
-            const SizedBox(height: 20),
-            Container(
-              width: 52,
-              height: 52,
-              decoration: BoxDecoration(
-                color: GoYo.dangerTint,
-                shape: BoxShape.circle,
-              ),
-              child: Icon(Icons.delete_sweep_rounded,
-                  color: GoYo.danger, size: 24),
-            ),
-            const SizedBox(height: 14),
-            Text(
-              'Clear all saved spots?',
-              style: GoogleFonts.inter(
-                fontSize: 18,
-                fontWeight: FontWeight.w800,
-                color: GoYo.ink,
-              ),
-            ),
-            const SizedBox(height: 6),
-            Text(
-              'This removes every place from your saved list. You can always save them again from the map.',
-              textAlign: TextAlign.center,
-              style: TextStyle(fontSize: 13.5, color: GoYo.textMuted),
-            ),
-            const SizedBox(height: 20),
-            Row(
-              children: [
-                Expanded(
-                  child: OutlinedButton(
-                    onPressed: () => Navigator.pop(ctx),
-                    style: OutlinedButton.styleFrom(
-                      foregroundColor: GoYo.ink,
-                      side: BorderSide(color: GoYo.line, width: 1.5),
-                      padding: const EdgeInsets.symmetric(vertical: 14),
-                      shape: RoundedRectangleBorder(
-                          borderRadius: BorderRadius.circular(14)),
-                    ),
-                    child: const Text('Keep them',
-                        style: TextStyle(fontWeight: FontWeight.w700)),
-                  ),
-                ),
-                const SizedBox(width: 12),
-                Expanded(
-                  child: FilledButton(
-                    onPressed: () {
-                      Navigator.pop(ctx);
-                      _clearAllSaved();
-                    },
-                    style: FilledButton.styleFrom(
-                      backgroundColor: GoYo.danger,
-                      padding: const EdgeInsets.symmetric(vertical: 14),
-                      shape: RoundedRectangleBorder(
-                          borderRadius: BorderRadius.circular(14)),
-                    ),
-                    child: const Text('Clear all',
-                        style: TextStyle(fontWeight: FontWeight.w700)),
-                  ),
-                ),
-              ],
-            ),
-          ],
-        ),
+      anchorKey: _clearAllKey,
+      header: Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          Text('Clear all saved spots?', style: GoYoType.heading),
+          const SizedBox(height: 4),
+          Text(
+            'This removes every place from your saved list. You can always '
+            'save them again from the map.',
+            style: GoYoType.caption,
+          ),
+        ],
       ),
+      actions: [
+        PopoverAction(
+          icon: Icons.delete_sweep_rounded,
+          label: 'Clear all',
+          destructive: true,
+          onSelected: _clearAllSaved,
+        ),
+      ],
     );
   }
 

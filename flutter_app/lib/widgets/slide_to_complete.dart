@@ -1,5 +1,4 @@
 import 'package:flutter/material.dart';
-import 'package:google_fonts/google_fonts.dart';
 
 import '../app_theme.dart';
 
@@ -12,7 +11,7 @@ Future<void> showStandCloserPopup(BuildContext context,
     context: context,
     builder: (dCtx) => AlertDialog(
       backgroundColor: GoYo.card,
-      shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(20)),
+      shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(GoYoRadius.card)),
       title: Row(
         children: [
           const Icon(Icons.location_off_rounded, color: GoYo.amber, size: 22),
@@ -20,11 +19,7 @@ Future<void> showStandCloserPopup(BuildContext context,
           Expanded(
             child: Text(
               'Too far away',
-              style: GoogleFonts.inter(
-                fontSize: 17,
-                fontWeight: FontWeight.w800,
-                color: GoYo.ink,
-              ),
+              style: GoYoType.heading,
             ),
           ),
         ],
@@ -43,7 +38,7 @@ Future<void> showStandCloserPopup(BuildContext context,
             backgroundColor: GoYo.teal,
             foregroundColor: GoYo.navy,
             shape:
-                RoundedRectangleBorder(borderRadius: BorderRadius.circular(10)),
+                RoundedRectangleBorder(borderRadius: BorderRadius.circular(GoYoRadius.chip)),
           ),
           child:
               const Text('Got it', style: TextStyle(fontWeight: FontWeight.w800)),
@@ -150,7 +145,7 @@ class _SlideToCompleteState extends State<SlideToComplete> {
                   left: _thumbSize + 10,
                   right: 12,
                   child: AnimatedOpacity(
-                    duration: const Duration(milliseconds: 150),
+                    duration: GoYoMotion.quick,
                     opacity: _drag > 0.5 ? 0.0 : 1.0,
                     child: Row(
                       mainAxisAlignment: MainAxisAlignment.center,

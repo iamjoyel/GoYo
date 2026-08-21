@@ -106,11 +106,7 @@ class _LoginSecurityPageState extends State<LoginSecurityPage> {
                 const SizedBox(width: 15),
                 Text(
                   'Login and security',
-                  style: GoogleFonts.inter(
-                    fontSize: 28,
-                    fontWeight: FontWeight.bold,
-                    color: GoYo.ink,
-                  ),
+                  style: GoYoType.display,
                 ),
               ],
             ),
@@ -138,11 +134,7 @@ class _LoginSecurityPageState extends State<LoginSecurityPage> {
             const SizedBox(width: 8),
             Text(
               'Device history',
-              style: GoogleFonts.inter(
-                fontSize: 16,
-                fontWeight: FontWeight.bold,
-                color: GoYo.ink,
-              ),
+              style: GoYoType.heading,
             ),
           ],
         ),
@@ -165,7 +157,7 @@ class _LoginSecurityPageState extends State<LoginSecurityPage> {
             padding: const EdgeInsets.all(16),
             decoration: BoxDecoration(
               color: GoYo.card,
-              borderRadius: BorderRadius.circular(14),
+              borderRadius: BorderRadius.circular(GoYoRadius.control),
               border: Border.all(color: GoYo.line),
             ),
             child: Text(
@@ -189,7 +181,7 @@ class _LoginSecurityPageState extends State<LoginSecurityPage> {
       padding: const EdgeInsets.all(14),
       decoration: BoxDecoration(
         color: GoYo.card,
-        borderRadius: BorderRadius.circular(14),
+        borderRadius: BorderRadius.circular(GoYoRadius.control),
         border: Border.all(color: GoYo.line),
       ),
       child: Row(
@@ -199,7 +191,7 @@ class _LoginSecurityPageState extends State<LoginSecurityPage> {
             height: 40,
             decoration: BoxDecoration(
               color: GoYo.teal.withValues(alpha: 0.13),
-              borderRadius: BorderRadius.circular(10),
+              borderRadius: BorderRadius.circular(GoYoRadius.chip),
             ),
             child: Icon(Icons.smartphone_rounded, size: 20, color: GoYo.tealDark),
           ),
@@ -229,7 +221,7 @@ class _LoginSecurityPageState extends State<LoginSecurityPage> {
                             horizontal: 7, vertical: 2),
                         decoration: BoxDecoration(
                           color: GoYo.teal.withValues(alpha: 0.18),
-                          borderRadius: BorderRadius.circular(20),
+                          borderRadius: BorderRadius.circular(GoYoRadius.card),
                         ),
                         child: Text(
                           'This device',
@@ -304,11 +296,7 @@ class _LoginSecurityPageState extends State<LoginSecurityPage> {
                 children: [
                   Text(
                     'Device Passkey',
-                    style: GoogleFonts.inter(
-                      fontSize: 16,
-                      fontWeight: FontWeight.bold,
-                      color: GoYo.ink,
-                    ),
+                    style: GoYoType.heading,
                   ),
                   const SizedBox(height: 4),
                   Text(
@@ -462,11 +450,7 @@ class _LoginSecurityPageState extends State<LoginSecurityPage> {
       children: [
         Text(
           'Account management',
-          style: GoogleFonts.inter(
-            fontSize: 16,
-            fontWeight: FontWeight.bold,
-            color: GoYo.ink,
-          ),
+          style: GoYoType.heading,
         ),
         const SizedBox(height: 10),
         ListTile(

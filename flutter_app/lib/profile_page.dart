@@ -12,6 +12,7 @@ import 'account_settings_page.dart';
 import 'refer_friend_page.dart';
 import 'help_page.dart';
 import 'legal_pages.dart';
+import 'widgets/action_popover.dart';
 
 class ProfilePage extends StatefulWidget {
   final VoidCallback onLogout;
@@ -26,6 +27,11 @@ class ProfilePage extends StatefulWidget {
 }
 
 class _ProfilePageState extends State<ProfilePage> {
+  /// Anchor the two menus to the controls that raise them, so each card
+  /// unfolds out of its own button.
+  final GlobalKey _photoKey = GlobalKey();
+  final GlobalKey _logoutKey = GlobalKey();
+
   String _userName = 'Traveler';
   String _userEmail = '';
   String _userInitial = 'T';
@@ -206,79 +212,25 @@ class _ProfilePageState extends State<ProfilePage> {
     }
   }
 
+  /// Two choices and nothing to read: a menu, so it belongs in a popover
+  /// anchored to the camera button rather than a sheet climbing half the
+  /// screen to offer them.
   void _showPhotoSheet() {
-    showModalBottomSheet(
+    ActionPopover.show(
       context: context,
-      backgroundColor: Colors.transparent,
-      builder: (ctx) => Container(
-        padding: const EdgeInsets.fromLTRB(20, 14, 20, 30),
-        decoration: BoxDecoration(
-          color: GoYo.card,
-          borderRadius: BorderRadius.vertical(top: Radius.circular(26)),
+      anchorKey: _photoKey,
+      actions: [
+        PopoverAction(
+          icon: Icons.photo_library_rounded,
+          label: 'Choose from gallery',
+          onSelected: () => _pickImage(ImageSource.gallery),
         ),
-        child: Column(
-          mainAxisSize: MainAxisSize.min,
-          crossAxisAlignment: CrossAxisAlignment.start,
-          children: [
-            Center(
-              child: Container(
-                width: 42,
-                height: 4,
-                decoration: BoxDecoration(
-                  color: GoYo.line,
-                  borderRadius: BorderRadius.circular(2),
-                ),
-              ),
-            ),
-            const SizedBox(height: 18),
-            Text(
-              'Profile photo',
-              style: GoogleFonts.inter(
-                fontSize: 17,
-                fontWeight: FontWeight.w800,
-                color: GoYo.ink,
-              ),
-            ),
-            const SizedBox(height: 14),
-            _sheetAction(Icons.photo_library_rounded, 'Choose from gallery', () {
-              Navigator.pop(ctx);
-              _pickImage(ImageSource.gallery);
-            }),
-            const SizedBox(height: 10),
-            _sheetAction(Icons.photo_camera_rounded, 'Take a photo', () {
-              Navigator.pop(ctx);
-              _pickImage(ImageSource.camera);
-            }),
-          ],
+        PopoverAction(
+          icon: Icons.photo_camera_rounded,
+          label: 'Take a photo',
+          onSelected: () => _pickImage(ImageSource.camera),
         ),
-      ),
-    );
-  }
-
-  Widget _sheetAction(IconData icon, String label, VoidCallback onTap) {
-    return GestureDetector(
-      onTap: onTap,
-      child: Container(
-        padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 13),
-        decoration: BoxDecoration(
-          color: GoYo.bg,
-          borderRadius: BorderRadius.circular(14),
-        ),
-        child: Row(
-          children: [
-            Icon(icon, size: 20, color: GoYo.tealDark),
-            const SizedBox(width: 12),
-            Text(
-              label,
-              style: TextStyle(
-                fontSize: 14.5,
-                fontWeight: FontWeight.w600,
-                color: GoYo.ink,
-              ),
-            ),
-          ],
-        ),
-      ),
+      ],
     );
   }
 
@@ -300,12 +252,7 @@ class _ProfilePageState extends State<ProfilePage> {
                 children: [
                   Text(
                     'Profile',
-                    style: GoogleFonts.inter(
-                      fontSize: 26,
-                      fontWeight: FontWeight.w800,
-                      color: GoYo.ink,
-                      letterSpacing: -0.5,
-                    ),
+                    style: GoYoType.display,
                   ),
                   // Dark / light toggle: animated sun ↔ moon in the corner.
                   const _ThemeToggleButton(),
@@ -317,7 +264,7 @@ class _ProfilePageState extends State<ProfilePage> {
               // A frosted, translucent panel (matching the nav bar's glass
               // language) holding the identity, XP progress and shortcuts.
               ClipRRect(
-                borderRadius: BorderRadius.circular(26),
+                borderRadius: BorderRadius.circular(GoYoRadius.sheet),
                 child: BackdropFilter(
                   filter: ImageFilter.blur(sigmaX: 18, sigmaY: 18),
                   child: Container(
@@ -326,7 +273,7 @@ class _ProfilePageState extends State<ProfilePage> {
                       color: GoYo.dark
                           ? const Color(0xFF161B28).withValues(alpha: 0.55)
                           : Colors.white.withValues(alpha: 0.55),
-                      borderRadius: BorderRadius.circular(26),
+                      borderRadius: BorderRadius.circular(GoYoRadius.sheet),
                       border: Border.all(
                         color: Colors.white.withValues(alpha: GoYo.dark ? 0.14 : 0.75),
                         width: 1.2,
@@ -376,6 +323,7 @@ class _ProfilePageState extends State<ProfilePage> {
                               bottom: 2,
                               right: 2,
                               child: GestureDetector(
+                                key: _photoKey,
                                 onTap: _showPhotoSheet,
                                 child: Container(
                                   padding: const EdgeInsets.all(7),
@@ -398,12 +346,7 @@ class _ProfilePageState extends State<ProfilePage> {
                         const SizedBox(height: 14),
                         Text(
                           _userName,
-                          style: GoogleFonts.inter(
-                            fontSize: 21,
-                            fontWeight: FontWeight.w800,
-                            color: GoYo.ink,
-                            letterSpacing: -0.3,
-                          ),
+                          style: GoYoType.title,
                         ),
                         if (_userEmail.isNotEmpty) ...[
                           const SizedBox(height: 3),
@@ -444,7 +387,7 @@ class _ProfilePageState extends State<ProfilePage> {
                             ),
                             const SizedBox(height: 8),
                             ClipRRect(
-                              borderRadius: BorderRadius.circular(10),
+                              borderRadius: BorderRadius.circular(GoYoRadius.chip),
                               child: TweenAnimationBuilder<double>(
                                 tween: Tween(begin: 0, end: _levelProgress),
                                 duration: const Duration(milliseconds: 700),
@@ -575,12 +518,13 @@ class _ProfilePageState extends State<ProfilePage> {
 
               // ── Log out ──
               GestureDetector(
+                key: _logoutKey,
                 onTap: () => _showLogoutSheet(context),
                 child: Container(
                   padding: const EdgeInsets.symmetric(vertical: 15),
                   decoration: BoxDecoration(
                     color: GoYo.dangerTint,
-                    borderRadius: BorderRadius.circular(14),
+                    borderRadius: BorderRadius.circular(GoYoRadius.control),
                   ),
                   child: Row(
                     mainAxisAlignment: MainAxisAlignment.center,
@@ -625,7 +569,7 @@ class _ProfilePageState extends State<ProfilePage> {
         padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 12),
         decoration: BoxDecoration(
           color: GoYo.teal.withValues(alpha: GoYo.dark ? 0.12 : 0.16),
-          borderRadius: BorderRadius.circular(14),
+          borderRadius: BorderRadius.circular(GoYoRadius.control),
           border: Border.all(
             color: GoYo.teal.withValues(alpha: 0.35),
             width: 1,
@@ -708,7 +652,7 @@ class _ProfilePageState extends State<ProfilePage> {
     return Container(
       decoration: BoxDecoration(
         color: GoYo.card,
-        borderRadius: BorderRadius.circular(20),
+        borderRadius: BorderRadius.circular(GoYoRadius.card),
         border: Border.all(color: GoYo.line),
         boxShadow: GoYo.softShadow,
       ),
@@ -720,7 +664,7 @@ class _ProfilePageState extends State<ProfilePage> {
       IconData icon, String title, String subtitle, VoidCallback onTap) {
     return InkWell(
       onTap: onTap,
-      borderRadius: BorderRadius.circular(20),
+      borderRadius: BorderRadius.circular(GoYoRadius.card),
       child: Padding(
         padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 12),
         child: Row(
@@ -730,7 +674,7 @@ class _ProfilePageState extends State<ProfilePage> {
               height: 38,
               decoration: BoxDecoration(
                 color: GoYo.teal.withValues(alpha: 0.13),
-                borderRadius: BorderRadius.circular(10),
+                borderRadius: BorderRadius.circular(GoYoRadius.chip),
               ),
               child: Icon(icon, size: 19, color: GoYo.tealDark),
             ),
@@ -776,92 +720,33 @@ class _ProfilePageState extends State<ProfilePage> {
     );
   }
 
+  /// A destructive confirmation, so it keeps its explanation but loses the
+  /// sheet: the card carries the question in its header and offers the one
+  /// action underneath. Cancel is the backdrop, which is where a finger
+  /// already goes to back out.
   void _showLogoutSheet(BuildContext context) {
-    showModalBottomSheet(
+    ActionPopover.show(
       context: context,
-      backgroundColor: Colors.transparent,
-      builder: (ctx) => Container(
-        padding: const EdgeInsets.fromLTRB(24, 14, 24, 30),
-        decoration: BoxDecoration(
-          color: GoYo.card,
-          borderRadius: BorderRadius.vertical(top: Radius.circular(26)),
-        ),
-        child: Column(
-          mainAxisSize: MainAxisSize.min,
-          children: [
-            Container(
-              width: 42,
-              height: 4,
-              decoration: BoxDecoration(
-                color: GoYo.line,
-                borderRadius: BorderRadius.circular(2),
-              ),
-            ),
-            const SizedBox(height: 20),
-            Container(
-              width: 52,
-              height: 52,
-              decoration: BoxDecoration(
-                color: GoYo.dangerTint,
-                shape: BoxShape.circle,
-              ),
-              child: Icon(Icons.logout_rounded,
-                  color: GoYo.danger, size: 24),
-            ),
-            const SizedBox(height: 14),
-            Text(
-              'Log out of GoYo?',
-              style: GoogleFonts.inter(
-                fontSize: 18,
-                fontWeight: FontWeight.w800,
-                color: GoYo.ink,
-              ),
-            ),
-            const SizedBox(height: 6),
-            Text(
-              "You'll need to sign in again to access your saved places and trips.",
-              textAlign: TextAlign.center,
-              style: TextStyle(fontSize: 13.5, color: GoYo.textMuted),
-            ),
-            const SizedBox(height: 20),
-            Row(
-              children: [
-                Expanded(
-                  child: OutlinedButton(
-                    onPressed: () => Navigator.pop(ctx),
-                    style: OutlinedButton.styleFrom(
-                      foregroundColor: GoYo.ink,
-                      side: BorderSide(color: GoYo.line, width: 1.5),
-                      padding: const EdgeInsets.symmetric(vertical: 14),
-                      shape: RoundedRectangleBorder(
-                          borderRadius: BorderRadius.circular(14)),
-                    ),
-                    child: const Text('Cancel',
-                        style: TextStyle(fontWeight: FontWeight.w700)),
-                  ),
-                ),
-                const SizedBox(width: 12),
-                Expanded(
-                  child: FilledButton(
-                    onPressed: () {
-                      Navigator.pop(ctx);
-                      widget.onLogout();
-                    },
-                    style: FilledButton.styleFrom(
-                      backgroundColor: GoYo.danger,
-                      padding: const EdgeInsets.symmetric(vertical: 14),
-                      shape: RoundedRectangleBorder(
-                          borderRadius: BorderRadius.circular(14)),
-                    ),
-                    child: const Text('Log out',
-                        style: TextStyle(fontWeight: FontWeight.w700)),
-                  ),
-                ),
-              ],
-            ),
-          ],
-        ),
+      anchorKey: _logoutKey,
+      header: Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          Text('Log out of GoYo?', style: GoYoType.heading),
+          const SizedBox(height: 4),
+          Text(
+            "You'll need to sign in again to reach your saved places and trips.",
+            style: GoYoType.caption,
+          ),
+        ],
       ),
+      actions: [
+        PopoverAction(
+          icon: Icons.logout_rounded,
+          label: 'Log out',
+          destructive: true,
+          onSelected: widget.onLogout,
+        ),
+      ],
     );
   }
 }
@@ -884,7 +769,7 @@ class _ThemeToggleButton extends StatelessWidget {
           child: GestureDetector(
             onTap: () => ThemeController.instance.toggle(),
             child: AnimatedContainer(
-              duration: const Duration(milliseconds: 350),
+              duration: GoYoMotion.settle,
               width: 44,
               height: 44,
               decoration: BoxDecoration(
@@ -900,7 +785,7 @@ class _ThemeToggleButton extends StatelessWidget {
                 ],
               ),
               child: AnimatedSwitcher(
-                duration: const Duration(milliseconds: 450),
+                duration: GoYoMotion.momentum,
                 switchInCurve: Curves.easeOutBack,
                 switchOutCurve: Curves.easeIn,
                 transitionBuilder: (child, animation) => RotationTransition(

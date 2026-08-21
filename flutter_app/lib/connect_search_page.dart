@@ -161,7 +161,7 @@ class _ConnectSearchPageState extends State<ConnectSearchPage> {
                 filled: true,
                 fillColor: GoYo.card,
                 border: OutlineInputBorder(
-                  borderRadius: BorderRadius.circular(20),
+                  borderRadius: BorderRadius.circular(GoYoRadius.card),
                   borderSide: BorderSide.none,
                 ),
                 contentPadding:
@@ -278,7 +278,7 @@ class _ConnectSearchPageState extends State<ConnectSearchPage> {
                         disabledBackgroundColor: GoYo.line,
                         padding: const EdgeInsets.symmetric(vertical: 14),
                         shape: RoundedRectangleBorder(
-                            borderRadius: BorderRadius.circular(14)),
+                            borderRadius: BorderRadius.circular(GoYoRadius.control)),
                       ),
                     ),
                   ),
@@ -311,7 +311,7 @@ class _ConnectSearchPageState extends State<ConnectSearchPage> {
       padding: const EdgeInsets.all(12),
       decoration: BoxDecoration(
         color: GoYo.card,
-        borderRadius: BorderRadius.circular(14),
+        borderRadius: BorderRadius.circular(GoYoRadius.control),
         border: Border.all(color: GoYo.line),
       ),
       child: Row(
@@ -377,7 +377,7 @@ class _ConnectSearchPageState extends State<ConnectSearchPage> {
                 disabledForegroundColor: GoYo.textMuted,
                 padding: const EdgeInsets.symmetric(horizontal: 14),
                 shape: RoundedRectangleBorder(
-                    borderRadius: BorderRadius.circular(10)),
+                    borderRadius: BorderRadius.circular(GoYoRadius.chip)),
                 textStyle: const TextStyle(
                     fontSize: 12.5, fontWeight: FontWeight.w800),
               ),

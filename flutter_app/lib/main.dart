@@ -553,7 +553,7 @@ class _LiquidGlassNavBarState extends State<_LiquidGlassNavBar> {
                       // Resting state: the luminous labelled capsule.
                       if (!_dragging)
                         AnimatedPositioned(
-                          duration: const Duration(milliseconds: 260),
+                          duration: GoYoMotion.quick,
                           curve: Curves.easeOutCubic,
                           left: restingLeft,
                           top: _capsuleInset,
@@ -588,7 +588,7 @@ class _LiquidGlassNavBarState extends State<_LiquidGlassNavBar> {
                                   decoration: MagnifierDecoration(
                                     shape: RoundedRectangleBorder(
                                       borderRadius:
-                                          BorderRadius.circular(30),
+                                          BorderRadius.circular(GoYoRadius.pill),
                                       side: BorderSide(
                                         color: Colors.white.withValues(
                                             alpha: dark ? 0.45 : 0.9),
@@ -610,7 +610,7 @@ class _LiquidGlassNavBarState extends State<_LiquidGlassNavBar> {
                                 DecoratedBox(
                                   decoration: BoxDecoration(
                                     borderRadius:
-                                        BorderRadius.circular(30),
+                                        BorderRadius.circular(GoYoRadius.pill),
                                     gradient: LinearGradient(
                                       begin: Alignment.topLeft,
                                       end: Alignment.bottomRight,
@@ -665,7 +665,7 @@ class _GlowCapsule extends StatelessWidget {
     return Container(
       decoration: BoxDecoration(
         color: teal.withValues(alpha: dark ? 0.24 : 0.28),
-        borderRadius: BorderRadius.circular(26),
+        borderRadius: BorderRadius.circular(GoYoRadius.sheet),
         border: Border.all(
           color: Colors.white.withValues(alpha: dark ? 0.30 : 0.95),
           width: 1.2,

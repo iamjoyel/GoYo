@@ -1,5 +1,4 @@
 import 'package:flutter/material.dart';
-import 'package:google_fonts/google_fonts.dart';
 import 'app_theme.dart';
 
 class ComingSoonPage extends StatelessWidget {
@@ -26,7 +25,7 @@ class ComingSoonPage extends StatelessWidget {
                       height: 42,
                       decoration: BoxDecoration(
                         color: GoYo.card,
-                        borderRadius: BorderRadius.circular(14),
+                        borderRadius: BorderRadius.circular(GoYoRadius.control),
                         border: Border.all(color: GoYo.line),
                       ),
                       child: Icon(Icons.arrow_back_rounded,
@@ -36,12 +35,7 @@ class ComingSoonPage extends StatelessWidget {
                   const SizedBox(width: 14),
                   Text(
                     featureName,
-                    style: GoogleFonts.inter(
-                      fontSize: 22,
-                      fontWeight: FontWeight.w800,
-                      color: GoYo.ink,
-                      letterSpacing: -0.4,
-                    ),
+                    style: GoYoType.title,
                   ),
                 ],
               ),
@@ -63,11 +57,7 @@ class ComingSoonPage extends StatelessWidget {
                       const SizedBox(height: 20),
                       Text(
                         'Coming soon!',
-                        style: GoogleFonts.inter(
-                          fontSize: 20,
-                          fontWeight: FontWeight.w800,
-                          color: GoYo.ink,
-                        ),
+                        style: GoYoType.title,
                       ),
                       const SizedBox(height: 8),
                       Padding(

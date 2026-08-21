@@ -1,7 +1,6 @@
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'app_theme.dart';
-import 'package:google_fonts/google_fonts.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 import 'services/secure_http.dart' as http;  // pinned client (SSL pinning + sanitizers)
 import 'services/secure_http.dart'
@@ -201,11 +200,7 @@ class _PersonalInfoPageState extends State<PersonalInfoPage> {
                 const SizedBox(width: 15),
                 Text(
                   'Personal info',
-                  style: GoogleFonts.inter(
-                    fontSize: 28,
-                    fontWeight: FontWeight.bold,
-                    color: GoYo.ink,
-                  ),
+                  style: GoYoType.display,
                 ),
               ],
             ),
@@ -425,7 +420,7 @@ class _PersonalInfoPageState extends State<PersonalInfoPage> {
                 width: 90,
                 decoration: BoxDecoration(
                   border: Border.all(color: GoYo.line),
-                  borderRadius: BorderRadius.circular(4),
+                  borderRadius: BorderRadius.circular(GoYoRadius.control),
                 ),
                 padding: const EdgeInsets.symmetric(horizontal: 8),
                 child: DropdownButtonHideUnderline(
@@ -567,7 +562,7 @@ class _PersonalInfoPageState extends State<PersonalInfoPage> {
               padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 15),
               decoration: BoxDecoration(
                 border: Border.all(color: GoYo.line),
-                borderRadius: BorderRadius.circular(4),
+                borderRadius: BorderRadius.circular(GoYoRadius.control),
               ),
               child: Row(
                 mainAxisAlignment: MainAxisAlignment.spaceBetween,

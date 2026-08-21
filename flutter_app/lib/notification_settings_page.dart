@@ -1,5 +1,4 @@
 import 'package:flutter/material.dart';
-import 'package:google_fonts/google_fonts.dart';
 import 'app_theme.dart';
 import 'services/settings_service.dart';
 
@@ -67,7 +66,7 @@ class _NotificationSettingsPageState extends State<NotificationSettingsPage> {
                     height: 42,
                     decoration: BoxDecoration(
                       color: GoYo.card,
-                      borderRadius: BorderRadius.circular(14),
+                      borderRadius: BorderRadius.circular(GoYoRadius.control),
                       border: Border.all(color: GoYo.line),
                     ),
                     child: Icon(Icons.arrow_back_rounded,
@@ -77,12 +76,7 @@ class _NotificationSettingsPageState extends State<NotificationSettingsPage> {
                 const SizedBox(width: 14),
                 Text(
                   'Notifications',
-                  style: GoogleFonts.inter(
-                    fontSize: 22,
-                    fontWeight: FontWeight.w800,
-                    color: GoYo.ink,
-                    letterSpacing: -0.4,
-                  ),
+                  style: GoYoType.title,
                 ),
               ],
             ),
@@ -106,7 +100,7 @@ class _NotificationSettingsPageState extends State<NotificationSettingsPage> {
               Container(
                 decoration: BoxDecoration(
                   color: GoYo.card,
-                  borderRadius: BorderRadius.circular(20),
+                  borderRadius: BorderRadius.circular(GoYoRadius.card),
                   border: Border.all(color: GoYo.line),
                   boxShadow: GoYo.softShadow,
                 ),
@@ -163,7 +157,7 @@ class _NotificationSettingsPageState extends State<NotificationSettingsPage> {
             height: 38,
             decoration: BoxDecoration(
               color: GoYo.teal.withValues(alpha: 0.13),
-              borderRadius: BorderRadius.circular(10),
+              borderRadius: BorderRadius.circular(GoYoRadius.chip),
             ),
             child: Icon(icon, size: 19, color: GoYo.tealDark),
           ),

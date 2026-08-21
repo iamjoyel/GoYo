@@ -217,15 +217,14 @@ class _ConnectPageState extends State<ConnectPage> {
       context: context,
       builder: (ctx) => AlertDialog(
         backgroundColor: GoYo.card,
-        shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(20)),
+        shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(GoYoRadius.card)),
         content: Column(
           mainAxisSize: MainAxisSize.min,
           children: [
             const Icon(Icons.celebration_rounded, size: 40, color: GoYo.amber),
             const SizedBox(height: 10),
             Text("It's a match!",
-                style: GoogleFonts.inter(
-                    fontSize: 20, fontWeight: FontWeight.w900, color: GoYo.ink)),
+                style: GoYoType.title),
             const SizedBox(height: 6),
             Text(
               'You and ${other['display_name'] ?? 'a traveller'} both want to connect.',
@@ -311,11 +310,7 @@ class _ConnectPageState extends State<ConnectPage> {
             child: Row(
               children: [
                 Text('Connect',
-                    style: GoogleFonts.inter(
-                        fontSize: 24,
-                        fontWeight: FontWeight.w900,
-                        color: GoYo.ink,
-                        letterSpacing: -0.5)),
+                    style: GoYoType.title),
                 const Spacer(),
                 // Find someone by username — for when you already know who
                 // you are looking for and swiping is the wrong tool.
@@ -331,7 +326,7 @@ class _ConnectPageState extends State<ConnectPage> {
                     margin: const EdgeInsets.only(right: 10),
                     decoration: BoxDecoration(
                       color: GoYo.card,
-                      borderRadius: BorderRadius.circular(10),
+                      borderRadius: BorderRadius.circular(GoYoRadius.chip),
                       border: Border.all(color: GoYo.line),
                     ),
                     child: Icon(Icons.search_rounded,
@@ -350,7 +345,7 @@ class _ConnectPageState extends State<ConnectPage> {
                     margin: const EdgeInsets.only(right: 10),
                     decoration: BoxDecoration(
                       color: GoYo.card,
-                      borderRadius: BorderRadius.circular(10),
+                      borderRadius: BorderRadius.circular(GoYoRadius.chip),
                       border: Border.all(color: GoYo.line),
                     ),
                     child: Icon(Icons.bluetooth_searching_rounded,
@@ -364,7 +359,7 @@ class _ConnectPageState extends State<ConnectPage> {
                     height: 38,
                     decoration: BoxDecoration(
                       color: GoYo.card,
-                      borderRadius: BorderRadius.circular(10),
+                      borderRadius: BorderRadius.circular(GoYoRadius.chip),
                       border: Border.all(color: GoYo.line),
                     ),
                     child: Icon(Icons.manage_accounts_rounded,
@@ -380,7 +375,7 @@ class _ConnectPageState extends State<ConnectPage> {
               padding: const EdgeInsets.all(3),
               decoration: BoxDecoration(
                 color: GoYo.card,
-                borderRadius: BorderRadius.circular(14),
+                borderRadius: BorderRadius.circular(GoYoRadius.control),
                 border: Border.all(color: GoYo.line),
               ),
               child: Row(
@@ -424,11 +419,11 @@ class _ConnectPageState extends State<ConnectPage> {
           }
         },
         child: AnimatedContainer(
-          duration: const Duration(milliseconds: 160),
+          duration: GoYoMotion.quick,
           padding: const EdgeInsets.symmetric(vertical: 9),
           decoration: BoxDecoration(
             color: selected ? GoYo.navy : Colors.transparent,
-            borderRadius: BorderRadius.circular(10),
+            borderRadius: BorderRadius.circular(GoYoRadius.chip),
           ),
           child: Row(
             mainAxisAlignment: MainAxisAlignment.center,
@@ -451,7 +446,7 @@ class _ConnectPageState extends State<ConnectPage> {
                               horizontal: 6, vertical: 1),
                           decoration: BoxDecoration(
                             color: GoYo.teal,
-                            borderRadius: BorderRadius.circular(10),
+                            borderRadius: BorderRadius.circular(GoYoRadius.chip),
                           ),
                           child: Text('$count',
                               style: TextStyle(
@@ -487,8 +482,7 @@ class _ConnectPageState extends State<ConnectPage> {
             ),
             const SizedBox(height: 18),
             Text('Meet fellow travellers',
-                style: GoogleFonts.inter(
-                    fontSize: 18, fontWeight: FontWeight.w800, color: GoYo.ink)),
+                style: GoYoType.heading),
             const SizedBox(height: 6),
             Text(
               'Swipe, match and chat with people exploring the same places.\nLog in from the Profile tab to start connecting.',
@@ -506,7 +500,7 @@ class _ConnectPageState extends State<ConnectPage> {
                   padding:
                       const EdgeInsets.symmetric(horizontal: 20, vertical: 12),
                   shape: RoundedRectangleBorder(
-                      borderRadius: BorderRadius.circular(14)),
+                      borderRadius: BorderRadius.circular(GoYoRadius.control)),
                 ),
                 icon: const Icon(Icons.route_rounded, size: 18),
                 label: const Text('Plan trips without an account',
@@ -1007,7 +1001,7 @@ class _ProfileSetupFormState extends State<_ProfileSetupForm> {
         filled: true,
         fillColor: GoYo.bg,
         border: OutlineInputBorder(
-          borderRadius: BorderRadius.circular(14),
+          borderRadius: BorderRadius.circular(GoYoRadius.control),
           borderSide: BorderSide.none,
         ),
         contentPadding:
@@ -1106,8 +1100,7 @@ class _ProfileSetupFormState extends State<_ProfileSetupForm> {
       children: [
         if (widget.existing == null) ...[
           Text('Create your traveller card',
-              style: GoogleFonts.inter(
-                  fontSize: 20, fontWeight: FontWeight.w900, color: GoYo.ink)),
+              style: GoYoType.title),
           const SizedBox(height: 4),
           Text(
             'This is what other travellers see when you show up in Discover.',
@@ -1125,7 +1118,7 @@ class _ProfileSetupFormState extends State<_ProfileSetupForm> {
               side: BorderSide(color: GoYo.tealDark.withValues(alpha: 0.5), width: 1.4),
               padding: const EdgeInsets.symmetric(vertical: 12),
               shape: RoundedRectangleBorder(
-                  borderRadius: BorderRadius.circular(14)),
+                  borderRadius: BorderRadius.circular(GoYoRadius.control)),
             ),
             label: const Text('See how others see your profile',
                 style: TextStyle(fontWeight: FontWeight.w800, fontSize: 13.5)),
@@ -1217,7 +1210,7 @@ class _ProfileSetupFormState extends State<_ProfileSetupForm> {
               padding: const EdgeInsets.symmetric(horizontal: 8),
               decoration: BoxDecoration(
                 color: GoYo.bg,
-                borderRadius: BorderRadius.circular(14),
+                borderRadius: BorderRadius.circular(GoYoRadius.control),
               ),
               child: DropdownButtonHideUnderline(
                 child: DropdownButton<String>(
@@ -1256,7 +1249,7 @@ class _ProfileSetupFormState extends State<_ProfileSetupForm> {
           padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 8),
           decoration: BoxDecoration(
             color: GoYo.bg,
-            borderRadius: BorderRadius.circular(14),
+            borderRadius: BorderRadius.circular(GoYoRadius.control),
           ),
           child: Row(
             children: [
@@ -1322,7 +1315,7 @@ class _ProfileSetupFormState extends State<_ProfileSetupForm> {
             padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 12),
             decoration: BoxDecoration(
               color: GoYo.bg,
-              borderRadius: BorderRadius.circular(14),
+              borderRadius: BorderRadius.circular(GoYoRadius.control),
             ),
             child: Row(
               mainAxisAlignment: MainAxisAlignment.spaceBetween,
@@ -1349,7 +1342,7 @@ class _ProfileSetupFormState extends State<_ProfileSetupForm> {
           padding: const EdgeInsets.all(3),
           decoration: BoxDecoration(
             color: GoYo.bg,
-            borderRadius: BorderRadius.circular(10),
+            borderRadius: BorderRadius.circular(GoYoRadius.chip),
           ),
           child: Row(
             children: [
@@ -1363,7 +1356,7 @@ class _ProfileSetupFormState extends State<_ProfileSetupForm> {
                         color: _gender == g
                             ? GoYo.navy
                             : Colors.transparent,
-                        borderRadius: BorderRadius.circular(10),
+                        borderRadius: BorderRadius.circular(GoYoRadius.chip),
                       ),
                       child: Text(
                         g[0].toUpperCase() + g.substring(1),
@@ -1585,7 +1578,7 @@ class _ProfileSetupFormState extends State<_ProfileSetupForm> {
             constraints: const BoxConstraints(maxHeight: 150),
             decoration: BoxDecoration(
               color: GoYo.bg,
-              borderRadius: BorderRadius.circular(14),
+              borderRadius: BorderRadius.circular(GoYoRadius.control),
               border: Border.all(color: GoYo.line),
             ),
             child: ListView(
@@ -1668,7 +1661,7 @@ class _ProfileSetupFormState extends State<_ProfileSetupForm> {
             foregroundColor: GoYo.navy,
             padding: const EdgeInsets.symmetric(vertical: 14),
             shape:
-                RoundedRectangleBorder(borderRadius: BorderRadius.circular(14)),
+                RoundedRectangleBorder(borderRadius: BorderRadius.circular(GoYoRadius.control)),
           ),
           label: Text(_saved == null ? 'Create profile' : 'Save changes',
               style:
@@ -1687,7 +1680,7 @@ class _ProfileSetupFormState extends State<_ProfileSetupForm> {
             height: 110,
             decoration: BoxDecoration(
               color: GoYo.bg,
-              borderRadius: BorderRadius.circular(14),
+              borderRadius: BorderRadius.circular(GoYoRadius.control),
               border: Border.all(
                   color: url == null || url.isEmpty ? GoYo.amber : GoYo.line,
                   width: url == null || url.isEmpty ? 1.5 : 1),
@@ -1731,7 +1724,7 @@ class _ProfileSetupFormState extends State<_ProfileSetupForm> {
           height: 110,
           decoration: BoxDecoration(
             color: GoYo.bg,
-            borderRadius: BorderRadius.circular(14),
+            borderRadius: BorderRadius.circular(GoYoRadius.control),
             border: Border.all(color: GoYo.line),
             image: resolved != null
                 ? DecorationImage(
@@ -1965,7 +1958,7 @@ class _DiscoverViewState extends State<_DiscoverView> {
       backgroundColor: GoYo.card,
       isScrollControlled: true,
       shape: const RoundedRectangleBorder(
-          borderRadius: BorderRadius.vertical(top: Radius.circular(24))),
+          borderRadius: BorderRadius.vertical(top: Radius.circular(GoYoRadius.sheet))),
       builder: (ctx) => StatefulBuilder(
         builder: (ctx, setSheet) {
           final words = controller.text.trim().isEmpty
@@ -1987,10 +1980,7 @@ class _DiscoverViewState extends State<_DiscoverView> {
                     Expanded(
                       child: Text(
                         'Say hi to ${target['first_name'] ?? 'them'}',
-                        style: GoogleFonts.inter(
-                            fontSize: 17,
-                            fontWeight: FontWeight.w800,
-                            color: GoYo.ink),
+                        style: GoYoType.heading,
                       ),
                     ),
                     Text(
@@ -2022,7 +2012,7 @@ class _DiscoverViewState extends State<_DiscoverView> {
                     filled: true,
                     fillColor: GoYo.bg,
                     border: OutlineInputBorder(
-                      borderRadius: BorderRadius.circular(14),
+                      borderRadius: BorderRadius.circular(GoYoRadius.control),
                       borderSide: BorderSide.none,
                     ),
                   ),
@@ -2088,7 +2078,7 @@ class _DiscoverViewState extends State<_DiscoverView> {
                       foregroundColor: GoYo.navy,
                       padding: const EdgeInsets.symmetric(vertical: 13),
                       shape: RoundedRectangleBorder(
-                          borderRadius: BorderRadius.circular(14)),
+                          borderRadius: BorderRadius.circular(GoYoRadius.control)),
                     ),
                     label: const Text('Send message',
                         style: TextStyle(fontWeight: FontWeight.w800)),
@@ -2108,15 +2098,14 @@ class _DiscoverViewState extends State<_DiscoverView> {
       context: context,
       builder: (ctx) => AlertDialog(
         backgroundColor: GoYo.card,
-        shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(20)),
+        shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(GoYoRadius.card)),
         content: Column(
           mainAxisSize: MainAxisSize.min,
           children: [
             const Icon(Icons.celebration_rounded, size: 40, color: GoYo.amber),
             const SizedBox(height: 10),
             Text("It's a match!",
-                style: GoogleFonts.inter(
-                    fontSize: 20, fontWeight: FontWeight.w900, color: GoYo.ink)),
+                style: GoYoType.title),
             const SizedBox(height: 6),
             Text(
               '${other['display_name'] ?? 'They'} liked you back. Start planning together!',
@@ -2165,8 +2154,7 @@ class _DiscoverViewState extends State<_DiscoverView> {
       builder: (ctx) => AlertDialog(
         backgroundColor: GoYo.card,
         title: Text('Block $name?',
-            style: GoogleFonts.inter(
-                fontSize: 17, fontWeight: FontWeight.w800, color: GoYo.ink)),
+            style: GoYoType.heading),
         content: Text(
           "You won't see each other in Discover, any match between you is "
           'removed, and neither of you can message the other. You can undo '
@@ -2222,7 +2210,7 @@ class _DiscoverViewState extends State<_DiscoverView> {
       context: context,
       backgroundColor: GoYo.card,
       shape: const RoundedRectangleBorder(
-          borderRadius: BorderRadius.vertical(top: Radius.circular(24))),
+          borderRadius: BorderRadius.vertical(top: Radius.circular(GoYoRadius.sheet))),
       builder: (ctx) => SafeArea(
         child: Column(
           mainAxisSize: MainAxisSize.min,
@@ -2230,10 +2218,7 @@ class _DiscoverViewState extends State<_DiscoverView> {
             Padding(
               padding: const EdgeInsets.all(16),
               child: Text('Report ${target['display_name']}',
-                  style: GoogleFonts.inter(
-                      fontSize: 16,
-                      fontWeight: FontWeight.w800,
-                      color: GoYo.ink)),
+                  style: GoYoType.heading),
             ),
             for (final r in [
               'Scam or fake profile',
@@ -2366,7 +2351,7 @@ class _DiscoverViewState extends State<_DiscoverView> {
       backgroundColor: GoYo.card,
       isScrollControlled: true,
       shape: const RoundedRectangleBorder(
-          borderRadius: BorderRadius.vertical(top: Radius.circular(24))),
+          borderRadius: BorderRadius.vertical(top: Radius.circular(GoYoRadius.sheet))),
       builder: (ctx) => StatefulBuilder(
         builder: (ctx, setSheet) => SafeArea(
           child: ConstrainedBox(
@@ -2384,10 +2369,7 @@ class _DiscoverViewState extends State<_DiscoverView> {
                           color: GoYo.tealDark, size: 20),
                       const SizedBox(width: 8),
                       Text('Nearby travellers',
-                          style: GoogleFonts.inter(
-                              fontSize: 17,
-                              fontWeight: FontWeight.w800,
-                              color: GoYo.ink)),
+                          style: GoYoType.heading),
                       const Spacer(),
                       Text('${people.length}',
                           style: TextStyle(
@@ -2529,7 +2511,7 @@ class _DiscoverViewState extends State<_DiscoverView> {
       backgroundColor: GoYo.card,
       isScrollControlled: true,
       shape: const RoundedRectangleBorder(
-          borderRadius: BorderRadius.vertical(top: Radius.circular(24))),
+          borderRadius: BorderRadius.vertical(top: Radius.circular(GoYoRadius.sheet))),
       builder: (ctx) => StatefulBuilder(
         builder: (ctx, setSheet) {
           // Collapsible filter row: title + the value currently chosen, so the
@@ -2547,7 +2529,7 @@ class _DiscoverViewState extends State<_DiscoverView> {
               margin: const EdgeInsets.only(bottom: 10),
               decoration: BoxDecoration(
                 color: GoYo.bg,
-                borderRadius: BorderRadius.circular(14),
+                borderRadius: BorderRadius.circular(GoYoRadius.control),
                 border: Border.all(
                     color: open ? GoYo.teal : GoYo.line,
                     width: open ? 1.5 : 1.2),
@@ -2560,7 +2542,7 @@ class _DiscoverViewState extends State<_DiscoverView> {
                     expanded: open,
                     label: '$title, $summary',
                     child: InkWell(
-                      borderRadius: BorderRadius.circular(14),
+                      borderRadius: BorderRadius.circular(GoYoRadius.control),
                       onTap: () =>
                           setSheet(() => openSection = open ? '' : id),
                       child: Padding(
@@ -2591,7 +2573,7 @@ class _DiscoverViewState extends State<_DiscoverView> {
                             const SizedBox(width: 4),
                             AnimatedRotation(
                               turns: open ? 0.5 : 0,
-                              duration: const Duration(milliseconds: 180),
+                              duration: GoYoMotion.quick,
                               child: Icon(Icons.expand_more_rounded,
                                   size: 20, color: GoYo.textMuted),
                             ),
@@ -2609,7 +2591,7 @@ class _DiscoverViewState extends State<_DiscoverView> {
                     crossFadeState: open
                         ? CrossFadeState.showSecond
                         : CrossFadeState.showFirst,
-                    duration: const Duration(milliseconds: 180),
+                    duration: GoYoMotion.quick,
                     sizeCurve: Curves.easeOut,
                   ),
                 ],
@@ -2709,7 +2691,7 @@ class _DiscoverViewState extends State<_DiscoverView> {
                           horizontal: 12, vertical: 10),
                       decoration: BoxDecoration(
                         color: GoYo.bg,
-                        borderRadius: BorderRadius.circular(10),
+                        borderRadius: BorderRadius.circular(GoYoRadius.chip),
                       ),
                       child: Row(
                         children: [
@@ -2753,7 +2735,7 @@ class _DiscoverViewState extends State<_DiscoverView> {
                             side: BorderSide(
                                 color: GoYo.teal.withValues(alpha: 0.6)),
                             shape: RoundedRectangleBorder(
-                                borderRadius: BorderRadius.circular(10)),
+                                borderRadius: BorderRadius.circular(GoYoRadius.chip)),
                           ),
                         ),
                       ],
@@ -2771,7 +2753,7 @@ class _DiscoverViewState extends State<_DiscoverView> {
                         filled: true,
                         fillColor: GoYo.bg,
                         border: OutlineInputBorder(
-                          borderRadius: BorderRadius.circular(10),
+                          borderRadius: BorderRadius.circular(GoYoRadius.chip),
                           borderSide: BorderSide.none,
                         ),
                         contentPadding: const EdgeInsets.symmetric(
@@ -2936,10 +2918,7 @@ class _DiscoverViewState extends State<_DiscoverView> {
                     child: Row(
                       children: [
                         Text('Discovery filters',
-                            style: GoogleFonts.inter(
-                                fontSize: 17,
-                                fontWeight: FontWeight.w800,
-                                color: GoYo.ink)),
+                            style: GoYoType.heading),
                         const Spacer(),
                         if (anyFilterSet)
                           TextButton(
@@ -3044,7 +3023,7 @@ class _DiscoverViewState extends State<_DiscoverView> {
                           foregroundColor: GoYo.navy,
                           padding: const EdgeInsets.symmetric(vertical: 14),
                           shape: RoundedRectangleBorder(
-                              borderRadius: BorderRadius.circular(14))),
+                              borderRadius: BorderRadius.circular(GoYoRadius.control))),
                       onPressed: () {
                         _radiusKm = radius;
                         _ageRange = ages;
@@ -3121,7 +3100,7 @@ class _DiscoverViewState extends State<_DiscoverView> {
                               onReport: null,
                               bottomInset: _cardBottomInset,
                               borderRadius: const BorderRadius.vertical(
-                                  top: Radius.circular(24)),
+                                  top: Radius.circular(GoYoRadius.sheet)),
                             ),
                           ),
                         Positioned.fill(child: _buildTopCard()),
@@ -3198,7 +3177,7 @@ class _DiscoverViewState extends State<_DiscoverView> {
         onTap: onTap,
         child: AnimatedScale(
           scale: 1.0 + 0.14 * highlight,
-          duration: const Duration(milliseconds: 120),
+          duration: GoYoMotion.quick,
           curve: Curves.easeOut,
           child: ClipOval(
             child: BackdropFilter(
@@ -3237,7 +3216,7 @@ class _DiscoverViewState extends State<_DiscoverView> {
   Widget _glassUtilityStrip() {
     return Center(
       child: ClipRRect(
-        borderRadius: BorderRadius.circular(999),
+        borderRadius: BorderRadius.circular(GoYoRadius.pill),
         child: BackdropFilter(
           filter: ImageFilter.blur(sigmaX: 14, sigmaY: 14),
           child: Container(
@@ -3245,7 +3224,7 @@ class _DiscoverViewState extends State<_DiscoverView> {
             decoration: BoxDecoration(
               color: (GoYo.dark ? const Color(0xFF161B28) : Colors.white)
                   .withValues(alpha: 0.38),
-              borderRadius: BorderRadius.circular(999),
+              borderRadius: BorderRadius.circular(GoYoRadius.pill),
               border: Border.all(
                 color:
                     Colors.white.withValues(alpha: GoYo.dark ? 0.12 : 0.55),
@@ -3318,7 +3297,7 @@ class _DiscoverViewState extends State<_DiscoverView> {
       },
       child: AnimatedContainer(
         duration: _fling != 0
-            ? const Duration(milliseconds: 220)
+            ? GoYoMotion.quick
             : Duration.zero,
         curve: Curves.easeOut,
         transform: Matrix4.identity()
@@ -3334,7 +3313,7 @@ class _DiscoverViewState extends State<_DiscoverView> {
                 onReport: null,
                 bottomInset: _cardBottomInset,
                 borderRadius:
-                    const BorderRadius.vertical(top: Radius.circular(24)),
+                    const BorderRadius.vertical(top: Radius.circular(GoYoRadius.sheet)),
               ),
             ),
             // Swipe stamps (below the slim utility strip)
@@ -3368,7 +3347,7 @@ class _DiscoverViewState extends State<_DiscoverView> {
           padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 6),
           decoration: BoxDecoration(
             border: Border.all(color: color, width: 3),
-            borderRadius: BorderRadius.circular(10),
+            borderRadius: BorderRadius.circular(GoYoRadius.chip),
           ),
           child: Text(text,
               style: TextStyle(
@@ -3384,8 +3363,7 @@ class _DiscoverViewState extends State<_DiscoverView> {
           Icon(Icons.travel_explore_rounded, size: 44, color: GoYo.textMuted),
           const SizedBox(height: 12),
           Text('No more travellers right now',
-              style: GoogleFonts.inter(
-                  fontSize: 16, fontWeight: FontWeight.w800, color: GoYo.ink)),
+              style: GoYoType.heading),
           const SizedBox(height: 4),
           Text(
               'Refresh to see profiles you passed on,\nor widen your filters to meet more people.',
@@ -3398,7 +3376,7 @@ class _DiscoverViewState extends State<_DiscoverView> {
               backgroundColor: GoYo.teal,
               foregroundColor: GoYo.navy,
               shape: RoundedRectangleBorder(
-                  borderRadius: BorderRadius.circular(10)),
+                  borderRadius: BorderRadius.circular(GoYoRadius.chip)),
               padding:
                   const EdgeInsets.symmetric(horizontal: 18, vertical: 11),
             ),
@@ -3413,7 +3391,7 @@ class _DiscoverViewState extends State<_DiscoverView> {
               foregroundColor: GoYo.ink,
               side: BorderSide(color: GoYo.line, width: 1.5),
               shape: RoundedRectangleBorder(
-                  borderRadius: BorderRadius.circular(10)),
+                  borderRadius: BorderRadius.circular(GoYoRadius.chip)),
             ),
             icon: const Icon(Icons.tune_rounded, size: 17),
             label: const Text('Adjust filters',
@@ -3463,7 +3441,7 @@ class ProfileCard extends StatelessWidget {
       clipBehavior: Clip.antiAlias,
       decoration: BoxDecoration(
         color: GoYo.card,
-        borderRadius: borderRadius ?? BorderRadius.circular(26),
+        borderRadius: borderRadius ?? BorderRadius.circular(GoYoRadius.sheet),
         border: Border.all(color: GoYo.line),
         boxShadow: GoYo.softShadow,
       ),
@@ -3523,7 +3501,7 @@ class ProfileCard extends StatelessWidget {
                         horizontal: 10, vertical: 5),
                     decoration: BoxDecoration(
                       color: GoYo.amber.withValues(alpha: 0.9),
-                      borderRadius: BorderRadius.circular(14),
+                      borderRadius: BorderRadius.circular(GoYoRadius.control),
                     ),
                     child: Row(
                       mainAxisSize: MainAxisSize.min,
@@ -3556,18 +3534,12 @@ class ProfileCard extends StatelessWidget {
                         profile['first_name'] ?? profile['display_name'] ?? '',
                         maxLines: 1,
                         overflow: TextOverflow.ellipsis,
-                        style: GoogleFonts.inter(
-                            fontSize: 24,
-                            fontWeight: FontWeight.w900,
-                            color: Colors.white),
+                        style: GoYoType.title.copyWith(color: Colors.white),
                       ),
                     ),
                     const SizedBox(width: 8),
                     Text('${profile['age'] ?? ''}',
-                        style: GoogleFonts.inter(
-                            fontSize: 20,
-                            fontWeight: FontWeight.w700,
-                            color: Colors.white.withValues(alpha: 0.85))),
+                        style: GoYoType.title.copyWith(color: Colors.white.withValues(alpha: 0.85))),
                   ],
                 ),
                 const SizedBox(height: 6),
@@ -3644,7 +3616,7 @@ class ProfileCard extends StatelessWidget {
                                   horizontal: 9, vertical: 4),
                               decoration: BoxDecoration(
                                 color: GoYo.teal.withValues(alpha: 0.25),
-                                borderRadius: BorderRadius.circular(10),
+                                borderRadius: BorderRadius.circular(GoYoRadius.chip),
                               ),
                               child: Text(i,
                                   style: const TextStyle(
@@ -3674,7 +3646,7 @@ class ProfileCard extends StatelessWidget {
         padding: const EdgeInsets.symmetric(horizontal: 9, vertical: 4),
         decoration: BoxDecoration(
           color: Colors.black.withValues(alpha: 0.35),
-          borderRadius: BorderRadius.circular(10),
+          borderRadius: BorderRadius.circular(GoYoRadius.chip),
         ),
         child: Row(
           mainAxisSize: MainAxisSize.min,
@@ -3809,7 +3781,7 @@ class _ChatsViewState extends State<_ChatsView> {
       context: context,
       backgroundColor: GoYo.card,
       shape: const RoundedRectangleBorder(
-          borderRadius: BorderRadius.vertical(top: Radius.circular(24))),
+          borderRadius: BorderRadius.vertical(top: Radius.circular(GoYoRadius.sheet))),
       builder: (ctx) => SafeArea(
         child: Padding(
           padding: const EdgeInsets.fromLTRB(24, 18, 24, 24),
@@ -3831,10 +3803,7 @@ class _ChatsViewState extends State<_ChatsView> {
                       children: [
                         Text(
                           '${sender['first_name'] ?? 'Traveller'}, ${sender['age'] ?? ''}',
-                          style: GoogleFonts.inter(
-                              fontSize: 16,
-                              fontWeight: FontWeight.w800,
-                              color: GoYo.ink),
+                          style: GoYoType.heading,
                         ),
                         Text(
                           'sent you a message without connecting',
@@ -3852,7 +3821,7 @@ class _ChatsViewState extends State<_ChatsView> {
                 padding: const EdgeInsets.all(14),
                 decoration: BoxDecoration(
                   color: GoYo.bg,
-                  borderRadius: BorderRadius.circular(14),
+                  borderRadius: BorderRadius.circular(GoYoRadius.control),
                 ),
                 child: Text(
                   intro['text'] ?? '',
@@ -3874,7 +3843,7 @@ class _ChatsViewState extends State<_ChatsView> {
                         side: BorderSide(color: GoYo.line, width: 1.5),
                         padding: const EdgeInsets.symmetric(vertical: 13),
                         shape: RoundedRectangleBorder(
-                            borderRadius: BorderRadius.circular(14)),
+                            borderRadius: BorderRadius.circular(GoYoRadius.control)),
                       ),
                       child: const Text('Pass',
                           style: TextStyle(fontWeight: FontWeight.w700)),
@@ -3894,7 +3863,7 @@ class _ChatsViewState extends State<_ChatsView> {
                         foregroundColor: GoYo.navy,
                         padding: const EdgeInsets.symmetric(vertical: 13),
                         shape: RoundedRectangleBorder(
-                            borderRadius: BorderRadius.circular(14)),
+                            borderRadius: BorderRadius.circular(GoYoRadius.control)),
                       ),
                       label: const Text('Connect back',
                           style: TextStyle(fontWeight: FontWeight.w800)),
@@ -3930,7 +3899,7 @@ class _ChatsViewState extends State<_ChatsView> {
         padding: const EdgeInsets.all(12),
         decoration: BoxDecoration(
           color: GoYo.amber.withValues(alpha: 0.1),
-          borderRadius: BorderRadius.circular(14),
+          borderRadius: BorderRadius.circular(GoYoRadius.control),
           border: Border.all(color: GoYo.amber.withValues(alpha: 0.45)),
         ),
         child: Row(
@@ -4061,7 +4030,7 @@ class _ChatsViewState extends State<_ChatsView> {
           decoration: BoxDecoration(
             color: GoYo.bg,
             borderRadius:
-                const BorderRadius.vertical(top: Radius.circular(24)),
+                const BorderRadius.vertical(top: Radius.circular(GoYoRadius.sheet)),
           ),
           padding: const EdgeInsets.fromLTRB(16, 10, 16, 16),
           child: Column(
@@ -4090,7 +4059,7 @@ class _ChatsViewState extends State<_ChatsView> {
                     foregroundColor: GoYo.navy,
                     padding: const EdgeInsets.symmetric(vertical: 14),
                     shape: RoundedRectangleBorder(
-                        borderRadius: BorderRadius.circular(14)),
+                        borderRadius: BorderRadius.circular(GoYoRadius.control)),
                   ),
                 ),
               ),
@@ -4136,8 +4105,7 @@ class _ChatsViewState extends State<_ChatsView> {
                 size: 44, color: GoYo.textMuted),
             const SizedBox(height: 12),
             Text('No matches yet',
-                style: GoogleFonts.inter(
-                    fontSize: 16, fontWeight: FontWeight.w800, color: GoYo.ink)),
+                style: GoYoType.heading),
             const SizedBox(height: 4),
             Text('When you and another traveller both swipe right,\nyour chat opens here.',
                 textAlign: TextAlign.center,
@@ -4239,7 +4207,7 @@ class _ChatsViewState extends State<_ChatsView> {
               padding: const EdgeInsets.all(12),
               decoration: BoxDecoration(
                 color: GoYo.card,
-                borderRadius: BorderRadius.circular(14),
+                borderRadius: BorderRadius.circular(GoYoRadius.control),
                 border: Border.all(color: GoYo.line),
               ),
               child: Row(
@@ -4284,7 +4252,7 @@ class _ChatsViewState extends State<_ChatsView> {
                           horizontal: 8, vertical: 3),
                       decoration: BoxDecoration(
                         color: GoYo.teal,
-                        borderRadius: BorderRadius.circular(10),
+                        borderRadius: BorderRadius.circular(GoYoRadius.chip),
                       ),
                       child: Text('$unread',
                           style: TextStyle(
@@ -4315,6 +4283,10 @@ class _ChatScreenState extends State<_ChatScreen> {
   final List<Map<String, dynamic>> _messages = [];
   final TextEditingController _input = TextEditingController();
   final ScrollController _scroll = ScrollController();
+
+  /// Anchors the overflow menu to the button that opens it, so the card
+  /// unfolds out of the control rather than arriving from nowhere.
+  final GlobalKey _moreKey = GlobalKey();
   StreamSubscription? _sub;
   bool _loading = true;
   bool _sending = false;
@@ -4329,8 +4301,7 @@ class _ChatScreenState extends State<_ChatScreen> {
       builder: (ctx) => AlertDialog(
         backgroundColor: GoYo.card,
         title: Text('Block $name?',
-            style: GoogleFonts.inter(
-                fontSize: 17, fontWeight: FontWeight.w800, color: GoYo.ink)),
+            style: GoYoType.heading),
         content: Text(
           'This conversation is removed for both of you, you stop appearing '
           'to each other in Discover, and neither can message the other. You '
@@ -4821,7 +4792,7 @@ class _ChatScreenState extends State<_ChatScreen> {
         padding: const EdgeInsets.fromLTRB(10, 7, 4, 7),
         decoration: BoxDecoration(
           color: GoYo.bg,
-          borderRadius: BorderRadius.circular(10),
+          borderRadius: BorderRadius.circular(GoYoRadius.chip),
           border: Border(left: BorderSide(color: GoYo.teal, width: 3)),
         ),
         child: Row(
@@ -5267,27 +5238,22 @@ class _ChatScreenState extends State<_ChatScreen> {
           ),
           // Harassment usually happens mid-conversation, so blocking has to be
           // reachable from here — not only from the Discover deck.
-          PopupMenuButton<String>(
+          IconButton(
+            key: _moreKey,
             tooltip: 'More',
-            iconColor: GoYo.ink,
-            color: GoYo.card,
-            onSelected: (v) {
-              if (v == 'block') _confirmBlock();
-            },
-            itemBuilder: (_) => [
-              PopupMenuItem(
-                value: 'block',
-                child: Row(
-                  children: [
-                    Icon(Icons.block_rounded, size: 18, color: GoYo.danger),
-                    const SizedBox(width: 10),
-                    Text('Block',
-                        style: TextStyle(
-                            color: GoYo.danger, fontWeight: FontWeight.w700)),
-                  ],
+            icon: Icon(Icons.more_vert_rounded, color: GoYo.ink),
+            onPressed: () => ActionPopover.show(
+              context: context,
+              anchorKey: _moreKey,
+              actions: [
+                PopoverAction(
+                  icon: Icons.block_rounded,
+                  label: 'Block',
+                  destructive: true,
+                  onSelected: _confirmBlock,
                 ),
-              ),
-            ],
+              ],
+            ),
           ),
         ],
       ),
@@ -5356,7 +5322,7 @@ class _ChatScreenState extends State<_ChatScreen> {
                         filled: true,
                         fillColor: GoYo.bg,
                         border: OutlineInputBorder(
-                          borderRadius: BorderRadius.circular(20),
+                          borderRadius: BorderRadius.circular(GoYoRadius.card),
                           borderSide: BorderSide.none,
                         ),
                         contentPadding: const EdgeInsets.symmetric(
@@ -5525,7 +5491,7 @@ class _MatchProfilePageState extends State<_MatchProfilePage> {
         if (ApiConfig.mediaUrl(main) != null)
           ClipRRect(
             borderRadius:
-                const BorderRadius.vertical(bottom: Radius.circular(24)),
+                const BorderRadius.vertical(bottom: Radius.circular(GoYoRadius.sheet)),
             child: Image.network(ApiConfig.mediaUrl(main)!,
                 height: 260,
                 width: double.infinity,
@@ -5548,10 +5514,7 @@ class _MatchProfilePageState extends State<_MatchProfilePage> {
                   children: [
                     Text(
                       '${d['first_name'] ?? ''}, ${d['age'] ?? ''}',
-                      style: GoogleFonts.inter(
-                          fontSize: 20,
-                          fontWeight: FontWeight.w900,
-                          color: GoYo.ink),
+                      style: GoYoType.title,
                     ),
                     Text(
                       [
@@ -5591,7 +5554,7 @@ class _MatchProfilePageState extends State<_MatchProfilePage> {
                             horizontal: 11, vertical: 6),
                         decoration: BoxDecoration(
                           color: GoYo.teal.withValues(alpha: 0.15),
-                          borderRadius: BorderRadius.circular(14),
+                          borderRadius: BorderRadius.circular(GoYoRadius.control),
                         ),
                         child: Text(i,
                             style: TextStyle(
@@ -5624,7 +5587,7 @@ class _MatchProfilePageState extends State<_MatchProfilePage> {
                     children: [
                       Expanded(
                         child: ClipRRect(
-                          borderRadius: BorderRadius.circular(10),
+                          borderRadius: BorderRadius.circular(GoYoRadius.chip),
                           child: ApiConfig.mediaUrl(img) != null
                               ? Image.network(ApiConfig.mediaUrl(img)!,
                                   width: 120,
@@ -5668,7 +5631,7 @@ class _MatchProfilePageState extends State<_MatchProfilePage> {
                             horizontal: 11, vertical: 6),
                         decoration: BoxDecoration(
                           color: GoYo.card,
-                          borderRadius: BorderRadius.circular(14),
+                          borderRadius: BorderRadius.circular(GoYoRadius.control),
                           border: Border.all(color: GoYo.line),
                         ),
                         child: Row(
@@ -5792,7 +5755,7 @@ class _MatchProfilePageState extends State<_MatchProfilePage> {
             padding: const EdgeInsets.all(14),
             decoration: BoxDecoration(
               color: GoYo.card,
-              borderRadius: BorderRadius.circular(14),
+              borderRadius: BorderRadius.circular(GoYoRadius.control),
               border: Border.all(color: GoYo.line),
             ),
             child: Column(

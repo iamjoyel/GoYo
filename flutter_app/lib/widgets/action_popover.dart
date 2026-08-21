@@ -84,7 +84,7 @@ class ActionPopover {
       // Painted in the builder instead, so the scrim can blur with the same
       // animation; a plain barrierColor cannot blur.
       barrierColor: Colors.transparent,
-      transitionDuration: const Duration(milliseconds: 260),
+      transitionDuration: GoYoMotion.quick,
       pageBuilder: (ctx, _, _) => const SizedBox.shrink(),
       transitionBuilder: (ctx, anim, _, _) => _PopoverLayer(
         anim: anim,

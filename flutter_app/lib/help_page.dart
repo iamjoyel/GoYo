@@ -186,7 +186,7 @@ class _HelpPageState extends State<HelpPage> {
         WidgetsBinding.instance.addPostFrameCallback((_) {
           if (_scroll.hasClients) {
             _scroll.animateTo(_scroll.position.maxScrollExtent,
-                duration: const Duration(milliseconds: 250),
+                duration: GoYoMotion.quick,
                 curve: Curves.easeOut);
           }
         });
@@ -222,7 +222,7 @@ class _HelpPageState extends State<HelpPage> {
           Container(
             decoration: BoxDecoration(
               color: GoYo.card,
-              borderRadius: BorderRadius.circular(14),
+              borderRadius: BorderRadius.circular(GoYoRadius.control),
               border: Border.all(color: GoYo.line),
             ),
             child: Theme(
@@ -302,7 +302,7 @@ class _HelpPageState extends State<HelpPage> {
         padding: const EdgeInsets.all(14),
         decoration: BoxDecoration(
           color: GoYo.card,
-          borderRadius: BorderRadius.circular(14),
+          borderRadius: BorderRadius.circular(GoYoRadius.control),
           border: Border.all(color: GoYo.line),
         ),
         child: child,
@@ -319,7 +319,7 @@ class _HelpPageState extends State<HelpPage> {
             BoxConstraints(maxWidth: MediaQuery.of(context).size.width * 0.78),
         decoration: BoxDecoration(
           color: mine ? GoYo.teal : GoYo.card,
-          borderRadius: BorderRadius.circular(14),
+          borderRadius: BorderRadius.circular(GoYoRadius.control),
           border: mine ? null : Border.all(color: GoYo.line),
         ),
         child: Column(
@@ -360,7 +360,7 @@ class _HelpPageState extends State<HelpPage> {
                 filled: true,
                 fillColor: GoYo.card,
                 border: OutlineInputBorder(
-                  borderRadius: BorderRadius.circular(20),
+                  borderRadius: BorderRadius.circular(GoYoRadius.card),
                   borderSide: BorderSide.none,
                 ),
                 contentPadding:
