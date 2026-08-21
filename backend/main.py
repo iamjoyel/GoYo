@@ -7,6 +7,11 @@ from starlette.middleware.base import BaseHTTPMiddleware
 import re
 from pydantic import BaseModel, model_validator
 import key_service
+import dataclasses
+from itinerary.plan import plan_trip
+from itinerary.requirements import RequirementsError, build_requirements
+from itinerary import osm_venues as itinerary_osm_venues
+from itinerary import weather as itinerary_weather
 from sqlalchemy import create_engine, Column, Integer, String, Boolean, Float, UniqueConstraint, ForeignKey, Table, text, func, or_
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.declarative import declarative_base
@@ -5596,6 +5601,140 @@ def quick_build_itinerary(req: QuickBuildRequest, db: Session = Depends(get_db))
     # Echo the request so the app can reorder/rebuild via /itinerary/build.
     result["payload"] = build_req.model_dump()
     return result
+
+# ── New pipeline (Task C11): itinerary/plan.plan_trip as a thin HTTP adapter ─
+# All planning logic lives in itinerary/ (see that package's own __init__.py
+# docstring for the staged pipeline). This route's only job is translating
+# between main.py's DB/HTTP world and that package's plain-dict/dataclass
+# contract, then serialising the resulting Plan back to JSON -- nothing here
+# decides which place is good, which day it lands on, or how a day's clock
+# works.
+#
+# Additive, not a replacement: /api/app/itinerary/build and /quick-build
+# (run_itinerary_engine, the legacy v1 engine above) are untouched -- the
+# shipped app still calls them and must keep working exactly as before.
+
+_PLAN_VENUE_RADIUS_M = 1000  # meal-venue search radius around the traveller's position
+_PLAN_VENUE_LIMIT = 5
+_PLAN_FALLBACK_SPEED_KMH = 30.0  # matches itinerary/plan.py's own _default_travel_fn
+
+def _plan_travel_fn(from_lat, from_lon, to_lat, to_lon, mode):
+    """travel_fn for plan_trip(): the real OSRM-backed get_route_info(),
+    degrading to a straight-line estimate on ANY failure.
+
+    get_route_info() already swallows its own network errors and falls back
+    internally (see _fetch_route_info above), so this second layer should
+    never actually trigger in production -- it exists so this request can
+    never 500 even if that inner contract is ever broken, matching the
+    "never raise across a network boundary" rule the rest of itinerary/
+    (osm_venues.py, weather.py) already follows.
+    """
+    try:
+        return get_route_info(from_lat, from_lon, to_lat, to_lon, mode)
+    except Exception:
+        dist_km = calculate_haversine_km(from_lat, from_lon, to_lat, to_lon)
+        minutes = max(1, round((dist_km / _PLAN_FALLBACK_SPEED_KMH) * 60))
+        return dist_km, minutes
+
+def _plan_place_rows(db: Session, bbox) -> tuple[list[dict], list]:
+    """Approved Place rows inside `bbox`, adapted to the plain dicts
+    itinerary.discovery.discover() expects.
+
+    Only approved places are loaded at all -- unlike discovery.py's own
+    "not approved" exclusion branch (for a place row it's handed but that
+    isn't approved), this route never hands one over in the first place,
+    matching /api/app/areas/search's own approved-only bbox prefilter.
+    """
+    south, north, west, east = bbox
+    rows = _places_in_bbox(db, (south, north, west, east))
+    approved = [p for p in rows if (p.status or "approved") == "approved"]
+    return [
+        {
+            "id": p.id,
+            "name": p.place_name,
+            "lat": p.latitude,
+            "lon": p.longitude,
+            "categories": [c.name for c in p.categories],
+            "rating": p.rating,
+            "num_ratings": p.num_ratings,
+            "is_paid": bool(p.is_paid),
+            "status": p.status or "approved",
+        }
+        for p in approved
+    ], approved
+
+def _plan_hours_by_place_id(db: Session, approved_places: list) -> dict[int, dict]:
+    """Raw, DB-shaped hours records keyed by place id, in the shape
+    itinerary.enrichment.enrich() expects (see its own _build_hours): the
+    new per-weekday place_hours rows plus each place's legacy
+    opening_time/closing_time/is_24_hours/last_admission_minutes fields."""
+    place_ids = [p.id for p in approved_places]
+    hours_by_place_id: dict[int, dict] = {
+        p.id: {
+            "weekday_rows": [],
+            "opening_time": p.opening_time,
+            "closing_time": p.closing_time,
+            "is_24_hours": bool(p.is_24_hours),
+            "last_admission_minutes": p.last_admission_minutes,
+        }
+        for p in approved_places
+    }
+    if place_ids:
+        for h in db.query(PlaceHours).filter(PlaceHours.place_id.in_(place_ids)).all():
+            hours_by_place_id[h.place_id]["weekday_rows"].append({
+                "weekday": h.weekday, "opens": h.opens, "closes": h.closes, "closed": bool(h.closed),
+            })
+    return hours_by_place_id
+
+@app.post("/api/app/itinerary/plan")
+def plan_itinerary(payload: dict, db: Session = Depends(get_db)):
+    """New (v2) planner pipeline, exposed as a thin adapter over
+    itinerary.plan.plan_trip(). See the module-level comment above for what
+    this route does and does not own.
+    """
+    try:
+        requirements = build_requirements(payload)
+    except RequirementsError as e:
+        raise HTTPException(status_code=400, detail=str(e))
+
+    south, north, west, east = requirements.area.bbox
+    place_rows, approved_places = _plan_place_rows(db, requirements.area.bbox)
+    hours_by_place_id = _plan_hours_by_place_id(db, approved_places)
+    category_minutes = {c.name: c.default_spending_minutes for c in db.query(Category).all()}
+
+    # A polygon that can't be fetched (network down, unrecognised osm_type,
+    # Nominatim rate-limiting) degrades to bbox-only discovery rather than
+    # failing the whole request -- fetch_area_polygon already returns None
+    # for every failure mode itself; the try/except is a second layer for
+    # the same "never raise across a network boundary" reason as
+    # _plan_travel_fn above.
+    try:
+        polygon = fetch_area_polygon(requirements.area.osm_type, requirements.area.osm_id)
+    except Exception:
+        polygon = None
+    is_inside = (lambda lat, lon: point_in_area(lat, lon, polygon)) if polygon is not None else None
+
+    venue_fn = None
+    if requirements.include_meals:
+        def venue_fn(lat, lon, _radius=_PLAN_VENUE_RADIUS_M, _limit=_PLAN_VENUE_LIMIT):
+            return itinerary_osm_venues.find_food_venues(lat, lon, _radius, _limit)
+
+    # A failed forecast means no weather data for scoring, not a failed
+    # request -- fetch_weather() already returns {} for every failure mode
+    # itself; the try/except is the same defensive second layer as above.
+    centre_lat, centre_lon = (south + north) / 2.0, (west + east) / 2.0
+    try:
+        weather_by_date = itinerary_weather.fetch_weather(
+            centre_lat, centre_lon, requirements.start_date, requirements.end_date)
+    except Exception:
+        weather_by_date = {}
+
+    plan = plan_trip(
+        requirements, place_rows, hours_by_place_id, category_minutes,
+        is_inside=is_inside, travel_fn=_plan_travel_fn, venue_fn=venue_fn,
+        weather_by_date=weather_by_date,
+    )
+    return dataclasses.asdict(plan)
 
 # ── Itinerary history (max 10 per user) ──────────────────────────────────────
 MAX_ITINERARY_HISTORY = 10

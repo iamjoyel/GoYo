@@ -449,3 +449,42 @@ def test_empty_ordered_list_yields_a_valid_minimal_day():
     assert len(day.legs) == 1
     assert day.legs[0].kind == "stay"
     assert day.warnings == []
+
+
+# ── Added after Stage C review found meals overrunning the window ────────────
+
+def test_a_meal_never_runs_past_the_end_of_the_day():
+    """A meal was committed as a fixed 45 minutes whenever it STARTED before
+    the window closed, so a window ending at 18:10 produced a dinner running
+    to 18:45. Meal legs carry no place_id, so repair.py skips them entirely —
+    the day shipped with an unrepaired hard violation and nothing in the plan
+    saying so. A meal now fits inside the day or is not served at all.
+    """
+    day = build_day(
+        date="2026-07-01", weekday=2, window=("09:00", "18:10"),
+        start_loc={"name": "Base", "lat": 0.0, "lon": 0.0},
+        end_loc=None, ordered=[], requirements=_requirements(include_meals=True),
+        travel_fn=_fake_travel_fn, venue_fn=None,
+    )
+
+    end_min = 18 * 60 + 10
+    for leg in day.legs:
+        if leg.kind == "meal":
+            hh, mm = leg.departure_hhmm.split(":")
+            assert int(hh) * 60 + int(mm) <= end_min, (
+                f"{leg.name} runs to {leg.departure_hhmm}, past the 18:10 window")
+
+
+def test_a_meal_with_no_room_left_is_skipped_and_said_so():
+    # A window closing at 18:05 leaves five minutes — not a dinner. Dropping
+    # it silently would leave the traveller wondering where their meal went.
+    day = build_day(
+        date="2026-07-01", weekday=2, window=("17:50", "18:05"),
+        start_loc={"name": "Base", "lat": 0.0, "lon": 0.0},
+        end_loc=None, ordered=[], requirements=_requirements(include_meals=True),
+        travel_fn=_fake_travel_fn, venue_fn=None,
+    )
+
+    meals = [leg for leg in day.legs if leg.kind == "meal"]
+    assert meals == []
+    assert any("break" in w.lower() for w in day.warnings), day.warnings

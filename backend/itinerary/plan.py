@@ -40,23 +40,22 @@ Like the rest of `itinerary/`, this module may not import main.py,
 FastAPI, SQLAlchemy or Pydantic -- standard library plus the sibling
 `itinerary` modules only (see itinerary/types.py's module docstring).
 
-KNOWN UPSTREAM SEAM (observed here, not fixed here -- see this task's own
-instructions). scheduling.py's `_add_closing_stay` documents that the
-day's mandatory "get back to start_loc/end_loc" closing travel+stay legs
-are ALLOWED to push past the touring window ("the day always makes it
-home, even if that pushes past the window"). validation.py's
-`outside_window` check has no exception for those legs, though, and flags
-an overrun closing leg as a HARD violation -- with `place_id=None`, since
-a stay/travel leg never carries one. repair.py's `_pick_target` only ever
-targets a violation whose `place_id` is present in `ordered`, so it skips
-a `place_id=None` violation outright; when that is the day's ONLY hard
-violation, `repair_day` logs nothing and returns the day UNCHANGED, still
-carrying it. In other words: a trip whose end_location is far enough from
-where touring naturally ends can produce a Plan with a Day that never
-validates clean, and nothing in the pipeline as composed here can repair
-it. This does not surface in this module's own tests (their end_locations
-are always close to the touring cluster), but a real request with a
-distant end_location (e.g. an airport) could hit it.
+A NOTE ON LEGS THAT CARRY NO place_id. repair.py can only act on a
+violation it can trace back to a stop in `ordered` -- it moves, shortens,
+substitutes or drops a PLACE. A violation on a stay, travel or meal leg
+has `place_id=None`, so repair skips it, and if that were reported as a
+HARD violation the day would be returned still carrying it, with an empty
+repair log and nothing telling the traveller. Both known cases are
+therefore handled where they arise rather than left to repair:
+
+  * the day's closing journey home is allowed to overrun the window
+    (scheduling.py guarantees the day always gets back), so validation.py
+    reports it softly as `late_return` -- information, not a defect.
+  * a meal is only served if it FITS before the window closes; when it
+    does not, scheduling.py skips it and says so in `Day.warnings`.
+
+Anything else that produces a hard violation on a place_id-less leg would
+be invisible to repair, so it belongs on that list too.
 """
 
 from __future__ import annotations

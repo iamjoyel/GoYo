@@ -49,7 +49,7 @@ Standard library plus the sibling `types` module.
 from __future__ import annotations
 
 import math
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 
 from .types import Candidate, Day, Leg, TripRequirements
 
@@ -60,6 +60,8 @@ from .types import Candidate, Day, Leg, TripRequirements
 _LUNCH_START_MIN = 12 * 60  # 12:00 -- earliest a lunch leg is considered
 _DINNER_START_MIN = 18 * 60  # 18:00 -- earliest a dinner leg is considered
 _MEAL_DURATION_MINUTES = 45  # a sit-down meal break, either meal
+# Below this there is no point calling it a meal; the day says so instead.
+_MIN_MEAL_MINUTES = 20
 
 # --------------------------------------------------------------------------
 # buffers -- see the module docstring for what each one means
@@ -230,6 +232,12 @@ def build_day(
             f"(place_id={candidate.place_id}); moved out of this day's plan."
         )
 
+    for meal in cursor.skipped_meals:
+        day.warnings.append(
+            f"No room for a {meal.lower()} break on {date} before the day's "
+            f"window closes at {window[1]}."
+        )
+
     return day
 
 
@@ -251,6 +259,10 @@ class _Cursor:
     legs: list[Leg]
     lunch_done: bool = False
     dinner_done: bool = False
+    # Meals the day had no room left for. Reported in Day.warnings rather
+    # than dropped quietly -- a traveller who asked for meal breaks and got
+    # none deserves to be told why.
+    skipped_meals: list = field(default_factory=list)
 
 
 # --------------------------------------------------------------------------
@@ -303,7 +315,8 @@ def _maybe_serve_meals(cursor: _Cursor, requirements: TripRequirements, window_e
         return
 
     if not cursor.lunch_done and cursor.time_min >= _LUNCH_START_MIN and cursor.time_min < window_end_min:
-        _insert_meal(cursor, "Lunch", venue_fn)
+        if not _insert_meal(cursor, "Lunch", venue_fn, window_end_min):
+            cursor.skipped_meals.append("Lunch")
         cursor.lunch_done = True
 
     # "if the window reaches the evening" -- a day that closes at or
@@ -315,7 +328,8 @@ def _maybe_serve_meals(cursor: _Cursor, requirements: TripRequirements, window_e
         and cursor.time_min >= _DINNER_START_MIN
         and cursor.time_min < window_end_min
     ):
-        _insert_meal(cursor, "Dinner", venue_fn)
+        if not _insert_meal(cursor, "Dinner", venue_fn, window_end_min):
+            cursor.skipped_meals.append("Dinner")
         cursor.dinner_done = True
 
 
@@ -333,17 +347,33 @@ def _ensure_remaining_meals(cursor: _Cursor, requirements: TripRequirements, win
     if not cursor.lunch_done and window_end_min > _LUNCH_START_MIN:
         cursor.time_min = max(cursor.time_min, _LUNCH_START_MIN)
         if cursor.time_min < window_end_min:
-            _insert_meal(cursor, "Lunch", venue_fn)
+            if not _insert_meal(cursor, "Lunch", venue_fn, window_end_min):
+                cursor.skipped_meals.append("Lunch")
             cursor.lunch_done = True
 
     if not cursor.dinner_done and window_end_min > _DINNER_START_MIN:
         cursor.time_min = max(cursor.time_min, _DINNER_START_MIN)
         if cursor.time_min < window_end_min:
-            _insert_meal(cursor, "Dinner", venue_fn)
+            if not _insert_meal(cursor, "Dinner", venue_fn, window_end_min):
+                cursor.skipped_meals.append("Dinner")
             cursor.dinner_done = True
 
 
-def _insert_meal(cursor: _Cursor, label: str, venue_fn) -> None:
+def _insert_meal(cursor: _Cursor, label: str, venue_fn, window_end_min: int) -> bool:
+    """Serve a meal at the cursor, or report that it would not fit.
+
+    A meal used to be committed as a fixed block the moment its START fell
+    inside the window, so a day ending at 18:10 got a dinner running to
+    18:45. Nothing downstream could clean that up: meal legs carry no
+    place_id, so repair.py skips them, and the day shipped with a hard
+    violation and an empty repair log. A short meal is worth having; one
+    that runs past the end of the traveller's day is not.
+    """
+    available = window_end_min - cursor.time_min
+    if available < _MIN_MEAL_MINUTES:
+        return False
+    minutes = min(_MEAL_DURATION_MINUTES, available)
+
     venue = _nearest_named_venue(cursor.lat, cursor.lon, venue_fn)
     if venue is not None:
         name = venue["name"]
@@ -358,7 +388,7 @@ def _insert_meal(cursor: _Cursor, label: str, venue_fn) -> None:
         note = "generic meal break -- no nearby venue data available"
 
     arrival_min = cursor.time_min
-    departure_min = arrival_min + _MEAL_DURATION_MINUTES
+    departure_min = arrival_min + minutes
     cursor.legs.append(Leg(
         kind="meal",
         name=name,
@@ -366,11 +396,12 @@ def _insert_meal(cursor: _Cursor, label: str, venue_fn) -> None:
         lon=lon,
         arrival_hhmm=_format_hhmm(arrival_min),
         departure_hhmm=_format_hhmm(departure_min),
-        duration_minutes=_MEAL_DURATION_MINUTES,
+        duration_minutes=minutes,
         note=note,
     ))
     cursor.time_min = departure_min
     cursor.lat, cursor.lon = lat, lon
+    return True
 
 
 def _nearest_named_venue(lat: float, lon: float, venue_fn) -> dict | None:
