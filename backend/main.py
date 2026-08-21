@@ -674,8 +674,27 @@ class Place(Base):
     opening_time = Column(String, nullable=True)
     closing_time = Column(String, nullable=True)
     is_24_hours = Column(Boolean, default=False)
+    # Last-entry cutoff, in minutes before the closing time above — shifts the
+    # effective closing time earlier for planning purposes (last admission,
+    # not last exit). Only meaningful alongside opening_time/closing_time.
+    last_admission_minutes = Column(Integer, nullable=True)
     categories = relationship("Category", secondary=place_categories, backref="places")
     __table_args__ = (UniqueConstraint('latitude', 'longitude', name='_lat_lon_uc'),)
+
+class PlaceHours(Base):
+    """Per-weekday opening hours for a place (0=Monday ... 6=Sunday). Lets a
+    place express things the single opening_time/closing_time/is_24_hours
+    trio on Place cannot, like being closed on Mondays. A place with no rows
+    here falls back to that legacy trio; this table only overrides days it
+    has a row for."""
+    __tablename__ = "place_hours"
+    id = Column(Integer, primary_key=True, index=True)
+    place_id = Column(Integer, ForeignKey('places.id', ondelete="CASCADE"), index=True)
+    weekday = Column(Integer)              # 0=Monday ... 6=Sunday
+    opens = Column(String, nullable=True)  # "HH:MM"
+    closes = Column(String, nullable=True) # "HH:MM"
+    closed = Column(Boolean, default=False)
+    __table_args__ = (UniqueConstraint('place_id', 'weekday', name='_place_hours_weekday_uc'),)
 
 class SavedPlace(Base):
     __tablename__ = "saved_places"
@@ -1430,6 +1449,34 @@ class PlaceCreateSchema(BaseModel):
             self.seed_rating = max(0.0, min(5.0, float(self.seed_rating)))
             self.seed_count = max(0, int(self.seed_count))
         return self
+
+class PlaceHourEntrySchema(BaseModel):
+    """One weekday's opening window. `opens`/`closes` are "HH:MM" 24-hour
+    strings, or null when that day has no window set. `closes` may be <=
+    `opens` -- that's a legitimate overnight window (e.g. a bar open
+    22:00-02:00, closing after midnight), not a data-entry mistake, so it
+    is never rejected or auto-swapped."""
+    weekday: int              # 0=Monday ... 6=Sunday
+    opens: Optional[str] = None
+    closes: Optional[str] = None
+    closed: bool = False
+    class Config:
+        from_attributes = True
+
+class PlaceHoursSchema(BaseModel):
+    """Full-week shape returned by both the GET and PUT hours endpoints:
+    always exactly seven entries (one per weekday), synthesized from
+    whatever PlaceHours rows exist so the admin editor never has to
+    handle a partial week."""
+    last_admission_minutes: Optional[int] = None
+    hours: List[PlaceHourEntrySchema]
+
+class PlaceHoursUpdateSchema(BaseModel):
+    """PUT payload: replaces the place's PlaceHours rows outright. A
+    weekday absent from `hours` simply has no row afterwards (and comes
+    back from a follow-up GET as a derived empty entry)."""
+    last_admission_minutes: Optional[int] = None
+    hours: List[PlaceHourEntrySchema] = []
 
 # Whether to seed demo/sample content. Default ON for local dev; set
 # GOYO_SEED_SAMPLE=0 in production so a restart never re-creates sample
@@ -4928,6 +4975,100 @@ async def review_admin_place(place_id: int, data: PlaceReviewSchema,
            detail=data.rejection_reason if data.status == "rejected" else None)
     return db_place
 
+_HHMM_RE = re.compile(r"^([01][0-9]|2[0-3]):[0-5][0-9]$")
+
+def _clean_hhmm(value: Optional[str]) -> Optional[str]:
+    v = (value or "").strip()
+    return v or None
+
+def _validate_place_hours_update(data: PlaceHoursUpdateSchema) -> None:
+    """Raise 400 with a clear message for anything the admin hours editor
+    must not be allowed to save. Deliberately NOT rejected here: `closes`
+    <= `opens` (an overnight window, e.g. a bar open 22:00-02:00) -- that
+    is a legitimate crossing-midnight window, not a data-entry mistake, so
+    don't "fix" it into a same-day-only check."""
+    if data.last_admission_minutes is not None:
+        if data.last_admission_minutes < 0 or data.last_admission_minutes > 1440:
+            raise HTTPException(status_code=400,
+                detail="last_admission_minutes must be between 0 and 1440 (a full day)")
+    seen_weekdays = set()
+    for entry in data.hours:
+        if entry.weekday < 0 or entry.weekday > 6:
+            raise HTTPException(status_code=400,
+                detail=f"weekday must be 0-6, got {entry.weekday}")
+        if entry.weekday in seen_weekdays:
+            raise HTTPException(status_code=400,
+                detail=f"weekday {entry.weekday} was submitted more than once")
+        seen_weekdays.add(entry.weekday)
+        entry.opens = _clean_hhmm(entry.opens)
+        entry.closes = _clean_hhmm(entry.closes)
+        for label, value in (("opens", entry.opens), ("closes", entry.closes)):
+            if value is not None and not _HHMM_RE.match(value):
+                raise HTTPException(status_code=400,
+                    detail=f"{label} must be HH:MM (00-23:00-59), got {value!r}")
+        if not entry.closed and (bool(entry.opens) != bool(entry.closes)):
+            raise HTTPException(status_code=400,
+                detail=f"weekday {entry.weekday}: opens and closes must both be set "
+                        "for an open day (half a window isn't a window)")
+
+def _place_hours_response(place_id: int, db: Session) -> PlaceHoursSchema:
+    """Shared by GET and PUT: always seven weekdays -- a weekday with no
+    PlaceHours row comes back as an empty entry (opens/closes null,
+    closed false) rather than being omitted, so the editor always has a
+    full week to render."""
+    db_place = db.query(Place).filter(Place.id == place_id).first()
+    rows = {r.weekday: r for r in
+            db.query(PlaceHours).filter(PlaceHours.place_id == place_id).all()}
+    hours = [
+        PlaceHourEntrySchema(
+            weekday=wd,
+            opens=rows[wd].opens if wd in rows else None,
+            closes=rows[wd].closes if wd in rows else None,
+            closed=rows[wd].closed if wd in rows else False,
+        )
+        for wd in range(7)
+    ]
+    return PlaceHoursSchema(
+        last_admission_minutes=db_place.last_admission_minutes if db_place else None,
+        hours=hours)
+
+@app.get("/api/admin/places/{place_id}/hours", response_model=PlaceHoursSchema)
+def get_admin_place_hours(place_id: int, db: Session = Depends(get_db)):
+    """Per-weekday hours for the admin editor -- see PlaceHours for the
+    underlying table. Nothing else reads this yet."""
+    if not db.query(Place).filter(Place.id == place_id).first():
+        raise HTTPException(status_code=404, detail="Not found")
+    return _place_hours_response(place_id, db)
+
+@app.put("/api/admin/places/{place_id}/hours", response_model=PlaceHoursSchema)
+def update_admin_place_hours(place_id: int, data: PlaceHoursUpdateSchema,
+                             actor: str = Depends(admin_actor),
+                             db: Session = Depends(get_db)):
+    """Replaces this place's per-weekday hours outright -- the editor
+    always submits the full week it has, not a diff. Legacy
+    opening_time/closing_time/is_24_hours are untouched; this table only
+    overrides days it has a row for (see PlaceHours)."""
+    db_place = db.query(Place).filter(Place.id == place_id).first()
+    if not db_place:
+        raise HTTPException(status_code=404, detail="Not found")
+    _validate_place_hours_update(data)
+    db_place.last_admission_minutes = data.last_admission_minutes
+    db.query(PlaceHours).filter(PlaceHours.place_id == place_id).delete()
+    for entry in data.hours:
+        # A day marked closed means closed, full stop -- never persist
+        # whatever opens/closes a client sent alongside that flag. The admin
+        # editor already nulls them client-side, but nothing here requires
+        # every caller to; without this a row meant to say "no window today"
+        # could keep stale, misleading times.
+        opens = None if entry.closed else entry.opens
+        closes = None if entry.closed else entry.closes
+        db.add(PlaceHours(place_id=place_id, weekday=entry.weekday,
+                          opens=opens, closes=closes,
+                          closed=entry.closed))
+    db.commit()
+    _audit(actor, "place_hours_update", target=db_place.place_name)
+    return _place_hours_response(place_id, db)
+
 # Itinerary Calculation Engine
 def calculate_haversine_km(lat1, lon1, lat2, lon2):
     R = 6371.0
@@ -5880,6 +6021,9 @@ with engine.connect() as _conn:
         # DROP COLUMN needs SQLite 3.35+; on an older one this fails and the
         # rollback below leaves the column in place, which is harmless.
         "ALTER TABLE connect_profiles DROP COLUMN identity_key",
+        # Per-weekday hours (place_hours table) can shift a place's effective
+        # closing time earlier for last admission, independent of the day.
+        "ALTER TABLE places ADD COLUMN last_admission_minutes INTEGER",
     ):
         try:
             _conn.execute(text(_stmt))
@@ -6444,6 +6588,63 @@ def app_geocode(q: str):
         raise HTTPException(status_code=404, detail=f'Couldn\'t find "{q}"')
     top = cands[0]
     return {"name": top["name"], "latitude": top["lat"], "longitude": top["lon"]}
+
+@app.get("/api/app/areas/search")
+def app_areas_search(q: str, db: Session = Depends(get_db)):
+    """Resolve free text to up to 8 candidate areas for the itinerary wizard's
+    "where do you want to go" step (Edinburgh, London, Glasgow…), each tagged
+    with how many approved GoYo places actually fall inside that area's real
+    boundary. Unlike `/api/app/geocode` (single best match, no OSM ids) this
+    hands back enough per-candidate detail — osm_type/osm_id, bbox — for the
+    planner to later fetch that same area's polygon and discover spots inside
+    it. `spot_count` lets a traveller see an empty area is empty *before*
+    planning a trip into it, which matters while production has few
+    approved places.
+
+    Reuses the same bbox-prefilter-then-polygon pattern as
+    `search_places_in_area`: `fetch_area_polygon` is a network call, so it is
+    only made for candidates whose bounding box already contains an approved
+    place.
+    """
+    q = (q or "").strip()
+    if len(q) < 2:
+        raise HTTPException(status_code=400, detail="Type at least 2 characters")
+
+    # geocode_area_candidates already swallows Nominatim errors and returns
+    # [] on failure, so a search outage degrades to an empty (200) list here.
+    areas = []
+    for geo in geocode_area_candidates(q)[:8]:
+        bounds = _candidate_bounds(geo)
+        approved_hits = [
+            p for p in _places_in_bbox(db, bounds)
+            if (p.status or "approved") == "approved"
+        ]
+
+        spot_count = 0
+        if approved_hits:
+            # Cost control: only pay for the polygon fetch when the cheap
+            # bbox prefilter found something worth checking precisely.
+            polygon = fetch_area_polygon(geo.get("osm_type"), geo.get("osm_id"))
+            if polygon is not None:
+                spot_count = sum(
+                    1 for p in approved_hits
+                    if point_in_area(p.latitude, p.longitude, polygon)
+                )
+            # else: polygon fetch failed/unavailable — degrade to 0 rather
+            # than over-count on a bbox that may span neighbouring areas.
+
+        area = {
+            "name": geo["name"],
+            "osm_type": geo.get("osm_type"),
+            "osm_id": geo.get("osm_id"),
+            "bbox": list(bounds),
+            "lat": geo["lat"],
+            "lon": geo["lon"],
+            "spot_count": spot_count,
+        }
+        areas.append(area)
+
+    return {"areas": areas}
 
 # ── Discovery: spatial radius + age + gender + interest-weighted ranking ─────
 # Smoking/drinking are stored as Never|Socially|Regularly|Prefer not to say.
