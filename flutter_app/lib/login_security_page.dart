@@ -1,6 +1,5 @@
 import 'package:flutter/material.dart';
 import 'app_theme.dart';
-import 'package:google_fonts/google_fonts.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 import 'services/secure_http.dart' as http;  // pinned client (SSL pinning + sanitizers)
 import 'dart:convert';
@@ -307,12 +306,9 @@ class _LoginSecurityPageState extends State<LoginSecurityPage> {
                                 'face unlock or screen lock set up.'
                             : 'Sign back in with your fingerprint, face or '
                                 'screen lock instead of Google.',
-                    style: GoogleFonts.inter(
-                      fontSize: 14,
-                      color: _passkeyBlockedByDevice
+                    style: GoYoType.subtle.copyWith(color: _passkeyBlockedByDevice
                           ? GoYo.danger
-                          : GoYo.textMuted,
-                    ),
+                          : GoYo.textMuted),
                   ),
                 ],
               ),

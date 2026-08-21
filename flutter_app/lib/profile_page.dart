@@ -1,6 +1,5 @@
 import 'dart:ui' show ImageFilter;
 import 'package:flutter/material.dart';
-import 'package:google_fonts/google_fonts.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 import 'package:image_picker/image_picker.dart';
 import 'services/secure_http.dart' as http;  // pinned client (SSL pinning + sanitizers)
@@ -627,12 +626,7 @@ class _ProfilePageState extends State<ProfilePage> {
         const SizedBox(width: 10),
         Text(
           title,
-          style: GoogleFonts.inter(
-            fontSize: 15.5,
-            fontWeight: FontWeight.w800,
-            color: GoYo.ink,
-            letterSpacing: -0.2,
-          ),
+          style: GoYoType.strong,
         ),
       ],
     );

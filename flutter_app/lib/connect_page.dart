@@ -4,7 +4,6 @@ import 'dart:ui';
 
 import 'package:flutter/material.dart';
 import 'package:geolocator/geolocator.dart';
-import 'package:google_fonts/google_fonts.dart';
 import 'services/secure_http.dart' as http;  // pinned client (SSL pinning + sanitizers)
 import 'package:image_picker/image_picker.dart';
 import 'package:shared_preferences/shared_preferences.dart';
@@ -1011,8 +1010,7 @@ class _ProfileSetupFormState extends State<_ProfileSetupForm> {
   Widget _label(String text) => Padding(
         padding: const EdgeInsets.only(bottom: 6, top: 14),
         child: Text(text,
-            style: GoogleFonts.inter(
-                fontSize: 13, fontWeight: FontWeight.w800, color: GoYo.ink)),
+            style: GoYoType.strongSmall),
       );
 
   Widget _visibleCheckbox(bool value, ValueChanged<bool?> onChanged) {
@@ -4128,10 +4126,7 @@ class _ChatsViewState extends State<_ChatsView> {
                   Icon(Icons.favorite_rounded, size: 15, color: GoYo.danger),
                   const SizedBox(width: 6),
                   Text('Liked you',
-                      style: GoogleFonts.inter(
-                          fontSize: 13.5,
-                          fontWeight: FontWeight.w800,
-                          color: GoYo.ink)),
+                      style: GoYoType.strongSmall),
                   const SizedBox(width: 6),
                   Text('${_likedYou.length}',
                       style: TextStyle(
@@ -4156,10 +4151,7 @@ class _ChatsViewState extends State<_ChatsView> {
             Padding(
               padding: const EdgeInsets.only(bottom: 8),
               child: Text('Intro messages',
-                  style: GoogleFonts.inter(
-                      fontSize: 14,
-                      fontWeight: FontWeight.w800,
-                      color: GoYo.ink)),
+                  style: GoYoType.strong),
             ),
             ..._intros.map(_introTile),
             const SizedBox(height: 8),
@@ -4168,10 +4160,7 @@ class _ChatsViewState extends State<_ChatsView> {
             Padding(
               padding: const EdgeInsets.only(bottom: 8),
               child: Text('Matches',
-                  style: GoogleFonts.inter(
-                      fontSize: 14,
-                      fontWeight: FontWeight.w800,
-                      color: GoYo.ink)),
+                  style: GoYoType.strong),
             ),
           ..._matches.map((m) => Padding(
                 padding: const EdgeInsets.only(bottom: 8),
@@ -4446,11 +4435,7 @@ class _ChatScreenState extends State<_ChatScreen> {
               const SizedBox(height: 14),
               SelectableText(
                 code,
-                style: GoogleFonts.robotoMono(
-                    fontSize: 15,
-                    fontWeight: FontWeight.w700,
-                    color: GoYo.ink,
-                    letterSpacing: 1.2),
+                style: GoYoType.mono,
               ),
             ],
           ],
@@ -5770,7 +5755,6 @@ class _MatchProfilePageState extends State<_MatchProfilePage> {
   Widget _sectionTitle(String text) => Padding(
         padding: const EdgeInsets.fromLTRB(20, 20, 20, 10),
         child: Text(text,
-            style: GoogleFonts.inter(
-                fontSize: 14.5, fontWeight: FontWeight.w800, color: GoYo.ink)),
+            style: GoYoType.strong),
       );
 }

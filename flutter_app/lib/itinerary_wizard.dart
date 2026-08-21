@@ -3,7 +3,6 @@ import 'dart:math' as math;
 
 import 'package:flutter/material.dart';
 import 'package:flutter_map/flutter_map.dart';
-import 'package:google_fonts/google_fonts.dart';
 import 'package:url_launcher/url_launcher.dart';
 import 'services/secure_http.dart' as http;  // pinned client (SSL pinning + sanitizers)
 import 'package:latlong2/latlong.dart';
@@ -968,8 +967,7 @@ class _ItineraryWizardPageState extends State<ItineraryWizardPage> {
   Widget _fieldLabel(String text) => Padding(
         padding: const EdgeInsets.only(bottom: 8, top: 6),
         child: Text(text,
-            style: GoogleFonts.inter(
-                fontSize: 13.5, fontWeight: FontWeight.w800, color: GoYo.ink)),
+            style: GoYoType.strongSmall),
       );
 
   InputDecoration _dec(String hint) => InputDecoration(
@@ -1065,10 +1063,7 @@ class _ItineraryWizardPageState extends State<ItineraryWizardPage> {
         crossAxisAlignment: CrossAxisAlignment.start,
         children: [
           Text('Day ${i + 1}',
-              style: GoogleFonts.inter(
-                  fontSize: 12.5,
-                  fontWeight: FontWeight.w800,
-                  color: GoYo.tealDark)),
+              style: GoYoType.strongSmall.copyWith(color: GoYo.tealDark)),
           const SizedBox(height: 8),
           _dayLocRow(i, isStart: true),
           const SizedBox(height: 6),
@@ -1361,10 +1356,7 @@ class _ItineraryWizardPageState extends State<ItineraryWizardPage> {
                   SizedBox(
                     width: 52,
                     child: Text('Day ${i + 1}',
-                        style: GoogleFonts.inter(
-                            fontSize: 12.5,
-                            fontWeight: FontWeight.w800,
-                            color: GoYo.tealDark)),
+                        style: GoYoType.strongSmall.copyWith(color: GoYo.tealDark)),
                   ),
                   Expanded(child: _dayTimeChip(i, isStart: true)),
                   Padding(

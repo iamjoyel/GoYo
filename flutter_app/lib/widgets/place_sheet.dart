@@ -3,7 +3,6 @@ import 'dart:convert';
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:geolocator/geolocator.dart';
-import 'package:google_fonts/google_fonts.dart';
 import 'package:image_picker/image_picker.dart';
 import 'package:url_launcher/url_launcher.dart';
 
@@ -488,18 +487,12 @@ void showPlaceSheet(
                                     place.placeName,
                                     maxLines: 2,
                                     overflow: TextOverflow.ellipsis,
-                                    style: GoogleFonts.inter(
-                                      fontSize: 21,
-                                      fontWeight: FontWeight.w900,
-                                      color: Colors.white,
-                                      letterSpacing: -0.4,
-                                      shadows: const [
+                                    style: GoYoType.title.copyWith(color: Colors.white, shadows: const [
                                         Shadow(
                                           color: Colors.black54,
                                           blurRadius: 8,
                                         ),
-                                      ],
-                                    ),
+                                      ]),
                                   ),
                                 ],
                               ),
@@ -961,11 +954,7 @@ void showPlaceSheet(
                   const SizedBox(height: 18),
                   Text(
                     'Traveler photos',
-                    style: GoogleFonts.inter(
-                      fontSize: 14.5,
-                      fontWeight: FontWeight.w800,
-                      color: GoYo.ink,
-                    ),
+                    style: GoYoType.strong,
                   ),
                   const SizedBox(height: 8),
                   SizedBox(

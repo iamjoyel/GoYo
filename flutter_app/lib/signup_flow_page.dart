@@ -2,7 +2,6 @@ import 'dart:async';
 
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
-import 'package:google_fonts/google_fonts.dart';
 
 import 'app_theme.dart';
 import 'legal_pages.dart';
@@ -286,12 +285,7 @@ class _SignupFlowPageState extends State<SignupFlowPage> {
               Expanded(
                 child: Text(
                   'Create your account',
-                  style: GoogleFonts.inter(
-                    fontSize: 15.5,
-                    fontWeight: FontWeight.w800,
-                    color: GoYo.ink,
-                    letterSpacing: -0.2,
-                  ),
+                  style: GoYoType.strong,
                 ),
               ),
               Text(
@@ -447,11 +441,7 @@ class _SignupFlowPageState extends State<SignupFlowPage> {
                   size: 18, color: GoYo.tealDark),
               label: Text(
                 'Have a referral code?',
-                style: GoogleFonts.inter(
-                  fontSize: 13.5,
-                  fontWeight: FontWeight.w700,
-                  color: GoYo.tealDark,
-                ),
+                style: GoYoType.strongSmall.copyWith(color: GoYo.tealDark),
               ),
               style: TextButton.styleFrom(padding: EdgeInsets.zero),
             ),
@@ -506,11 +496,7 @@ class _SignupFlowPageState extends State<SignupFlowPage> {
                 Expanded(
                   child: Text(
                     dob == null ? 'Select your date of birth' : _formatDob(dob),
-                    style: GoogleFonts.inter(
-                      fontSize: 15.5,
-                      fontWeight: FontWeight.w700,
-                      color: dob == null ? GoYo.textMuted : GoYo.ink,
-                    ),
+                    style: GoYoType.strong.copyWith(color: dob == null ? GoYo.textMuted : GoYo.ink),
                   ),
                 ),
                 Icon(Icons.expand_more_rounded, color: GoYo.textMuted),
@@ -634,11 +620,7 @@ class _SignupFlowPageState extends State<SignupFlowPage> {
               Expanded(
                 child: Text(
                   label,
-                  style: GoogleFonts.inter(
-                    fontSize: 15.5,
-                    fontWeight: FontWeight.w700,
-                    color: GoYo.ink,
-                  ),
+                  style: GoYoType.strong,
                 ),
               ),
               Icon(
@@ -680,11 +662,7 @@ class _SignupFlowPageState extends State<SignupFlowPage> {
                       size: 18, color: GoYo.tealDark),
                   label: Text(
                     'Send a new code',
-                    style: GoogleFonts.inter(
-                      fontSize: 13.5,
-                      fontWeight: FontWeight.w700,
-                      color: GoYo.tealDark,
-                    ),
+                    style: GoYoType.strongSmall.copyWith(color: GoYo.tealDark),
                   ),
                 ),
         ),
@@ -791,11 +769,7 @@ class _SignupFlowPageState extends State<SignupFlowPage> {
         autofillHints: autofillHints,
         inputFormatters: inputFormatters,
         textInputAction: TextInputAction.next,
-        style: GoogleFonts.inter(
-          fontSize: 15.5,
-          fontWeight: FontWeight.w700,
-          color: GoYo.ink,
-        ),
+        style: GoYoType.strong,
         decoration: InputDecoration(
           labelText: label,
           hintText: hint,
@@ -971,8 +945,7 @@ class _SignupFlowPageState extends State<SignupFlowPage> {
                     children: [
                       Text(
                         last ? 'Create account' : 'Continue',
-                        style: GoogleFonts.inter(
-                            fontSize: 15.5, fontWeight: FontWeight.w800),
+                        style: GoYoType.strong,
                       ),
                       const SizedBox(width: 8),
                       Icon(

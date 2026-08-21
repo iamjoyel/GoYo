@@ -1,7 +1,6 @@
 ﻿import 'dart:async';
 import 'package:flutter/material.dart';
 import 'package:geolocator/geolocator.dart';
-import 'package:google_fonts/google_fonts.dart';
 import 'services/secure_http.dart' as http;  // pinned client (SSL pinning + sanitizers)
 import 'dart:convert';
 import 'package:carousel_slider/carousel_slider.dart';
@@ -1569,11 +1568,7 @@ class _PlanTripCard extends StatelessWidget {
                 children: [
                   Text(
                     'No trip on the horizon',
-                    style: GoogleFonts.inter(
-                      fontSize: 15,
-                      fontWeight: FontWeight.w800,
-                      color: GoYo.ink,
-                    ),
+                    style: GoYoType.strong,
                   ),
                   const SizedBox(height: 3),
                   Text(
@@ -1756,11 +1751,7 @@ class _DestinationCard extends StatelessWidget {
                     title,
                     maxLines: 1,
                     overflow: TextOverflow.ellipsis,
-                    style: GoogleFonts.inter(
-                      fontSize: 13.5,
-                      fontWeight: FontWeight.w800,
-                      color: GoYo.ink,
-                    ),
+                    style: GoYoType.strongSmall,
                   ),
                   const SizedBox(height: 3),
                   Text(

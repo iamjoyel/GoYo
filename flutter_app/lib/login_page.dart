@@ -2,7 +2,6 @@ import 'dart:convert';
 import 'package:flutter/foundation.dart'
     show defaultTargetPlatform, kIsWeb, TargetPlatform;
 import 'package:flutter/material.dart';
-import 'package:google_fonts/google_fonts.dart';
 import 'services/secure_http.dart' as http;  // pinned client (SSL pinning + sanitizers)
 import 'package:shared_preferences/shared_preferences.dart';
 import 'main.dart';
@@ -356,12 +355,7 @@ class _LoginPageState extends State<LoginPage> {
                           const SizedBox(height: 22),
                           Text(
                             'GoYo',
-                            style: GoogleFonts.inter(
-                              fontSize: 38,
-                              fontWeight: FontWeight.w800,
-                              color: Colors.white,
-                              letterSpacing: -1,
-                            ),
+                            style: GoYoType.wordmark,
                           ),
                           const SizedBox(height: 10),
                           Text(
@@ -407,12 +401,7 @@ class _LoginPageState extends State<LoginPage> {
                         Text(
                           'Sign in or create an account',
                           textAlign: TextAlign.center,
-                          style: GoogleFonts.inter(
-                            fontSize: 15,
-                            fontWeight: FontWeight.w800,
-                            color: GoYo.ink,
-                            letterSpacing: -0.2,
-                          ),
+                          style: GoYoType.strong,
                         ),
                         const SizedBox(height: 4),
                         Text(
@@ -456,11 +445,7 @@ class _LoginPageState extends State<LoginPage> {
                                 const SizedBox(width: 6),
                                 Text(
                                   'Sign in with passkey',
-                                  style: GoogleFonts.inter(
-                                    fontSize: 13.5,
-                                    fontWeight: FontWeight.w700,
-                                    color: GoYo.tealDark,
-                                  ),
+                                  style: GoYoType.strongSmall.copyWith(color: GoYo.tealDark),
                                 ),
                               ],
                             ),
@@ -558,11 +543,7 @@ class _LoginPageState extends State<LoginPage> {
               const SizedBox(width: 10),
               Text(
                 label,
-                style: GoogleFonts.inter(
-                  fontSize: 15,
-                  fontWeight: FontWeight.w700,
-                  color: labelColor,
-                ),
+                style: GoYoType.strong.copyWith(color: labelColor),
               ),
             ],
           ),

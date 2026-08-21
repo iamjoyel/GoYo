@@ -82,6 +82,30 @@ void main() {
             'allowedDurations above with the reason.\n${offenders.join('\n')}');
   });
 
+  test('type is chosen from the scale, not spelled out at the call site', () {
+    // The failure this catches is quiet: a hundred headings existed in
+    // forty-one combinations and each one looked reasonable on its own.
+    // Picking a font family and size by hand is how that happens, so the
+    // font package is reachable from exactly two places — the scale that
+    // defines the styles, and the theme that sets the app-wide family.
+    final offenders = <String>[];
+
+    for (final file in dartFiles()) {
+      if (file.path.endsWith('main.dart')) continue;
+      final lines = file.readAsLinesSync();
+      for (var i = 0; i < lines.length; i++) {
+        if (lines[i].contains('GoogleFonts.')) {
+          offenders.add('${file.path}:${i + 1}');
+        }
+      }
+    }
+
+    expect(offenders, isEmpty,
+        reason: 'Use a GoYoType style. If a genuinely new one is needed, add '
+            'it to GoYoType with its reason rather than inlining a font '
+            'here.\n${offenders.join('\n')}');
+  });
+
   test('the scale itself has no duplicate steps', () {
     // Two names for one value is how a scale starts drifting: callers pick by
     // feel rather than by meaning, and the two then diverge.

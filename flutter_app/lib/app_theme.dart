@@ -1,6 +1,7 @@
 import 'dart:ui' show PlatformDispatcher;
 
 import 'package:flutter/material.dart';
+import 'package:google_fonts/google_fonts.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 
 /// What the traveller chose: follow the phone, or force one of the two.
@@ -160,6 +161,14 @@ abstract final class GoYoRadius {
 /// across the scale is wrong at one end or the other. Leading moves the other
 /// way: tight on headings, generous on body.
 abstract final class GoYoType {
+  /// The wordmark on the sign-in screen. Brand, not interface — it is the
+  /// only text in the app that is allowed to be this size, and it is named
+  /// here so it reads as a deliberate exception rather than a stray literal.
+  static TextStyle get wordmark => const TextStyle(
+        fontSize: 38, height: 1.05, letterSpacing: -1,
+        fontWeight: FontWeight.w800, color: Colors.white,
+      );
+
   static TextStyle get display => TextStyle(
         fontSize: 30, height: 1.1, letterSpacing: -0.6,
         fontWeight: FontWeight.w800, color: GoYo.ink,
@@ -180,6 +189,23 @@ abstract final class GoYoType {
         fontWeight: FontWeight.w400, color: GoYo.ink,
       );
 
+  /// Body size carrying weight: a row title, a button label, the answer to a
+  /// question rather than the question.
+  ///
+  /// Emphasis is a weight, not a size — it adds presence without taking more
+  /// room. Leaving that unnamed is what produced thirty different bold styles
+  /// between 12.5 and 15.5, each one reasonable alone.
+  static TextStyle get strong => TextStyle(
+        fontSize: 15, height: 1.3, letterSpacing: -0.2,
+        fontWeight: FontWeight.w700, color: GoYo.ink,
+      );
+
+  /// The same emphasis one step down: a chip, a badge, an inline action.
+  static TextStyle get strongSmall => TextStyle(
+        fontSize: 13, height: 1.3, letterSpacing: -0.1,
+        fontWeight: FontWeight.w700, color: GoYo.ink,
+      );
+
   /// Secondary text. Muted rather than smaller wherever possible — shrinking
   /// text to de-emphasise it costs legibility that weight and colour do not.
   static TextStyle get subtle => TextStyle(
@@ -191,6 +217,16 @@ abstract final class GoYoType {
   static TextStyle get caption => TextStyle(
         fontSize: 11.5, height: 1.3, letterSpacing: 0.1,
         color: GoYo.textMuted,
+      );
+
+  /// Safety numbers and key fingerprints — the app's only monospace.
+  ///
+  /// Proportional digits would let two different codes look alike at a glance,
+  /// which is the one thing a fingerprint must never do. Named here so the
+  /// next code to be compared by eye picks the same face.
+  static TextStyle get mono => GoogleFonts.robotoMono(
+        fontSize: 15, height: 1.4, letterSpacing: 1.2,
+        fontWeight: FontWeight.w700, color: GoYo.ink,
       );
 
   /// Section eyebrows. The only place uppercase belongs, and it needs the

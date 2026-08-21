@@ -1,6 +1,5 @@
 import 'dart:convert';
 import 'package:flutter/material.dart';
-import 'package:google_fonts/google_fonts.dart';
 import 'services/secure_http.dart' as http;  // pinned client (SSL pinning + sanitizers)
 import 'package:shared_preferences/shared_preferences.dart';
 import 'api_config.dart';
@@ -1631,12 +1630,7 @@ class _SavedPageState extends State<SavedPage> {
                       children: [
                         Text(
                           place.placeName,
-                          style: GoogleFonts.inter(
-                            fontWeight: FontWeight.w800,
-                            fontSize: 15,
-                            color: GoYo.ink,
-                            letterSpacing: -0.2,
-                          ),
+                          style: GoYoType.strong,
                           maxLines: 1,
                           overflow: TextOverflow.ellipsis,
                         ),
@@ -2701,12 +2695,7 @@ class _SavedPageState extends State<SavedPage> {
                 const SizedBox(height: 2),
                 Text(
                   titleStr,
-                  style: GoogleFonts.inter(
-                    fontSize: 15.5,
-                    fontWeight: FontWeight.w800,
-                    color: Colors.white,
-                    letterSpacing: -0.2,
-                  ),
+                  style: GoYoType.strong.copyWith(color: Colors.white),
                   maxLines: 1,
                   overflow: TextOverflow.ellipsis,
                 ),
@@ -2833,11 +2822,7 @@ class _SavedPageState extends State<SavedPage> {
                   spotLeg.name ?? 'Spot',
                   maxLines: 1,
                   overflow: TextOverflow.ellipsis,
-                  style: GoogleFonts.inter(
-                    fontSize: 15,
-                    fontWeight: FontWeight.w800,
-                    color: GoYo.ink,
-                    letterSpacing: -0.2,
+                  style: GoYoType.strong.copyWith(
                     // Visited spots strike through, like the full view.
                     decoration: done
                         ? TextDecoration.lineThrough

@@ -2,7 +2,6 @@ import 'dart:async';
 import 'dart:convert';
 
 import 'package:flutter/material.dart';
-import 'package:google_fonts/google_fonts.dart';
 
 import 'api_config.dart';
 import 'app_theme.dart';
@@ -117,8 +116,7 @@ class _ConnectSearchPageState extends State<ConnectSearchPage> {
         backgroundColor: GoYo.card,
         iconTheme: IconThemeData(color: GoYo.ink),
         title: Text('Find travellers',
-            style: GoogleFonts.inter(
-                fontWeight: FontWeight.w800, color: GoYo.ink)),
+            style: GoYoType.title),
       ),
       body: Column(
         children: [
@@ -251,8 +249,7 @@ class _ConnectSearchPageState extends State<ConnectSearchPage> {
             backgroundColor: GoYo.card,
             iconTheme: IconThemeData(color: GoYo.ink),
             title: Text((p['display_name'] ?? 'Traveller').toString(),
-                style: GoogleFonts.inter(
-                    fontWeight: FontWeight.w800, color: GoYo.ink)),
+                style: GoYoType.title),
           ),
           body: SafeArea(
             child: Padding(

@@ -1,7 +1,6 @@
 import 'dart:convert';
 
 import 'package:flutter/material.dart';
-import 'package:google_fonts/google_fonts.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 
 import 'api_config.dart';
@@ -207,8 +206,7 @@ class _HelpPageState extends State<HelpPage> {
       appBar: AppBar(
         backgroundColor: GoYo.card,
         title: Text('Get help',
-            style: GoogleFonts.inter(
-                fontWeight: FontWeight.w800, color: GoYo.ink)),
+            style: GoYoType.title),
         iconTheme: IconThemeData(color: GoYo.ink),
       ),
       body: ListView(
@@ -216,8 +214,7 @@ class _HelpPageState extends State<HelpPage> {
         padding: const EdgeInsets.fromLTRB(16, 12, 16, 24),
         children: [
           Text('Common questions',
-              style: GoogleFonts.inter(
-                  fontSize: 15, fontWeight: FontWeight.w800, color: GoYo.ink)),
+              style: GoYoType.strong),
           const SizedBox(height: 8),
           Container(
             decoration: BoxDecoration(
@@ -256,8 +253,7 @@ class _HelpPageState extends State<HelpPage> {
           ),
           const SizedBox(height: 24),
           Text('Still stuck? Ask us',
-              style: GoogleFonts.inter(
-                  fontSize: 15, fontWeight: FontWeight.w800, color: GoYo.ink)),
+              style: GoYoType.strong),
           const SizedBox(height: 4),
           Text(
             _email.isEmpty

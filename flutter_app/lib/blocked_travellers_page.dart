@@ -1,7 +1,6 @@
 import 'dart:convert';
 
 import 'package:flutter/material.dart';
-import 'package:google_fonts/google_fonts.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 
 import 'api_config.dart';
@@ -148,10 +147,7 @@ class _BlockedTravellersPageState extends State<BlockedTravellersPage> {
               Icon(Icons.block_rounded, size: 44, color: GoYo.line),
               const SizedBox(height: 14),
               Text("You haven't blocked anyone",
-                  style: GoogleFonts.inter(
-                      fontSize: 15.5,
-                      fontWeight: FontWeight.w800,
-                      color: GoYo.ink)),
+                  style: GoYoType.strong),
               const SizedBox(height: 6),
               Text(
                 'Blocking someone in Connect removes them from your Discover '
@@ -196,10 +192,7 @@ class _BlockedTravellersPageState extends State<BlockedTravellersPage> {
             child: Text(name,
                 maxLines: 1,
                 overflow: TextOverflow.ellipsis,
-                style: GoogleFonts.inter(
-                    fontSize: 15,
-                    fontWeight: FontWeight.w700,
-                    color: GoYo.ink)),
+                style: GoYoType.strong),
           ),
           busy
               ? const SizedBox(
@@ -210,10 +203,7 @@ class _BlockedTravellersPageState extends State<BlockedTravellersPage> {
               : TextButton(
                   onPressed: () => _unblock(p),
                   child: Text('Unblock',
-                      style: GoogleFonts.inter(
-                          fontSize: 13.5,
-                          fontWeight: FontWeight.w800,
-                          color: GoYo.tealDark)),
+                      style: GoYoType.strongSmall.copyWith(color: GoYo.tealDark)),
                 ),
         ],
       ),

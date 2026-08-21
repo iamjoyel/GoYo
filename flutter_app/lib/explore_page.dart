@@ -2,7 +2,6 @@ import 'dart:async';
 import 'package:flutter/material.dart';
 import 'package:flutter_map/flutter_map.dart';
 import 'package:geolocator/geolocator.dart';
-import 'package:google_fonts/google_fonts.dart';
 import 'package:image_picker/image_picker.dart';
 import 'package:latlong2/latlong.dart' hide Path;
 import 'services/secure_http.dart' as http;  // pinned client (SSL pinning + sanitizers)
@@ -653,10 +652,7 @@ class _ExplorePageState extends State<ExplorePage>
     Widget label(String text) => Padding(
           padding: const EdgeInsets.only(top: 12, bottom: 6),
           child: Text(text,
-              style: GoogleFonts.inter(
-                  fontSize: 12.5,
-                  fontWeight: FontWeight.w800,
-                  color: GoYo.ink)),
+              style: GoYoType.strongSmall),
         );
 
     showModalBottomSheet(
