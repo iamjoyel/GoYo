@@ -3,7 +3,7 @@ import cx from 'classnames'
 import { X, Send, Mail } from 'lucide-react'
 import TravellerBot from './TravellerBot.jsx'
 import { answer, CONTACT_MAIL_URL, QUICK_QUESTIONS } from '../../lib/botBrain.js'
-import { snapToEdge } from '../../lib/botSnap.js'
+import { edgeMargin, sideFor } from '../../lib/botSnap.js'
 
 const GREETING =
   'Hey! I’m Yondr, GoYo’s travel bot. Ask me anything about the app — or tap a question below.'
@@ -32,6 +32,18 @@ export default function ChatBot() {
   const snapTimerRef = useRef(null)
 
   useEffect(() => () => clearTimeout(snapTimerRef.current), [])
+
+  // Keep the wrapper's position inside the viewport, using its live measured
+  // size. Declared before its first use in toggle() so the React Compiler can
+  // still see the memoization it depends on.
+  const clampToViewport = useCallback((left, top) => {
+    const el = wrapRef.current
+    const w = el ? el.offsetWidth : 0
+    const h = el ? el.offsetHeight : 0
+    const maxLeft = Math.max(0, window.innerWidth - w)
+    const maxTop = Math.max(0, window.innerHeight - h)
+    return { left: Math.min(Math.max(left, 0), maxLeft), top: Math.min(Math.max(top, 0), maxTop) }
+  }, [])
 
   const gesture = (name) => {
     gestureRef.current = { name, id: gestureRef.current.id + 1 }
@@ -93,30 +105,25 @@ export default function ChatBot() {
     return () => window.removeEventListener('keydown', onKey)
   }, [open])
 
-  // Keep the wrapper's dragged position inside the viewport, using its live measured size.
-  const clampToViewport = useCallback((left, top) => {
-    const el = wrapRef.current
-    const w = el ? el.offsetWidth : 0
-    const h = el ? el.offsetHeight : 0
-    const maxLeft = Math.max(0, window.innerWidth - w)
-    const maxTop = Math.max(0, window.innerHeight - h)
-    return { left: Math.min(Math.max(left, 0), maxLeft), top: Math.min(Math.max(top, 0), maxTop) }
+  // A parked bot is anchored to the edges it rests against, not positioned by
+  // left/top. That is what stops the panel leaving the screen: anchored right,
+  // opening the chat grows the box left, INTO the viewport, instead of pushing
+  // its far edge off it. Clamping after the fact cannot be relied on — the size
+  // change lands a frame later and ResizeObserver does not fire everywhere.
+  // The vertical inset keeps the height the user dropped it at.
+  const parkedAt = useCallback((left, top, width, height) => {
+    const vw = window.innerWidth
+    const vh = window.innerHeight
+    const margin = edgeMargin(vw)
+    const vSide = top + height / 2 < vh / 2 ? 'top' : 'bottom'
+    const vInset = vSide === 'top' ? top : vh - (top + height)
+    return {
+      hSide: sideFor(left, width, vw),
+      hInset: margin,
+      vSide,
+      vInset: Math.max(margin, vInset),
+    }
   }, [])
-
-  // Which side the bot rests against travels with the position: deriving it at
-  // render time would mean reading layout mid-render, which goes stale.
-  const parkedAt = useCallback(
-    (left, top, width) => {
-      const snapped = snapToEdge(left, width, window.innerWidth)
-      const clamped = clampToViewport(snapped, top)
-      return {
-        left: clamped.left,
-        top: clamped.top,
-        side: snapped + width / 2 < window.innerWidth / 2 ? 'left' : 'right',
-      }
-    },
-    [clampToViewport],
-  )
 
   // Runs once the wrapper DOM node exists, so the saved position can be parked
   // against its real measured size — a ref callback, not an effect, fires exactly
@@ -128,36 +135,33 @@ export default function ChatBot() {
       if (!node) return
       try {
         const saved = JSON.parse(localStorage.getItem(POS_STORAGE_KEY))
-        if (saved && Number.isFinite(saved.left) && Number.isFinite(saved.top)) {
-          setPos(parkedAt(saved.left, saved.top, node.offsetWidth))
+        const sides = ['left', 'right'].includes(saved?.hSide) && ['top', 'bottom'].includes(saved?.vSide)
+        if (sides && Number.isFinite(saved.vInset)) {
+          // hInset is recomputed: the margin is viewport-relative and the window
+          // may be a different width than when this was saved.
+          setPos({ ...saved, hInset: edgeMargin(window.innerWidth) })
         }
       } catch {
         // keep the default anchored position
       }
     },
-    [parkedAt],
+    [],
   )
 
   // A resize or rotation would otherwise leave a parked bot floating inside the
   // new viewport, so re-park it on the nearer side rather than only clamping.
   useEffect(() => {
     const onResize = () =>
-      setPos((p) => (p ? parkedAt(p.left, p.top, wrapRef.current?.offsetWidth ?? 0) : p))
+      setPos((p) => {
+        if (!p) return p
+        const el = wrapRef.current
+        if (!el || !p.hSide) return p
+        const r = el.getBoundingClientRect()
+        return parkedAt(r.left, r.top, r.width, r.height)
+      })
     window.addEventListener('resize', onResize)
     return () => window.removeEventListener('resize', onResize)
   }, [parkedAt])
-
-  // The wrapper is a column with the panel above the FAB, so top pins the panel's
-  // top edge: opening the chat grows the box downward by ~480px and a position
-  // clamped against the FAB alone would drop the panel below the fold. Watching
-  // the box itself re-clamps on open, on close, and on any other size change.
-  useEffect(() => {
-    const el = wrapRef.current
-    if (!el) return
-    const ro = new ResizeObserver(() => setPos((p) => (p ? clampToViewport(p.left, p.top) : p)))
-    ro.observe(el)
-    return () => ro.disconnect()
-  }, [clampToViewport])
 
   const onFabPointerDown = (e) => {
     if (e.pointerType === 'mouse' && e.button !== 0) return
@@ -167,6 +171,10 @@ export default function ChatBot() {
     // pointercancel is never followed by a click, which would otherwise leave
     // the flag set and swallow the next legitimate tap.
     draggedRef.current = false
+    // Drop the snap transition if the previous glide is still running, or this
+    // drag eases behind the finger instead of tracking it.
+    clearTimeout(snapTimerRef.current)
+    setSnapping(false)
     const rect = wrap.getBoundingClientRect()
     dragRef.current = {
       pointerId: e.pointerId,
@@ -207,8 +215,8 @@ export default function ChatBot() {
     // Park against the nearer side rather than leaving the bot stranded over
     // content. The height the user chose is kept; only the side is decided.
     const wrap = wrapRef.current
-    const width = wrap ? wrap.offsetWidth : 0
-    const parked = parkedAt(drag.lastPos.left, drag.lastPos.top, width)
+    const box = wrap ? wrap.getBoundingClientRect() : { width: 0, height: 0 }
+    const parked = parkedAt(drag.lastPos.left, drag.lastPos.top, box.width, box.height)
     setSnapping(true)
     clearTimeout(snapTimerRef.current)
     snapTimerRef.current = setTimeout(() => setSnapping(false), SNAP_MS)
@@ -242,6 +250,19 @@ export default function ChatBot() {
     return () => observer.disconnect()
   }, [])
 
+  // Mid-drag the bot is positioned freely by left/top; once parked it is anchored
+  // to the two edges it rests against so the box can only ever grow inward.
+  const wrapperStyle = pos
+    ? pos.hSide
+      ? {
+          [pos.hSide]: pos.hInset,
+          [pos.hSide === 'left' ? 'right' : 'left']: 'auto',
+          [pos.vSide]: pos.vInset,
+          [pos.vSide === 'top' ? 'bottom' : 'top']: 'auto',
+        }
+      : { left: pos.left, top: pos.top, right: 'auto', bottom: 'auto' }
+    : undefined
+
   return (
     <div
       ref={setWrapRef}
@@ -250,9 +271,9 @@ export default function ChatBot() {
         'cbot--snapping': snapping,
         // Children hug the right edge by default; parked left they must hug the
         // left, or opening the panel widens the box and shoves the bot sideways.
-        'cbot--left': pos?.side === 'left',
+        'cbot--left': pos?.hSide === 'left',
       })}
-      style={pos ? { left: pos.left, top: pos.top, right: 'auto', bottom: 'auto' } : undefined}
+      style={wrapperStyle}
     >
       {open && (
         <div className="cbot-panel" role="dialog" aria-label="Chat with Yondr, the GoYo travel bot">
