@@ -4602,26 +4602,104 @@ class _ChatScreenState extends State<_ChatScreen> {
   Future<void> _editMessage(Map<String, dynamic> m) async {
     final controller =
         TextEditingController(text: (m['text'] ?? '').toString());
-    final updated = await showDialog<String>(
+    // A bottom sheet, not a dialog. Editing is typing, and typing belongs
+    // next to the keyboard — a dialog floating in the middle of the screen
+    // gets shoved around by the keyboard and lands wherever there is room.
+    // The sheet rises from the same edge the keyboard does, so the two move
+    // together.
+    HapticFeedback.mediumImpact();
+    final updated = await showModalBottomSheet<String>(
       context: context,
-      builder: (ctx) => AlertDialog(
-        title: const Text('Edit message'),
-        content: TextField(
-          controller: controller,
-          autofocus: true,
-          minLines: 1,
-          maxLines: 5,
-          maxLength: 2000,
-          decoration: const InputDecoration(border: OutlineInputBorder()),
+      isScrollControlled: true,     // so it can sit above the keyboard
+      backgroundColor: Colors.transparent,
+      barrierColor: Colors.black.withValues(alpha: 0.3),
+      // Springs rather than a fixed curve: it arrives with a little weight
+      // and settles, instead of stopping dead on a timer.
+      transitionAnimationController: AnimationController(
+        vsync: Navigator.of(context),
+        duration: GoYoMotion.momentum,
+        reverseDuration: GoYoMotion.settle,
+      ),
+      builder: (ctx) => Padding(
+        // The keyboard inset is what keeps the field visible as it opens.
+        padding: EdgeInsets.only(
+            bottom: MediaQuery.of(ctx).viewInsets.bottom),
+        child: Container(
+          decoration: BoxDecoration(
+            color: GoYo.card,
+            borderRadius: const BorderRadius.vertical(
+                top: Radius.circular(GoYoRadius.sheet)),
+          ),
+          padding: const EdgeInsets.fromLTRB(20, 10, 20, 18),
+          child: SafeArea(
+            top: false,
+            child: Column(
+              mainAxisSize: MainAxisSize.min,
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                Center(
+                  child: Container(
+                    width: 38,
+                    height: 4,
+                    margin: const EdgeInsets.only(bottom: 14),
+                    decoration: BoxDecoration(
+                      color: GoYo.line,
+                      borderRadius: BorderRadius.circular(2),
+                    ),
+                  ),
+                ),
+                Text('Edit message', style: GoYoType.heading),
+                const SizedBox(height: 12),
+                TextField(
+                  controller: controller,
+                  autofocus: true,
+                  minLines: 1,
+                  maxLines: 5,
+                  maxLength: 2000,
+                  style: GoYoType.body,
+                  decoration: InputDecoration(
+                    filled: true,
+                    fillColor: GoYo.bg,
+                    counterText: '',
+                    contentPadding: const EdgeInsets.symmetric(
+                        horizontal: 14, vertical: 12),
+                    border: OutlineInputBorder(
+                      borderRadius:
+                          BorderRadius.circular(GoYoRadius.control),
+                      borderSide: BorderSide.none,
+                    ),
+                  ),
+                  onSubmitted: (v) => Navigator.pop(ctx, v.trim()),
+                ),
+                const SizedBox(height: 14),
+                Row(
+                  mainAxisAlignment: MainAxisAlignment.end,
+                  children: [
+                    TextButton(
+                        onPressed: () => Navigator.pop(ctx),
+                        child: Text('Cancel', style: GoYoType.body)),
+                    const SizedBox(width: 6),
+                    FilledButton(
+                      style: FilledButton.styleFrom(
+                        backgroundColor: GoYo.teal,
+                        foregroundColor: GoYo.navy,
+                        shape: RoundedRectangleBorder(
+                          borderRadius:
+                              BorderRadius.circular(GoYoRadius.control),
+                        ),
+                      ),
+                      onPressed: () {
+                        HapticFeedback.selectionClick();
+                        Navigator.pop(ctx, controller.text.trim());
+                      },
+                      child: const Text('Save'),
+                    ),
+                  ],
+                ),
+              ],
+            ),
+          ),
         ),
-        actions: [
-          TextButton(
-              onPressed: () => Navigator.pop(ctx),
-              child: const Text('Cancel')),
-          TextButton(
-              onPressed: () => Navigator.pop(ctx, controller.text.trim()),
-              child: const Text('Save')),
-        ],
       ),
     );
     controller.dispose();
@@ -4914,7 +4992,8 @@ class _ChatScreenState extends State<_ChatScreen> {
   ///
   /// Delete is last and red. There is no undo for it, so the finger has to
   /// travel past every safe action to reach it.
-  Future<void> _messageActions(Map<String, dynamic> m, {GlobalKey? anchor}) {
+  Future<void> _messageActions(Map<String, dynamic> m,
+      {Rect? rect, Widget? lifted}) {
     final text = (m['text'] ?? '').toString();
     final isVoice = (m['audio_url'] ?? '').toString().isNotEmpty;
     final mine = m['mine'] == true;
@@ -4924,7 +5003,8 @@ class _ChatScreenState extends State<_ChatScreen> {
 
     return ActionPopover.show(
       context: context,
-      anchorKey: anchor,
+      liftedRect: rect,
+      liftedChild: lifted,
       actions: [
         PopoverAction(
           icon: liked ? Icons.favorite_rounded : Icons.favorite_border_rounded,
@@ -5229,7 +5309,8 @@ class _ChatScreenState extends State<_ChatScreen> {
                         matchId: widget.matchId,
                         onReply: () => setState(() => _replyingTo = m),
                         onLike: () => _toggleLike(m),
-                        onMenu: () => _messageActions(m),
+                        onMenu: (rect, lifted) =>
+                            _messageActions(m, rect: rect, lifted: lifted),
                       );
                     },
                   ),

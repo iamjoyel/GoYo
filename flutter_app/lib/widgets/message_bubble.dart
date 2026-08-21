@@ -240,11 +240,10 @@ class MessageBubble extends StatefulWidget {
   final VoidCallback onReply;
   final VoidCallback onLike;
 
-  /// Raised for a voice note, which has no text to hang a toolbar off.
   /// Raises the context menu. Which actions it offers is decided by the chat
-  /// from the message itself, so the bubble does not need to be told about
-  /// each one.
-  final VoidCallback onMenu;
+  /// from the message itself; what the bubble contributes is where it sits on
+  /// screen and a copy of itself to lift out of the blur.
+  final void Function(Rect rect, Widget lifted) onMenu;
 
   const MessageBubble({
     super.key,
@@ -269,6 +268,10 @@ class _MessageBubbleState extends State<MessageBubble>
   static const _maxDrag = 78.0;
 
   bool _passedThreshold = false;
+
+  /// Measures where the bubble sits, so the context menu can lift it out of
+  /// the blur at exactly the place it already occupies.
+  final GlobalKey _bodyKey = GlobalKey();
 
   /// Built in initState, NOT as `late final`.
   ///
@@ -321,6 +324,54 @@ class _MessageBubbleState extends State<MessageBubble>
 
   @override
   Widget build(BuildContext context) {
+    final mine = widget.message['mine'] == true;
+    final body = _body(context, key: _bodyKey);
+    return GestureDetector(
+      onLongPress: () {
+        final box =
+            _bodyKey.currentContext?.findRenderObject() as RenderBox?;
+        if (box == null || !box.hasSize) return;
+        final rect = box.localToGlobal(Offset.zero) & box.size;
+        // A live widget, not a screenshot — so the lifted copy's text can be
+        // selected and part of a message copied rather than all of it.
+        widget.onMenu(rect, _lifted(context, selectable: true));
+      },
+      onDoubleTap: widget.onLike,
+      onHorizontalDragUpdate: _onDragUpdate,
+      onHorizontalDragEnd: _onDragEnd,
+      behavior: HitTestBehavior.opaque,
+      child: Stack(
+        alignment: mine ? Alignment.centerRight : Alignment.centerLeft,
+        children: [
+          // The arrow sits behind the bubble and fades in as it moves, so the
+          // gesture explains itself the first time it is half-done.
+          Positioned(
+            left: mine ? null : 4,
+            right: mine ? 4 : null,
+            child: Opacity(
+              opacity: (_dragX.abs() / _replyThreshold).clamp(0.0, 1.0),
+              child: Icon(Icons.reply_rounded,
+                  size: 18,
+                  color: _passedThreshold ? GoYo.tealDark : GoYo.textMuted),
+            ),
+          ),
+          Align(
+            alignment: mine ? Alignment.centerRight : Alignment.centerLeft,
+            child:
+                Transform.translate(offset: Offset(_dragX, 0), child: body),
+          ),
+        ],
+      ),
+    );
+  }
+
+
+  /// The bubble itself, without any of the gestures wrapped around it.
+  ///
+  /// Built twice: once in place, and once more as the copy the context menu
+  /// lifts clear of the blur. The lifted one renders its text selectable so a
+  /// phrase can be copied out of a message rather than the whole thing.
+  Widget _body(BuildContext context, {Key? key, bool selectable = false}) {
     final m = widget.message;
     final mine = m['mine'] == true;
     final isVoice = (m['audio_url'] ?? '').toString().isNotEmpty;
@@ -329,8 +380,8 @@ class _MessageBubbleState extends State<MessageBubble>
         m['reply_to'] is Map ? Map<String, dynamic>.from(m['reply_to']) : null;
     final fg = mine ? Colors.white : GoYo.ink;
     final dim = mine ? Colors.white.withValues(alpha: 0.6) : GoYo.textMuted;
-
-    final body = Container(
+    return Container(
+      key: key,
       margin: const EdgeInsets.symmetric(vertical: 3),
       padding: const EdgeInsets.symmetric(horizontal: 13, vertical: 9),
       constraints:
@@ -372,12 +423,15 @@ class _MessageBubbleState extends State<MessageBubble>
               ],
             )
           else
-            // Plain Text, not SelectableText: the popover owns long-press now
-            // and SelectableText would take that gesture for its handles.
-            // Copy moved into the popover, where it sits beside Reply and
-            // Delete rather than behind an overflow chevron.
-            Text((m['text'] ?? '').toString(),
-                style: TextStyle(fontSize: 13.5, height: 1.3, color: fg)),
+            // In the conversation this is plain Text, because SelectableText
+            // would claim the long-press the context menu needs. The LIFTED
+            // copy is selectable: once the menu is open the gesture is free,
+            // which is how a phrase gets copied instead of a whole message.
+            selectable
+                ? SelectableText((m['text'] ?? '').toString(),
+                    style: TextStyle(fontSize: 13.5, height: 1.3, color: fg))
+                : Text((m['text'] ?? '').toString(),
+                    style: TextStyle(fontSize: 13.5, height: 1.3, color: fg)),
           const SizedBox(height: 2),
           Row(
             mainAxisSize: MainAxisSize.min,
@@ -413,37 +467,15 @@ class _MessageBubbleState extends State<MessageBubble>
         ],
       ),
     );
-
-    return GestureDetector(
-      onLongPress: widget.onMenu,
-      onDoubleTap: widget.onLike,
-      onHorizontalDragUpdate: _onDragUpdate,
-      onHorizontalDragEnd: _onDragEnd,
-      behavior: HitTestBehavior.opaque,
-      child: Stack(
-        alignment: mine ? Alignment.centerRight : Alignment.centerLeft,
-        children: [
-          // The arrow sits behind the bubble and fades in as it moves, so the
-          // gesture explains itself the first time it is half-done.
-          Positioned(
-            left: mine ? null : 4,
-            right: mine ? 4 : null,
-            child: Opacity(
-              opacity: (_dragX.abs() / _replyThreshold).clamp(0.0, 1.0),
-              child: Icon(Icons.reply_rounded,
-                  size: 18,
-                  color: _passedThreshold ? GoYo.tealDark : GoYo.textMuted),
-            ),
-          ),
-          Align(
-            alignment: mine ? Alignment.centerRight : Alignment.centerLeft,
-            child:
-                Transform.translate(offset: Offset(_dragX, 0), child: body),
-          ),
-        ],
-      ),
-    );
   }
+
+  /// A standing copy of this bubble for the context menu to raise.
+  Widget _lifted(BuildContext context, {bool selectable = false}) => Align(
+        alignment: widget.message['mine'] == true
+            ? Alignment.centerRight
+            : Alignment.centerLeft,
+        child: _body(context, selectable: selectable),
+      );
 
   /// The quoted message, shown above the reply that answers it.
   Widget _quoteStrip(Map<String, dynamic> quote, bool mine, Color fg) {

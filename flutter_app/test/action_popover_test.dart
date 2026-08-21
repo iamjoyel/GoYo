@@ -143,4 +143,127 @@ void main() {
 
     expect(picked, 'Harassment');
   });
+
+  group('the two defects reported from the device', () {
+    testWidgets('labels carry no underline', (tester) async {
+      // Reported as "remove the underline from the context menu options".
+      // It was not styling: without a Material ancestor Flutter paints its
+      // debug double underline under every Text. The popover is wrapped in a
+      // transparent Material now, and each label states decoration.none.
+      await open(tester, [act('Reply'), act('Delete', destructive: true)]);
+      for (final label in ['Reply', 'Delete']) {
+        final style = tester.widget<Text>(find.text(label)).style!;
+        expect(style.decoration, TextDecoration.none, reason: label);
+      }
+      expect(find.byType(Material), findsWidgets,
+          reason: 'the missing ancestor was the actual cause');
+    });
+
+    testWidgets('an action that opens a dialog does not leave the card behind',
+        (tester) async {
+      // Reported as the menu staying open after Delete. Delete opens a confirm
+      // dialog, and that dialog used to be pushed while the popover was still
+      // animating out — leaving the card sitting underneath it. Reproduced
+      // here by having the action push a dialog, exactly as Delete does.
+      late BuildContext ctx;
+      await tester.pumpWidget(MaterialApp(
+        home: Builder(builder: (c) {
+          ctx = c;
+          return const Scaffold(body: SizedBox());
+        }),
+      ));
+
+      final done = ActionPopover.show(context: ctx, actions: [
+        PopoverAction(
+          icon: Icons.delete,
+          label: 'Delete',
+          destructive: true,
+          onSelected: () => showDialog<void>(
+            context: ctx,
+            builder: (_) => const AlertDialog(
+                title: Text('Delete this message?')),
+          ),
+        ),
+      ]);
+      await tester.pumpAndSettle();
+      await tester.tap(find.text('Delete'));
+      await tester.pumpAndSettle();
+      await done;
+      await tester.pumpAndSettle();
+
+      expect(find.text('Delete this message?'), findsOneWidget,
+          reason: 'the action still has to run');
+      expect(find.text('Delete'), findsNothing,
+          reason: 'and the card must not still be underneath it');
+    });
+  });
+
+  group('lifting the pressed item', () {
+    testWidgets('the lifted copy is drawn at its original rect',
+        (tester) async {
+      late BuildContext ctx;
+      await tester.pumpWidget(MaterialApp(
+        home: Builder(builder: (c) {
+          ctx = c;
+          return const Scaffold(body: SizedBox());
+        }),
+      ));
+
+      const rect = Rect.fromLTWH(40, 300, 200, 60);
+      final shown = ActionPopover.show(
+        context: ctx,
+        liftedRect: rect,
+        liftedChild: const SizedBox(
+            width: 200, height: 60, child: Text('the pressed message')),
+        actions: [act('Reply')],
+      );
+      await tester.pumpAndSettle();
+
+      // Staying where it sits is the whole point — redrawing it elsewhere
+      // would leave the person hunting for what they pressed.
+      expect(find.text('the pressed message'), findsOneWidget);
+      // VERTICAL position is what has to match: that is what keeps the
+      // message where the finger left it. Horizontal placement is delegated
+      // to the child's own alignment, exactly as in the conversation —
+      // pinning it to the measured rect re-laid the bubble under tighter
+      // constraints and wrapped a one-line message onto two.
+      //
+      // A few pixels of tolerance because the lift scales the copy very
+      // slightly about its centre. That nudge IS the lift.
+      final at = tester.getTopLeft(find.text('the pressed message'));
+      expect(at.dy, closeTo(rect.top, 4));
+
+      await tester.tapAt(const Offset(10, 10));
+      await tester.pumpAndSettle();
+      await shown;
+    });
+
+    testWidgets('the card avoids covering the lifted item', (tester) async {
+      late BuildContext ctx;
+      await tester.pumpWidget(MaterialApp(
+        home: Builder(builder: (c) {
+          ctx = c;
+          return const Scaffold(body: SizedBox());
+        }),
+      ));
+
+      const rect = Rect.fromLTWH(40, 120, 200, 60);
+      final shown = ActionPopover.show(
+        context: ctx,
+        liftedRect: rect,
+        liftedChild: const SizedBox(width: 200, height: 60),
+        actions: [act('Reply'), act('Copy')],
+      );
+      await tester.pumpAndSettle();
+
+      // Near the top of the screen there is room below, so the card goes
+      // below rather than over the message it belongs to.
+      expect(tester.getTopLeft(find.text('Reply')).dy,
+          greaterThanOrEqualTo(rect.bottom));
+
+      await tester.tapAt(const Offset(10, 10));
+      await tester.pumpAndSettle();
+      await shown;
+    });
+  });
 }

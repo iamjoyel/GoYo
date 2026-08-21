@@ -71,10 +71,16 @@ class ConnectCrypto {
 
   // ── Biometric gate ────────────────────────────────────────────────────────
 
-  /// How long one check is good for. Challenging on every message would make
-  /// people turn it off; never challenging again would leave a phone handed
-  /// over for two minutes readable all day.
-  static const _unlockWindow = Duration(minutes: 5);
+  /// How long one check is good for.
+  ///
+  /// An hour, not five minutes. Five made sense when the private key lived
+  /// only on this device and losing it lost the conversation — the gate was
+  /// the last line. Keys are recoverable from the server now, so the gate
+  /// guards against a borrowed phone rather than against catastrophe, and a
+  /// prompt on almost every visit to Connect was paying more friction than
+  /// that buys. An hour still means a phone handed over for a few minutes
+  /// cannot be read cold once it lapses.
+  static const _unlockWindow = Duration(hours: 1);
   static DateTime? _unlockedAt;
 
   static bool get isUnlocked {

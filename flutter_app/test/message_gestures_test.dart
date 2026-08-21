@@ -34,7 +34,7 @@ void main() {
     Map<String, dynamic> m, {
     VoidCallback? onReply,
     VoidCallback? onLike,
-    VoidCallback? onMenu,
+    void Function(Rect, Widget)? onMenu,
   }) async {
     await tester.pumpWidget(MaterialApp(
       home: Scaffold(
@@ -43,7 +43,7 @@ void main() {
           matchId: 1,
           onReply: onReply ?? () {},
           onLike: onLike ?? () {},
-          onMenu: onMenu ?? () {},
+          onMenu: onMenu ?? (_, _) {},
         ),
       ),
     ));
@@ -99,7 +99,7 @@ void main() {
     testWidgets('long-press raises the menu without also liking',
         (tester) async {
       var menus = 0, likes = 0;
-      await pump(tester, msg(), onMenu: () => menus++, onLike: () => likes++);
+      await pump(tester, msg(), onMenu: (_, _) => menus++, onLike: () => likes++);
       await tester.longPress(find.byType(MessageBubble));
       await tester.pumpAndSettle();
       expect(menus, 1);
@@ -110,7 +110,7 @@ void main() {
   group('the context menu', () {
     testWidgets('long-press raises it for a text message', (tester) async {
       var menus = 0;
-      await pump(tester, msg(), onMenu: () => menus++);
+      await pump(tester, msg(), onMenu: (_, _) => menus++);
       await tester.longPress(find.byType(MessageBubble));
       await tester.pumpAndSettle();
       expect(menus, 1);
@@ -119,7 +119,7 @@ void main() {
     testWidgets('long-press raises it for a voice note too', (tester) async {
       var menus = 0;
       await pump(tester, msg(audioUrl: '/uploads/voice/x.bin', text: ''),
-          onMenu: () => menus++);
+          onMenu: (_, _) => menus++);
       await tester.longPress(find.byType(MessageBubble));
       await tester.pumpAndSettle();
       expect(menus, 1);

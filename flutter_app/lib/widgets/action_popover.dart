@@ -27,63 +27,77 @@ class PopoverAction {
 
 /// A floating action card, in the manner of an iOS context menu.
 ///
-/// Replaces the Material bottom sheet the chat used to raise. The difference is
-/// not decoration: a sheet arrives from the bottom of the screen with no
-/// relationship to the thing it acts on, while this scales up from the item
-/// that was pressed, so the connection between what you touched and what
-/// appeared is never in question.
+/// Three layers, and the middle one is the point:
 ///
-/// The parts that matter, and why:
+///  1. **The screen behind**, blurred and dimmed — pushed back so it reads as
+///     a different plane rather than the same surface with a tint over it.
+///  2. **The item that was pressed**, lifted out of that blur and left in
+///     perfect focus at the exact place it already occupied. Keeping it where
+///     it sits is what preserves the sense of place; redrawing it in the
+///     middle of the screen would leave the person hunting for which message
+///     they actually pressed.
+///  3. **The card**, growing out of the lifted item.
 ///
-///  * **The backdrop dims AND blurs.** Dimming alone flattens; blurring pushes
-///    the conversation physically behind the card, which is what makes the
-///    card read as floating rather than pasted on.
-///  * **It grows from the press point.** `transform-origin` is the anchor, so
-///    the card emerges from the message rather than the middle of the screen.
-///  * **Leading icons, left aligned.** The eye scans one column of glyphs to
-///    find the action rather than reading every label.
-///  * **Springs, not curves.** A little overshoot on the way in because the
-///    gesture that summoned it was a press with weight behind it. Dismissal is
-///    critically damped — nothing should bounce on its way out.
-///  * **It can be dismissed at any point in the animation**, including while
-///    it is still arriving.
+/// The lifted copy is live, not a screenshot, so its text can be selected —
+/// which is how part of a message gets copied rather than all of it.
 class ActionPopover {
   ActionPopover._();
 
-  /// Show [actions] anchored to the widget at [anchorKey], or centred if the
-  /// anchor is off-screen.
+  /// Show [actions]. Completes once the card has fully closed and the chosen
+  /// action has run.
+  ///
+  /// [liftedRect] and [liftedChild] describe the item to raise out of the
+  /// blur. Without them the card simply appears at [anchorPoint].
   static Future<void> show({
     required BuildContext context,
     required List<PopoverAction> actions,
+    Rect? liftedRect,
+    Widget? liftedChild,
     GlobalKey? anchorKey,
     Offset? anchorPoint,
     Widget? header,
-  }) {
+  }) async {
     HapticFeedback.mediumImpact();
 
     final screen = MediaQuery.of(context).size;
     Offset origin = anchorPoint ?? Offset(screen.width / 2, screen.height / 2);
-    if (anchorKey?.currentContext != null) {
+    if (liftedRect != null) {
+      origin = liftedRect.center;
+    } else if (anchorKey?.currentContext != null) {
       final box = anchorKey!.currentContext!.findRenderObject() as RenderBox?;
       if (box != null && box.hasSize) {
-        final topLeft = box.localToGlobal(Offset.zero);
-        origin = topLeft + Offset(box.size.width / 2, box.size.height / 2);
+        origin = box.localToGlobal(Offset.zero) +
+            Offset(box.size.width / 2, box.size.height / 2);
       }
     }
 
-    return showGeneralDialog<void>(
+    // The chosen action runs AFTER the route is gone, not alongside it.
+    // Running it inside the tap meant an action that opens a dialog raced the
+    // closing animation, and the card was still on screen underneath —
+    // reported as the menu not closing after Delete.
+    VoidCallback? chosen;
+
+    await showGeneralDialog<void>(
       context: context,
       barrierDismissible: true,
       barrierLabel: 'Dismiss',
-      // The scrim is painted inside the builder so it can be blurred with the
-      // same animation; a plain barrierColor cannot blur.
+      // Painted in the builder instead, so the scrim can blur with the same
+      // animation; a plain barrierColor cannot blur.
       barrierColor: Colors.transparent,
       transitionDuration: const Duration(milliseconds: 260),
       pageBuilder: (ctx, _, _) => const SizedBox.shrink(),
-      transitionBuilder: (ctx, anim, _, _) =>
-          _PopoverLayer(anim: anim, origin: origin, actions: actions,
-              header: header),
+      transitionBuilder: (ctx, anim, _, _) => _PopoverLayer(
+        anim: anim,
+        origin: origin,
+        actions: actions,
+        header: header,
+        liftedRect: liftedRect,
+        liftedChild: liftedChild,
+        onChoose: (run) => chosen = run,
+      ),
     );
+
+    chosen?.call();
   }
 }
 
@@ -92,12 +106,18 @@ class _PopoverLayer extends StatelessWidget {
   final Offset origin;
   final List<PopoverAction> actions;
   final Widget? header;
+  final Rect? liftedRect;
+  final Widget? liftedChild;
+  final ValueChanged<VoidCallback> onChoose;
 
   const _PopoverLayer({
     required this.anim,
     required this.origin,
     required this.actions,
+    required this.onChoose,
     this.header,
+    this.liftedRect,
+    this.liftedChild,
   });
 
   @override
@@ -117,63 +137,100 @@ class _PopoverLayer extends StatelessWidget {
 
     final screen = media.size;
     const cardWidth = 268.0;
-    // Keep the card on screen while staying as close to the press as it can.
     final left = (origin.dx - cardWidth / 2)
         .clamp(12.0, screen.width - cardWidth - 12.0);
-    final estimatedHeight = 54.0 * actions.length + (header != null ? 62 : 0);
-    final wantsAbove = origin.dy > screen.height * 0.55;
-    final top = wantsAbove
-        ? (origin.dy - estimatedHeight - 16)
-            .clamp(media.padding.top + 12, screen.height - 100.0)
-        : (origin.dy + 16)
-            .clamp(media.padding.top + 12,
-                screen.height - estimatedHeight - 24);
 
-    return Stack(
-      children: [
-        // ── Backdrop: dim and blur together ────────────────────────────────
-        Positioned.fill(
-          child: GestureDetector(
-            onTap: () => Navigator.of(context).maybePop(),
-            behavior: HitTestBehavior.opaque,
+    // Sit the card clear of the lifted message rather than over it — the
+    // whole point of lifting it is that it stays readable.
+    final estimatedHeight = 54.0 * actions.length + (header != null ? 74 : 0);
+    final lift = liftedRect;
+    final below = lift != null ? lift.bottom + 12 : origin.dy + 16;
+    final above = lift != null
+        ? lift.top - estimatedHeight - 12
+        : origin.dy - estimatedHeight - 16;
+    final fitsBelow = below + estimatedHeight < screen.height - 24;
+    final placeAbove = !fitsBelow;
+    final top = (placeAbove ? above : below)
+        .clamp(media.padding.top + 12,
+            (screen.height - estimatedHeight - 24)
+                .clamp(media.padding.top + 12, double.infinity));
+
+    return Material(
+      // Without a Material ancestor every Text in here renders with Flutter's
+      // debug double underline. That is what the underline under each menu
+      // label was — not styling, a missing ancestor.
+      type: MaterialType.transparency,
+      child: Stack(
+        children: [
+          // ── 1. The screen behind: blurred and dimmed ───────────────────
+          Positioned.fill(
+            child: GestureDetector(
+              onTap: () => Navigator.of(context).maybePop(),
+              behavior: HitTestBehavior.opaque,
+              child: AnimatedBuilder(
+                animation: anim,
+                builder: (_, _) => BackdropFilter(
+                  filter: ImageFilter.blur(
+                    sigmaX: 18 * anim.value,
+                    sigmaY: 18 * anim.value,
+                  ),
+                  child: Container(
+                    color: Colors.black.withValues(alpha: 0.3 * anim.value),
+                  ),
+                ),
+              ),
+            ),
+          ),
+
+          // ── 2. The pressed message, lifted clear of the blur ───────────
+          if (lift != null && liftedChild != null)
+            Positioned(
+              // Full row width with the child aligning itself, exactly as it
+              // does in the conversation. Pinning the width to the measured
+              // rect re-laid the bubble under tighter constraints and wrapped
+              // a one-line message onto two, which broke the illusion that
+              // this is the same object standing where it already was.
+              left: 0,
+              right: 0,
+              top: lift.top,
+              child: AnimatedBuilder(
+                animation: curved,
+                builder: (_, child) => Transform.scale(
+                  // Barely more than its own size. A big jump would break the
+                  // sense that this is the same object, still in place.
+                  scale: calm ? 1.0 : 1 + 0.03 * curved.value.clamp(0.0, 1.0),
+                  child: child,
+                ),
+                child: liftedChild,
+              ),
+            ),
+
+          // ── 3. The card ────────────────────────────────────────────────
+          Positioned(
+            left: left,
+            top: top,
             child: AnimatedBuilder(
-              animation: anim,
-              builder: (_, _) => BackdropFilter(
-                filter: ImageFilter.blur(
-                  sigmaX: 14 * anim.value,
-                  sigmaY: 14 * anim.value,
+              animation: curved,
+              builder: (_, child) => Opacity(
+                opacity: anim.value.clamp(0.0, 1.0),
+                child: Transform.scale(
+                  scale: calm ? 1.0 : 0.86 + 0.14 * curved.value,
+                  // Unfolds out of the edge nearest the message it belongs to.
+                  alignment:
+                      placeAbove ? Alignment.bottomCenter : Alignment.topCenter,
+                  child: child,
                 ),
-                child: Container(
-                  color: Colors.black
-                      .withValues(alpha: 0.28 * anim.value),
-                ),
+              ),
+              child: _Card(
+                width: cardWidth,
+                actions: actions,
+                header: header,
+                onChoose: onChoose,
               ),
             ),
           ),
-        ),
-
-        // ── The card ───────────────────────────────────────────────────────
-        Positioned(
-          left: left,
-          top: top,
-          child: AnimatedBuilder(
-            animation: curved,
-            builder: (_, child) => Opacity(
-              opacity: anim.value.clamp(0.0, 1.0),
-              child: Transform.scale(
-                scale: calm ? 1.0 : 0.86 + 0.14 * curved.value,
-                // Grow from the edge nearest the thing that was pressed, so
-                // the card unfolds out of the message rather than the middle
-                // of nowhere.
-                alignment:
-                    wantsAbove ? Alignment.bottomCenter : Alignment.topCenter,
-                child: child,
-              ),
-            ),
-            child: _Card(width: cardWidth, actions: actions, header: header),
-          ),
-        ),
-      ],
+        ],
+      ),
     );
   }
 }
@@ -182,8 +239,14 @@ class _Card extends StatelessWidget {
   final double width;
   final List<PopoverAction> actions;
   final Widget? header;
+  final ValueChanged<VoidCallback> onChoose;
 
-  const _Card({required this.width, required this.actions, this.header});
+  const _Card({
+    required this.width,
+    required this.actions,
+    required this.onChoose,
+    this.header,
+  });
 
   @override
   Widget build(BuildContext context) {
@@ -191,18 +254,15 @@ class _Card extends StatelessWidget {
     return SizedBox(
       width: width,
       child: ClipRRect(
-        // 14: the middle of Apple's 12–16 range. Large enough to read as a
-        // card, small enough not to eat the corner icons.
-        borderRadius: BorderRadius.circular(14),
+        borderRadius: BorderRadius.circular(GoYoRadius.control),
         child: BackdropFilter(
           filter: ImageFilter.blur(sigmaX: 24, sigmaY: 24),
           child: Container(
             decoration: BoxDecoration(
-              // Translucent so the conversation shows faintly through, which
-              // is what keeps the card feeling like a layer above the chat
-              // rather than a new screen. Solid under high contrast.
+              // Translucent, so the conversation shows faintly through and the
+              // card reads as a layer above the chat rather than a new screen.
               color: GoYo.card.withValues(alpha: translucent ? 0.82 : 1.0),
-              borderRadius: BorderRadius.circular(14),
+              borderRadius: BorderRadius.circular(GoYoRadius.control),
               border: Border.all(
                 // A brighter top edge reads as light catching the material.
                 color: (GoYo.dark ? Colors.white : Colors.black)
@@ -228,7 +288,7 @@ class _Card extends StatelessWidget {
                 ],
                 for (var i = 0; i < actions.length; i++) ...[
                   if (i > 0) _hairline(),
-                  _Row(action: actions[i]),
+                  _Row(action: actions[i], onChoose: onChoose),
                 ],
               ],
             ),
@@ -240,8 +300,8 @@ class _Card extends StatelessWidget {
 
   Widget _hairline() => Container(
         height: 0.5,
-        color: (GoYo.dark ? Colors.white : Colors.black)
-            .withValues(alpha: 0.09),
+        color:
+            (GoYo.dark ? Colors.white : Colors.black).withValues(alpha: 0.09),
       );
 }
 
@@ -250,7 +310,8 @@ class _Card extends StatelessWidget {
 /// feel dead.
 class _Row extends StatefulWidget {
   final PopoverAction action;
-  const _Row({required this.action});
+  final ValueChanged<VoidCallback> onChoose;
+  const _Row({required this.action, required this.onChoose});
 
   @override
   State<_Row> createState() => _RowState();
@@ -270,11 +331,13 @@ class _RowState extends State<_Row> {
       child: GestureDetector(
         behavior: HitTestBehavior.opaque,
         onTap: () {
+          HapticFeedback.selectionClick();
+          // Hand the action back and close. It runs once the route is gone.
+          widget.onChoose(a.onSelected);
           Navigator.of(context).maybePop();
-          a.onSelected();
         },
         child: AnimatedContainer(
-          duration: const Duration(milliseconds: 90),
+          duration: GoYoMotion.press,
           color: _down
               ? (GoYo.dark ? Colors.white : Colors.black)
                   .withValues(alpha: 0.07)
@@ -284,19 +347,18 @@ class _RowState extends State<_Row> {
             children: [
               // Leading icon in its own column so the glyphs line up and the
               // list can be scanned by shape rather than read word by word.
-              SizedBox(
-                width: 26,
-                child: Icon(a.icon, size: 19, color: tint),
-              ),
+              SizedBox(width: 26, child: Icon(a.icon, size: 19, color: tint)),
               const SizedBox(width: 8),
               Expanded(
                 child: Text(
                   a.label,
                   style: TextStyle(
                     fontSize: 15,
-                    // Body-size text sits near zero tracking; only display
-                    // sizes want it tightened.
                     letterSpacing: -0.1,
+                    // Stated explicitly rather than inherited: this text sits
+                    // in a dialog route, and an inherited decoration is how
+                    // the underline got here in the first place.
+                    decoration: TextDecoration.none,
                     fontWeight:
                         a.destructive ? FontWeight.w600 : FontWeight.w500,
                     color: tint,
