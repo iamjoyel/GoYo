@@ -334,6 +334,8 @@ def plan_trip(
             "reason": "not selected for any day -- exceeded the trip's pace limit",
         })
 
+    _note_unfilled_days(days, repairs, requirements)
+
     return Plan(
         schema_version=2, days=days,
         unscheduled=_dedupe_unscheduled(unscheduled), repairs=repairs,
@@ -410,6 +412,37 @@ def _cluster_into_days(
     if pace_limit is not None and pace_limit > 0:
         _balance_day_buckets(buckets, pace_limit)
     return buckets
+
+
+def _note_unfilled_days(days: list[Day], repairs: list[str], requirements: TripRequirements) -> None:
+    """Say plainly when the area has fewer days' worth of places than the
+    traveller booked.
+
+    The dates are never trimmed to match -- someone may have flights against
+    them, and quietly returning a shorter trip than was asked for is the kind
+    of silent override this pipeline does not do. Instead the plan says how
+    many days actually fill, so a thin trip reads as information about the
+    destination rather than as a broken app.
+    """
+    filled = sum(
+        1 for day in days if any(leg.kind == "spot" for leg in day.legs)
+    )
+    if not days or filled >= len(days):
+        return
+
+    empty = len(days) - filled
+    if filled == 0:
+        repairs.append(
+            f"{requirements.area.name} has no spots to plan around yet -- "
+            f"all {len(days)} days are left open."
+        )
+        return
+    day_word = "day" if filled == 1 else "days"
+    empty_word = "day is" if empty == 1 else "days are"
+    repairs.append(
+        f"{requirements.area.name} has enough for {filled} {day_word} -- "
+        f"the other {empty} {empty_word} left open."
+    )
 
 
 def _hhmm_to_minutes(value: str) -> int:

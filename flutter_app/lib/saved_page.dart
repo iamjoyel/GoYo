@@ -374,6 +374,10 @@ class _SavedPageState extends State<SavedPage> {
         'interests': _interests.toList(),
         'must_see_ids': savedIds,
         'include_meals': _includeMeals,
+        // One tap, nothing stated: rank on how established and distinctive
+        // a place is rather than on its star average, which is all the
+        // guided weights have to bite on when interests are empty.
+        'mode': 'quick',
       };
 
       final res = await http.post(
@@ -2025,12 +2029,19 @@ class _SavedPageState extends State<SavedPage> {
                   // Free-time (spontaneous discovery) blocks come after the
                   // last visit, before the return leg.
                   final mealsAfterSpot = <int, List<ItineraryLeg>>{};
+                  // A break is time spent AT the stop just visited -- a
+                  // coffee, a rest, sitting somewhere with a view -- so it
+                  // hangs off that spot the same way a meal does.
+                  final breaksAfterSpot = <int, List<ItineraryLeg>>{};
                   ItineraryLeg? dinnerLeg;
                   ItineraryLeg? freeLeg;
                   int mealSpotIdx = -1;
                   for (final l in currentDay.legs) {
                     if (l.type == 'spot') mealSpotIdx++;
                     if (l.type == 'free') freeLeg = l;
+                    if (l.type == 'break') {
+                      (breaksAfterSpot[mealSpotIdx] ??= []).add(l);
+                    }
                     if (l.type == 'meal') {
                       if (l.meal == 'dinner') {
                         dinnerLeg = l;
@@ -2145,6 +2156,8 @@ class _SavedPageState extends State<SavedPage> {
                               children: [
                                 _buildTimelineSpotCard(
                                     currentDay, spot, spotNumber, idx),
+                                ...(breaksAfterSpot[idx] ?? [])
+                                    .map(_buildBreakBadge),
                                 ...(mealsAfterSpot[idx] ?? [])
                                     .map(_buildMealBadge),
                                 if (travelToNext != null &&
@@ -2751,6 +2764,55 @@ class _SavedPageState extends State<SavedPage> {
                   Flexible(
                     child: Text(
                       'Open time · $timeStr · ${_formatDuration(mins)} — spontaneous discovery',
+                      overflow: TextOverflow.ellipsis,
+                      style: TextStyle(
+                        fontSize: 11.5,
+                        fontWeight: FontWeight.w700,
+                        color: GoYo.ink,
+                      ),
+                    ),
+                  ),
+                ],
+              ),
+            ),
+          ),
+        ],
+      ),
+    );
+  }
+
+  /// A pause at the stop just visited -- a coffee, a rest, time to sit and
+  /// look at the view. The planner adds these when a day has time to spare,
+  /// instead of sending the traveller to another place to fill it.
+  Widget _buildBreakBadge(ItineraryLeg breakLeg) {
+    final timeStr = _formatTime12Hour(breakLeg.arrivalTime);
+    return Padding(
+      padding: const EdgeInsets.only(left: 20, right: 20, top: 2, bottom: 2),
+      child: Row(
+        children: [
+          SizedBox(
+            width: 20,
+            height: 32,
+            child: Center(child: Container(width: 2, color: GoYo.line)),
+          ),
+          const SizedBox(width: 14),
+          Flexible(
+            child: Container(
+              padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 6),
+              decoration: BoxDecoration(
+                color: GoYo.tealDark.withValues(alpha: 0.10),
+                borderRadius: BorderRadius.circular(GoYoRadius.card),
+              ),
+              child: Row(
+                mainAxisSize: MainAxisSize.min,
+                children: [
+                  Icon(Icons.local_cafe_rounded,
+                      size: 14, color: GoYo.tealDark),
+                  const SizedBox(width: 6),
+                  Flexible(
+                    child: Text(
+                      '${breakLeg.name ?? 'Break'} · $timeStr · '
+                      '${breakLeg.durationMinutes ?? 0} min',
                       overflow: TextOverflow.ellipsis,
                       style: TextStyle(
                         fontSize: 11.5,

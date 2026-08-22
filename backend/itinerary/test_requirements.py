@@ -469,3 +469,29 @@ def test_the_values_the_app_actually_sends_all_survive():
     for budget in ("low", "medium", "high"):
         assert build_requirements(_payload(budget_level=budget)).budget_level == budget
     assert build_requirements(_payload(travel_mode="driving")).travel_mode == "driving"
+
+
+def test_mode_and_fill_strategy_come_through_and_default_safely():
+    """The one-tap build asks for quick ranking; everything else is guided.
+
+    Both are enums, so both degrade rather than raise on a value this
+    version does not know -- the module's standing rule for enum fields.
+    """
+    base = {
+        "area": {"name": "Edinburgh", "osm_type": "relation", "osm_id": 1,
+                 "bbox": [55.9, 55.98, -3.3, -3.1]},
+        "start_date": "2026-07-01",
+        "end_date": "2026-07-02",
+    }
+
+    default = build_requirements(base)
+    assert default.mode == "guided"
+    assert default.fill_strategy == "expand"
+
+    quick = build_requirements({**base, "mode": "quick", "fill_strategy": "add_places"})
+    assert quick.mode == "quick"
+    assert quick.fill_strategy == "add_places"
+
+    nonsense = build_requirements({**base, "mode": "telepathy", "fill_strategy": 7})
+    assert nonsense.mode == "guided"
+    assert nonsense.fill_strategy == "expand"

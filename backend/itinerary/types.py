@@ -72,6 +72,11 @@ class TripRequirements:
     # every existing caller (which omits this) keeps today's scoring/
     # clustering/routing behaviour unchanged.
     respect_order: bool = False
+    # Which way the trip was asked for. "guided" is the questionnaire, where
+    # the traveller has stated interests and pinned must-sees. "quick" is the
+    # one-tap build, where they have stated nothing -- which changes how the
+    # candidates should be ranked (see scoring.py's quick-mode weights).
+    mode: str = "guided"
     # What to do with a day's leftover time. "expand" spends it on the
     # places already chosen -- longer visits, a break, a proper meal, then
     # flexible time -- and never adds a location to fill a gap. "add_places"

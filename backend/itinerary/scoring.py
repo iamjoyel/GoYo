@@ -84,6 +84,39 @@ _WEIGHTS = {
 }
 assert abs(sum(_WEIGHTS.values()) - 1.0) < 1e-9, "scoring weights must sum to 1.0"
 
+# Quick build ("one tap") has no interests and no must-sees to work with, so
+# `interest` and `must_see` -- 43% of the weight between them -- contribute
+# the same flat amount to every candidate and decide nothing. What is left
+# ranks chiefly on the star rating, which is "what is popular", not "what is
+# worth this traveller's day".
+#
+# So in quick mode that freed weight goes to PROMINENCE: how established and
+# distinctive a place is. Deliberately a different question from quality --
+# quality asks how good the average is, prominence asks how much standing is
+# behind it. A landmark eight hundred people rated at 4.4 should beat a place
+# with a perfect five from three.
+_QUICK_WEIGHTS = {
+    "must_see": 0.05,      # still honoured when a quick build does pin one
+    "interest": 0.05,      # ditto for a saved travel preference
+    "prominence": 0.30,
+    "quality": 0.15,
+    "hours_fit": 0.12,
+    "weather": 0.10,
+    "cost_fit": 0.08,
+    "proximity": 0.11,
+    "uniqueness": 0.04,
+}
+assert abs(sum(_QUICK_WEIGHTS.values()) - 1.0) < 1e-9, "quick weights must sum to 1.0"
+
+# Ratings needed before a place counts as fully established. Not a threshold
+# -- the curve is smooth (see _prominence_factor) -- just the scale on which
+# "a lot of people have been here" saturates.
+_PROMINENCE_SATURATION_RATINGS = 200
+
+
+def _weights_for(requirements: TripRequirements) -> dict[str, float]:
+    return _QUICK_WEIGHTS if requirements.mode == "quick" else _WEIGHTS
+
 # Flat deduction applied AFTER the weighted sum when a must-see was pinned
 # outside the chosen area. "Mild" per the spec: it must not be able to sink
 # a must-see below a mediocre in-area place on its own (0.15 is smaller
@@ -128,18 +161,23 @@ def score(candidate: Candidate, requirements: TripRequirements, context: ScoreCo
     inputs always produce the same output."""
     reasons: list[str] = []
     total = 0.0
+    weights = _weights_for(requirements)
 
     for weight_key, factor_fn in (
         ("must_see", lambda: _must_see_factor(candidate, requirements)),
         ("interest", lambda: _interest_factor(candidate, requirements)),
+        ("prominence", lambda: _prominence_factor(candidate)),
         ("quality", lambda: _quality_factor(candidate)),
         ("hours_fit", lambda: _hours_fit_factor(candidate, context)),
         ("weather", lambda: _weather_factor(candidate, context)),
         ("cost_fit", lambda: _cost_fit_factor(candidate, requirements)),
         ("uniqueness", lambda: _uniqueness_factor(candidate, context)),
     ):
+        weight = weights.get(weight_key, 0.0)
+        if weight <= 0.0:
+            continue  # not a factor in this mode -- don't pay for it, don't explain it
         factor, reason = factor_fn()
-        total += _WEIGHTS[weight_key] * factor
+        total += weight * factor
         if reason:
             reasons.append(reason)
 
@@ -148,7 +186,7 @@ def score(candidate: Candidate, requirements: TripRequirements, context: ScoreCo
     # folded into the loop above.
     distance_km = _haversine_km(context.origin[0], context.origin[1], candidate.lat, candidate.lon)
     factor, reason = _proximity_factor(distance_km)
-    total += _WEIGHTS["proximity"] * factor
+    total += weights["proximity"] * factor
     if reason:
         reasons.append(reason)
 
@@ -198,6 +236,35 @@ def _interest_factor(candidate: Candidate, requirements: TripRequirements) -> tu
 # --------------------------------------------------------------------------
 # quality
 # --------------------------------------------------------------------------
+
+def _prominence_factor(candidate: Candidate) -> tuple[float, str | None]:
+    """How established a place is -- the standing behind it, not its average.
+
+    Quality already asks "how good is it", and Bayesian shrinkage already
+    stops a thinly-rated 5.0 from winning on average alone. This asks the
+    separate question a traveller with no stated interests actually needs
+    answered: of the places I could see today, which are the ones that
+    matter here?
+
+    Rating VOLUME is the only proxy GoYo has for that today -- there is no
+    popularity index behind the places table -- so this is deliberately a
+    smooth saturating curve over the vote count rather than a pretend
+    authority score. It flattens out once a place is clearly well known, so
+    eight hundred ratings and two thousand rank alike; the difference
+    between three and three hundred is what it is really measuring.
+    """
+    n = max(candidate.num_ratings or 0, 0)
+    if n <= 0:
+        # Nothing on record. Middling, not a penalty -- an unrated place may
+        # simply be new to GoYo, and the hidden gems are in here too.
+        return 0.4, None
+
+    factor = min(1.0, math.log1p(n) / math.log1p(_PROMINENCE_SATURATION_RATINGS))
+    reason = None
+    if factor >= 0.85:
+        reason = "one of the area's best-known spots"
+    return factor, reason
+
 
 def _quality_factor(candidate: Candidate) -> tuple[float, str | None]:
     if candidate.rating is None:

@@ -53,6 +53,17 @@ _DEFAULT_DAY_WINDOW = (_DEFAULT_DAY_START, _DEFAULT_DAY_END)
 # vocabulary this module gets to invent — a value the app sends that is
 # missing here silently degrades to the default and the traveller's
 # choice is lost.
+# How the trip was asked for -- the questionnaire, or the one-tap build.
+# Unrecognised values fall back like every other enum here (see the module
+# docstring): a strange mode must still produce a plan, not a 500.
+_MODE_VALUES = ("guided", "quick")
+_DEFAULT_MODE = "guided"
+
+# What to do with a day's leftover time. "expand" spends it on the places
+# already chosen; "add_places" is the explicit opt-in to fill it with more.
+_FILL_STRATEGY_VALUES = ("expand", "add_places")
+_DEFAULT_FILL_STRATEGY = "expand"
+
 _PACE_VALUES = {"relaxed", "balanced", "packed"}
 _TRAVEL_MODE_VALUES = {"driving", "walking", "transit", "cycling"}
 _BUDGET_LEVEL_VALUES = {"low", "medium", "high"}
@@ -118,6 +129,9 @@ def build_requirements(payload: dict) -> TripRequirements:
             _to_float(payload.get("extra_buffer_minutes"), 0),
             _EXTRA_BUFFER_MIN, _EXTRA_BUFFER_MAX)),
         respect_order=bool(payload.get("respect_order", False)),
+        mode=_normalize_enum(payload.get("mode"), _MODE_VALUES, _DEFAULT_MODE),
+        fill_strategy=_normalize_enum(
+            payload.get("fill_strategy"), _FILL_STRATEGY_VALUES, _DEFAULT_FILL_STRATEGY),
     )
 
 

@@ -444,6 +444,66 @@ def test_a_day_with_nothing_on_it_offers_free_time_not_a_detour():
 
 
 # --------------------------------------------------------------------------
+# short trips -- say so rather than shipping a thin plan in silence
+# --------------------------------------------------------------------------
+
+def test_an_area_that_cannot_fill_the_dates_says_so_and_keeps_the_dates():
+    """Booked five days somewhere with two days' worth of places.
+
+    The dates the traveller chose are never quietly trimmed -- they may have
+    flights. The plan says plainly how many days the area actually fills, so
+    a thin trip reads as information rather than a broken app.
+    """
+    requirements = TripRequirements(
+        area=_wide_area(),
+        start_date="2026-07-06",
+        end_date="2026-07-10",  # 5 days
+        day_windows=[("09:00", "18:00")] * 5,
+        start_location={"name": "Hotel", "lat": 0.0, "lon": 0.0},
+        pace="relaxed",
+        travel_mode="driving",
+        include_meals=False,
+        free_time_ratio=0.0,
+    )
+    place_rows = [
+        _place_row(1, "A", 0.001, 0.0, ["cafe"]),
+        _place_row(2, "B", 0.002, 0.0, ["cafe"]),
+    ]
+    hours_by_place_id = {1: _always_open(), 2: _always_open()}
+
+    plan = plan_trip(requirements, place_rows, hours_by_place_id, {"cafe": 45},
+                     travel_fn=_fake_travel_fn)
+
+    assert len(plan.days) == 5, "the traveller's own dates must survive"
+    notice = " ".join(plan.repairs).lower()
+    assert "testland" in notice
+    assert "2 days" in notice or "2 of" in notice, plan.repairs
+
+
+def test_a_trip_whose_days_all_fill_says_nothing_about_it():
+    requirements = TripRequirements(
+        area=_wide_area(),
+        start_date="2026-07-06",
+        end_date="2026-07-07",
+        day_windows=[("09:00", "18:00")] * 2,
+        start_location={"name": "Hotel", "lat": 0.0, "lon": 0.0},
+        pace="relaxed",
+        travel_mode="driving",
+        include_meals=False,
+        free_time_ratio=0.0,
+    )
+    place_rows = [
+        _place_row(i, f"P{i}", 0.001 * i, 0.0, ["cafe"]) for i in range(1, 7)
+    ]
+    hours_by_place_id = {i: _always_open() for i in range(1, 7)}
+
+    plan = plan_trip(requirements, place_rows, hours_by_place_id, {"cafe": 45},
+                     travel_fn=_fake_travel_fn)
+
+    assert not any("left open" in line for line in plan.repairs), plan.repairs
+
+
+# --------------------------------------------------------------------------
 # no silent losses
 # --------------------------------------------------------------------------
 
