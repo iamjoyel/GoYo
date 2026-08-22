@@ -1,5 +1,10 @@
 # GoYo backend — pinned runtime dependencies (matches the local venv).
 fastapi==0.135.3
+# Pinned explicitly even though FastAPI pulls it in: leaving it to
+# resolution let CI install a NEWER starlette than the one this code was
+# tested against, whose TestClient wants a different HTTP client package.
+# A transitive dependency this load-bearing should not float.
+starlette==1.0.0
 uvicorn==0.44.0
 # WebSocket protocol support for uvicorn (Connect live push at /ws/connect).
 # Without it the containerised uvicorn 404s WebSocket upgrades.
