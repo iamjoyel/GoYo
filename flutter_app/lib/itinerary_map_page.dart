@@ -412,6 +412,22 @@ class _ItineraryMapPageState extends State<ItineraryMapPage> {
       w = math.min(w, st.point.longitude);
       e = math.max(e, st.point.longitude);
     }
+    // A day whose stops all share one point -- a single spot, or a trip in
+    // an area with no approved spots yet, where only the base bookends are
+    // left -- gives a zero-area box, and fitting the camera to that asks
+    // for infinite zoom: the map came up blank grey. Open it out to roughly
+    // a kilometre so such a day lands on a normal city view.
+    const minSpan = 0.01;
+    if (n - s < minSpan) {
+      final mid = (n + s) / 2;
+      s = mid - minSpan / 2;
+      n = mid + minSpan / 2;
+    }
+    if (e - w < minSpan) {
+      final mid = (e + w) / 2;
+      w = mid - minSpan / 2;
+      e = mid + minSpan / 2;
+    }
     return LatLngBounds(LatLng(s, w), LatLng(n, e));
   }
 
@@ -606,7 +622,9 @@ class _ItineraryMapPageState extends State<ItineraryMapPage> {
           scrollDirection: Axis.horizontal,
           children: [
             _dayChip('All days', -1),
-            for (final d in _dayIndexes) _dayChip('Day $d', d),
+            // day_index is 0-based on the wire; label it the way a
+            // traveller counts, matching the itinerary screen's own tabs.
+            for (final d in _dayIndexes) _dayChip('Day ${d + 1}', d),
           ],
         ),
       ),
@@ -676,7 +694,7 @@ class _ItineraryMapPageState extends State<ItineraryMapPage> {
             Text(
               _selectedDay < 0
                   ? 'Whole trip · tap a spot to complete it'
-                  : 'Day $_selectedDay · tap a spot to complete it',
+                  : 'Day ${_selectedDay + 1} · tap a spot to complete it',
               style: TextStyle(fontSize: 11.5, color: GoYo.textMuted),
             ),
             const SizedBox(height: 12),

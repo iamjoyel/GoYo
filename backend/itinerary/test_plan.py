@@ -280,6 +280,49 @@ def test_no_silent_losses_every_discovered_place_is_accounted_for():
     assert scheduled_ids | unscheduled_ids == all_ids
     # and every unscheduled entry actually explains itself
     assert all(isinstance(item.get("reason"), str) and item["reason"] for item in plan.unscheduled)
+    # ...exactly once. Comparing SETS above hid that a place turned away by
+    # two different stages was listed twice, which made the list longer than
+    # the number of places that exist.
+    listed = [item["place_id"] for item in plan.unscheduled]
+    assert len(listed) == len(set(listed))
+
+
+def test_respect_order_lists_each_skipped_place_once_not_once_per_stage():
+    # respect_order drops everything outside the chosen order, and those same
+    # places are still in the pool at the end and picked up a second
+    # "exceeded the trip's pace limit" entry. On live data that turned 17
+    # dropped places into 33 entries and made the app say "36 left out" for
+    # an area holding 25 spots.
+    requirements = TripRequirements(
+        area=_wide_area(),
+        start_date="2026-07-06",
+        end_date="2026-07-06",
+        day_windows=[("09:00", "18:00")],
+        start_location={"name": "Hotel", "lat": 0.0, "lon": 0.0},
+        pace="relaxed",
+        travel_mode="driving",
+        must_see_ids=[1],  # only one of the four is in the chosen order
+        respect_order=True,
+        include_meals=False,
+        free_time_ratio=0.0,
+    )
+    place_rows = [
+        _place_row(1, "Chosen", 0.005, 0.0, ["cafe"]),
+        _place_row(2, "Skipped A", 0.006, 0.0, ["cafe"]),
+        _place_row(3, "Skipped B", 0.007, 0.0, ["cafe"]),
+        _place_row(4, "Skipped C", 0.008, 0.0, ["cafe"]),
+    ]
+    hours_by_place_id = {i: _always_open() for i in (1, 2, 3, 4)}
+
+    plan = plan_trip(requirements, place_rows, hours_by_place_id, {"cafe": 30},
+                     travel_fn=_fake_travel_fn)
+
+    listed = [item["place_id"] for item in plan.unscheduled]
+    assert sorted(listed) == [2, 3, 4]
+    # the earliest rejection is the truest one -- it says why the place never
+    # reached the stage that would have turned it away again
+    reasons = {item["place_id"]: item["reason"] for item in plan.unscheduled}
+    assert "respect_order" in reasons[2]
 
 
 # --------------------------------------------------------------------------

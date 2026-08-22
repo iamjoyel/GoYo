@@ -163,12 +163,25 @@ class _ItineraryWizardPageState extends State<ItineraryWizardPage> {
     if (s.dayEndLocs.length > n) s.dayEndLocs.length = n;
   }
 
-  Map<String, dynamic> get _baseLoc => {
-        'lat': s.stayLat,
-        'lon': s.stayLon,
-        'name':
-            s.stayController.text.isNotEmpty ? s.stayController.text : 'Base',
+  /// Where the trip is based. Until the traveller actually sets one, the
+  /// chosen area's own centre stands in: the stay fields are seeded with an
+  /// Edinburgh placeholder, and sending that unasked would put a Paris
+  /// trip's base in Scotland and route every day from there.
+  Map<String, dynamic> get _baseLoc {
+    if (!s.stayIsSet && s.areaLat != null && s.areaLon != null) {
+      return {
+        'lat': s.areaLat,
+        'lon': s.areaLon,
+        'name': s.areaName ?? 'Base',
       };
+    }
+    return {
+      'lat': s.stayLat,
+      'lon': s.stayLon,
+      'name':
+          s.stayController.text.isNotEmpty ? s.stayController.text : 'Base',
+    };
+  }
 
   Map<String, dynamic> _dayEnd(int i) => s.dayEndLocs[i] ?? _baseLoc;
 
@@ -196,9 +209,10 @@ class _ItineraryWizardPageState extends State<ItineraryWizardPage> {
   /// Kilometres from the spot to the nearer of the trip's start and end —
   /// the basis for the 400 km relevance cut-off in the picker.
   double _nearestEndpointKm(PlaceModel p) {
+    final start = _baseLoc;
     final end = _tripEnd;
-    final dStart =
-        _haversineKm(s.stayLat, s.stayLon, p.latitude, p.longitude);
+    final dStart = _haversineKm((start['lat'] as num).toDouble(),
+        (start['lon'] as num).toDouble(), p.latitude, p.longitude);
     final dEnd = _haversineKm((end['lat'] as num).toDouble(),
         (end['lon'] as num).toDouble(), p.latitude, p.longitude);
     return math.min(dStart, dEnd);
@@ -1242,6 +1256,7 @@ class _ItineraryWizardPageState extends State<ItineraryWizardPage> {
                     s.stayLat = r.$1;
                     s.stayLon = r.$2;
                     s.stayController.text = r.$3;
+                    s.stayIsSet = true;
                     _startSearch.text = r.$3;
                   });
                 },
@@ -1254,6 +1269,7 @@ class _ItineraryWizardPageState extends State<ItineraryWizardPage> {
               if (r == null || !mounted) return;
               s.stayLat = r.$1;
               s.stayLon = r.$2;
+              s.stayIsSet = true;
               final name = await _reverseName(r.$1, r.$2);
               if (!mounted) return;
               setState(() {

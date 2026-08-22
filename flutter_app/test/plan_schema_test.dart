@@ -390,4 +390,102 @@ void main() {
       expect(ItineraryPlan(days: const []).schemaVersion, 1);
     });
   });
+
+  // v2's summary carries only num_days, spots_scheduled, total_distance_km
+  // and total_travel_minutes. The trip-summary card also wants visiting
+  // time, a meal count and a left-out count, and reading those missing keys
+  // is what printed "0 mins visiting" on every rebuilt trip.
+  group('totals the v2 summary omits', () {
+    test('visitMinutes counts spot time on a v2 plan', () {
+      final plan = ItineraryPlan.fromJson(_v2Fixture());
+
+      // Only the spot counts: not the stay's 60 and not free time's 45.
+      expect(plan.visitMinutes, 120);
+    });
+
+    test('visitMinutes counts a v1 leg once, not twice', () {
+      // A v1 spot leg carries the same figure in visit_duration_minutes AND
+      // duration_minutes; adding them would report double the real time.
+      final plan = ItineraryPlan.fromJson(_v1Fixture());
+
+      expect(plan.visitMinutes, 120);
+    });
+
+    test('a plan with no spots visits for no minutes', () {
+      expect(ItineraryPlan(days: const []).visitMinutes, 0);
+      expect(ItineraryPlan(days: const []).mealCount, 0);
+    });
+
+    test('mealCount counts meal legs across every day', () {
+      final plan = ItineraryPlan.fromJson({
+        'schema_version': 2,
+        'days': [
+          {
+            'day_index': 0,
+            'legs': [
+              {'kind': 'meal', 'name': 'Lunch'},
+              {'kind': 'spot', 'name': 'A', 'duration_minutes': 30},
+            ],
+          },
+          {
+            'day_index': 1,
+            'legs': [
+              {'kind': 'meal', 'name': 'Lunch'},
+              {'kind': 'meal', 'name': 'Dinner'},
+            ],
+          },
+        ],
+      });
+
+      expect(plan.mealCount, 3);
+      expect(plan.visitMinutes, 30);
+    });
+  });
+
+  group('unscheduled entries', () {
+    test('a place turned away by two stages is listed once', () {
+      // The planner can reject the same place at more than one stage and
+      // list it for each. On live data 17 dropped places arrived as 33
+      // entries, which the summary card reported as "36 left out" for an
+      // area holding 25 spots. The backend dedupes now; a plan already
+      // saved on a device does not.
+      final plan = ItineraryPlan.fromJson({
+        'schema_version': 2,
+        'days': const [],
+        'unscheduled': [
+          {'place_id': 20, 'reason': 'respect_order is set'},
+          {'place_id': 21, 'reason': 'respect_order is set'},
+          {'place_id': 20, 'reason': "exceeded the trip's pace limit"},
+          {'place_id': 21, 'reason': "exceeded the trip's pace limit"},
+        ],
+      });
+
+      expect(plan.unscheduled.map((u) => u.placeId), [20, 21]);
+      // the earliest reason survives -- it says why the place never reached
+      // the stage that would have turned it away again
+      expect(plan.unscheduled.first.reason, 'respect_order is set');
+    });
+  });
+
+  // The home screen's upcoming-trip card reads the STORED plan JSON rather
+  // than parsing it, and counted every leg — travel hops, meals and the base
+  // bookends included — calling a seven-spot trip "26 spots".
+  group('countSpotLegs', () {
+    test('counts only sightseeing stops in a v2 plan', () {
+      expect(countSpotLegs(_v2Fixture()['days']), 1);
+    });
+
+    test('counts only sightseeing stops in a v1 plan', () {
+      expect(countSpotLegs(_v1Fixture()['days']), 1);
+    });
+
+    test('a malformed or missing plan counts as none, never throws', () {
+      expect(countSpotLegs(null), 0);
+      expect(countSpotLegs('days'), 0);
+      expect(countSpotLegs(const []), 0);
+      expect(countSpotLegs(const [null, 'day', 7]), 0);
+      expect(countSpotLegs(const [{'legs': 'oops'}]), 0);
+      expect(countSpotLegs(const [{'day_index': 0}]), 0);
+    });
+  });
 }

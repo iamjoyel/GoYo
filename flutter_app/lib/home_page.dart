@@ -1392,9 +1392,11 @@ class _UpcomingTripCard extends StatelessWidget {
 
     final days = (plan['days'] as List? ?? []);
     // Both plan shapes key a day's stops as 'legs'; 'items' never existed, so
-    // this counted zero for every trip there has ever been.
-    final spots = days.fold<int>(
-        0, (sum, d) => sum + ((d['legs'] as List?)?.length ?? 0));
+    // this counted zero for every trip there has ever been. A day's legs are
+    // not all sightseeing though -- travel, meals and the base bookends are
+    // legs too, so counting them all called a seven-spot trip "26 spots".
+    // v1 types a leg with `type`, v2 with `kind`; both say 'spot'.
+    final spots = countSpotLegs(days);
     final today = DateTime.now();
     final startsToday = start != null &&
         DateTime(start.year, start.month, start.day) ==

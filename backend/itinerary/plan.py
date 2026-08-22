@@ -171,8 +171,9 @@ def plan_trip(
                 "place_id": candidate.place_id,
                 "reason": "trip has no days to schedule (end_date is not after start_date)",
             })
-        return Plan(schema_version=2, days=days, unscheduled=unscheduled, repairs=repairs,
-                    summary=_summary(days, num_days))
+        return Plan(schema_version=2, days=days,
+                    unscheduled=_dedupe_unscheduled(unscheduled),
+                    repairs=repairs, summary=_summary(days, num_days))
 
     pace_limit = PACE_LIMITS.get(requirements.pace, _PACE_FALLBACK)
     if requirements.respect_order:
@@ -322,7 +323,8 @@ def plan_trip(
         })
 
     return Plan(
-        schema_version=2, days=days, unscheduled=unscheduled, repairs=repairs,
+        schema_version=2, days=days,
+        unscheduled=_dedupe_unscheduled(unscheduled), repairs=repairs,
         summary=_summary(days, num_days),
     )
 
@@ -386,6 +388,28 @@ def _cluster_into_days(kept: list[Candidate], num_days: int) -> list[list[Candid
 # --------------------------------------------------------------------------
 # order-preserving day buckets, for requirements.respect_order
 # --------------------------------------------------------------------------
+
+def _dedupe_unscheduled(entries: list[dict]) -> list[dict]:
+    """One entry per place, keeping the reason of the stage that rejected it first.
+
+    A place can be turned away more than once on the way through the
+    pipeline -- respect_order drops everything outside the chosen order, and
+    the same place is then still sitting in the pool at the end and picks up
+    a second "exceeded the trip's pace limit" entry. That made the list
+    longer than the number of places that exist: a 25-spot area reported "36
+    left out". The earliest reason is also the truest one, since it says why
+    the place never got as far as the stage that rejected it again.
+    """
+    seen: set[int] = set()
+    unique: list[dict] = []
+    for entry in entries:
+        place_id = entry.get("place_id")
+        if place_id in seen:
+            continue
+        seen.add(place_id)
+        unique.append(entry)
+    return unique
+
 
 def _order_preserving_day_buckets(
     kept: list[Candidate], requirements: TripRequirements, pace_limit: int, num_days: int,

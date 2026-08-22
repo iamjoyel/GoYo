@@ -232,12 +232,16 @@ class _SavedPageState extends State<SavedPage> {
   }
 
   String _formatDuration(int? minutes) {
-    if (minutes == null) return '1 hr 00 mins';
+    // An unknown duration is unknown -- printing a plausible "1 hr 00 mins"
+    // put a number on every card that no one had calculated.
+    if (minutes == null) return '—';
     final hrs = minutes ~/ 60;
     final mins = minutes % 60;
     if (hrs == 0) return '$mins mins';
     final hrStr = hrs == 1 ? 'hr' : 'hrs';
-    if (mins == 0) return '$hrs $hrStr 00 mins';
+    // "4 hrs", not "4 hrs 00 mins" -- the empty half was long enough to be
+    // ellipsised away on a spot card, leaving "4 hrs 00 m...".
+    if (mins == 0) return '$hrs $hrStr';
     return '$hrs $hrStr $mins mins';
   }
 
@@ -2004,10 +2008,16 @@ class _SavedPageState extends State<SavedPage> {
                       .where((l) => l.type == 'travel')
                       .toList();
 
+                  // A spot's time is visit_duration_minutes on a v1 leg and
+                  // duration_minutes on a v2 one -- whichever is set, never
+                  // both added, since a v1 leg often carries the same figure
+                  // in each and adding them doubled every visit. Travel and
+                  // meal legs only ever have duration_minutes.
                   int totalDayMins = 0;
                   for (final l in currentDay.legs) {
-                    totalDayMins +=
-                        (l.visitDurationMinutes ?? 0) + (l.durationMinutes ?? 0);
+                    totalDayMins += l.type == 'spot'
+                        ? (l.visitDurationMinutes ?? l.durationMinutes ?? 0)
+                        : (l.durationMinutes ?? 0);
                   }
 
                   // Meal legs sit between spots in the leg sequence; map
@@ -2031,6 +2041,8 @@ class _SavedPageState extends State<SavedPage> {
                   }
 
                   final dayNum = currentDay.dayIndex;
+                  // Same 0-based index, spoken the way a traveller counts.
+                  final dayLabel = dayNum + 1;
                   final isDayDone = _completedDays.contains(dayNum);
 
                   return Column(
@@ -2042,7 +2054,7 @@ class _SavedPageState extends State<SavedPage> {
                       _buildPlanNoticeCard(
                         icon: Icons.warning_amber_rounded,
                         tint: GoYo.amber,
-                        title: 'Notes for Day $dayNum',
+                        title: 'Notes for Day $dayLabel',
                         lines: currentDay.warnings,
                         margin: const EdgeInsets.fromLTRB(20, 4, 20, 6),
                       ),
@@ -2077,8 +2089,8 @@ class _SavedPageState extends State<SavedPage> {
                                 Expanded(
                                   child: Text(
                                     isDayDone
-                                        ? 'Day $dayNum completed — nice one!'
-                                        : 'Mark day $dayNum as complete',
+                                        ? 'Day $dayLabel completed — nice one!'
+                                        : 'Mark day $dayLabel as complete',
                                     style: TextStyle(
                                       fontSize: 12.5,
                                       fontWeight: FontWeight.w700,
@@ -2206,9 +2218,11 @@ class _SavedPageState extends State<SavedPage> {
   /// only place this reads order from.
   ///
   /// Trip-wide settings this screen lets the traveller edit directly
-  /// (dates, times, base/end location, pace, travel mode, budget,
-  /// interests, meals) always come from the screen's own live state, the
-  /// same as every rebuild already did before v2. Settings with no editor
+  /// (dates, times, pace, travel mode, budget, interests, meals) always
+  /// come from the screen's own live state, the same as every rebuild
+  /// already did before v2. The base/end location is the one exception --
+  /// it is only live state once the traveller has actually chosen one, for
+  /// the reason spelled out at `startLocation` below. Settings with no editor
   /// here at all (area, per-day location overrides, party, mobility/
   /// dietary needs, avoid list, free-time ratio, extra buffer) come from
   /// whatever v2 payload is already on file — `_lastPayload` — when the
@@ -2236,7 +2250,10 @@ class _SavedPageState extends State<SavedPage> {
     final area = stored != null
         ? Map<String, dynamic>.from(stored['area'] as Map)
         : {
-            'name': g.areaName ?? (_stayController.text.isNotEmpty ? _stayController.text : 'Base'),
+            'name': g.areaName ??
+                (g.stayIsSet && _stayController.text.isNotEmpty
+                    ? _stayController.text
+                    : 'Base'),
             'osm_type': g.areaOsmType,
             'osm_id': g.areaOsmId,
             'bbox': g.areaBbox,
@@ -2244,11 +2261,23 @@ class _SavedPageState extends State<SavedPage> {
 
     final numDays = _builtPlan?.days.length ?? 1;
     final window = [_formatTime(_startTime), _formatTime(_endTime)];
-    final startLocation = {
-      'lat': _stayLat,
-      'lon': _stayLon,
-      'name': _stayController.text.isNotEmpty ? _stayController.text : 'Base',
-    };
+
+    // Where the trip is based. The stay fields are SEEDED with an Edinburgh
+    // placeholder that only the wizard's location step ever replaces, so a
+    // quick-built trip has never set one -- sending them regardless moved
+    // the base of every rebuilt trip to Edinburgh, whatever city it was in,
+    // and recomputed the whole schedule around that. Only a base the
+    // traveller actually chose is used; otherwise the trip's own payload
+    // supplies it, and failing that it is left out entirely so the engine
+    // falls back to the area centre, exactly as it did on the first build.
+    final storedEnd = stored?['end_location'];
+    final startLocation = rebuildStartLocation(
+      stayIsSet: g.stayIsSet,
+      stayLat: _stayLat,
+      stayLon: _stayLon,
+      stayName: _stayController.text,
+      storedStartLocation: stored?['start_location'],
+    );
 
     return {
       'area': area,
@@ -2256,14 +2285,19 @@ class _SavedPageState extends State<SavedPage> {
       'end_date': _fmtIsoDate(_endDate ?? DateTime.now()),
       'day_windows': [for (int i = 0; i < numDays; i++) window],
       if (stored?['day_locations'] != null) 'day_locations': stored!['day_locations'],
-      'start_location': startLocation,
-      'end_location': (_endLat != null && _endLon != null)
-          ? {
-              'lat': _endLat,
-              'lon': _endLon,
-              'name': _endController.text.isNotEmpty ? _endController.text : 'Ending Point',
-            }
-          : startLocation,
+      'start_location': ?startLocation,
+      if (_endLat != null && _endLon != null)
+        'end_location': {
+          'lat': _endLat,
+          'lon': _endLon,
+          'name': _endController.text.isNotEmpty
+              ? _endController.text
+              : 'Ending Point',
+        }
+      else if (startLocation != null)
+        'end_location': startLocation
+      else if (storedEnd is Map)
+        'end_location': Map<String, dynamic>.from(storedEnd),
       'pace': _pace,
       'travel_mode': _travelMode,
       'budget_level': _budgetLevel,
@@ -2436,7 +2470,10 @@ class _SavedPageState extends State<SavedPage> {
                             const SizedBox(width: 4),
                           ],
                           Text(
-                            'Day ${day.dayIndex}',
+                            // day_index is 0-based on the wire; travellers
+                            // count from one, and the engine's own repair
+                            // notes already say "day 2 (2026-08-26)".
+                            'Day ${day.dayIndex + 1}',
                             style: TextStyle(
                               color: isOver
                                   ? GoYo.ink
@@ -2601,7 +2638,17 @@ class _SavedPageState extends State<SavedPage> {
   Widget _buildTripSummaryCard(Map<String, dynamic> summary) {
     final cost = summary['estimated_cost'] as Map<String, dynamic>?;
     final travelMins = summary['total_travel_minutes'] as int? ?? 0;
-    final visitMins = summary['total_visit_minutes'] as int? ?? 0;
+    // v2's summary carries only num_days, spots_scheduled, distance and
+    // travel time -- no visiting total, meal count or left-out count -- so
+    // every v2 trip read "0 mins visiting" and lost the other two chips.
+    // The plan itself already knows all three, so count them from it and
+    // keep the summary's own figure when a v1 trip supplies one.
+    final visitMins =
+        summary['total_visit_minutes'] as int? ?? _builtPlan?.visitMinutes ?? 0;
+    final mealCount =
+        summary['meals_included'] as int? ?? _builtPlan?.mealCount ?? 0;
+    final leftOut =
+        summary['spots_unscheduled'] as int? ?? _builtPlan?.unscheduled.length ?? 0;
 
     return Container(
       margin: const EdgeInsets.fromLTRB(20, 0, 20, 10),
@@ -2652,12 +2699,12 @@ class _SavedPageState extends State<SavedPage> {
                   Icons.schedule_rounded, '${_formatDuration(travelMins)} travel'),
               _summaryStatChip(Icons.hourglass_bottom_rounded,
                   '${_formatDuration(visitMins)} visiting'),
-              if ((summary['meals_included'] as int? ?? 0) > 0)
-                _summaryStatChip(Icons.restaurant_rounded,
-                    '${summary['meals_included']} meals'),
-              if ((summary['spots_unscheduled'] as int? ?? 0) > 0)
-                _summaryStatChip(Icons.error_outline_rounded,
-                    '${summary['spots_unscheduled']} left out'),
+              if (mealCount > 0)
+                _summaryStatChip(
+                    Icons.restaurant_rounded, '$mealCount meals'),
+              if (leftOut > 0)
+                _summaryStatChip(
+                    Icons.error_outline_rounded, '$leftOut left out'),
             ],
           ),
           if (cost != null) ...[
@@ -2983,8 +3030,6 @@ class _SavedPageState extends State<SavedPage> {
     final categories = place?.categories ?? spotLeg.categories;
     // v2 names this duration_minutes, so visitDurationMinutes is always null
     // there and every card printed the same fabricated "1 hr 00 mins".
-    // Falling back here rather than in the model on purpose: the day total
-    // sums both fields, and a model-level fallback would double-count.
     final durationStr =
         _formatDuration(spotLeg.visitDurationMinutes ?? spotLeg.durationMinutes);
     final arrival = _formatTime12Hour(spotLeg.arrivalTime);
@@ -3608,6 +3653,39 @@ class _BufferChipState extends State<_BufferChip> {
       ),
     );
   }
+}
+
+/// Which base a rebuild should send as `start_location`, or null to send none.
+///
+/// [ItineraryGlobalState]'s stay fields are SEEDED with an Edinburgh
+/// placeholder that only the wizard's location step ever replaces, so a
+/// quick-built trip has never chosen one. Sending them regardless moved the
+/// base of every rebuilt trip to Edinburgh whatever city it was in, and
+/// recomputed the entire schedule around that — the same "silently rebuilds
+/// somewhere else" failure the `area` field used to have.
+///
+/// So: a base the traveller actually chose wins; otherwise the trip's own
+/// stored payload supplies one; otherwise null, and leaving the key out lets
+/// the planner fall back to the area centre exactly as it did on the first
+/// build.
+Map<String, dynamic>? rebuildStartLocation({
+  required bool stayIsSet,
+  required double stayLat,
+  required double stayLon,
+  required String stayName,
+  required Object? storedStartLocation,
+}) {
+  if (stayIsSet) {
+    return {
+      'lat': stayLat,
+      'lon': stayLon,
+      'name': stayName.isNotEmpty ? stayName : 'Base',
+    };
+  }
+  if (storedStartLocation is Map) {
+    return Map<String, dynamic>.from(storedStartLocation);
+  }
+  return null;
 }
 
 /// One trip date out of a stored itinerary payload, whichever engine wrote it.

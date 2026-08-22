@@ -15,6 +15,13 @@ class ItineraryGlobalState {
   final TextEditingController stayController = TextEditingController(text: "Edinburgh Base");
   double stayLat = 55.95;
   double stayLon = -3.20;
+  // Whether the three fields above are the traveller's own choice or still
+  // the placeholder they are seeded with. Only the wizard's location step
+  // ever sets one, so a quick-built trip — which never opens the wizard —
+  // would otherwise hand every rebuild a base in Edinburgh no matter where
+  // the trip actually is. Anything building a request reads this before
+  // trusting them; see saved_page's _buildV2RebuildPayload.
+  bool stayIsSet = false;
   // Optional ending point — null means the trip ends back at the stay base.
   final TextEditingController endController = TextEditingController();
   double? endLat;
@@ -96,6 +103,7 @@ class ItineraryGlobalState {
     stayController.text = "Edinburgh Base";
     stayLat = 55.95;
     stayLon = -3.20;
+    stayIsSet = false;
     endController.text = '';
     endLat = null;
     endLon = null;

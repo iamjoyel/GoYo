@@ -379,6 +379,43 @@ class UnscheduledSpot {
       {'place_id': placeId, 'name': name, 'reason': reason};
 }
 
+/// One entry per place, keeping the reason of the stage that turned it away
+/// first.
+///
+/// A place can be rejected by more than one stage of the planner and be
+/// listed once for each: on live data 17 dropped places arrived as 33
+/// entries, which the trip summary reported as "36 left out" for an area
+/// holding 25 spots. The backend dedupes these now, but plans already saved
+/// on a device do not, and neither does an app talking to an older server.
+List<UnscheduledSpot> _dedupeUnscheduled(List<UnscheduledSpot> entries) {
+  final seen = <int>{};
+  return [
+    for (final entry in entries)
+      if (seen.add(entry.placeId)) entry,
+  ];
+}
+
+/// How many sightseeing stops a RAW stored plan holds, counted straight from
+/// the JSON without parsing it into an [ItineraryPlan].
+///
+/// A day's `legs` are not all sightseeing: travel hops, meals and the base
+/// bookends are legs too, so `legs.length` called a seven-spot trip "26
+/// spots" on the home screen. v1 types a leg with `type` and v2 with
+/// `kind`; both name a sightseeing stop 'spot'.
+int countSpotLegs(Object? days) {
+  if (days is! List) return 0;
+  var total = 0;
+  for (final day in days) {
+    if (day is! Map) continue;
+    final legs = day['legs'];
+    if (legs is! List) continue;
+    for (final leg in legs) {
+      if (leg is Map && (leg['type'] ?? leg['kind']) == 'spot') total++;
+    }
+  }
+  return total;
+}
+
 class ItineraryPlan {
   final List<ItineraryDay> days;
   final List<UnscheduledSpot> unscheduled;
@@ -403,6 +440,34 @@ class ItineraryPlan {
     this.schemaVersion = 1,
     this.repairs = const [],
   });
+
+  /// Minutes actually spent at the spots, across the whole trip.
+  ///
+  /// A v1 leg records that as `visit_duration_minutes` (sometimes alongside
+  /// an identical `duration_minutes`) and a v2 leg only as
+  /// `duration_minutes`, so this takes whichever is present rather than
+  /// adding them -- a spot carrying both is still counted once. v2's own
+  /// summary omits the total entirely, and reading the missing key is what
+  /// made every rebuilt trip report "0 mins visiting".
+  int get visitMinutes {
+    var total = 0;
+    for (final day in days) {
+      for (final leg in day.legs) {
+        if (leg.type != 'spot') continue;
+        total += leg.visitDurationMinutes ?? leg.durationMinutes ?? 0;
+      }
+    }
+    return total;
+  }
+
+  /// How many meal stops the plan schedules. v2's summary omits this too.
+  int get mealCount {
+    var total = 0;
+    for (final day in days) {
+      total += day.legs.where((l) => l.type == 'meal').length;
+    }
+    return total;
+  }
 
   /// Same plan with some fields replaced -- for editing a plan in place
   /// (a drag-reorder, moving a stop to another day) without losing what the
@@ -443,7 +508,8 @@ class ItineraryPlan {
     final schemaVersion = _toIntOrNull(json['schema_version']) ?? 1;
     return ItineraryPlan(
       days: _parseList(json['days'], ItineraryDay.fromJson),
-      unscheduled: _parseList(json['unscheduled'], UnscheduledSpot.fromJson),
+      unscheduled: _dedupeUnscheduled(
+          _parseList(json['unscheduled'], UnscheduledSpot.fromJson)),
       warning: json['warning']?.toString(),
       summary: json['summary'] is Map
           ? Map<String, dynamic>.from(json['summary'] as Map)
