@@ -237,6 +237,98 @@ class TestLocations:
 
 
 # --------------------------------------------------------------------------
+# day_locations -- per-day start/end override
+# --------------------------------------------------------------------------
+
+class TestDayLocations:
+    def test_absent_key_pads_every_day_with_none(self):
+        # The trip in _payload() spans 3 days -- every existing caller
+        # omits day_locations entirely, and must keep getting a same-length
+        # "no override anywhere" list.
+        result = build_requirements(_payload())
+        assert result.day_locations == [None, None, None]
+
+    def test_explicit_start_and_end_override_round_trips(self):
+        loc = {
+            "start": {"name": "Hotel B", "lat": 35.0, "lon": 135.7},
+            "end": {"lat": 35.05, "lon": 135.75},
+        }
+        result = build_requirements(_payload(day_locations=[None, loc, None]))
+        assert result.day_locations[0] is None
+        assert result.day_locations[1]["start"] == {"name": "Hotel B", "lat": 35.0, "lon": 135.7}
+        assert result.day_locations[1]["end"] == {"lat": 35.05, "lon": 135.75}
+        assert result.day_locations[2] is None
+
+    def test_entry_with_only_one_side_omits_the_other_key(self):
+        loc = {"end": {"lat": 1.0, "lon": 2.0}}
+        result = build_requirements(_payload(day_locations=[loc]))
+        assert "start" not in result.day_locations[0]
+        assert result.day_locations[0]["end"] == {"lat": 1.0, "lon": 2.0}
+
+    def test_short_list_is_padded_with_none(self):
+        loc = {"start": {"lat": 1.0, "lon": 2.0}}
+        result = build_requirements(_payload(day_locations=[loc]))
+        assert len(result.day_locations) == 3
+        assert result.day_locations[1] is None
+        assert result.day_locations[2] is None
+
+    def test_empty_entry_dict_becomes_none(self):
+        # No "start"/"end" key at all -- equivalent to no override.
+        result = build_requirements(_payload(day_locations=[{}]))
+        assert result.day_locations[0] is None
+
+    def test_explicit_null_entry_stays_none(self):
+        result = build_requirements(_payload(day_locations=[None, None, None]))
+        assert result.day_locations == [None, None, None]
+
+    def test_not_a_list_raises(self):
+        with pytest.raises(RequirementsError, match="day_locations"):
+            build_requirements(_payload(day_locations="nope"))
+
+    def test_entry_not_object_or_null_raises(self):
+        with pytest.raises(RequirementsError, match="day_locations"):
+            build_requirements(_payload(day_locations=["not-a-dict"]))
+
+    def test_side_not_an_object_raises(self):
+        with pytest.raises(RequirementsError, match="day_locations"):
+            build_requirements(_payload(day_locations=[{"start": "not-a-dict"}]))
+
+    def test_missing_lat_lon_raises(self):
+        with pytest.raises(RequirementsError, match="day_locations"):
+            build_requirements(_payload(day_locations=[{"start": {"name": "Nowhere"}}]))
+
+    def test_out_of_range_lat_raises(self):
+        with pytest.raises(RequirementsError, match="day_locations"):
+            build_requirements(_payload(day_locations=[{"start": {"lat": 999.0, "lon": 2.0}}]))
+
+    def test_out_of_range_lon_raises(self):
+        with pytest.raises(RequirementsError, match="day_locations"):
+            build_requirements(_payload(day_locations=[{"end": {"lat": 1.0, "lon": -200.0}}]))
+
+    def test_non_numeric_coordinate_raises(self):
+        with pytest.raises(RequirementsError, match="day_locations"):
+            build_requirements(_payload(day_locations=[{"start": {"lat": "north", "lon": 2.0}}]))
+
+
+# --------------------------------------------------------------------------
+# respect_order
+# --------------------------------------------------------------------------
+
+class TestRespectOrder:
+    def test_default_is_false(self):
+        result = build_requirements(_payload())
+        assert result.respect_order is False
+
+    def test_true_is_respected(self):
+        result = build_requirements(_payload(respect_order=True))
+        assert result.respect_order is True
+
+    def test_truthy_value_is_coerced_to_bool(self):
+        result = build_requirements(_payload(respect_order=1))
+        assert result.respect_order is True
+
+
+# --------------------------------------------------------------------------
 # pace / travel_mode / budget_level normalisation with fallback defaults
 # --------------------------------------------------------------------------
 

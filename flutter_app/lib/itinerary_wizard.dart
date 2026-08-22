@@ -1,3 +1,4 @@
+import 'dart:async';
 import 'dart:convert';
 import 'dart:math' as math;
 
@@ -43,7 +44,7 @@ class ItineraryWizardPage extends StatefulWidget {
 class _ItineraryWizardPageState extends State<ItineraryWizardPage> {
   PageController _pageController = PageController();
   int _step = 0;
-  static const int _stepCount = 8;
+  static const int _stepCount = 9;
   bool _generating = false;
   late bool _onOverview;
 
@@ -52,9 +53,18 @@ class _ItineraryWizardPageState extends State<ItineraryWizardPage> {
   // Local mirrors for controllers the wizard owns.
   late final TextEditingController _startSearch;
 
-  /// Spots farther than this from BOTH the trip's start and end are hidden
-  /// from the picker — a saved beach on another continent has no business
-  /// in this trip's list.
+  // Area picker (step 0): free-text search against the backend's area
+  // resolver, debounced so typing doesn't fire a request per keystroke.
+  late final TextEditingController _areaSearchCtrl;
+  Timer? _areaDebounce;
+  List<Map<String, dynamic>> _areaResults = const [];
+  bool _areaSearching = false;
+  String? _areaMessage;
+
+  /// Distance beyond which a carried-over selection or must-see (e.g. a
+  /// leftover from a previous trip with a different base, or from the
+  /// "Plan a trip with these spots" shortcut on Saved) is dropped before
+  /// generating — see [_generate].
   static const double maxSpotDistanceKm = 400;
 
   static const _needOptions = [
@@ -81,14 +91,16 @@ class _ItineraryWizardPageState extends State<ItineraryWizardPage> {
     'historical': ['Palace'],
   };
 
-  /// Every approved spot on the map — fuel for the "Random places" option.
-  /// Falls back to the saved list if the fetch fails.
+  /// Every approved spot on the map — source for the chosen area's spot
+  /// suggestions (see [_areaSuggestions]). Falls back to the saved list if
+  /// the fetch fails.
   List<PlaceModel> _allPlaces = [];
 
   @override
   void initState() {
     super.initState();
     _startSearch = TextEditingController(text: s.stayController.text);
+    _areaSearchCtrl = TextEditingController(text: s.areaName ?? '');
     _onOverview = widget.editMode;
     _syncDayLists();
     _fetchAllPlaces();
@@ -119,6 +131,8 @@ class _ItineraryWizardPageState extends State<ItineraryWizardPage> {
   void dispose() {
     _pageController.dispose();
     _startSearch.dispose();
+    _areaDebounce?.cancel();
+    _areaSearchCtrl.dispose();
     super.dispose();
   }
 
@@ -156,7 +170,6 @@ class _ItineraryWizardPageState extends State<ItineraryWizardPage> {
             s.stayController.text.isNotEmpty ? s.stayController.text : 'Base',
       };
 
-  Map<String, dynamic> _dayStart(int i) => s.dayStartLocs[i] ?? _baseLoc;
   Map<String, dynamic> _dayEnd(int i) => s.dayEndLocs[i] ?? _baseLoc;
 
   /// Where the whole trip finishes: the last day's end point.
@@ -178,19 +191,6 @@ class _ItineraryWizardPageState extends State<ItineraryWizardPage> {
             (1 - math.cos((lon2 - lon1) * p)) /
             2;
     return 12742 * math.asin(math.sqrt(a));
-  }
-
-  /// Extra kilometres a spot adds versus travelling start → end directly.
-  /// For round trips (start == end) it degrades to plain distance from base,
-  /// which is exactly the "nearby" ranking the questionnaire promises.
-  double _detourKm(PlaceModel p) {
-    final end = _tripEnd;
-    final endLat = (end['lat'] as num).toDouble();
-    final endLon = (end['lon'] as num).toDouble();
-    final direct = _haversineKm(s.stayLat, s.stayLon, endLat, endLon);
-    return _haversineKm(s.stayLat, s.stayLon, p.latitude, p.longitude) +
-        _haversineKm(p.latitude, p.longitude, endLat, endLon) -
-        direct;
   }
 
   /// Kilometres from the spot to the nearer of the trip's start and end —
@@ -361,12 +361,27 @@ class _ItineraryWizardPageState extends State<ItineraryWizardPage> {
 
   // ── Generate ─────────────────────────────────────────────────────────
 
-  String _fmtTime(TimeOfDay t) =>
-      '${t.hour.toString().padLeft(2, '0')}:${t.minute.toString().padLeft(2, '0')}';
-
   Future<void> _generate() async {
-    // Drop selections that fell outside the 400 km relevance radius (e.g.
-    // leftovers from a previous trip with a different base).
+    // The v2 planner (POST /itinerary/plan) discovers spots inside a real
+    // OSM boundary itself -- unlike the legacy engine, there is no
+    // area-less request it understands. Step 0 already blocks navigating
+    // past it without an area chosen, but _generate() is also reachable
+    // from the edit-mode overview (a jump straight to the last step), so
+    // it re-checks here rather than trust a validation pass that ran on a
+    // different step.
+    if (s.areaName == null ||
+        s.areaName!.isEmpty ||
+        s.areaOsmType == null ||
+        s.areaOsmId == null ||
+        s.areaBbox == null ||
+        s.areaBbox!.length != 4) {
+      _snack('Pick an area to explore before generating your trip.');
+      return;
+    }
+
+    // Drop must-see/carried-over selections that fell outside the 400 km
+    // relevance radius (e.g. leftovers from a previous trip with a
+    // different base) before they're folded into must_see_ids below.
     final nearbyIds = widget.savedPlaces
         .where((p) => _nearestEndpointKm(p) <= maxSpotDistanceKm)
         .map((p) => p.id)
@@ -374,89 +389,42 @@ class _ItineraryWizardPageState extends State<ItineraryWizardPage> {
     s.selectedItineraryPlaceIds.removeWhere((id) => !nearbyIds.contains(id));
     s.mustSeePlaceIds.removeWhere((id) => !nearbyIds.contains(id));
 
-    // The trip's spot list: hand-picked spots, and in random mode the best
-    // of the whole map (saved or not) filling up to ~3 spots per day.
-    final placeIds = s.selectedItineraryPlaceIds
-        .map((id) => {
-              'id': id,
-              'is_must_see': s.mustSeePlaceIds.contains(id),
-            })
-        .toList();
-    if (s.autoPickSpots) {
-      final need = math.max(_numDays * 3, 3) - placeIds.length;
-      if (need > 0) {
-        placeIds.addAll([
-          for (final id in _bestRandomPicks(need))
-            {'id': id, 'is_must_see': false},
-        ]);
-      }
-    }
-    if (placeIds.isEmpty) {
-      _snack(s.autoPickSpots
-          ? 'No spots found near this trip — try a different base.'
-          : 'Pick at least one spot for your trip.');
-      return;
-    }
     setState(() => _generating = true);
 
-    final startStr =
-        '${s.startDate!.year}-${s.startDate!.month.toString().padLeft(2, '0')}-${s.startDate!.day.toString().padLeft(2, '0')}T${_fmtTime(s.startTime)}:00';
-    final endStr =
-        '${s.endDate!.year}-${s.endDate!.month.toString().padLeft(2, '0')}-${s.endDate!.day.toString().padLeft(2, '0')}T${_fmtTime(s.endTime)}:00';
-
-    // Environments widen the engine's interest bias.
-    final mergedInterests = <String>{...s.interests};
-    for (final env in s.environments) {
-      mergedInterests.addAll(_environmentInterests[env] ?? const []);
-    }
-
     _syncDayLists();
-    final n = _numDays;
 
-    final payload = {
-      'place_ids': placeIds,
-      'start_datetime': startStr,
-      'end_datetime': endStr,
-      'touring_window_start':
-          _fmtTime(n > 0 ? s.dayStartTimes[0] : s.startTime),
-      'touring_window_end': _fmtTime(n > 0 ? s.dayEndTimes[0] : s.endTime),
-      'stay_location': _baseLoc,
-      // Each day carries its own window and start/end — the engine follows
-      // these over the global fields above.
-      'day_plans': [
-        for (int i = 0; i < n; i++)
-          {
-            'window_start': _fmtTime(s.dayStartTimes[i]),
-            'window_end': _fmtTime(s.dayEndTimes[i]),
-            'start': _dayStart(i),
-            'end': _dayEnd(i),
-          },
-      ],
-      'trip_type': s.tripType,
-      'pace_preference': s.pace,
-      'travel_mode': s.travelMode,
-      'extra_buffer_minutes': 15,
-      'respect_order': false,
-      'interests': mergedInterests.toList(),
-      'budget_level': s.budgetLevel,
-      'include_meals': s.includeMeals,
-      // Rigid plans use the whole day; flexible ones keep 30% open for
-      // spontaneous discovery.
-      'free_time_ratio': s.structured ? 0.0 : 0.3,
-      // Preference metadata — kept with the payload so history/saved trips
-      // remember the answers that shaped this itinerary.
-      'preferences': {
-        'party': s.party,
-        'needs': s.travelNeeds.toList(),
-        'environments': s.environments.toList(),
-        'accommodation': s.accommodation,
-        'structured': s.structured,
-      },
-    };
+    final payload = buildItineraryPlanPayload(
+      areaName: s.areaName!,
+      areaOsmType: s.areaOsmType!,
+      areaOsmId: s.areaOsmId!,
+      areaBbox: s.areaBbox!,
+      startDate: s.startDate!,
+      endDate: s.endDate!,
+      dayStartTimes: s.dayStartTimes,
+      dayEndTimes: s.dayEndTimes,
+      dayStartLocs: s.dayStartLocs,
+      dayEndLocs: s.dayEndLocs,
+      startLocation: _baseLoc,
+      endLocation: _tripEnd,
+      pace: s.pace,
+      travelMode: s.travelMode,
+      budgetLevel: s.budgetLevel,
+      interests: s.interests,
+      environments: s.environments,
+      environmentInterests: _environmentInterests,
+      party: s.party,
+      travelNeeds: s.travelNeeds,
+      mustSeeIds: s.mustSeePlaceIds,
+      selectedIds: s.selectedItineraryPlaceIds,
+      avoidIds: s.avoidPlaceIds,
+      includeMeals: s.includeMeals,
+      structured: s.structured,
+      extraBufferMinutes: 15,
+    );
 
     try {
       final res = await http.post(
-        Uri.parse('${ApiConfig.baseUrl}/api/app/itinerary/build'),
+        Uri.parse('${ApiConfig.baseUrl}/api/app/itinerary/plan'),
         headers: {'Content-Type': 'application/json'},
         body: jsonEncode(payload),
       );
@@ -471,6 +439,9 @@ class _ItineraryWizardPageState extends State<ItineraryWizardPage> {
         s.activeHistoryId = null;
         Navigator.pop(context, true);
       } else {
+        // A 400 here is itinerary/requirements.py's RequirementsError --
+        // its message is already written to be shown to a human, so it's
+        // surfaced as-is instead of a generic failure string.
         String detail = res.body;
         try {
           detail = jsonDecode(res.body)['detail'] ?? res.body;
@@ -489,6 +460,12 @@ class _ItineraryWizardPageState extends State<ItineraryWizardPage> {
   bool _validateStep(int step) {
     switch (step) {
       case 0:
+        if (s.areaName == null || s.areaName!.isEmpty) {
+          _snack('Pick an area to explore to continue.');
+          return false;
+        }
+        return true;
+      case 1:
         if (s.startDate == null || s.endDate == null) {
           _snack('Pick your travel dates to continue.');
           return false;
@@ -588,6 +565,7 @@ class _ItineraryWizardPageState extends State<ItineraryWizardPage> {
                 controller: _pageController,
                 physics: const NeverScrollableScrollPhysics(),
                 children: [
+                  _stepArea(),
                   _stepWhen(),
                   _stepWhere(),
                   _stepWho(),
@@ -669,6 +647,13 @@ class _ItineraryWizardPageState extends State<ItineraryWizardPage> {
   String _labelFor(String value, Map<String, String> names) =>
       names[value] ?? value;
 
+  String _areaSummary() {
+    if (s.areaName == null || s.areaName!.isEmpty) return 'Not chosen yet';
+    final n = s.areaSpotCount;
+    return '${s.areaName} · $n approved spot${n == 1 ? '' : 's'}'
+        '${n == 0 ? ' · none yet' : ''}';
+  }
+
   String _whenSummary() {
     if (s.startDate == null || s.endDate == null) return 'Dates not set';
     final custom = _numDays > 1 &&
@@ -744,16 +729,21 @@ class _ItineraryWizardPageState extends State<ItineraryWizardPage> {
   }
 
   String _spotsSummary() {
-    final n = s.selectedItineraryPlaceIds.length;
     final must = s.mustSeePlaceIds.length;
-    final base = n == 0
-        ? 'No spots selected yet'
-        : '$n spot${n == 1 ? '' : 's'} selected${must > 0 ? ' · $must must-see' : ''}';
-    return s.autoPickSpots ? '$base · random best from the map' : base;
+    final avoid = s.avoidPlaceIds.length;
+    if (must == 0 && avoid == 0) {
+      return 'Nothing flagged — GoYo picks the spots';
+    }
+    final parts = <String>[
+      if (must > 0) '$must must-see${must == 1 ? '' : 's'}',
+      if (avoid > 0) '$avoid to avoid',
+    ];
+    return parts.join(' · ');
   }
 
   Widget _buildOverview() {
     final rows = <(IconData, String, String)>[
+      (Icons.map_rounded, 'Area to explore', _areaSummary()),
       (Icons.calendar_month_rounded, 'When', _whenSummary()),
       (Icons.place_rounded, 'Where each day starts & ends', _whereSummary()),
       (Icons.groups_rounded, 'Who is travelling', _whoSummary()),
@@ -986,6 +976,243 @@ class _ItineraryWizardPageState extends State<ItineraryWizardPage> {
         contentPadding:
             const EdgeInsets.symmetric(horizontal: 14, vertical: 12),
       );
+
+  // ── Step 0: Area ─────────────────────────────────────────────────────
+  //
+  // The city/region the rebuilt planner discovers spots inside, via its
+  // real OSM boundary — calls GoYo's own backend (never Nominatim
+  // directly) through the pinned `http` client, same as every other
+  // network call in this file.
+
+  void _onAreaQueryChanged(String value) {
+    // A geocode plus a per-candidate polygon fetch runs behind this
+    // endpoint, so it's worth waiting for a pause rather than firing one
+    // request per keystroke.
+    _areaDebounce?.cancel();
+    final term = value.trim();
+    if (term.length < 2) {
+      setState(() {
+        _areaResults = const [];
+        _areaMessage = term.isEmpty ? null : 'Keep typing…';
+      });
+      return;
+    }
+    _areaDebounce = Timer(const Duration(milliseconds: 400), () => _searchAreas(term));
+  }
+
+  Future<void> _searchAreas(String term) async {
+    setState(() {
+      _areaSearching = true;
+      _areaMessage = null;
+    });
+    try {
+      final res = await http
+          .get(Uri.parse(
+              '${ApiConfig.baseUrl}/api/app/areas/search?q=${Uri.encodeComponent(term)}'))
+          .timeout(const Duration(seconds: 20));
+      if (!mounted) return;
+      if (res.statusCode == 200) {
+        final data = jsonDecode(res.body) as Map<String, dynamic>;
+        final list = (data['areas'] as List).cast<Map<String, dynamic>>();
+        setState(() {
+          _areaResults = list;
+          _areaMessage = list.isEmpty ? 'No areas found for "$term".' : null;
+        });
+      } else {
+        setState(() {
+          _areaResults = const [];
+          _areaMessage = "Couldn't search just now. Please try again.";
+        });
+      }
+    } catch (_) {
+      if (mounted) {
+        setState(() {
+          _areaResults = const [];
+          _areaMessage = 'No connection. Please try again.';
+        });
+      }
+    } finally {
+      if (mounted) setState(() => _areaSearching = false);
+    }
+  }
+
+  void _selectArea(Map<String, dynamic> area) {
+    final name = area['name'] as String?;
+    final spotCount = (area['spot_count'] as num?)?.toInt() ?? 0;
+    setState(() {
+      s.areaName = name;
+      s.areaOsmType = area['osm_type'] as String?;
+      s.areaOsmId = (area['osm_id'] as num?)?.toInt();
+      s.areaBbox = (area['bbox'] as List?)
+          ?.map((e) => (e as num).toDouble())
+          .toList();
+      s.areaLat = (area['lat'] as num?)?.toDouble();
+      s.areaLon = (area['lon'] as num?)?.toDouble();
+      s.areaSpotCount = spotCount;
+      _areaSearchCtrl.text = name ?? '';
+      _areaResults = const [];
+      _areaMessage = null;
+    });
+    // Production has almost no approved places yet, so an empty area is the
+    // common case, not an edge case — warn now rather than let the trip
+    // silently come back empty at the end of the wizard.
+    if (spotCount == 0) {
+      _snack(
+          '$name has no approved spots yet — this trip may come back empty.');
+    }
+  }
+
+  Widget _stepArea() {
+    return _stepShell(
+      'Where do you want to explore?',
+      'Pick a real place — a city or region — and GoYo discovers spots inside its actual boundary.',
+      [
+        _fieldLabel('Search for an area'),
+        TextField(
+          controller: _areaSearchCtrl,
+          style: TextStyle(fontSize: 13.5, color: GoYo.ink),
+          decoration: _dec('e.g. Edinburgh, Glasgow…').copyWith(
+            suffixIcon: _areaSearching
+                ? const Padding(
+                    padding: EdgeInsets.all(15),
+                    child: SizedBox(
+                      width: 16,
+                      height: 16,
+                      child: CircularProgressIndicator(
+                          strokeWidth: 2, color: GoYo.tealDark),
+                    ),
+                  )
+                : null,
+          ),
+          onChanged: _onAreaQueryChanged,
+        ),
+        const SizedBox(height: 10),
+        if (s.areaName != null && s.areaName!.isNotEmpty) ...[
+          _areaSelectedCard(),
+          const SizedBox(height: 10),
+        ],
+        if (_areaMessage != null)
+          Padding(
+            padding: const EdgeInsets.only(bottom: 10),
+            child: Text(_areaMessage!,
+                style: TextStyle(fontSize: 12.5, color: GoYo.textMuted)),
+          ),
+        ..._areaResults.map(_areaResultRow),
+      ],
+    );
+  }
+
+  Widget _areaSelectedCard() {
+    final empty = s.areaSpotCount == 0;
+    return Container(
+      padding: const EdgeInsets.all(12),
+      decoration: BoxDecoration(
+        color: empty
+            ? GoYo.amber.withValues(alpha: 0.12)
+            : GoYo.teal.withValues(alpha: 0.1),
+        borderRadius: BorderRadius.circular(GoYoRadius.chip),
+        border:
+            empty ? Border.all(color: GoYo.amber.withValues(alpha: 0.4)) : null,
+      ),
+      child: Row(
+        children: [
+          Icon(empty ? Icons.warning_amber_rounded : Icons.check_circle_rounded,
+              size: 18, color: empty ? GoYo.amber : GoYo.tealDark),
+          const SizedBox(width: 10),
+          Expanded(
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                Text(s.areaName!,
+                    maxLines: 1,
+                    overflow: TextOverflow.ellipsis,
+                    style: TextStyle(
+                        fontSize: 13.5,
+                        fontWeight: FontWeight.w800,
+                        color: GoYo.ink)),
+                const SizedBox(height: 2),
+                Text(
+                  empty
+                      ? 'No approved spots here yet — this trip may come back empty.'
+                      : '${s.areaSpotCount} approved spot${s.areaSpotCount == 1 ? '' : 's'} inside this area',
+                  style: TextStyle(
+                      fontSize: 11.5,
+                      fontWeight: FontWeight.w600,
+                      color: empty ? GoYo.amber : GoYo.tealDark),
+                ),
+              ],
+            ),
+          ),
+        ],
+      ),
+    );
+  }
+
+  Widget _areaResultRow(Map<String, dynamic> area) {
+    final name = area['name'] as String? ?? '';
+    final spotCount = (area['spot_count'] as num?)?.toInt() ?? 0;
+    final empty = spotCount == 0;
+    final selected =
+        s.areaName == name && s.areaOsmId == (area['osm_id'] as num?)?.toInt();
+    return GestureDetector(
+      onTap: () => _selectArea(area),
+      child: Container(
+        margin: const EdgeInsets.only(bottom: 8),
+        padding: const EdgeInsets.all(10),
+        decoration: BoxDecoration(
+          color: selected ? GoYo.teal.withValues(alpha: 0.1) : GoYo.card,
+          borderRadius: BorderRadius.circular(GoYoRadius.control),
+          border: Border.all(
+              color: selected ? GoYo.tealDark : GoYo.line,
+              width: selected ? 1.5 : 1),
+        ),
+        child: Row(
+          children: [
+            Icon(Icons.location_city_rounded, size: 20, color: GoYo.tealDark),
+            const SizedBox(width: 10),
+            Expanded(
+              child: Text(name,
+                  maxLines: 1,
+                  overflow: TextOverflow.ellipsis,
+                  style: TextStyle(
+                      fontSize: 13.5,
+                      fontWeight: FontWeight.w800,
+                      color: GoYo.ink)),
+            ),
+            const SizedBox(width: 8),
+            Container(
+              padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 4),
+              decoration: BoxDecoration(
+                color: empty
+                    ? GoYo.amber.withValues(alpha: 0.15)
+                    : GoYo.teal.withValues(alpha: 0.12),
+                borderRadius: BorderRadius.circular(GoYoRadius.chip),
+              ),
+              child: Row(
+                mainAxisSize: MainAxisSize.min,
+                children: [
+                  if (empty) ...[
+                    Icon(Icons.warning_amber_rounded,
+                        size: 12, color: GoYo.amber),
+                    const SizedBox(width: 4),
+                  ],
+                  Text(
+                    empty
+                        ? 'No spots yet'
+                        : '$spotCount spot${spotCount == 1 ? '' : 's'}',
+                    style: TextStyle(
+                        fontSize: 11,
+                        fontWeight: FontWeight.w800,
+                        color: empty ? GoYo.amber : GoYo.tealDark),
+                  ),
+                ],
+              ),
+            ),
+          ],
+        ),
+      ),
+    );
+  }
 
   // ── Step 1: Where ────────────────────────────────────────────────────
 
@@ -1683,85 +1910,132 @@ class _ItineraryWizardPageState extends State<ItineraryWizardPage> {
   }
 
   // ── Step 8: Spots ────────────────────────────────────────────────────
+  //
+  // The rebuilt planner discovers and scores places inside the chosen area
+  // on its own, so this step is no longer "pick every spot for the trip".
+  // It only lets the traveller flag the rare exceptions — somewhere they
+  // must not miss, or somewhere to steer clear of. Leaving everything
+  // untouched is the common, fully-supported case.
 
-  /// Random-places mode: the best spots from the WHOLE map (saved or not)
-  /// within the trip's relevance radius, excluding already-picked ids —
-  /// top-rated first (popularity, then route-fit tiebreaks), sampled from
-  /// twice the needed pool so every generation differs.
-  List<int> _bestRandomPicks(int need) {
+  /// Approved places inside the chosen area's bounding box — what this step
+  /// suggests, and (since the legacy scheduler still needs an explicit
+  /// list) the pool [_generate] fills the trip from by default.
+  List<PlaceModel> _areaSuggestions() {
+    final bbox = s.areaBbox;
+    if (bbox == null || bbox.length < 4) return const [];
+    final south = bbox[0], north = bbox[1], west = bbox[2], east = bbox[3];
     final source = _allPlaces.isNotEmpty ? _allPlaces : widget.savedPlaces;
-    final candidates = source
+    return source
         .where((p) =>
-            !s.selectedItineraryPlaceIds.contains(p.id) &&
-            _nearestEndpointKm(p) <= maxSpotDistanceKm)
+            p.latitude >= south &&
+            p.latitude <= north &&
+            p.longitude >= west &&
+            p.longitude <= east)
         .toList()
       ..sort((a, b) {
         final r = b.rating.compareTo(a.rating);
-        if (r != 0) return r;
-        final n = b.numRatings.compareTo(a.numRatings);
-        if (n != 0) return n;
-        return _detourKm(a).compareTo(_detourKm(b));
+        return r != 0 ? r : b.numRatings.compareTo(a.numRatings);
       });
-    final pool = candidates.take(need * 2).toList()..shuffle();
-    return [for (final p in pool.take(need)) p.id];
   }
 
-  /// The "Random places" offer card at the top of the spot picker.
-  Widget _randomPlacesCard() {
-    final on = s.autoPickSpots;
+  /// Opens the must-see / avoid options for one suggested place — the
+  /// single control each row offers, in the manner of an iOS context menu
+  /// rather than a bottom sheet. A place can only hold one flag at a time,
+  /// so choosing either one clears the other.
+  void _showSpotOptions(PlaceModel p, Offset anchor) {
+    final mustSee = s.mustSeePlaceIds.contains(p.id);
+    final avoided = s.avoidPlaceIds.contains(p.id);
+    ActionPopover.show(
+      context: context,
+      anchorPoint: anchor,
+      actions: [
+        PopoverAction(
+          icon: mustSee ? Icons.star_rounded : Icons.star_border_rounded,
+          label: mustSee ? 'Remove must-see' : 'Mark must-see',
+          onSelected: () => setState(() {
+            if (mustSee) {
+              s.mustSeePlaceIds.remove(p.id);
+            } else {
+              s.mustSeePlaceIds.add(p.id);
+              s.avoidPlaceIds.remove(p.id);
+            }
+          }),
+        ),
+        PopoverAction(
+          icon: avoided ? Icons.block_rounded : Icons.not_interested_rounded,
+          label: avoided ? 'Remove avoid' : 'Mark avoid',
+          onSelected: () => setState(() {
+            if (avoided) {
+              s.avoidPlaceIds.remove(p.id);
+            } else {
+              s.avoidPlaceIds.add(p.id);
+              s.mustSeePlaceIds.remove(p.id);
+            }
+          }),
+        ),
+      ],
+    );
+  }
+
+  Widget _spotSuggestionRow(PlaceModel p) {
+    final mustSee = s.mustSeePlaceIds.contains(p.id);
+    final avoided = s.avoidPlaceIds.contains(p.id);
+    final accent = mustSee ? GoYo.amber : (avoided ? GoYo.danger : GoYo.line);
     return GestureDetector(
-      onTap: () => setState(() => s.autoPickSpots = !on),
+      onTapUp: (details) => _showSpotOptions(p, details.globalPosition),
       child: Container(
-        margin: const EdgeInsets.only(bottom: 10),
-        padding: const EdgeInsets.all(12),
+        margin: const EdgeInsets.only(bottom: 8),
+        padding: const EdgeInsets.all(10),
         decoration: BoxDecoration(
-          color: on ? GoYo.teal.withValues(alpha: 0.12) : GoYo.card,
+          color: mustSee
+              ? GoYo.amber.withValues(alpha: 0.1)
+              : (avoided ? GoYo.danger.withValues(alpha: 0.08) : GoYo.card),
           borderRadius: BorderRadius.circular(GoYoRadius.control),
-          border: Border.all(
-              color: on ? GoYo.tealDark : GoYo.line, width: on ? 1.5 : 1),
+          border:
+              Border.all(color: accent, width: mustSee || avoided ? 1.5 : 1),
         ),
         child: Row(
           children: [
-            Container(
-              width: 42,
-              height: 42,
-              decoration: BoxDecoration(
-                color: GoYo.teal.withValues(alpha: 0.16),
-                borderRadius: BorderRadius.circular(GoYoRadius.control),
-              ),
-              child: const Icon(Icons.casino_rounded,
-                  size: 21, color: GoYo.tealDark),
-            ),
-            const SizedBox(width: 12),
             Expanded(
               child: Column(
                 crossAxisAlignment: CrossAxisAlignment.start,
                 children: [
-                  Text('Random places',
+                  Text(p.placeName,
+                      maxLines: 1,
+                      overflow: TextOverflow.ellipsis,
                       style: TextStyle(
-                          fontSize: 14,
+                          fontSize: 13.5,
                           fontWeight: FontWeight.w800,
-                          color: GoYo.ink)),
+                          color: avoided ? GoYo.textMuted : GoYo.ink)),
                   const SizedBox(height: 2),
                   Text(
-                    'GoYo fills your days with the best-rated spots from the '
-                    'whole map — including ones you haven\'t saved.',
+                    mustSee
+                        ? 'Must-see'
+                        : (avoided
+                            ? 'Won\'t be included'
+                            : (p.rating > 0
+                                ? 'Rated ${p.rating.toStringAsFixed(1)} · ${p.numRatings} review${p.numRatings == 1 ? '' : 's'}'
+                                : 'Suggested in this area')),
                     style: TextStyle(
-                        fontSize: 11.5,
+                        fontSize: 11,
                         fontWeight: FontWeight.w600,
-                        color: GoYo.textMuted,
-                        height: 1.3),
+                        color: mustSee
+                            ? GoYo.amber
+                            : (avoided ? GoYo.danger : GoYo.textMuted)),
                   ),
                 ],
               ),
             ),
             const SizedBox(width: 8),
             Icon(
-              on
-                  ? Icons.check_circle_rounded
-                  : Icons.radio_button_unchecked_rounded,
-              size: 22,
-              color: on ? GoYo.tealDark : GoYo.textMuted,
+              mustSee
+                  ? Icons.star_rounded
+                  : (avoided
+                      ? Icons.block_rounded
+                      : Icons.more_horiz_rounded),
+              size: 20,
+              color:
+                  mustSee ? GoYo.amber : (avoided ? GoYo.danger : GoYo.textMuted),
             ),
           ],
         ),
@@ -1770,59 +2044,15 @@ class _ItineraryWizardPageState extends State<ItineraryWizardPage> {
   }
 
   Widget _stepSpots() {
-    final end = _tripEnd;
-    final endsSame = (end['lat'] as num).toDouble() == s.stayLat &&
-        (end['lon'] as num).toDouble() == s.stayLon;
-    // Relevance cut-off: saved places farther than 400 km from both the
-    // trip's start and end don't belong in this trip's picker at all.
-    final nearby = widget.savedPlaces
-        .where((p) => _nearestEndpointKm(p) <= maxSpotDistanceKm)
-        .toList();
-    final hiddenCount = widget.savedPlaces.length - nearby.length;
-    // Rank by how well each spot sits on the route (or by distance from
-    // base for round trips), so the list naturally avoids picks that drag
-    // the trip across the map.
-    final ranked = nearby
-      ..sort((a, b) => _detourKm(a).compareTo(_detourKm(b)));
-
+    final suggestions = _areaSuggestions();
     return _stepShell(
-      'Pick your spots',
-      endsSame
-          ? 'Your saved places within ${maxSpotDistanceKm.round()} km of your base, nearest first.'
-          : 'Your saved places near your route, ranked by how neatly they fit between your start and end points.',
+      'Must-see or must-skip?',
+      'GoYo already plans your days from the approved spots inside '
+      '${s.areaName ?? 'your area'} — you don\'t have to pick anything '
+      'here. Flag a place only if there\'s one you can\'t miss, or one to '
+      'leave out.',
       [
-        // Random-places offer — always available, even with nothing saved.
-        _randomPlacesCard(),
-        if (hiddenCount > 0)
-          Padding(
-            padding: const EdgeInsets.only(bottom: 10),
-            child: Container(
-              padding:
-                  const EdgeInsets.symmetric(horizontal: 12, vertical: 9),
-              decoration: BoxDecoration(
-                color: GoYo.bg,
-                borderRadius: BorderRadius.circular(GoYoRadius.chip),
-                border: Border.all(color: GoYo.line),
-              ),
-              child: Row(
-                children: [
-                  Icon(Icons.visibility_off_rounded,
-                      size: 15, color: GoYo.textMuted),
-                  const SizedBox(width: 8),
-                  Expanded(
-                    child: Text(
-                      '$hiddenCount saved spot${hiddenCount == 1 ? '' : 's'} hidden — more than ${maxSpotDistanceKm.round()} km from this trip.',
-                      style: TextStyle(
-                          fontSize: 11.5,
-                          fontWeight: FontWeight.w600,
-                          color: GoYo.textMuted),
-                    ),
-                  ),
-                ],
-              ),
-            ),
-          ),
-        if (ranked.isEmpty)
+        if (suggestions.isEmpty)
           Container(
             padding: const EdgeInsets.all(20),
             decoration: BoxDecoration(
@@ -1832,142 +2062,154 @@ class _ItineraryWizardPageState extends State<ItineraryWizardPage> {
             ),
             child: Column(
               children: [
-                Icon(Icons.bookmark_border_rounded,
+                Icon(Icons.explore_off_rounded,
                     size: 34, color: GoYo.textMuted),
                 const SizedBox(height: 8),
-                Text('No saved spots yet',
+                Text('No approved spots here yet',
                     style: TextStyle(
                         fontSize: 14,
                         fontWeight: FontWeight.w800,
                         color: GoYo.ink)),
                 const SizedBox(height: 4),
                 Text(
-                  'Bookmark places on the Explore map first — then come back to plan.',
+                  'That\'s fine — GoYo still plans the trip around the area itself.',
                   textAlign: TextAlign.center,
                   style: TextStyle(fontSize: 12, color: GoYo.textMuted),
                 ),
               ],
             ),
           )
-        else ...[
-          Row(
-            children: [
-              Text(
-                '${s.selectedItineraryPlaceIds.length} of ${ranked.length} selected',
-                style: TextStyle(
-                    fontSize: 12.5,
-                    fontWeight: FontWeight.w700,
-                    color: GoYo.textMuted),
-              ),
-              const Spacer(),
-              TextButton(
-                onPressed: () => setState(() {
-                  if (s.selectedItineraryPlaceIds.length == ranked.length) {
-                    s.selectedItineraryPlaceIds.clear();
-                    s.mustSeePlaceIds.clear();
-                  } else {
-                    s.selectedItineraryPlaceIds
-                        .addAll(ranked.map((p) => p.id));
-                  }
-                }),
-                child: Text(
-                  s.selectedItineraryPlaceIds.length == ranked.length
-                      ? 'Clear all'
-                      : 'Select all',
-                  style: TextStyle(
-                      fontSize: 12,
-                      fontWeight: FontWeight.w800,
-                      color: GoYo.tealDark),
-                ),
-              ),
-            ],
-          ),
-          ...ranked.map((p) {
-            final selected = s.selectedItineraryPlaceIds.contains(p.id);
-            final mustSee = s.mustSeePlaceIds.contains(p.id);
-            final detour = _detourKm(p);
-            final onRoute = !endsSame && detour < 12;
-            return GestureDetector(
-              onTap: () => setState(() {
-                if (selected) {
-                  s.selectedItineraryPlaceIds.remove(p.id);
-                  s.mustSeePlaceIds.remove(p.id);
-                } else {
-                  s.selectedItineraryPlaceIds.add(p.id);
-                }
-              }),
-              child: Container(
-                margin: const EdgeInsets.only(bottom: 8),
-                padding: const EdgeInsets.all(10),
-                decoration: BoxDecoration(
-                  color: selected ? GoYo.teal.withValues(alpha: 0.1) : GoYo.card,
-                  borderRadius: BorderRadius.circular(GoYoRadius.control),
-                  border: Border.all(
-                      color: selected ? GoYo.tealDark : GoYo.line,
-                      width: selected ? 1.5 : 1),
-                ),
-                child: Row(
-                  children: [
-                    Icon(
-                      selected
-                          ? Icons.check_circle_rounded
-                          : Icons.radio_button_unchecked_rounded,
-                      size: 20,
-                      color: selected ? GoYo.tealDark : GoYo.textMuted,
-                    ),
-                    const SizedBox(width: 10),
-                    Expanded(
-                      child: Column(
-                        crossAxisAlignment: CrossAxisAlignment.start,
-                        children: [
-                          Text(p.placeName,
-                              maxLines: 1,
-                              overflow: TextOverflow.ellipsis,
-                              style: TextStyle(
-                                  fontSize: 13.5,
-                                  fontWeight: FontWeight.w800,
-                                  color: GoYo.ink)),
-                          const SizedBox(height: 2),
-                          Text(
-                            endsSame
-                                ? '${_haversineKm(s.stayLat, s.stayLon, p.latitude, p.longitude).toStringAsFixed(1)} km from base'
-                                : (onRoute
-                                    ? 'On your route · +${detour.toStringAsFixed(1)} km detour'
-                                    : '+${detour.toStringAsFixed(1)} km off the route'),
-                            style: TextStyle(
-                                fontSize: 11,
-                                fontWeight: FontWeight.w600,
-                                color:
-                                    onRoute ? GoYo.tealDark : GoYo.textMuted),
-                          ),
-                        ],
-                      ),
-                    ),
-                    if (selected)
-                      GestureDetector(
-                        onTap: () => setState(() {
-                          if (!s.mustSeePlaceIds.add(p.id)) {
-                            s.mustSeePlaceIds.remove(p.id);
-                          }
-                        }),
-                        child: Padding(
-                          padding: const EdgeInsets.all(6),
-                          child: Icon(
-                            mustSee
-                                ? Icons.star_rounded
-                                : Icons.star_border_rounded,
-                            size: 22,
-                            color: mustSee ? GoYo.amber : GoYo.textMuted,
-                          ),
-                        ),
-                      ),
-                  ],
-                ),
-              ),
-            );
-          }),
-        ],
+        else
+          ...suggestions.map(_spotSuggestionRow),
       ],
     );
   }
+}
+
+// ── v2 planner payload mapping (Task D7) ────────────────────────────────
+//
+// Split out as top-level, side-effect-free functions (state in, JSON-ready
+// map out — no `this`, no BuildContext, no network) so the mapping itself
+// is unit-testable without a widget tree. See test/itinerary_plan_payload_test.dart.
+
+/// Chip labels from [_ItineraryWizardPageState._needOptions] that describe a
+/// mobility need, vs. a dietary one — build_requirements (backend) wants
+/// these as two separate lists. Kept in sync by hand with `_needOptions`;
+/// a chip added there needs a home in one of these two sets too.
+const _mobilityNeedOptions = {
+  'Traveling with kids',
+  'Wheelchair accessible',
+  'No long walks',
+};
+const _dietaryNeedOptions = {'Vegetarian', 'Vegan', 'Halal'};
+
+String _fmtIsoDate(DateTime d) =>
+    '${d.year.toString().padLeft(4, '0')}-${d.month.toString().padLeft(2, '0')}-${d.day.toString().padLeft(2, '0')}';
+
+String _fmtHHMM(TimeOfDay t) =>
+    '${t.hour.toString().padLeft(2, '0')}:${t.minute.toString().padLeft(2, '0')}';
+
+/// Maps the wizard's collected state onto the v2 planner's request shape —
+/// see `backend/itinerary/requirements.py`'s `build_requirements` for the
+/// field-by-field contract this mirrors, and `itinerary/types.py`'s
+/// `TripRequirements` for what each field feeds downstream.
+Map<String, dynamic> buildItineraryPlanPayload({
+  required String areaName,
+  required String areaOsmType,
+  required int areaOsmId,
+  required List<double> areaBbox,
+  required DateTime startDate,
+  required DateTime endDate,
+  required List<TimeOfDay> dayStartTimes,
+  required List<TimeOfDay> dayEndTimes,
+  required List<Map<String, dynamic>?> dayStartLocs,
+  required List<Map<String, dynamic>?> dayEndLocs,
+  required Map<String, dynamic> startLocation,
+  required Map<String, dynamic> endLocation,
+  required String pace,
+  required String travelMode,
+  required String budgetLevel,
+  required Set<String> interests,
+  required Set<String> environments,
+  required Map<String, List<String>> environmentInterests,
+  required String party,
+  required Set<String> travelNeeds,
+  required Set<int> mustSeeIds,
+  required Set<int> selectedIds,
+  required Set<int> avoidIds,
+  required bool includeMeals,
+  required bool structured,
+  required int extraBufferMinutes,
+}) {
+  // Environments widen the engine's interest bias — same merge the legacy
+  // engine's payload used.
+  final mergedInterests = <String>{...interests};
+  for (final env in environments) {
+    mergedInterests.addAll(environmentInterests[env] ?? const []);
+  }
+
+  final n = math.min(dayStartTimes.length, dayEndTimes.length);
+  final dayWindows = [
+    for (int i = 0; i < n; i++) [_fmtHHMM(dayStartTimes[i]), _fmtHHMM(dayEndTimes[i])],
+  ];
+
+  // Parallel to day_windows, one entry per day: null when the traveller
+  // left both start and end on the base (plan.py falls back to the
+  // whole-trip start_location/end_location convention for that day), else
+  // an object carrying whichever side(s) they overrode in step "Where" --
+  // see backend/itinerary/requirements.py's _build_day_locations.
+  final dayLocations = [
+    for (int i = 0; i < n; i++)
+      () {
+        final start = i < dayStartLocs.length ? dayStartLocs[i] : null;
+        final end = i < dayEndLocs.length ? dayEndLocs[i] : null;
+        if (start == null && end == null) return null;
+        return {
+          'start': ?start,
+          'end': ?end,
+        };
+      }(),
+  ];
+
+  // "Plan a trip with these spots" (Saved page) pre-selects places into
+  // selectedIds without marking them must-see. The v2 planner has no
+  // middle ground between "pinned" and "just another candidate" the way
+  // v1's flat place_ids list did (every id in it was a real candidate,
+  // must-see or not) — so a carried-over selection is folded into
+  // must_see_ids too, otherwise that shortcut's promise ("these exact
+  // spots make the trip") would silently stop being kept once this wizard
+  // drives the new engine.
+  final mustSeeIdList = ({...mustSeeIds, ...selectedIds}..removeAll(avoidIds)).toList();
+
+  return {
+    'area': {
+      'name': areaName,
+      'osm_type': areaOsmType,
+      'osm_id': areaOsmId,
+      'bbox': areaBbox,
+    },
+    'start_date': _fmtIsoDate(startDate),
+    'end_date': _fmtIsoDate(endDate),
+    'day_windows': dayWindows,
+    'day_locations': dayLocations,
+    'start_location': startLocation,
+    'end_location': endLocation,
+    'pace': pace,
+    'travel_mode': travelMode,
+    'budget_level': budgetLevel,
+    'interests': mergedInterests.toList(),
+    // party is a shallow passthrough dict on the backend (no fixed shape
+    // yet) — {'type': ...} carries the wizard's solo/couple/family/group
+    // answer without inventing head-count fields the wizard never asks for.
+    'party': {'type': party},
+    'mobility_needs': travelNeeds.where(_mobilityNeedOptions.contains).toList(),
+    'dietary_needs': travelNeeds.where(_dietaryNeedOptions.contains).toList(),
+    'must_see_ids': mustSeeIdList,
+    'avoid_ids': avoidIds.toList(),
+    'include_meals': includeMeals,
+    // Rigid plans use the whole day; flexible ones keep 30% open for
+    // spontaneous discovery — same split the legacy engine's payload used.
+    'free_time_ratio': structured ? 0.0 : 0.3,
+    'extra_buffer_minutes': extraBufferMinutes,
+  };
 }

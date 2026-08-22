@@ -19,6 +19,19 @@ class ItineraryGlobalState {
   final TextEditingController endController = TextEditingController();
   double? endLat;
   double? endLon;
+  // The area (city/region) the rebuilt planner discovers spots inside, via
+  // its real OSM boundary — distinct from the stay/end points above, which
+  // are exact addresses. null areaName means none chosen yet.
+  String? areaName;
+  String? areaOsmType;
+  int? areaOsmId;
+  List<double>? areaBbox; // [south, north, west, east]
+  double? areaLat;
+  double? areaLon;
+  // How many approved GoYo places fall inside the area's boundary — 0 is
+  // common while production has few approved places, so the wizard shows
+  // and warns on it rather than treating it as an edge case.
+  int areaSpotCount = 0;
   String tripType = 'round_trip';
   String pace = 'relaxed';
   String travelMode = 'driving';
@@ -28,9 +41,9 @@ class ItineraryGlobalState {
   bool includeMeals = true;
   final Set<int> selectedItineraryPlaceIds = {};
   final Set<int> mustSeePlaceIds = {};
-  // "Random places" (wizard question 8): on generate, GoYo fills the trip
-  // with the best-rated spots from the whole map — saved or not.
-  bool autoPickSpots = false;
+  // Spots the traveller wants the planner to leave out entirely. Mutually
+  // exclusive with mustSeePlaceIds — the backend rejects an id in both.
+  final Set<int> avoidPlaceIds = {};
   String itinerarySearchQuery = '';
   bool isBuildingItinerary = false;
   ItineraryPlan? builtPlan;
@@ -86,6 +99,13 @@ class ItineraryGlobalState {
     endController.text = '';
     endLat = null;
     endLon = null;
+    areaName = null;
+    areaOsmType = null;
+    areaOsmId = null;
+    areaBbox = null;
+    areaLat = null;
+    areaLon = null;
+    areaSpotCount = 0;
     tripType = 'round_trip';
     pace = 'relaxed';
     travelMode = 'driving';
@@ -94,7 +114,7 @@ class ItineraryGlobalState {
     includeMeals = true;
     selectedItineraryPlaceIds.clear();
     mustSeePlaceIds.clear();
-    autoPickSpots = false;
+    avoidPlaceIds.clear();
     itinerarySearchQuery = '';
     isBuildingItinerary = false;
     builtPlan = null;
