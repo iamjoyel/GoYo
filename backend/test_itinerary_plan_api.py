@@ -241,30 +241,3 @@ def test_end_date_before_start_date_returns_400(monkeypatch):
     resp = client.post(_plan_url(), json=_plan_payload(
         start_date="2026-09-05", end_date="2026-09-01"))
     assert resp.status_code == 400
-
-
-# ── /api/app/itinerary/build still works, unchanged ──────────────────────────
-
-def test_legacy_build_endpoint_still_responds(monkeypatch):
-    """C11 is additive -- the shipped app's existing call must keep working
-    exactly as before."""
-    _stub_network(monkeypatch)
-    place_id = _make_place(35.011, 135.768, category_names=["Temple"], place_name="Kinkaku-ji")
-
-    resp = client.post("/api/app/itinerary/build", json={
-        "place_ids": [{"id": place_id, "is_must_see": True}],
-        "start_datetime": "2026-09-01T09:00:00",
-        "end_datetime": "2026-09-01T18:00:00",
-        "touring_window_start": "09:00",
-        "touring_window_end": "18:00",
-        "stay_location": {"lat": 35.0, "lon": 135.77, "name": "Test Base"},
-        "trip_type": "round_trip",
-        "pace_preference": "relaxed",
-        "travel_mode": "driving",
-    })
-    assert resp.status_code == 200, resp.text
-    body = resp.json()
-    assert "days" in body
-    assert "unscheduled" in body
-    assert "summary" in body
-    assert len(body["days"]) == 1

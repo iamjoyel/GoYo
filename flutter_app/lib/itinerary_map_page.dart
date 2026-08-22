@@ -13,6 +13,7 @@ import 'services/app_sync.dart';
 import 'services/offline_router.dart';
 import 'services/offline_store.dart';
 import 'services/secure_http.dart' as http;
+import 'widgets/action_popover.dart';
 import 'widgets/place_sheet.dart';
 
 /// One stop on a day's route.
@@ -26,16 +27,28 @@ class _RouteStop {
       {this.isStay = false});
 }
 
+/// A meal leg resolved to a real venue -- a food stop, not a sightseeing
+/// spot. Kept entirely separate from [_RouteStop] so it never joins the
+/// route's numbering, polyline or Google Maps hand-off, all of which are
+/// about the places being visited, not where the traveller eats.
+class _MealStop {
+  final String name;
+  final LatLng point;
+  final String? note;
+  _MealStop(this.name, this.point, this.note);
+}
+
 /// A day's aggregated route: its ordered stops + the road geometry and
 /// real driving distance/time joining them (from OSRM).
 class _DayRoute {
   final int dayIndex;
   final List<_RouteStop> stops;
+  final List<_MealStop> meals;
   List<LatLng> geometry;   // road-following polyline (straight line fallback)
   double distanceKm;
   int durationMin;
-  _DayRoute(this.dayIndex, this.stops, this.geometry, this.distanceKm,
-      this.durationMin);
+  _DayRoute(this.dayIndex, this.stops, this.meals, this.geometry,
+      this.distanceKm, this.durationMin);
 }
 
 /// Map view of the built itinerary — day by day. Only the trip's own
@@ -112,14 +125,31 @@ class _ItineraryMapPageState extends State<ItineraryMapPage> {
     return stops;
   }
 
+  /// Meal legs with a resolvable venue, shown as their own markers. A meal
+  /// leg with no usable coordinates -- missing, or the (0, 0) null-island
+  /// sentinel a malformed payload could send for the generic "no venue
+  /// found" fallback -- is skipped silently rather than pinned in the
+  /// ocean.
+  List<_MealStop> _mealsForDay(ItineraryDay day) {
+    final meals = <_MealStop>[];
+    for (final leg in day.legs) {
+      if (leg.type != 'meal') continue;
+      final lat = leg.latitude, lon = leg.longitude;
+      if (lat == null || lon == null) continue;
+      if (lat == 0.0 && lon == 0.0) continue;
+      meals.add(_MealStop(leg.name ?? 'Meal', LatLng(lat, lon), leg.note));
+    }
+    return meals;
+  }
+
   Future<void> _buildRoutes() async {
     for (final day in widget.plan.days) {
       final stops = _stopsForDay(day);
       if (stops.isEmpty) continue;
       // Seed with a straight line so something shows instantly.
       _routes[day.dayIndex] = _DayRoute(
-        day.dayIndex, stops, [for (final s in stops) s.point],
-        _straightKm(stops), 0);
+        day.dayIndex, stops, _mealsForDay(day),
+        [for (final s in stops) s.point], _straightKm(stops), 0);
     }
     if (mounted) setState(() {});
     // Upgrade each day to a real road route (best effort).
@@ -297,6 +327,41 @@ class _ItineraryMapPageState extends State<ItineraryMapPage> {
           if (mounted) setState(() {});
         },
       ),
+    );
+  }
+
+  /// Tapping a meal marker opens a small read-only popover -- meals are
+  /// resolved OSM venues, not GoYo places, so there is no rating, photo or
+  /// check-in data for [showPlaceSheet] to show. Anchored to the tap, in
+  /// the manner of the app's other popovers rather than a bottom sheet.
+  void _openMealSheet(_MealStop m, Offset tapPoint) {
+    ActionPopover.show(
+      context: context,
+      anchorPoint: tapPoint,
+      header: Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        mainAxisSize: MainAxisSize.min,
+        children: [
+          Row(
+            children: [
+              Icon(Icons.restaurant_rounded, size: 18, color: GoYo.amber),
+              const SizedBox(width: 8),
+              Expanded(child: Text(m.name, style: GoYoType.heading)),
+            ],
+          ),
+          if (m.note != null && m.note!.trim().isNotEmpty) ...[
+            const SizedBox(height: 6),
+            Text(m.note!, style: GoYoType.caption),
+          ],
+        ],
+      ),
+      actions: [
+        PopoverAction(
+          icon: Icons.close_rounded,
+          label: 'Close',
+          onSelected: () {},
+        ),
+      ],
     );
   }
 
@@ -491,6 +556,22 @@ class _ItineraryMapPageState extends State<ItineraryMapPage> {
           ),
         ));
       }
+    }
+    // Meal markers are laid on top separately -- they live in r.meals, not
+    // r.stops, so they never touch the numbering counter above, the
+    // polyline (built from r.geometry, untouched here) or the Google Maps
+    // hand-off (built from r.stops, untouched here).
+    for (final m in r.meals) {
+      markers.add(Marker(
+        point: m.point,
+        width: 34,
+        height: 34,
+        alignment: Alignment.center,
+        child: GestureDetector(
+          onTapDown: (details) => _openMealSheet(m, details.globalPosition),
+          child: _mealMarker(),
+        ),
+      ));
     }
     return markers;
   }
@@ -695,5 +776,24 @@ class _ItineraryMapPageState extends State<ItineraryMapPage> {
                       fontWeight: FontWeight.w900,
                       color: GoYo.navy)),
         ),
+      );
+
+  /// A resolved meal stop: a rounded badge, not a circle or a pin, coloured
+  /// amber rather than navy or green -- a different silhouette *and* a
+  /// different colour from both the numbered spot markers and the stay
+  /// pins, so it reads at a glance as "somewhere to eat", never as another
+  /// numbered sightseeing spot.
+  Widget _mealMarker() => Container(
+        width: 34,
+        height: 34,
+        decoration: BoxDecoration(
+          color: GoYo.amber,
+          borderRadius: BorderRadius.circular(GoYoRadius.chip),
+          border: Border.all(color: Colors.white, width: 2),
+          boxShadow: const [
+            BoxShadow(color: Colors.black38, blurRadius: 6, offset: Offset(0, 2))
+          ],
+        ),
+        child: const Icon(Icons.restaurant_rounded, size: 17, color: Colors.white),
       );
 }

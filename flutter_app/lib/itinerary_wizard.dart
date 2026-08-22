@@ -402,6 +402,8 @@ class _ItineraryWizardPageState extends State<ItineraryWizardPage> {
       endDate: s.endDate!,
       dayStartTimes: s.dayStartTimes,
       dayEndTimes: s.dayEndTimes,
+      dayStartLocs: s.dayStartLocs,
+      dayEndLocs: s.dayEndLocs,
       startLocation: _baseLoc,
       endLocation: _tripEnd,
       pace: s.pace,
@@ -2120,6 +2122,8 @@ Map<String, dynamic> buildItineraryPlanPayload({
   required DateTime endDate,
   required List<TimeOfDay> dayStartTimes,
   required List<TimeOfDay> dayEndTimes,
+  required List<Map<String, dynamic>?> dayStartLocs,
+  required List<Map<String, dynamic>?> dayEndLocs,
   required Map<String, dynamic> startLocation,
   required Map<String, dynamic> endLocation,
   required String pace,
@@ -2149,6 +2153,24 @@ Map<String, dynamic> buildItineraryPlanPayload({
     for (int i = 0; i < n; i++) [_fmtHHMM(dayStartTimes[i]), _fmtHHMM(dayEndTimes[i])],
   ];
 
+  // Parallel to day_windows, one entry per day: null when the traveller
+  // left both start and end on the base (plan.py falls back to the
+  // whole-trip start_location/end_location convention for that day), else
+  // an object carrying whichever side(s) they overrode in step "Where" --
+  // see backend/itinerary/requirements.py's _build_day_locations.
+  final dayLocations = [
+    for (int i = 0; i < n; i++)
+      () {
+        final start = i < dayStartLocs.length ? dayStartLocs[i] : null;
+        final end = i < dayEndLocs.length ? dayEndLocs[i] : null;
+        if (start == null && end == null) return null;
+        return {
+          'start': ?start,
+          'end': ?end,
+        };
+      }(),
+  ];
+
   // "Plan a trip with these spots" (Saved page) pre-selects places into
   // selectedIds without marking them must-see. The v2 planner has no
   // middle ground between "pinned" and "just another candidate" the way
@@ -2169,6 +2191,7 @@ Map<String, dynamic> buildItineraryPlanPayload({
     'start_date': _fmtIsoDate(startDate),
     'end_date': _fmtIsoDate(endDate),
     'day_windows': dayWindows,
+    'day_locations': dayLocations,
     'start_location': startLocation,
     'end_location': endLocation,
     'pace': pace,

@@ -21,6 +21,8 @@ void main() {
       Set<int> avoidIds = const {},
       bool structured = false,
       String party = 'solo',
+      List<Map<String, dynamic>?> dayStartLocs = const [null, null, null],
+      List<Map<String, dynamic>?> dayEndLocs = const [null, null, null],
     }) {
       return buildItineraryPlanPayload(
         areaName: 'Edinburgh',
@@ -39,6 +41,8 @@ void main() {
           TimeOfDay(hour: 17, minute: 30),
           TimeOfDay(hour: 20, minute: 0),
         ],
+        dayStartLocs: dayStartLocs,
+        dayEndLocs: dayEndLocs,
         startLocation: const {'lat': 55.95, 'lon': -3.20, 'name': 'Base'},
         endLocation: const {'lat': 55.95, 'lon': -3.20, 'name': 'Base'},
         pace: 'balanced',
@@ -155,6 +159,61 @@ void main() {
     test('party is wrapped as {type: ...}, the shape the backend passes through as-is', () {
       final payload = call(party: 'family');
       expect(payload['party'], {'type': 'family'});
+    });
+
+    test('day_locations is all null when no day has a start/end override', () {
+      final payload = call();
+      expect(payload['day_locations'], [null, null, null]);
+    });
+
+    test('day_locations carries a day\'s start-only override, an end-only override on '
+        'another day, and null for a day with neither', () {
+      final payload = call(
+        dayStartLocs: [
+          {'lat': 55.94, 'lon': -3.19, 'name': 'Airport'},
+          null,
+          null,
+        ],
+        dayEndLocs: [
+          null,
+          {'lat': 55.90, 'lon': -3.30, 'name': 'Old Town'},
+          null,
+        ],
+      );
+
+      expect(payload['day_locations'], [
+        {
+          'start': {'lat': 55.94, 'lon': -3.19, 'name': 'Airport'},
+        },
+        {
+          'end': {'lat': 55.90, 'lon': -3.30, 'name': 'Old Town'},
+        },
+        null,
+      ]);
+    });
+
+    test('day_locations carries both start and end on the same day when both are overridden', () {
+      final payload = call(
+        dayStartLocs: [
+          null,
+          {'lat': 55.94, 'lon': -3.19, 'name': 'Airport'},
+          null,
+        ],
+        dayEndLocs: [
+          null,
+          {'lat': 55.90, 'lon': -3.30, 'name': 'Old Town'},
+          null,
+        ],
+      );
+
+      expect(payload['day_locations'], [
+        null,
+        {
+          'start': {'lat': 55.94, 'lon': -3.19, 'name': 'Airport'},
+          'end': {'lat': 55.90, 'lon': -3.30, 'name': 'Old Town'},
+        },
+        null,
+      ]);
     });
   });
 }

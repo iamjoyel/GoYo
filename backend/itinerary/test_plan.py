@@ -411,3 +411,204 @@ def test_plan_trip_invokes_repair_to_fix_a_closed_on_arrival_conflict():
     assert plan.repairs, "repair.repair_day should have been invoked and logged something"
     assert any("Early Castle" in line and "moved" in line for line in plan.repairs)
     assert plan.unscheduled == []
+
+
+# --------------------------------------------------------------------------
+# per-day start/end locations (requirements.day_locations)
+# --------------------------------------------------------------------------
+
+def test_day_locations_override_used_for_that_day_and_others_fall_back():
+    requirements = TripRequirements(
+        area=_wide_area(),
+        start_date="2026-07-06",
+        end_date="2026-07-07",
+        day_windows=[("09:00", "18:00"), ("09:00", "18:00")],
+        start_location={"name": "Hotel GoYo", "lat": 0.0, "lon": 0.0},
+        end_location={},
+        day_locations=[
+            None,  # day 1 -- no override
+            {
+                "start": {"name": "Hotel Riverside", "lat": 0.2, "lon": 0.2},
+                "end": {"name": "Airport", "lat": 0.3, "lon": 0.3},
+            },
+        ],
+        pace="relaxed",
+        travel_mode="driving",
+        include_meals=False,
+        free_time_ratio=0.0,
+    )
+
+    plan = plan_trip(requirements, place_rows=[], hours_by_place_id={}, category_minutes={},
+                      travel_fn=_fake_travel_fn)
+
+    assert len(plan.days) == 2
+    day1, day2 = plan.days
+
+    # Day 1 has no override -- falls back to the documented whole-trip
+    # convention: starts AND ends at start_location (it isn't the trip's
+    # last day, and no end_location was given).
+    assert day1.legs[0].kind == "stay"
+    assert (day1.legs[0].lat, day1.legs[0].lon) == (0.0, 0.0)
+    assert day1.legs[-1].kind == "stay"
+    assert (day1.legs[-1].lat, day1.legs[-1].lon) == (0.0, 0.0)
+
+    # Day 2 has its own override -- used for BOTH its opening and closing
+    # stay, not the trip-level start_location/end_location.
+    assert day2.legs[0].kind == "stay"
+    assert day2.legs[0].name == "Hotel Riverside"
+    assert (day2.legs[0].lat, day2.legs[0].lon) == (0.2, 0.2)
+    assert day2.legs[-1].kind == "stay"
+    assert day2.legs[-1].name == "Airport"
+    assert (day2.legs[-1].lat, day2.legs[-1].lon) == (0.3, 0.3)
+
+
+def test_day_locations_absent_matches_omitted_field_behaviour():
+    # day_locations left at its dataclass default ([]) must plan identically
+    # to an equivalent, explicit list of Nones -- proving the new field is a
+    # true no-op for every caller that doesn't know about it yet.
+    def _requirements(day_locations=None):
+        kwargs = dict(
+            area=_wide_area(),
+            start_date="2026-07-06",
+            end_date="2026-07-06",
+            day_windows=[("09:00", "18:00")],
+            start_location={"name": "Hotel", "lat": 0.0, "lon": 0.0},
+            pace="relaxed",
+            travel_mode="driving",
+            include_meals=False,
+            free_time_ratio=0.0,
+        )
+        if day_locations is not None:
+            kwargs["day_locations"] = day_locations
+        return TripRequirements(**kwargs)
+
+    place_rows = [_place_row(1, "Nearby Cafe", 0.01, 0.0, ["cafe"])]
+    hours_by_place_id = {1: _always_open()}
+    category_minutes = {"cafe": 30}
+
+    plan_omitted = plan_trip(_requirements(), place_rows, hours_by_place_id, category_minutes,
+                              travel_fn=_fake_travel_fn)
+    plan_explicit_none = plan_trip(_requirements(day_locations=[None]), place_rows, hours_by_place_id,
+                                    category_minutes, travel_fn=_fake_travel_fn)
+
+    assert plan_omitted == plan_explicit_none
+
+
+# --------------------------------------------------------------------------
+# respect_order -- preserves the given order when the day is feasible
+# --------------------------------------------------------------------------
+
+def test_respect_order_true_preserves_given_order_when_feasible():
+    requirements = TripRequirements(
+        area=_wide_area(),
+        start_date="2026-07-06",
+        end_date="2026-07-06",
+        day_windows=[("09:00", "18:00")],
+        start_location={"name": "Hotel", "lat": 0.0, "lon": 0.0},
+        pace="relaxed",
+        travel_mode="driving",
+        must_see_ids=[2, 1],  # the traveller put the FARTHER place first
+        respect_order=True,
+        include_meals=False,
+        free_time_ratio=0.0,
+    )
+    place_rows = [
+        _place_row(1, "Near Cafe", 0.005, 0.0, ["cafe"]),
+        _place_row(2, "Far Museum", 0.02, 0.0, ["museum"]),
+    ]
+    hours_by_place_id = {1: _always_open(), 2: _always_open()}
+    category_minutes = {"cafe": 30, "museum": 45}
+
+    plan = plan_trip(requirements, place_rows, hours_by_place_id, category_minutes, travel_fn=_fake_travel_fn)
+
+    assert len(plan.days) == 1
+    spot_ids_in_order = [leg.place_id for leg in plan.days[0].legs if leg.kind == "spot"]
+    # Nearest-neighbour routing would visit the near cafe (1) first --
+    # respect_order must keep the traveller's own order [2, 1] instead.
+    assert spot_ids_in_order == [2, 1]
+    assert plan.repairs == []  # feasible as given -- nothing to repair or log
+
+
+def test_respect_order_does_not_rescore_low_scoring_place_stays_in_position():
+    requirements = TripRequirements(
+        area=_wide_area(),
+        start_date="2026-07-06",
+        end_date="2026-07-06",
+        day_windows=[("09:00", "18:00")],
+        start_location={"name": "Hotel", "lat": 0.0, "lon": 0.0},
+        pace="relaxed",
+        travel_mode="driving",
+        interests=["museum"],
+        must_see_ids=[2, 1],  # the traveller ordered the poor match FIRST
+        respect_order=True,
+        include_meals=False,
+        free_time_ratio=0.0,
+    )
+    place_rows = [
+        # Everything scoring.py favours: near the start, high rating,
+        # matches the stated interest. Under the default (non-respect_order)
+        # pipeline this would score highest and be visited first.
+        _place_row(1, "Star Museum", 0.002, 0.0, ["museum"], rating=4.9, num_ratings=500),
+        # Everything scoring.py disfavours: far from the start, poor
+        # rating, no interest match.
+        _place_row(2, "Grim Warehouse", 0.05, 0.0, ["industrial"], rating=2.0, num_ratings=5),
+    ]
+    hours_by_place_id = {1: _always_open(), 2: _always_open()}
+    category_minutes = {"museum": 45, "industrial": 30}
+
+    plan = plan_trip(requirements, place_rows, hours_by_place_id, category_minutes, travel_fn=_fake_travel_fn)
+
+    spot_ids_in_order = [leg.place_id for leg in plan.days[0].legs if leg.kind == "spot"]
+    # The low-scoring, farther place still comes first -- exactly where the
+    # traveller put it -- proving respect_order bypasses scoring.score()
+    # (and routing.order_route) rather than merely tolerating a low score.
+    assert spot_ids_in_order == [2, 1]
+
+
+# --------------------------------------------------------------------------
+# respect_order -- repair may still reorder, but must say so plainly
+# --------------------------------------------------------------------------
+
+def test_respect_order_repair_reorder_is_logged_as_an_order_change():
+    # Same shape as test_plan_trip_invokes_repair_to_fix_a_closed_on_arrival_
+    # conflict above, but with respect_order=True and must_see_ids spelling
+    # out the traveller's own (infeasible-as-given) order: Late Museum, then
+    # Early Castle. repair.py's rung 1 still has to swap them to front to
+    # fix the closed_on_arrival conflict -- respect_order can't prevent
+    # that, but plan_trip must say plainly that the order changed.
+    requirements = TripRequirements(
+        area=_wide_area(),
+        start_date="2026-07-06",
+        end_date="2026-07-06",
+        day_windows=[("09:00", "18:00")],
+        start_location={"name": "Hotel", "lat": 0.0, "lon": 0.0},
+        end_location={},
+        pace="relaxed",
+        travel_mode="driving",
+        must_see_ids=[1, 2],  # traveller's order: Late Museum, then Early Castle
+        respect_order=True,
+        include_meals=False,
+        free_time_ratio=0.0,
+    )
+    place_rows = [
+        _place_row(1, "Late Museum", 0.005, 0.0, ["museum"]),
+        _place_row(2, "Early Castle", 0.02, 0.0, ["landmark"]),
+    ]
+    hours_by_place_id = {
+        1: _always_open(),
+        2: _restricted_hours("09:00", "10:30"),
+    }
+    category_minutes = {"museum": 60, "landmark": 20}
+
+    plan = plan_trip(requirements, place_rows, hours_by_place_id, category_minutes, travel_fn=_fake_travel_fn)
+
+    assert len(plan.days) == 1
+    spot_ids_in_order = [leg.place_id for leg in plan.days[0].legs if leg.kind == "spot"]
+
+    assert set(spot_ids_in_order) == {1, 2}
+    assert spot_ids_in_order[0] == 2  # Early Castle moved to the front by repair's rung 1
+
+    assert plan.repairs, "repair.repair_day should have been invoked and logged something"
+    assert any("moved" in line and "Early Castle" in line for line in plan.repairs)
+    assert any("could not be kept as-is" in line for line in plan.repairs)
+    assert plan.unscheduled == []

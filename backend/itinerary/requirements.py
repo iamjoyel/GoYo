@@ -27,6 +27,7 @@ that rule). Standard library only.
 
 from __future__ import annotations
 
+import math
 from datetime import date, datetime
 
 from .types import Area, TripRequirements
@@ -86,6 +87,7 @@ def build_requirements(payload: dict) -> TripRequirements:
     start_date, end_date, num_days = _build_dates(
         payload.get("start_date"), payload.get("end_date"))
     day_windows = _build_day_windows(payload.get("day_windows"), num_days)
+    day_locations = _build_day_locations(payload.get("day_locations"), num_days)
     must_see_ids, avoid_ids = _build_must_see_avoid(
         payload.get("must_see_ids"), payload.get("avoid_ids"))
 
@@ -96,6 +98,7 @@ def build_requirements(payload: dict) -> TripRequirements:
         day_windows=day_windows,
         start_location=_build_location(payload.get("start_location")),
         end_location=_build_location(payload.get("end_location")),
+        day_locations=day_locations,
         pace=_normalize_enum(payload.get("pace"), _PACE_VALUES, _DEFAULT_PACE),
         travel_mode=_normalize_enum(
             payload.get("travel_mode"), _TRAVEL_MODE_VALUES, _DEFAULT_TRAVEL_MODE),
@@ -114,6 +117,7 @@ def build_requirements(payload: dict) -> TripRequirements:
         extra_buffer_minutes=int(_clamp(
             _to_float(payload.get("extra_buffer_minutes"), 0),
             _EXTRA_BUFFER_MIN, _EXTRA_BUFFER_MAX)),
+        respect_order=bool(payload.get("respect_order", False)),
     )
 
 
@@ -239,6 +243,91 @@ def _build_day_windows(raw: object, num_days: int) -> list[tuple[str, str]]:
         windows.append(_DEFAULT_DAY_WINDOW)
 
     return windows
+
+
+# --------------------------------------------------------------------------
+# day_locations -- per-day start/end override, parallel to day_windows
+# --------------------------------------------------------------------------
+
+def _is_finite_number(value: object) -> bool:
+    if isinstance(value, bool):  # bool is a subclass of int -- reject explicitly
+        return False
+    if not isinstance(value, (int, float)):
+        return False
+    return math.isfinite(value)
+
+
+def _is_valid_lat(value: object) -> bool:
+    return _is_finite_number(value) and -90.0 <= float(value) <= 90.0
+
+
+def _is_valid_lon(value: object) -> bool:
+    return _is_finite_number(value) and -180.0 <= float(value) <= 180.0
+
+
+def _build_day_location_point(raw: object, day_index: int, side: str) -> dict:
+    """Validate one "start" or "end" entry inside a day_locations override.
+
+    Unlike the whole-trip start_location/end_location (a loose passthrough
+    dict -- see _build_location -- because plan.py already has a documented
+    fallback for a missing or malformed one), a per-day override is an
+    explicit instruction for THIS day. A malformed one is the caller's
+    mistake, not something to silently drop -- see the module docstring's
+    "structural problems raise" philosophy -- so bad coordinates here raise
+    RequirementsError with a message naming exactly which day and side is
+    wrong, rather than quietly falling back and leaving the traveller
+    wondering why day 3 didn't start where they said.
+    """
+    if not isinstance(raw, dict):
+        raise RequirementsError(
+            f"day_locations[{day_index}].{side} must be an object with lat/lon")
+    lat, lon = raw.get("lat"), raw.get("lon")
+    if not _is_valid_lat(lat) or not _is_valid_lon(lon):
+        raise RequirementsError(
+            f"day_locations[{day_index}].{side} has invalid coordinates "
+            f"(lat={lat!r}, lon={lon!r}) -- lat must be -90..90 and lon -180..180")
+
+    point: dict = {"lat": float(lat), "lon": float(lon)}
+    name = raw.get("name")
+    if isinstance(name, str) and name.strip():
+        point["name"] = name
+    return point
+
+
+def _build_day_locations(raw: object, num_days: int) -> list[dict | None]:
+    if raw is None:
+        # The common case: no caller today sends this key at all -- every
+        # day gets no override, so plan.py falls back to the whole-trip
+        # start_location/end_location convention exactly as it does today.
+        return [None] * num_days
+    if not isinstance(raw, list):
+        raise RequirementsError(
+            "day_locations must be a list of per-day {\"start\": ..., \"end\": ...} overrides")
+
+    entries: list[dict | None] = []
+    for day_index, entry in enumerate(raw):
+        if entry is None:
+            entries.append(None)
+            continue
+        if not isinstance(entry, dict):
+            raise RequirementsError(
+                f"day_locations[{day_index}] must be an object with optional "
+                "\"start\"/\"end\" keys, or null for no override")
+
+        normalized: dict = {}
+        for side in ("start", "end"):
+            if side not in entry or entry[side] is None:
+                continue  # this side isn't overridden -- plan.py falls back for it
+            normalized[side] = _build_day_location_point(entry[side], day_index, side)
+        entries.append(normalized or None)
+
+    # Fewer entries than trip days: pad the remainder with "no override",
+    # same reasoning as _build_day_windows's own padding -- a partially
+    # specified schedule is still usable.
+    while len(entries) < num_days:
+        entries.append(None)
+
+    return entries
 
 
 # --------------------------------------------------------------------------

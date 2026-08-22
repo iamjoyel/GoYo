@@ -38,6 +38,19 @@ class TripRequirements:
     day_windows: list[tuple[str, str]] = field(default_factory=list)  # per-day (start_hhmm, end_hhmm)
     start_location: dict[str, Any] = field(default_factory=dict)  # name/lat/lon
     end_location: dict[str, Any] = field(default_factory=dict)  # name/lat/lon
+    # Per-day start/end override, parallel to day_windows (index i is day
+    # i's override). Each entry is either None (this day has no override --
+    # plan.py falls back to the start_location/end_location convention
+    # documented on plan.py's _resolve_day_locations) or a dict with
+    # optional "start"/"end" keys, each shaped like start_location/
+    # end_location above ({"name","lat","lon"}). A day may override just
+    # one side -- e.g. {"end": {...}} keeps that day's start at the trip
+    # default but sends it somewhere specific to finish (a hotel change).
+    # requirements.build_requirements validates any coordinates given here;
+    # a caller that omits the key entirely gets an empty list, and every
+    # day falls back to the whole-trip convention exactly as before this
+    # field existed.
+    day_locations: list[dict[str, Any] | None] = field(default_factory=list)
     pace: str = "moderate"
     travel_mode: str = "driving"
     budget_level: str = "any"
@@ -50,6 +63,15 @@ class TripRequirements:
     include_meals: bool = True
     free_time_ratio: float = 0.0
     extra_buffer_minutes: int = 0
+    # When True, a traveller has dragged spots into their own order (e.g.
+    # a drag-reorder in the app) and wants the CLOCK recalculated around
+    # that order, not a new order chosen for them. requirements.must_see_ids
+    # is the only ordered list this dataclass carries, so it is also the
+    # only source plan.py reads from in this mode -- see plan.py's
+    # _order_preserving_day_buckets for exactly how. Defaults to False so
+    # every existing caller (which omits this) keeps today's scoring/
+    # clustering/routing behaviour unchanged.
+    respect_order: bool = False
 
 
 @dataclass

@@ -91,8 +91,6 @@ class _SavedPageState extends State<SavedPage> {
   TextEditingController get _quickLocationController =>
       ItineraryGlobalState.instance.quickLocationController;
 
-  String get _tripType => ItineraryGlobalState.instance.tripType;
-
   String get _pace => ItineraryGlobalState.instance.pace;
 
   String get _travelMode => ItineraryGlobalState.instance.travelMode;
@@ -282,58 +280,111 @@ class _SavedPageState extends State<SavedPage> {
     return '$h:$m';
   }
 
+  String _fmtIsoDate(DateTime d) =>
+      '${d.year.toString().padLeft(4, '0')}-${d.month.toString().padLeft(2, '0')}-${d.day.toString().padLeft(2, '0')}';
+
   // ── Quick build ────────────────────────────────────────────────────────
 
+  /// One-tap planner, now on the v2 engine: resolve the typed location the
+  /// same way the wizard's own area step does (`GET /api/app/areas/search`,
+  /// best-ranked candidate — quick build has no picker to ask the traveller
+  /// to choose among several), then POST a v2 payload to
+  /// `/api/app/itinerary/plan`. See the report this task produced for what
+  /// happened to `saved_place_ids` and `trip_type`, the two old inputs
+  /// v2 has no direct field for.
   Future<void> _quickBuildItinerary() async {
     final location = _quickLocationController.text.trim();
     if (location.isEmpty || _startDate == null || _endDate == null) return;
     setState(() => _isBuildingItinerary = true);
 
-    final startStr = '${_startDate!.year}-${_startDate!.month.toString().padLeft(2, '0')}-${_startDate!.day.toString().padLeft(2, '0')}T${_formatTime(_startTime)}:00';
-    final endStr = '${_endDate!.year}-${_endDate!.month.toString().padLeft(2, '0')}-${_endDate!.day.toString().padLeft(2, '0')}T${_formatTime(_endTime)}:00';
-
-    // Guests have no server-side saved list — send the device one instead.
-    final guestSavedIds = _userEmail == null
-        ? (await GuestStore.savedPlaceIds()).toList()
-        : const <int>[];
-
-    final payload = {
-      'location': location,
-      'start_datetime': startStr,
-      'end_datetime': endStr,
-      if (_userEmail != null) 'email': _userEmail,
-      if (guestSavedIds.isNotEmpty) 'saved_place_ids': guestSavedIds,
-      'touring_window_start': _formatTime(_startTime),
-      'touring_window_end': _formatTime(_endTime),
-      'trip_type': _tripType,
-      'pace_preference': _pace,
-      'travel_mode': _travelMode,
-      'budget_level': _budgetLevel,
-      'interests': _interests.toList(),
-      'include_meals': _includeMeals,
-    };
-
     try {
+      final areaRes = await http
+          .get(Uri.parse(
+              '${ApiConfig.baseUrl}/api/app/areas/search?q=${Uri.encodeComponent(location)}'))
+          .timeout(const Duration(seconds: 20));
+      if (!mounted) return;
+      if (areaRes.statusCode != 200) {
+        ScaffoldMessenger.of(context).showSnackBar(const SnackBar(
+            content: Text("Couldn't search just now. Please try again.")));
+        return;
+      }
+      final areaData = jsonDecode(areaRes.body) as Map<String, dynamic>;
+      final areas =
+          ((areaData['areas'] as List?) ?? const []).cast<Map<String, dynamic>>();
+      if (areas.isEmpty) {
+        // The previous one-tap flow 404'd with this same message on an
+        // unresolvable location -- surfaced here instead of failing
+        // silently now that this screen does the resolving itself.
+        ScaffoldMessenger.of(context).showSnackBar(SnackBar(
+            content: Text('Could not find "$location". Try a different search.')));
+        return;
+      }
+      final area = areas.first;
+      final areaName = area['name'] as String? ?? location;
+      final spotCount = (area['spot_count'] as num?)?.toInt() ?? 0;
+      if (!mounted) return;
+      if (spotCount == 0) {
+        // Production has almost no approved places yet, so an empty area
+        // is the common case, not an edge case -- the same warning the
+        // wizard's own area step gives, so this doesn't read as a broken
+        // app when the trip comes back with nothing in it. The build still
+        // goes ahead: v2 always returns a valid (if empty) plan.
+        ScaffoldMessenger.of(context).showSnackBar(SnackBar(
+            content: Text(
+                '$areaName has no approved spots yet — this trip may come back empty.')));
+      }
+
+      var numDays = _endDate!.difference(_startDate!).inDays + 1;
+      if (numDays < 1) numDays = 1;
+      final window = [_formatTime(_startTime), _formatTime(_endTime)];
+
+      // The closest v2 equivalent of this one-tap flow's old "auto-pick my
+      // saved spots first, then top up with the best-rated unsaved ones" --
+      // must_see_ids asks v2 to prioritise and protect these from being
+      // dropped, while its own discovery/scoring still fills the rest of
+      // the trip exactly as before. _savedPlaces already covers both a
+      // signed-in account's server-side list and a guest's device-local one
+      // (see _fetchSavedPlaces), so no separate guest/account branch is
+      // needed here the way the old payload's saved_place_ids/email pair
+      // needed one.
+      final savedIds = _savedPlaces.map((p) => p.id).toList();
+
+      final payload = {
+        'area': {
+          'name': areaName,
+          'osm_type': area['osm_type'],
+          'osm_id': area['osm_id'],
+          'bbox': area['bbox'],
+        },
+        'start_date': _fmtIsoDate(_startDate!),
+        'end_date': _fmtIsoDate(_endDate!),
+        'day_windows': [for (int i = 0; i < numDays; i++) window],
+        'pace': _pace,
+        'travel_mode': _travelMode,
+        'budget_level': _budgetLevel,
+        'interests': _interests.toList(),
+        'must_see_ids': savedIds,
+        'include_meals': _includeMeals,
+      };
+
       final res = await http.post(
-        Uri.parse('${ApiConfig.baseUrl}/api/app/itinerary/quick-build'),
+        Uri.parse('${ApiConfig.baseUrl}/api/app/itinerary/plan'),
         headers: {'Content-Type': 'application/json'},
         body: jsonEncode(payload),
       );
       if (!mounted) return;
       if (res.statusCode == 200) {
-        final body = jsonDecode(res.body);
-        final plan = ItineraryPlan.fromJson(body);
-        // The echoed build request lets reorder/rebuild go through /build.
-        final buildPayload = body['payload'] != null
-            ? Map<String, dynamic>.from(body['payload'])
-            : null;
-        final auto = body['auto_selected'] ?? {};
-        final savedSpots = (auto['saved'] as List? ?? []);
-        final suggestedSpots = (auto['suggested'] as List? ?? []);
+        final plan = ItineraryPlan.fromJson(jsonDecode(res.body));
+        final scheduledIds = <int>{
+          for (final day in plan.days)
+            for (final leg in day.legs)
+              if (leg.type == 'spot' && leg.placeId != null) leg.placeId!,
+        };
+        final savedScheduled = scheduledIds.where(savedIds.contains).toSet();
 
         setState(() {
           _builtPlan = plan;
-          _lastPayload = buildPayload;
+          _lastPayload = payload;
           _selectedDayIndex = 0;
           _hasUnsavedReorder = false;
           _completedDays.clear();
@@ -342,21 +393,21 @@ class _SavedPageState extends State<SavedPage> {
           // Regenerate and reordering keep working on the same trip.
           _selectedItineraryPlaceIds
             ..clear()
-            ..addAll(savedSpots.map((s) => s['id'] as int))
-            ..addAll(suggestedSpots.map((s) => s['id'] as int));
+            ..addAll(scheduledIds);
           _mustSeePlaceIds
             ..clear()
-            ..addAll(savedSpots.map((s) => s['id'] as int));
+            ..addAll(savedScheduled);
           _localSaveId = null;
         });
         ProximityAlertService.instance.syncWithPlan();
-        _autoSaveToHistory(
-            quickDestination: body['resolved_location'] ?? location);
+        _autoSaveToHistory(quickDestination: areaName);
         ScaffoldMessenger.of(context).showSnackBar(SnackBar(
           content: Text(
-              'Trip to ${body['resolved_location'] ?? location}: ${savedSpots.length} saved + ${suggestedSpots.length} suggested spots'),
+              'Trip to $areaName: ${savedScheduled.length} saved + ${scheduledIds.length - savedScheduled.length} suggested spots'),
         ));
       } else {
+        // A 400 here is itinerary/requirements.py's RequirementsError --
+        // its message is already written to be shown to a human.
         String detail = res.body;
         try {
           detail = jsonDecode(res.body)['detail'] ?? res.body;
@@ -1863,6 +1914,25 @@ class _SavedPageState extends State<SavedPage> {
                   ],
                 ),
               ),
+            // v2-only plan detail. Both lists are always empty on a v1 plan
+            // (see ItineraryPlan's doc comment in place_model.dart), so
+            // _buildPlanNoticeCard renders nothing for one -- not an empty
+            // card -- and a v1 trip looks exactly as it always has.
+            _buildPlanNoticeCard(
+              icon: Icons.auto_fix_high_rounded,
+              tint: GoYo.tealDark,
+              title: 'Your plan was adjusted',
+              lines: _builtPlan!.repairs,
+            ),
+            _buildPlanNoticeCard(
+              icon: Icons.event_busy_rounded,
+              tint: GoYo.amber,
+              title: "Didn't fit this trip",
+              lines: [
+                for (final u in _builtPlan!.unscheduled)
+                  u.reason.isNotEmpty ? '${u.name} — ${u.reason}' : u.name,
+              ],
+            ),
             if (_builtPlan!.summary != null)
               _buildTripSummaryCard(_builtPlan!.summary!),
             _buildTimelineDayTabs(),
@@ -1965,6 +2035,16 @@ class _SavedPageState extends State<SavedPage> {
                   return Column(
                     crossAxisAlignment: CrossAxisAlignment.stretch,
                     children: [
+                      // v2-only: this day's own warnings (a stop that
+                      // wouldn't fit, a meal with no room). Always empty on
+                      // a v1 plan, so nothing renders here for one.
+                      _buildPlanNoticeCard(
+                        icon: Icons.warning_amber_rounded,
+                        tint: GoYo.amber,
+                        title: 'Notes for Day $dayNum',
+                        lines: currentDay.warnings,
+                        margin: const EdgeInsets.fromLTRB(20, 4, 20, 6),
+                      ),
                       Padding(
                         padding: const EdgeInsets.fromLTRB(20, 6, 20, 4),
                         child: GestureDetector(
@@ -2112,127 +2192,115 @@ class _SavedPageState extends State<SavedPage> {
     );
   }
 
-  /// Migrates `_lastPayload` to the legacy v1 `ItineraryBuildRequest` shape
-  /// if it isn't already one, and returns it (the same object `_lastPayload`
-  /// now points at, so callers can keep mutating it in place exactly as
-  /// before). Called before every manual edit — reorder, cross-day move,
-  /// delete — that mutates `place_ids` directly, and again at the top of
-  /// [_rebuildTripItinerary] itself.
+  /// Builds the v2 rebuild-in-place payload for a manual edit on the plan
+  /// already on screen — drag-reorder, cross-day move, or delete — none of
+  /// which touch anything about the trip except which spots appear where.
+  /// `must_see_ids` carries that on-screen order, walked day by day in
+  /// order (skipping [excludeSpotId], when given, for a spot the caller is
+  /// in the middle of removing), together with `respect_order: true` —
+  /// that's how v2 learns "keep exactly this order" instead of
+  /// re-clustering or re-scoring from scratch. must_see_ids is the only
+  /// ordered list TripRequirements carries (see
+  /// backend/itinerary/plan.py's RESPECT_ORDER section), so it's also the
+  /// only place this reads order from.
   ///
-  /// A v2 plan (`_builtPlan.schemaVersion == 2`, from `POST
-  /// /itinerary/plan`) stores its payload in the v2 shape —
-  /// `area`/`day_windows`/`must_see_ids`/`start_location`/... — which
-  /// shares almost no field names with what `/itinerary/build` expects
-  /// (`place_ids`/`stay_location`/`start_datetime`/...). The two shapes are
-  /// NOT interchangeable: posting the v2 payload to `/build` as-is would be
-  /// missing every v1-required field (`place_ids`, `stay_location`,
-  /// `start_datetime`, `end_datetime`) and 422 — or, worse, silently keep
-  /// whichever field names happen to coincide between the shapes (e.g.
-  /// `budget_level`, `interests`) while dropping the rest. The v2 planner
-  /// also has no `respect_order` of its own — it always re-plans an area
-  /// from scratch — so honouring a manual drag-reorder, cross-day move, or
-  /// delete can only go through the legacy engine. The first such edit on a
-  /// v2 plan translates its payload here, once, from the plan's own spots
-  /// in their current order; from then on `_lastPayload` (and the plan
-  /// itself, once the rebuild response comes back) stays v1-shaped for the
-  /// rest of this trip.
-  Map<String, dynamic> _ensureLegacyBuildPayload() {
-    final current = _lastPayload;
-    final alreadyLegacy = current != null && current['place_ids'] is List;
-    if (alreadyLegacy && (_builtPlan?.schemaVersion ?? 1) != 2) {
-      return current;
-    }
-    final placeIds = <Map<String, dynamic>>[
+  /// Trip-wide settings this screen lets the traveller edit directly
+  /// (dates, times, base/end location, pace, travel mode, budget,
+  /// interests, meals) always come from the screen's own live state, the
+  /// same as every rebuild already did before v2. Settings with no editor
+  /// here at all (area, per-day location overrides, party, mobility/
+  /// dietary needs, avoid list, free-time ratio, extra buffer) come from
+  /// whatever v2 payload is already on file — `_lastPayload` — when the
+  /// plan on screen is itself v2 (`_builtPlan.schemaVersion == 2`, written
+  /// by [buildItineraryPlanPayload] or a previous call to this function).
+  /// An older saved trip built by the legacy engine (`schemaVersion == 1`)
+  /// never had a v2 payload at all — `place_ids`/`stay_location`/... share
+  /// almost no field names with `area`/`day_windows`/... — so those fall
+  /// back to the same `ItineraryGlobalState` area fields the wizard's own
+  /// area step populates. Either way, only ever a v2-shaped payload comes
+  /// out of this function.
+  Map<String, dynamic> _buildV2RebuildPayload({int? excludeSpotId}) {
+    final orderedIds = <int>[
       for (final day in _builtPlan?.days ?? const <ItineraryDay>[])
         for (final leg in day.legs)
-          if (leg.type == 'spot' && leg.placeId != null)
-            {'id': leg.placeId, 'is_must_see': _mustSeePlaceIds.contains(leg.placeId)},
+          if (leg.type == 'spot' && leg.placeId != null && leg.placeId != excludeSpotId)
+            leg.placeId!,
     ];
-    final fresh = <String, dynamic>{
-      'place_ids': placeIds,
-      'start_datetime': (_startDate != null)
-          ? '${_startDate!.year}-${_startDate!.month.toString().padLeft(2, '0')}-${_startDate!.day.toString().padLeft(2, '0')}T${_formatTime(_startTime)}:00'
-          : '',
-      'end_datetime': (_endDate != null)
-          ? '${_endDate!.year}-${_endDate!.month.toString().padLeft(2, '0')}-${_endDate!.day.toString().padLeft(2, '0')}T${_formatTime(_endTime)}:00'
-          : '',
-      'touring_window_start': _formatTime(_startTime),
-      'touring_window_end': _formatTime(_endTime),
-      'stay_location': {
-        'lat': _stayLat,
-        'lon': _stayLon,
-        'name': _stayController.text.isNotEmpty ? _stayController.text : 'Base Hotel',
-      },
-      'trip_type': _tripType,
-      'pace_preference': _pace,
-      'travel_mode': _travelMode,
-      'respect_order': true,
-      'interests': _interests.toList(),
-      'budget_level': _budgetLevel,
-      'include_meals': _includeMeals,
-      // Same field name and meaning in both payload shapes, so a v2
-      // payload's own values (if any) carry over untouched; otherwise
-      // /build's own defaults (15 minutes, 0.0) apply.
-      if (current?['extra_buffer_minutes'] != null)
-        'extra_buffer_minutes': current!['extra_buffer_minutes'],
-      if (current?['free_time_ratio'] != null)
-        'free_time_ratio': current!['free_time_ratio'],
+
+    final storedIsV2 =
+        (_builtPlan?.schemaVersion ?? 1) == 2 && _lastPayload?['area'] is Map;
+    final stored = storedIsV2 ? _lastPayload! : null;
+    final g = ItineraryGlobalState.instance;
+
+    final area = stored != null
+        ? Map<String, dynamic>.from(stored['area'] as Map)
+        : {
+            'name': g.areaName ?? (_stayController.text.isNotEmpty ? _stayController.text : 'Base'),
+            'osm_type': g.areaOsmType,
+            'osm_id': g.areaOsmId,
+            'bbox': g.areaBbox,
+          };
+
+    final numDays = _builtPlan?.days.length ?? 1;
+    final window = [_formatTime(_startTime), _formatTime(_endTime)];
+    final startLocation = {
+      'lat': _stayLat,
+      'lon': _stayLon,
+      'name': _stayController.text.isNotEmpty ? _stayController.text : 'Base',
     };
-    if (_endLat != null && _endLon != null) {
-      fresh['end_location'] = {
-        'lat': _endLat,
-        'lon': _endLon,
-        'name': _endController.text.isNotEmpty ? _endController.text : 'Ending Point',
-      };
-    }
-    _lastPayload = fresh;
-    return fresh;
+
+    return {
+      'area': area,
+      'start_date': _fmtIsoDate(_startDate ?? DateTime.now()),
+      'end_date': _fmtIsoDate(_endDate ?? DateTime.now()),
+      'day_windows': [for (int i = 0; i < numDays; i++) window],
+      if (stored?['day_locations'] != null) 'day_locations': stored!['day_locations'],
+      'start_location': startLocation,
+      'end_location': (_endLat != null && _endLon != null)
+          ? {
+              'lat': _endLat,
+              'lon': _endLon,
+              'name': _endController.text.isNotEmpty ? _endController.text : 'Ending Point',
+            }
+          : startLocation,
+      'pace': _pace,
+      'travel_mode': _travelMode,
+      'budget_level': _budgetLevel,
+      'interests': _interests.toList(),
+      'party': stored?['party'] ?? {'type': 'solo'},
+      'mobility_needs': stored?['mobility_needs'] ?? const [],
+      'dietary_needs': stored?['dietary_needs'] ?? const [],
+      'must_see_ids': orderedIds,
+      'avoid_ids': stored?['avoid_ids'] ?? const [],
+      'include_meals': _includeMeals,
+      'free_time_ratio': stored?['free_time_ratio'] ?? 0.0,
+      'extra_buffer_minutes': stored?['extra_buffer_minutes'] ?? 15,
+      'respect_order': true,
+    };
   }
 
-  Future<void> _rebuildTripItinerary() async {
+  /// Rebuilds the trip on screen around its current spot order. [excludeSpotId],
+  /// when given, drops that one spot from the order before asking v2 to
+  /// replan — used by the swipe-to-delete handler, which (like every other
+  /// manual edit here) doesn't touch `_builtPlan` locally and instead waits
+  /// for this call's own response to reflect the change.
+  Future<void> _rebuildTripItinerary({int? excludeSpotId}) async {
     if (_builtPlan == null || _startDate == null || _endDate == null) return;
     setState(() => _isBuildingItinerary = true);
 
-    final legacyPayload = _ensureLegacyBuildPayload();
-
-    final startStr = '${_startDate!.year}-${_startDate!.month.toString().padLeft(2,'0')}-${_startDate!.day.toString().padLeft(2,'0')}T${_formatTime(_startTime)}:00';
-    final endStr = '${_endDate!.year}-${_endDate!.month.toString().padLeft(2,'0')}-${_endDate!.day.toString().padLeft(2,'0')}T${_formatTime(_endTime)}:00';
-
-    legacyPayload['start_datetime'] = startStr;
-    legacyPayload['end_datetime'] = endStr;
-    legacyPayload['touring_window_start'] = _formatTime(_startTime);
-    legacyPayload['touring_window_end'] = _formatTime(_endTime);
-    legacyPayload['stay_location'] = {
-      'lat': _stayLat,
-      'lon': _stayLon,
-      'name': _stayController.text.isNotEmpty ? _stayController.text : 'Base Hotel',
-    };
-    if (_endLat != null && _endLon != null) {
-      legacyPayload['end_location'] = {
-        'lat': _endLat,
-        'lon': _endLon,
-        'name': _endController.text.isNotEmpty ? _endController.text : 'Ending Point',
-      };
-    } else {
-      legacyPayload.remove('end_location');
-    }
-    legacyPayload['pace_preference'] = _pace;
-    legacyPayload['travel_mode'] = _travelMode;
-    legacyPayload['respect_order'] = true;
-    legacyPayload['interests'] = _interests.toList();
-    legacyPayload['budget_level'] = _budgetLevel;
-    legacyPayload['include_meals'] = _includeMeals;
+    final payload = _buildV2RebuildPayload(excludeSpotId: excludeSpotId);
 
     try {
       final res = await http.post(
-        Uri.parse('${ApiConfig.baseUrl}/api/app/itinerary/build'),
+        Uri.parse('${ApiConfig.baseUrl}/api/app/itinerary/plan'),
         headers: {'Content-Type': 'application/json'},
-        body: jsonEncode(legacyPayload),
+        body: jsonEncode(payload),
       );
       if (res.statusCode == 200) {
         final plan = ItineraryPlan.fromJson(jsonDecode(res.body));
         setState(() {
           _builtPlan = plan;
+          _lastPayload = payload;
           _hasUnsavedReorder = false;
           if (_selectedDayIndex >= _builtPlan!.days.length) _selectedDayIndex = 0;
         });
@@ -2278,32 +2346,10 @@ class _SavedPageState extends State<SavedPage> {
       }
     }
 
-    {
-      // _ensureLegacyBuildPayload translates a v2 plan's payload to the
-      // legacy shape first if needed -- see its doc comment for why that
-      // has to happen before place_ids is touched, not after.
-      final legacyPayload = _ensureLegacyBuildPayload();
-      final newPlaceIdsOrder = <Map<String, dynamic>>[];
-      final rawList = (legacyPayload['place_ids'] as List?) ?? [];
-      for (final day in newDays) {
-        for (final l in day.legs) {
-          if (l.type == 'spot' && l.placeId != null) {
-            Map<String, dynamic> existingMap = {'id': l.placeId, 'is_must_see': _mustSeePlaceIds.contains(l.placeId)};
-            for (final item in rawList) {
-              if (item is Map && item['id'] == l.placeId) {
-                existingMap = Map<String, dynamic>.from(item);
-                break;
-              } else if (item == l.placeId) {
-                break;
-              }
-            }
-            newPlaceIdsOrder.add(existingMap);
-          }
-        }
-      }
-      legacyPayload['place_ids'] = newPlaceIdsOrder;
-    }
-
+    // No payload bookkeeping needed here -- _buildV2RebuildPayload (see its
+    // doc comment) reads the on-screen spot order straight off _builtPlan
+    // at rebuild time, so setting it below is enough to carry this reorder
+    // into the debounced rebuild call.
     setState(() {
       _builtPlan = ItineraryPlan(days: newDays);
       _hasUnsavedReorder = true;
@@ -2440,6 +2486,65 @@ class _SavedPageState extends State<SavedPage> {
               color: GoYo.ink,
             ),
           ),
+        ],
+      ),
+    );
+  }
+
+  /// A quiet notice card for a v2-only plan detail -- repair notes, spots
+  /// that didn't fit, or a day's own warnings. All three sources are always
+  /// empty on a v1 plan (see place_model.dart's ItineraryPlan/ItineraryDay
+  /// doc comments), so [lines] is empty and this renders nothing -- not an
+  /// empty card -- which is what keeps a v1 trip looking exactly as it
+  /// always has.
+  Widget _buildPlanNoticeCard({
+    required IconData icon,
+    required Color tint,
+    required String title,
+    required List<String> lines,
+    EdgeInsetsGeometry margin = const EdgeInsets.fromLTRB(20, 0, 20, 10),
+  }) {
+    if (lines.isEmpty) return const SizedBox.shrink();
+    return Container(
+      margin: margin,
+      padding: const EdgeInsets.all(12),
+      decoration: BoxDecoration(
+        color: tint.withValues(alpha: 0.13),
+        borderRadius: BorderRadius.circular(GoYoRadius.control),
+        border: Border.all(color: tint.withValues(alpha: 0.5)),
+      ),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          Row(
+            children: [
+              Icon(icon, size: 15, color: tint),
+              const SizedBox(width: 8),
+              Expanded(
+                child: Text(
+                  title,
+                  style: TextStyle(
+                    fontSize: 12,
+                    fontWeight: FontWeight.w800,
+                    color: GoYo.ink,
+                  ),
+                ),
+              ),
+            ],
+          ),
+          for (final line in lines)
+            Padding(
+              padding: const EdgeInsets.only(top: 5),
+              child: Text(
+                line,
+                style: TextStyle(
+                  fontSize: 11.5,
+                  fontWeight: FontWeight.w600,
+                  color: GoYo.ink,
+                  height: 1.35,
+                ),
+              ),
+            ),
         ],
       ),
     );
@@ -2897,6 +3002,14 @@ class _SavedPageState extends State<SavedPage> {
                         ),
                       ),
                     ),
+                    // v2-only: the schedule padding folded into this stop's
+                    // arrival time -- traffic, parking, the walk from the
+                    // car, a queue to get in. Always empty on a v1 leg, so
+                    // this never appears on an older saved trip.
+                    if (spotLeg.buffers.isNotEmpty) ...[
+                      const SizedBox(width: 6),
+                      _BufferChip(buffers: spotLeg.buffers),
+                    ],
                   ],
                 ),
                 const SizedBox(height: 4),
@@ -2926,6 +3039,31 @@ class _SavedPageState extends State<SavedPage> {
                       fontWeight: FontWeight.w600,
                       color: GoYo.textMuted,
                     ),
+                  ),
+                ],
+                // v2-only: why the scorer picked this stop. Quiet and
+                // secondary -- it explains, it does not shout. Always
+                // empty (and therefore invisible) on a v1 plan.
+                if (spotLeg.reasons.isNotEmpty) ...[
+                  const SizedBox(height: 2),
+                  Row(
+                    children: [
+                      Icon(Icons.tips_and_updates_rounded,
+                          size: 11, color: GoYo.textMuted),
+                      const SizedBox(width: 4),
+                      Expanded(
+                        child: Text(
+                          spotLeg.reasons.join(' · '),
+                          maxLines: 1,
+                          overflow: TextOverflow.ellipsis,
+                          style: TextStyle(
+                            fontSize: 10.5,
+                            fontWeight: FontWeight.w500,
+                            color: GoYo.textMuted,
+                          ),
+                        ),
+                      ),
+                    ],
                   ),
                 ],
               ],
@@ -2960,13 +3098,11 @@ class _SavedPageState extends State<SavedPage> {
             _selectedItineraryPlaceIds.remove(spotLeg.placeId);
             _mustSeePlaceIds.remove(spotLeg.placeId);
           }
-          // _ensureLegacyBuildPayload translates a v2 plan's payload to
-          // the legacy shape first if needed -- see its doc comment.
-          final legacyPayload = _ensureLegacyBuildPayload();
-          (legacyPayload['place_ids'] as List).removeWhere(
-              (x) => x is Map ? x['id'] == spotLeg.placeId : x == spotLeg.placeId);
         });
-        _rebuildTripItinerary();
+        // _builtPlan itself isn't touched here -- _rebuildTripItinerary's
+        // excludeSpotId drops this one spot from the order it sends,
+        // and its own response is what actually removes the leg.
+        _rebuildTripItinerary(excludeSpotId: spotLeg.placeId);
       },
       child: GestureDetector(
         onTap: () {
@@ -3311,24 +3447,10 @@ class _SavedPageState extends State<SavedPage> {
       }
     }
 
-    // _ensureLegacyBuildPayload translates a v2 plan's payload to the
-    // legacy shape first if needed -- see its doc comment for why that has
-    // to happen before place_ids is touched, not after.
-    final legacyPayload = _ensureLegacyBuildPayload();
-    final newPlaceIdsOrder = <Map<String, dynamic>>[];
-    for (final day in newDays) {
-      for (final l in day.legs) {
-        if (l.type == 'spot' && l.placeId != null) {
-          final existing = ((legacyPayload['place_ids'] as List?) ?? []).firstWhere(
-            (x) => x['id'] == l.placeId,
-            orElse: () => {'id': l.placeId, 'is_must_see': false},
-          );
-          newPlaceIdsOrder.add(Map<String, dynamic>.from(existing));
-        }
-      }
-    }
-    legacyPayload['place_ids'] = newPlaceIdsOrder;
-
+    // No payload bookkeeping needed here -- _buildV2RebuildPayload reads
+    // the on-screen spot order straight off _builtPlan at rebuild time
+    // (see its doc comment), so setting it below is enough to carry this
+    // move into the rebuild call scheduled just after.
     setState(() {
       _builtPlan = ItineraryPlan(days: newDays);
       _hasUnsavedReorder = true;
@@ -3340,6 +3462,89 @@ class _SavedPageState extends State<SavedPage> {
 
     ScaffoldMessenger.of(context).showSnackBar(
       SnackBar(content: Text('Moved "${spotLeg.name}" to Day ${toDayIdx + 1}')),
+    );
+  }
+}
+
+/// The schedule padding [ItineraryLeg.buffers] folds into a spot's arrival
+/// time, shown as a small "+Nm" indicator on its timeline card. Tapping it
+/// opens a quiet popover naming what actually ate the minutes -- rather than
+/// permanently expanding the breakdown on every card that has one.
+///
+/// The traffic figure is always labelled an estimate: GoYo has no live
+/// traffic feed, and the UI must never imply it does (see
+/// backend/itinerary/scheduling.py's module docstring).
+class _BufferChip extends StatefulWidget {
+  final Map<String, int> buffers;
+  const _BufferChip({required this.buffers});
+
+  @override
+  State<_BufferChip> createState() => _BufferChipState();
+}
+
+class _BufferChipState extends State<_BufferChip> {
+  final GlobalKey _key = GlobalKey();
+
+  static const _labels = {
+    'traffic': 'traffic (estimate)',
+    'parking': 'finding parking',
+    'walk': 'walk from parking',
+    'queue': 'queue to get in',
+  };
+
+  @override
+  Widget build(BuildContext context) {
+    final total = widget.buffers.values.fold<int>(0, (a, b) => a + b);
+    if (total <= 0) return const SizedBox.shrink();
+
+    return GestureDetector(
+      key: _key,
+      behavior: HitTestBehavior.opaque,
+      onTap: () => ActionPopover.show(
+        context: context,
+        anchorKey: _key,
+        actions: const [],
+        header: Column(
+          mainAxisSize: MainAxisSize.min,
+          crossAxisAlignment: CrossAxisAlignment.start,
+          children: [
+            Text('$total extra minutes', style: GoYoType.heading),
+            const SizedBox(height: 6),
+            for (final entry in widget.buffers.entries)
+              if (entry.value > 0)
+                Padding(
+                  padding: const EdgeInsets.only(top: 3),
+                  child: Text(
+                    '${entry.value} min · ${_labels[entry.key] ?? entry.key}',
+                    style: GoYoType.caption,
+                  ),
+                ),
+          ],
+        ),
+      ),
+      child: Container(
+        padding: const EdgeInsets.symmetric(horizontal: 7, vertical: 2),
+        decoration: BoxDecoration(
+          color: GoYo.bg,
+          borderRadius: BorderRadius.circular(GoYoRadius.chip),
+          border: Border.all(color: GoYo.line),
+        ),
+        child: Row(
+          mainAxisSize: MainAxisSize.min,
+          children: [
+            Icon(Icons.more_time_rounded, size: 11, color: GoYo.textMuted),
+            const SizedBox(width: 3),
+            Text(
+              '+${total}m',
+              style: TextStyle(
+                fontSize: 10,
+                fontWeight: FontWeight.w700,
+                color: GoYo.textMuted,
+              ),
+            ),
+          ],
+        ),
+      ),
     );
   }
 }

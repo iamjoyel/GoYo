@@ -17,17 +17,41 @@ so nothing already-chosen for one day can be chosen again for another.
 Several composition choices are this module's own, made because nothing
 upstream decides them, and are documented at their point of use:
 
-  - the day's start/end location, since TripRequirements (see types.py)
-    carries one start_location/end_location for the WHOLE trip, not a
-    per-day override the way main.py's DayPlanSchema does -- see
-    `_resolve_locations`.
+  - the day's start/end location: TripRequirements.day_locations (see
+    types.py) carries an optional per-day override, one entry per day,
+    mirroring main.py's own DayPlanSchema. A day with no override -- the
+    common case -- falls back to the whole-trip convention: every day
+    starts AND ends at start_location, except the trip's last day, which
+    ends at end_location when one was given. See `_resolve_locations` for
+    the whole-trip fallback and `_resolve_day_locations` for how a day's
+    override, if any, is layered on top of it.
   - filtering's (centre, max_detour_km) pair, derived from the requested
     area's own bounding box rather than an invented constant -- see
     `_area_centre_and_max_detour_km`.
   - which candidates are even offered to which day, via
-    routing.cluster_points -- see `_cluster_into_days`.
+    routing.cluster_points -- see `_cluster_into_days`. When
+    requirements.respect_order is set this whole step is skipped in favour
+    of `_order_preserving_day_buckets`, which chunks the traveller's own
+    must_see_ids order instead of re-clustering geographically.
   - the default `travel_fn` used when the caller has no OSRM handle to
     inject -- see `_default_travel_fn`.
+
+RESPECT_ORDER. When requirements.respect_order is True, a traveller has
+already put their spots in the order they want (e.g. a drag-reorder in the
+app) and is asking only for the CLOCK to be recomputed around that order --
+travel, buffers, meals, validation, repair. must_see_ids is the only
+ordered list TripRequirements carries (see types.py), so it is also the
+only place this mode reads order from: scoring, geographic clustering and
+routing.order_route are all skipped, and a kept candidate that isn't in
+must_see_ids takes no part in the trip -- see
+`_order_preserving_day_buckets`. repair.py may still change that order if
+a day is otherwise unfixable (repair.py's own rung 1 is exactly that); this
+module cannot prevent repair.py from trying reorder before its other rungs
+without editing repair.py, which the task forbids (see the REPORT this
+task produced) -- so instead, whenever respect_order is set and repair ran,
+this module compares the day's final stop order against what was asked
+for and appends an explicit line to `Plan.repairs` if it changed, rather
+than letting a silent reorder slip past the traveller.
 
 NO SILENT LOSSES. Every place discovery.discover() hands back as a
 Candidate ends the run in exactly one of two places: scheduled as a
@@ -135,7 +159,7 @@ def plan_trip(
 
     trip_dates = _trip_dates(requirements)
     num_days = len(trip_dates)
-    start_loc, final_end_loc = _resolve_locations(requirements, centre)
+    default_start_loc, default_final_end_loc = _resolve_locations(requirements, centre)
 
     if num_days == 0:
         # A malformed end_date-before-start_date TripRequirements (normally
@@ -151,7 +175,12 @@ def plan_trip(
                     summary=_summary(days, num_days))
 
     pace_limit = PACE_LIMITS.get(requirements.pace, _PACE_FALLBACK)
-    day_buckets = _cluster_into_days(kept, num_days)
+    if requirements.respect_order:
+        day_buckets, order_unscheduled = _order_preserving_day_buckets(
+            kept, requirements, pace_limit, num_days)
+        unscheduled.extend(order_unscheduled)
+    else:
+        day_buckets = _cluster_into_days(kept, num_days)
 
     # The single pool every day draws from and permanently removes from --
     # this, plus the reconciliation after each day's repair below, is what
@@ -166,32 +195,54 @@ def plan_trip(
             if day_index < len(requirements.day_windows)
             else _DEFAULT_DAY_WINDOW
         )
-        # Every day starts (and, except the last, ends) at the same place --
-        # see _resolve_locations for why.
-        end_loc = final_end_loc if day_index == num_days - 1 else start_loc
+        # This day's own start/end: requirements.day_locations[day_index]
+        # when the traveller gave one, else the whole-trip convention -- see
+        # _resolve_day_locations.
+        day_override = (
+            requirements.day_locations[day_index]
+            if day_index < len(requirements.day_locations)
+            else None
+        )
+        start_loc, end_loc = _resolve_day_locations(
+            day_override, day_index, num_days, default_start_loc, default_final_end_loc,
+            centre, requirements.area.name,
+        )
 
-        # Only offer this day the candidates its own geographic cluster was
-        # assigned AND that no earlier day has already claimed.
+        # Only offer this day the candidates its own bucket was assigned
+        # (geographic cluster, or -- under respect_order -- the traveller's
+        # own order chunked by pace_limit; see _order_preserving_day_buckets)
+        # AND that no earlier day has already claimed.
         day_pool = [c for c in day_buckets[day_index] if c.place_id in remaining_by_place_id]
 
         chosen: list[Candidate] = []
-        context = scoring.ScoreContext(
-            date=date_str, weekday=weekday, window=window,
-            origin=(start_loc["lat"], start_loc["lon"]), chosen=chosen,
-        )
-        _select_day_candidates(day_pool, requirements, context, pace_limit)
+        if requirements.respect_order:
+            # The traveller's order is authoritative -- see the module
+            # docstring's RESPECT_ORDER section. day_pool is already in
+            # that order and already capped at pace_limit by the bucket
+            # builder, so there is nothing to score or pick between.
+            chosen = list(day_pool)
+        else:
+            context = scoring.ScoreContext(
+                date=date_str, weekday=weekday, window=window,
+                origin=(start_loc["lat"], start_loc["lon"]), chosen=chosen,
+            )
+            _select_day_candidates(day_pool, requirements, context, pace_limit)
         for candidate in chosen:
             del remaining_by_place_id[candidate.place_id]
 
-        if chosen:
+        if not chosen:
+            ordered = []
+        elif requirements.respect_order:
+            # No route optimization -- reordering for efficiency is exactly
+            # what respect_order asks this module not to do.
+            ordered = chosen
+        else:
             order_indices = routing.order_route(
                 points=[(c.lat, c.lon) for c in chosen],
                 start=(start_loc["lat"], start_loc["lon"]),
                 end=(end_loc["lat"], end_loc["lon"]),
             )
             ordered = [chosen[i] for i in order_indices]
-        else:
-            ordered = []
 
         day = scheduling.build_day(
             date_str, weekday, window, start_loc, end_loc, ordered, requirements, travel_fn, venue_fn,
@@ -208,12 +259,29 @@ def plan_trip(
             # from a DIFFERENT day's cluster that hasn't been reached yet
             # is a perfectly good substitute candidate, not off-limits.
             alternatives_pool = list(remaining_by_place_id.values())
+            pre_repair_order = [c.place_id for c in ordered]
             day, log = repair.repair_day(
                 day, weekday, window, start_loc, end_loc, ordered, requirements,
                 travel_fn, venue_fn, hours_lookup, alternatives=alternatives_pool, pace_limit=pace_limit,
             )
             if log:
                 repairs.extend(f"day {day_index + 1} ({date_str}): {line}" for line in log)
+            if requirements.respect_order:
+                # repair.py's own rung 1 is "reorder" (see its module
+                # docstring) and this module may not edit repair.py to make
+                # that rung a last resort -- so instead of preventing a
+                # reorder, this makes sure one is never silent when
+                # respect_order asked to keep the traveller's order intact.
+                final_order = [
+                    leg.place_id for leg in day.legs
+                    if leg.kind == "spot" and leg.place_id is not None
+                ]
+                if not _order_preserved(pre_repair_order, final_order):
+                    repairs.append(
+                        f"day {day_index + 1} ({date_str}): your chosen order could not be kept "
+                        "as-is -- repair changed the visiting order to fix a violation nothing "
+                        "else could resolve"
+                    )
 
         final_spot_ids = {leg.place_id for leg in day.legs if leg.kind == "spot"}
         ordered_ids = {c.place_id for c in ordered}
@@ -303,6 +371,48 @@ def _cluster_into_days(kept: list[Candidate], num_days: int) -> list[list[Candid
 
 
 # --------------------------------------------------------------------------
+# order-preserving day buckets, for requirements.respect_order
+# --------------------------------------------------------------------------
+
+def _order_preserving_day_buckets(
+    kept: list[Candidate], requirements: TripRequirements, pace_limit: int, num_days: int,
+) -> tuple[list[list[Candidate]], list[dict]]:
+    """The respect_order alternative to `_cluster_into_days`: no geographic
+    clustering, no scoring -- day 1 gets the first `pace_limit` places in
+    requirements.must_see_ids order, day 2 the next `pace_limit`, and so on.
+
+    must_see_ids is the ONLY ordered list a TripRequirements carries (see
+    types.py's respect_order docstring), so it is also the only source of
+    truth for "which places, and in what order" under this mode. A kept
+    candidate that isn't in must_see_ids has no ordering information at
+    all and takes no part in the trip -- returned here as an unscheduled
+    entry (with a reason) rather than silently dropped, keeping plan_trip's
+    own NO SILENT LOSSES rule (see the module docstring) intact.
+
+    Returns (day_buckets, unscheduled_entries) -- the caller extends its
+    own `unscheduled` list with the second half exactly like every other
+    unscheduled reason in this module.
+    """
+    kept_by_id = {c.place_id: c for c in kept}
+    ordered_all = [kept_by_id[pid] for pid in requirements.must_see_ids if pid in kept_by_id]
+    ordered_id_set = {c.place_id for c in ordered_all}
+
+    unscheduled = [
+        {
+            "place_id": c.place_id,
+            "reason": "respect_order is set -- only the places in your chosen order are scheduled",
+        }
+        for c in kept if c.place_id not in ordered_id_set
+    ]
+
+    buckets: list[list[Candidate]] = []
+    for day_index in range(num_days):
+        start = day_index * pace_limit
+        buckets.append(ordered_all[start:start + pace_limit])
+    return buckets, unscheduled
+
+
+# --------------------------------------------------------------------------
 # area centre / max detour, for filtering.apply_filters
 # --------------------------------------------------------------------------
 
@@ -332,16 +442,19 @@ def _area_centre_and_max_detour_km(area: Area) -> tuple[tuple[float, float], flo
 def _resolve_locations(
     requirements: TripRequirements, centre: tuple[float, float],
 ) -> tuple[dict, dict]:
-    """Where every day starts, and where the trip's LAST day ends.
+    """The WHOLE-TRIP default: where every day starts absent an override,
+    and where the trip's LAST day ends absent one.
 
-    TripRequirements (types.py) carries one start_location/end_location
-    for the whole trip -- there is no per-day override in this pipeline's
-    request shape the way main.py's DayPlanSchema has. This mirrors the
-    legacy engine's own documented convention instead (see main.py's
-    ItineraryBuildRequest.end_location: "Intermediate days still return to
-    stay_location; only the trip's final day ends here"): every day both
-    starts AND ends at start_location, except the trip's last day, which
-    ends at end_location when one was actually given.
+    TripRequirements (types.py) carries one start_location/end_location for
+    the whole trip, plus an optional per-day override list
+    (day_locations -- see `_resolve_day_locations`, which layers that
+    override on top of what this function returns). This function alone
+    mirrors the legacy engine's own documented convention for the
+    no-override case (see main.py's ItineraryBuildRequest.end_location:
+    "Intermediate days still return to stay_location; only the trip's
+    final day ends here"): every day both starts AND ends at
+    start_location, except the trip's last day, which ends at end_location
+    when one was actually given.
 
     A missing or invalid start_location -- the common case today, since
     most trips are built without one -- falls back to the requested area's
@@ -357,6 +470,50 @@ def _resolve_locations(
     else:
         end_loc = start_loc
 
+    return start_loc, end_loc
+
+
+def _resolve_day_locations(
+    day_override: dict | None,
+    day_index: int,
+    num_days: int,
+    default_start_loc: dict,
+    default_final_end_loc: dict,
+    centre: tuple[float, float],
+    area_name: str,
+) -> tuple[dict, dict]:
+    """THIS day's own start/end: `day_override` (one entry of
+    requirements.day_locations, already validated by requirements.py --
+    see TripRequirements.day_locations in types.py) layered on top of the
+    whole-trip convention `_resolve_locations` computed once for the whole
+    trip.
+
+    day_override is None (no override at all) for the ordinary case --
+    every existing caller omits day_locations entirely -- in which case
+    this returns exactly what `_resolve_locations`'s convention already
+    dictated for this day, unchanged. When an override gives only "start"
+    or only "end", the other side still falls back the same way, so a
+    traveller can move a day's finish (e.g. a hotel change) without also
+    having to restate where it begins.
+    """
+    default_end_for_day = default_final_end_loc if day_index == num_days - 1 else default_start_loc
+
+    if not day_override:
+        return default_start_loc, default_end_for_day
+
+    start_override = day_override.get("start")
+    end_override = day_override.get("end")
+
+    start_loc = (
+        _coerce_location(start_override, centre, f"{area_name} (day {day_index + 1} start)")
+        if start_override is not None
+        else default_start_loc
+    )
+    end_loc = (
+        _coerce_location(end_override, centre, f"{area_name} (day {day_index + 1} end)")
+        if end_override is not None
+        else default_end_for_day
+    )
     return start_loc, end_loc
 
 
@@ -458,6 +615,27 @@ def _day_totals(day: Day) -> tuple[int, float, int]:
 # --------------------------------------------------------------------------
 # shared helpers
 # --------------------------------------------------------------------------
+
+def _order_preserved(before_ids: list[int], after_ids: list[int]) -> bool:
+    """True if `after_ids`, restricted to ids also present in `before_ids`,
+    is in the same relative order as `before_ids` restricted to ids also
+    present in `after_ids`.
+
+    Used only to decide whether repair.py's own rung 1 ("move the problem
+    stop to the front of the day" -- see repair.py's module docstring)
+    fired under requirements.respect_order (see the RESPECT_ORDER note at
+    the top of this module). Deliberately ignores MEMBERSHIP changes --
+    rungs 2-4 (shorten/substitute/drop) already log their own
+    human-readable line, and a drop or substitution shifting where later
+    stops sit in the list is not what a traveller means by "you changed my
+    order"; only an actual permutation of stops that survived is.
+    """
+    after_set = set(after_ids)
+    before_set = set(before_ids)
+    before_common = [pid for pid in before_ids if pid in after_set]
+    after_common = [pid for pid in after_ids if pid in before_set]
+    return before_common == after_common
+
 
 def _trip_dates(requirements: TripRequirements) -> list[str]:
     """Every ISO date from start_date to end_date, inclusive.

@@ -31,7 +31,13 @@ jobs:
       - name: Run tests
         # Importing main.py seeds a fresh SQLite DB in the workspace;
         # OSRM calls fall back to haversine offline, so tests are hermetic.
-        run: pytest test_itinerary_engine.py -v
+        # GOYO_DATABASE_URL/GOYO_SEED_SAMPLE are set explicitly so whichever
+        # test module main.py gets imported from first never falls back to
+        # a real database (see test_itinerary_plan_api.py's module docstring).
+        env:
+          GOYO_DATABASE_URL: sqlite:///./_ci.db
+          GOYO_SEED_SAMPLE: '0'
+        run: pytest test_connect_limits.py test_place_hours_api.py test_itinerary_plan_api.py itinerary/ -v
 
       - name: Docker build
         run: docker build -t goyo-backend .
