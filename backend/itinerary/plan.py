@@ -181,7 +181,7 @@ def plan_trip(
             kept, requirements, pace_limit, num_days)
         unscheduled.extend(order_unscheduled)
     else:
-        day_buckets = _cluster_into_days(kept, num_days)
+        day_buckets = _cluster_into_days(kept, num_days, pace_limit)
 
     # The single pool every day draws from and permanently removes from --
     # this, plus the reconciliation after each day's repair below, is what
@@ -365,7 +365,9 @@ def _select_day_candidates(
 # geographic day clustering
 # --------------------------------------------------------------------------
 
-def _cluster_into_days(kept: list[Candidate], num_days: int) -> list[list[Candidate]]:
+def _cluster_into_days(
+    kept: list[Candidate], num_days: int, pace_limit: int | None = None,
+) -> list[list[Candidate]]:
     """Split `kept` into `num_days` geographically-coherent buckets, one
     per trip day, via routing.cluster_points.
 
@@ -375,6 +377,17 @@ def _cluster_into_days(kept: list[Candidate], num_days: int) -> list[list[Candid
     places than days), this pads the remainder with empty buckets rather
     than making two days compete for the same cluster, which would defeat
     the whole point of clustering by day.
+
+    Clustering groups by POSITION and balances nothing, so a dense knot of
+    places and a sparse one produce wildly uneven days: live data gave
+    5 / 2 / 2 against a chosen pace of 5, and the two starved days finished
+    hours early while places the traveller could have seen went unscheduled.
+    When `pace_limit` is given, the buckets are rebalanced afterwards so no
+    day sits below the traveller's chosen pace while another has spares.
+
+    That is ALLOCATION, not filling: the set of places the trip visits does
+    not change, only which day each one lands on. Filling leftover *time* is
+    expansion.py's job, and it never adds a place.
     """
     kept_list = list(kept)
     points = [(c.lat, c.lon) for c in kept_list]
@@ -382,7 +395,82 @@ def _cluster_into_days(kept: list[Candidate], num_days: int) -> list[list[Candid
     buckets = [[kept_list[i] for i in cluster] for cluster in clusters]
     while len(buckets) < num_days:
         buckets.append([])
+    if pace_limit is not None and pace_limit > 0:
+        _balance_day_buckets(buckets, pace_limit)
     return buckets
+
+
+def _centroid(bucket: list[Candidate]) -> tuple[float, float] | None:
+    if not bucket:
+        return None
+    return (
+        sum(c.lat for c in bucket) / len(bucket),
+        sum(c.lon for c in bucket) / len(bucket),
+    )
+
+
+def _balance_day_buckets(buckets: list[list[Candidate]], pace_limit: int) -> None:
+    """Even the buckets out, in place, without ever exceeding `pace_limit`.
+
+    Two passes, both geographic so a rebalanced day still routes sensibly:
+
+    1. Seed every EMPTY bucket from the fullest over-capacity one, taking the
+       candidate farthest from that bucket's centre -- its outlier is the
+       natural start of a separate day.
+    2. While some bucket is over the pace and another is under it, move the
+       candidate whose position is nearest to an under-filled bucket's centre.
+
+    Both loops shrink the largest bucket or fill an empty one on every
+    iteration, so both terminate. `pace_limit` is a ceiling throughout:
+    "relaxed" has to keep meaning relaxed, so balancing never hands a day a
+    fourth stop when the traveller asked for three.
+    """
+    centroids: list[tuple[float, float] | None] = [_centroid(b) for b in buckets]
+
+    def _move(src: int, index: int, dst: int) -> None:
+        buckets[dst].append(buckets[src].pop(index))
+        centroids[src] = _centroid(buckets[src])
+        centroids[dst] = _centroid(buckets[dst])
+
+    # 1 -- give every empty day a starting point
+    while True:
+        empty = [i for i, b in enumerate(buckets) if not b]
+        donors = [i for i, b in enumerate(buckets) if len(b) > 1]
+        if not empty or not donors:
+            break
+        src = max(donors, key=lambda i: len(buckets[i]))
+        centre = centroids[src]
+        assert centre is not None  # donors are non-empty by construction
+        far = max(
+            range(len(buckets[src])),
+            key=lambda idx: _haversine_km(
+                buckets[src][idx].lat, buckets[src][idx].lon, centre[0], centre[1]),
+        )
+        _move(src, far, empty[0])
+
+    # 2 -- level the rest
+    while True:
+        over = [i for i, b in enumerate(buckets) if len(b) > pace_limit]
+        under = [i for i, b in enumerate(buckets) if len(b) < pace_limit]
+        if not over or not under:
+            break
+        src = max(over, key=lambda i: len(buckets[i]))
+        if src in under:  # nothing to hand over without starving the source
+            break
+        best: tuple[float, int, int] | None = None
+        for dst in under:
+            centre = centroids[dst]
+            for idx, candidate in enumerate(buckets[src]):
+                distance = (
+                    _haversine_km(candidate.lat, candidate.lon, centre[0], centre[1])
+                    if centre is not None else 0.0
+                )
+                if best is None or distance < best[0]:
+                    best = (distance, dst, idx)
+        if best is None:
+            break
+        _, dst, idx = best
+        _move(src, idx, dst)
 
 
 # --------------------------------------------------------------------------
