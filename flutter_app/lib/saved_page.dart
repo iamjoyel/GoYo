@@ -1030,12 +1030,11 @@ class _SavedPageState extends State<SavedPage> {
       _activeHistoryId = fromLocal ? null : rec['id'];
       _localSaveId = fromLocal ? rec['id'] : null;
       // Restore trip dates so rebuild/reorder keep working.
-      try {
-        final s = payload?['start_datetime'] as String?;
-        final e = payload?['end_datetime'] as String?;
-        if (s != null) _startDate = DateTime.parse(s.split('T')[0]);
-        if (e != null) _endDate = DateTime.parse(e.split('T')[0]);
-      } catch (_) {}
+      final start =
+          tripDateFromPayload(payload, 'start_datetime', 'start_date');
+      final end = tripDateFromPayload(payload, 'end_datetime', 'end_date');
+      if (start != null) _startDate = start;
+      if (end != null) _endDate = end;
     });
     ProximityAlertService.instance.syncWithPlan();
   }
@@ -3343,4 +3342,28 @@ class _SavedPageState extends State<SavedPage> {
       SnackBar(content: Text('Moved "${spotLeg.name}" to Day ${toDayIdx + 1}')),
     );
   }
+}
+
+/// One trip date out of a stored itinerary payload, whichever engine wrote it.
+///
+/// Quick-build and every legacy record store v1's `start_datetime`/
+/// `end_datetime` as full ISO timestamps; the rebuilt planner stores v2's
+/// `start_date`/`end_date` as bare `YYYY-MM-DD`. Reading only the v1 keys left
+/// a reopened v2 trip with no dates at all — and because the rebuild path
+/// early-returns without them, Recalculate and drag-reorder both silently did
+/// nothing until the traveller re-picked dates by hand.
+///
+/// Returns null rather than throwing: a payload that cannot give up a date is
+/// a trip shown without one, never a screen that fails to open.
+DateTime? tripDateFromPayload(
+    Map<String, dynamic>? payload, String v1Key, String v2Key) {
+  if (payload == null) return null;
+  for (final key in [v1Key, v2Key]) {
+    final raw = payload[key];
+    if (raw is! String || raw.isEmpty) continue;
+    // v1 carries a time component, v2 does not; splitting handles both.
+    final parsed = DateTime.tryParse(raw.split('T')[0]);
+    if (parsed != null) return parsed;
+  }
+  return null;
 }
