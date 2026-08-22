@@ -8,6 +8,7 @@ import 'api_config.dart';
 import 'app_theme.dart';
 import 'services/app_sync.dart';
 import 'account_settings_page.dart';
+import 'travel_preferences_page.dart';
 import 'refer_friend_page.dart';
 import 'help_page.dart';
 import 'legal_pages.dart';
@@ -454,6 +455,16 @@ class _ProfilePageState extends State<ProfilePage> {
                     context,
                     MaterialPageRoute(
                         builder: (context) => const AccountSettingsPage()),
+                  ),
+                ),
+                _menuItem(
+                  Icons.interests_rounded,
+                  'Travel preferences',
+                  'What you like and what you eat',
+                  () => Navigator.push(
+                    context,
+                    MaterialPageRoute(
+                        builder: (_) => const TravelPreferencesPage()),
                   ),
                 ),
               ]),

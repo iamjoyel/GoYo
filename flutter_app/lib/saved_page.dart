@@ -6,6 +6,7 @@ import 'api_config.dart';
 import 'app_theme.dart';
 import 'models/place_model.dart';
 import 'models/itinerary_state.dart';
+import 'services/travel_prefs.dart';
 import 'services/api_cache.dart';
 import 'services/app_sync.dart';
 import 'services/proximity_alert_service.dart';
@@ -52,6 +53,10 @@ class _SavedPageState extends State<SavedPage> {
   // is already fetched below and was being thrown away. Same pattern as
   // itinerary_map_page.dart's _placesById.
   final Map<int, PlaceModel> _placesById = {};
+
+  /// Standing travel preferences, or empty until they load. See
+  /// [_seedFromTravelPreferences].
+  TravelPrefs _travelPrefs = const TravelPrefs();
   bool _isLoading = true;
   // The user's star ratings, shown/edited by the shared spot sheet.
   final Map<int, double> _userRatings = {};
@@ -372,6 +377,9 @@ class _SavedPageState extends State<SavedPage> {
         'travel_mode': _travelMode,
         'budget_level': _budgetLevel,
         'interests': _interests.toList(),
+        // Quick build asks nothing, so the standing preferences are the only
+        // thing steering meal stops -- the wizard collects these per trip.
+        'dietary_needs': _travelPrefs.dietary.toList(),
         'must_see_ids': savedIds,
         'include_meals': _includeMeals,
         // One tap, nothing stated: rank on how established and distinctive
@@ -1358,9 +1366,31 @@ class _SavedPageState extends State<SavedPage> {
     ItineraryGlobalState.instance.loadCompletedSpots().then((_) {
       if (mounted) setState(() {});
     });
+    _seedFromTravelPreferences();
     // Live updates: refresh the grid + itinerary picker the moment a spot
     // is saved or unsaved anywhere else in the app.
     SavedSpotsSync.instance.addListener(_onSavedSpotsSync);
+  }
+
+  /// Start both builders from what the traveller already told us.
+  ///
+  /// Interests and food choices were collected in the wizard and forgotten
+  /// on close, so the same questions came back every trip -- and quick build,
+  /// which asks nothing, had nothing to work with at all. The saved answers
+  /// seed the shared state both builders read.
+  ///
+  /// Additive, never overwriting: anything picked for THIS trip stays, and a
+  /// standing preference is a starting point rather than a cage.
+  Future<void> _seedFromTravelPreferences() async {
+    final prefs = await SharedPreferences.getInstance();
+    final email = prefs.getString('user_email');
+    final saved = await loadTravelPrefs(email: email);
+    if (!mounted || saved.isEmpty) return;
+    setState(() {
+      _travelPrefs = saved;
+      ItineraryGlobalState.instance.interests.addAll(saved.interests);
+      ItineraryGlobalState.instance.travelNeeds.addAll(saved.dietary);
+    });
   }
 
   void _onSavedSpotsSync() {

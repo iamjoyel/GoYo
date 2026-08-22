@@ -450,6 +450,12 @@ class User(Base):
     notif_device = Column(Boolean, default=True)
     notif_email = Column(Boolean, default=True)
     notif_offers = Column(Boolean, default=True)
+    # Standing travel preferences -- the interests and food choices a
+    # traveller states once instead of re-answering on every trip. JSON
+    # arrays of the same chip labels the wizard uses. A starting point for
+    # each build, never a cage: the wizard's chips stay editable per trip.
+    pref_interests = Column(String, nullable=True)
+    pref_dietary = Column(String, nullable=True)
     # Refer-a-friend code (generated on first visit to the referral page).
     referral_code = Column(String, unique=True, nullable=True)
     connect_profile = relationship("ConnectProfile", back_populates="user", uselist=False)
@@ -822,6 +828,9 @@ with engine.connect() as _conn:
             _conn.execute(text("ALTER TABLE deleted_accounts ADD COLUMN paid_levels_at_deletion INTEGER DEFAULT 0"))
         if "referral_code" not in _ucols:
             _conn.execute(text("ALTER TABLE users ADD COLUMN referral_code VARCHAR"))
+        for _tpref in ("pref_interests", "pref_dietary"):
+            if _tpref not in _ucols:
+                _conn.execute(text(f"ALTER TABLE users ADD COLUMN {_tpref} VARCHAR"))
     _conn.commit()
 
 class AccessGuardMiddleware(BaseHTTPMiddleware):
@@ -1321,6 +1330,13 @@ class NotificationPrefsSchema(BaseModel):
     device: Optional[bool] = None
     email: Optional[bool] = None
     offers: Optional[bool] = None
+
+class TravelPrefsSchema(BaseModel):
+    # Optional, like NotificationPrefsSchema: an omitted list means "leave
+    # it alone", an empty one means "clear it". Those are different requests
+    # and the endpoint must be able to tell them apart.
+    interests: Optional[List[str]] = None
+    dietary: Optional[List[str]] = None
 
 class LoginEventCreateSchema(BaseModel):
     email: str
@@ -2753,6 +2769,47 @@ def update_notification_prefs(email: str, data: NotificationPrefsSchema,
     db.commit()
     db.refresh(user)
     return _prefs_payload(user)
+
+# ── Travel preferences ───────────────────────────────────────────────────────
+def _travel_prefs_payload(user: User):
+    def parse(raw):
+        if not raw:
+            return []
+        try:
+            value = pyjson.loads(raw)
+        except (ValueError, TypeError):
+            # A row hand-edited into nonsense must not break the profile
+            # screen -- an unreadable preference is no preference.
+            return []
+        return [str(v) for v in value] if isinstance(value, list) else []
+
+    return {
+        "interests": parse(user.pref_interests),
+        "dietary": parse(user.pref_dietary),
+    }
+
+@app.get("/api/app/user/{email}/travel-prefs")
+def get_travel_prefs(email: str, db: Session = Depends(get_db)):
+    user = db.query(User).filter(User.email == email).first()
+    if not user:
+        raise HTTPException(status_code=404, detail="User not found")
+    return _travel_prefs_payload(user)
+
+@app.put("/api/app/user/{email}/travel-prefs")
+def update_travel_prefs(email: str, data: TravelPrefsSchema,
+                        db: Session = Depends(get_db)):
+    user = db.query(User).filter(User.email == email).first()
+    if not user:
+        raise HTTPException(status_code=404, detail="User not found")
+    if data.interests is not None:
+        user.pref_interests = pyjson.dumps(
+            [sanitize_text(str(i))[:60] for i in data.interests][:40])
+    if data.dietary is not None:
+        user.pref_dietary = pyjson.dumps(
+            [sanitize_text(str(d))[:60] for d in data.dietary][:20])
+    db.commit()
+    db.refresh(user)
+    return _travel_prefs_payload(user)
 
 # ── Refer a friend ───────────────────────────────────────────────────────────
 @app.get("/api/app/users/{email}/referral")
