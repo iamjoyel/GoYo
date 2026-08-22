@@ -1,0 +1,490 @@
+"""Spec for itinerary/scheduling.py -- turn an ordered day into a real
+timeline (Task C7, RED).
+
+This module does not implement anything; it is the executable spec that
+itinerary/scheduling.py must satisfy. It is written and run BEFORE
+scheduling.py exists, so collecting it currently fails on import -- that
+failure is the expected "RED" state of this task.
+
+--------------------------------------------------------------------------
+Spec: itinerary/scheduling.py must expose
+
+    build_day(date, weekday, window, start_loc, end_loc, ordered,
+              requirements, travel_fn, venue_fn=None) -> Day
+
+    date / weekday: the day's ISO date and 0=Monday..6=Sunday index (same
+        convention as hours.py and scoring.py).
+
+    window: (start_hhmm, end_hhmm) -- the touring window for this day.
+
+    start_loc / end_loc: {"name", "lat", "lon"} dicts. end_loc=None means
+        the day ends wherever the last stop is -- no closing leg.
+
+    ordered: list[Candidate] (itinerary/types.py), already in VISITING
+        ORDER (routing.py's job, not this module's) -- scheduling.py only
+        walks the list and turns it into a timed-out Day.
+
+    requirements: TripRequirements -- supplies travel_mode, include_meals
+        and free_time_ratio for this build.
+
+    travel_fn(from_lat, from_lon, to_lat, to_lon, mode) -> (distance_km,
+        minutes) -- INJECTED. Real travel time comes from OSRM in main.py,
+        which this package may not import, so every test below supplies a
+        deterministic, synthetic travel_fn. No network, no OSRM, no real
+        geography anywhere in this file.
+
+    venue_fn(lat, lon) -> list[dict], optional -- INJECTED, shaped like
+        osm_venues.find_food_venues()'s output
+        ({"name", "lat", "lon", "kind", "cuisine"}). None means "don't
+        look anything up"; an empty/None result must never raise, only
+        fall back to a generic meal leg.
+
+Behavioural contract under test:
+
+  - Every Leg's own arrival <= departure, and each leg starts no earlier
+    than the previous leg's departure (times only ever move forward).
+  - A 'spot' leg's arrival equals the travel leg right before it (its
+    departure + duration) plus the SUM of the spot leg's own buffers dict
+    -- and that buffers dict always carries exactly the four named keys
+    "traffic", "parking", "walk", "queue" (minutes, itemised, never one
+    opaque total).
+  - The "traffic" buffer is bigger for an otherwise-identical rush-hour
+    departure than a midday one.
+  - The "queue" buffer is bigger for an otherwise-identical candidate with
+    far more num_ratings.
+  - When requirements.include_meals is False, no 'meal' leg ever appears.
+    When it's True, lunch is inserted when the window covers midday, and
+    dinner only when the window reaches the evening.
+  - A meal leg uses the nearest venue_fn() result (name + its own
+    coordinates) when one is available, and a generic fallback leg
+    otherwise -- never raises regardless of what venue_fn returns.
+  - When requirements.free_time_ratio > 0, a single trailing 'free' leg
+    reserves that fraction of the window.
+  - A day that cannot fit every candidate in `ordered` before the window
+    ends stops adding stops (rather than skipping ahead to a later one)
+    and reports every candidate it couldn't fit via Day.warnings, never
+    silently dropping them.
+  - end_loc=None ends the day at the last stop; end_loc={...} appends a
+    closing 'stay' leg there.
+  - ordered=[] still returns a valid Day (just the opening stay leg),
+    never an exception.
+
+No test in this file touches the network, main.py, or any third-party
+package -- see itinerary/types.py's module docstring for why the whole
+package holds to that rule.
+--------------------------------------------------------------------------
+"""
+
+from __future__ import annotations
+
+import pytest
+
+# This import is the RED failure: itinerary/scheduling.py does not exist yet.
+from itinerary.scheduling import build_day
+from itinerary.types import Area, Candidate, Day, TripRequirements
+
+MONDAY, TUESDAY, WEDNESDAY, THURSDAY, FRIDAY, SATURDAY, SUNDAY = range(7)
+
+
+# --------------------------------------------------------------------------
+# local, test-only helpers -- independent of scheduling.py's internals, so
+# these tests exercise the public contract, not the implementation.
+# --------------------------------------------------------------------------
+
+def _area():
+    return Area(name="Testland", osm_type="relation", osm_id=1, bbox=(0.0, 1.0, 0.0, 1.0))
+
+
+def _requirements(**overrides):
+    defaults = dict(
+        area=_area(),
+        start_date="2026-07-01",
+        end_date="2026-07-01",
+        travel_mode="driving",
+        include_meals=False,
+        free_time_ratio=0.0,
+    )
+    defaults.update(overrides)
+    return TripRequirements(**defaults)
+
+
+def _candidate(place_id=1, name=None, lat=0.02, lon=0.0, num_ratings=0, visit_minutes=60):
+    return Candidate(
+        place_id=place_id,
+        name=name or f"Place {place_id}",
+        lat=lat,
+        lon=lon,
+        num_ratings=num_ratings,
+        visit_minutes=visit_minutes,
+    )
+
+
+def _start_loc(lat=0.0, lon=0.0, name="Hotel GoYo"):
+    return {"name": name, "lat": lat, "lon": lon}
+
+
+def _fake_travel_fn(from_lat, from_lon, to_lat, to_lon, mode):
+    """Deterministic, synthetic travel model -- no network, no OSRM, no
+    real geography. Treats 1 degree of lat/lon as 100 km and the trip as a
+    flat 30 km/h, so minutes = distance_km * 2. `mode` is accepted but
+    unused -- these tests only need travel_fn's numbers to be predictable,
+    not mode-aware."""
+    dist_km = (abs(to_lat - from_lat) + abs(to_lon - from_lon)) * 100.0
+    minutes = dist_km * 2.0
+    return dist_km, minutes
+
+
+def _parse_hhmm(value: str) -> int:
+    hour, minute = value.split(":")
+    return int(hour) * 60 + int(minute)
+
+
+# --------------------------------------------------------------------------
+# timeline shape: monotonic times, arrival = travel + buffers
+# --------------------------------------------------------------------------
+
+def test_times_advance_monotonically_and_spot_arrival_matches_travel_plus_buffers():
+    ordered = [
+        _candidate(place_id=1, lat=0.05, lon=0.0, num_ratings=10, visit_minutes=60),
+        _candidate(place_id=2, lat=0.10, lon=0.0, num_ratings=10, visit_minutes=45),
+        _candidate(place_id=3, lat=0.15, lon=0.0, num_ratings=10, visit_minutes=30),
+    ]
+    day = build_day(
+        date="2026-07-01", weekday=WEDNESDAY, window=("09:00", "20:00"),
+        start_loc=_start_loc(), end_loc=None, ordered=ordered,
+        requirements=_requirements(), travel_fn=_fake_travel_fn, venue_fn=None,
+    )
+
+    prev_departure = None
+    for leg in day.legs:
+        arrival = _parse_hhmm(leg.arrival_hhmm)
+        departure = _parse_hhmm(leg.departure_hhmm)
+        assert arrival <= departure
+        if prev_departure is not None:
+            assert arrival >= prev_departure
+        prev_departure = departure
+
+    # every travel leg is immediately followed by the spot it leads to, and
+    # that spot's arrival is exactly travel-leg-departure + travel minutes
+    # + the sum of its own itemised buffers -- no hidden slack anywhere.
+    found_pair = False
+    for i, leg in enumerate(day.legs):
+        if leg.kind != "travel":
+            continue
+        spot_leg = day.legs[i + 1]
+        assert spot_leg.kind == "spot"
+        assert set(spot_leg.buffers.keys()) == {"traffic", "parking", "walk", "queue"}
+        # "previous departure" is the leg BEFORE this travel leg -- which
+        # ended at the same instant this travel leg began, i.e. this
+        # travel leg's own arrival_hhmm.
+        expected_arrival = (
+            _parse_hhmm(leg.arrival_hhmm) + leg.duration_minutes + sum(spot_leg.buffers.values())
+        )
+        assert _parse_hhmm(spot_leg.arrival_hhmm) == expected_arrival
+        found_pair = True
+    assert found_pair
+
+
+def test_stay_leg_opens_the_day_at_the_start_location():
+    day = build_day(
+        date="2026-07-01", weekday=WEDNESDAY, window=("09:00", "18:00"),
+        start_loc=_start_loc(lat=1.0, lon=2.0, name="Base Camp"), end_loc=None,
+        ordered=[], requirements=_requirements(), travel_fn=_fake_travel_fn,
+    )
+    opening = day.legs[0]
+    assert opening.kind == "stay"
+    assert opening.name == "Base Camp"
+    assert opening.lat == pytest.approx(1.0)
+    assert opening.lon == pytest.approx(2.0)
+    assert opening.duration_minutes == 0
+    assert _parse_hhmm(opening.arrival_hhmm) == 9 * 60
+
+
+# --------------------------------------------------------------------------
+# traffic buffer
+# --------------------------------------------------------------------------
+
+def test_rush_hour_departure_costs_more_traffic_buffer_than_midday():
+    candidate = _candidate(place_id=1, lat=0.05, lon=0.0, num_ratings=10, visit_minutes=30)
+
+    rush_day = build_day(
+        date="2026-07-01", weekday=MONDAY, window=("08:00", "20:00"),
+        start_loc=_start_loc(), end_loc=None, ordered=[candidate],
+        requirements=_requirements(), travel_fn=_fake_travel_fn,
+    )
+    midday_day = build_day(
+        date="2026-07-01", weekday=MONDAY, window=("12:00", "20:00"),
+        start_loc=_start_loc(), end_loc=None, ordered=[candidate],
+        requirements=_requirements(), travel_fn=_fake_travel_fn,
+    )
+
+    rush_spot = next(leg for leg in rush_day.legs if leg.kind == "spot")
+    midday_spot = next(leg for leg in midday_day.legs if leg.kind == "spot")
+    assert rush_spot.buffers["traffic"] > midday_spot.buffers["traffic"]
+
+
+# --------------------------------------------------------------------------
+# queue buffer
+# --------------------------------------------------------------------------
+
+def test_queue_buffer_scales_with_num_ratings():
+    quiet = _candidate(place_id=1, lat=0.05, lon=0.0, num_ratings=0, visit_minutes=30)
+    popular = _candidate(place_id=2, lat=0.05, lon=0.0, num_ratings=5000, visit_minutes=30)
+
+    quiet_day = build_day(
+        date="2026-07-01", weekday=WEDNESDAY, window=("09:00", "20:00"),
+        start_loc=_start_loc(), end_loc=None, ordered=[quiet],
+        requirements=_requirements(), travel_fn=_fake_travel_fn,
+    )
+    popular_day = build_day(
+        date="2026-07-01", weekday=WEDNESDAY, window=("09:00", "20:00"),
+        start_loc=_start_loc(), end_loc=None, ordered=[popular],
+        requirements=_requirements(), travel_fn=_fake_travel_fn,
+    )
+
+    quiet_spot = next(leg for leg in quiet_day.legs if leg.kind == "spot")
+    popular_spot = next(leg for leg in popular_day.legs if leg.kind == "spot")
+    assert quiet_spot.buffers["queue"] == 0
+    assert popular_spot.buffers["queue"] > quiet_spot.buffers["queue"]
+
+
+# --------------------------------------------------------------------------
+# meals
+# --------------------------------------------------------------------------
+
+def test_meals_skipped_entirely_when_not_requested():
+    ordered = [_candidate(place_id=i, lat=0.02 * i, lon=0.0, visit_minutes=90) for i in range(1, 6)]
+    day = build_day(
+        date="2026-07-01", weekday=WEDNESDAY, window=("09:00", "20:00"),
+        start_loc=_start_loc(), end_loc=None, ordered=ordered,
+        requirements=_requirements(include_meals=False), travel_fn=_fake_travel_fn,
+    )
+    assert not any(leg.kind == "meal" for leg in day.legs)
+
+
+def test_lunch_inserted_but_dinner_skipped_when_window_ends_before_the_evening():
+    ordered = [_candidate(place_id=i, lat=0.02 * i, lon=0.0, visit_minutes=90) for i in range(1, 6)]
+    day = build_day(
+        date="2026-07-01", weekday=WEDNESDAY, window=("09:00", "18:00"),
+        start_loc=_start_loc(), end_loc=None, ordered=ordered,
+        requirements=_requirements(include_meals=True), travel_fn=_fake_travel_fn,
+    )
+    meal_legs = [leg for leg in day.legs if leg.kind == "meal"]
+    assert any("lunch" in leg.name.lower() for leg in meal_legs)
+    assert not any("dinner" in leg.name.lower() for leg in meal_legs)
+
+
+def test_dinner_inserted_when_the_window_reaches_the_evening():
+    ordered = [_candidate(place_id=i, lat=0.02 * i, lon=0.0, visit_minutes=90) for i in range(1, 8)]
+    day = build_day(
+        date="2026-07-01", weekday=WEDNESDAY, window=("09:00", "21:00"),
+        start_loc=_start_loc(), end_loc=None, ordered=ordered,
+        requirements=_requirements(include_meals=True), travel_fn=_fake_travel_fn,
+    )
+    meal_legs = [leg for leg in day.legs if leg.kind == "meal"]
+    assert any("lunch" in leg.name.lower() for leg in meal_legs)
+    assert any("dinner" in leg.name.lower() for leg in meal_legs)
+
+
+def test_real_venue_used_when_venue_fn_supplies_one():
+    ordered = [_candidate(place_id=1, lat=0.02, lon=0.0, visit_minutes=180)]
+    venue = {"name": "Cafe Testino", "lat": 0.021, "lon": 0.001, "kind": "cafe", "cuisine": None}
+
+    day = build_day(
+        date="2026-07-01", weekday=WEDNESDAY, window=("09:00", "15:00"),
+        start_loc=_start_loc(), end_loc=None, ordered=ordered,
+        requirements=_requirements(include_meals=True), travel_fn=_fake_travel_fn,
+        venue_fn=lambda lat, lon: [venue],
+    )
+    meal_leg = next(leg for leg in day.legs if leg.kind == "meal")
+    assert meal_leg.name == "Cafe Testino"
+    assert meal_leg.lat == pytest.approx(0.021)
+    assert meal_leg.lon == pytest.approx(0.001)
+
+
+@pytest.mark.parametrize("venue_fn", [None, lambda lat, lon: []])
+def test_generic_meal_fallback_when_venue_fn_is_none_or_empty(venue_fn):
+    ordered = [_candidate(place_id=1, lat=0.02, lon=0.0, visit_minutes=180)]
+    day = build_day(
+        date="2026-07-01", weekday=WEDNESDAY, window=("09:00", "15:00"),
+        start_loc=_start_loc(), end_loc=None, ordered=ordered,
+        requirements=_requirements(include_meals=True), travel_fn=_fake_travel_fn,
+        venue_fn=venue_fn,
+    )
+    meal_leg = next(leg for leg in day.legs if leg.kind == "meal")
+    assert meal_leg.name == "Lunch break"
+
+
+def test_venue_fn_that_raises_still_falls_back_instead_of_crashing_the_build():
+    def _angry_venue_fn(lat, lon):
+        raise RuntimeError("Overpass is down")
+
+    ordered = [_candidate(place_id=1, lat=0.02, lon=0.0, visit_minutes=180)]
+    day = build_day(
+        date="2026-07-01", weekday=WEDNESDAY, window=("09:00", "15:00"),
+        start_loc=_start_loc(), end_loc=None, ordered=ordered,
+        requirements=_requirements(include_meals=True), travel_fn=_fake_travel_fn,
+        venue_fn=_angry_venue_fn,
+    )
+    meal_leg = next(leg for leg in day.legs if leg.kind == "meal")
+    assert meal_leg.name == "Lunch break"
+
+
+# --------------------------------------------------------------------------
+# free time
+# --------------------------------------------------------------------------
+
+def test_free_time_ratio_reserves_a_proportional_trailing_block():
+    day = build_day(
+        date="2026-07-01", weekday=WEDNESDAY, window=("09:00", "18:00"),
+        start_loc=_start_loc(), end_loc=None, ordered=[],
+        requirements=_requirements(free_time_ratio=0.2), travel_fn=_fake_travel_fn,
+    )
+    free_legs = [leg for leg in day.legs if leg.kind == "free"]
+    assert len(free_legs) == 1
+    free_leg = free_legs[0]
+    assert free_leg.duration_minutes == round((18 * 60 - 9 * 60) * 0.2)
+    assert day.legs[-1] is free_leg
+    assert _parse_hhmm(free_leg.arrival_hhmm) == 9 * 60
+
+
+def test_no_free_leg_when_free_time_ratio_is_zero():
+    day = build_day(
+        date="2026-07-01", weekday=WEDNESDAY, window=("09:00", "18:00"),
+        start_loc=_start_loc(), end_loc=None, ordered=[],
+        requirements=_requirements(free_time_ratio=0.0), travel_fn=_fake_travel_fn,
+    )
+    assert not any(leg.kind == "free" for leg in day.legs)
+
+
+# --------------------------------------------------------------------------
+# day capacity / leftovers
+# --------------------------------------------------------------------------
+
+def test_day_that_cannot_fit_everything_stops_cleanly_and_reports_leftovers():
+    ordered = [
+        _candidate(place_id=1, name="First Stop", lat=0.02, lon=0.0, visit_minutes=300),
+        _candidate(place_id=2, name="Second Stop", lat=0.04, lon=0.0, visit_minutes=300),
+        _candidate(place_id=3, name="Third Stop", lat=0.06, lon=0.0, visit_minutes=300),
+    ]
+    day = build_day(
+        date="2026-07-01", weekday=WEDNESDAY, window=("09:00", "18:00"),
+        start_loc=_start_loc(), end_loc=None, ordered=ordered,
+        requirements=_requirements(), travel_fn=_fake_travel_fn,
+    )
+
+    spot_legs = [leg for leg in day.legs if leg.kind == "spot"]
+    assert 0 < len(spot_legs) < len(ordered)
+
+    scheduled_ids = {leg.place_id for leg in spot_legs}
+    dropped = [c for c in ordered if c.place_id not in scheduled_ids]
+    assert dropped
+
+    assert day.warnings
+    for candidate in dropped:
+        assert any(candidate.name in warning for warning in day.warnings)
+
+
+def test_leftovers_stop_at_the_first_stop_that_does_not_fit_rather_than_skipping_ahead():
+    # A closer, quick third stop would technically fit on its own, but the
+    # day must not skip over the second stop to reach it -- ordered is
+    # already a route, not a bag of independent candidates.
+    ordered = [
+        _candidate(place_id=1, name="Fits", lat=0.02, lon=0.0, visit_minutes=300),
+        _candidate(place_id=2, name="Too Big", lat=0.04, lon=0.0, visit_minutes=300),
+        _candidate(place_id=3, name="Would Fit Alone", lat=0.041, lon=0.0, visit_minutes=5),
+    ]
+    day = build_day(
+        date="2026-07-01", weekday=WEDNESDAY, window=("09:00", "18:00"),
+        start_loc=_start_loc(), end_loc=None, ordered=ordered,
+        requirements=_requirements(), travel_fn=_fake_travel_fn,
+    )
+    spot_legs = [leg for leg in day.legs if leg.kind == "spot"]
+    assert [leg.place_id for leg in spot_legs] == [1]
+
+
+# --------------------------------------------------------------------------
+# end_loc closing leg
+# --------------------------------------------------------------------------
+
+def test_end_loc_produces_a_closing_stay_leg():
+    ordered = [_candidate(place_id=1, lat=0.02, lon=0.0, visit_minutes=60)]
+    end = {"name": "Hotel Finale", "lat": 0.05, "lon": 0.01}
+    day = build_day(
+        date="2026-07-01", weekday=WEDNESDAY, window=("09:00", "20:00"),
+        start_loc=_start_loc(), end_loc=end, ordered=ordered,
+        requirements=_requirements(), travel_fn=_fake_travel_fn,
+    )
+    last_leg = day.legs[-1]
+    assert last_leg.kind == "stay"
+    assert last_leg.name == "Hotel Finale"
+    assert last_leg.lat == pytest.approx(0.05)
+    assert last_leg.lon == pytest.approx(0.01)
+    assert last_leg.duration_minutes == 0
+    assert day.legs[-2].kind == "travel"
+
+
+def test_no_closing_stay_leg_when_end_loc_is_none():
+    ordered = [_candidate(place_id=1, lat=0.02, lon=0.0, visit_minutes=60)]
+    day = build_day(
+        date="2026-07-01", weekday=WEDNESDAY, window=("09:00", "20:00"),
+        start_loc=_start_loc(), end_loc=None, ordered=ordered,
+        requirements=_requirements(), travel_fn=_fake_travel_fn,
+    )
+    assert day.legs[-1].kind == "spot"
+
+
+# --------------------------------------------------------------------------
+# degenerate input
+# --------------------------------------------------------------------------
+
+def test_empty_ordered_list_yields_a_valid_minimal_day():
+    day = build_day(
+        date="2026-07-01", weekday=WEDNESDAY, window=("09:00", "18:00"),
+        start_loc=_start_loc(), end_loc=None, ordered=[],
+        requirements=_requirements(), travel_fn=_fake_travel_fn,
+    )
+    assert isinstance(day, Day)
+    assert day.date == "2026-07-01"
+    assert len(day.legs) == 1
+    assert day.legs[0].kind == "stay"
+    assert day.warnings == []
+
+
+# ── Added after Stage C review found meals overrunning the window ────────────
+
+def test_a_meal_never_runs_past_the_end_of_the_day():
+    """A meal was committed as a fixed 45 minutes whenever it STARTED before
+    the window closed, so a window ending at 18:10 produced a dinner running
+    to 18:45. Meal legs carry no place_id, so repair.py skips them entirely —
+    the day shipped with an unrepaired hard violation and nothing in the plan
+    saying so. A meal now fits inside the day or is not served at all.
+    """
+    day = build_day(
+        date="2026-07-01", weekday=2, window=("09:00", "18:10"),
+        start_loc={"name": "Base", "lat": 0.0, "lon": 0.0},
+        end_loc=None, ordered=[], requirements=_requirements(include_meals=True),
+        travel_fn=_fake_travel_fn, venue_fn=None,
+    )
+
+    end_min = 18 * 60 + 10
+    for leg in day.legs:
+        if leg.kind == "meal":
+            hh, mm = leg.departure_hhmm.split(":")
+            assert int(hh) * 60 + int(mm) <= end_min, (
+                f"{leg.name} runs to {leg.departure_hhmm}, past the 18:10 window")
+
+
+def test_a_meal_with_no_room_left_is_skipped_and_said_so():
+    # A window closing at 18:05 leaves five minutes — not a dinner. Dropping
+    # it silently would leave the traveller wondering where their meal went.
+    day = build_day(
+        date="2026-07-01", weekday=2, window=("17:50", "18:05"),
+        start_loc={"name": "Base", "lat": 0.0, "lon": 0.0},
+        end_loc=None, ordered=[], requirements=_requirements(include_meals=True),
+        travel_fn=_fake_travel_fn, venue_fn=None,
+    )
+
+    meals = [leg for leg in day.legs if leg.kind == "meal"]
+    assert meals == []
+    assert any("break" in w.lower() for w in day.warnings), day.warnings

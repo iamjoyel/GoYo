@@ -1,0 +1,379 @@
+"""Spec for itinerary/requirements.py -- raw trip ask -> TripRequirements (Task C1, RED).
+
+This module does not implement anything; it is the executable spec that
+itinerary/requirements.py must satisfy. It is written and run BEFORE
+requirements.py exists, so collecting it currently fails on import -- that
+failure is the expected "RED" state of this task.
+
+--------------------------------------------------------------------------
+Spec: itinerary/requirements.py must expose
+
+    class RequirementsError(ValueError): ...
+
+    build_requirements(payload: dict) -> TripRequirements
+
+        payload is the raw dict the app sends. See the module docstring in
+        requirements.py for the full field list; this file exercises every
+        normalization rule and every raise condition called out in the task.
+
+These tests are hermetic: pure dict-in/dataclass-out, no network, no DB, no
+FastAPI/Pydantic. Assertions target behaviour and message content (e.g. "the
+message names the offending id"), never incidental formatting.
+--------------------------------------------------------------------------
+"""
+
+import pytest
+
+# This import is the RED failure: itinerary/requirements.py does not exist yet.
+from itinerary.requirements import RequirementsError, build_requirements
+from itinerary.types import TripRequirements
+
+
+VALID_AREA = {
+    "name": "Kyoto, Japan",
+    "osm_type": "relation",
+    "osm_id": 123456,
+    "bbox": (34.9, 35.1, 135.6, 135.9),
+}
+
+
+def _payload(**overrides):
+    # Minimal valid payload plus whatever the caller wants to override/add.
+    base = {
+        "area": VALID_AREA,
+        "start_date": "2026-09-01",
+        "end_date": "2026-09-03",
+    }
+    base.update(overrides)
+    return base
+
+
+# --------------------------------------------------------------------------
+# Minimal valid payload -> sensible defaults
+# --------------------------------------------------------------------------
+
+class TestMinimalPayload:
+    def test_returns_trip_requirements(self):
+        result = build_requirements(_payload())
+        assert isinstance(result, TripRequirements)
+
+    def test_area_round_trips(self):
+        result = build_requirements(_payload())
+        assert result.area.name == "Kyoto, Japan"
+        assert result.area.osm_type == "relation"
+        assert result.area.osm_id == 123456
+        assert result.area.bbox == (34.9, 35.1, 135.6, 135.9)
+
+    def test_dates_round_trip(self):
+        result = build_requirements(_payload())
+        assert result.start_date == "2026-09-01"
+        assert result.end_date == "2026-09-03"
+
+    def test_default_day_windows_cover_every_day_09_to_18(self):
+        # 2026-09-01 .. 2026-09-03 inclusive is 3 days.
+        result = build_requirements(_payload())
+        assert result.day_windows == [("09:00", "18:00")] * 3
+
+    def test_default_pace_travel_mode_budget(self):
+        result = build_requirements(_payload())
+        assert result.pace == "relaxed"
+        assert result.travel_mode == "driving"
+        assert result.budget_level == "medium"
+
+    def test_default_lists_are_empty(self):
+        result = build_requirements(_payload())
+        assert result.interests == []
+        assert result.mobility_needs == []
+        assert result.dietary_needs == []
+        assert result.must_see_ids == []
+        assert result.avoid_ids == []
+
+    def test_default_include_meals_true(self):
+        result = build_requirements(_payload())
+        assert result.include_meals is True
+
+    def test_default_free_time_ratio_and_buffer(self):
+        result = build_requirements(_payload())
+        assert result.free_time_ratio == 0.0
+        assert result.extra_buffer_minutes == 0
+
+    def test_default_start_end_location_empty(self):
+        result = build_requirements(_payload())
+        assert result.start_location == {}
+        assert result.end_location == {}
+
+
+# --------------------------------------------------------------------------
+# area validation
+# --------------------------------------------------------------------------
+
+class TestAreaValidation:
+    def test_missing_area_raises(self):
+        payload = _payload()
+        del payload["area"]
+        with pytest.raises(RequirementsError, match="area"):
+            build_requirements(payload)
+
+    def test_none_area_raises(self):
+        with pytest.raises(RequirementsError, match="area"):
+            build_requirements(_payload(area=None))
+
+    def test_area_not_a_dict_raises(self):
+        with pytest.raises(RequirementsError, match="area"):
+            build_requirements(_payload(area="Kyoto"))
+
+    @pytest.mark.parametrize("missing_key", ["name", "osm_type", "osm_id", "bbox"])
+    def test_area_missing_required_key_raises(self, missing_key):
+        area = dict(VALID_AREA)
+        del area[missing_key]
+        with pytest.raises(RequirementsError, match="area"):
+            build_requirements(_payload(area=area))
+
+    def test_area_bbox_wrong_length_raises(self):
+        area = dict(VALID_AREA, bbox=(1.0, 2.0, 3.0))
+        with pytest.raises(RequirementsError, match="area"):
+            build_requirements(_payload(area=area))
+
+    def test_area_bbox_becomes_tuple_of_floats(self):
+        area = dict(VALID_AREA, bbox=[34.9, 35.1, 135.6, 135.9])
+        result = build_requirements(_payload(area=area))
+        assert result.area.bbox == (34.9, 35.1, 135.6, 135.9)
+        assert isinstance(result.area.bbox, tuple)
+
+
+# --------------------------------------------------------------------------
+# date validation
+# --------------------------------------------------------------------------
+
+class TestDateValidation:
+    def test_missing_start_date_raises(self):
+        payload = _payload()
+        del payload["start_date"]
+        with pytest.raises(RequirementsError, match="start_date"):
+            build_requirements(payload)
+
+    def test_missing_end_date_raises(self):
+        payload = _payload()
+        del payload["end_date"]
+        with pytest.raises(RequirementsError, match="end_date"):
+            build_requirements(payload)
+
+    def test_non_iso_start_date_raises(self):
+        with pytest.raises(RequirementsError, match="start_date"):
+            build_requirements(_payload(start_date="09/01/2026"))
+
+    def test_non_iso_end_date_raises(self):
+        with pytest.raises(RequirementsError, match="end_date"):
+            build_requirements(_payload(end_date="not-a-date"))
+
+    def test_end_before_start_raises(self):
+        with pytest.raises(RequirementsError, match="before"):
+            build_requirements(_payload(start_date="2026-09-05", end_date="2026-09-01"))
+
+    def test_trip_longer_than_30_days_raises(self):
+        # 31-day span (Sep 1 .. Oct 1 inclusive) exceeds the sanity bound.
+        with pytest.raises(RequirementsError, match="30"):
+            build_requirements(_payload(start_date="2026-09-01", end_date="2026-10-01"))
+
+    def test_trip_of_exactly_30_days_is_allowed(self):
+        # Sep 1 .. Sep 30 inclusive is a 30-day trip -- the boundary itself must pass.
+        result = build_requirements(_payload(start_date="2026-09-01", end_date="2026-09-30"))
+        assert len(result.day_windows) == 30
+
+    def test_single_day_trip_is_allowed(self):
+        result = build_requirements(_payload(start_date="2026-09-01", end_date="2026-09-01"))
+        assert result.day_windows == [("09:00", "18:00")]
+
+
+# --------------------------------------------------------------------------
+# day_windows
+# --------------------------------------------------------------------------
+
+class TestDayWindows:
+    def test_explicit_windows_are_used_verbatim(self):
+        result = build_requirements(_payload(day_windows=[["08:00", "20:00"], ["10:00", "16:00"], ["09:00", "18:00"]]))
+        assert result.day_windows == [("08:00", "20:00"), ("10:00", "16:00"), ("09:00", "18:00")]
+
+    def test_short_list_is_padded_with_default(self):
+        # Trip is 3 days; only 1 window supplied -> pad remaining 2 with the default.
+        result = build_requirements(_payload(day_windows=[["10:00", "14:00"]]))
+        assert result.day_windows == [("10:00", "14:00"), ("09:00", "18:00"), ("09:00", "18:00")]
+
+    def test_empty_list_defaults_every_day(self):
+        result = build_requirements(_payload(day_windows=[]))
+        assert result.day_windows == [("09:00", "18:00")] * 3
+
+    def test_malformed_hhmm_raises(self):
+        with pytest.raises(RequirementsError, match="day_windows"):
+            build_requirements(_payload(day_windows=[["9am", "18:00"]]))
+
+    def test_end_not_after_start_raises(self):
+        with pytest.raises(RequirementsError, match="day_windows"):
+            build_requirements(_payload(day_windows=[["18:00", "09:00"]]))
+
+    def test_end_equal_start_raises(self):
+        with pytest.raises(RequirementsError, match="day_windows"):
+            build_requirements(_payload(day_windows=[["09:00", "09:00"]]))
+
+    def test_window_not_a_pair_raises(self):
+        with pytest.raises(RequirementsError, match="day_windows"):
+            build_requirements(_payload(day_windows=[["09:00"]]))
+
+
+# --------------------------------------------------------------------------
+# start/end location
+# --------------------------------------------------------------------------
+
+class TestLocations:
+    def test_start_location_round_trips(self):
+        loc = {"name": "Kansai Airport", "lat": 34.4347, "lon": 135.2441}
+        result = build_requirements(_payload(start_location=loc))
+        assert result.start_location == loc
+
+    def test_end_location_round_trips(self):
+        loc = {"name": "Kyoto Station", "lat": 34.9858, "lon": 135.7588}
+        result = build_requirements(_payload(end_location=loc))
+        assert result.end_location == loc
+
+
+# --------------------------------------------------------------------------
+# pace / travel_mode / budget_level normalisation with fallback defaults
+# --------------------------------------------------------------------------
+
+class TestEnumFallbacks:
+    def test_pace_is_lowercased(self):
+        result = build_requirements(_payload(pace="RELAXED"))
+        assert result.pace == "relaxed"
+
+    def test_unknown_pace_falls_back_to_default(self):
+        # A newer app version sending a pace this build doesn't know about
+        # must not break planning -- it silently falls back.
+        result = build_requirements(_payload(pace="hyper-speedrun"))
+        assert result.pace == "relaxed"
+
+    def test_travel_mode_is_lowercased(self):
+        result = build_requirements(_payload(travel_mode="WALKING"))
+        assert result.travel_mode == "walking"
+
+    def test_unknown_travel_mode_falls_back_to_default(self):
+        result = build_requirements(_payload(travel_mode="teleport"))
+        assert result.travel_mode == "driving"
+
+    def test_budget_level_is_lowercased(self):
+        result = build_requirements(_payload(budget_level="HIGH"))
+        assert result.budget_level == "high"
+
+    def test_unknown_budget_level_falls_back_to_default(self):
+        result = build_requirements(_payload(budget_level="platinum-plus"))
+        assert result.budget_level == "medium"
+
+
+# --------------------------------------------------------------------------
+# interests / mobility_needs / dietary_needs normalisation
+# --------------------------------------------------------------------------
+
+class TestStringListNormalisation:
+    def test_interests_trimmed_lowercased_deduped_order_preserved(self):
+        result = build_requirements(_payload(interests=["  History ", "food", "HISTORY", "", "  ", "art"]))
+        assert result.interests == ["history", "food", "art"]
+
+    def test_mobility_needs_normalised(self):
+        result = build_requirements(_payload(mobility_needs=["Wheelchair", "wheelchair", " stroller "]))
+        assert result.mobility_needs == ["wheelchair", "stroller"]
+
+    def test_dietary_needs_normalised(self):
+        result = build_requirements(_payload(dietary_needs=["Vegan", "VEGAN", "gluten-free"]))
+        assert result.dietary_needs == ["vegan", "gluten-free"]
+
+    def test_non_string_entries_are_dropped_not_fatal(self):
+        # A stray non-string in the list must not crash the whole build.
+        result = build_requirements(_payload(interests=["food", None, 42]))
+        assert result.interests == ["food"]
+
+
+# --------------------------------------------------------------------------
+# must_see_ids / avoid_ids
+# --------------------------------------------------------------------------
+
+class TestMustSeeAvoid:
+    def test_must_see_ids_deduped(self):
+        result = build_requirements(_payload(must_see_ids=[5, 5, 7, "9"]))
+        assert result.must_see_ids == [5, 7, 9]
+
+    def test_avoid_ids_deduped(self):
+        result = build_requirements(_payload(avoid_ids=[2, 2, 3]))
+        assert result.avoid_ids == [2, 3]
+
+    def test_id_in_both_lists_raises_and_names_id(self):
+        with pytest.raises(RequirementsError, match="42"):
+            build_requirements(_payload(must_see_ids=[42], avoid_ids=[42]))
+
+    def test_disjoint_lists_are_fine(self):
+        result = build_requirements(_payload(must_see_ids=[1], avoid_ids=[2]))
+        assert result.must_see_ids == [1]
+        assert result.avoid_ids == [2]
+
+
+# --------------------------------------------------------------------------
+# free_time_ratio / extra_buffer_minutes clamping
+# --------------------------------------------------------------------------
+
+class TestClamping:
+    def test_free_time_ratio_clamped_to_upper_bound(self):
+        result = build_requirements(_payload(free_time_ratio=0.9))
+        assert result.free_time_ratio == 0.5
+
+    def test_free_time_ratio_clamped_to_lower_bound(self):
+        result = build_requirements(_payload(free_time_ratio=-0.3))
+        assert result.free_time_ratio == 0.0
+
+    def test_free_time_ratio_within_bounds_unchanged(self):
+        result = build_requirements(_payload(free_time_ratio=0.25))
+        assert result.free_time_ratio == 0.25
+
+    def test_extra_buffer_minutes_clamped_to_upper_bound(self):
+        result = build_requirements(_payload(extra_buffer_minutes=500))
+        assert result.extra_buffer_minutes == 120
+
+    def test_extra_buffer_minutes_clamped_to_lower_bound(self):
+        result = build_requirements(_payload(extra_buffer_minutes=-10))
+        assert result.extra_buffer_minutes == 0
+
+    def test_extra_buffer_minutes_within_bounds_unchanged(self):
+        result = build_requirements(_payload(extra_buffer_minutes=45))
+        assert result.extra_buffer_minutes == 45
+
+
+# --------------------------------------------------------------------------
+# party / include_meals passthrough
+# --------------------------------------------------------------------------
+
+class TestMiscPassthrough:
+    def test_party_round_trips(self):
+        party = {"adults": 2, "children": 1}
+        result = build_requirements(_payload(party=party))
+        assert result.party == party
+
+    def test_include_meals_false_is_respected(self):
+        result = build_requirements(_payload(include_meals=False))
+        assert result.include_meals is False
+
+
+# ── Contract with the client ────────────────────────────────────────────────
+
+def test_the_values_the_app_actually_sends_all_survive():
+    """These strings are what flutter_app/lib/models/itinerary_state.dart and
+    main.py's ItineraryBuildRequest/PACE_LIMITS use. They are a contract, not
+    a vocabulary this module may invent.
+
+    Two of them were wrong when this module and filtering.py were written in
+    parallel: pace allowed "moderate" instead of "balanced", and budget used
+    an invented free/budget/mid/luxury scale. Both fell back to a default
+    silently, so a traveller's stated pace and budget were quietly discarded
+    while every unit test still passed. Hence this test.
+    """
+    for pace in ("relaxed", "balanced", "packed"):
+        assert build_requirements(_payload(pace=pace)).pace == pace
+    for budget in ("low", "medium", "high"):
+        assert build_requirements(_payload(budget_level=budget)).budget_level == budget
+    assert build_requirements(_payload(travel_mode="driving")).travel_mode == "driving"
