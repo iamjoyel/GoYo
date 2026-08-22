@@ -2823,13 +2823,13 @@ class _SavedPageState extends State<SavedPage> {
   Widget _buildTimelineTravelBadge(ItineraryLeg travelLeg) {
     final icon = getTravelIcon(travelLeg.mode);
     final modeName = formatTravelMode(travelLeg.mode).toLowerCase();
-    final distanceStr = travelLeg.distanceKm != null
-        ? '${travelLeg.distanceKm!.toStringAsFixed(1)} km'
-        : null;
-    final durationStr = travelLeg.durationMinutes != null
-        ? '${travelLeg.durationMinutes} min'
-        : null;
-    final parts = [distanceStr, durationStr].whereType<String>().join(' · ');
+    final badgeText = travelBadgeText(
+      distanceKm: travelLeg.distanceKm,
+      durationMinutes: travelLeg.durationMinutes,
+      modeName: modeName,
+    );
+    final walkable =
+        isWalkableHop(distanceKm: travelLeg.distanceKm, mode: travelLeg.mode);
 
     return Padding(
       padding: const EdgeInsets.only(left: 20, right: 20, top: 2, bottom: 2),
@@ -2856,7 +2856,7 @@ class _SavedPageState extends State<SavedPage> {
                 const SizedBox(width: 6),
                 Flexible(
                   child: Text(
-                    parts.isEmpty ? modeName : '$parts $modeName',
+                    badgeText,
                     overflow: TextOverflow.ellipsis,
                     style: TextStyle(
                       fontSize: 11.5,
@@ -2865,7 +2865,7 @@ class _SavedPageState extends State<SavedPage> {
                     ),
                   ),
                 ),
-                if (travelLeg.note != null) ...[
+                if (walkable) ...[
                   const SizedBox(width: 6),
                   Container(
                     padding: const EdgeInsets.symmetric(
@@ -3654,6 +3654,41 @@ class _BufferChipState extends State<_BufferChip> {
     );
   }
 }
+
+/// What a travel card says between two stops: "5.5 km * 10 min drive".
+///
+/// The distance used to exist only as prose inside the leg's `note`, so the
+/// card had no number to read and printed the duration alone. Either figure
+/// may be missing -- an older v1 leg, or a hop the router could not measure --
+/// and the mode name alone is still a truthful chip.
+String travelBadgeText({
+  double? distanceKm,
+  int? durationMinutes,
+  required String modeName,
+}) {
+  final parts = [
+    if (distanceKm != null) '${distanceKm.toStringAsFixed(1)} km',
+    if (durationMinutes != null) '$durationMinutes min',
+  ];
+  if (parts.isEmpty) return modeName;
+  return '${parts.join(' · ')} $modeName';
+}
+
+/// Whether a travel leg is short enough to walk instead.
+///
+/// The card used to print the word "walkable" on every leg that carried a
+/// note, and on a v2 plan every leg does -- so a 5.5 km drive advertised
+/// itself as walkable. It is only worth saying when the hop really is short
+/// AND the traveller is not already on foot, where it would be noise.
+bool isWalkableHop({double? distanceKm, String? mode}) {
+  if (distanceKm == null || distanceKm > _walkableKm) return false;
+  final m = (mode ?? '').toLowerCase();
+  return m != 'walking' && m != 'walk' && m != 'foot';
+}
+
+/// Roughly fifteen minutes on foot -- far enough to be worth flagging, close
+/// enough that the suggestion is realistic.
+const double _walkableKm = 1.2;
 
 /// Which base a rebuild should send as `start_location`, or null to send none.
 ///

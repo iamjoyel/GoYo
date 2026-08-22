@@ -126,6 +126,11 @@ class Leg:
     reasons: list[str] = field(default_factory=list)
     buffers: dict[str, int] = field(default_factory=dict)
     note: str | None = None
+    # Travel legs only: how far this hop covers. The figure was written into
+    # `note` as prose and nowhere else, so the app's travel card had no number
+    # to read and showed the duration alone. Same figure as the note, as a
+    # number the client can format itself.
+    distance_km: float | None = None
 
 
 @dataclass

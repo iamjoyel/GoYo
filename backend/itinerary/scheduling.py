@@ -197,6 +197,7 @@ def build_day(
             arrival_hhmm=_format_hhmm(travel_leg_start_min),
             departure_hhmm=_format_hhmm(travel_leg_end_min),
             duration_minutes=travel_minutes,
+            distance_km=travel_distance_km,
             note=f"{travel_distance_km:.1f} km by {requirements.travel_mode} (estimate)",
         ))
         cursor.legs.append(Leg(
@@ -483,6 +484,7 @@ def _add_closing_stay(cursor: _Cursor, end_loc: dict, requirements: TripRequirem
         arrival_hhmm=_format_hhmm(travel_leg_start_min),
         departure_hhmm=_format_hhmm(travel_leg_end_min),
         duration_minutes=travel_minutes,
+        distance_km=travel_distance_km,
         note=f"{travel_distance_km:.1f} km by {requirements.travel_mode} (estimate)",
     ))
     cursor.legs.append(Leg(
