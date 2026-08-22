@@ -350,6 +350,100 @@ def test_balancing_never_pushes_a_day_past_the_chosen_pace():
 
 
 # --------------------------------------------------------------------------
+# expansion -- leftover time is absorbed, never backfilled with places
+# --------------------------------------------------------------------------
+
+def _spot_ids(day):
+    return [leg.place_id for leg in day.legs if leg.kind == "spot"]
+
+
+def _last_departure(day):
+    return day.legs[-1].departure_hhmm if day.legs else None
+
+
+def test_a_short_day_is_stretched_to_its_window_instead_of_finishing_at_lunchtime():
+    """The reported bug: window to 18:00, trip over by 1:06pm.
+
+    The answer is a longer, richer day at the places already chosen -- not a
+    hunt for more places.
+    """
+    requirements = TripRequirements(
+        area=_wide_area(),
+        start_date="2026-07-06",
+        end_date="2026-07-06",
+        day_windows=[("09:00", "18:00")],
+        start_location={"name": "Hotel", "lat": 0.0, "lon": 0.0},
+        end_location={"name": "Hotel", "lat": 0.0, "lon": 0.0},
+        pace="relaxed",
+        travel_mode="driving",
+        include_meals=False,
+        free_time_ratio=0.0,
+    )
+    place_rows = [
+        _place_row(1, "A", 0.001, 0.0, ["cafe"]),
+        _place_row(2, "B", 0.002, 0.0, ["cafe"]),
+    ]
+    hours_by_place_id = {1: _always_open(), 2: _always_open()}
+
+    plan = plan_trip(requirements, place_rows, hours_by_place_id, {"cafe": 45},
+                     travel_fn=_fake_travel_fn)
+    day = plan.days[0]
+
+    # the same two places, in the same order -- nothing was added to fill time
+    assert _spot_ids(day) == [1, 2]
+    # and the day now runs to (near) its own end rather than stopping early
+    assert _last_departure(day) >= "17:00", _last_departure(day)
+
+
+def test_stretching_a_day_never_introduces_a_place_that_was_not_chosen():
+    """The rule, asserted against a day with hours to spare and spare places
+    sitting right there in the same area."""
+    requirements = TripRequirements(
+        area=_wide_area(),
+        start_date="2026-07-06",
+        end_date="2026-07-06",
+        day_windows=[("09:00", "20:00")],
+        start_location={"name": "Hotel", "lat": 0.0, "lon": 0.0},
+        pace="relaxed",  # caps the day at 3 of the 8 available
+        travel_mode="driving",
+        include_meals=False,
+        free_time_ratio=0.0,
+    )
+    place_rows = [
+        _place_row(i, f"P{i}", 0.001 * i, 0.0, ["cafe"]) for i in range(1, 9)
+    ]
+    hours_by_place_id = {i: _always_open() for i in range(1, 9)}
+
+    plan = plan_trip(requirements, place_rows, hours_by_place_id, {"cafe": 30},
+                     travel_fn=_fake_travel_fn)
+    day = plan.days[0]
+
+    assert len(_spot_ids(day)) <= 3, _spot_ids(day)
+
+
+def test_a_day_with_nothing_on_it_offers_free_time_not_a_detour():
+    """An area with no approved spots -- the live Glasgow case."""
+    requirements = TripRequirements(
+        area=_wide_area(),
+        start_date="2026-07-06",
+        end_date="2026-07-06",
+        day_windows=[("09:00", "18:00")],
+        start_location={"name": "Hotel", "lat": 0.0, "lon": 0.0},
+        end_location={"name": "Hotel", "lat": 0.0, "lon": 0.0},
+        pace="relaxed",
+        travel_mode="driving",
+        include_meals=False,
+        free_time_ratio=0.0,
+    )
+
+    plan = plan_trip(requirements, [], {}, {}, travel_fn=_fake_travel_fn)
+    day = plan.days[0]
+
+    assert _spot_ids(day) == []
+    assert any(leg.kind == "free" for leg in day.legs)
+
+
+# --------------------------------------------------------------------------
 # no silent losses
 # --------------------------------------------------------------------------
 

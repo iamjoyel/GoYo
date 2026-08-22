@@ -88,7 +88,8 @@ import math
 from datetime import date, timedelta
 from typing import Callable
 
-from . import discovery, enrichment, filtering, repair, routing, scheduling, scoring, validation
+from . import (discovery, enrichment, expansion, filtering, repair, routing,
+               scheduling, scoring, validation)
 from .types import Area, Candidate, Day, Plan, TripRequirements
 
 # Contract with the existing app -- itinerary/ may not import main.py, so
@@ -250,6 +251,17 @@ def plan_trip(
         day = scheduling.build_day(
             date_str, weekday, window, start_loc, end_loc, ordered, requirements, travel_fn, venue_fn,
         )
+        # Measure the day that was actually built, then spend whatever time
+        # it has left over on the places already on it -- see expansion.py.
+        # Deliberately BEFORE validate_day below, so a stretched visit that
+        # now runs past a closing time is repair.py's to fix, exactly as any
+        # other overrun would be.
+        expansion_plan = _expansion_for_day(day, window, requirements)
+        if expansion_plan is not None:
+            day = scheduling.build_day(
+                date_str, weekday, window, start_loc, end_loc, ordered,
+                requirements, travel_fn, venue_fn, expansion=expansion_plan,
+            )
         # build_day has no idea where it sits in a multi-day trip (see its
         # own docstring) -- this is the assembler it told callers to expect.
         day.day_index = day_index
@@ -398,6 +410,50 @@ def _cluster_into_days(
     if pace_limit is not None and pace_limit > 0:
         _balance_day_buckets(buckets, pace_limit)
     return buckets
+
+
+def _hhmm_to_minutes(value: str) -> int:
+    hours, _, minutes = value.partition(":")
+    return int(hours) * 60 + int(minutes)
+
+
+def _expansion_for_day(day: Day, window: tuple[str, str], requirements: TripRequirements):
+    """How this day should spend the time it has left, or None for none.
+
+    A day that finished at 1:06pm inside a window running to 18:00 was not
+    short of places -- it was short of a reason to stay anywhere longer.
+    This measures the gap between when the built day actually ends and when
+    the traveller said it could, and hands that number to expansion.py.
+
+    `fill_strategy="add_places"` opts out entirely: a traveller who would
+    rather see more places than linger at fewer gets the unexpanded day, and
+    the surplus shows up as the free time it always was.
+    """
+    if requirements.fill_strategy != "expand" or not day.legs:
+        return None
+
+    window_start_min = _hhmm_to_minutes(window[0])
+    window_end_min = _hhmm_to_minutes(window[1])
+    day_end_min = _hhmm_to_minutes(day.legs[-1].departure_hhmm)
+
+    surplus = expansion.surplus_minutes(
+        window_minutes=window_end_min - window_start_min,
+        committed_minutes=day_end_min - window_start_min,
+    )
+    if surplus <= 0:
+        return None
+
+    spots = [
+        {
+            "place_id": leg.place_id,
+            "visit_minutes": leg.duration_minutes,
+            "categories": [],
+        }
+        for leg in day.legs
+        if leg.kind == "spot" and leg.place_id is not None
+    ]
+    return expansion.plan_expansion(
+        spots=spots, surplus=surplus, include_meals=requirements.include_meals)
 
 
 def _centroid(bucket: list[Candidate]) -> tuple[float, float] | None:

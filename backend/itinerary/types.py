@@ -72,6 +72,11 @@ class TripRequirements:
     # every existing caller (which omits this) keeps today's scoring/
     # clustering/routing behaviour unchanged.
     respect_order: bool = False
+    # What to do with a day's leftover time. "expand" spends it on the
+    # places already chosen -- longer visits, a break, a proper meal, then
+    # flexible time -- and never adds a location to fill a gap. "add_places"
+    # is the explicit opt-in for travellers who would rather see more.
+    fill_strategy: str = "expand"
 
 
 @dataclass
