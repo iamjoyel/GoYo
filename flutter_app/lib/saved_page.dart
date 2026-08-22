@@ -2113,43 +2113,122 @@ class _SavedPageState extends State<SavedPage> {
     );
   }
 
+  /// Migrates `_lastPayload` to the legacy v1 `ItineraryBuildRequest` shape
+  /// if it isn't already one, and returns it (the same object `_lastPayload`
+  /// now points at, so callers can keep mutating it in place exactly as
+  /// before). Called before every manual edit — reorder, cross-day move,
+  /// delete — that mutates `place_ids` directly, and again at the top of
+  /// [_rebuildTripItinerary] itself.
+  ///
+  /// A v2 plan (`_builtPlan.schemaVersion == 2`, from `POST
+  /// /itinerary/plan`) stores its payload in the v2 shape —
+  /// `area`/`day_windows`/`must_see_ids`/`start_location`/... — which
+  /// shares almost no field names with what `/itinerary/build` expects
+  /// (`place_ids`/`stay_location`/`start_datetime`/...). The two shapes are
+  /// NOT interchangeable: posting the v2 payload to `/build` as-is would be
+  /// missing every v1-required field (`place_ids`, `stay_location`,
+  /// `start_datetime`, `end_datetime`) and 422 — or, worse, silently keep
+  /// whichever field names happen to coincide between the shapes (e.g.
+  /// `budget_level`, `interests`) while dropping the rest. The v2 planner
+  /// also has no `respect_order` of its own — it always re-plans an area
+  /// from scratch — so honouring a manual drag-reorder, cross-day move, or
+  /// delete can only go through the legacy engine. The first such edit on a
+  /// v2 plan translates its payload here, once, from the plan's own spots
+  /// in their current order; from then on `_lastPayload` (and the plan
+  /// itself, once the rebuild response comes back) stays v1-shaped for the
+  /// rest of this trip.
+  Map<String, dynamic> _ensureLegacyBuildPayload() {
+    final current = _lastPayload;
+    final alreadyLegacy = current != null && current['place_ids'] is List;
+    if (alreadyLegacy && (_builtPlan?.schemaVersion ?? 1) != 2) {
+      return current;
+    }
+    final placeIds = <Map<String, dynamic>>[
+      for (final day in _builtPlan?.days ?? const <ItineraryDay>[])
+        for (final leg in day.legs)
+          if (leg.type == 'spot' && leg.placeId != null)
+            {'id': leg.placeId, 'is_must_see': _mustSeePlaceIds.contains(leg.placeId)},
+    ];
+    final fresh = <String, dynamic>{
+      'place_ids': placeIds,
+      'start_datetime': (_startDate != null)
+          ? '${_startDate!.year}-${_startDate!.month.toString().padLeft(2, '0')}-${_startDate!.day.toString().padLeft(2, '0')}T${_formatTime(_startTime)}:00'
+          : '',
+      'end_datetime': (_endDate != null)
+          ? '${_endDate!.year}-${_endDate!.month.toString().padLeft(2, '0')}-${_endDate!.day.toString().padLeft(2, '0')}T${_formatTime(_endTime)}:00'
+          : '',
+      'touring_window_start': _formatTime(_startTime),
+      'touring_window_end': _formatTime(_endTime),
+      'stay_location': {
+        'lat': _stayLat,
+        'lon': _stayLon,
+        'name': _stayController.text.isNotEmpty ? _stayController.text : 'Base Hotel',
+      },
+      'trip_type': _tripType,
+      'pace_preference': _pace,
+      'travel_mode': _travelMode,
+      'respect_order': true,
+      'interests': _interests.toList(),
+      'budget_level': _budgetLevel,
+      'include_meals': _includeMeals,
+      // Same field name and meaning in both payload shapes, so a v2
+      // payload's own values (if any) carry over untouched; otherwise
+      // /build's own defaults (15 minutes, 0.0) apply.
+      if (current?['extra_buffer_minutes'] != null)
+        'extra_buffer_minutes': current!['extra_buffer_minutes'],
+      if (current?['free_time_ratio'] != null)
+        'free_time_ratio': current!['free_time_ratio'],
+    };
+    if (_endLat != null && _endLon != null) {
+      fresh['end_location'] = {
+        'lat': _endLat,
+        'lon': _endLon,
+        'name': _endController.text.isNotEmpty ? _endController.text : 'Ending Point',
+      };
+    }
+    _lastPayload = fresh;
+    return fresh;
+  }
+
   Future<void> _rebuildTripItinerary() async {
-    if (_builtPlan == null || _lastPayload == null || _startDate == null || _endDate == null) return;
+    if (_builtPlan == null || _startDate == null || _endDate == null) return;
     setState(() => _isBuildingItinerary = true);
+
+    final legacyPayload = _ensureLegacyBuildPayload();
 
     final startStr = '${_startDate!.year}-${_startDate!.month.toString().padLeft(2,'0')}-${_startDate!.day.toString().padLeft(2,'0')}T${_formatTime(_startTime)}:00';
     final endStr = '${_endDate!.year}-${_endDate!.month.toString().padLeft(2,'0')}-${_endDate!.day.toString().padLeft(2,'0')}T${_formatTime(_endTime)}:00';
 
-    _lastPayload!['start_datetime'] = startStr;
-    _lastPayload!['end_datetime'] = endStr;
-    _lastPayload!['touring_window_start'] = _formatTime(_startTime);
-    _lastPayload!['touring_window_end'] = _formatTime(_endTime);
-    _lastPayload!['stay_location'] = {
+    legacyPayload['start_datetime'] = startStr;
+    legacyPayload['end_datetime'] = endStr;
+    legacyPayload['touring_window_start'] = _formatTime(_startTime);
+    legacyPayload['touring_window_end'] = _formatTime(_endTime);
+    legacyPayload['stay_location'] = {
       'lat': _stayLat,
       'lon': _stayLon,
       'name': _stayController.text.isNotEmpty ? _stayController.text : 'Base Hotel',
     };
     if (_endLat != null && _endLon != null) {
-      _lastPayload!['end_location'] = {
+      legacyPayload['end_location'] = {
         'lat': _endLat,
         'lon': _endLon,
         'name': _endController.text.isNotEmpty ? _endController.text : 'Ending Point',
       };
     } else {
-      _lastPayload!.remove('end_location');
+      legacyPayload.remove('end_location');
     }
-    _lastPayload!['pace_preference'] = _pace;
-    _lastPayload!['travel_mode'] = _travelMode;
-    _lastPayload!['respect_order'] = true;
-    _lastPayload!['interests'] = _interests.toList();
-    _lastPayload!['budget_level'] = _budgetLevel;
-    _lastPayload!['include_meals'] = _includeMeals;
+    legacyPayload['pace_preference'] = _pace;
+    legacyPayload['travel_mode'] = _travelMode;
+    legacyPayload['respect_order'] = true;
+    legacyPayload['interests'] = _interests.toList();
+    legacyPayload['budget_level'] = _budgetLevel;
+    legacyPayload['include_meals'] = _includeMeals;
 
     try {
       final res = await http.post(
         Uri.parse('${ApiConfig.baseUrl}/api/app/itinerary/build'),
         headers: {'Content-Type': 'application/json'},
-        body: jsonEncode(_lastPayload),
+        body: jsonEncode(legacyPayload),
       );
       if (res.statusCode == 200) {
         final plan = ItineraryPlan.fromJson(jsonDecode(res.body));
@@ -2200,9 +2279,13 @@ class _SavedPageState extends State<SavedPage> {
       }
     }
 
-    if (_lastPayload != null) {
+    {
+      // _ensureLegacyBuildPayload translates a v2 plan's payload to the
+      // legacy shape first if needed -- see its doc comment for why that
+      // has to happen before place_ids is touched, not after.
+      final legacyPayload = _ensureLegacyBuildPayload();
       final newPlaceIdsOrder = <Map<String, dynamic>>[];
-      final rawList = (_lastPayload?['place_ids'] as List?) ?? [];
+      final rawList = (legacyPayload['place_ids'] as List?) ?? [];
       for (final day in newDays) {
         for (final l in day.legs) {
           if (l.type == 'spot' && l.placeId != null) {
@@ -2219,7 +2302,7 @@ class _SavedPageState extends State<SavedPage> {
           }
         }
       }
-      _lastPayload!['place_ids'] = newPlaceIdsOrder;
+      legacyPayload['place_ids'] = newPlaceIdsOrder;
     }
 
     setState(() {
@@ -2878,10 +2961,11 @@ class _SavedPageState extends State<SavedPage> {
             _selectedItineraryPlaceIds.remove(spotLeg.placeId);
             _mustSeePlaceIds.remove(spotLeg.placeId);
           }
-          if (_lastPayload != null && _lastPayload!['place_ids'] is List) {
-            (_lastPayload!['place_ids'] as List).removeWhere(
-                (x) => x is Map ? x['id'] == spotLeg.placeId : x == spotLeg.placeId);
-          }
+          // _ensureLegacyBuildPayload translates a v2 plan's payload to
+          // the legacy shape first if needed -- see its doc comment.
+          final legacyPayload = _ensureLegacyBuildPayload();
+          (legacyPayload['place_ids'] as List).removeWhere(
+              (x) => x is Map ? x['id'] == spotLeg.placeId : x == spotLeg.placeId);
         });
         _rebuildTripItinerary();
       },
@@ -3202,7 +3286,7 @@ class _SavedPageState extends State<SavedPage> {
   }
 
   void _moveLegToDay(ItineraryLeg spotLeg, int fromDayIdx, int toDayIdx) {
-    if (_builtPlan == null || _lastPayload == null) return;
+    if (_builtPlan == null) return;
     if (fromDayIdx == toDayIdx) return;
 
     final fromDay = _builtPlan!.days[fromDayIdx];
@@ -3228,11 +3312,15 @@ class _SavedPageState extends State<SavedPage> {
       }
     }
 
+    // _ensureLegacyBuildPayload translates a v2 plan's payload to the
+    // legacy shape first if needed -- see its doc comment for why that has
+    // to happen before place_ids is touched, not after.
+    final legacyPayload = _ensureLegacyBuildPayload();
     final newPlaceIdsOrder = <Map<String, dynamic>>[];
     for (final day in newDays) {
       for (final l in day.legs) {
         if (l.type == 'spot' && l.placeId != null) {
-          final existing = ((_lastPayload?['place_ids'] as List?) ?? []).firstWhere(
+          final existing = ((legacyPayload['place_ids'] as List?) ?? []).firstWhere(
             (x) => x['id'] == l.placeId,
             orElse: () => {'id': l.placeId, 'is_must_see': false},
           );
@@ -3240,7 +3328,7 @@ class _SavedPageState extends State<SavedPage> {
         }
       }
     }
-    _lastPayload!['place_ids'] = newPlaceIdsOrder;
+    legacyPayload['place_ids'] = newPlaceIdsOrder;
 
     setState(() {
       _builtPlan = ItineraryPlan(days: newDays);

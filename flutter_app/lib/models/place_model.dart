@@ -144,8 +144,81 @@ class PlaceModel {
   }
 }
 
+// ── Itinerary plan parsing helpers ──────────────────────────────────────
+//
+// The backend hands the app one of two plan shapes: the legacy v1 shape
+// (still returned by /itinerary/build) or the rebuilt pipeline's v2 shape
+// (stamped `schema_version: 2`, from POST /api/app/itinerary/plan). They
+// differ on nearly every field name (leg `type` vs `kind`, `latitude`/
+// `longitude` vs `lat`/`lon`, `arrival_time` vs `arrival_hhmm`, ...). These
+// helpers do the defensive coercion so ItineraryPlan.fromJson can normalise
+// both into ONE in-memory shape below -- the rest of the app reads
+// leg.type/leg.latitude/leg.arrivalTime and never branches on version
+// itself. Every helper here degrades a missing/null/wrong-typed value to a
+// safe default instead of throwing, so a malformed plan renders as a
+// partial plan rather than crashing the trip screen.
+
+/// Best-effort double coercion. Returns null (not 0.0) when nothing usable
+/// is present, since itinerary leg coordinates are legitimately optional.
+double? _toDoubleOrNull(Object? value) {
+  if (value is num) return value.isFinite ? value.toDouble() : null;
+  if (value is String) {
+    final parsed = double.tryParse(value);
+    return (parsed != null && parsed.isFinite) ? parsed : null;
+  }
+  return null;
+}
+
+/// Best-effort int coercion for a possibly-null, possibly wrong-typed value.
+int? _toIntOrNull(Object? value) {
+  if (value is int) return value;
+  if (value is num) return value.toInt();
+  if (value is String) return int.tryParse(value);
+  return null;
+}
+
+/// Coerces any list-ish JSON value into a list of strings. Never throws on
+/// a wrong-typed value -- returns an empty list instead.
+List<String> _stringList(Object? value) {
+  if (value is! List) return const [];
+  return value.map((e) => e?.toString() ?? '').toList();
+}
+
+/// Coerces any map-ish JSON value into a `Map<String, int>`, skipping any
+/// entry whose value can't be read as an int.
+Map<String, int> _intMap(Object? value) {
+  if (value is! Map) return const {};
+  final result = <String, int>{};
+  value.forEach((key, v) {
+    final parsedValue = _toIntOrNull(v);
+    if (parsedValue != null) result[key.toString()] = parsedValue;
+  });
+  return result;
+}
+
+/// Parses a JSON list into typed items via [parseItem], silently dropping
+/// any entry that is missing, the wrong shape, or throws while parsing --
+/// so one bad leg/day/unscheduled entry doesn't take the whole plan down.
+List<T> _parseList<T>(
+  Object? value,
+  T Function(Map<String, dynamic>) parseItem,
+) {
+  if (value is! List) return const [];
+  final result = <T>[];
+  for (final item in value) {
+    if (item is Map) {
+      try {
+        result.add(parseItem(Map<String, dynamic>.from(item)));
+      } catch (_) {
+        // Drop the one malformed entry rather than lose the whole plan.
+      }
+    }
+  }
+  return result;
+}
+
 class ItineraryLeg {
-  final String type; // "stay", "travel", "spot", "meal"
+  final String type; // "stay", "travel", "spot", "meal", "free" (v2 only)
   final String? name;
   final double? latitude;
   final double? longitude;
@@ -160,6 +233,14 @@ class ItineraryLeg {
   final int? visitDurationMinutes;
   final List<CategoryModel>? categories;
   final String? imageUrl;
+
+  /// v2-only: why the scorer picked this leg (e.g. "matches interest: art").
+  /// Always empty for a v1 plan.
+  final List<String> reasons;
+
+  /// v2-only: named schedule buffers applied around this leg, in minutes
+  /// (e.g. {"opening_buffer": 15}). Always empty for a v1 plan.
+  final Map<String, int> buffers;
 
   ItineraryLeg({
     required this.type,
@@ -177,27 +258,41 @@ class ItineraryLeg {
     this.visitDurationMinutes,
     this.categories,
     this.imageUrl,
+    this.reasons = const [],
+    this.buffers = const {},
   });
 
+  /// Reads both the legacy (v1) and rebuilt-backend (v2) leg shapes and
+  /// normalises them into this one in-memory shape. v1 uses `type`/
+  /// `latitude`/`longitude`/`arrival_time`/`departure_time`; v2 uses
+  /// `kind`/`lat`/`lon`/`arrival_hhmm`/`departure_hhmm` plus `reasons` and
+  /// `buffers`, which v1 doesn't carry at all. Every field is read
+  /// defensively -- a missing key, a null, or a wrong-typed value degrades
+  /// to a safe default rather than throwing.
   factory ItineraryLeg.fromJson(Map<String, dynamic> json) {
     return ItineraryLeg(
-      type: json['type'],
-      name: json['name'],
-      latitude: json['latitude']?.toDouble(),
-      longitude: json['longitude']?.toDouble(),
-      departureTime: json['departure_time'],
-      arrivalTime: json['arrival_time'],
-      distanceKm: json['distance_km']?.toDouble(),
-      durationMinutes: json['duration_minutes'],
-      mode: json['mode'],
-      note: json['note'],
-      meal: json['meal'],
-      placeId: json['place_id'],
-      visitDurationMinutes: json['visit_duration_minutes'],
-      categories: json['categories'] != null
-          ? (json['categories'] as List).map((i) => CategoryModel.fromJson(i)).toList()
+      type: (json['type'] ?? json['kind'])?.toString() ?? '',
+      name: json['name']?.toString(),
+      latitude: _toDoubleOrNull(json['latitude'] ?? json['lat']),
+      longitude: _toDoubleOrNull(json['longitude'] ?? json['lon']),
+      departureTime: (json['departure_time'] ?? json['departure_hhmm'])?.toString(),
+      arrivalTime: (json['arrival_time'] ?? json['arrival_hhmm'])?.toString(),
+      distanceKm: _toDoubleOrNull(json['distance_km']),
+      durationMinutes: _toIntOrNull(json['duration_minutes']),
+      mode: json['mode']?.toString(),
+      note: json['note']?.toString(),
+      meal: json['meal']?.toString(),
+      placeId: _toIntOrNull(json['place_id']),
+      visitDurationMinutes: _toIntOrNull(json['visit_duration_minutes']),
+      categories: json['categories'] is List
+          ? (json['categories'] as List)
+              .whereType<Map>()
+              .map((i) => CategoryModel.fromJson(Map<String, dynamic>.from(i)))
+              .toList()
           : null,
-      imageUrl: json['image_url'],
+      imageUrl: json['image_url']?.toString(),
+      reasons: _stringList(json['reasons']),
+      buffers: _intMap(json['buffers']),
     );
   }
 
@@ -218,6 +313,8 @@ class ItineraryLeg {
       if (visitDurationMinutes != null) 'visit_duration_minutes': visitDurationMinutes,
       if (categories != null) 'categories': categories!.map((c) => c.toJson()).toList(),
       if (imageUrl != null) 'image_url': imageUrl,
+      if (reasons.isNotEmpty) 'reasons': reasons,
+      if (buffers.isNotEmpty) 'buffers': buffers,
     };
   }
 }
@@ -227,13 +324,23 @@ class ItineraryDay {
   final String date;
   final List<ItineraryLeg> legs;
 
-  ItineraryDay({required this.dayIndex, required this.date, required this.legs});
+  /// v2-only: schedule warnings surfaced for this day (e.g. "dropped a stop
+  /// to fit opening hours"). Always empty for a v1 plan.
+  final List<String> warnings;
+
+  ItineraryDay({
+    required this.dayIndex,
+    required this.date,
+    required this.legs,
+    this.warnings = const [],
+  });
 
   factory ItineraryDay.fromJson(Map<String, dynamic> json) {
     return ItineraryDay(
-      dayIndex: json['day_index'] ?? 0,
-      date: json['date'] ?? '',
-      legs: (json['legs'] as List? ?? []).map((l) => ItineraryLeg.fromJson(l)).toList(),
+      dayIndex: _toIntOrNull(json['day_index']) ?? 0,
+      date: json['date']?.toString() ?? '',
+      legs: _parseList(json['legs'], ItineraryLeg.fromJson),
+      warnings: _stringList(json['warnings']),
     );
   }
 
@@ -242,6 +349,7 @@ class ItineraryDay {
       'day_index': dayIndex,
       'date': date,
       'legs': legs.map((l) => l.toJson()).toList(),
+      if (warnings.isNotEmpty) 'warnings': warnings,
     };
   }
 }
@@ -254,11 +362,16 @@ class UnscheduledSpot {
 
   UnscheduledSpot({required this.placeId, required this.name, required this.reason});
 
+  /// v1 entries are `{place_id, name, reason}`; v2 entries are
+  /// `{place_id, reason}` -- no `name` at all. Rather than show blank text
+  /// in the UI, a nameless v2 entry falls back to a "Spot #" + id label.
   factory UnscheduledSpot.fromJson(Map<String, dynamic> json) {
+    final placeId = _toIntOrNull(json['place_id']) ?? 0;
+    final name = json['name']?.toString();
     return UnscheduledSpot(
-      placeId: json['place_id'] ?? 0,
-      name: json['name'] ?? '',
-      reason: json['reason'] ?? '',
+      placeId: placeId,
+      name: (name != null && name.isNotEmpty) ? name : 'Spot #$placeId',
+      reason: json['reason']?.toString() ?? '',
     );
   }
 
@@ -272,32 +385,55 @@ class ItineraryPlan {
   final String? warning;
   final Map<String, dynamic>? summary;
 
+  /// Which backend shape this plan was parsed from: 1 (legacy
+  /// `/itinerary/build`) or 2 (`POST /api/app/itinerary/plan`). Defaults to
+  /// 1, since that's what an absent `schema_version` key means.
+  final int schemaVersion;
+
+  /// v2-only: human-readable notes about automatic fixes the repair stage
+  /// made to the plan (e.g. "dropped an overlapping stop"). Always empty
+  /// for a v1 plan, which instead carries a single [warning] string.
+  final List<String> repairs;
+
   ItineraryPlan({
     required this.days,
     this.unscheduled = const [],
     this.warning,
     this.summary,
+    this.schemaVersion = 1,
+    this.repairs = const [],
   });
 
+  /// Reads either backend plan shape and normalises both into this one
+  /// in-memory model, so nothing outside this file ever branches on
+  /// `schema_version` -- it's read once, here, and everything downstream
+  /// (days, legs, unscheduled) just uses the normalised fields. Absent
+  /// `schema_version` means v1/legacy. Every field is read defensively -- a
+  /// missing key, a null, or a wrong-typed value degrades to a safe default
+  /// rather than throwing, so a malformed plan renders as a partial plan
+  /// instead of crashing the trip screen.
   factory ItineraryPlan.fromJson(Map<String, dynamic> json) {
+    final schemaVersion = _toIntOrNull(json['schema_version']) ?? 1;
     return ItineraryPlan(
-      days: (json['days'] as List? ?? []).map((d) => ItineraryDay.fromJson(d)).toList(),
-      unscheduled: (json['unscheduled'] as List? ?? [])
-          .map((u) => UnscheduledSpot.fromJson(u))
-          .toList(),
-      warning: json['warning'],
-      summary: json['summary'] != null
-          ? Map<String, dynamic>.from(json['summary'])
+      days: _parseList(json['days'], ItineraryDay.fromJson),
+      unscheduled: _parseList(json['unscheduled'], UnscheduledSpot.fromJson),
+      warning: json['warning']?.toString(),
+      summary: json['summary'] is Map
+          ? Map<String, dynamic>.from(json['summary'] as Map)
           : null,
+      schemaVersion: schemaVersion,
+      repairs: _stringList(json['repairs']),
     );
   }
 
   Map<String, dynamic> toJson() {
     return {
+      'schema_version': schemaVersion,
       'days': days.map((d) => d.toJson()).toList(),
       'unscheduled': unscheduled.map((u) => u.toJson()).toList(),
       if (warning != null) 'warning': warning,
       if (summary != null) 'summary': summary,
+      if (repairs.isNotEmpty) 'repairs': repairs,
     };
   }
 }
