@@ -215,6 +215,8 @@ def plan_trip(
         day_pool = [c for c in day_buckets[day_index] if c.place_id in remaining_by_place_id]
 
         chosen: list[Candidate] = []
+        # place_id -> why scoring picked it, carried to the finished legs below.
+        day_reasons: dict[int, list[str]] = {}
         if requirements.respect_order:
             # The traveller's order is authoritative -- see the module
             # docstring's RESPECT_ORDER section. day_pool is already in
@@ -226,7 +228,7 @@ def plan_trip(
                 date=date_str, weekday=weekday, window=window,
                 origin=(start_loc["lat"], start_loc["lon"]), chosen=chosen,
             )
-            _select_day_candidates(day_pool, requirements, context, pace_limit)
+            _select_day_candidates(day_pool, requirements, context, pace_limit, day_reasons)
         for candidate in chosen:
             del remaining_by_place_id[candidate.place_id]
 
@@ -302,6 +304,10 @@ def plan_trip(
             )
             unscheduled.append({"place_id": candidate.place_id, "reason": reason})
 
+        for leg in day.legs:
+            if leg.kind == "spot" and not leg.reasons:
+                leg.reasons = list(day_reasons.get(leg.place_id, ()))
+
         days.append(day)
 
     # Everything still in the pool was never even attempted -- its day's
@@ -327,6 +333,7 @@ def plan_trip(
 
 def _select_day_candidates(
     pool: list[Candidate], requirements: TripRequirements, context: scoring.ScoreContext, pace_limit: int,
+    reasons_out: dict | None = None,
 ) -> None:
     """Greedily fill `context.chosen` (mutated in place) with the best of
     `pool`, up to `pace_limit` picks.
@@ -343,6 +350,12 @@ def _select_day_candidates(
         scored = [scoring.score(c, requirements, context) for c in remaining]
         best = max(scored, key=lambda sc: sc.score)
         context.chosen.append(best.candidate)
+        # Keep WHY this one won. Candidate has no field for it and
+        # scheduling builds its Legs from Candidates, so without capturing
+        # it here the reasoning is lost between scoring and the plan the
+        # traveller actually sees.
+        if reasons_out is not None:
+            reasons_out[best.candidate.place_id] = list(best.reasons)
         remaining = [c for c in remaining if c.place_id != best.candidate.place_id]
 
 

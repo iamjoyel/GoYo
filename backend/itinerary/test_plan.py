@@ -612,3 +612,29 @@ def test_respect_order_repair_reorder_is_logged_as_an_order_change():
     assert any("moved" in line and "Early Castle" in line for line in plan.repairs)
     assert any("could not be kept as-is" in line for line in plan.repairs)
     assert plan.unscheduled == []
+
+
+# --------------------------------------------------------------------------
+# scored reasons reach the finished plan
+# --------------------------------------------------------------------------
+
+def test_every_scheduled_spot_carries_the_reasons_it_was_chosen_for():
+    """scoring.py produces a reason list alongside every score, and the app
+    shows it on the timeline ("open all afternoon", "matches your interest in
+    nature"). Those reasons used to die at the boundary into scheduling:
+    plan_trip kept `best.candidate` and dropped `best.reasons`, and Candidate
+    has no field to carry them, so every leg reached production with
+    reasons == [] and the feature was inert — confirmed against the live API
+    before this test existed.
+    """
+    requirements, place_rows, hours_by_place_id, category_minutes = _big_scenario()
+    plan = plan_trip(requirements, place_rows, hours_by_place_id, category_minutes, travel_fn=_fake_travel_fn)
+
+    spots = [leg for day in plan.days for leg in day.legs if leg.kind == "spot"]
+    assert spots, "the property is only meaningful if something was scheduled"
+    for leg in spots:
+        assert leg.reasons, (
+            f"{leg.name!r} (place_id={leg.place_id}) was scheduled with no reasons; "
+            "the timeline has nothing to explain the choice with"
+        )
+        assert all(isinstance(r, str) and r.strip() for r in leg.reasons)
