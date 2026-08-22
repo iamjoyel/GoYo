@@ -404,6 +404,33 @@ class ItineraryPlan {
     this.repairs = const [],
   });
 
+  /// Same plan with some fields replaced -- for editing a plan in place
+  /// (a drag-reorder, moving a stop to another day) without losing what the
+  /// engine said about it.
+  ///
+  /// Rebuilding with `ItineraryPlan(days: ...)` instead silently resets
+  /// [schemaVersion] to 1 and empties [unscheduled]/[repairs]/[summary],
+  /// which made the app treat a v2 trip as legacy on the next rebuild and
+  /// pull its area from global state -- rebuilding a different city's trip,
+  /// or failing outright. Reorder paths must use this.
+  ItineraryPlan copyWith({
+    List<ItineraryDay>? days,
+    List<UnscheduledSpot>? unscheduled,
+    String? warning,
+    Map<String, dynamic>? summary,
+    int? schemaVersion,
+    List<String>? repairs,
+  }) {
+    return ItineraryPlan(
+      days: days ?? this.days,
+      unscheduled: unscheduled ?? this.unscheduled,
+      warning: warning ?? this.warning,
+      summary: summary ?? this.summary,
+      schemaVersion: schemaVersion ?? this.schemaVersion,
+      repairs: repairs ?? this.repairs,
+    );
+  }
+
   /// Reads either backend plan shape and normalises both into this one
   /// in-memory model, so nothing outside this file ever branches on
   /// `schema_version` -- it's read once, here, and everything downstream

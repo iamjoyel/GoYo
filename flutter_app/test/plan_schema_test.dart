@@ -364,4 +364,30 @@ void main() {
       expect(leg.categories, isNull);
     });
   });
+  group('copyWith', () {
+    test('editing the days keeps everything the engine said about the plan', () {
+      // A drag-reorder rebuilds the plan in place. Doing that with the bare
+      // constructor reset schemaVersion to 1 and emptied unscheduled/repairs/
+      // summary, which made the next rebuild treat a v2 trip as legacy and
+      // take its area from global state — rebuilding a different city's trip,
+      // or failing outright.
+      final plan = ItineraryPlan.fromJson(_v2Fixture());
+      expect(plan.schemaVersion, 2);
+
+      final reordered = plan.copyWith(days: plan.days.reversed.toList());
+
+      expect(reordered.schemaVersion, 2);
+      expect(reordered.unscheduled.length, plan.unscheduled.length);
+      expect(reordered.repairs, plan.repairs);
+      expect(reordered.summary, plan.summary);
+      expect(reordered.warning, plan.warning);
+      expect(reordered.days.length, plan.days.length);
+    });
+
+    test('the bare constructor still means v1', () {
+      // The default is load-bearing: an absent schema_version IS v1, and
+      // ItineraryPlan.fromJson relies on it.
+      expect(ItineraryPlan(days: const []).schemaVersion, 1);
+    });
+  });
 }

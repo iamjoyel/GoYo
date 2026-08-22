@@ -16,6 +16,7 @@ import 'services/api_cache.dart';
 import 'services/app_sync.dart';
 import 'services/guest_store.dart';
 import 'services/local_itinerary_store.dart';
+import 'saved_page.dart' show tripDateFromPayload;
 import 'services/proximity_alert_service.dart';
 
 /// Theme-aware CTA style for the home page's filled buttons. Navy with
@@ -284,21 +285,14 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
       for (final rec in records) {
         final payload = rec['payload'];
         if (payload is! Map) continue;
-        final startStr = payload['start_datetime'] as String?;
-        if (startStr == null) continue;
-        DateTime start;
-        try {
-          start = DateTime.parse(startStr);
-        } catch (_) {
-          continue;
-        }
-        DateTime end = start;
-        final endStr = payload['end_datetime'] as String?;
-        if (endStr != null) {
-          try {
-            end = DateTime.parse(endStr);
-          } catch (_) {}
-        }
+        // v1 records store start_datetime/end_datetime, v2 start_date/end_date.
+        // Reading only v1's keys meant every trip built since the engine
+        // rebuild was skipped here, so this card silently stopped appearing.
+        final trip = Map<String, dynamic>.from(payload);
+        final start = tripDateFromPayload(trip, 'start_datetime', 'start_date');
+        if (start == null) continue;
+        final end =
+            tripDateFromPayload(trip, 'end_datetime', 'end_date') ?? start;
         // Still relevant: the trip hasn't ended yet.
         final endDate = DateTime(end.year, end.month, end.day);
         if (endDate.isBefore(todayDate)) continue;
@@ -332,12 +326,10 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
     // Server records have positive ids; device-local saves are negative.
     final id = rec['id'];
     g.activeHistoryId = (id is int && id > 0) ? id : null;
-    try {
-      final s = g.lastPayload?['start_datetime'] as String?;
-      final e = g.lastPayload?['end_datetime'] as String?;
-      if (s != null) g.startDate = DateTime.parse(s.split('T')[0]);
-      if (e != null) g.endDate = DateTime.parse(e.split('T')[0]);
-    } catch (_) {}
+    final s = tripDateFromPayload(g.lastPayload, 'start_datetime', 'start_date');
+    final e = tripDateFromPayload(g.lastPayload, 'end_datetime', 'end_date');
+    if (s != null) g.startDate = s;
+    if (e != null) g.endDate = e;
     ProximityAlertService.instance.syncWithPlan();
     widget.onOpenItinerary?.call();
   }
@@ -1381,19 +1373,17 @@ class _UpcomingTripCard extends StatelessWidget {
         : <String, dynamic>{};
 
     final name = (record['name'] ?? '').toString();
+    final area = payload['area'];
     final destination = (payload['location'] ??
             payload['stay_location']?['name'] ??
+            // v2 records the destination as the chosen area.
+            (area is Map ? area['name'] : null) ??
             (name.isNotEmpty ? name : 'Your trip'))
         .toString();
 
-    DateTime? start;
-    DateTime? end;
-    try {
-      final s = payload['start_datetime'] as String?;
-      final e = payload['end_datetime'] as String?;
-      if (s != null) start = DateTime.parse(s);
-      if (e != null) end = DateTime.parse(e);
-    } catch (_) {}
+    final trip = Map<String, dynamic>.from(payload);
+    final start = tripDateFromPayload(trip, 'start_datetime', 'start_date');
+    final end = tripDateFromPayload(trip, 'end_datetime', 'end_date');
     final dates = start == null
         ? ''
         : end == null
@@ -1401,8 +1391,10 @@ class _UpcomingTripCard extends StatelessWidget {
             : '${_fmt(start)} — ${_fmt(end)}';
 
     final days = (plan['days'] as List? ?? []);
+    // Both plan shapes key a day's stops as 'legs'; 'items' never existed, so
+    // this counted zero for every trip there has ever been.
     final spots = days.fold<int>(
-        0, (sum, d) => sum + ((d['items'] as List?)?.length ?? 0));
+        0, (sum, d) => sum + ((d['legs'] as List?)?.length ?? 0));
     final today = DateTime.now();
     final startsToday = start != null &&
         DateTime(start.year, start.month, start.day) ==

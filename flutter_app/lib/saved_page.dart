@@ -46,6 +46,12 @@ class _SavedPageState extends State<SavedPage> {
   final GlobalKey _clearAllKey = GlobalKey();
 
   List<PlaceModel> _savedPlaces = [];
+  // Every approved place by id, not just the saved ones. The itinerary's
+  // legs carry no image, description or categories (the v2 planner does not
+  // send them), so a spot card has to look the place up -- and the full list
+  // is already fetched below and was being thrown away. Same pattern as
+  // itinerary_map_page.dart's _placesById.
+  final Map<int, PlaceModel> _placesById = {};
   bool _isLoading = true;
   // The user's star ratings, shown/edited by the shared spot sheet.
   final Map<int, double> _userRatings = {};
@@ -167,13 +173,12 @@ class _SavedPageState extends State<SavedPage> {
     }
   }
 
+  /// Looks across every approved place, not just the saved ones -- an
+  /// itinerary spot the traveller never bookmarked still needs its photo and
+  /// description when they tap it.
   PlaceModel? _findPlace(int? placeId) {
     if (placeId == null) return null;
-    try {
-      return _savedPlaces.firstWhere((p) => p.id == placeId);
-    } catch (_) {
-      return null;
-    }
+    return _placesById[placeId];
   }
 
   Future<void> _launchNavigation(double lat, double lon) async {
@@ -408,12 +413,8 @@ class _SavedPageState extends State<SavedPage> {
       } else {
         // A 400 here is itinerary/requirements.py's RequirementsError --
         // its message is already written to be shown to a human.
-        String detail = res.body;
-        try {
-          detail = jsonDecode(res.body)['detail'] ?? res.body;
-        } catch (_) {}
         ScaffoldMessenger.of(context)
-            .showSnackBar(SnackBar(content: Text(detail)));
+            .showSnackBar(SnackBar(content: Text(_errorDetail(res))));
       }
     } catch (e) {
       if (mounted) {
@@ -1437,6 +1438,9 @@ class _SavedPageState extends State<SavedPage> {
 
         setState(() {
           _savedPlaces = allPlaces.where((p) => savedIds.contains(p.id)).toList();
+          _placesById
+            ..clear()
+            ..addEntries(allPlaces.map((p) => MapEntry(p.id, p)));
           // Spots start unselected — the user picks the ones they want.
           // Drop selections for places that are no longer saved.
           _selectedItineraryPlaceIds.removeWhere((id) => !savedIds.contains(id));
@@ -1927,11 +1931,8 @@ class _SavedPageState extends State<SavedPage> {
             _buildPlanNoticeCard(
               icon: Icons.event_busy_rounded,
               tint: GoYo.amber,
-              title: "Didn't fit this trip",
-              lines: [
-                for (final u in _builtPlan!.unscheduled)
-                  u.reason.isNotEmpty ? '${u.name} — ${u.reason}' : u.name,
-              ],
+              title: "Couldn't fit your must-sees",
+              lines: _missedMustSeeLines(),
             ),
             if (_builtPlan!.summary != null)
               _buildTripSummaryCard(_builtPlan!.summary!),
@@ -2306,7 +2307,7 @@ class _SavedPageState extends State<SavedPage> {
         });
         if (mounted) ScaffoldMessenger.of(context).showSnackBar(const SnackBar(content: Text('Itinerary recalculated & times updated!')));
       } else {
-        if (mounted) ScaffoldMessenger.of(context).showSnackBar(SnackBar(content: Text('Error: ${res.body}')));
+        if (mounted) ScaffoldMessenger.of(context).showSnackBar(SnackBar(content: Text(_errorDetail(res))));
       }
     } catch (e) {
       if (mounted) ScaffoldMessenger.of(context).showSnackBar(SnackBar(content: Text('Error: $e')));
@@ -2351,7 +2352,10 @@ class _SavedPageState extends State<SavedPage> {
     // at rebuild time, so setting it below is enough to carry this reorder
     // into the debounced rebuild call.
     setState(() {
-      _builtPlan = ItineraryPlan(days: newDays);
+      // copyWith, not a fresh ItineraryPlan: the constructor defaults
+      // schemaVersion to 1, which would make the next rebuild treat this
+      // v2 trip as legacy and take its area from global state.
+      _builtPlan = _builtPlan!.copyWith(days: newDays);
       _hasUnsavedReorder = true;
     });
     Future.delayed(const Duration(milliseconds: 350), () {
@@ -2497,6 +2501,50 @@ class _SavedPageState extends State<SavedPage> {
   /// doc comments), so [lines] is empty and this renders nothing -- not an
   /// empty card -- which is what keeps a v1 trip looking exactly as it
   /// always has.
+  /// The human sentence out of an error response.
+  ///
+  /// The backend's 4xx bodies are `{"detail": "..."}` -- requirements.py
+  /// writes those messages for a traveller to read. Showing the raw body
+  /// instead puts JSON on screen.
+  String _errorDetail(http.Response res) {
+    try {
+      final decoded = jsonDecode(res.body);
+      if (decoded is Map && decoded['detail'] != null) {
+        return decoded['detail'].toString();
+      }
+    } catch (_) {}
+    return res.body;
+  }
+
+  /// The places the traveller explicitly pinned that the planner could not
+  /// fit, ready to show.
+  ///
+  /// Deliberately NOT every unscheduled place: the engine reports each one it
+  /// left out, and a normal trip drops a couple of dozen with reasons like
+  /// "exceeded the trip's pace limit" -- that is the planner working, not
+  /// something a traveller needs to read. A must-see is different: they asked
+  /// for it by name and deserve to know it did not make the trip.
+  ///
+  /// v2's unscheduled entries carry no place name (only an id and a reason),
+  /// so the name comes from the same place lookup the spot cards use.
+  List<String> _missedMustSeeLines() {
+    final plan = _builtPlan;
+    if (plan == null) return const [];
+    final requested = <int>{
+      ..._mustSeePlaceIds,
+      ...?(_lastPayload?['must_see_ids'] as List?)?.whereType<int>(),
+    };
+    if (requested.isEmpty) return const [];
+    return [
+      for (final u in plan.unscheduled)
+        if (requested.contains(u.placeId))
+          (() {
+            final name = _placesById[u.placeId]?.placeName ?? u.name;
+            return u.reason.isNotEmpty ? '$name — ${u.reason}' : name;
+          })(),
+    ];
+  }
+
   Widget _buildPlanNoticeCard({
     required IconData icon,
     required Color tint,
@@ -2928,7 +2976,17 @@ class _SavedPageState extends State<SavedPage> {
 
   Widget _buildTimelineSpotCard(
       ItineraryDay day, ItineraryLeg spotLeg, int spotNumber, int idx) {
-    final durationStr = _formatDuration(spotLeg.visitDurationMinutes);
+    // The v2 planner's legs carry no image or categories, so prefer the real
+    // place when it is known; a v1 plan still has them on the leg itself.
+    final place = _placesById[spotLeg.placeId];
+    final imageUrl = place?.imageUrl ?? spotLeg.imageUrl;
+    final categories = place?.categories ?? spotLeg.categories;
+    // v2 names this duration_minutes, so visitDurationMinutes is always null
+    // there and every card printed the same fabricated "1 hr 00 mins".
+    // Falling back here rather than in the model on purpose: the day total
+    // sums both fields, and a model-level fallback would double-count.
+    final durationStr =
+        _formatDuration(spotLeg.visitDurationMinutes ?? spotLeg.durationMinutes);
     final arrival = _formatTime12Hour(spotLeg.arrivalTime);
     final done = _isSpotDone(day.dayIndex, spotLeg);
 
@@ -2944,9 +3002,9 @@ class _SavedPageState extends State<SavedPage> {
         children: [
           ClipRRect(
             borderRadius: BorderRadius.circular(GoYoRadius.control),
-            child: spotLeg.imageUrl != null && spotLeg.imageUrl!.isNotEmpty
+            child: imageUrl != null && imageUrl.isNotEmpty
                 ? Image.network(
-                    '${ApiConfig.baseUrl}${spotLeg.imageUrl}',
+                    ApiConfig.mediaUrl(imageUrl)!,
                     width: 78,
                     height: 78,
                     fit: BoxFit.cover,
@@ -3026,12 +3084,12 @@ class _SavedPageState extends State<SavedPage> {
                     decorationThickness: 2.2,
                   ),
                 ),
-                if (spotLeg.categories != null &&
-                    spotLeg.categories!.isNotEmpty &&
-                    spotLeg.categories!.first.name.isNotEmpty) ...[
+                if (categories != null &&
+                    categories.isNotEmpty &&
+                    categories.first.name.isNotEmpty) ...[
                   const SizedBox(height: 2),
                   Text(
-                    spotLeg.categories!.map((c) => c.name).join(' · '),
+                    categories.map((c) => c.name).join(' · '),
                     maxLines: 1,
                     overflow: TextOverflow.ellipsis,
                     style: TextStyle(
@@ -3452,7 +3510,10 @@ class _SavedPageState extends State<SavedPage> {
     // (see its doc comment), so setting it below is enough to carry this
     // move into the rebuild call scheduled just after.
     setState(() {
-      _builtPlan = ItineraryPlan(days: newDays);
+      // copyWith, not a fresh ItineraryPlan: the constructor defaults
+      // schemaVersion to 1, which would make the next rebuild treat this
+      // v2 trip as legacy and take its area from global state.
+      _builtPlan = _builtPlan!.copyWith(days: newDays);
       _hasUnsavedReorder = true;
     });
 
