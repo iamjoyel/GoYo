@@ -18,6 +18,12 @@ RUN pip install --no-cache-dir -r requirements.txt
 # glob costs nothing and cannot go stale the next time a module is added.
 COPY *.py .
 
+# ...except a glob does not match a DIRECTORY, so when the itinerary planner
+# moved into a package the image shipped without it and produced exactly the
+# same outage: container up, every worker dead on `import itinerary`, 502s.
+# Package directories must be listed. Add the next one here too.
+COPY itinerary/ ./itinerary/
+
 # goyo.db / uploads / coin_secret.key land in the working directory —
 # mount a volume over /app/data and run from there to persist state.
 EXPOSE 8000
