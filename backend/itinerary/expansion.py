@@ -54,6 +54,12 @@ _MAX_VISIT_MINUTES = 180
 # putting on the plan, short enough not to swallow the afternoon.
 _MAX_BREAK_MINUTES = 30
 
+# Below this a break is not worth showing. scheduling.py guards its meals the
+# same way (_MIN_MEAL_MINUTES) and for the same reason: "Break at Arthur's
+# Seat - 3 min" is a plan item nobody asked for, and those minutes read
+# better in the flexible block, where spare time is what they are.
+_MIN_BREAK_MINUTES = 10
+
 # How much a meal may stretch beyond scheduling.py's standard sitting, when
 # the day can afford a proper one rather than the minimum that fits.
 _MAX_MEAL_BONUS_MINUTES = 30
@@ -163,11 +169,9 @@ def _add_breaks(spots: list[dict], plan: ExpansionPlan, remaining: int) -> int:
     Attached to a stop that is already on the day, never routed to a new one.
     """
     for spot in spots:
-        if remaining <= 0:
+        if remaining < _MIN_BREAK_MINUTES:
             break
         minutes = min(_MAX_BREAK_MINUTES, remaining)
-        if minutes <= 0:
-            continue
         plan.breaks[spot["place_id"]] = minutes
         remaining -= minutes
     return remaining

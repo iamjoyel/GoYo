@@ -256,12 +256,10 @@ def plan_trip(
         # Deliberately BEFORE validate_day below, so a stretched visit that
         # now runs past a closing time is repair.py's to fix, exactly as any
         # other overrun would be.
-        expansion_plan = _expansion_for_day(day, window, requirements)
-        if expansion_plan is not None:
-            day = scheduling.build_day(
-                date_str, weekday, window, start_loc, end_loc, ordered,
-                requirements, travel_fn, venue_fn, expansion=expansion_plan,
-            )
+        day = _expand_day(
+            day, date_str, weekday, window, start_loc, end_loc, ordered,
+            requirements, travel_fn, venue_fn,
+        )
         # build_day has no idea where it sits in a multi-day trip (see its
         # own docstring) -- this is the assembler it told callers to expect.
         day.day_index = day_index
@@ -334,12 +332,15 @@ def plan_trip(
             "reason": "not selected for any day -- exceeded the trip's pace limit",
         })
 
-    _note_unfilled_days(days, repairs, requirements)
+    summary = _summary(days, num_days)
+    capacity_note = _unfilled_days_note(days, requirements)
+    if capacity_note:
+        summary["capacity_note"] = capacity_note
 
     return Plan(
         schema_version=2, days=days,
         unscheduled=_dedupe_unscheduled(unscheduled), repairs=repairs,
-        summary=_summary(days, num_days),
+        summary=summary,
     )
 
 
@@ -414,35 +415,36 @@ def _cluster_into_days(
     return buckets
 
 
-def _note_unfilled_days(days: list[Day], repairs: list[str], requirements: TripRequirements) -> None:
+def _unfilled_days_note(days: list[Day], requirements: TripRequirements) -> str | None:
     """Say plainly when the area has fewer days' worth of places than the
-    traveller booked.
+    traveller booked, or None when every day fills.
 
     The dates are never trimmed to match -- someone may have flights against
     them, and quietly returning a shorter trip than was asked for is the kind
     of silent override this pipeline does not do. Instead the plan says how
     many days actually fill, so a thin trip reads as information about the
     destination rather than as a broken app.
+
+    Deliberately NOT in `repairs`: the app renders those under "Your plan was
+    adjusted", and nothing was adjusted here -- the trip was always this
+    size. Telling someone an edit happened that did not undermines the same
+    card when it reports a real one. It rides in `summary` instead, a dict
+    whose unknown keys older clients already ignore.
     """
     filled = sum(
         1 for day in days if any(leg.kind == "spot" for leg in day.legs)
     )
     if not days or filled >= len(days):
-        return
+        return None
 
     empty = len(days) - filled
     if filled == 0:
-        repairs.append(
-            f"{requirements.area.name} has no spots to plan around yet -- "
-            f"all {len(days)} days are left open."
-        )
-        return
+        return (f"{requirements.area.name} has no spots to plan around yet -- "
+                f"all {len(days)} days are left open.")
     day_word = "day" if filled == 1 else "days"
     empty_word = "day is" if empty == 1 else "days are"
-    repairs.append(
-        f"{requirements.area.name} has enough for {filled} {day_word} -- "
-        f"the other {empty} {empty_word} left open."
-    )
+    return (f"{requirements.area.name} has enough for {filled} {day_word} -- "
+            f"the other {empty} {empty_word} left open.")
 
 
 def _hhmm_to_minutes(value: str) -> int:
@@ -450,43 +452,86 @@ def _hhmm_to_minutes(value: str) -> int:
     return int(hours) * 60 + int(minutes)
 
 
-def _expansion_for_day(day: Day, window: tuple[str, str], requirements: TripRequirements):
-    """How this day should spend the time it has left, or None for none.
+# How many measure-and-rebuild rounds expansion gets. More than one is
+# needed because rebuilding can CHANGE how much time is spendable: a day
+# whose stops used to finish before lunch had the cursor jumped forward to
+# the meal hour, and stretching the visits past that hour reclaims the jump.
+# One pass left a day ending at 16:45 against an 18:00 window, with a blank
+# hour on the timeline where the jump used to be. Three rounds converges on
+# every fixture; the cap is what guarantees termination.
+_EXPANSION_ROUNDS = 3
+
+# Below this, another round is not worth rebuilding the day for -- a few
+# spare minutes at the end of a nine-hour day is not something a traveller
+# can tell apart from none.
+_EXPANSION_CONVERGED_MINUTES = 5
+
+
+def _day_surplus_minutes(day: Day, window: tuple[str, str]) -> int:
+    """The gap between when this day actually ends and when it could."""
+    if not day.legs:
+        return 0
+    window_start_min = _hhmm_to_minutes(window[0])
+    window_end_min = _hhmm_to_minutes(window[1])
+    day_end_min = _hhmm_to_minutes(day.legs[-1].departure_hhmm)
+    return expansion.surplus_minutes(
+        window_minutes=window_end_min - window_start_min,
+        committed_minutes=day_end_min - window_start_min,
+    )
+
+
+def _expand_day(day: Day, date_str: str, weekday: int, window: tuple[str, str],
+                start_loc: dict, end_loc: dict | None, ordered: list[Candidate],
+                requirements: TripRequirements, travel_fn, venue_fn) -> Day:
+    """Spend the day's leftover time on the places already on it.
 
     A day that finished at 1:06pm inside a window running to 18:00 was not
-    short of places -- it was short of a reason to stay anywhere longer.
-    This measures the gap between when the built day actually ends and when
-    the traveller said it could, and hands that number to expansion.py.
+    short of places -- it was short of a reason to stay anywhere longer. This
+    measures the gap, hands it to expansion.py, rebuilds, and measures again,
+    because rebuilding can reveal more spendable time than the first
+    measurement could see: a day whose stops finished before lunch had its
+    cursor jumped forward to the meal hour, and stretching the visits past
+    that hour reclaims minutes the first measurement had already spent.
+
+    Every round re-plans from the BASELINE visit lengths with a larger total
+    surplus, never from the already-stretched ones -- each stop's reasonable
+    maximum is defined against its own baseline, and stretching a stretched
+    visit would compound past it.
 
     `fill_strategy="add_places"` opts out entirely: a traveller who would
     rather see more places than linger at fewer gets the unexpanded day, and
     the surplus shows up as the free time it always was.
     """
     if requirements.fill_strategy != "expand" or not day.legs:
-        return None
+        return day
 
-    window_start_min = _hhmm_to_minutes(window[0])
-    window_end_min = _hhmm_to_minutes(window[1])
-    day_end_min = _hhmm_to_minutes(day.legs[-1].departure_hhmm)
-
-    surplus = expansion.surplus_minutes(
-        window_minutes=window_end_min - window_start_min,
-        committed_minutes=day_end_min - window_start_min,
-    )
-    if surplus <= 0:
-        return None
-
-    spots = [
-        {
-            "place_id": leg.place_id,
-            "visit_minutes": leg.duration_minutes,
-            "categories": [],
-        }
+    baseline_spots = [
+        {"place_id": leg.place_id, "visit_minutes": leg.duration_minutes}
         for leg in day.legs
         if leg.kind == "spot" and leg.place_id is not None
     ]
-    return expansion.plan_expansion(
-        spots=spots, surplus=surplus, include_meals=requirements.include_meals)
+
+    total_surplus = 0
+    for _ in range(_EXPANSION_ROUNDS):
+        surplus = _day_surplus_minutes(day, window)
+        if surplus <= _EXPANSION_CONVERGED_MINUTES:
+            break
+        total_surplus += surplus
+        rebuilt = scheduling.build_day(
+            date_str, weekday, window, start_loc, end_loc, ordered,
+            requirements, travel_fn, venue_fn,
+            expansion=expansion.plan_expansion(
+                spots=baseline_spots,
+                surplus=total_surplus,
+                include_meals=requirements.include_meals,
+            ),
+        )
+        # A round that cannot improve on what it started with is where this
+        # stops -- there is nothing left that lengthening a visit can reach.
+        if _day_surplus_minutes(rebuilt, window) >= surplus:
+            return rebuilt
+        day = rebuilt
+    return day
 
 
 def _centroid(bucket: list[Candidate]) -> tuple[float, float] | None:
@@ -543,9 +588,10 @@ def _balance_day_buckets(buckets: list[list[Candidate]], pace_limit: int) -> Non
         under = [i for i, b in enumerate(buckets) if len(b) < pace_limit]
         if not over or not under:
             break
+        # src comes from `over` and `under` holds strictly smaller buckets,
+        # so the two lists are disjoint by construction -- there is no
+        # self-move to guard against.
         src = max(over, key=lambda i: len(buckets[i]))
-        if src in under:  # nothing to hand over without starving the source
-            break
         best: tuple[float, int, int] | None = None
         for dst in under:
             centre = centroids[dst]

@@ -107,12 +107,27 @@ Future<TravelPrefs> loadTravelPrefs({String? email}) async {
   }
 }
 
+/// Serialises saves so two quick taps cannot land out of order.
+///
+/// Each save writes the WHOLE preference set, so if an earlier call's write
+/// finished after a later one's, the later choice was silently discarded --
+/// tap 'Castle' then 'Museum' quickly enough and Museum could disappear.
+/// Chaining them makes completion order match tap order.
+Future<void> _pendingSave = Future<void>.value();
+
 /// Save to the device always, and to the account when there is one.
 ///
 /// The device write happens first and is never conditional on the network:
 /// a preference the traveller just set must survive the app closing whether
 /// or not the request got through.
-Future<void> saveTravelPrefs(TravelPrefs value, {String? email}) async {
+Future<void> saveTravelPrefs(TravelPrefs value, {String? email}) {
+  _pendingSave = _pendingSave
+      .then((_) => _saveTravelPrefs(value, email: email))
+      .catchError((_) {});
+  return _pendingSave;
+}
+
+Future<void> _saveTravelPrefs(TravelPrefs value, {String? email}) async {
   await saveTravelPrefsToDevice(value);
   if (email == null || email.isEmpty) return;
   try {

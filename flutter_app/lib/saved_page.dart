@@ -1382,14 +1382,23 @@ class _SavedPageState extends State<SavedPage> {
   /// Additive, never overwriting: anything picked for THIS trip stays, and a
   /// standing preference is a starting point rather than a cage.
   Future<void> _seedFromTravelPreferences() async {
+    final global = ItineraryGlobalState.instance;
     final prefs = await SharedPreferences.getInstance();
     final email = prefs.getString('user_email');
     final saved = await loadTravelPrefs(email: email);
     if (!mounted || saved.isEmpty) return;
+    // Seed the shared state ONCE per session. This screen is torn down and
+    // rebuilt every time the itinerary closes, and the seed is additive, so
+    // repeating it resurrected any interest the traveller had deselected for
+    // this particular trip. _travelPrefs itself is refreshed either way --
+    // it only ever reads the standing answers, never the per-trip ones.
     setState(() {
       _travelPrefs = saved;
-      ItineraryGlobalState.instance.interests.addAll(saved.interests);
-      ItineraryGlobalState.instance.travelNeeds.addAll(saved.dietary);
+      if (!global.travelPrefsSeeded) {
+        global.travelPrefsSeeded = true;
+        global.interests.addAll(saved.interests);
+        global.travelNeeds.addAll(saved.dietary);
+      }
     });
   }
 
@@ -1971,6 +1980,19 @@ class _SavedPageState extends State<SavedPage> {
               tint: GoYo.amber,
               title: "Couldn't fit your must-sees",
               lines: _missedMustSeeLines(),
+            ),
+            // v2-only: the area has fewer days' worth of places than the
+            // traveller booked. Not a repair -- nothing was adjusted, the
+            // trip was always this size -- so it gets its own card rather
+            // than sitting under "Your plan was adjusted".
+            _buildPlanNoticeCard(
+              icon: Icons.explore_off_rounded,
+              tint: GoYo.tealDark,
+              title: 'About this destination',
+              lines: [
+                if (_builtPlan!.summary?['capacity_note'] is String)
+                  _builtPlan!.summary!['capacity_note'] as String,
+              ],
             ),
             if (_builtPlan!.summary != null)
               _buildTripSummaryCard(_builtPlan!.summary!),

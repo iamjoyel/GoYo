@@ -475,9 +475,12 @@ def test_an_area_that_cannot_fill_the_dates_says_so_and_keeps_the_dates():
                      travel_fn=_fake_travel_fn)
 
     assert len(plan.days) == 5, "the traveller's own dates must survive"
-    notice = " ".join(plan.repairs).lower()
+    # In summary, NOT repairs: the app renders repairs under "Your plan was
+    # adjusted", and nothing was adjusted -- the trip was always this size.
+    notice = (plan.summary.get("capacity_note") or "").lower()
     assert "testland" in notice
-    assert "2 days" in notice or "2 of" in notice, plan.repairs
+    assert "2 days" in notice, plan.summary
+    assert not any("left open" in line for line in plan.repairs)
 
 
 def test_a_trip_whose_days_all_fill_says_nothing_about_it():
@@ -500,7 +503,7 @@ def test_a_trip_whose_days_all_fill_says_nothing_about_it():
     plan = plan_trip(requirements, place_rows, hours_by_place_id, {"cafe": 45},
                      travel_fn=_fake_travel_fn)
 
-    assert not any("left open" in line for line in plan.repairs), plan.repairs
+    assert "capacity_note" not in plan.summary, plan.summary
 
 
 # --------------------------------------------------------------------------
