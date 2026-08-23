@@ -882,6 +882,47 @@ with engine.connect() as _conn:
         "CREATE INDEX IF NOT EXISTS ix_place_visits_user ON place_visits (user_email)"))
     _conn.execute(text(
         "CREATE INDEX IF NOT EXISTS ix_saved_itineraries_user ON saved_itineraries (user_email)"))
+    # Columns added to tables that ALREADY EXIST, on BOTH backends.
+    #
+    # create_all() creates missing tables; it never adds a column to a table
+    # that is already there. That gap took production down: pref_interests and
+    # pref_dietary were added to `users`, the in-place migrations below ran
+    # only on SQLite, and every Postgres worker died on the first query with
+    # "column users.pref_interests does not exist" -- a 502 for the whole API
+    # from an entirely additive change.
+    #
+    # So additive columns are declared once, here, and applied to whichever
+    # backend is running. Nullable and additive only: this must never move or
+    # rewrite data, which is what a real migration tool would be for.
+    _ADDITIVE_COLUMNS = [
+        # (table, column, sqlite type, postgres type)
+        ("users", "pref_interests", "VARCHAR", "VARCHAR"),
+        ("users", "pref_dietary", "VARCHAR", "VARCHAR"),
+        ("places", "popularity_score", "FLOAT", "DOUBLE PRECISION"),
+        ("places", "hidden_gem_score", "FLOAT", "DOUBLE PRECISION"),
+        ("places", "tourist_level", "VARCHAR", "VARCHAR"),
+        ("places", "avg_visit_minutes", "INTEGER", "INTEGER"),
+        ("places", "subcategory", "VARCHAR", "VARCHAR"),
+        ("places", "price_level", "INTEGER", "INTEGER"),
+    ]
+    for _table, _col, _sqlite_type, _pg_type in _ADDITIVE_COLUMNS:
+        try:
+            if _IS_SQLITE:
+                _existing = [r[1] for r in _conn.execute(
+                    text(f"PRAGMA table_info({_table})"))]
+                if _col not in _existing:
+                    _conn.execute(text(
+                        f"ALTER TABLE {_table} ADD COLUMN {_col} {_sqlite_type}"))
+            else:
+                # Postgres has IF NOT EXISTS, so this is idempotent on its own.
+                _conn.execute(text(
+                    f"ALTER TABLE {_table} ADD COLUMN IF NOT EXISTS {_col} {_pg_type}"))
+        except Exception as _exc:  # noqa: BLE001
+            # A column that cannot be added is worth shouting about, but not
+            # worth refusing to boot over -- the API failing to start is a
+            # worse outcome than one feature being unavailable.
+            print(f"[schema] could not add {_table}.{_col}: {_exc}")
+
     # In-place column migrations for pre-existing SQLite databases only
     # (Postgres schemas come fully-formed from create_all / Alembic).
     if _IS_SQLITE:
@@ -931,19 +972,6 @@ with engine.connect() as _conn:
             _conn.execute(text("ALTER TABLE deleted_accounts ADD COLUMN paid_levels_at_deletion INTEGER DEFAULT 0"))
         if "referral_code" not in _ucols:
             _conn.execute(text("ALTER TABLE users ADD COLUMN referral_code VARCHAR"))
-        for _tpref in ("pref_interests", "pref_dietary"):
-            if _tpref not in _ucols:
-                _conn.execute(text(f"ALTER TABLE users ADD COLUMN {_tpref} VARCHAR"))
-        # Travel attributes on places (derived + admin-entered).
-        _pcols2 = [r[1] for r in _conn.execute(text("PRAGMA table_info(places)"))]
-        for _col, _type in (("popularity_score", "FLOAT"),
-                            ("hidden_gem_score", "FLOAT"),
-                            ("tourist_level", "VARCHAR"),
-                            ("avg_visit_minutes", "INTEGER"),
-                            ("subcategory", "VARCHAR"),
-                            ("price_level", "INTEGER")):
-            if _col not in _pcols2:
-                _conn.execute(text(f"ALTER TABLE places ADD COLUMN {_col} {_type}"))
     _conn.commit()
 
 class AccessGuardMiddleware(BaseHTTPMiddleware):
