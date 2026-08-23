@@ -272,3 +272,58 @@ def test_unrecognised_category_still_gets_a_flat_neutral_without_a_forecast():
     # No keyword match means no weather opinion to average, so the flat
     # neutral remains the honest answer here.
     assert weather.suitability(["Curling Rink Of Mystery"], None) == weather._NEUTRAL_SUITABILITY
+
+
+# --------------------------------------------------------------------------
+# cache lifetime -- a module-level dict that never forgets is a slow leak
+# --------------------------------------------------------------------------
+
+def test_a_fresh_forecast_is_served_from_cache(monkeypatch):
+    calls = []
+
+    def counting_get(url):
+        calls.append(url)
+        return _sample_json_bytes()
+
+    monkeypatch.setattr(weather, "_http_get", counting_get)
+    weather._forecast_cache.clear()
+
+    weather.fetch_weather(55.95, -3.19, "2026-07-01", "2026-07-02")
+    weather.fetch_weather(55.95, -3.19, "2026-07-01", "2026-07-02")
+
+    assert len(calls) == 1
+
+
+def test_a_stale_forecast_is_refetched_rather_than_served_forever(monkeypatch):
+    """The cache had no expiry, so a long-lived worker planned every trip
+    against whatever forecast it happened to start with."""
+    calls = []
+
+    def counting_get(url):
+        calls.append(url)
+        return _sample_json_bytes()
+
+    monkeypatch.setattr(weather, "_http_get", counting_get)
+    weather._forecast_cache.clear()
+    weather.fetch_weather(55.95, -3.19, "2026-07-01", "2026-07-02")
+
+    # Age the stored entry past the TTL, rather than sleeping through it.
+    key, (stored_at, value) = next(iter(weather._forecast_cache.items()))
+    weather._forecast_cache[key] = (stored_at - weather._CACHE_TTL_SECONDS - 1, value)
+
+    weather.fetch_weather(55.95, -3.19, "2026-07-01", "2026-07-02")
+
+    assert len(calls) == 2
+
+
+def test_the_cache_cannot_grow_without_bound(monkeypatch):
+    """The key includes coordinates AND dates, so every new area or date range
+    a traveller tried used to add an entry that stayed for the life of the
+    process."""
+    monkeypatch.setattr(weather, "_http_get", lambda url: _sample_json_bytes())
+    weather._forecast_cache.clear()
+
+    for i in range(weather._CACHE_MAX_ENTRIES + 40):
+        weather.fetch_weather(i * 0.01, 0.0, "2026-07-01", "2026-07-02")
+
+    assert len(weather._forecast_cache) <= weather._CACHE_MAX_ENTRIES

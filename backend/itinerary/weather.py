@@ -17,6 +17,7 @@ module docstring for why that separation matters).
 from __future__ import annotations
 
 import json as pyjson
+import time
 import urllib.parse
 import urllib.request
 from dataclasses import dataclass
@@ -50,7 +51,39 @@ class DayWeather:
 # minute, so there is no reason to hit Open-Meteo again for the same
 # area/date-range within a process's lifetime. Only successful fetches are
 # cached (see fetch_weather) so a transient outage doesn't get "stuck".
-_forecast_cache: dict[tuple[float, float, str, str], dict[str, DayWeather]] = {}
+_forecast_cache: dict[tuple[float, float, str, str], tuple[float, dict[str, DayWeather]]] = {}
+
+# How long a cached forecast stays usable. A forecast genuinely does move --
+# not minute to minute, but a day-old one for tomorrow is worth re-fetching,
+# and an entry that never expires means a long-lived worker plans against a
+# forecast from whenever it happened to start.
+_CACHE_TTL_SECONDS = 6 * 3600
+
+# ...and a ceiling, because the key includes coordinates and dates: every new
+# area or date range a traveller tries adds an entry that previously stayed
+# for the life of the process. Unbounded growth in a module-level dict is a
+# memory leak with a slow fuse.
+_CACHE_MAX_ENTRIES = 256
+
+
+def _cache_get(key):
+    entry = _forecast_cache.get(key)
+    if entry is None:
+        return None
+    stored_at, value = entry
+    if time.time() - stored_at > _CACHE_TTL_SECONDS:
+        _forecast_cache.pop(key, None)
+        return None
+    return value
+
+
+def _cache_put(key, value) -> None:
+    if len(_forecast_cache) >= _CACHE_MAX_ENTRIES:
+        # Drop the oldest. dicts keep insertion order, so the first key is the
+        # least recently STORED -- good enough for a cache whose entries all
+        # expire on the same clock anyway.
+        _forecast_cache.pop(next(iter(_forecast_cache)), None)
+    _forecast_cache[key] = (time.time(), value)
 
 
 def _http_get(url: str) -> bytes:
@@ -75,8 +108,9 @@ def fetch_weather(lat: float, lon: float, start_date: str, end_date: str) -> dic
     expected outcome here, not an exceptional one.
     """
     key = (round(lat, _COORD_ROUND_DP), round(lon, _COORD_ROUND_DP), start_date, end_date)
-    if key in _forecast_cache:
-        return _forecast_cache[key]
+    cached = _cache_get(key)
+    if cached is not None:
+        return cached
 
     url = _FORECAST_URL + "?" + urllib.parse.urlencode({
         "latitude": lat,
@@ -114,7 +148,7 @@ def fetch_weather(lat: float, lon: float, start_date: str, end_date: str) -> dic
         # view, and none of them should abort an itinerary build.
         return {}
 
-    _forecast_cache[key] = result
+    _cache_put(key, result)
     return result
 
 

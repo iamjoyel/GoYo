@@ -7,6 +7,7 @@ from starlette.middleware.base import BaseHTTPMiddleware
 import re
 from pydantic import BaseModel, model_validator
 import key_service
+from retention import run_retention
 import dataclasses
 from itinerary.plan import plan_trip
 from itinerary.requirements import RequirementsError, build_requirements
@@ -4498,13 +4499,16 @@ def _claim_maintenance_slot(db: Session) -> bool:
 
 def run_scheduled_maintenance(force: bool = False) -> dict:
     """The daily housekeeping: erase accounts past their restore window, and
-    expire diagnostics older than the retention period."""
+    apply every retention policy in retention.POLICIES."""
     db = SessionLocal()
     try:
         if not force and not _claim_maintenance_slot(db):
             return {"skipped": True}
         result = run_deletion_maintenance(db)
-        result["telemetry_expired"] = purge_old_telemetry(db)
+        # Everything with a retention window, in one declarative table --
+        # including telemetry, which retention.py now owns (at 30 days, not
+        # the 90 this used to keep). See retention.POLICIES.
+        result.update(run_retention(db))
         if any(v for k, v in result.items() if k != "skipped"):
             print(f"[maintenance] {result}")
         return result
@@ -4739,7 +4743,9 @@ class TelemetryBatchSchema(BaseModel):
     events: List[TelemetryEventSchema] = []
 
 TELEMETRY_MAX_BATCH = 200
-TELEMETRY_RETENTION_DAYS = 90
+# Kept for the admin analytics copy that quotes it. The sweep itself is
+# retention.py's now, at its (shorter) window -- one number, one owner.
+from retention import TELEMETRY_RETENTION_DAYS  # noqa: E402
 
 def redact_telemetry_text(value: str) -> str:
     """Strip addresses out of a telemetry field, server-side.
