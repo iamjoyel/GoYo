@@ -70,6 +70,27 @@ void main() {
     });
   });
 
+  group('TravelPrefsResult', () {
+    test('a signed-out traveller is never told their answers are in an account', () async {
+      SharedPreferences.setMockInitialValues({});
+      final loaded = await loadTravelPrefsWithStatus(email: null);
+
+      expect(loaded.syncedWithAccount, isFalse);
+    });
+
+    test('a signed-in traveller whose server cannot be reached is told the truth', () async {
+      // The exact case that shipped: signed in, but the endpoint is not on
+      // the deployed server yet, so the answers are on the phone only. The
+      // screen said "Saved to your account" anyway, because it keyed off
+      // being signed in rather than off the save landing.
+      SharedPreferences.setMockInitialValues({});
+      final loaded = await loadTravelPrefsWithStatus(email: 'nobody@example.com');
+
+      expect(loaded.prefs.isEmpty, isTrue);
+      expect(loaded.syncedWithAccount, isFalse);
+    });
+  });
+
   group('device storage', () {
     setUp(() => SharedPreferences.setMockInitialValues({}));
 

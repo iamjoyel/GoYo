@@ -81,19 +81,41 @@ Future<void> saveTravelPrefsToDevice(TravelPrefs value) async {
   await prefs.setStringList(_dietaryKey, value.dietary.toList());
 }
 
+/// A loaded set of preferences, and whether the account copy was actually
+/// reached.
+///
+/// The two are separate because the screen says out loud where the answers
+/// are kept, and "Saved to your account" has to be TRUE when it appears --
+/// being signed in is not the same as the save having landed. It was wrong
+/// against a server without the endpoint yet, which is exactly the case this
+/// distinction exists for.
+class TravelPrefsResult {
+  final TravelPrefs prefs;
+  final bool syncedWithAccount;
+
+  const TravelPrefsResult(this.prefs, {required this.syncedWithAccount});
+}
+
 /// The device copy, merged with the account's when there is one.
 ///
 /// The network half is best effort: a traveller offline, or signed out,
 /// still gets whatever is on the phone rather than an error or an empty set.
-Future<TravelPrefs> loadTravelPrefs({String? email}) async {
+Future<TravelPrefs> loadTravelPrefs({String? email}) async =>
+    (await loadTravelPrefsWithStatus(email: email)).prefs;
+
+Future<TravelPrefsResult> loadTravelPrefsWithStatus({String? email}) async {
   final local = await loadTravelPrefsFromDevice();
-  if (email == null || email.isEmpty) return local;
+  if (email == null || email.isEmpty) {
+    return TravelPrefsResult(local, syncedWithAccount: false);
+  }
   try {
     final res = await http
         .get(Uri.parse('${ApiConfig.baseUrl}/api/app/user/'
             '${Uri.encodeComponent(email)}/travel-prefs'))
         .timeout(const Duration(seconds: 10));
-    if (res.statusCode != 200) return local;
+    if (res.statusCode != 200) {
+      return TravelPrefsResult(local, syncedWithAccount: false);
+    }
     final merged = mergeTravelPrefs(
       local: local,
       remote: TravelPrefs.fromJson(
@@ -101,9 +123,9 @@ Future<TravelPrefs> loadTravelPrefs({String? email}) async {
     );
     // Write the merge back so the phone and the account agree from here on.
     await saveTravelPrefsToDevice(merged);
-    return merged;
+    return TravelPrefsResult(merged, syncedWithAccount: true);
   } catch (_) {
-    return local;
+    return TravelPrefsResult(local, syncedWithAccount: false);
   }
 }
 
@@ -120,18 +142,19 @@ Future<void> _pendingSave = Future<void>.value();
 /// The device write happens first and is never conditional on the network:
 /// a preference the traveller just set must survive the app closing whether
 /// or not the request got through.
-Future<void> saveTravelPrefs(TravelPrefs value, {String? email}) {
-  _pendingSave = _pendingSave
-      .then((_) => _saveTravelPrefs(value, email: email))
-      .catchError((_) {});
-  return _pendingSave;
+/// Returns whether the ACCOUNT copy was updated, so the caller can say
+/// something true about where the answers now live.
+Future<bool> saveTravelPrefs(TravelPrefs value, {String? email}) {
+  final next = _pendingSave.then((_) => _saveTravelPrefs(value, email: email));
+  _pendingSave = next.then((_) {}).catchError((_) {});
+  return next.catchError((_) => false);
 }
 
-Future<void> _saveTravelPrefs(TravelPrefs value, {String? email}) async {
+Future<bool> _saveTravelPrefs(TravelPrefs value, {String? email}) async {
   await saveTravelPrefsToDevice(value);
-  if (email == null || email.isEmpty) return;
+  if (email == null || email.isEmpty) return false;
   try {
-    await http
+    final res = await http
         .put(
           Uri.parse('${ApiConfig.baseUrl}/api/app/user/'
               '${Uri.encodeComponent(email)}/travel-prefs'),
@@ -139,7 +162,9 @@ Future<void> _saveTravelPrefs(TravelPrefs value, {String? email}) async {
           body: jsonEncode(value.toJson()),
         )
         .timeout(const Duration(seconds: 10));
+    return res.statusCode == 200;
   } catch (_) {
     // Best effort -- the device copy is the one that matters day to day.
+    return false;
   }
 }

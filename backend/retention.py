@@ -1,0 +1,235 @@
+"""What the database is allowed to keep, and for how long.
+
+Auto-deleting old rows is the cheapest way to keep Supabase usage flat. Two
+tables here had no cleanup at all and grew forever: `login_events` gains a row
+every time the app is opened on a device, and `login_codes` gains one per OTP
+request and is garbage the moment `expires_at` passes.
+
+The rule every policy follows:
+
+    Aggregates and user-owned data persist. Everything transient expires.
+
+So saved trips, saved places, ratings, visits and photos are never touched --
+they were given to us, and clearing them up to save disk would be taking
+something rather than tidying. What goes is the exhaust: dead one-time codes,
+old diagnostics, log rows nobody will read, and the bulky JSON of plans nobody
+saved (whose LEARNING value has already been folded into the preference
+profile, which is permanent and tiny).
+
+Adding a policy is one entry in POLICIES -- the same "extend by adding a row,
+not by changing the architecture" rule the behaviour-event stream follows.
+
+Swept by the maintenance scheduler already in main.py
+(`run_scheduled_maintenance`), which holds a database-backed claim so only one
+uvicorn worker sweeps per interval.
+"""
+
+from __future__ import annotations
+
+from dataclasses import dataclass
+from datetime import datetime, timedelta
+from typing import Callable
+
+# --------------------------------------------------------------------------
+# Retention windows. Each is a judgement about how long the data is still
+# worth something, not a storage calculation -- see `why` on each policy.
+# --------------------------------------------------------------------------
+
+LOGIN_CODE_GRACE_HOURS = 24
+LOGIN_EVENT_RETENTION_DAYS = 90
+TELEMETRY_RETENTION_DAYS = 30
+AUDIT_LOG_RETENTION_DAYS = 365
+UNSAVED_PLAN_RETENTION_DAYS = 14
+BEHAVIOUR_EVENT_RETENTION_DAYS = 180
+
+# Rows examined per table per sweep. The sweep runs daily and its whole point
+# is to bound tables that grow without limit, so it must not be the thing that
+# loads one of them whole -- login_events gains a row on every app open, and
+# after a year of real use that is the single most likely way to exhaust a
+# small VM's memory. Anything left over is caught by the next sweep; falling
+# behind is recoverable, running out of memory is not.
+SWEEP_BATCH_SIZE = 5000
+LLM_REQUEST_RETENTION_DAYS = 30
+
+
+@dataclass(frozen=True)
+class RetentionPolicy:
+    """One rule: this table, this age, for this reason.
+
+    `why` is not decoration. A retention sweep deletes real data permanently,
+    and anyone reading this list should be able to see what goes and on what
+    grounds without opening the implementation.
+    """
+
+    name: str
+    table: str
+    max_age_hours: float
+    why: str
+    # Attribute on the model holding an ISO timestamp; rows older than
+    # max_age_hours by this field are removed.
+    age_field: str = "created_at"
+    # Optional: a row is only eligible when this returns True. Age alone is
+    # not always the whole rule -- a generated plan the traveller kept must
+    # survive however old it is.
+    eligible: "Callable[[object], bool] | None" = None
+    # Optional: called with (db, row) before the row goes, so a policy can
+    # take dependent rows with it rather than stranding them.
+    cascade: "Callable[[object, object], None] | None" = None
+
+
+POLICIES: list[RetentionPolicy] = [
+    RetentionPolicy(
+        name="login_codes",
+        table="login_codes",
+        age_field="expires_at",
+        max_age_hours=LOGIN_CODE_GRACE_HOURS,
+        why=("A one-time code is dead the moment it expires. The day's grace "
+             "exists only so 'I never got my code' is still answerable, which "
+             "is asked hours later, never days."),
+    ),
+    RetentionPolicy(
+        name="login_events",
+        table="login_events",
+        max_age_hours=LOGIN_EVENT_RETENTION_DAYS * 24,
+        why=("Device history: a row per app open, so this is the fastest "
+             "growing table in the database. Kept longer than ordinary logs "
+             "on purpose -- 'where has my account been signed in' is a "
+             "security question, and a month is a short memory for it."),
+    ),
+    RetentionPolicy(
+        name="telemetry_events",
+        table="telemetry_events",
+        max_age_hours=TELEMETRY_RETENTION_DAYS * 24,
+        why=("Crash and performance samples. Useful while a release is live "
+             "and worthless once it is superseded; nobody debugs against a "
+             "month-old build."),
+    ),
+    RetentionPolicy(
+        name="behaviour_events",
+        table="behaviour_events",
+        max_age_hours=BEHAVIOUR_EVENT_RETENTION_DAYS * 24,
+        why=("The raw learning signal. Each event is folded into the "
+             "traveller's preference profile as it arrives, and THAT is "
+             "permanent -- so expiring the stream loses no learning, only "
+             "the ability to replay it. Six months is long enough to rebuild "
+             "a profile from scratch if the aggregation ever needs changing."),
+    ),
+    RetentionPolicy(
+        name="generated_itineraries",
+        table="generated_itineraries",
+        max_age_hours=UNSAVED_PLAN_RETENTION_DAYS * 24,
+        eligible=lambda row: getattr(row, "saved_itinerary_id", None) is None,
+        cascade=lambda db, row: _delete_itinerary_items(db, row),
+        why=("Plans nobody saved. What they taught has already been folded "
+             "into the traveller's preference profile, which is permanent -- "
+             "so this loses no learning, only the ability to replay it. A "
+             "plan the traveller DID save is never swept, however old."),
+    ),
+    RetentionPolicy(
+        name="audit_logs",
+        table="audit_logs",
+        max_age_hours=AUDIT_LOG_RETENTION_DAYS * 24,
+        why=("The admin/security trail. A year is the shortest window that "
+             "still answers 'who changed this, and when' after the fact."),
+    ),
+]
+
+
+def run_retention(db) -> dict[str, int]:
+    """Apply every policy. Returns rows removed, per policy name.
+
+    Deliberately per-policy and defensive: one table whose model is missing or
+    whose rows are malformed must not stop the others from being swept, and
+    housekeeping must never be the thing that takes the API down.
+    """
+    # Imported here rather than at module scope: main.py imports this module,
+    # so a top-level import of main would be circular.
+    import main
+
+    report: dict[str, int] = {}
+    for policy in POLICIES:
+        model = _model_for(main, policy.table)
+        if model is None:
+            # A policy for a table this deployment does not have yet is a
+            # no-op, not a crash -- policies land with the migrations that
+            # create their tables, and the two can arrive out of order.
+            report[policy.name] = 0
+            continue
+        try:
+            report[policy.name] = _expire(db, model, policy)
+        except Exception as exc:  # noqa: BLE001 -- housekeeping never fatal
+            db.rollback()
+            print(f"[retention] {policy.name} failed: {exc}")
+            report[policy.name] = 0
+    return report
+
+
+def _model_for(main_module, table: str):
+    for value in vars(main_module).values():
+        if getattr(value, "__tablename__", None) == table:
+            return value
+    return None
+
+
+def _expire(db, model, policy: RetentionPolicy) -> int:
+    cutoff = datetime.now() - timedelta(hours=policy.max_age_hours)
+
+    removed = 0
+    # Ages are ISO strings rather than real timestamps throughout this schema,
+    # so the comparison happens in Python: a lexical SQL comparison would be
+    # right for well-formed values and silently wrong for anything else, and
+    # "anything else" is exactly the row that must NOT be deleted.
+    #
+    # Bounded per sweep -- see SWEEP_BATCH_SIZE. Oldest first, so the batch
+    # spends its budget on the rows most likely to be expired rather than on
+    # whatever the table happens to return.
+    rows = (db.query(model)
+              .order_by(getattr(model, policy.age_field).asc())
+              .limit(SWEEP_BATCH_SIZE).all())
+    for row in rows:
+        raw = getattr(row, policy.age_field, None)
+        stamp = _parse(raw)
+        if stamp is None:
+            # An age we cannot establish is not an age we may act on. Better a
+            # stray row forever than deleting one on a guess.
+            continue
+        if stamp >= cutoff:
+            continue
+        if policy.eligible is not None and not policy.eligible(row):
+            # Old, but not disposable -- see the policy's own rule.
+            continue
+        if policy.cascade is not None:
+            policy.cascade(db, row)
+        db.delete(row)
+        removed += 1
+    if removed:
+        db.commit()
+    return removed
+
+
+def _delete_itinerary_items(db, record) -> None:
+    """Take a generated plan's stops with it.
+
+    An item row is only reachable through its parent, so leaving them behind
+    would strand rows nothing points at and nothing can find again.
+    """
+    import main
+
+    db.query(main.ItineraryItem).filter(
+        main.ItineraryItem.generated_itinerary_id == record.id
+    ).delete(synchronize_session=False)
+
+
+def _parse(raw) -> datetime | None:
+    if not isinstance(raw, str) or not raw:
+        return None
+    try:
+        return datetime.fromisoformat(raw)
+    except ValueError:
+        # Older rows were written "YYYY-MM-DD HH:MM:SS" by strftime.
+        for fmt in ("%Y-%m-%d %H:%M:%S", "%Y-%m-%d"):
+            try:
+                return datetime.strptime(raw, fmt)
+            except ValueError:
+                continue
+    return None

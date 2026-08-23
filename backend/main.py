@@ -7,6 +7,9 @@ from starlette.middleware.base import BaseHTTPMiddleware
 import re
 from pydantic import BaseModel, model_validator
 import key_service
+import place_signals
+import preferences
+from retention import run_retention
 import dataclasses
 from itinerary.plan import plan_trip
 from itinerary.requirements import RequirementsError, build_requirements
@@ -689,6 +692,19 @@ class Place(Base):
     # effective closing time earlier for planning purposes (last admission,
     # not last exit). Only meaningful alongside opening_time/closing_time.
     last_admission_minutes = Column(Integer, nullable=True)
+    # ── Travel attributes ──────────────────────────────────────────────────
+    # DERIVED, recomputed by the maintenance sweep from saves, completed
+    # visits and ratings (place_signals.py). Deliberately NOT admin-editable:
+    # they are measurements of what people actually did, and a hand-set
+    # "popularity" would be an opinion wearing the costume of a fact.
+    popularity_score = Column(Float, default=0.0)
+    hidden_gem_score = Column(Float, default=0.0)
+    tourist_level = Column(String, nullable=True)
+    avg_visit_minutes = Column(Integer, nullable=True)
+    # ADMIN-ENTERED, because nothing in the database implies them. Empty is
+    # honest; a guess would not be.
+    subcategory = Column(String, nullable=True)
+    price_level = Column(Integer, nullable=True)   # 0 free .. 3 expensive
     categories = relationship("Category", secondary=place_categories, backref="places")
     __table_args__ = (UniqueConstraint('latitude', 'longitude', name='_lat_lon_uc'),)
 
@@ -743,6 +759,93 @@ class PlaceRating(Base):
     place_id = Column(Integer, ForeignKey('places.id', ondelete="CASCADE"), index=True)
     rating = Column(Float, nullable=False)
     __table_args__ = (UniqueConstraint('user_email', 'place_id', name='_user_place_rating_uc'),)
+
+class GeneratedItinerary(Base):
+    """A plan the engine produced, recorded as a SKELETON rather than a blob.
+
+    The learning loop needs to know which places were proposed to whom and
+    what happened next. It has no use for the rendered plan -- that is
+    kilobytes of JSON whose only purpose is re-drawing a trip nobody saved,
+    and it is exactly what would fill the database. So there is deliberately
+    no plan_json column here; a trip the traveller SAVED already keeps its
+    full body in saved_itineraries.
+
+    `saved_itinerary_id` is what separates a kept trip from a discarded one.
+    Unsaved skeletons expire (retention.py); saved ones stay as long as the
+    trip does.
+    """
+    __tablename__ = "generated_itineraries"
+    id = Column(Integer, primary_key=True, index=True)
+    user_email = Column(String, index=True, nullable=True)
+    area_name = Column(String, nullable=True)
+    num_days = Column(Integer, default=0)
+    total_distance_km = Column(Float, default=0.0)
+    saved_itinerary_id = Column(Integer, nullable=True, index=True)
+    created_at = Column(String, index=True)
+
+
+class ItineraryItem(Base):
+    """One sightseeing stop inside a generated plan.
+
+    Only spots: travel legs, meals and the base bookends are not places
+    anybody chose, so they say nothing about taste. Rows are a handful of
+    integers, which is what makes keeping them affordable when the plan they
+    came from is not.
+    """
+    __tablename__ = "itinerary_items"
+    id = Column(Integer, primary_key=True, index=True)
+    generated_itinerary_id = Column(Integer, index=True)
+    day_index = Column(Integer, default=0)
+    position = Column(Integer, default=0)
+    place_id = Column(Integer, index=True)
+    planned_minutes = Column(Integer, default=0)
+
+
+class BehaviourEvent(Base):
+    """One thing a traveller did that says something about what they like.
+
+    ONE append-only stream for every signal, rather than a table per signal.
+    That is what lets a new signal -- removing a place, skipping one, editing
+    a plan, booking, navigating, an explicit like or dislike -- arrive as a
+    new `event_type` value rather than as a schema change and a new code path.
+
+    `weight` is how much this event is allowed to teach (see preferences.py).
+    A saved itinerary is the strong positive. A plan that was merely generated
+    is recorded at weight 0: worth having, so save rate stays measurable, but
+    it teaches nothing, because not saving is not the same as rejecting -- the
+    traveller may simply have meant to come back to it.
+
+    Rows are small and expire (see retention.py); the profile they feed is
+    permanent, so nothing the learning system needs is lost when they go.
+    """
+    __tablename__ = "behaviour_events"
+    id = Column(Integer, primary_key=True, index=True)
+    user_email = Column(String, index=True)
+    event_type = Column(String, index=True)
+    place_id = Column(Integer, nullable=True, index=True)
+    itinerary_id = Column(Integer, nullable=True, index=True)
+    weight = Column(Float, default=0.0)
+    # What this event says, as {dimension: 0..1} — see
+    # preferences.dimensions_from_itinerary.
+    dimensions_json = Column(String, nullable=True)
+    created_at = Column(String, index=True)
+
+
+class UserPreferenceProfile(Base):
+    """The distilled version of everything above: one row per traveller.
+
+    A cache of the event stream, never a second source of truth -- it can
+    always be rebuilt with preferences.profile_from_events. That is what makes
+    the raw events safe to expire: this is what the ranker actually reads, and
+    it is tiny and permanent.
+    """
+    __tablename__ = "user_preference_profiles"
+    id = Column(Integer, primary_key=True, index=True)
+    user_email = Column(String, unique=True, index=True)
+    scores_json = Column(String, nullable=True)
+    events_seen = Column(Integer, default=0)
+    updated_at = Column(String, nullable=True)
+
 
 class SavedItinerary(Base):
     __tablename__ = "saved_itineraries"
@@ -831,6 +934,16 @@ with engine.connect() as _conn:
         for _tpref in ("pref_interests", "pref_dietary"):
             if _tpref not in _ucols:
                 _conn.execute(text(f"ALTER TABLE users ADD COLUMN {_tpref} VARCHAR"))
+        # Travel attributes on places (derived + admin-entered).
+        _pcols2 = [r[1] for r in _conn.execute(text("PRAGMA table_info(places)"))]
+        for _col, _type in (("popularity_score", "FLOAT"),
+                            ("hidden_gem_score", "FLOAT"),
+                            ("tourist_level", "VARCHAR"),
+                            ("avg_visit_minutes", "INTEGER"),
+                            ("subcategory", "VARCHAR"),
+                            ("price_level", "INTEGER")):
+            if _col not in _pcols2:
+                _conn.execute(text(f"ALTER TABLE places ADD COLUMN {_col} {_type}"))
     _conn.commit()
 
 class AccessGuardMiddleware(BaseHTTPMiddleware):
@@ -2770,6 +2883,207 @@ def update_notification_prefs(email: str, data: NotificationPrefsSchema,
     db.refresh(user)
     return _prefs_payload(user)
 
+def record_generated_itinerary(db: Session, email: str | None, *,
+                              area_name: str | None, plan) -> "GeneratedItinerary | None":
+    """Record that this plan was produced, and which places were in it.
+
+    Returns the row, or None when there was nothing worth recording -- a
+    malformed plan, or an area with no spots in it, which produced no
+    itinerary to learn from.
+
+    Best effort, like every other part of the learning layer: a plan is
+    returned to the traveller whether or not we managed to write this down.
+    """
+    try:
+        if not isinstance(plan, dict):
+            return None
+        days = plan.get("days")
+        if not isinstance(days, list) or not days:
+            return None
+
+        stops: list[tuple[int, int, int, int]] = []
+        for ordinal, day in enumerate(days):
+            if not isinstance(day, dict):
+                continue
+            day_index = day.get("day_index")
+            if not isinstance(day_index, int):
+                # enumerate, not days.index: index() matches by EQUALITY, so
+                # two structurally identical days (two empty ones, say) would
+                # both record under the first one's position.
+                day_index = ordinal
+            position = 0
+            for leg in (day.get("legs") or []):
+                if not isinstance(leg, dict):
+                    continue
+                if (leg.get("kind") or leg.get("type")) != "spot":
+                    continue
+                place_id = leg.get("place_id")
+                if not isinstance(place_id, int):
+                    continue
+                stops.append((day_index, position, place_id,
+                              int(leg.get("duration_minutes") or 0)))
+                position += 1
+
+        if not stops:
+            return None
+
+        summary = plan.get("summary") if isinstance(plan.get("summary"), dict) else {}
+        record = GeneratedItinerary(
+            user_email=email,
+            area_name=area_name,
+            num_days=len(days),
+            total_distance_km=float(summary.get("total_distance_km") or 0),
+            created_at=datetime.now().isoformat(),
+        )
+        db.add(record)
+        db.commit()
+        db.refresh(record)
+
+        for day_index, position, place_id, minutes in stops:
+            db.add(ItineraryItem(
+                generated_itinerary_id=record.id, day_index=day_index,
+                position=position, place_id=place_id, planned_minutes=minutes))
+        db.commit()
+        return record
+    except Exception as exc:  # noqa: BLE001 -- never fail a plan for this
+        db.rollback()
+        print(f"[behaviour] generated itinerary not recorded: {exc}")
+        return None
+
+
+def _itinerary_dimensions(db: Session, payload, plan) -> dict:
+    """What a saved trip says about the traveller, read off the plan itself.
+
+    Categories and rating counts come from the places table rather than the
+    plan JSON, because the plan carries neither -- and because the places
+    table is the factual source of truth about a place, which is exactly the
+    separation this design rests on.
+    """
+    try:
+        plan = plan if isinstance(plan, dict) else {}
+        days = plan.get("days") if isinstance(plan.get("days"), list) else []
+        place_ids = [
+            leg.get("place_id")
+            for day in days if isinstance(day, dict)
+            for leg in (day.get("legs") or []) if isinstance(leg, dict)
+            if (leg.get("kind") or leg.get("type")) == "spot" and leg.get("place_id")
+        ]
+        rows = (db.query(Place).filter(Place.id.in_(place_ids)).all()
+                if place_ids else [])
+        summary = plan.get("summary") if isinstance(plan.get("summary"), dict) else {}
+        payload = payload if isinstance(payload, dict) else {}
+        return preferences.dimensions_from_itinerary(
+            category_names=[c.name for row in rows for c in row.categories],
+            rating_counts=[int(row.num_ratings or 0) for row in rows],
+            total_distance_km=float(summary.get("total_distance_km") or 0),
+            num_days=len(days),
+            includes_meals=bool(payload.get("include_meals", False)),
+        )
+    except Exception as exc:  # noqa: BLE001 -- a save must never fail for this
+        print(f"[behaviour] could not read dimensions from plan: {exc}")
+        return {}
+
+
+# ── Behaviour signals and the learned profile ────────────────────────────────
+def record_behaviour(db: Session, email: str | None, event_type: str,
+                     *, weight: float = 0.0, place_id: int | None = None,
+                     itinerary_id: int | None = None,
+                     dimensions: dict | None = None) -> None:
+    """Append one behaviour event, and fold it into the traveller's profile.
+
+    Best effort by design. Learning is a side effect of using the app, and a
+    failure to record must never be the reason a save, a rating or a visit
+    fails -- the traveller's actual action always wins.
+
+    A signed-out guest is skipped rather than recorded against a null user:
+    there is nobody to build a profile for, and a shared "anonymous" profile
+    would be worse than none.
+    """
+    if not email:
+        return
+    try:
+        db.add(BehaviourEvent(
+            user_email=email, event_type=event_type, weight=float(weight),
+            place_id=place_id, itinerary_id=itinerary_id,
+            dimensions_json=pyjson.dumps(dimensions or {}),
+            created_at=datetime.now().isoformat(),
+        ))
+        db.commit()
+        if weight > 0 and dimensions:
+            _fold_into_profile(db, email, dimensions, float(weight))
+    except Exception as exc:  # noqa: BLE001 -- never break the real action
+        db.rollback()
+        print(f"[behaviour] {event_type} for {email} not recorded: {exc}")
+
+
+def _fold_into_profile(db: Session, email: str, dimensions: dict, weight: float) -> None:
+    """Update the stored profile in place, rather than replaying history.
+
+    Replaying every event on every save would be correct but quadratic; the
+    profile is an EMA, so folding one observation in gives the same answer as
+    replaying up to it. `profile_from_events` remains the way to rebuild from
+    scratch when the raw stream is still there.
+    """
+    row = (db.query(UserPreferenceProfile)
+             .filter(UserPreferenceProfile.user_email == email).first())
+    current = preferences.PreferenceProfile(
+        scores=_loads_dict(row.scores_json) if row else {},
+        events_seen=(row.events_seen or 0) if row else 0,
+    )
+    updated = preferences.observe(current, dimensions, weight=weight)
+    if row is None:
+        row = UserPreferenceProfile(user_email=email)
+        db.add(row)
+    row.scores_json = pyjson.dumps(updated.scores)
+    row.events_seen = updated.events_seen
+    row.updated_at = datetime.now().isoformat()
+    db.commit()
+
+
+def _loads_dict(raw) -> dict:
+    if not raw:
+        return {}
+    try:
+        value = pyjson.loads(raw)
+    except (ValueError, TypeError):
+        return {}
+    return value if isinstance(value, dict) else {}
+
+
+def learned_profile(db: Session, email: str | None) -> preferences.PreferenceProfile:
+    """The traveller's learned profile, or an empty one for a guest."""
+    if not email:
+        return preferences.PreferenceProfile()
+    row = (db.query(UserPreferenceProfile)
+             .filter(UserPreferenceProfile.user_email == email).first())
+    if row is None:
+        return preferences.PreferenceProfile()
+    return preferences.PreferenceProfile(
+        scores=_loads_dict(row.scores_json), events_seen=row.events_seen or 0)
+
+
+@app.get("/api/app/user/{email}/preference-profile")
+def get_preference_profile(email: str, db: Session = Depends(get_db)):
+    """What the system has learned, in the traveller's own words.
+
+    Exposed because a personalisation layer that cannot be inspected is one
+    nobody can correct or trust -- and because the blend of learned and stated
+    is exactly what the ranker uses, so this is the honest answer to "why did
+    it suggest that".
+    """
+    user = db.query(User).filter(User.email == email).first()
+    if not user:
+        raise HTTPException(status_code=404, detail="User not found")
+    profile = learned_profile(db, email)
+    stated = set(_travel_prefs_payload(user)["interests"])
+    return {
+        "scores": profile.scores,
+        "events_seen": profile.events_seen,
+        "confidence": preferences.confidence(profile),
+        "effective": preferences.blend(profile, stated=stated),
+    }
+
+
 # ── Travel preferences ───────────────────────────────────────────────────────
 def _travel_prefs_payload(user: User):
     def parse(raw):
@@ -4261,6 +4575,28 @@ def purge_personal_data(db: Session, email: str) -> dict:
     _n("login_events", db.query(LoginEvent)
        .filter(LoginEvent.user_email == email)
        .delete(synchronize_session=False))
+    # The learning layer. Both are personal data -- what someone saved and
+    # what we concluded from it -- so both go with the account, and the
+    # profile especially: it is the one row that would otherwise outlive
+    # everything it was derived from.
+    _n("behaviour_events", db.query(BehaviourEvent)
+       .filter(BehaviourEvent.user_email == email)
+       .delete(synchronize_session=False))
+    _n("user_preference_profiles", db.query(UserPreferenceProfile)
+       .filter(UserPreferenceProfile.user_email == email)
+       .delete(synchronize_session=False))
+    # Children first: the item rows are found through their parent, so
+    # deleting the parent first would strand them with nothing pointing at
+    # them and nothing left to find them by.
+    _generated_ids = [row.id for row in db.query(GeneratedItinerary.id)
+                      .filter(GeneratedItinerary.user_email == email).all()]
+    if _generated_ids:
+        _n("itinerary_items", db.query(ItineraryItem)
+           .filter(ItineraryItem.generated_itinerary_id.in_(_generated_ids))
+           .delete(synchronize_session=False))
+    _n("generated_itineraries", db.query(GeneratedItinerary)
+       .filter(GeneratedItinerary.user_email == email)
+       .delete(synchronize_session=False))
     _n("login_codes", db.query(LoginCode)
        .filter(LoginCode.email == email)
        .delete(synchronize_session=False))
@@ -4496,15 +4832,80 @@ def _claim_maintenance_slot(db: Session) -> bool:
     db.commit()
     return True
 
+def recompute_place_signals(db: Session) -> int:
+    """Refresh every approved place's derived travel attributes.
+
+    Popularity is relative to the busiest place in the SAME area, because
+    fifty ratings is a landmark in a small town and a footnote in London, and
+    a trip only ever ranks places against others nearby. "Area" here is the
+    coarse lat/lon cell a place sits in -- good enough to separate cities from
+    each other without needing the polygon the planner uses.
+
+    Run from the daily sweep rather than on every save: these move slowly, and
+    recomputing a whole area because one person tapped a bookmark would be a
+    lot of writes for a number that barely changed.
+    """
+    places = db.query(Place).filter(Place.status == "approved").all()
+    if not places:
+        return 0
+
+    save_counts = dict(
+        db.query(SavedPlace.place_id, func.count(SavedPlace.id))
+          .group_by(SavedPlace.place_id).all())
+    visit_counts = dict(
+        db.query(PlaceVisit.place_id, func.count(PlaceVisit.id))
+          .group_by(PlaceVisit.place_id).all())
+
+    def engagement(place):
+        return (save_counts.get(place.id, 0) * 3
+                + visit_counts.get(place.id, 0) * 4
+                + (place.num_ratings or 0))
+
+    # Coarse ~0.5 degree cells: separates cities without pretending to be the
+    # planner's own area boundaries.
+    def cell(place):
+        return (round((place.latitude or 0) * 2), round((place.longitude or 0) * 2))
+
+    area_max: dict[tuple, float] = {}
+    for place in places:
+        key = cell(place)
+        area_max[key] = max(area_max.get(key, 0.0), float(engagement(place)))
+
+    updated = 0
+    for place in places:
+        popularity = place_signals.derive_popularity_score(
+            saves=save_counts.get(place.id, 0),
+            visits=visit_counts.get(place.id, 0),
+            num_ratings=place.num_ratings or 0,
+            area_max=area_max.get(cell(place), 0.0),
+        )
+        place.popularity_score = popularity
+        place.hidden_gem_score = place_signals.derive_hidden_gem_score(
+            rating=place.rating if place.num_ratings else None, popularity=popularity)
+        place.tourist_level = place_signals.derive_tourist_level(popularity)
+        category_default = next(
+            (c.default_spending_minutes for c in place.categories), None)
+        place.avg_visit_minutes = place_signals.derive_visit_minutes(
+            category_default=category_default, observed=[])
+        updated += 1
+    db.commit()
+    _invalidate_places_cache()
+    return updated
+
+
 def run_scheduled_maintenance(force: bool = False) -> dict:
     """The daily housekeeping: erase accounts past their restore window, and
-    expire diagnostics older than the retention period."""
+    apply every retention policy in retention.POLICIES."""
     db = SessionLocal()
     try:
         if not force and not _claim_maintenance_slot(db):
             return {"skipped": True}
         result = run_deletion_maintenance(db)
-        result["telemetry_expired"] = purge_old_telemetry(db)
+        # Everything with a retention window, in one declarative table --
+        # including telemetry, which retention.py now owns (at 30 days, not
+        # the 90 this used to keep). See retention.POLICIES.
+        result.update(run_retention(db))
+        result["place_signals"] = recompute_place_signals(db)
         if any(v for k, v in result.items() if k != "skipped"):
             print(f"[maintenance] {result}")
         return result
@@ -4701,6 +5102,15 @@ def save_user_place(email: str, place_id: int, db: Session = Depends(get_db)):
     db_saved = SavedPlace(user_email=email, place_id=place_id)
     db.add(db_saved)
     db.commit()
+    # Saving a spot card is a smaller, narrower "yes" than saving a whole
+    # trip -- it says something about this place, not about a kind of day --
+    # so it teaches at a fraction of the weight.
+    place = db.query(Place).filter(Place.id == place_id).first()
+    record_behaviour(
+        db, email, "place_saved",
+        weight=preferences.SAVED_PLACE_WEIGHT, place_id=place_id,
+        dimensions={c.name: 1.0 for c in (place.categories if place else [])},
+    )
     return {"status": "saved"}
 
 @app.delete("/api/app/users/{email}/saved-places/clear")
@@ -4739,7 +5149,9 @@ class TelemetryBatchSchema(BaseModel):
     events: List[TelemetryEventSchema] = []
 
 TELEMETRY_MAX_BATCH = 200
-TELEMETRY_RETENTION_DAYS = 90
+# Kept for the admin analytics copy that quotes it. The sweep itself is
+# retention.py's now, at its (shorter) window -- one number, one owner.
+from retention import TELEMETRY_RETENTION_DAYS  # noqa: E402
 
 def redact_telemetry_text(value: str) -> str:
     """Strip addresses out of a telemetry field, server-side.
@@ -5236,6 +5648,9 @@ def _plan_place_rows(db: Session, bbox) -> tuple[list[dict], list]:
             "categories": [c.name for c in p.categories],
             "rating": p.rating,
             "num_ratings": p.num_ratings,
+            # None until the maintenance sweep has run; scoring reads None as
+            # "no measurement", never as "unpopular".
+            "popularity": p.popularity_score,
             "is_paid": bool(p.is_paid),
             "status": p.status or "approved",
         }
@@ -5265,6 +5680,26 @@ def _plan_hours_by_place_id(db: Session, approved_places: list) -> dict[int, dic
             })
     return hours_by_place_id
 
+def _effective_preferences(db: Session, email: str | None) -> dict:
+    """The preference scores the ranker should use for this request.
+
+    Learned behaviour blended with stated interests -- see preferences.blend.
+    Best effort: a personalisation lookup that fails must produce a plain
+    plan, never a failed one.
+    """
+    if not email:
+        return {}
+    try:
+        user = db.query(User).filter(User.email == email).first()
+        if user is None:
+            return {}
+        stated = set(_travel_prefs_payload(user)["interests"])
+        return preferences.blend(learned_profile(db, email), stated=stated)
+    except Exception as exc:  # noqa: BLE001 -- never fail a plan for this
+        print(f"[behaviour] preference lookup failed for {email}: {exc}")
+        return {}
+
+
 @app.post("/api/app/itinerary/plan")
 def plan_itinerary(payload: dict, db: Session = Depends(get_db)):
     """New (v2) planner pipeline, exposed as a thin adapter over
@@ -5275,6 +5710,14 @@ def plan_itinerary(payload: dict, db: Session = Depends(get_db)):
         requirements = build_requirements(payload)
     except RequirementsError as e:
         raise HTTPException(status_code=400, detail=str(e))
+
+    # Personalisation: what this traveller has been saving, blended with what
+    # they stated on their profile. Empty for a guest, and empty is NEUTRAL --
+    # a traveller with no history ranks exactly as they did before any of this
+    # existed (see scoring._preference_fit_factor). The caller names itself in
+    # the payload rather than the path, so this route stays usable signed out.
+    requirements.preference_scores = _effective_preferences(
+        db, (payload.get("email") or "").strip() or None)
 
     south, north, west, east = requirements.area.bbox
     place_rows, approved_places = _plan_place_rows(db, requirements.area.bbox)
@@ -5313,7 +5756,26 @@ def plan_itinerary(payload: dict, db: Session = Depends(get_db)):
         is_inside=is_inside, travel_fn=_plan_travel_fn, venue_fn=venue_fn,
         weather_by_date=weather_by_date,
     )
-    return dataclasses.asdict(plan)
+    plan_dict = dataclasses.asdict(plan)
+
+    # Record what was proposed, and to whom. The plan is returned either way
+    # -- this is a side effect of planning, never a precondition for it.
+    email = (payload.get("email") or "").strip() or None
+    generated = record_generated_itinerary(
+        db, email, area_name=requirements.area.name, plan=plan_dict)
+    if generated is not None:
+        # Recorded at weight zero on purpose: a plan that has merely been
+        # GENERATED teaches nothing, because not saving it is not the same as
+        # rejecting it (see preferences.py). Kept anyway so the save rate
+        # stays measurable, and so the itinerary_id below has something to
+        # point at when the traveller does save it.
+        record_behaviour(
+            db, email, "itinerary_generated",
+            weight=preferences.UNSAVED_ITINERARY_WEIGHT,
+            itinerary_id=generated.id,
+        )
+        plan_dict["generated_itinerary_id"] = generated.id
+    return plan_dict
 
 # ── Itinerary history (max 10 per user) ──────────────────────────────────────
 MAX_ITINERARY_HISTORY = 10
@@ -5386,6 +5848,15 @@ def save_itinerary_history(email: str, data: ItinerarySaveSchema, evict_oldest: 
     db.add(rec)
     db.commit()
     db.refresh(rec)
+    # THE signal. Saving a trip is the clearest statement a traveller makes
+    # about the kind of trip they want, so it is the one the profile is built
+    # from. Best effort -- see record_behaviour.
+    record_behaviour(
+        db, email, "itinerary_saved",
+        weight=preferences.SAVED_ITINERARY_WEIGHT,
+        itinerary_id=rec.id,
+        dimensions=_itinerary_dimensions(db, data.payload, data.plan),
+    )
     return _serialize_saved_itinerary(rec, include_body=False)
 
 @app.put("/api/app/itineraries/{itinerary_id}/completed-days")
