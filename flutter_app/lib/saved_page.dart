@@ -2080,28 +2080,9 @@ class _SavedPageState extends State<SavedPage> {
                   // each lunch to the spot it follows, dinner to the day end.
                   // Free-time (spontaneous discovery) blocks come after the
                   // last visit, before the return leg.
-                  final mealsAfterSpot = <int, List<ItineraryLeg>>{};
-                  // A break is time spent AT the stop just visited -- a
-                  // coffee, a rest, sitting somewhere with a view -- so it
-                  // hangs off that spot the same way a meal does.
-                  final breaksAfterSpot = <int, List<ItineraryLeg>>{};
-                  ItineraryLeg? dinnerLeg;
-                  ItineraryLeg? freeLeg;
-                  int mealSpotIdx = -1;
-                  for (final l in currentDay.legs) {
-                    if (l.type == 'spot') mealSpotIdx++;
-                    if (l.type == 'free') freeLeg = l;
-                    if (l.type == 'break') {
-                      (breaksAfterSpot[mealSpotIdx] ??= []).add(l);
-                    }
-                    if (l.type == 'meal') {
-                      if (l.meal == 'dinner') {
-                        dinnerLeg = l;
-                      } else {
-                        (mealsAfterSpot[mealSpotIdx] ??= []).add(l);
-                      }
-                    }
-                  }
+                  final layout = layoutDayLegs(currentDay.legs);
+                  final dinnerLeg = layout.dinner;
+                  final freeLeg = layout.trailingFree;
 
                   final dayNum = currentDay.dayIndex;
                   // Same 0-based index, spoken the way a traveller counts.
@@ -2179,6 +2160,9 @@ class _SavedPageState extends State<SavedPage> {
                       ),
                       if (startStay != null)
                         _buildTimelineStayCard(startStay, true, totalDayMins),
+                      // Anything happening before the first stop -- on a day
+                      // with no stops at all, this is the whole day.
+                      ...layout.leading.map(_buildDayLegBadge),
                       // Leaving-base leg: travel method · distance · time,
                       // same as the full view's first connector.
                       if (spotLegs.isNotEmpty && travelLegs.isNotEmpty)
@@ -2208,10 +2192,8 @@ class _SavedPageState extends State<SavedPage> {
                               children: [
                                 _buildTimelineSpotCard(
                                     currentDay, spot, spotNumber, idx),
-                                ...(breaksAfterSpot[idx] ?? [])
-                                    .map(_buildBreakBadge),
-                                ...(mealsAfterSpot[idx] ?? [])
-                                    .map(_buildMealBadge),
+                                ...(layout.afterSpot[idx] ?? [])
+                                    .map(_buildDayLegBadge),
                                 if (travelToNext != null &&
                                     idx < spotLegs.length - 1)
                                   _buildTimelineTravelBadge(travelToNext),
@@ -2831,6 +2813,18 @@ class _SavedPageState extends State<SavedPage> {
         ],
       ),
     );
+  }
+
+  /// The right badge for a meal, a break or a block of free time.
+  Widget _buildDayLegBadge(ItineraryLeg leg) {
+    switch (leg.type) {
+      case 'meal':
+        return _buildMealBadge(leg);
+      case 'break':
+        return _buildBreakBadge(leg);
+      default:
+        return _buildFreeTimeBadge(leg);
+    }
   }
 
   /// A pause at the stop just visited -- a coffee, a rest, time to sit and
@@ -3767,6 +3761,77 @@ class _BufferChipState extends State<_BufferChip> {
       ),
     );
   }
+}
+
+/// Where each of a day's non-travel legs belongs on the timeline.
+///
+/// Meals, breaks and free time hang off the stop they follow. Anything before
+/// the FIRST stop has no stop to hang off, and used to land in a bucket keyed
+/// -1 that no render path ever visited -- so on a day with no stops at all
+/// (an area with no approved places yet) the plan showed "START FROM 9:00 am"
+/// and then nothing until an "Open time" block in the afternoon, with the
+/// morning's free time and the whole lunch silently dropped. `leading` is
+/// where those go.
+class DayLegLayout {
+  /// Before the first stop, in the order they happen.
+  final List<ItineraryLeg> leading;
+
+  /// Spot index -> the legs that follow it, in the order they happen. Order
+  /// matters: a break at a stop comes before the meal after it, and the
+  /// engine already emits them that way.
+  final Map<int, List<ItineraryLeg>> afterSpot;
+
+  /// The closing free block, and dinner, which both belong at the day's end
+  /// rather than against any one stop.
+  final ItineraryLeg? trailingFree;
+  final ItineraryLeg? dinner;
+
+  const DayLegLayout({
+    required this.leading,
+    required this.afterSpot,
+    this.trailingFree,
+    this.dinner,
+  });
+}
+
+DayLegLayout layoutDayLegs(List<ItineraryLeg> legs) {
+  final leading = <ItineraryLeg>[];
+  final afterSpot = <int, List<ItineraryLeg>>{};
+  ItineraryLeg? trailingFree;
+  ItineraryLeg? dinner;
+  var spotIndex = -1;
+
+  for (final leg in legs) {
+    if (leg.type == 'spot') {
+      spotIndex++;
+      continue;
+    }
+    // Travel and the base bookends are drawn by the timeline itself.
+    if (leg.type != 'meal' && leg.type != 'break' && leg.type != 'free') {
+      continue;
+    }
+    if (leg.type == 'meal' && leg.meal == 'dinner') {
+      dinner = leg;
+      continue;
+    }
+    if (leg.type == 'free' && spotIndex >= 0) {
+      // The last free block after a stop closes the day.
+      trailingFree = leg;
+      continue;
+    }
+    if (spotIndex < 0) {
+      leading.add(leg);
+    } else {
+      (afterSpot[spotIndex] ??= []).add(leg);
+    }
+  }
+
+  return DayLegLayout(
+    leading: leading,
+    afterSpot: afterSpot,
+    trailingFree: trailingFree,
+    dinner: dinner,
+  );
 }
 
 /// A visit length short enough to sit on a timeline card: "2h 15m", "45m".
