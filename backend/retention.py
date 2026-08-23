@@ -28,6 +28,7 @@ from __future__ import annotations
 
 from dataclasses import dataclass
 from datetime import datetime, timedelta
+from typing import Callable
 
 # --------------------------------------------------------------------------
 # Retention windows. Each is a judgement about how long the data is still
@@ -59,6 +60,13 @@ class RetentionPolicy:
     # Attribute on the model holding an ISO timestamp; rows older than
     # max_age_hours by this field are removed.
     age_field: str = "created_at"
+    # Optional: a row is only eligible when this returns True. Age alone is
+    # not always the whole rule -- a generated plan the traveller kept must
+    # survive however old it is.
+    eligible: "Callable[[object], bool] | None" = None
+    # Optional: called with (db, row) before the row goes, so a policy can
+    # take dependent rows with it rather than stranding them.
+    cascade: "Callable[[object, object], None] | None" = None
 
 
 POLICIES: list[RetentionPolicy] = [
@@ -97,6 +105,17 @@ POLICIES: list[RetentionPolicy] = [
              "permanent -- so expiring the stream loses no learning, only "
              "the ability to replay it. Six months is long enough to rebuild "
              "a profile from scratch if the aggregation ever needs changing."),
+    ),
+    RetentionPolicy(
+        name="generated_itineraries",
+        table="generated_itineraries",
+        max_age_hours=UNSAVED_PLAN_RETENTION_DAYS * 24,
+        eligible=lambda row: getattr(row, "saved_itinerary_id", None) is None,
+        cascade=lambda db, row: _delete_itinerary_items(db, row),
+        why=("Plans nobody saved. What they taught has already been folded "
+             "into the traveller's preference profile, which is permanent -- "
+             "so this loses no learning, only the ability to replay it. A "
+             "plan the traveller DID save is never swept, however old."),
     ),
     RetentionPolicy(
         name="audit_logs",
@@ -160,12 +179,31 @@ def _expire(db, model, policy: RetentionPolicy) -> int:
             # An age we cannot establish is not an age we may act on. Better a
             # stray row forever than deleting one on a guess.
             continue
-        if stamp < cutoff:
-            db.delete(row)
-            removed += 1
+        if stamp >= cutoff:
+            continue
+        if policy.eligible is not None and not policy.eligible(row):
+            # Old, but not disposable -- see the policy's own rule.
+            continue
+        if policy.cascade is not None:
+            policy.cascade(db, row)
+        db.delete(row)
+        removed += 1
     if removed:
         db.commit()
     return removed
+
+
+def _delete_itinerary_items(db, record) -> None:
+    """Take a generated plan's stops with it.
+
+    An item row is only reachable through its parent, so leaving them behind
+    would strand rows nothing points at and nothing can find again.
+    """
+    import main
+
+    db.query(main.ItineraryItem).filter(
+        main.ItineraryItem.generated_itinerary_id == record.id
+    ).delete(synchronize_session=False)
 
 
 def _parse(raw) -> datetime | None:

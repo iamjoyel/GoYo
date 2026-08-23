@@ -88,8 +88,8 @@ import math
 from datetime import date, timedelta
 from typing import Callable
 
-from . import (discovery, enrichment, expansion, filtering, repair, routing,
-               scheduling, scoring, validation)
+from . import (composer, discovery, enrichment, expansion, filtering, repair,
+               routing, scheduling, scoring, validation)
 from .types import Area, Candidate, Day, Plan, TripRequirements
 
 # Contract with the existing app -- itinerary/ may not import main.py, so
@@ -127,11 +127,16 @@ def plan_trip(
     travel_fn=None,
     venue_fn=None,
     weather_by_date: dict[str, object] | None = None,
+    composer_impl=None,
 ) -> Plan:
     """Run the full pipeline and return a `Plan`.
 
     See the module docstring for the stage order and for which composition
     choices belong to this function rather than to an earlier stage.
+
+    `composer_impl` decides which places land on which day (composer.py).
+    None means the deterministic one, which is the normal case and a
+    perfectly good answer -- not a degraded mode.
     """
     travel_fn = travel_fn or _default_travel_fn
     weather_by_date = weather_by_date or {}
@@ -177,12 +182,23 @@ def plan_trip(
                     repairs=repairs, summary=_summary(days, num_days))
 
     pace_limit = PACE_LIMITS.get(requirements.pace, _PACE_FALLBACK)
+    # One theme per day when a composer wrote them; all None otherwise. Never
+    # invented from coordinates -- a caption dressed up as insight is worse
+    # than no caption.
+    day_themes: list[str | None] = [None] * num_days
     if requirements.respect_order:
         day_buckets, order_unscheduled = _order_preserving_day_buckets(
             kept, requirements, pace_limit, num_days)
         unscheduled.extend(order_unscheduled)
     else:
-        day_buckets = _cluster_into_days(kept, num_days, pace_limit)
+        # The composition seam: who decides which places land on which day.
+        # Deterministic unless a model is configured, and deterministic again
+        # the moment one misbehaves -- see composer.py.
+        composed = (composer_impl or composer.DeterministicComposer(_cluster_into_days)
+                    ).compose(kept, requirements, num_days, pace_limit)
+        day_buckets = [day.candidates for day in composed.days]
+        day_themes = [day.theme for day in composed.days]
+        repairs.extend(composed.notes)
 
     # The single pool every day draws from and permanently removes from --
     # this, plus the reconciliation after each day's repair below, is what
@@ -263,6 +279,12 @@ def plan_trip(
         # build_day has no idea where it sits in a multi-day trip (see its
         # own docstring) -- this is the assembler it told callers to expect.
         day.day_index = day_index
+        theme = day_themes[day_index] if day_index < len(day_themes) else None
+        if theme:
+            # Surfaced through the day's own warnings channel rather than a
+            # new field, so an older client shows it as a note instead of
+            # ignoring a key it does not know.
+            day.warnings.insert(0, theme)
 
         violations = validation.validate_day(day, weekday, window, requirements, hours_lookup, pace_limit)
         hard_present = any(v["severity"] == "hard" for v in violations)

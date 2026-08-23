@@ -746,6 +746,47 @@ class PlaceRating(Base):
     rating = Column(Float, nullable=False)
     __table_args__ = (UniqueConstraint('user_email', 'place_id', name='_user_place_rating_uc'),)
 
+class GeneratedItinerary(Base):
+    """A plan the engine produced, recorded as a SKELETON rather than a blob.
+
+    The learning loop needs to know which places were proposed to whom and
+    what happened next. It has no use for the rendered plan -- that is
+    kilobytes of JSON whose only purpose is re-drawing a trip nobody saved,
+    and it is exactly what would fill the database. So there is deliberately
+    no plan_json column here; a trip the traveller SAVED already keeps its
+    full body in saved_itineraries.
+
+    `saved_itinerary_id` is what separates a kept trip from a discarded one.
+    Unsaved skeletons expire (retention.py); saved ones stay as long as the
+    trip does.
+    """
+    __tablename__ = "generated_itineraries"
+    id = Column(Integer, primary_key=True, index=True)
+    user_email = Column(String, index=True, nullable=True)
+    area_name = Column(String, nullable=True)
+    num_days = Column(Integer, default=0)
+    total_distance_km = Column(Float, default=0.0)
+    saved_itinerary_id = Column(Integer, nullable=True, index=True)
+    created_at = Column(String, index=True)
+
+
+class ItineraryItem(Base):
+    """One sightseeing stop inside a generated plan.
+
+    Only spots: travel legs, meals and the base bookends are not places
+    anybody chose, so they say nothing about taste. Rows are a handful of
+    integers, which is what makes keeping them affordable when the plan they
+    came from is not.
+    """
+    __tablename__ = "itinerary_items"
+    id = Column(Integer, primary_key=True, index=True)
+    generated_itinerary_id = Column(Integer, index=True)
+    day_index = Column(Integer, default=0)
+    position = Column(Integer, default=0)
+    place_id = Column(Integer, index=True)
+    planned_minutes = Column(Integer, default=0)
+
+
 class BehaviourEvent(Base):
     """One thing a traveller did that says something about what they like.
 
@@ -2818,6 +2859,71 @@ def update_notification_prefs(email: str, data: NotificationPrefsSchema,
     db.refresh(user)
     return _prefs_payload(user)
 
+def record_generated_itinerary(db: Session, email: str | None, *,
+                              area_name: str | None, plan) -> "GeneratedItinerary | None":
+    """Record that this plan was produced, and which places were in it.
+
+    Returns the row, or None when there was nothing worth recording -- a
+    malformed plan, or an area with no spots in it, which produced no
+    itinerary to learn from.
+
+    Best effort, like every other part of the learning layer: a plan is
+    returned to the traveller whether or not we managed to write this down.
+    """
+    try:
+        if not isinstance(plan, dict):
+            return None
+        days = plan.get("days")
+        if not isinstance(days, list) or not days:
+            return None
+
+        stops: list[tuple[int, int, int, int]] = []
+        for day in days:
+            if not isinstance(day, dict):
+                continue
+            day_index = day.get("day_index")
+            if not isinstance(day_index, int):
+                day_index = days.index(day)
+            position = 0
+            for leg in (day.get("legs") or []):
+                if not isinstance(leg, dict):
+                    continue
+                if (leg.get("kind") or leg.get("type")) != "spot":
+                    continue
+                place_id = leg.get("place_id")
+                if not isinstance(place_id, int):
+                    continue
+                stops.append((day_index, position, place_id,
+                              int(leg.get("duration_minutes") or 0)))
+                position += 1
+
+        if not stops:
+            return None
+
+        summary = plan.get("summary") if isinstance(plan.get("summary"), dict) else {}
+        record = GeneratedItinerary(
+            user_email=email,
+            area_name=area_name,
+            num_days=len(days),
+            total_distance_km=float(summary.get("total_distance_km") or 0),
+            created_at=datetime.now().isoformat(),
+        )
+        db.add(record)
+        db.commit()
+        db.refresh(record)
+
+        for day_index, position, place_id, minutes in stops:
+            db.add(ItineraryItem(
+                generated_itinerary_id=record.id, day_index=day_index,
+                position=position, place_id=place_id, planned_minutes=minutes))
+        db.commit()
+        return record
+    except Exception as exc:  # noqa: BLE001 -- never fail a plan for this
+        db.rollback()
+        print(f"[behaviour] generated itinerary not recorded: {exc}")
+        return None
+
+
 def _itinerary_dimensions(db: Session, payload, plan) -> dict:
     """What a saved trip says about the traveller, read off the plan itself.
 
@@ -4452,6 +4558,18 @@ def purge_personal_data(db: Session, email: str) -> dict:
     _n("user_preference_profiles", db.query(UserPreferenceProfile)
        .filter(UserPreferenceProfile.user_email == email)
        .delete(synchronize_session=False))
+    # Children first: the item rows are found through their parent, so
+    # deleting the parent first would strand them with nothing pointing at
+    # them and nothing left to find them by.
+    _generated_ids = [row.id for row in db.query(GeneratedItinerary.id)
+                      .filter(GeneratedItinerary.user_email == email).all()]
+    if _generated_ids:
+        _n("itinerary_items", db.query(ItineraryItem)
+           .filter(ItineraryItem.generated_itinerary_id.in_(_generated_ids))
+           .delete(synchronize_session=False))
+    _n("generated_itineraries", db.query(GeneratedItinerary)
+       .filter(GeneratedItinerary.user_email == email)
+       .delete(synchronize_session=False))
     _n("login_codes", db.query(LoginCode)
        .filter(LoginCode.email == email)
        .delete(synchronize_session=False))
@@ -5546,7 +5664,26 @@ def plan_itinerary(payload: dict, db: Session = Depends(get_db)):
         is_inside=is_inside, travel_fn=_plan_travel_fn, venue_fn=venue_fn,
         weather_by_date=weather_by_date,
     )
-    return dataclasses.asdict(plan)
+    plan_dict = dataclasses.asdict(plan)
+
+    # Record what was proposed, and to whom. The plan is returned either way
+    # -- this is a side effect of planning, never a precondition for it.
+    email = (payload.get("email") or "").strip() or None
+    generated = record_generated_itinerary(
+        db, email, area_name=requirements.area.name, plan=plan_dict)
+    if generated is not None:
+        # Recorded at weight zero on purpose: a plan that has merely been
+        # GENERATED teaches nothing, because not saving it is not the same as
+        # rejecting it (see preferences.py). Kept anyway so the save rate
+        # stays measurable, and so the itinerary_id below has something to
+        # point at when the traveller does save it.
+        record_behaviour(
+            db, email, "itinerary_generated",
+            weight=preferences.UNSAVED_ITINERARY_WEIGHT,
+            itinerary_id=generated.id,
+        )
+        plan_dict["generated_itinerary_id"] = generated.id
+    return plan_dict
 
 # ── Itinerary history (max 10 per user) ──────────────────────────────────────
 MAX_ITINERARY_HISTORY = 10

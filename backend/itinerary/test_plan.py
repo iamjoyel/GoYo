@@ -45,6 +45,8 @@ from __future__ import annotations
 from datetime import date
 
 # This import is the RED failure: itinerary/plan.py does not exist yet.
+from itinerary import composer
+from itinerary.plan import _cluster_into_days
 from itinerary.plan import PACE_LIMITS, plan_trip
 from itinerary.hours import build_weekly_hours
 from itinerary.types import Area, TripRequirements
@@ -924,3 +926,71 @@ def test_every_scheduled_spot_carries_the_reasons_it_was_chosen_for():
             "the timeline has nothing to explain the choice with"
         )
         assert all(isinstance(r, str) and r.strip() for r in leg.reasons)
+
+
+# --------------------------------------------------------------------------
+# the composition seam
+# --------------------------------------------------------------------------
+
+def test_the_planner_uses_the_deterministic_composer_when_given_none():
+    """The AI is optional. With nothing configured the planner must behave
+    exactly as it did before the seam existed."""
+    requirements = TripRequirements(
+        area=_wide_area(), start_date="2026-07-06", end_date="2026-07-07",
+        day_windows=[("09:00", "18:00")] * 2,
+        start_location={"name": "Hotel", "lat": 0.0, "lon": 0.0},
+        pace="relaxed", travel_mode="driving", include_meals=False,
+        free_time_ratio=0.0,
+    )
+    rows = [_place_row(i, f"P{i}", 0.001 * i, 0.0, ["cafe"]) for i in range(1, 5)]
+    hours = {i: _always_open() for i in range(1, 5)}
+
+    default = plan_trip(requirements, rows, hours, {"cafe": 45},
+                        travel_fn=_fake_travel_fn)
+    explicit = plan_trip(requirements, rows, hours, {"cafe": 45},
+                         travel_fn=_fake_travel_fn,
+                         composer_impl=composer.DeterministicComposer(
+                             _cluster_into_days))
+
+    def spots(plan):
+        return [[leg.place_id for leg in day.legs if leg.kind == "spot"]
+                for day in plan.days]
+
+    assert spots(default) == spots(explicit)
+
+
+def test_a_composer_decides_the_days_but_never_the_clock():
+    """The whole point of the seam: composition is delegated, timing is not.
+    A composer that puts one place on each day still gets a schedule with real
+    arrival times, buffers and a way home."""
+    class _OnePerDay:
+        def compose(self, candidates, requirements, num_days, pace_limit):
+            days = [composer.ComposedDay(candidates=[c], theme=f"Day about {c.name}")
+                    for c in candidates[:num_days]]
+            while len(days) < num_days:
+                days.append(composer.ComposedDay())
+            return composer.ComposedPlan(days=days)
+
+    requirements = TripRequirements(
+        area=_wide_area(), start_date="2026-07-06", end_date="2026-07-07",
+        day_windows=[("09:00", "18:00")] * 2,
+        start_location={"name": "Hotel", "lat": 0.0, "lon": 0.0},
+        end_location={"name": "Hotel", "lat": 0.0, "lon": 0.0},
+        pace="relaxed", travel_mode="driving", include_meals=False,
+        free_time_ratio=0.0,
+    )
+    rows = [_place_row(1, "A", 0.01, 0.0, ["cafe"]),
+            _place_row(2, "B", 0.02, 0.0, ["cafe"])]
+    hours = {1: _always_open(), 2: _always_open()}
+
+    plan = plan_trip(requirements, rows, hours, {"cafe": 45},
+                     travel_fn=_fake_travel_fn, composer_impl=_OnePerDay())
+
+    assert [[leg.place_id for leg in day.legs if leg.kind == "spot"]
+            for day in plan.days] == [[1], [2]]
+    # ...and the engine still did its own job on top
+    for day in plan.days:
+        assert any(leg.kind == "travel" for leg in day.legs)
+        assert all(leg.arrival_hhmm <= leg.departure_hhmm for leg in day.legs)
+    # the theme the composer wrote reaches the traveller
+    assert any("Day about" in w for w in plan.days[0].warnings)
