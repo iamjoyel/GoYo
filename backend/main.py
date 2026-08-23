@@ -7,6 +7,7 @@ from starlette.middleware.base import BaseHTTPMiddleware
 import re
 from pydantic import BaseModel, model_validator
 import key_service
+import preferences
 from retention import run_retention
 import dataclasses
 from itinerary.plan import plan_trip
@@ -744,6 +745,52 @@ class PlaceRating(Base):
     place_id = Column(Integer, ForeignKey('places.id', ondelete="CASCADE"), index=True)
     rating = Column(Float, nullable=False)
     __table_args__ = (UniqueConstraint('user_email', 'place_id', name='_user_place_rating_uc'),)
+
+class BehaviourEvent(Base):
+    """One thing a traveller did that says something about what they like.
+
+    ONE append-only stream for every signal, rather than a table per signal.
+    That is what lets a new signal -- removing a place, skipping one, editing
+    a plan, booking, navigating, an explicit like or dislike -- arrive as a
+    new `event_type` value rather than as a schema change and a new code path.
+
+    `weight` is how much this event is allowed to teach (see preferences.py).
+    A saved itinerary is the strong positive. A plan that was merely generated
+    is recorded at weight 0: worth having, so save rate stays measurable, but
+    it teaches nothing, because not saving is not the same as rejecting -- the
+    traveller may simply have meant to come back to it.
+
+    Rows are small and expire (see retention.py); the profile they feed is
+    permanent, so nothing the learning system needs is lost when they go.
+    """
+    __tablename__ = "behaviour_events"
+    id = Column(Integer, primary_key=True, index=True)
+    user_email = Column(String, index=True)
+    event_type = Column(String, index=True)
+    place_id = Column(Integer, nullable=True, index=True)
+    itinerary_id = Column(Integer, nullable=True, index=True)
+    weight = Column(Float, default=0.0)
+    # What this event says, as {dimension: 0..1} — see
+    # preferences.dimensions_from_itinerary.
+    dimensions_json = Column(String, nullable=True)
+    created_at = Column(String, index=True)
+
+
+class UserPreferenceProfile(Base):
+    """The distilled version of everything above: one row per traveller.
+
+    A cache of the event stream, never a second source of truth -- it can
+    always be rebuilt with preferences.profile_from_events. That is what makes
+    the raw events safe to expire: this is what the ranker actually reads, and
+    it is tiny and permanent.
+    """
+    __tablename__ = "user_preference_profiles"
+    id = Column(Integer, primary_key=True, index=True)
+    user_email = Column(String, unique=True, index=True)
+    scores_json = Column(String, nullable=True)
+    events_seen = Column(Integer, default=0)
+    updated_at = Column(String, nullable=True)
+
 
 class SavedItinerary(Base):
     __tablename__ = "saved_itineraries"
@@ -2771,6 +2818,139 @@ def update_notification_prefs(email: str, data: NotificationPrefsSchema,
     db.refresh(user)
     return _prefs_payload(user)
 
+def _itinerary_dimensions(db: Session, payload, plan) -> dict:
+    """What a saved trip says about the traveller, read off the plan itself.
+
+    Categories and rating counts come from the places table rather than the
+    plan JSON, because the plan carries neither -- and because the places
+    table is the factual source of truth about a place, which is exactly the
+    separation this design rests on.
+    """
+    try:
+        plan = plan if isinstance(plan, dict) else {}
+        days = plan.get("days") if isinstance(plan.get("days"), list) else []
+        place_ids = [
+            leg.get("place_id")
+            for day in days if isinstance(day, dict)
+            for leg in (day.get("legs") or []) if isinstance(leg, dict)
+            if (leg.get("kind") or leg.get("type")) == "spot" and leg.get("place_id")
+        ]
+        rows = (db.query(Place).filter(Place.id.in_(place_ids)).all()
+                if place_ids else [])
+        summary = plan.get("summary") if isinstance(plan.get("summary"), dict) else {}
+        payload = payload if isinstance(payload, dict) else {}
+        return preferences.dimensions_from_itinerary(
+            category_names=[c.name for row in rows for c in row.categories],
+            rating_counts=[int(row.num_ratings or 0) for row in rows],
+            total_distance_km=float(summary.get("total_distance_km") or 0),
+            num_days=len(days),
+            includes_meals=bool(payload.get("include_meals", False)),
+        )
+    except Exception as exc:  # noqa: BLE001 -- a save must never fail for this
+        print(f"[behaviour] could not read dimensions from plan: {exc}")
+        return {}
+
+
+# ── Behaviour signals and the learned profile ────────────────────────────────
+def record_behaviour(db: Session, email: str | None, event_type: str,
+                     *, weight: float = 0.0, place_id: int | None = None,
+                     itinerary_id: int | None = None,
+                     dimensions: dict | None = None) -> None:
+    """Append one behaviour event, and fold it into the traveller's profile.
+
+    Best effort by design. Learning is a side effect of using the app, and a
+    failure to record must never be the reason a save, a rating or a visit
+    fails -- the traveller's actual action always wins.
+
+    A signed-out guest is skipped rather than recorded against a null user:
+    there is nobody to build a profile for, and a shared "anonymous" profile
+    would be worse than none.
+    """
+    if not email:
+        return
+    try:
+        db.add(BehaviourEvent(
+            user_email=email, event_type=event_type, weight=float(weight),
+            place_id=place_id, itinerary_id=itinerary_id,
+            dimensions_json=pyjson.dumps(dimensions or {}),
+            created_at=datetime.now().isoformat(),
+        ))
+        db.commit()
+        if weight > 0 and dimensions:
+            _fold_into_profile(db, email, dimensions, float(weight))
+    except Exception as exc:  # noqa: BLE001 -- never break the real action
+        db.rollback()
+        print(f"[behaviour] {event_type} for {email} not recorded: {exc}")
+
+
+def _fold_into_profile(db: Session, email: str, dimensions: dict, weight: float) -> None:
+    """Update the stored profile in place, rather than replaying history.
+
+    Replaying every event on every save would be correct but quadratic; the
+    profile is an EMA, so folding one observation in gives the same answer as
+    replaying up to it. `profile_from_events` remains the way to rebuild from
+    scratch when the raw stream is still there.
+    """
+    row = (db.query(UserPreferenceProfile)
+             .filter(UserPreferenceProfile.user_email == email).first())
+    current = preferences.PreferenceProfile(
+        scores=_loads_dict(row.scores_json) if row else {},
+        events_seen=(row.events_seen or 0) if row else 0,
+    )
+    updated = preferences.observe(current, dimensions, weight=weight)
+    if row is None:
+        row = UserPreferenceProfile(user_email=email)
+        db.add(row)
+    row.scores_json = pyjson.dumps(updated.scores)
+    row.events_seen = updated.events_seen
+    row.updated_at = datetime.now().isoformat()
+    db.commit()
+
+
+def _loads_dict(raw) -> dict:
+    if not raw:
+        return {}
+    try:
+        value = pyjson.loads(raw)
+    except (ValueError, TypeError):
+        return {}
+    return value if isinstance(value, dict) else {}
+
+
+def learned_profile(db: Session, email: str | None) -> preferences.PreferenceProfile:
+    """The traveller's learned profile, or an empty one for a guest."""
+    if not email:
+        return preferences.PreferenceProfile()
+    row = (db.query(UserPreferenceProfile)
+             .filter(UserPreferenceProfile.user_email == email).first())
+    if row is None:
+        return preferences.PreferenceProfile()
+    return preferences.PreferenceProfile(
+        scores=_loads_dict(row.scores_json), events_seen=row.events_seen or 0)
+
+
+@app.get("/api/app/user/{email}/preference-profile")
+def get_preference_profile(email: str, db: Session = Depends(get_db)):
+    """What the system has learned, in the traveller's own words.
+
+    Exposed because a personalisation layer that cannot be inspected is one
+    nobody can correct or trust -- and because the blend of learned and stated
+    is exactly what the ranker uses, so this is the honest answer to "why did
+    it suggest that".
+    """
+    user = db.query(User).filter(User.email == email).first()
+    if not user:
+        raise HTTPException(status_code=404, detail="User not found")
+    profile = learned_profile(db, email)
+    stated = set(_travel_prefs_payload(user)["interests"])
+    return {
+        "scores": profile.scores,
+        "events_seen": profile.events_seen,
+        "confidence": preferences.confidence(profile),
+        "effective": preferences.blend(profile, stated=stated),
+    }
+
+
 # ── Travel preferences ───────────────────────────────────────────────────────
 def _travel_prefs_payload(user: User):
     def parse(raw):
@@ -4262,6 +4442,16 @@ def purge_personal_data(db: Session, email: str) -> dict:
     _n("login_events", db.query(LoginEvent)
        .filter(LoginEvent.user_email == email)
        .delete(synchronize_session=False))
+    # The learning layer. Both are personal data -- what someone saved and
+    # what we concluded from it -- so both go with the account, and the
+    # profile especially: it is the one row that would otherwise outlive
+    # everything it was derived from.
+    _n("behaviour_events", db.query(BehaviourEvent)
+       .filter(BehaviourEvent.user_email == email)
+       .delete(synchronize_session=False))
+    _n("user_preference_profiles", db.query(UserPreferenceProfile)
+       .filter(UserPreferenceProfile.user_email == email)
+       .delete(synchronize_session=False))
     _n("login_codes", db.query(LoginCode)
        .filter(LoginCode.email == email)
        .delete(synchronize_session=False))
@@ -4705,6 +4895,15 @@ def save_user_place(email: str, place_id: int, db: Session = Depends(get_db)):
     db_saved = SavedPlace(user_email=email, place_id=place_id)
     db.add(db_saved)
     db.commit()
+    # Saving a spot card is a smaller, narrower "yes" than saving a whole
+    # trip -- it says something about this place, not about a kind of day --
+    # so it teaches at a fraction of the weight.
+    place = db.query(Place).filter(Place.id == place_id).first()
+    record_behaviour(
+        db, email, "place_saved",
+        weight=preferences.SAVED_PLACE_WEIGHT, place_id=place_id,
+        dimensions={c.name: 1.0 for c in (place.categories if place else [])},
+    )
     return {"status": "saved"}
 
 @app.delete("/api/app/users/{email}/saved-places/clear")
@@ -5271,6 +5470,26 @@ def _plan_hours_by_place_id(db: Session, approved_places: list) -> dict[int, dic
             })
     return hours_by_place_id
 
+def _effective_preferences(db: Session, email: str | None) -> dict:
+    """The preference scores the ranker should use for this request.
+
+    Learned behaviour blended with stated interests -- see preferences.blend.
+    Best effort: a personalisation lookup that fails must produce a plain
+    plan, never a failed one.
+    """
+    if not email:
+        return {}
+    try:
+        user = db.query(User).filter(User.email == email).first()
+        if user is None:
+            return {}
+        stated = set(_travel_prefs_payload(user)["interests"])
+        return preferences.blend(learned_profile(db, email), stated=stated)
+    except Exception as exc:  # noqa: BLE001 -- never fail a plan for this
+        print(f"[behaviour] preference lookup failed for {email}: {exc}")
+        return {}
+
+
 @app.post("/api/app/itinerary/plan")
 def plan_itinerary(payload: dict, db: Session = Depends(get_db)):
     """New (v2) planner pipeline, exposed as a thin adapter over
@@ -5281,6 +5500,14 @@ def plan_itinerary(payload: dict, db: Session = Depends(get_db)):
         requirements = build_requirements(payload)
     except RequirementsError as e:
         raise HTTPException(status_code=400, detail=str(e))
+
+    # Personalisation: what this traveller has been saving, blended with what
+    # they stated on their profile. Empty for a guest, and empty is NEUTRAL --
+    # a traveller with no history ranks exactly as they did before any of this
+    # existed (see scoring._preference_fit_factor). The caller names itself in
+    # the payload rather than the path, so this route stays usable signed out.
+    requirements.preference_scores = _effective_preferences(
+        db, (payload.get("email") or "").strip() or None)
 
     south, north, west, east = requirements.area.bbox
     place_rows, approved_places = _plan_place_rows(db, requirements.area.bbox)
@@ -5392,6 +5619,15 @@ def save_itinerary_history(email: str, data: ItinerarySaveSchema, evict_oldest: 
     db.add(rec)
     db.commit()
     db.refresh(rec)
+    # THE signal. Saving a trip is the clearest statement a traveller makes
+    # about the kind of trip they want, so it is the one the profile is built
+    # from. Best effort -- see record_behaviour.
+    record_behaviour(
+        db, email, "itinerary_saved",
+        weight=preferences.SAVED_ITINERARY_WEIGHT,
+        itinerary_id=rec.id,
+        dimensions=_itinerary_dimensions(db, data.payload, data.plan),
+    )
     return _serialize_saved_itinerary(rec, include_body=False)
 
 @app.put("/api/app/itineraries/{itinerary_id}/completed-days")

@@ -73,12 +73,16 @@ from .types import Candidate, ScoredCandidate, TripRequirements
 # not a normal preference to be traded off against the others.
 # --------------------------------------------------------------------------
 _WEIGHTS = {
-    "must_see": 0.25,
-    "interest": 0.18,
-    "quality": 0.15,
-    "hours_fit": 0.12,
-    "weather": 0.10,
-    "cost_fit": 0.08,
+    "must_see": 0.22,
+    "interest": 0.14,
+    # What the traveller has actually been SAVING, as opposed to what they
+    # ticked. Weighted below stated interests on purpose: this one is inferred,
+    # and an inference should not outrank a statement.
+    "preference_fit": 0.12,
+    "quality": 0.13,
+    "hours_fit": 0.11,
+    "weather": 0.09,
+    "cost_fit": 0.07,
     "proximity": 0.08,
     "uniqueness": 0.04,
 }
@@ -96,13 +100,17 @@ assert abs(sum(_WEIGHTS.values()) - 1.0) < 1e-9, "scoring weights must sum to 1.
 # behind it. A landmark eight hundred people rated at 4.4 should beat a place
 # with a perfect five from three.
 _QUICK_WEIGHTS = {
-    "must_see": 0.05,      # still honoured when a quick build does pin one
-    "interest": 0.05,      # ditto for a saved travel preference
-    "prominence": 0.30,
-    "quality": 0.15,
-    "hours_fit": 0.12,
-    "weather": 0.10,
-    "cost_fit": 0.08,
+    "must_see": 0.04,      # still honoured when a quick build does pin one
+    "interest": 0.04,      # ditto for a saved travel preference
+    "prominence": 0.22,
+    # The heaviest here of anywhere: quick build is the mode where the
+    # traveller has said nothing at all, so what they have been saving is the
+    # only thing that makes the trip theirs rather than generically good.
+    "preference_fit": 0.15,
+    "quality": 0.13,
+    "hours_fit": 0.11,
+    "weather": 0.09,
+    "cost_fit": 0.07,
     "proximity": 0.11,
     "uniqueness": 0.04,
 }
@@ -167,6 +175,7 @@ def score(candidate: Candidate, requirements: TripRequirements, context: ScoreCo
         ("must_see", lambda: _must_see_factor(candidate, requirements)),
         ("interest", lambda: _interest_factor(candidate, requirements)),
         ("prominence", lambda: _prominence_factor(candidate)),
+        ("preference_fit", lambda: _preference_fit_factor(candidate, requirements)),
         ("quality", lambda: _quality_factor(candidate)),
         ("hours_fit", lambda: _hours_fit_factor(candidate, context)),
         ("weather", lambda: _weather_factor(candidate, context)),
@@ -236,6 +245,39 @@ def _interest_factor(candidate: Candidate, requirements: TripRequirements) -> tu
 # --------------------------------------------------------------------------
 # quality
 # --------------------------------------------------------------------------
+
+def _preference_fit_factor(candidate: Candidate, requirements: TripRequirements) -> tuple[float, str | None]:
+    """How well this place matches what the traveller has actually been saving.
+
+    The profile is learned rather than stated (backend/preferences.py), so it
+    is read against the candidate's categories and averaged: a place in two
+    categories, one loved and one indifferent, lands between them rather than
+    inheriting the best of the two.
+
+    NEUTRAL is the answer for anything unknown -- a traveller with no history,
+    a place in no category, a category never seen before. That matters more
+    than it sounds: an empty profile must rank exactly as it did before any of
+    this existed, or every new traveller would quietly get a worse trip than
+    they used to.
+    """
+    scores = requirements.preference_scores
+    if not scores or not candidate.category_names:
+        return 0.5, None
+
+    known = [scores[name] for name in candidate.category_names if name in scores]
+    if not known:
+        return 0.5, None
+
+    factor = max(0.0, min(1.0, sum(known) / len(known)))
+    reason = None
+    if factor >= 0.7:
+        reason = "the kind of place you keep saving"
+    elif factor <= 0.3:
+        # Said plainly rather than hidden: it is still in the running, it just
+        # is not what this traveller tends to go for.
+        reason = "less like your usual trips"
+    return factor, reason
+
 
 def _prominence_factor(candidate: Candidate) -> tuple[float, str | None]:
     """How established a place is -- the standing behind it, not its average.

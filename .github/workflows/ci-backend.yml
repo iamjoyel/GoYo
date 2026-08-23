@@ -37,7 +37,7 @@ jobs:
         env:
           GOYO_DATABASE_URL: sqlite:///./_ci.db
           GOYO_SEED_SAMPLE: '0'
-        run: pytest test_connect_limits.py test_place_hours_api.py test_itinerary_plan_api.py test_travel_prefs.py test_retention.py itinerary/ -v
+        run: pytest test_connect_limits.py test_place_hours_api.py test_itinerary_plan_api.py test_travel_prefs.py test_retention.py test_preferences.py test_learning.py itinerary/ -v
 
       - name: Docker build
         run: docker build -t goyo-backend .

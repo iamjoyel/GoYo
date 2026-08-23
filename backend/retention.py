@@ -39,6 +39,7 @@ LOGIN_EVENT_RETENTION_DAYS = 90
 TELEMETRY_RETENTION_DAYS = 30
 AUDIT_LOG_RETENTION_DAYS = 365
 UNSAVED_PLAN_RETENTION_DAYS = 14
+BEHAVIOUR_EVENT_RETENTION_DAYS = 180
 LLM_REQUEST_RETENTION_DAYS = 30
 
 
@@ -86,6 +87,16 @@ POLICIES: list[RetentionPolicy] = [
         why=("Crash and performance samples. Useful while a release is live "
              "and worthless once it is superseded; nobody debugs against a "
              "month-old build."),
+    ),
+    RetentionPolicy(
+        name="behaviour_events",
+        table="behaviour_events",
+        max_age_hours=BEHAVIOUR_EVENT_RETENTION_DAYS * 24,
+        why=("The raw learning signal. Each event is folded into the "
+             "traveller's preference profile as it arrives, and THAT is "
+             "permanent -- so expiring the stream loses no learning, only "
+             "the ability to replay it. Six months is long enough to rebuild "
+             "a profile from scratch if the aggregation ever needs changing."),
     ),
     RetentionPolicy(
         name="audit_logs",

@@ -77,6 +77,11 @@ class TripRequirements:
     # one-tap build, where they have stated nothing -- which changes how the
     # candidates should be ranked (see scoring.py's quick-mode weights).
     mode: str = "guided"
+    # What this traveller has been saving, blended with what they stated:
+    # dimension -> 0..1 (see backend/preferences.py). Empty for a guest, and
+    # empty must mean NEUTRAL -- a traveller with no history has to rank
+    # exactly as they did before any of this existed.
+    preference_scores: dict[str, float] = field(default_factory=dict)
     # What to do with a day's leftover time. "expand" spends it on the
     # places already chosen -- longer visits, a break, a proper meal, then
     # flexible time -- and never adds a location to fill a gap. "add_places"

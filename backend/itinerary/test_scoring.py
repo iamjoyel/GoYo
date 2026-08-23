@@ -50,6 +50,8 @@ the weights get retuned:
 from __future__ import annotations
 
 # This import is the RED failure: itinerary/scoring.py does not exist yet.
+import pytest
+
 from itinerary.hours import build_weekly_hours
 from itinerary.scoring import ScoreContext, score
 from itinerary.types import Area, Candidate, TripRequirements
@@ -434,3 +436,66 @@ def test_quick_mode_does_not_change_a_guided_trip_that_stated_its_interests():
 
     assert (score(matching, guided, context).score
             > score(other, guided, context).score)
+
+
+# --------------------------------------------------------------------------
+# preference fit -- what the traveller has actually been saving
+# --------------------------------------------------------------------------
+
+def test_a_learned_taste_lifts_the_places_that_match_it():
+    """The loop only closes if the profile changes the plan. A traveller who
+    keeps saving museums should start seeing museums first."""
+    requirements = _requirements(
+        interests=[], must_see_ids=[],
+        preference_scores={"museum": 0.95, "beach": 0.05})
+    context = _context()
+
+    museum = _candidate(place_id=1, category_names=["museum"],
+                        rating=4.0, num_ratings=50)
+    beach = _candidate(place_id=2, category_names=["beach"],
+                       rating=4.0, num_ratings=50)
+
+    assert (score(museum, requirements, context).score
+            > score(beach, requirements, context).score)
+
+
+def test_a_traveller_with_no_history_is_ranked_exactly_as_before():
+    """An empty profile must be neutral, not a penalty -- otherwise every new
+    traveller gets a worse trip than they used to."""
+    blank = _requirements(interests=[], must_see_ids=[], preference_scores={})
+    context = _context()
+    a = _candidate(place_id=1, category_names=["museum"], rating=4.2, num_ratings=80)
+    b = _candidate(place_id=2, category_names=["beach"], rating=4.2, num_ratings=80)
+
+    assert (score(a, blank, context).score
+            == pytest.approx(score(b, blank, context).score))
+
+
+def test_a_place_in_no_known_category_is_not_punished_for_it():
+    requirements = _requirements(
+        interests=[], must_see_ids=[], preference_scores={"museum": 0.95})
+    context = _context()
+
+    uncategorised = _candidate(place_id=1, category_names=[],
+                               rating=4.0, num_ratings=50)
+    disliked = _candidate(place_id=2, category_names=["beach"],
+                          rating=4.0, num_ratings=50)
+    requirements_disliked = _requirements(
+        interests=[], must_see_ids=[],
+        preference_scores={"museum": 0.95, "beach": 0.05})
+
+    assert (score(uncategorised, requirements, context).score
+            > score(disliked, requirements_disliked, context).score)
+
+
+def test_a_strong_match_says_so_in_its_reasons():
+    """A personalised choice the traveller cannot see the reason for is
+    indistinguishable from a random one."""
+    requirements = _requirements(
+        interests=[], must_see_ids=[], preference_scores={"museum": 0.95})
+    scored = score(
+        _candidate(place_id=1, category_names=["museum"], rating=4.0, num_ratings=50),
+        requirements, _context())
+
+    assert any("you" in r.lower() or "your" in r.lower() for r in scored.reasons), \
+        scored.reasons
