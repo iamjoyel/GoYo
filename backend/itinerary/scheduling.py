@@ -113,8 +113,15 @@ def build_day(
     requirements: TripRequirements,
     travel_fn,
     venue_fn=None,
+    expansion=None,
 ) -> Day:
     """Build one day's timeline from an already-ordered stop list.
+
+    `expansion` is an optional expansion.ExpansionPlan saying how to spend
+    the day's leftover time -- longer visits, a break at a stop already on
+    the day, a longer meal, and a closing block of flexible time. It only
+    ever lengthens what is already here; it can no more add a place than
+    this function can, because it names places by the ids it was handed.
 
     `ordered` must already be in visiting order (routing.order_route's
     job). This function only adds clock times, buffers, meals and free
@@ -179,8 +186,12 @@ def build_day(
         # arrival + duration), not the other way around.
         travel_leg_start_min = cursor.time_min
         travel_leg_end_min = travel_leg_start_min + travel_minutes
+        visit_minutes = candidate.visit_minutes
+        if expansion is not None:
+            visit_minutes = expansion.visit_minutes.get(
+                candidate.place_id, visit_minutes)
         spot_arrival_min = travel_leg_end_min + total_buffer_minutes
-        spot_departure_min = spot_arrival_min + candidate.visit_minutes
+        spot_departure_min = spot_arrival_min + visit_minutes
 
         if spot_departure_min > window_end_min:
             # ordered is a ROUTE, not a bag of independent candidates --
@@ -197,6 +208,7 @@ def build_day(
             arrival_hhmm=_format_hhmm(travel_leg_start_min),
             departure_hhmm=_format_hhmm(travel_leg_end_min),
             duration_minutes=travel_minutes,
+            distance_km=travel_distance_km,
             note=f"{travel_distance_km:.1f} km by {requirements.travel_mode} (estimate)",
         ))
         cursor.legs.append(Leg(
@@ -207,21 +219,25 @@ def build_day(
             place_id=candidate.place_id,
             arrival_hhmm=_format_hhmm(spot_arrival_min),
             departure_hhmm=_format_hhmm(spot_departure_min),
-            duration_minutes=candidate.visit_minutes,
+            duration_minutes=visit_minutes,
             buffers=buffers,
         ))
         cursor.time_min = spot_departure_min
         cursor.lat, cursor.lon = candidate.lat, candidate.lon
 
-        _maybe_serve_meals(cursor, requirements, window_end_min, venue_fn)
+        _maybe_add_break(cursor, expansion, candidate, window_end_min)
+        _maybe_serve_meals(cursor, requirements, window_end_min, venue_fn,
+                           expansion=expansion)
 
     # Backstop: a meal that never got a natural trigger point during the
     # walk above (touring wrapped up before its threshold, or `ordered`
     # was empty) still gets slotted in before the day ends, rather than
     # silently never happening.
-    _ensure_remaining_meals(cursor, requirements, window_end_min, venue_fn)
+    _ensure_remaining_meals(cursor, requirements, window_end_min, venue_fn,
+                            expansion=expansion)
 
-    _maybe_add_free_time(cursor, requirements, window_start_min, window_end_min)
+    _maybe_add_free_time(cursor, requirements, window_start_min, window_end_min,
+                         expansion=expansion)
 
     if end_loc is not None:
         _add_closing_stay(cursor, end_loc, requirements, travel_fn)
@@ -305,7 +321,7 @@ def _queue_buffer_minutes(num_ratings: int) -> int:
 # meals
 # --------------------------------------------------------------------------
 
-def _maybe_serve_meals(cursor: _Cursor, requirements: TripRequirements, window_end_min: int, venue_fn) -> None:
+def _maybe_serve_meals(cursor: _Cursor, requirements: TripRequirements, window_end_min: int, venue_fn, expansion=None) -> None:
     """Opportunistic check, called at every point in the walk where the
     traveller's clock/position is known: insert a meal the moment the
     day's clock naturally crosses that meal's sensible start time, using
@@ -315,7 +331,7 @@ def _maybe_serve_meals(cursor: _Cursor, requirements: TripRequirements, window_e
         return
 
     if not cursor.lunch_done and cursor.time_min >= _LUNCH_START_MIN and cursor.time_min < window_end_min:
-        if not _insert_meal(cursor, "Lunch", venue_fn, window_end_min):
+        if not _insert_meal(cursor, "Lunch", venue_fn, window_end_min, expansion):
             cursor.skipped_meals.append("Lunch")
         cursor.lunch_done = True
 
@@ -328,12 +344,12 @@ def _maybe_serve_meals(cursor: _Cursor, requirements: TripRequirements, window_e
         and cursor.time_min >= _DINNER_START_MIN
         and cursor.time_min < window_end_min
     ):
-        if not _insert_meal(cursor, "Dinner", venue_fn, window_end_min):
+        if not _insert_meal(cursor, "Dinner", venue_fn, window_end_min, expansion):
             cursor.skipped_meals.append("Dinner")
         cursor.dinner_done = True
 
 
-def _ensure_remaining_meals(cursor: _Cursor, requirements: TripRequirements, window_end_min: int, venue_fn) -> None:
+def _ensure_remaining_meals(cursor: _Cursor, requirements: TripRequirements, window_end_min: int, venue_fn, expansion=None) -> None:
     """Backstop for a meal whose sensible window the walk never actually
     passed through -- e.g. touring wrapped up at 17:00 on a day that runs
     to 21:00 (dinner's 18:00 threshold was never reached mid-walk), or
@@ -347,19 +363,19 @@ def _ensure_remaining_meals(cursor: _Cursor, requirements: TripRequirements, win
     if not cursor.lunch_done and window_end_min > _LUNCH_START_MIN:
         cursor.time_min = max(cursor.time_min, _LUNCH_START_MIN)
         if cursor.time_min < window_end_min:
-            if not _insert_meal(cursor, "Lunch", venue_fn, window_end_min):
+            if not _insert_meal(cursor, "Lunch", venue_fn, window_end_min, expansion):
                 cursor.skipped_meals.append("Lunch")
             cursor.lunch_done = True
 
     if not cursor.dinner_done and window_end_min > _DINNER_START_MIN:
         cursor.time_min = max(cursor.time_min, _DINNER_START_MIN)
         if cursor.time_min < window_end_min:
-            if not _insert_meal(cursor, "Dinner", venue_fn, window_end_min):
+            if not _insert_meal(cursor, "Dinner", venue_fn, window_end_min, expansion):
                 cursor.skipped_meals.append("Dinner")
             cursor.dinner_done = True
 
 
-def _insert_meal(cursor: _Cursor, label: str, venue_fn, window_end_min: int) -> bool:
+def _insert_meal(cursor: _Cursor, label: str, venue_fn, window_end_min: int, expansion=None) -> bool:
     """Serve a meal at the cursor, or report that it would not fit.
 
     A meal used to be committed as a fixed block the moment its START fell
@@ -372,7 +388,11 @@ def _insert_meal(cursor: _Cursor, label: str, venue_fn, window_end_min: int) -> 
     available = window_end_min - cursor.time_min
     if available < _MIN_MEAL_MINUTES:
         return False
-    minutes = min(_MEAL_DURATION_MINUTES, available)
+    # A day with time going spare can afford a proper sit-down rather than
+    # the standard block (expansion.py's step 3) -- still never longer than
+    # what is actually left in the window.
+    bonus = getattr(expansion, "meal_bonus_minutes", 0) if expansion else 0
+    minutes = min(_MEAL_DURATION_MINUTES + max(0, bonus), available)
 
     venue = _nearest_named_venue(cursor.lat, cursor.lon, venue_fn)
     if venue is not None:
@@ -425,18 +445,64 @@ def _nearest_named_venue(lat: float, lon: float, venue_fn) -> dict | None:
 
 
 # --------------------------------------------------------------------------
+# breaks
+# --------------------------------------------------------------------------
+
+def _maybe_add_break(cursor: _Cursor, expansion, candidate, window_end_min: int) -> None:
+    """A coffee, a rest, or sitting somewhere with a view, taken AT the stop
+    just visited -- expansion.py's answer to a day with time going spare.
+
+    It borrows the stop's own coordinates rather than looking anywhere up:
+    a break is time spent where the traveller already is, never a detour to
+    somewhere new.
+    """
+    if expansion is None:
+        return
+    minutes = expansion.breaks.get(candidate.place_id, 0)
+    if minutes <= 0:
+        return
+    # Never run the day past its own end for a break -- unlike getting home,
+    # a rest is exactly the kind of thing that gives way.
+    minutes = min(minutes, window_end_min - cursor.time_min)
+    if minutes <= 0:
+        return
+
+    arrival_min = cursor.time_min
+    departure_min = arrival_min + minutes
+    cursor.legs.append(Leg(
+        kind="break",
+        name=f"Break at {candidate.name}",
+        lat=candidate.lat,
+        lon=candidate.lon,
+        arrival_hhmm=_format_hhmm(arrival_min),
+        departure_hhmm=_format_hhmm(departure_min),
+        duration_minutes=minutes,
+    ))
+    cursor.time_min = departure_min
+
+
+# --------------------------------------------------------------------------
 # free time
 # --------------------------------------------------------------------------
 
-def _maybe_add_free_time(cursor: _Cursor, requirements: TripRequirements, window_start_min: int, window_end_min: int) -> None:
+def _maybe_add_free_time(cursor: _Cursor, requirements: TripRequirements, window_start_min: int, window_end_min: int, expansion=None) -> None:
     """A single trailing 'free' leg reserving free_time_ratio of the whole
     window -- reserved, not packed to the last minute, and always at the
-    END rather than scattered through the day."""
-    if requirements.free_time_ratio <= 0:
+    END rather than scattered through the day.
+
+    When an expansion plan is in force its flex block wins: that figure is
+    whatever was left after longer visits, breaks and a proper meal had
+    taken what they reasonably could, which is a better answer than a flat
+    ratio of the window."""
+    flex_minutes = getattr(expansion, "flex_minutes", 0) if expansion else 0
+    if requirements.free_time_ratio <= 0 and flex_minutes <= 0:
         return
 
     window_span_min = window_end_min - window_start_min
-    free_minutes = int(round(window_span_min * requirements.free_time_ratio))
+    free_minutes = max(
+        flex_minutes,
+        int(round(window_span_min * requirements.free_time_ratio)),
+    )
     # Never claim more than what's actually left in the window -- a day
     # already full of stops/meals shrinks (or drops) the free block rather
     # than running the day past its own end.
@@ -483,6 +549,7 @@ def _add_closing_stay(cursor: _Cursor, end_loc: dict, requirements: TripRequirem
         arrival_hhmm=_format_hhmm(travel_leg_start_min),
         departure_hhmm=_format_hhmm(travel_leg_end_min),
         duration_minutes=travel_minutes,
+        distance_km=travel_distance_km,
         note=f"{travel_distance_km:.1f} km by {requirements.travel_mode} (estimate)",
     ))
     cursor.legs.append(Leg(

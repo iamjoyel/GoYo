@@ -185,6 +185,38 @@ def test_times_advance_monotonically_and_spot_arrival_matches_travel_plus_buffer
     assert found_pair
 
 
+def test_travel_legs_carry_the_distance_as_a_number_not_only_as_prose():
+    """The app draws "5.5 km * 10 min drive" on every travel card.
+
+    The distance was only ever written into `note` as prose, so the card had
+    nothing to read and printed the duration alone -- and a hardcoded word
+    where the distance should have been. A number the client can format is
+    the fix; the note keeps its own wording.
+    """
+    ordered = [
+        _candidate(place_id=1, lat=0.05, lon=0.0, num_ratings=10, visit_minutes=60),
+        _candidate(place_id=2, lat=0.10, lon=0.0, num_ratings=10, visit_minutes=45),
+    ]
+    day = build_day(
+        date="2026-07-01", weekday=WEDNESDAY, window=("09:00", "20:00"),
+        start_loc=_start_loc(), end_loc=_start_loc(), ordered=ordered,
+        requirements=_requirements(), travel_fn=_fake_travel_fn, venue_fn=None,
+    )
+
+    travel_legs = [leg for leg in day.legs if leg.kind == "travel"]
+    assert travel_legs, "expected travel legs to compare against"
+    for leg in travel_legs:
+        assert leg.distance_km is not None
+        assert leg.distance_km > 0
+        # the number and the prose must agree -- they come from one figure
+        assert f"{leg.distance_km:.1f} km" in (leg.note or "")
+
+    # a non-travel leg has no distance of its own to report
+    for leg in day.legs:
+        if leg.kind != "travel":
+            assert leg.distance_km is None
+
+
 def test_stay_leg_opens_the_day_at_the_start_location():
     day = build_day(
         date="2026-07-01", weekday=WEDNESDAY, window=("09:00", "18:00"),

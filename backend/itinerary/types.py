@@ -72,6 +72,16 @@ class TripRequirements:
     # every existing caller (which omits this) keeps today's scoring/
     # clustering/routing behaviour unchanged.
     respect_order: bool = False
+    # Which way the trip was asked for. "guided" is the questionnaire, where
+    # the traveller has stated interests and pinned must-sees. "quick" is the
+    # one-tap build, where they have stated nothing -- which changes how the
+    # candidates should be ranked (see scoring.py's quick-mode weights).
+    mode: str = "guided"
+    # What to do with a day's leftover time. "expand" spends it on the
+    # places already chosen -- longer visits, a break, a proper meal, then
+    # flexible time -- and never adds a location to fill a gap. "add_places"
+    # is the explicit opt-in for travellers who would rather see more.
+    fill_strategy: str = "expand"
 
 
 @dataclass
@@ -126,6 +136,11 @@ class Leg:
     reasons: list[str] = field(default_factory=list)
     buffers: dict[str, int] = field(default_factory=dict)
     note: str | None = None
+    # Travel legs only: how far this hop covers. The figure was written into
+    # `note` as prose and nowhere else, so the app's travel card had no number
+    # to read and showed the duration alone. Same figure as the note, as a
+    # number the client can format itself.
+    distance_km: float | None = None
 
 
 @dataclass

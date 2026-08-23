@@ -22,6 +22,12 @@ class ItineraryGlobalState {
   // the trip actually is. Anything building a request reads this before
   // trusting them; see saved_page's _buildV2RebuildPayload.
   bool stayIsSet = false;
+  // Whether this session has already seeded `interests`/`travelNeeds` from
+  // the traveller's standing travel preferences. Seeding is additive, and
+  // the itinerary screen is torn down and rebuilt every time it closes, so
+  // without this a preference the traveller deselected FOR THIS TRIP came
+  // straight back the next time they opened the planner.
+  bool travelPrefsSeeded = false;
   // Optional ending point — null means the trip ends back at the stay base.
   final TextEditingController endController = TextEditingController();
   double? endLat;
@@ -104,6 +110,7 @@ class ItineraryGlobalState {
     stayLat = 55.95;
     stayLon = -3.20;
     stayIsSet = false;
+    travelPrefsSeeded = false;
     endController.text = '';
     endLat = null;
     endLon = null;

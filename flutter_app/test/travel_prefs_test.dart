@@ -1,0 +1,97 @@
+// Covers the travel preferences a traveller states once instead of
+// re-answering on every trip.
+//
+// They live on the DEVICE first: the profile tab is a sign-in gate today, so
+// an account-only version would leave every guest's quick build at zero
+// interests forever. When there is an account they are pushed to it too, and
+// the two copies have to be reconciled on sign-in -- which is the one piece
+// of real logic here and the one thing worth pinning.
+import 'package:flutter_app/services/travel_prefs.dart';
+import 'package:flutter_test/flutter_test.dart';
+import 'package:shared_preferences/shared_preferences.dart';
+
+void main() {
+  group('mergeTravelPrefs', () {
+    test('signing in keeps what was chosen on the device AND on the account', () {
+      // Union, not "server wins": a guest who picked three interests before
+      // signing in must not watch them vanish at the moment they sign in.
+      final merged = mergeTravelPrefs(
+        local: const TravelPrefs(
+          interests: {'Castle', 'Museum'},
+          dietary: {'Vegetarian'},
+        ),
+        remote: const TravelPrefs(
+          interests: {'Museum', 'Beach'},
+          dietary: {'Halal'},
+        ),
+      );
+
+      expect(merged.interests, {'Castle', 'Museum', 'Beach'});
+      expect(merged.dietary, {'Vegetarian', 'Halal'});
+    });
+
+    test('merging with nothing on either side is not an error', () {
+      final merged = mergeTravelPrefs(
+        local: const TravelPrefs(),
+        remote: const TravelPrefs(),
+      );
+      expect(merged.isEmpty, isTrue);
+    });
+
+    test('a first sign-in adopts the account copy wholesale', () {
+      final merged = mergeTravelPrefs(
+        local: const TravelPrefs(),
+        remote: const TravelPrefs(interests: {'Waterfall'}, dietary: {'Vegan'}),
+      );
+      expect(merged.interests, {'Waterfall'});
+      expect(merged.dietary, {'Vegan'});
+    });
+  });
+
+  group('TravelPrefs json', () {
+    test('round-trips through the shape the API uses', () {
+      const prefs = TravelPrefs(
+        interests: {'Castle', 'Museum'},
+        dietary: {'Halal'},
+      );
+      final decoded = TravelPrefs.fromJson(prefs.toJson());
+
+      expect(decoded.interests, prefs.interests);
+      expect(decoded.dietary, prefs.dietary);
+    });
+
+    test('a malformed or absent payload reads as no preferences, never throws', () {
+      expect(TravelPrefs.fromJson(const {}).isEmpty, isTrue);
+      expect(TravelPrefs.fromJson(const {'interests': 'Castle'}).isEmpty, isTrue);
+      expect(
+        TravelPrefs.fromJson(const {'interests': ['Castle', 7, null]}).interests,
+        {'Castle'},
+      );
+    });
+  });
+
+  group('device storage', () {
+    setUp(() => SharedPreferences.setMockInitialValues({}));
+
+    test('a guest\'s choices survive a restart', () async {
+      await saveTravelPrefsToDevice(
+        const TravelPrefs(interests: {'Mountain peak'}, dietary: {'Vegan'}),
+      );
+
+      final loaded = await loadTravelPrefsFromDevice();
+      expect(loaded.interests, {'Mountain peak'});
+      expect(loaded.dietary, {'Vegan'});
+    });
+
+    test('a device that has never been asked reports no preferences', () async {
+      expect((await loadTravelPrefsFromDevice()).isEmpty, isTrue);
+    });
+
+    test('clearing a preference really clears it', () async {
+      await saveTravelPrefsToDevice(const TravelPrefs(interests: {'Castle'}));
+      await saveTravelPrefsToDevice(const TravelPrefs());
+
+      expect((await loadTravelPrefsFromDevice()).isEmpty, isTrue);
+    });
+  });
+}

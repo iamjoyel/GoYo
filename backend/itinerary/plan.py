@@ -88,7 +88,8 @@ import math
 from datetime import date, timedelta
 from typing import Callable
 
-from . import discovery, enrichment, filtering, repair, routing, scheduling, scoring, validation
+from . import (discovery, enrichment, expansion, filtering, repair, routing,
+               scheduling, scoring, validation)
 from .types import Area, Candidate, Day, Plan, TripRequirements
 
 # Contract with the existing app -- itinerary/ may not import main.py, so
@@ -181,7 +182,7 @@ def plan_trip(
             kept, requirements, pace_limit, num_days)
         unscheduled.extend(order_unscheduled)
     else:
-        day_buckets = _cluster_into_days(kept, num_days)
+        day_buckets = _cluster_into_days(kept, num_days, pace_limit)
 
     # The single pool every day draws from and permanently removes from --
     # this, plus the reconciliation after each day's repair below, is what
@@ -249,6 +250,15 @@ def plan_trip(
 
         day = scheduling.build_day(
             date_str, weekday, window, start_loc, end_loc, ordered, requirements, travel_fn, venue_fn,
+        )
+        # Measure the day that was actually built, then spend whatever time
+        # it has left over on the places already on it -- see expansion.py.
+        # Deliberately BEFORE validate_day below, so a stretched visit that
+        # now runs past a closing time is repair.py's to fix, exactly as any
+        # other overrun would be.
+        day = _expand_day(
+            day, date_str, weekday, window, start_loc, end_loc, ordered,
+            requirements, travel_fn, venue_fn,
         )
         # build_day has no idea where it sits in a multi-day trip (see its
         # own docstring) -- this is the assembler it told callers to expect.
@@ -322,10 +332,15 @@ def plan_trip(
             "reason": "not selected for any day -- exceeded the trip's pace limit",
         })
 
+    summary = _summary(days, num_days)
+    capacity_note = _unfilled_days_note(days, requirements)
+    if capacity_note:
+        summary["capacity_note"] = capacity_note
+
     return Plan(
         schema_version=2, days=days,
         unscheduled=_dedupe_unscheduled(unscheduled), repairs=repairs,
-        summary=_summary(days, num_days),
+        summary=summary,
     )
 
 
@@ -365,7 +380,9 @@ def _select_day_candidates(
 # geographic day clustering
 # --------------------------------------------------------------------------
 
-def _cluster_into_days(kept: list[Candidate], num_days: int) -> list[list[Candidate]]:
+def _cluster_into_days(
+    kept: list[Candidate], num_days: int, pace_limit: int | None = None,
+) -> list[list[Candidate]]:
     """Split `kept` into `num_days` geographically-coherent buckets, one
     per trip day, via routing.cluster_points.
 
@@ -375,6 +392,17 @@ def _cluster_into_days(kept: list[Candidate], num_days: int) -> list[list[Candid
     places than days), this pads the remainder with empty buckets rather
     than making two days compete for the same cluster, which would defeat
     the whole point of clustering by day.
+
+    Clustering groups by POSITION and balances nothing, so a dense knot of
+    places and a sparse one produce wildly uneven days: live data gave
+    5 / 2 / 2 against a chosen pace of 5, and the two starved days finished
+    hours early while places the traveller could have seen went unscheduled.
+    When `pace_limit` is given, the buckets are rebalanced afterwards so no
+    day sits below the traveller's chosen pace while another has spares.
+
+    That is ALLOCATION, not filling: the set of places the trip visits does
+    not change, only which day each one lands on. Filling leftover *time* is
+    expansion.py's job, and it never adds a place.
     """
     kept_list = list(kept)
     points = [(c.lat, c.lon) for c in kept_list]
@@ -382,7 +410,202 @@ def _cluster_into_days(kept: list[Candidate], num_days: int) -> list[list[Candid
     buckets = [[kept_list[i] for i in cluster] for cluster in clusters]
     while len(buckets) < num_days:
         buckets.append([])
+    if pace_limit is not None and pace_limit > 0:
+        _balance_day_buckets(buckets, pace_limit)
     return buckets
+
+
+def _unfilled_days_note(days: list[Day], requirements: TripRequirements) -> str | None:
+    """Say plainly when the area has fewer days' worth of places than the
+    traveller booked, or None when every day fills.
+
+    The dates are never trimmed to match -- someone may have flights against
+    them, and quietly returning a shorter trip than was asked for is the kind
+    of silent override this pipeline does not do. Instead the plan says how
+    many days actually fill, so a thin trip reads as information about the
+    destination rather than as a broken app.
+
+    Deliberately NOT in `repairs`: the app renders those under "Your plan was
+    adjusted", and nothing was adjusted here -- the trip was always this
+    size. Telling someone an edit happened that did not undermines the same
+    card when it reports a real one. It rides in `summary` instead, a dict
+    whose unknown keys older clients already ignore.
+    """
+    filled = sum(
+        1 for day in days if any(leg.kind == "spot" for leg in day.legs)
+    )
+    if not days or filled >= len(days):
+        return None
+
+    empty = len(days) - filled
+    if filled == 0:
+        return (f"{requirements.area.name} has no spots to plan around yet -- "
+                f"all {len(days)} days are left open.")
+    day_word = "day" if filled == 1 else "days"
+    empty_word = "day is" if empty == 1 else "days are"
+    return (f"{requirements.area.name} has enough for {filled} {day_word} -- "
+            f"the other {empty} {empty_word} left open.")
+
+
+def _hhmm_to_minutes(value: str) -> int:
+    hours, _, minutes = value.partition(":")
+    return int(hours) * 60 + int(minutes)
+
+
+# How many measure-and-rebuild rounds expansion gets. More than one is
+# needed because rebuilding can CHANGE how much time is spendable: a day
+# whose stops used to finish before lunch had the cursor jumped forward to
+# the meal hour, and stretching the visits past that hour reclaims the jump.
+# One pass left a day ending at 16:45 against an 18:00 window, with a blank
+# hour on the timeline where the jump used to be. Three rounds converges on
+# every fixture; the cap is what guarantees termination.
+_EXPANSION_ROUNDS = 3
+
+# Below this, another round is not worth rebuilding the day for -- a few
+# spare minutes at the end of a nine-hour day is not something a traveller
+# can tell apart from none.
+_EXPANSION_CONVERGED_MINUTES = 5
+
+
+def _day_surplus_minutes(day: Day, window: tuple[str, str]) -> int:
+    """The gap between when this day actually ends and when it could."""
+    if not day.legs:
+        return 0
+    window_start_min = _hhmm_to_minutes(window[0])
+    window_end_min = _hhmm_to_minutes(window[1])
+    day_end_min = _hhmm_to_minutes(day.legs[-1].departure_hhmm)
+    return expansion.surplus_minutes(
+        window_minutes=window_end_min - window_start_min,
+        committed_minutes=day_end_min - window_start_min,
+    )
+
+
+def _expand_day(day: Day, date_str: str, weekday: int, window: tuple[str, str],
+                start_loc: dict, end_loc: dict | None, ordered: list[Candidate],
+                requirements: TripRequirements, travel_fn, venue_fn) -> Day:
+    """Spend the day's leftover time on the places already on it.
+
+    A day that finished at 1:06pm inside a window running to 18:00 was not
+    short of places -- it was short of a reason to stay anywhere longer. This
+    measures the gap, hands it to expansion.py, rebuilds, and measures again,
+    because rebuilding can reveal more spendable time than the first
+    measurement could see: a day whose stops finished before lunch had its
+    cursor jumped forward to the meal hour, and stretching the visits past
+    that hour reclaims minutes the first measurement had already spent.
+
+    Every round re-plans from the BASELINE visit lengths with a larger total
+    surplus, never from the already-stretched ones -- each stop's reasonable
+    maximum is defined against its own baseline, and stretching a stretched
+    visit would compound past it.
+
+    `fill_strategy="add_places"` opts out entirely: a traveller who would
+    rather see more places than linger at fewer gets the unexpanded day, and
+    the surplus shows up as the free time it always was.
+    """
+    if requirements.fill_strategy != "expand" or not day.legs:
+        return day
+
+    baseline_spots = [
+        {"place_id": leg.place_id, "visit_minutes": leg.duration_minutes}
+        for leg in day.legs
+        if leg.kind == "spot" and leg.place_id is not None
+    ]
+
+    total_surplus = 0
+    for _ in range(_EXPANSION_ROUNDS):
+        surplus = _day_surplus_minutes(day, window)
+        if surplus <= _EXPANSION_CONVERGED_MINUTES:
+            break
+        total_surplus += surplus
+        rebuilt = scheduling.build_day(
+            date_str, weekday, window, start_loc, end_loc, ordered,
+            requirements, travel_fn, venue_fn,
+            expansion=expansion.plan_expansion(
+                spots=baseline_spots,
+                surplus=total_surplus,
+                include_meals=requirements.include_meals,
+            ),
+        )
+        # A round that cannot improve on what it started with is where this
+        # stops -- there is nothing left that lengthening a visit can reach.
+        if _day_surplus_minutes(rebuilt, window) >= surplus:
+            return rebuilt
+        day = rebuilt
+    return day
+
+
+def _centroid(bucket: list[Candidate]) -> tuple[float, float] | None:
+    if not bucket:
+        return None
+    return (
+        sum(c.lat for c in bucket) / len(bucket),
+        sum(c.lon for c in bucket) / len(bucket),
+    )
+
+
+def _balance_day_buckets(buckets: list[list[Candidate]], pace_limit: int) -> None:
+    """Even the buckets out, in place, without ever exceeding `pace_limit`.
+
+    Two passes, both geographic so a rebalanced day still routes sensibly:
+
+    1. Seed every EMPTY bucket from the fullest over-capacity one, taking the
+       candidate farthest from that bucket's centre -- its outlier is the
+       natural start of a separate day.
+    2. While some bucket is over the pace and another is under it, move the
+       candidate whose position is nearest to an under-filled bucket's centre.
+
+    Both loops shrink the largest bucket or fill an empty one on every
+    iteration, so both terminate. `pace_limit` is a ceiling throughout:
+    "relaxed" has to keep meaning relaxed, so balancing never hands a day a
+    fourth stop when the traveller asked for three.
+    """
+    centroids: list[tuple[float, float] | None] = [_centroid(b) for b in buckets]
+
+    def _move(src: int, index: int, dst: int) -> None:
+        buckets[dst].append(buckets[src].pop(index))
+        centroids[src] = _centroid(buckets[src])
+        centroids[dst] = _centroid(buckets[dst])
+
+    # 1 -- give every empty day a starting point
+    while True:
+        empty = [i for i, b in enumerate(buckets) if not b]
+        donors = [i for i, b in enumerate(buckets) if len(b) > 1]
+        if not empty or not donors:
+            break
+        src = max(donors, key=lambda i: len(buckets[i]))
+        centre = centroids[src]
+        assert centre is not None  # donors are non-empty by construction
+        far = max(
+            range(len(buckets[src])),
+            key=lambda idx: _haversine_km(
+                buckets[src][idx].lat, buckets[src][idx].lon, centre[0], centre[1]),
+        )
+        _move(src, far, empty[0])
+
+    # 2 -- level the rest
+    while True:
+        over = [i for i, b in enumerate(buckets) if len(b) > pace_limit]
+        under = [i for i, b in enumerate(buckets) if len(b) < pace_limit]
+        if not over or not under:
+            break
+        # src comes from `over` and `under` holds strictly smaller buckets,
+        # so the two lists are disjoint by construction -- there is no
+        # self-move to guard against.
+        src = max(over, key=lambda i: len(buckets[i]))
+        best: tuple[float, int, int] | None = None
+        for dst in under:
+            centre = centroids[dst]
+            for idx, candidate in enumerate(buckets[src]):
+                distance = (
+                    _haversine_km(candidate.lat, candidate.lon, centre[0], centre[1])
+                    if centre is not None else 0.0
+                )
+                if best is None or distance < best[0]:
+                    best = (distance, dst, idx)
+        if best is None:
+            break
+        _, dst, idx = best
+        _move(src, idx, dst)
 
 
 # --------------------------------------------------------------------------

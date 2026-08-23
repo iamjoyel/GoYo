@@ -6,6 +6,7 @@ import 'api_config.dart';
 import 'app_theme.dart';
 import 'models/place_model.dart';
 import 'models/itinerary_state.dart';
+import 'services/travel_prefs.dart';
 import 'services/api_cache.dart';
 import 'services/app_sync.dart';
 import 'services/proximity_alert_service.dart';
@@ -52,6 +53,10 @@ class _SavedPageState extends State<SavedPage> {
   // is already fetched below and was being thrown away. Same pattern as
   // itinerary_map_page.dart's _placesById.
   final Map<int, PlaceModel> _placesById = {};
+
+  /// Standing travel preferences, or empty until they load. See
+  /// [_seedFromTravelPreferences].
+  TravelPrefs _travelPrefs = const TravelPrefs();
   bool _isLoading = true;
   // The user's star ratings, shown/edited by the shared spot sheet.
   final Map<int, double> _userRatings = {};
@@ -372,8 +377,15 @@ class _SavedPageState extends State<SavedPage> {
         'travel_mode': _travelMode,
         'budget_level': _budgetLevel,
         'interests': _interests.toList(),
+        // Quick build asks nothing, so the standing preferences are the only
+        // thing steering meal stops -- the wizard collects these per trip.
+        'dietary_needs': _travelPrefs.dietary.toList(),
         'must_see_ids': savedIds,
         'include_meals': _includeMeals,
+        // One tap, nothing stated: rank on how established and distinctive
+        // a place is rather than on its star average, which is all the
+        // guided weights have to bite on when interests are empty.
+        'mode': 'quick',
       };
 
       final res = await http.post(
@@ -1354,9 +1366,40 @@ class _SavedPageState extends State<SavedPage> {
     ItineraryGlobalState.instance.loadCompletedSpots().then((_) {
       if (mounted) setState(() {});
     });
+    _seedFromTravelPreferences();
     // Live updates: refresh the grid + itinerary picker the moment a spot
     // is saved or unsaved anywhere else in the app.
     SavedSpotsSync.instance.addListener(_onSavedSpotsSync);
+  }
+
+  /// Start both builders from what the traveller already told us.
+  ///
+  /// Interests and food choices were collected in the wizard and forgotten
+  /// on close, so the same questions came back every trip -- and quick build,
+  /// which asks nothing, had nothing to work with at all. The saved answers
+  /// seed the shared state both builders read.
+  ///
+  /// Additive, never overwriting: anything picked for THIS trip stays, and a
+  /// standing preference is a starting point rather than a cage.
+  Future<void> _seedFromTravelPreferences() async {
+    final global = ItineraryGlobalState.instance;
+    final prefs = await SharedPreferences.getInstance();
+    final email = prefs.getString('user_email');
+    final saved = await loadTravelPrefs(email: email);
+    if (!mounted || saved.isEmpty) return;
+    // Seed the shared state ONCE per session. This screen is torn down and
+    // rebuilt every time the itinerary closes, and the seed is additive, so
+    // repeating it resurrected any interest the traveller had deselected for
+    // this particular trip. _travelPrefs itself is refreshed either way --
+    // it only ever reads the standing answers, never the per-trip ones.
+    setState(() {
+      _travelPrefs = saved;
+      if (!global.travelPrefsSeeded) {
+        global.travelPrefsSeeded = true;
+        global.interests.addAll(saved.interests);
+        global.travelNeeds.addAll(saved.dietary);
+      }
+    });
   }
 
   void _onSavedSpotsSync() {
@@ -1938,6 +1981,19 @@ class _SavedPageState extends State<SavedPage> {
               title: "Couldn't fit your must-sees",
               lines: _missedMustSeeLines(),
             ),
+            // v2-only: the area has fewer days' worth of places than the
+            // traveller booked. Not a repair -- nothing was adjusted, the
+            // trip was always this size -- so it gets its own card rather
+            // than sitting under "Your plan was adjusted".
+            _buildPlanNoticeCard(
+              icon: Icons.explore_off_rounded,
+              tint: GoYo.tealDark,
+              title: 'About this destination',
+              lines: [
+                if (_builtPlan!.summary?['capacity_note'] is String)
+                  _builtPlan!.summary!['capacity_note'] as String,
+              ],
+            ),
             if (_builtPlan!.summary != null)
               _buildTripSummaryCard(_builtPlan!.summary!),
             _buildTimelineDayTabs(),
@@ -2025,12 +2081,19 @@ class _SavedPageState extends State<SavedPage> {
                   // Free-time (spontaneous discovery) blocks come after the
                   // last visit, before the return leg.
                   final mealsAfterSpot = <int, List<ItineraryLeg>>{};
+                  // A break is time spent AT the stop just visited -- a
+                  // coffee, a rest, sitting somewhere with a view -- so it
+                  // hangs off that spot the same way a meal does.
+                  final breaksAfterSpot = <int, List<ItineraryLeg>>{};
                   ItineraryLeg? dinnerLeg;
                   ItineraryLeg? freeLeg;
                   int mealSpotIdx = -1;
                   for (final l in currentDay.legs) {
                     if (l.type == 'spot') mealSpotIdx++;
                     if (l.type == 'free') freeLeg = l;
+                    if (l.type == 'break') {
+                      (breaksAfterSpot[mealSpotIdx] ??= []).add(l);
+                    }
                     if (l.type == 'meal') {
                       if (l.meal == 'dinner') {
                         dinnerLeg = l;
@@ -2145,6 +2208,8 @@ class _SavedPageState extends State<SavedPage> {
                               children: [
                                 _buildTimelineSpotCard(
                                     currentDay, spot, spotNumber, idx),
+                                ...(breaksAfterSpot[idx] ?? [])
+                                    .map(_buildBreakBadge),
                                 ...(mealsAfterSpot[idx] ?? [])
                                     .map(_buildMealBadge),
                                 if (travelToNext != null &&
@@ -2768,6 +2833,55 @@ class _SavedPageState extends State<SavedPage> {
     );
   }
 
+  /// A pause at the stop just visited -- a coffee, a rest, time to sit and
+  /// look at the view. The planner adds these when a day has time to spare,
+  /// instead of sending the traveller to another place to fill it.
+  Widget _buildBreakBadge(ItineraryLeg breakLeg) {
+    final timeStr = _formatTime12Hour(breakLeg.arrivalTime);
+    return Padding(
+      padding: const EdgeInsets.only(left: 20, right: 20, top: 2, bottom: 2),
+      child: Row(
+        children: [
+          SizedBox(
+            width: 20,
+            height: 32,
+            child: Center(child: Container(width: 2, color: GoYo.line)),
+          ),
+          const SizedBox(width: 14),
+          Flexible(
+            child: Container(
+              padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 6),
+              decoration: BoxDecoration(
+                color: GoYo.tealDark.withValues(alpha: 0.10),
+                borderRadius: BorderRadius.circular(GoYoRadius.card),
+              ),
+              child: Row(
+                mainAxisSize: MainAxisSize.min,
+                children: [
+                  Icon(Icons.local_cafe_rounded,
+                      size: 14, color: GoYo.tealDark),
+                  const SizedBox(width: 6),
+                  Flexible(
+                    child: Text(
+                      '${breakLeg.name ?? 'Break'} · $timeStr · '
+                      '${breakLeg.durationMinutes ?? 0} min',
+                      overflow: TextOverflow.ellipsis,
+                      style: TextStyle(
+                        fontSize: 11.5,
+                        fontWeight: FontWeight.w700,
+                        color: GoYo.ink,
+                      ),
+                    ),
+                  ),
+                ],
+              ),
+            ),
+          ),
+        ],
+      ),
+    );
+  }
+
   Widget _buildMealBadge(ItineraryLeg mealLeg) {
     final timeStr = _formatTime12Hour(mealLeg.arrivalTime);
     return Padding(
@@ -2823,13 +2937,13 @@ class _SavedPageState extends State<SavedPage> {
   Widget _buildTimelineTravelBadge(ItineraryLeg travelLeg) {
     final icon = getTravelIcon(travelLeg.mode);
     final modeName = formatTravelMode(travelLeg.mode).toLowerCase();
-    final distanceStr = travelLeg.distanceKm != null
-        ? '${travelLeg.distanceKm!.toStringAsFixed(1)} km'
-        : null;
-    final durationStr = travelLeg.durationMinutes != null
-        ? '${travelLeg.durationMinutes} min'
-        : null;
-    final parts = [distanceStr, durationStr].whereType<String>().join(' · ');
+    final badgeText = travelBadgeText(
+      distanceKm: travelLeg.distanceKm,
+      durationMinutes: travelLeg.durationMinutes,
+      modeName: modeName,
+    );
+    final walkable =
+        isWalkableHop(distanceKm: travelLeg.distanceKm, mode: travelLeg.mode);
 
     return Padding(
       padding: const EdgeInsets.only(left: 20, right: 20, top: 2, bottom: 2),
@@ -2856,7 +2970,7 @@ class _SavedPageState extends State<SavedPage> {
                 const SizedBox(width: 6),
                 Flexible(
                   child: Text(
-                    parts.isEmpty ? modeName : '$parts $modeName',
+                    badgeText,
                     overflow: TextOverflow.ellipsis,
                     style: TextStyle(
                       fontSize: 11.5,
@@ -2865,7 +2979,7 @@ class _SavedPageState extends State<SavedPage> {
                     ),
                   ),
                 ),
-                if (travelLeg.note != null) ...[
+                if (walkable) ...[
                   const SizedBox(width: 6),
                   Container(
                     padding: const EdgeInsets.symmetric(
@@ -3654,6 +3768,41 @@ class _BufferChipState extends State<_BufferChip> {
     );
   }
 }
+
+/// What a travel card says between two stops: "5.5 km * 10 min drive".
+///
+/// The distance used to exist only as prose inside the leg's `note`, so the
+/// card had no number to read and printed the duration alone. Either figure
+/// may be missing -- an older v1 leg, or a hop the router could not measure --
+/// and the mode name alone is still a truthful chip.
+String travelBadgeText({
+  double? distanceKm,
+  int? durationMinutes,
+  required String modeName,
+}) {
+  final parts = [
+    if (distanceKm != null) '${distanceKm.toStringAsFixed(1)} km',
+    if (durationMinutes != null) '$durationMinutes min',
+  ];
+  if (parts.isEmpty) return modeName;
+  return '${parts.join(' · ')} $modeName';
+}
+
+/// Whether a travel leg is short enough to walk instead.
+///
+/// The card used to print the word "walkable" on every leg that carried a
+/// note, and on a v2 plan every leg does -- so a 5.5 km drive advertised
+/// itself as walkable. It is only worth saying when the hop really is short
+/// AND the traveller is not already on foot, where it would be noise.
+bool isWalkableHop({double? distanceKm, String? mode}) {
+  if (distanceKm == null || distanceKm > _walkableKm) return false;
+  final m = (mode ?? '').toLowerCase();
+  return m != 'walking' && m != 'walk' && m != 'foot';
+}
+
+/// Roughly fifteen minutes on foot -- far enough to be worth flagging, close
+/// enough that the suggestion is realistic.
+const double _walkableKm = 1.2;
 
 /// Which base a rebuild should send as `start_location`, or null to send none.
 ///

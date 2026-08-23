@@ -394,3 +394,43 @@ def test_reasons_stay_short_and_empty_when_nothing_is_notable():
     result = score(plain_candidate, requirements, context)
 
     assert result.reasons == []
+
+
+# --------------------------------------------------------------------------
+# quick mode -- ranking when the traveller has told us nothing
+# --------------------------------------------------------------------------
+
+def test_quick_mode_moves_the_inert_weight_onto_prominence_not_onto_raw_rating():
+    """One-tap build: no interests, no must-sees.
+
+    Those two factors carry 43% of the weight between them, and with nothing
+    to match they contribute the same flat amount to every candidate -- so
+    ranking collapsed onto whatever was left, chiefly the star rating. That
+    is "what is popular", not "what is worth this traveller's day".
+
+    In quick mode that freed weight goes to prominence: how established and
+    distinctive a place is, which is a different question from how high its
+    average is. A landmark hundreds of people have rated must beat a place
+    with a perfect score from a handful.
+    """
+    requirements = _requirements(mode="quick", interests=[], must_see_ids=[])
+    context = _context()
+
+    established = _candidate(place_id=1, rating=4.4, num_ratings=800)
+    thinly_rated = _candidate(place_id=2, rating=5.0, num_ratings=3)
+
+    assert (score(established, requirements, context).score
+            > score(thinly_rated, requirements, context).score)
+
+
+def test_quick_mode_does_not_change_a_guided_trip_that_stated_its_interests():
+    """The guided questionnaire keeps the weights it was tuned with -- quick
+    mode exists because those weights have nothing to bite on, not because
+    they are wrong."""
+    guided = _requirements(mode="guided", interests=["museum"], must_see_ids=[])
+    context = _context()
+    matching = _candidate(place_id=1, category_names=["museum"], rating=4.0, num_ratings=50)
+    other = _candidate(place_id=2, category_names=["cafe"], rating=4.0, num_ratings=50)
+
+    assert (score(matching, guided, context).score
+            > score(other, guided, context).score)
