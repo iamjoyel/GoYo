@@ -3145,7 +3145,7 @@ class _SavedPageState extends State<SavedPage> {
     // v2 names this duration_minutes, so visitDurationMinutes is always null
     // there and every card printed the same fabricated "1 hr 00 mins".
     final durationStr =
-        _formatDuration(spotLeg.visitDurationMinutes ?? spotLeg.durationMinutes);
+        compactDuration(spotLeg.visitDurationMinutes ?? spotLeg.durationMinutes);
     final arrival = _formatTime12Hour(spotLeg.arrivalTime);
     final done = _isSpotDone(day.dayIndex, spotLeg);
 
@@ -3767,6 +3767,26 @@ class _BufferChipState extends State<_BufferChip> {
       ),
     );
   }
+}
+
+/// A visit length short enough to sit on a timeline card: "2h 15m", "45m".
+///
+/// The card packs an arrival chip, the duration and a buffer chip onto one
+/// row, and the long form did not fit -- "2 hrs 15 mins" reached the device as
+/// "2 hrs 15 mi...". A truncated duration is worse than a terse one, because
+/// the reader cannot tell whether the missing characters mattered.
+///
+/// The long form is still used where there is room for it, in the trip
+/// summary chips.
+String compactDuration(int? minutes) {
+  // An unknown length is unknown. Printing a plausible one puts a number on
+  // the card that nobody calculated.
+  if (minutes == null) return '—';
+  final hours = minutes ~/ 60;
+  final mins = minutes % 60;
+  if (hours == 0) return '${mins}m';
+  if (mins == 0) return '${hours}h';
+  return '${hours}h ${mins}m';
 }
 
 /// What a travel card says between two stops: "5.5 km * 10 min drive".

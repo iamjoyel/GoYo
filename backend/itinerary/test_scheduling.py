@@ -520,3 +520,37 @@ def test_a_meal_with_no_room_left_is_skipped_and_said_so():
     meals = [leg for leg in day.legs if leg.kind == "meal"]
     assert meals == []
     assert any("break" in w.lower() for w in day.warnings), day.warnings
+
+
+# --------------------------------------------------------------------------
+# no dead air -- every minute of the day is accounted for
+# --------------------------------------------------------------------------
+
+def test_the_day_leaves_no_unexplained_gap_between_legs():
+    """A meal has an earliest sensible hour, so a day whose stops finish
+    before it used to jump the clock forward and leave a blank stretch: the
+    plan simply stopped saying what was happening between 11:12 and lunch.
+
+    The traveller is somewhere during those minutes -- at the stop they just
+    visited -- and the plan should say so rather than going quiet.
+    """
+    ordered = [
+        _candidate(place_id=1, lat=0.005, lon=0.0, num_ratings=10, visit_minutes=30),
+    ]
+    day = build_day(
+        date="2026-07-01", weekday=WEDNESDAY, window=("09:00", "18:00"),
+        start_loc=_start_loc(), end_loc=_start_loc(), ordered=ordered,
+        requirements=_requirements(include_meals=True),
+        travel_fn=_fake_travel_fn, venue_fn=None,
+    )
+
+    for earlier, later in zip(day.legs, day.legs[1:]):
+        gap = _parse_hhmm(later.arrival_hhmm) - _parse_hhmm(earlier.departure_hhmm)
+        # A spot's own buffers -- traffic, parking, the walk in, the queue --
+        # are real minutes the plan itemises and the app shows, so they are
+        # accounted for rather than dead air.
+        explained = sum(later.buffers.values()) if later.kind == "spot" else 0
+        assert gap == explained, (
+            f"{gap - explained} unexplained minutes between "
+            f"'{earlier.name}' ending {earlier.departure_hhmm} and "
+            f"'{later.name}' starting {later.arrival_hhmm}")

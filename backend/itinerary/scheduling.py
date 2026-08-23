@@ -361,6 +361,7 @@ def _ensure_remaining_meals(cursor: _Cursor, requirements: TripRequirements, win
         return
 
     if not cursor.lunch_done and window_end_min > _LUNCH_START_MIN:
+        _absorb_wait_into_previous_leg(cursor, _LUNCH_START_MIN)
         cursor.time_min = max(cursor.time_min, _LUNCH_START_MIN)
         if cursor.time_min < window_end_min:
             if not _insert_meal(cursor, "Lunch", venue_fn, window_end_min, expansion):
@@ -368,11 +369,38 @@ def _ensure_remaining_meals(cursor: _Cursor, requirements: TripRequirements, win
             cursor.lunch_done = True
 
     if not cursor.dinner_done and window_end_min > _DINNER_START_MIN:
+        _absorb_wait_into_previous_leg(cursor, _DINNER_START_MIN)
         cursor.time_min = max(cursor.time_min, _DINNER_START_MIN)
         if cursor.time_min < window_end_min:
             if not _insert_meal(cursor, "Dinner", venue_fn, window_end_min, expansion):
                 cursor.skipped_meals.append("Dinner")
             cursor.dinner_done = True
+
+
+def _absorb_wait_into_previous_leg(cursor: _Cursor, target_min: int) -> None:
+    """Stretch the last stop so it runs up to `target_min`, instead of
+    leaving the plan silent.
+
+    A meal has an earliest sensible hour, so a day whose stops finish before
+    it used to jump the clock forward -- and the plan simply stopped saying
+    what was happening in between. On a live trip that was a blank stretch
+    from 11:12 to noon: the traveller IS somewhere during those minutes, at
+    the place they just visited, and a plan that goes quiet reads as a bug
+    rather than as free time.
+
+    Only a stop can absorb it. Lengthening a travel leg would claim the
+    journey took longer than it does, and lengthening the base bookend would
+    say they went home and came back.
+    """
+    wait = target_min - cursor.time_min
+    if wait <= 0 or not cursor.legs:
+        return
+    last = cursor.legs[-1]
+    if last.kind not in ("spot", "break"):
+        return
+    last.departure_hhmm = _format_hhmm(target_min)
+    last.duration_minutes += wait
+    cursor.time_min = target_min
 
 
 def _insert_meal(cursor: _Cursor, label: str, venue_fn, window_end_min: int, expansion=None) -> bool:
