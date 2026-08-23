@@ -44,6 +44,10 @@ class _TravelPreferencesPageState extends State<TravelPreferencesPage> {
   List<CategoryModel> _categories = [];
   bool _loading = true;
   String? _email;
+  /// Whether the ACCOUNT copy is actually up to date -- not merely whether
+  /// somebody is signed in. The footer says where the answers are kept, and
+  /// it has to be true when it says "your account".
+  bool _synced = false;
 
   @override
   void initState() {
@@ -54,11 +58,13 @@ class _TravelPreferencesPageState extends State<TravelPreferencesPage> {
   Future<void> _load() async {
     final prefs = await SharedPreferences.getInstance();
     final email = prefs.getString('user_email');
-    final saved = await loadTravelPrefs(email: email);
+    final loaded = await loadTravelPrefsWithStatus(email: email);
+    final saved = loaded.prefs;
     final categories = await _fetchCategories();
     if (!mounted) return;
     setState(() {
       _email = (email != null && email.isNotEmpty) ? email : null;
+      _synced = loaded.syncedWithAccount;
       _interests
         ..clear()
         ..addAll(saved.interests);
@@ -91,12 +97,15 @@ class _TravelPreferencesPageState extends State<TravelPreferencesPage> {
     setState(() {
       if (!into.add(value)) into.remove(value);
     });
-    // Fire and forget: the device write inside is what matters, and it
-    // happens before any network call (see saveTravelPrefs).
+    // The device write inside happens first and unconditionally; the account
+    // half may not land, and the footer is corrected either way rather than
+    // claiming a sync that did not happen.
     saveTravelPrefs(
       TravelPrefs(interests: {..._interests}, dietary: {..._dietary}),
       email: _email,
-    );
+    ).then((synced) {
+      if (mounted && synced != _synced) setState(() => _synced = synced);
+    });
   }
 
   @override
@@ -193,19 +202,22 @@ class _TravelPreferencesPageState extends State<TravelPreferencesPage> {
               Row(
                 children: [
                   Icon(
-                    _email == null
-                        ? Icons.phone_iphone_rounded
-                        : Icons.cloud_done_rounded,
+                    _synced
+                        ? Icons.cloud_done_rounded
+                        : Icons.phone_iphone_rounded,
                     size: 15,
                     color: GoYo.textMuted,
                   ),
                   const SizedBox(width: 7),
                   Expanded(
                     child: Text(
-                      _email == null
-                          ? 'Saved on this phone. Sign in and they follow you '
-                              'to a new one.'
-                          : 'Saved to your account.',
+                      _synced
+                          ? 'Saved to your account.'
+                          : _email == null
+                              ? 'Saved on this phone. Sign in and they follow '
+                                  'you to a new one.'
+                              : 'Saved on this phone. We will sync them to '
+                                  'your account when we can reach it.',
                       style:
                           TextStyle(fontSize: 12, color: GoYo.textMuted),
                     ),
