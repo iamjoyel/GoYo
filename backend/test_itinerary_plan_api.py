@@ -241,3 +241,77 @@ def test_end_date_before_start_date_returns_400(monkeypatch):
     resp = client.post(_plan_url(), json=_plan_payload(
         start_date="2026-09-05", end_date="2026-09-01"))
     assert resp.status_code == 400
+
+
+# --------------------------------------------------------------------------
+# who is asking -- personalisation is attributed to the SESSION, never a body
+# --------------------------------------------------------------------------
+
+def _signed_in_client(email="planner@example.com"):
+    db = main.SessionLocal()
+    try:
+        if not db.query(main.User).filter(main.User.email == email).first():
+            db.add(main.User(email=email, user_name="planner"))
+            db.commit()
+        db.query(main.GeneratedItinerary).delete()
+        db.query(main.BehaviourEvent).delete()
+        db.commit()
+    finally:
+        db.close()
+    c = TestClient(main.app)
+    c.headers["authorization"] = f"Bearer {main.create_session_token(email)}"
+    return c, email
+
+
+def _generated_owners():
+    db = main.SessionLocal()
+    try:
+        return [r.user_email for r in db.query(main.GeneratedItinerary).all()]
+    finally:
+        db.close()
+
+
+def test_a_signed_in_plan_is_attributed_to_the_traveller_who_asked():
+    """Without this the whole personalisation layer is inert: the planner
+    reads a preference profile it can never look up, and every generated plan
+    is recorded against nobody."""
+    _make_place(35.00, 135.75, ["museum"])
+    client, email = _signed_in_client()
+
+    res = client.post(_plan_url(), json=_plan_payload())
+    assert res.status_code == 200
+
+    assert _generated_owners() == [email]
+
+
+def test_a_guest_still_gets_a_plan_it_is_just_not_personalised():
+    """Planning works signed out. It is only the learning that needs a name."""
+    _make_place(35.00, 135.75, ["museum"])
+    db = main.SessionLocal()
+    try:
+        db.query(main.GeneratedItinerary).delete()
+        db.commit()
+    finally:
+        db.close()
+
+    res = TestClient(main.app).post(_plan_url(), json=_plan_payload())
+    assert res.status_code == 200
+    assert res.json()["days"]
+
+    assert _generated_owners() in ([], [None])
+
+
+def test_an_email_in_the_body_cannot_borrow_someone_elses_tastes():
+    """This route is not behind the ownership guard, so an email in the
+    payload would be a claim anybody could make -- and a trip planned against
+    another traveller's learned tastes would read those tastes straight back
+    off the results."""
+    _make_place(35.00, 135.75, ["museum"])
+    client, email = _signed_in_client()
+
+    res = client.post(_plan_url(),
+                      json=_plan_payload(email="someone-else@example.com"))
+    assert res.status_code == 200
+
+    # Attributed to the token holder, never to the address in the body.
+    assert _generated_owners() == [email]

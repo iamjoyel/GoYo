@@ -5729,7 +5729,7 @@ def _effective_preferences(db: Session, email: str | None) -> dict:
 
 
 @app.post("/api/app/itinerary/plan")
-def plan_itinerary(payload: dict, db: Session = Depends(get_db)):
+def plan_itinerary(payload: dict, request: Request, db: Session = Depends(get_db)):
     """New (v2) planner pipeline, exposed as a thin adapter over
     itinerary.plan.plan_trip(). See the module-level comment above for what
     this route does and does not own.
@@ -5739,13 +5739,19 @@ def plan_itinerary(payload: dict, db: Session = Depends(get_db)):
     except RequirementsError as e:
         raise HTTPException(status_code=400, detail=str(e))
 
+    # Who is asking, taken from the SESSION TOKEN and never from the body.
+    # An email in the payload would be a claim anybody could make, and this
+    # route is not behind the ownership guard -- so trusting it would let one
+    # traveller plan a trip against another's learned tastes and read them
+    # back off the results. A guest simply has no caller, which is fine:
+    # planning works signed out, it just is not personalised.
+    caller = (bearer_email(request) or "").strip().lower() or None
+
     # Personalisation: what this traveller has been saving, blended with what
     # they stated on their profile. Empty for a guest, and empty is NEUTRAL --
     # a traveller with no history ranks exactly as they did before any of this
-    # existed (see scoring._preference_fit_factor). The caller names itself in
-    # the payload rather than the path, so this route stays usable signed out.
-    requirements.preference_scores = _effective_preferences(
-        db, (payload.get("email") or "").strip() or None)
+    # existed (see scoring._preference_fit_factor).
+    requirements.preference_scores = _effective_preferences(db, caller)
 
     south, north, west, east = requirements.area.bbox
     place_rows, approved_places = _plan_place_rows(db, requirements.area.bbox)
@@ -5788,9 +5794,8 @@ def plan_itinerary(payload: dict, db: Session = Depends(get_db)):
 
     # Record what was proposed, and to whom. The plan is returned either way
     # -- this is a side effect of planning, never a precondition for it.
-    email = (payload.get("email") or "").strip() or None
     generated = record_generated_itinerary(
-        db, email, area_name=requirements.area.name, plan=plan_dict)
+        db, caller, area_name=requirements.area.name, plan=plan_dict)
     if generated is not None:
         # Recorded at weight zero on purpose: a plan that has merely been
         # GENERATED teaches nothing, because not saving it is not the same as
@@ -5798,7 +5803,7 @@ def plan_itinerary(payload: dict, db: Session = Depends(get_db)):
         # stays measurable, and so the itinerary_id below has something to
         # point at when the traveller does save it.
         record_behaviour(
-            db, email, "itinerary_generated",
+            db, caller, "itinerary_generated",
             weight=preferences.UNSAVED_ITINERARY_WEIGHT,
             itinerary_id=generated.id,
         )
