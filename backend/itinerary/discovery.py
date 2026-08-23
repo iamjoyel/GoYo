@@ -123,6 +123,7 @@ def discover(
             category_names=list(row.get("categories") or []),
             rating=row.get("rating"),
             num_ratings=row.get("num_ratings", 0) or 0,
+            popularity=row.get("popularity"),
             is_paid=bool(row.get("is_paid", False)),
         )
         if is_must_see and not inside:

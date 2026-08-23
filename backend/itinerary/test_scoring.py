@@ -499,3 +499,34 @@ def test_a_strong_match_says_so_in_its_reasons():
 
     assert any("you" in r.lower() or "your" in r.lower() for r in scored.reasons), \
         scored.reasons
+
+
+def test_a_measured_popularity_is_preferred_to_guessing_from_vote_count():
+    """Rating volume was only ever a proxy. Once the sweep has measured how
+    much attention a place actually gets -- saves, completed visits and
+    ratings, relative to its own area -- that is the better answer."""
+    requirements = _requirements(mode="quick", interests=[], must_see_ids=[])
+    context = _context()
+
+    # Identical vote counts; only the measurement differs.
+    busy = _candidate(place_id=1, rating=4.2, num_ratings=50)
+    busy.popularity = 0.95
+    quiet = _candidate(place_id=2, rating=4.2, num_ratings=50)
+    quiet.popularity = 0.05
+
+    assert (score(busy, requirements, context).score
+            > score(quiet, requirements, context).score)
+
+
+def test_an_unmeasured_place_is_not_treated_as_unpopular():
+    """None means "the sweep has not run", not "nobody goes there" -- a fresh
+    deployment must not rank every place as obscure."""
+    requirements = _requirements(mode="quick", interests=[], must_see_ids=[])
+    context = _context()
+
+    unmeasured = _candidate(place_id=1, rating=4.2, num_ratings=400)
+    measured_low = _candidate(place_id=2, rating=4.2, num_ratings=400)
+    measured_low.popularity = 0.0
+
+    assert (score(unmeasured, requirements, context).score
+            > score(measured_low, requirements, context).score)

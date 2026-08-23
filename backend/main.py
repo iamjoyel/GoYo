@@ -7,6 +7,7 @@ from starlette.middleware.base import BaseHTTPMiddleware
 import re
 from pydantic import BaseModel, model_validator
 import key_service
+import place_signals
 import preferences
 from retention import run_retention
 import dataclasses
@@ -691,6 +692,19 @@ class Place(Base):
     # effective closing time earlier for planning purposes (last admission,
     # not last exit). Only meaningful alongside opening_time/closing_time.
     last_admission_minutes = Column(Integer, nullable=True)
+    # ── Travel attributes ──────────────────────────────────────────────────
+    # DERIVED, recomputed by the maintenance sweep from saves, completed
+    # visits and ratings (place_signals.py). Deliberately NOT admin-editable:
+    # they are measurements of what people actually did, and a hand-set
+    # "popularity" would be an opinion wearing the costume of a fact.
+    popularity_score = Column(Float, default=0.0)
+    hidden_gem_score = Column(Float, default=0.0)
+    tourist_level = Column(String, nullable=True)
+    avg_visit_minutes = Column(Integer, nullable=True)
+    # ADMIN-ENTERED, because nothing in the database implies them. Empty is
+    # honest; a guess would not be.
+    subcategory = Column(String, nullable=True)
+    price_level = Column(Integer, nullable=True)   # 0 free .. 3 expensive
     categories = relationship("Category", secondary=place_categories, backref="places")
     __table_args__ = (UniqueConstraint('latitude', 'longitude', name='_lat_lon_uc'),)
 
@@ -920,6 +934,16 @@ with engine.connect() as _conn:
         for _tpref in ("pref_interests", "pref_dietary"):
             if _tpref not in _ucols:
                 _conn.execute(text(f"ALTER TABLE users ADD COLUMN {_tpref} VARCHAR"))
+        # Travel attributes on places (derived + admin-entered).
+        _pcols2 = [r[1] for r in _conn.execute(text("PRAGMA table_info(places)"))]
+        for _col, _type in (("popularity_score", "FLOAT"),
+                            ("hidden_gem_score", "FLOAT"),
+                            ("tourist_level", "VARCHAR"),
+                            ("avg_visit_minutes", "INTEGER"),
+                            ("subcategory", "VARCHAR"),
+                            ("price_level", "INTEGER")):
+            if _col not in _pcols2:
+                _conn.execute(text(f"ALTER TABLE places ADD COLUMN {_col} {_type}"))
     _conn.commit()
 
 class AccessGuardMiddleware(BaseHTTPMiddleware):
@@ -4805,6 +4829,67 @@ def _claim_maintenance_slot(db: Session) -> bool:
     db.commit()
     return True
 
+def recompute_place_signals(db: Session) -> int:
+    """Refresh every approved place's derived travel attributes.
+
+    Popularity is relative to the busiest place in the SAME area, because
+    fifty ratings is a landmark in a small town and a footnote in London, and
+    a trip only ever ranks places against others nearby. "Area" here is the
+    coarse lat/lon cell a place sits in -- good enough to separate cities from
+    each other without needing the polygon the planner uses.
+
+    Run from the daily sweep rather than on every save: these move slowly, and
+    recomputing a whole area because one person tapped a bookmark would be a
+    lot of writes for a number that barely changed.
+    """
+    places = db.query(Place).filter(Place.status == "approved").all()
+    if not places:
+        return 0
+
+    save_counts = dict(
+        db.query(SavedPlace.place_id, func.count(SavedPlace.id))
+          .group_by(SavedPlace.place_id).all())
+    visit_counts = dict(
+        db.query(PlaceVisit.place_id, func.count(PlaceVisit.id))
+          .group_by(PlaceVisit.place_id).all())
+
+    def engagement(place):
+        return (save_counts.get(place.id, 0) * 3
+                + visit_counts.get(place.id, 0) * 4
+                + (place.num_ratings or 0))
+
+    # Coarse ~0.5 degree cells: separates cities without pretending to be the
+    # planner's own area boundaries.
+    def cell(place):
+        return (round((place.latitude or 0) * 2), round((place.longitude or 0) * 2))
+
+    area_max: dict[tuple, float] = {}
+    for place in places:
+        key = cell(place)
+        area_max[key] = max(area_max.get(key, 0.0), float(engagement(place)))
+
+    updated = 0
+    for place in places:
+        popularity = place_signals.derive_popularity_score(
+            saves=save_counts.get(place.id, 0),
+            visits=visit_counts.get(place.id, 0),
+            num_ratings=place.num_ratings or 0,
+            area_max=area_max.get(cell(place), 0.0),
+        )
+        place.popularity_score = popularity
+        place.hidden_gem_score = place_signals.derive_hidden_gem_score(
+            rating=place.rating if place.num_ratings else None, popularity=popularity)
+        place.tourist_level = place_signals.derive_tourist_level(popularity)
+        category_default = next(
+            (c.default_spending_minutes for c in place.categories), None)
+        place.avg_visit_minutes = place_signals.derive_visit_minutes(
+            category_default=category_default, observed=[])
+        updated += 1
+    db.commit()
+    _invalidate_places_cache()
+    return updated
+
+
 def run_scheduled_maintenance(force: bool = False) -> dict:
     """The daily housekeeping: erase accounts past their restore window, and
     apply every retention policy in retention.POLICIES."""
@@ -4817,6 +4902,7 @@ def run_scheduled_maintenance(force: bool = False) -> dict:
         # including telemetry, which retention.py now owns (at 30 days, not
         # the 90 this used to keep). See retention.POLICIES.
         result.update(run_retention(db))
+        result["place_signals"] = recompute_place_signals(db)
         if any(v for k, v in result.items() if k != "skipped"):
             print(f"[maintenance] {result}")
         return result
@@ -5559,6 +5645,9 @@ def _plan_place_rows(db: Session, bbox) -> tuple[list[dict], list]:
             "categories": [c.name for c in p.categories],
             "rating": p.rating,
             "num_ratings": p.num_ratings,
+            # None until the maintenance sweep has run; scoring reads None as
+            # "no measurement", never as "unpopular".
+            "popularity": p.popularity_score,
             "is_paid": bool(p.is_paid),
             "status": p.status or "approved",
         }

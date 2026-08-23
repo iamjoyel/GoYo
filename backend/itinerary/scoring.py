@@ -295,6 +295,13 @@ def _prominence_factor(candidate: Candidate) -> tuple[float, str | None]:
     eight hundred ratings and two thousand rank alike; the difference
     between three and three hundred is what it is really measuring.
     """
+    # A real measurement beats a proxy. popularity is computed from saves,
+    # completed visits AND ratings, relative to the place's own area, so it
+    # answers this question directly instead of inferring it from vote count.
+    if candidate.popularity is not None:
+        factor = max(0.0, min(1.0, candidate.popularity))
+        return factor, ("one of the area's best-known spots" if factor >= 0.66 else None)
+
     n = max(candidate.num_ratings or 0, 0)
     if n <= 0:
         # Nothing on record. Middling, not a penalty -- an unrated place may

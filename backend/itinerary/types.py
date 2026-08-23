@@ -100,6 +100,10 @@ class Candidate:
     category_names: list[str] = field(default_factory=list)
     rating: float | None = None
     num_ratings: int = 0
+    # 0..1, how much attention this place gets relative to others in its area
+    # (backend/place_signals.py). None until the sweep has run, and None must
+    # read as "no measurement", never as "unpopular".
+    popularity: float | None = None
     is_paid: bool = False
     visit_minutes: int = 60
     hours: Any = None  # WeeklyHours, attached by enrichment
