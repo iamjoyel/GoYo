@@ -2902,12 +2902,15 @@ def record_generated_itinerary(db: Session, email: str | None, *,
             return None
 
         stops: list[tuple[int, int, int, int]] = []
-        for day in days:
+        for ordinal, day in enumerate(days):
             if not isinstance(day, dict):
                 continue
             day_index = day.get("day_index")
             if not isinstance(day_index, int):
-                day_index = days.index(day)
+                # enumerate, not days.index: index() matches by EQUALITY, so
+                # two structurally identical days (two empty ones, say) would
+                # both record under the first one's position.
+                day_index = ordinal
             position = 0
             for leg in (day.get("legs") or []):
                 if not isinstance(leg, dict):

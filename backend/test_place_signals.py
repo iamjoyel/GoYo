@@ -45,6 +45,27 @@ def test_an_area_with_no_engagement_at_all_does_not_divide_by_zero():
     assert derive_popularity_score(saves=0, visits=0, num_ratings=0, area_max=0) == 0.0
 
 
+def test_the_busiest_place_in_an_area_reaches_the_top_of_the_scale():
+    """An earlier formula divided by (engagement + area_max), which looked
+    like a saturating curve and was not: area_max IS the largest engagement in
+    the area, so nothing could exceed 0.5, the scale lived in its bottom half
+    and "very_touristy" was unreachable for every place in every area."""
+    busiest = derive_popularity_score(saves=0, visits=0, num_ratings=100, area_max=100)
+
+    assert busiest == pytest.approx(1.0)
+    assert derive_tourist_level(busiest) == "very_touristy"
+
+
+def test_the_scale_actually_discriminates_between_quiet_places():
+    """The interesting distinction is between "nobody goes" and "a few people
+    go", not between the two busiest places in town."""
+    barely = derive_popularity_score(saves=0, visits=0, num_ratings=1, area_max=100)
+    some = derive_popularity_score(saves=0, visits=0, num_ratings=25, area_max=100)
+
+    assert barely < some
+    assert some - barely > 0.2
+
+
 def test_popularity_never_leaves_the_zero_to_one_range():
     absurd = derive_popularity_score(saves=10_000, visits=10_000,
                                      num_ratings=10_000, area_max=1)

@@ -41,6 +41,14 @@ TELEMETRY_RETENTION_DAYS = 30
 AUDIT_LOG_RETENTION_DAYS = 365
 UNSAVED_PLAN_RETENTION_DAYS = 14
 BEHAVIOUR_EVENT_RETENTION_DAYS = 180
+
+# Rows examined per table per sweep. The sweep runs daily and its whole point
+# is to bound tables that grow without limit, so it must not be the thing that
+# loads one of them whole -- login_events gains a row on every app open, and
+# after a year of real use that is the single most likely way to exhaust a
+# small VM's memory. Anything left over is caught by the next sweep; falling
+# behind is recoverable, running out of memory is not.
+SWEEP_BATCH_SIZE = 5000
 LLM_REQUEST_RETENTION_DAYS = 30
 
 
@@ -165,14 +173,20 @@ def _model_for(main_module, table: str):
 
 def _expire(db, model, policy: RetentionPolicy) -> int:
     cutoff = datetime.now() - timedelta(hours=policy.max_age_hours)
-    column = getattr(model, policy.age_field)
 
     removed = 0
     # Ages are ISO strings rather than real timestamps throughout this schema,
     # so the comparison happens in Python: a lexical SQL comparison would be
     # right for well-formed values and silently wrong for anything else, and
     # "anything else" is exactly the row that must NOT be deleted.
-    for row in db.query(model).all():
+    #
+    # Bounded per sweep -- see SWEEP_BATCH_SIZE. Oldest first, so the batch
+    # spends its budget on the rows most likely to be expired rather than on
+    # whatever the table happens to return.
+    rows = (db.query(model)
+              .order_by(getattr(model, policy.age_field).asc())
+              .limit(SWEEP_BATCH_SIZE).all())
+    for row in rows:
         raw = getattr(row, policy.age_field, None)
         stamp = _parse(raw)
         if stamp is None:

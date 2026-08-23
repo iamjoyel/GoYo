@@ -19,6 +19,8 @@ them lives in main.py, where the queries belong.
 
 from __future__ import annotations
 
+import math
+
 # --------------------------------------------------------------------------
 # Tuning. Judgement calls; the tests assert ordering and bounds, never these
 # exact values, so they can be retuned without a test rewrite.
@@ -62,10 +64,20 @@ def derive_popularity_score(*, saves: int, visits: int, num_ratings: int,
         # Nothing in this area has any engagement yet, so nothing is more
         # popular than anything else. Zero, not an error and not a guess.
         return 0.0
-    # Saturating rather than linear: the difference between nothing and a
-    # little attention is what matters, and past the area's own busiest place
-    # the curve flattens instead of running away.
-    return _clamp(engagement / (engagement + max(area_max, 1.0)))
+
+    # A share of the area's busiest place, so the busiest place scores 1.0 and
+    # everything else sits below it. An earlier version divided by
+    # (engagement + area_max), which looked like a reasonable saturating curve
+    # and was not: area_max IS the largest engagement in the area, so nothing
+    # could ever exceed 0.5, the whole scale was squashed into its bottom half
+    # and "very_touristy" was unreachable for every place in every area.
+    share = engagement / max(area_max, 1.0)
+
+    # Square-rooted so the low end spreads out: the interesting distinction is
+    # between "nobody goes" and "a few people go", not between the two busiest
+    # places in town, and a linear share leaves everything below the leader
+    # bunched together.
+    return _clamp(math.sqrt(min(share, 1.0)))
 
 
 def derive_hidden_gem_score(*, rating: float | None, popularity: float) -> float:
