@@ -554,3 +554,30 @@ def test_the_day_leaves_no_unexplained_gap_between_legs():
             f"{gap - explained} unexplained minutes between "
             f"'{earlier.name}' ending {earlier.departure_hhmm} and "
             f"'{later.name}' starting {later.arrival_hhmm}")
+
+
+def test_a_day_with_no_stops_offers_the_time_rather_than_going_silent():
+    """The live Glasgow case: an area with no approved spots yet.
+
+    There is no stop to absorb the wait before a meal, so the plan used to
+    show the base at 09:00 and then nothing at all until lunch at noon --
+    three hours of silence. Unclaimed time is free time, and saying so is
+    better than saying nothing.
+    """
+    day = build_day(
+        date="2026-07-01", weekday=WEDNESDAY, window=("09:00", "18:00"),
+        start_loc=_start_loc(), end_loc=_start_loc(), ordered=[],
+        requirements=_requirements(include_meals=True),
+        travel_fn=_fake_travel_fn, venue_fn=None,
+    )
+
+    for earlier, later in zip(day.legs, day.legs[1:]):
+        gap = _parse_hhmm(later.arrival_hhmm) - _parse_hhmm(earlier.departure_hhmm)
+        explained = sum(later.buffers.values()) if later.kind == "spot" else 0
+        assert gap == explained, (
+            f"{gap - explained} silent minutes between '{earlier.name}' "
+            f"({earlier.departure_hhmm}) and '{later.name}' "
+            f"({later.arrival_hhmm})")
+
+    assert any(leg.kind == "free" for leg in day.legs), \
+        "the empty morning should be offered as free time"

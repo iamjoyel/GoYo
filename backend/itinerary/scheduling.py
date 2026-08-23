@@ -395,11 +395,28 @@ def _absorb_wait_into_previous_leg(cursor: _Cursor, target_min: int) -> None:
     wait = target_min - cursor.time_min
     if wait <= 0 or not cursor.legs:
         return
+
     last = cursor.legs[-1]
-    if last.kind not in ("spot", "break"):
+    if last.kind in ("spot", "break"):
+        last.departure_hhmm = _format_hhmm(target_min)
+        last.duration_minutes += wait
+        cursor.time_min = target_min
         return
-    last.departure_hhmm = _format_hhmm(target_min)
-    last.duration_minutes += wait
+
+    # Nothing to linger at -- a day in an area with no approved spots yet has
+    # only its base bookend, and stretching THAT would say the traveller went
+    # home and came back. Unclaimed time is free time, and offering it is
+    # better than three hours of silence before lunch, which is what a live
+    # Glasgow plan showed.
+    cursor.legs.append(Leg(
+        kind="free",
+        name="Free time",
+        lat=cursor.lat,
+        lon=cursor.lon,
+        arrival_hhmm=_format_hhmm(cursor.time_min),
+        departure_hhmm=_format_hhmm(target_min),
+        duration_minutes=wait,
+    ))
     cursor.time_min = target_min
 
 
