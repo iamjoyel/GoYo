@@ -651,18 +651,20 @@ def _variety_swap(buckets: list[list[Candidate]], source: int,
         # Sending it somewhere that already has its kind solves nothing.
         if any(names & set(other.category_names) for other in bucket):
             continue
-        centre = _centroid(bucket)
-        distance = (_haversine_km(source_centre[0], source_centre[1],
-                                  centre[0], centre[1])
-                    if source_centre is not None and centre is not None else 0.0)
         for other in bucket:
             incoming = set(other.category_names)
             # Only worth trading for something genuinely new to this day.
             if not incoming or incoming & seen:
                 continue
+            # Measured to the CANDIDATE, not to its bucket's centre. A day is
+            # a route, not a region: trading for the far side of an otherwise
+            # near bucket stretches the day until fewer stops fit in it, which
+            # is how a varied trip ended up a shorter one.
+            distance = (_haversine_km(source_centre[0], source_centre[1],
+                                      other.lat, other.lon)
+                        if source_centre is not None else 0.0)
             if best is None or distance < best[0]:
                 best = (distance, index, other)
-                break
 
     return (best[1], best[2]) if best else None
 
