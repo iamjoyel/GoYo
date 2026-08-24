@@ -566,6 +566,20 @@ def _centroid(bucket: list[Candidate]) -> tuple[float, float] | None:
     )
 
 
+# ACCEPTED TRADE-OFF, decided deliberately: variety costs places.
+#
+# Moving a duplicate to a day it is not near adds roughly 12% more driving
+# (91 -> 103 km on a three-day Edinburgh trip). Where days already run close
+# to their window -- which Edinburgh's do -- that extra distance pushes
+# places out with "no time left", taking a 13-stop trip down to 9 with zero
+# repeated categories instead of four.
+#
+# That is the chosen behaviour, not a regression: a day of two mountain peaks
+# is a worse day than a shorter, varied one. If you are here because a trip
+# looks thin, do NOT weaken this to win the places back without asking --
+# the ranking penalty in scoring.py alone gives about 13 places and 2
+# repeats, and switching between them is a product decision.
+#
 # How many swaps the variety pass will make. Each trades a little geographic
 # tightness for a more varied day, so it is bounded rather than run to
 # exhaustion: a day of two mountain peaks is worth fixing, a day that drives
