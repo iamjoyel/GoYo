@@ -242,10 +242,19 @@ def build_day(
     if end_loc is not None:
         _add_closing_stay(cursor, end_loc, requirements, travel_fn)
 
-    for candidate in leftover:
+    if leftover:
+        # ONE line, in the traveller's language, with no database keys in it.
+        #
+        # This used to append a warning per dropped place, each naming its
+        # place_id -- so a real trip screen showed three near-identical
+        # sentences quoting internal ids at someone planning a holiday. The
+        # places themselves are already recorded in the plan's `unscheduled`
+        # list, each with its own reason; THAT is the audit trail, and this
+        # is just the day saying, briefly, that it was full.
+        count = len(leftover)
         day.warnings.append(
-            f"No time left in the {date} window for '{candidate.name}' "
-            f"(place_id={candidate.place_id}); moved out of this day's plan."
+            f"{count} more nearby "
+            f"{'spot' if count == 1 else 'spots'} wouldn't fit into this day."
         )
 
     for meal in cursor.skipped_meals:

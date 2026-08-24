@@ -412,9 +412,17 @@ def test_day_that_cannot_fit_everything_stops_cleanly_and_reports_leftovers():
     dropped = [c for c in ordered if c.place_id not in scheduled_ids]
     assert dropped
 
+    # The day says once that it was full. It does NOT name each dropped place
+    # -- those are recorded in the PLAN's `unscheduled` list with their own
+    # reasons (see test_plan.py's no-silent-losses test), and repeating them
+    # here put three near-identical sentences, quoting database ids, on the
+    # trip screen of a real device.
     assert day.warnings
+    full = [w for w in day.warnings if "wouldn't fit" in w]
+    assert len(full) == 1, day.warnings
+    assert str(len(dropped)) in full[0]
     for candidate in dropped:
-        assert any(candidate.name in warning for warning in day.warnings)
+        assert candidate.name not in full[0]
 
 
 def test_leftovers_stop_at_the_first_stop_that_does_not_fit_rather_than_skipping_ahead():
@@ -581,3 +589,51 @@ def test_a_day_with_no_stops_offers_the_time_rather_than_going_silent():
 
     assert any(leg.kind == "free" for leg in day.legs), \
         "the empty morning should be offered as free time"
+
+
+# --------------------------------------------------------------------------
+# a day's notes are for the traveller, not for the engine
+# --------------------------------------------------------------------------
+
+def test_a_days_notes_never_leak_internal_ids():
+    """Seen on a real device: "No time left ... for 'Craigmillar Castle'
+    (place_id=6); moved out of this day's plan." A place_id is a database
+    key. It means nothing to a traveller and should never reach a screen.
+    """
+    ordered = [
+        _candidate(place_id=i, lat=0.02 * i, lon=0.0, num_ratings=10,
+                   visit_minutes=180)
+        for i in range(1, 6)
+    ]
+    day = build_day(
+        date="2026-07-01", weekday=WEDNESDAY, window=("09:00", "13:00"),
+        start_loc=_start_loc(), end_loc=None, ordered=ordered,
+        requirements=_requirements(), travel_fn=_fake_travel_fn, venue_fn=None,
+    )
+
+    joined = " ".join(day.warnings)
+    assert "place_id" in joined.lower() is False or "place_id" not in joined, joined
+
+
+def test_a_day_that_could_not_fit_several_spots_says_so_once():
+    """One line, not one per place. The places are already recorded in the
+    plan's `unscheduled` list with their own reasons -- that is the audit
+    trail. Repeating them here, one warning each, filled a card on the trip
+    screen with three near-identical sentences the traveller cannot act on.
+    """
+    ordered = [
+        _candidate(place_id=i, lat=0.02 * i, lon=0.0, num_ratings=10,
+                   visit_minutes=180)
+        for i in range(1, 6)
+    ]
+    day = build_day(
+        date="2026-07-01", weekday=WEDNESDAY, window=("09:00", "13:00"),
+        start_loc=_start_loc(), end_loc=None, ordered=ordered,
+        requirements=_requirements(), travel_fn=_fake_travel_fn, venue_fn=None,
+    )
+
+    fit = len([leg for leg in day.legs if leg.kind == "spot"])
+    assert fit < len(ordered), "fixture must actually overflow the window"
+
+    about_time = [w for w in day.warnings if "fit" in w.lower() or "time" in w.lower()]
+    assert len(about_time) == 1, about_time
