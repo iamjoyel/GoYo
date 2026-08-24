@@ -1085,13 +1085,19 @@ def test_a_day_whose_bucket_is_exactly_full_trades_rather_than_shrinks():
     )
     # Two tight clusters of exactly three -- one all peaks bar a park, the
     # other varied. Pace is 3, so every candidate in each bucket is used.
+    #
+    # The clusters sit ~2 km apart, which is the real shape of this problem:
+    # Holyrood and Edinburgh's centre are about that far apart. A trade is
+    # only allowed within a day's own footprint (see _VARIETY_MAX_REACH),
+    # because dragging a stop in from across the city costs the day more
+    # driving than the variety is worth.
     place_rows = [
         _place_row(1, "Peak A", 0.0010, 0.0, ["Mountain peak"]),
         _place_row(2, "Peak B", 0.0011, 0.0, ["Mountain peak"]),
         _place_row(3, "Park A", 0.0012, 0.0, ["Park"]),
-        _place_row(4, "Museum A", 0.3000, 0.0, ["Museum"]),
-        _place_row(5, "Castle A", 0.3001, 0.0, ["Castle"]),
-        _place_row(6, "Church A", 0.3002, 0.0, ["Church"]),
+        _place_row(4, "Museum A", 0.0190, 0.0, ["Museum"]),
+        _place_row(5, "Castle A", 0.0191, 0.0, ["Castle"]),
+        _place_row(6, "Church A", 0.0192, 0.0, ["Church"]),
     ]
     hours = {i: _always_open() for i in range(1, 7)}
 

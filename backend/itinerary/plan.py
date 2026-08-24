@@ -572,6 +572,19 @@ def _centroid(bucket: list[Candidate]) -> tuple[float, float] | None:
 # across town to avoid a second photo spot is not.
 _MAX_VARIETY_MOVES = 6
 
+# How far outside a day's own footprint a traded-in place may sit, as a
+# multiple of that day's radius. A day is a route: drag one stop in from
+# across the city and the driving eats the window, so the rest of the day
+# falls out with "no time left" -- which is exactly what happened when this
+# was unbounded, turning a 13-stop trip into a 9-stop one. Variety is worth
+# a short detour, never a day spent in the car.
+_VARIETY_MAX_REACH = 1.6
+
+# Floor for that radius, so a tightly packed day (all its places within a few
+# hundred metres) can still trade with a near neighbour rather than being
+# frozen by its own compactness.
+_VARIETY_MIN_REACH_KM = 2.0
+
 
 def _spread_repeated_categories(buckets: list[list[Candidate]], pace_limit: int) -> None:
     """Move a place to another day when its day already has its kind.
@@ -643,6 +656,7 @@ def _variety_swap(buckets: list[list[Candidate]], source: int,
     a day across the map.
     """
     source_centre = _centroid(buckets[source])
+    reach = _variety_reach(buckets[source], source_centre)
     best: tuple[float, int, Candidate] | None = None
 
     for index, bucket in enumerate(buckets):
@@ -663,10 +677,22 @@ def _variety_swap(buckets: list[list[Candidate]], source: int,
             distance = (_haversine_km(source_centre[0], source_centre[1],
                                       other.lat, other.lon)
                         if source_centre is not None else 0.0)
+            # Outside this day's reach the trade costs more than it buys.
+            if distance > reach:
+                continue
             if best is None or distance < best[0]:
                 best = (distance, index, other)
 
     return (best[1], best[2]) if best else None
+
+
+def _variety_reach(bucket: list[Candidate], centre: tuple[float, float] | None) -> float:
+    """How far from a day's centre a traded-in place may sit."""
+    if centre is None or not bucket:
+        return _VARIETY_MIN_REACH_KM
+    radius = max(
+        _haversine_km(centre[0], centre[1], c.lat, c.lon) for c in bucket)
+    return max(radius * _VARIETY_MAX_REACH, _VARIETY_MIN_REACH_KM)
 
 
 def _variety_destination(buckets: list[list[Candidate]], source: int,
