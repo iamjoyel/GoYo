@@ -1,3 +1,4 @@
+import 'dart:async';
 import 'dart:convert';
 
 import 'package:shared_preferences/shared_preferences.dart';
@@ -116,13 +117,23 @@ Future<TravelPrefsResult> loadTravelPrefsWithStatus({String? email}) async {
     if (res.statusCode != 200) {
       return TravelPrefsResult(local, syncedWithAccount: false);
     }
-    final merged = mergeTravelPrefs(
-      local: local,
-      remote: TravelPrefs.fromJson(
-          Map<String, dynamic>.from(jsonDecode(res.body) as Map)),
-    );
-    // Write the merge back so the phone and the account agree from here on.
+    final remote = TravelPrefs.fromJson(
+        Map<String, dynamic>.from(jsonDecode(res.body) as Map));
+    final merged = mergeTravelPrefs(local: local, remote: remote);
+
+    // Write the merge back so the phone and the account agree from here on --
+    // BOTH ways. Writing it only to the device was a real data-loss bug: a
+    // traveller who set preferences before the account endpoint existed had
+    // them on the phone alone, the screen said "Saved to your account"
+    // because the GET had succeeded, and uninstalling took them with it.
+    // Nothing ever pushed them up, because nothing but a chip tap did.
     await saveTravelPrefsToDevice(merged);
+    if (merged.interests.length != remote.interests.length ||
+        merged.dietary.length != remote.dietary.length) {
+      // The device knew something the account did not. Best effort, like
+      // every other write here: the device copy is already safe.
+      unawaited(saveTravelPrefs(merged, email: email));
+    }
     return TravelPrefsResult(merged, syncedWithAccount: true);
   } catch (_) {
     return TravelPrefsResult(local, syncedWithAccount: false);

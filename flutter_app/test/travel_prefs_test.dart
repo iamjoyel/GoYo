@@ -91,6 +91,32 @@ void main() {
     });
   });
 
+  group('the account copy is kept up to date, not just read', () {
+    test('a device that knows more than the account is detected as such', () {
+      // The data-loss bug: preferences set before the account endpoint
+      // existed lived on the phone alone. The load merged them and wrote the
+      // result BACK TO THE DEVICE ONLY, so nothing ever pushed them up -- and
+      // uninstalling took them with it, while the screen had been saying
+      // "Saved to your account" the whole time.
+      const local = TravelPrefs(interests: {'Castle', 'Museum'});
+      const remote = TravelPrefs();
+
+      final merged = mergeTravelPrefs(local: local, remote: remote);
+
+      expect(merged.interests, {'Castle', 'Museum'});
+      expect(merged.interests.length == remote.interests.length, isFalse,
+          reason: 'the merge differs from the account, so it must be uploaded');
+    });
+
+    test('when both sides already agree there is nothing to upload', () {
+      const both = TravelPrefs(interests: {'Castle'}, dietary: {'Vegan'});
+      final merged = mergeTravelPrefs(local: both, remote: both);
+
+      expect(merged.interests.length == both.interests.length, isTrue);
+      expect(merged.dietary.length == both.dietary.length, isTrue);
+    });
+  });
+
   group('device storage', () {
     setUp(() => SharedPreferences.setMockInitialValues({}));
 
