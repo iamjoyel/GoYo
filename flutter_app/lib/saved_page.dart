@@ -2797,7 +2797,7 @@ class _SavedPageState extends State<SavedPage> {
                   const SizedBox(width: 6),
                   Flexible(
                     child: Text(
-                      'Open time · $timeStr · ${_formatDuration(mins)} — spontaneous discovery',
+                      freeTimeLabel(timeStr, mins),
                       overflow: TextOverflow.ellipsis,
                       style: TextStyle(
                         fontSize: 11.5,
@@ -3761,6 +3761,20 @@ class _BufferChipState extends State<_BufferChip> {
       ),
     );
   }
+}
+
+/// The line on an open-time block: "1:32 pm * 2h 24m free to explore".
+///
+/// The old wording ended "-- spontaneous discovery", which did not fit the
+/// row and arrived on the device as "spontaneo...". A sentence that stops
+/// mid-word reads as a glitch rather than as a flourish, so this says the
+/// same thing in words that fit.
+String freeTimeLabel(String timeText, int? minutes) {
+  final length = minutes == null ? null : compactDuration(minutes);
+  const dot = '\u00b7';
+  return length == null
+      ? '$timeText $dot free to explore'
+      : '$timeText $dot $length free to explore';
 }
 
 /// Where each of a day's non-travel legs belongs on the timeline.
