@@ -434,6 +434,7 @@ def _cluster_into_days(
         buckets.append([])
     if pace_limit is not None and pace_limit > 0:
         _balance_day_buckets(buckets, pace_limit)
+        _spread_repeated_categories(buckets, pace_limit)
     return buckets
 
 
@@ -563,6 +564,130 @@ def _centroid(bucket: list[Candidate]) -> tuple[float, float] | None:
         sum(c.lat for c in bucket) / len(bucket),
         sum(c.lon for c in bucket) / len(bucket),
     )
+
+
+# How many swaps the variety pass will make. Each trades a little geographic
+# tightness for a more varied day, so it is bounded rather than run to
+# exhaustion: a day of two mountain peaks is worth fixing, a day that drives
+# across town to avoid a second photo spot is not.
+_MAX_VARIETY_MOVES = 6
+
+
+def _spread_repeated_categories(buckets: list[list[Candidate]], pace_limit: int) -> None:
+    """Move a place to another day when its day already has its kind.
+
+    Scoring prefers variety but cannot always deliver it: Salisbury Crags and
+    Arthur's Seat sit in the same park, so clustering puts both in one day's
+    bucket, and a day taking five from a bucket of five has no choice left to
+    make. That is why this runs where the days are ALLOCATED, not where the
+    candidates are scored.
+
+    Allocation only -- the same places are visited either way, on different
+    days. Bounded, geographic, and never over the traveller's pace: a
+    duplicate moves to the nearest day that has room and does not already
+    have its kind, and if there is no such day it simply stays. An area of
+    nothing but mountain peaks still produces a trip.
+    """
+    moves = 0
+    for source, bucket in enumerate(buckets):
+        seen: set[str] = set()
+        # Iterate a copy -- the list is mutated as duplicates leave.
+        for candidate in list(bucket):
+            names = set(candidate.category_names)
+            if not names:
+                continue
+            if not names <= seen:          # brings something new -- keep it
+                seen |= names
+                continue
+            if moves >= _MAX_VARIETY_MOVES:
+                return
+            target = _variety_destination(buckets, source, names, pace_limit)
+            if target is not None:
+                bucket.remove(candidate)
+                buckets[target].append(candidate)
+                moves += 1
+                continue
+
+            # No day has room. Trade instead: hand the duplicate to another
+            # day and take back something this day does not have. Sizes stay
+            # put, so no day loses a stop to make another one varied.
+            swap = _variety_swap(buckets, source, candidate, names, seen)
+            if swap is None:
+                # Nothing to trade. A doubled-up day beats dropping the place
+                # or driving across town to avoid the repetition -- and some
+                # areas genuinely are all one thing.
+                seen |= names
+                continue
+            other, incoming = swap
+            bucket.remove(candidate)
+            buckets[other].remove(incoming)
+            buckets[other].append(candidate)
+            bucket.append(incoming)
+            seen |= set(incoming.category_names)
+            moves += 1
+
+
+def _variety_swap(buckets: list[list[Candidate]], source: int,
+                  candidate: Candidate, names: set[str],
+                  seen: set[str]) -> tuple[int, Candidate] | None:
+    """Trade a duplicate away for something this day is missing.
+
+    The case this exists for: a day whose bucket holds exactly as many
+    candidates as its pace allows, so every one of them is taken and no
+    amount of scoring can avoid the repetition. Moving the duplicate out
+    alone would cost the day a stop; trading keeps both days the same size.
+
+    The partner must actually be an improvement for BOTH sides -- it brings
+    something this day lacks, and the day receiving the duplicate does not
+    already have its kind. Nearest partner wins, so a trade does not scatter
+    a day across the map.
+    """
+    source_centre = _centroid(buckets[source])
+    best: tuple[float, int, Candidate] | None = None
+
+    for index, bucket in enumerate(buckets):
+        if index == source:
+            continue
+        # Sending it somewhere that already has its kind solves nothing.
+        if any(names & set(other.category_names) for other in bucket):
+            continue
+        centre = _centroid(bucket)
+        distance = (_haversine_km(source_centre[0], source_centre[1],
+                                  centre[0], centre[1])
+                    if source_centre is not None and centre is not None else 0.0)
+        for other in bucket:
+            incoming = set(other.category_names)
+            # Only worth trading for something genuinely new to this day.
+            if not incoming or incoming & seen:
+                continue
+            if best is None or distance < best[0]:
+                best = (distance, index, other)
+                break
+
+    return (best[1], best[2]) if best else None
+
+
+def _variety_destination(buckets: list[list[Candidate]], source: int,
+                         names: set[str], pace_limit: int) -> int | None:
+    """The nearest day with room that does not already have this kind."""
+    source_centre = _centroid(buckets[source])
+    best: tuple[float, int] | None = None
+    for index, bucket in enumerate(buckets):
+        if index == source or len(bucket) >= pace_limit:
+            continue
+        if any(names & set(other.category_names) for other in bucket):
+            continue
+        centre = _centroid(bucket)
+        # An empty day is a perfect home for a duplicate and has no centre to
+        # measure to -- take it straight away.
+        if centre is None:
+            return index
+        distance = (_haversine_km(source_centre[0], source_centre[1],
+                                  centre[0], centre[1])
+                    if source_centre is not None else 0.0)
+        if best is None or distance < best[0]:
+            best = (distance, index)
+    return best[1] if best else None
 
 
 def _balance_day_buckets(buckets: list[list[Candidate]], pace_limit: int) -> None:

@@ -530,3 +530,73 @@ def test_an_unmeasured_place_is_not_treated_as_unpopular():
 
     assert (score(unmeasured, requirements, context).score
             > score(measured_low, requirements, context).score)
+
+
+# --------------------------------------------------------------------------
+# variety within a day -- not two of the same thing
+# --------------------------------------------------------------------------
+
+def test_a_second_place_of_the_same_kind_loses_to_a_different_one():
+    """Reported from a real trip: Salisbury Crags and Arthur's Seat, both
+    "Mountain peak", on the same day. A day of two of the same thing is a
+    worse day than one of each, even when the duplicate is the better place.
+    """
+    requirements = _requirements(interests=[], must_see_ids=[])
+    already = _candidate(place_id=1, category_names=["Mountain peak"])
+    context = _context(chosen=[already])
+
+    # The duplicate is genuinely the stronger place on every other measure.
+    another_peak = _candidate(place_id=2, category_names=["Mountain peak"],
+                              rating=4.8, num_ratings=900)
+    something_else = _candidate(place_id=3, category_names=["Museum"],
+                                rating=4.2, num_ratings=120)
+
+    assert (score(something_else, requirements, context).score
+            > score(another_peak, requirements, context).score)
+
+
+def test_the_first_place_of_a_kind_is_not_penalised():
+    """Variety is about repetition, not about the category itself."""
+    requirements = _requirements(interests=[], must_see_ids=[])
+    fresh = _context(chosen=[])
+    used = _context(chosen=[_candidate(place_id=1, category_names=["Mountain peak"])])
+
+    peak = _candidate(place_id=2, category_names=["Mountain peak"])
+
+    assert (score(peak, requirements, fresh).score
+            > score(peak, requirements, used).score)
+
+
+def test_a_repeat_is_discouraged_not_forbidden():
+    """An area of nothing but mountain peaks must still produce a trip. The
+    penalty reorders candidates; it does not disqualify them."""
+    requirements = _requirements(interests=[], must_see_ids=[])
+    context = _context(chosen=[_candidate(place_id=1, category_names=["Mountain peak"])])
+
+    duplicate = _candidate(place_id=2, category_names=["Mountain peak"],
+                           rating=4.8, num_ratings=900)
+
+    assert score(duplicate, requirements, context).score > 0.0
+
+
+def test_a_partial_overlap_costs_less_than_a_complete_one():
+    """A photo spot that is also a mountain peak still brings something the
+    day does not already have."""
+    requirements = _requirements(interests=[], must_see_ids=[])
+    context = _context(chosen=[_candidate(place_id=1, category_names=["Mountain peak"])])
+
+    partial = _candidate(place_id=2, category_names=["Mountain peak", "Museum"])
+    complete = _candidate(place_id=3, category_names=["Mountain peak"])
+
+    assert (score(partial, requirements, context).score
+            > score(complete, requirements, context).score)
+
+
+def test_a_repeat_says_why_it_was_ranked_down():
+    requirements = _requirements(interests=[], must_see_ids=[])
+    context = _context(chosen=[_candidate(place_id=1, category_names=["Mountain peak"])])
+
+    scored = score(_candidate(place_id=2, category_names=["Mountain peak"]),
+                   requirements, context)
+
+    assert any("already" in r.lower() for r in scored.reasons), scored.reasons

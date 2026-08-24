@@ -132,6 +132,22 @@ def _weights_for(requirements: TripRequirements) -> dict[str, float]:
 # comparable in-area alternative exists.
 _OUTSIDE_AREA_PENALTY = 0.15
 
+# Flat deduction, proportional to how much of a candidate's character a day
+# already has, applied AFTER the weighted sum.
+#
+# The `uniqueness` weight below was supposed to cover this on its own and
+# could not: at 0.04 a perfect duplicate lost four percent of its score,
+# which any real difference in rating or prominence swamped. Live plans came
+# back with two "Mountain peak"s on one day, and two "Photo spot"s on
+# another. Variety is not a tie-breaker -- a day of two of the same thing is
+# a worse day than one of each, even when the duplicate is the better place.
+#
+# Proportional, so a place that is BOTH a photo spot and a museum still
+# brings something a photo-spot day does not have. And a deduction rather
+# than a veto: an area of nothing but mountain peaks must still produce a
+# trip, so this reorders candidates, it never disqualifies them.
+_REPEAT_CATEGORY_PENALTY = 0.20
+
 # Bayesian ("IMDB-style") shrinkage constants for the quality factor -- see
 # _quality_factor for the full explanation of why this stops a 5.0 from
 # two people beating a 4.6 from four hundred.
@@ -198,6 +214,10 @@ def score(candidate: Candidate, requirements: TripRequirements, context: ScoreCo
     total += weights["proximity"] * factor
     if reason:
         reasons.append(reason)
+
+    repeat = _repeat_fraction(candidate, context)
+    if repeat > 0:
+        total -= _REPEAT_CATEGORY_PENALTY * repeat
 
     if candidate.outside_area:
         # A must-see pinned beyond the chosen area gets its place -- see
@@ -430,6 +450,22 @@ def _proximity_factor(distance_km: float) -> tuple[float, str | None]:
 # --------------------------------------------------------------------------
 # uniqueness
 # --------------------------------------------------------------------------
+
+def _repeat_fraction(candidate: Candidate, context: ScoreContext) -> float:
+    """How much of this candidate's character the day already has, 0..1.
+
+    1.0 means everything it offers is already represented -- a second
+    mountain peak on a day that has one. 0.5 means half of it is new.
+    """
+    own = set(candidate.category_names)
+    if not own:
+        return 0.0
+    seen: set[str] = set()
+    for chosen in context.chosen:
+        seen.update(chosen.category_names)
+    overlap = own & seen
+    return len(overlap) / len(own) if overlap else 0.0
+
 
 def _uniqueness_factor(candidate: Candidate, context: ScoreContext) -> tuple[float, str | None]:
     candidate_categories = set(candidate.category_names)

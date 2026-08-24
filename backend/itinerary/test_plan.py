@@ -994,3 +994,118 @@ def test_a_composer_decides_the_days_but_never_the_clock():
         assert all(leg.arrival_hhmm <= leg.departure_hhmm for leg in day.legs)
     # the theme the composer wrote reaches the traveller
     assert any("Day about" in w for w in plan.days[0].warnings)
+
+
+# --------------------------------------------------------------------------
+# variety across days -- not two of the same thing on one day
+# --------------------------------------------------------------------------
+
+def test_two_places_of_the_same_kind_are_spread_across_days():
+    """Reported from a real trip: Salisbury Crags and Arthur's Seat, both
+    "Mountain peak", on the same day.
+
+    Scoring alone cannot fix this. Those two are in the same park, so
+    clustering puts them in the same day's bucket, and a day that must take
+    five from a bucket of five has no choice to make. The spreading has to
+    happen where the days are allocated.
+    """
+    requirements = TripRequirements(
+        area=_wide_area(),
+        start_date="2026-07-06", end_date="2026-07-07",
+        day_windows=[("09:00", "18:00")] * 2,
+        start_location={"name": "Hotel", "lat": 0.0, "lon": 0.0},
+        pace="relaxed", travel_mode="driving", include_meals=False,
+        free_time_ratio=0.0,
+    )
+    # Two peaks side by side (one cluster), two museums side by side (another).
+    place_rows = [
+        _place_row(1, "Peak A", 0.0010, 0.0, ["Mountain peak"]),
+        _place_row(2, "Peak B", 0.0011, 0.0, ["Mountain peak"]),
+        _place_row(3, "Museum A", 0.2000, 0.0, ["Museum"]),
+        _place_row(4, "Museum B", 0.2001, 0.0, ["Museum"]),
+    ]
+    hours = {i: _always_open() for i in range(1, 5)}
+
+    plan = plan_trip(requirements, place_rows, hours, {"Mountain peak": 45, "Museum": 45},
+                     travel_fn=_fake_travel_fn)
+
+    for day in plan.days:
+        kinds = [name for leg in day.legs if leg.kind == "spot"
+                 for name in _categories_of(place_rows, leg.place_id)]
+        assert len(kinds) == len(set(kinds)), (
+            f"day {day.day_index + 1} repeats a category: {kinds}")
+
+
+def test_spreading_never_loses_a_place_or_exceeds_the_pace():
+    requirements = TripRequirements(
+        area=_wide_area(),
+        start_date="2026-07-06", end_date="2026-07-08",
+        day_windows=[("09:00", "18:00")] * 3,
+        start_location={"name": "Hotel", "lat": 0.0, "lon": 0.0},
+        pace="relaxed", travel_mode="driving", include_meals=False,
+        free_time_ratio=0.0,
+    )
+    place_rows = [_place_row(i, f"P{i}", 0.001 * i, 0.0, ["Museum"])
+                  for i in range(1, 8)]
+    hours = {i: _always_open() for i in range(1, 8)}
+
+    plan = plan_trip(requirements, place_rows, hours, {"Museum": 45},
+                     travel_fn=_fake_travel_fn)
+
+    scheduled = [leg.place_id for day in plan.days
+                 for leg in day.legs if leg.kind == "spot"]
+    assert len(scheduled) == len(set(scheduled)), "a place cannot appear twice"
+    for day in plan.days:
+        assert len([l for l in day.legs if l.kind == "spot"]) <= 3
+
+
+def _categories_of(rows, place_id):
+    for row in rows:
+        if row["id"] == place_id:
+            return row["categories"]
+    return []
+
+
+def test_a_day_whose_bucket_is_exactly_full_trades_rather_than_shrinks():
+    """The real Edinburgh case. Two of the three day-buckets held exactly as
+    many candidates as the pace allowed, so every one was taken and no amount
+    of scoring could avoid the repetition -- Salisbury Crags and Arthur's Seat
+    both landed on one day because they sit in the same park.
+
+    Moving the duplicate out alone would cost that day a stop. Trading keeps
+    both days the same size.
+    """
+    requirements = TripRequirements(
+        area=_wide_area(),
+        start_date="2026-07-06", end_date="2026-07-07",
+        day_windows=[("09:00", "18:00")] * 2,
+        start_location={"name": "Hotel", "lat": 0.0, "lon": 0.0},
+        pace="relaxed", travel_mode="driving", include_meals=False,
+        free_time_ratio=0.0,
+    )
+    # Two tight clusters of exactly three -- one all peaks bar a park, the
+    # other varied. Pace is 3, so every candidate in each bucket is used.
+    place_rows = [
+        _place_row(1, "Peak A", 0.0010, 0.0, ["Mountain peak"]),
+        _place_row(2, "Peak B", 0.0011, 0.0, ["Mountain peak"]),
+        _place_row(3, "Park A", 0.0012, 0.0, ["Park"]),
+        _place_row(4, "Museum A", 0.3000, 0.0, ["Museum"]),
+        _place_row(5, "Castle A", 0.3001, 0.0, ["Castle"]),
+        _place_row(6, "Church A", 0.3002, 0.0, ["Church"]),
+    ]
+    hours = {i: _always_open() for i in range(1, 7)}
+
+    plan = plan_trip(
+        requirements, place_rows, hours,
+        {n: 45 for n in ("Mountain peak", "Park", "Museum", "Castle", "Church")},
+        travel_fn=_fake_travel_fn)
+
+    for day in plan.days:
+        names = [n for leg in day.legs if leg.kind == "spot"
+                 for n in _categories_of(place_rows, leg.place_id)]
+        assert len(names) == len(set(names)), (
+            f"day {day.day_index + 1} still repeats: {names}")
+
+    # ...and the trade did not cost anyone a stop.
+    per_day = [len([l for l in d.legs if l.kind == "spot"]) for d in plan.days]
+    assert min(per_day) >= 2, per_day
