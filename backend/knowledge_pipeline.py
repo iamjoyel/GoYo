@@ -38,6 +38,16 @@ _USE_PENDING = os.getenv("GOYO_KNOWLEDGE_USE_PENDING", "0").strip().lower() in (
 # Below this, a candidate is not worth showing anyone.
 _MIN_CANDIDATE_CONFIDENCE = 0.35
 
+# How many discovered places may join the pool for one trip.
+#
+# Unbounded, 160 Edinburgh candidates turned a 1.8-second plan into a
+# 96-second one and pulled the day clusters out to Lasswade, ten kilometres
+# from anything the traveller asked for -- k-means groups by position, so
+# every outlying candidate drags a day towards it whether or not it is ever
+# chosen. The best few dozen is what the pool is for; the rest are still
+# discovered, still staged, and still there for a later trip or an admin.
+_MAX_POOL_CANDIDATES = 40
+
 
 def _now_iso() -> str:
     return datetime.now(timezone.utc).isoformat()
@@ -203,11 +213,13 @@ def _approved_candidate_rows(db, models, bbox) -> list[dict]:
     model = models["PlaceImportCandidate"]
     statuses = ["approved", "pending"] if _USE_PENDING else ["approved"]
     south, north, west, east = bbox
-    rows = db.query(model).filter(
-        model.status.in_(statuses),
-        model.latitude >= south, model.latitude <= north,
-        model.longitude >= west, model.longitude <= east,
-    ).all()
+    rows = (db.query(model)
+            .filter(model.status.in_(statuses),
+                    model.latitude >= south, model.latitude <= north,
+                    model.longitude >= west, model.longitude <= east)
+            .order_by(model.confidence.desc())
+            .limit(_MAX_POOL_CANDIDATES)
+            .all())
     return [
         {
             "id": -abs(row.id),

@@ -635,3 +635,47 @@ def test_variety_never_outranks_a_place_the_traveller_asked_for():
     assert asked_for > not_asked_for, (
         f"a must-see ({asked_for}) must outrank an identical place nobody "
         f"asked for ({not_asked_for})")
+
+
+def test_a_discovered_place_can_actually_be_chosen():
+    """A place found in open data has no saves, no visits and no ratings by
+    definition. Without reading its online importance it scored at the floor,
+    could never be picked, and merely dragged the day clustering it took part
+    in -- 160 Edinburgh candidates joined the pool and not one was scheduled.
+    """
+    from itinerary import scoring
+    from itinerary.types import Candidate, TripRequirements, Area
+
+    requirements = TripRequirements(
+        area=Area(name="T", osm_type="relation", osm_id=1, bbox=(0.0, 1.0, 0.0, 1.0)),
+        start_date="2026-07-01", end_date="2026-07-01",
+        day_windows=[("09:00", "18:00")], mode="quick",
+    )
+    context = scoring.ScoreContext(
+        date="2026-07-01", weekday=2, window=("09:00", "18:00"),
+        origin=(0.0, 0.0), chosen=[])
+
+    def discovered(importance):
+        return Candidate(place_id=-1, name="Famous Castle", lat=0.0, lon=0.0,
+                         category_names=["Castle"], rating=None, num_ratings=0,
+                         online_importance=importance)
+
+    well_known = scoring.score(discovered(0.9), requirements, context).score
+    obscure = scoring.score(discovered(0.4), requirements, context).score
+    unknown = scoring.score(discovered(None), requirements, context).score
+
+    assert well_known > obscure
+    assert well_known > unknown
+
+
+def test_goyos_own_measurement_still_outranks_the_online_view():
+    """The online view only ever answers where GoYo has measured nothing. It
+    must never override a real popularity score."""
+    from itinerary import scoring
+    from itinerary.types import Candidate
+
+    measured = Candidate(place_id=1, name="X", lat=0.0, lon=0.0,
+                         category_names=["Castle"], popularity=0.9,
+                         online_importance=0.1)
+    factor, _ = scoring._prominence_factor(measured)
+    assert factor == 0.9

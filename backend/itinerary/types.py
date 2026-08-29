@@ -104,6 +104,10 @@ class Candidate:
     # (backend/place_signals.py). None until the sweep has run, and None must
     # read as "no measurement", never as "unpopular".
     popularity: float | None = None
+    # How notable open data considers this place (knowledge/scoring.py). The
+    # ONLY thing an external source is allowed to influence, and only where
+    # GoYo has measured nothing itself -- see scoring._prominence_factor.
+    online_importance: float | None = None
     is_paid: bool = False
     visit_minutes: int = 60
     hours: Any = None  # WeeklyHours, attached by enrichment

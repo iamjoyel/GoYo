@@ -199,3 +199,13 @@ class TestBlend:
         monkeypatch.delenv("GOYO_KNOWLEDGE_ONLINE_WEIGHT", raising=False)
         assert final_candidate_score(1.0, 0.0) == pytest.approx(0.70)
         assert final_candidate_score(0.0, 1.0) == pytest.approx(0.30)
+
+
+class TestPoolBudget:
+    def test_the_pool_takes_the_best_few_dozen_not_everything(self):
+        """Unbounded, 160 Edinburgh candidates turned a 1.8-second plan into a
+        96-second one and dragged a day's cluster ten kilometres out to
+        Lasswade -- clustering groups by position, so an outlying candidate
+        pulls a day toward it whether or not it is ever chosen."""
+        import knowledge_pipeline
+        assert 0 < knowledge_pipeline._MAX_POOL_CANDIDATES <= 60

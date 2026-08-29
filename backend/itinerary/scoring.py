@@ -344,8 +344,18 @@ def _prominence_factor(candidate: Candidate) -> tuple[float, str | None]:
 
     n = max(candidate.num_ratings or 0, 0)
     if n <= 0:
-        # Nothing on record. Middling, not a penalty -- an unrated place may
-        # simply be new to GoYo, and the hidden gems are in here too.
+        # Nothing GoYo has measured. If the open data knows the place, use
+        # that -- a place discovered from Wikidata has no saves, no visits and
+        # no ratings by definition, so without this it can never be chosen at
+        # all and merely distorts the day clustering it takes part in.
+        #
+        # Strictly BELOW a real measurement: this only ever answers when GoYo
+        # has nothing of its own to say.
+        if candidate.online_importance is not None:
+            factor = max(0.0, min(1.0, candidate.online_importance))
+            return factor, ("widely written about" if factor >= 0.8 else None)
+        # Nothing on record anywhere. Middling, not a penalty -- an unrated
+        # place may simply be new to GoYo, and the hidden gems are in here too.
         return 0.4, None
 
     factor = min(1.0, math.log1p(n) / math.log1p(_PROMINENCE_SATURATION_RATINGS))
