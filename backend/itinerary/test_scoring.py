@@ -600,3 +600,38 @@ def test_a_repeat_says_why_it_was_ranked_down():
                    requirements, context)
 
     assert any("already" in r.lower() for r in scored.reasons), scored.reasons
+
+
+def test_variety_never_outranks_a_place_the_traveller_asked_for():
+    """Three saved "Photo spot" places produced a trip with ONE of them on it
+    and a tourist attraction nobody asked for in their place.
+
+    In quick mode the must_see weight is 0.04 and the repeat-category penalty
+    is 0.20, so a second same-category must-see was outranked five to one.
+    Variety is a tie-breaker among the places the engine chose; it is never a
+    reason to discard a request.
+    """
+    from itinerary import scoring
+    from itinerary.types import Candidate, TripRequirements, Area
+
+    def candidate(place_id):
+        return Candidate(place_id=place_id, name=f"P{place_id}", lat=0.0, lon=0.0,
+                         category_names=["Photo spot"], rating=4.0, num_ratings=50)
+
+    requirements = TripRequirements(
+        area=Area(name="T", osm_type="relation", osm_id=1, bbox=(0.0, 1.0, 0.0, 1.0)),
+        start_date="2026-07-01", end_date="2026-07-01",
+        day_windows=[("09:00", "18:00")],
+        must_see_ids=[1], mode="quick",
+    )
+    # A day that already holds a "Photo spot".
+    context = scoring.ScoreContext(
+        date="2026-07-01", weekday=2, window=("09:00", "18:00"),
+        origin=(0.0, 0.0), chosen=[candidate(99)])
+
+    asked_for = scoring.score(candidate(1), requirements, context).score
+    not_asked_for = scoring.score(candidate(2), requirements, context).score
+
+    assert asked_for > not_asked_for, (
+        f"a must-see ({asked_for}) must outrank an identical place nobody "
+        f"asked for ({not_asked_for})")

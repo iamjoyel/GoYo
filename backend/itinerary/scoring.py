@@ -215,9 +215,17 @@ def score(candidate: Candidate, requirements: TripRequirements, context: ScoreCo
     if reason:
         reasons.append(reason)
 
-    repeat = _repeat_fraction(candidate, context)
-    if repeat > 0:
-        total -= _REPEAT_CATEGORY_PENALTY * repeat
+    # ...but never against a place the traveller actually asked for. Variety
+    # is a tie-breaker among the places WE chose, never a reason to discard a
+    # request. In quick mode the must_see weight is 0.04 and this penalty is
+    # 0.20, so without this exemption a second same-category must-see was
+    # outranked five to one: three saved "Photo spot" places produced a trip
+    # with one of them on it and a tourist attraction nobody asked for in
+    # their place.
+    if candidate.place_id not in requirements.must_see_ids:
+        repeat = _repeat_fraction(candidate, context)
+        if repeat > 0:
+            total -= _REPEAT_CATEGORY_PENALTY * repeat
 
     if candidate.outside_area:
         # A must-see pinned beyond the chosen area gets its place -- see
