@@ -104,10 +104,6 @@ class Candidate:
     # (backend/place_signals.py). None until the sweep has run, and None must
     # read as "no measurement", never as "unpopular".
     popularity: float | None = None
-    # Minutes this specific place is worth, from the places table
-    # (place_signals.derive_visit_minutes). None means nothing better than
-    # the category default is known -- never "zero minutes".
-    place_visit_minutes: int | None = None
     is_paid: bool = False
     visit_minutes: int = 60
     hours: Any = None  # WeeklyHours, attached by enrichment

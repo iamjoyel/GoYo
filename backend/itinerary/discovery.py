@@ -124,7 +124,6 @@ def discover(
             rating=row.get("rating"),
             num_ratings=row.get("num_ratings", 0) or 0,
             popularity=row.get("popularity"),
-            place_visit_minutes=row.get("avg_visit_minutes"),
             is_paid=bool(row.get("is_paid", False)),
         )
         if is_must_see and not inside:

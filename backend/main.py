@@ -3765,6 +3765,11 @@ _neighbourhood_cache: dict = {}
 # more than the labels.
 _NAMING_COOLDOWN_SECONDS = 120
 _NAMING_TIMEOUT_SECONDS = 3
+# A name that was found is stable for as long as any other geocode. A name
+# that was NOT found usually means the lookup was rate-limited or the answer
+# arrived without a district field -- transient conditions that must not
+# leave a day unnamed for a whole day, so misses are retried far sooner.
+_NAMING_MISS_TTL_SECONDS = 600
 _naming_paused_until = 0.0
 
 
@@ -3783,9 +3788,14 @@ def neighbourhood_name(lat: float, lon: float):
     """
     global _naming_paused_until
     key = (round(lat, 3), round(lon, 3))
-    cached = _geo_cache_get(_neighbourhood_cache, key)
-    if cached is not None:
-        return cached or None
+    entry = _neighbourhood_cache.get(key)
+    if entry is not None:
+        stored_at, value = entry
+        age = time.time() - stored_at
+        ttl = _GEO_CACHE_TTL_SECONDS if value else _NAMING_MISS_TTL_SECONDS
+        if age <= ttl:
+            return value or None
+        _neighbourhood_cache.pop(key, None)
     if time.time() < _naming_paused_until:
         return None
     url = (
@@ -5001,8 +5011,14 @@ def recompute_place_signals(db: Session) -> int:
         place.hidden_gem_score = place_signals.derive_hidden_gem_score(
             rating=place.rating if place.num_ratings else None, popularity=popularity)
         place.tourist_level = place_signals.derive_tourist_level(popularity)
-        category_default = next(
-            (c.default_spending_minutes for c in place.categories), None)
+        # The LONGEST of the place's categories, because that is what the
+        # engine allows for it (itinerary/enrichment._visit_minutes). Taking
+        # the first category instead made this figure disagree with the
+        # planner's own baseline on every multi-category place.
+        category_defaults = [
+            c.default_spending_minutes for c in place.categories
+            if c.default_spending_minutes]
+        category_default = max(category_defaults) if category_defaults else None
         place.avg_visit_minutes = place_signals.derive_visit_minutes(
             category_default=category_default, observed=[])
         updated += 1
@@ -5769,7 +5785,6 @@ def _plan_place_rows(db: Session, bbox) -> tuple[list[dict], list]:
             # None until the maintenance sweep has run; scoring reads None as
             # "no measurement", never as "unpopular".
             "popularity": p.popularity_score,
-            "avg_visit_minutes": p.avg_visit_minutes,
             "is_paid": bool(p.is_paid),
             "status": p.status or "approved",
         }

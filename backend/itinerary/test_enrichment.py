@@ -256,10 +256,16 @@ def test_enrichment_mutates_and_returns_the_same_candidate_objects():
     assert result[0] is candidates[0]
 
 
-def test_a_places_own_measured_duration_beats_the_category_average():
-    """avg_visit_minutes was derived, stored, and never read: the engine kept
-    using the category default for every place. A figure measured for THIS
-    place is better than the average of its whole category."""
+def test_visit_length_comes_from_the_longest_category_a_place_belongs_to():
+    """A place in several categories gets the longest of them, not the first.
+
+    `places.avg_visit_minutes` is deliberately NOT consulted here. It is
+    derived as the category default with `observed=[]` -- place_visits
+    records only a completion timestamp, with no arrival/departure pair, so
+    real dwell time cannot be measured yet. Until it can, that column holds
+    no information this does not, and reading it only risks disagreeing with
+    it. See place_signals.derive_visit_minutes.
+    """
     from itinerary.enrichment import _visit_minutes
     from itinerary.types import TripRequirements, Area
 
@@ -269,18 +275,7 @@ def test_a_places_own_measured_duration_beats_the_category_average():
         day_windows=[("09:00", "18:00")], extra_buffer_minutes=0,
     )
 
-    class C:
-        category_names = ["Museum"]
-        place_visit_minutes = 150
+    class Multi:
+        category_names = ["Cafe", "Museum"]
 
-    assert _visit_minutes(C(), {"Museum": 60}, req) == 150
-
-    class D(C):
-        place_visit_minutes = None
-
-    assert _visit_minutes(D(), {"Museum": 60}, req) == 60
-
-    class E(C):
-        place_visit_minutes = 0        # not a real measurement
-
-    assert _visit_minutes(E(), {"Museum": 60}, req) == 60
+    assert _visit_minutes(Multi(), {"Cafe": 25, "Museum": 90}, req) == 90
