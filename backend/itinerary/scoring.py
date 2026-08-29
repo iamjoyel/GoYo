@@ -319,6 +319,21 @@ def _preference_fit_factor(candidate: Candidate, requirements: TripRequirements)
     return factor, reason
 
 
+# Where a place with nothing measured about it sits. Neutral, deliberately:
+# an unrated place may simply be new to GoYo.
+_UNRATED_PROMINENCE = 0.4
+
+
+def _online_blend_weight() -> tuple[float, float]:
+    """The configured GoYo/online split, or the default if knowledge/ is not
+    importable -- itinerary/ must not depend on it."""
+    try:
+        from knowledge.scoring import blend_weights
+        return blend_weights()
+    except Exception:
+        return 0.70, 0.30
+
+
 def _prominence_factor(candidate: Candidate) -> tuple[float, str | None]:
     """How established a place is -- the standing behind it, not its average.
 
@@ -352,11 +367,24 @@ def _prominence_factor(candidate: Candidate) -> tuple[float, str | None]:
         # Strictly BELOW a real measurement: this only ever answers when GoYo
         # has nothing of its own to say.
         if candidate.online_importance is not None:
-            factor = max(0.0, min(1.0, candidate.online_importance))
+            # Anchored at the neutral default and moved by the CONFIGURED
+            # online weight, not taken at face value. Used raw, a
+            # well-documented castle scored 0.9 against the 0.4 a GoYo place
+            # with no popularity measurement gets, so discovered places
+            # outranked curated ones wholesale: a three-day Edinburgh trip
+            # came back as Deep Sea World, Roslin and Bonnyrigg, 146 km of
+            # driving, with Edinburgh Castle and Holyrood nowhere on it.
+            #
+            # GoYo's own data stays authoritative, which is the requirement.
+            _, online_weight = _online_blend_weight()
+            factor = _UNRATED_PROMINENCE + (
+                max(0.0, min(1.0, candidate.online_importance))
+                - _UNRATED_PROMINENCE) * online_weight
+            factor = max(0.0, min(1.0, factor))
             return factor, ("widely written about" if factor >= 0.8 else None)
         # Nothing on record anywhere. Middling, not a penalty -- an unrated
         # place may simply be new to GoYo, and the hidden gems are in here too.
-        return 0.4, None
+        return _UNRATED_PROMINENCE, None
 
     factor = min(1.0, math.log1p(n) / math.log1p(_PROMINENCE_SATURATION_RATINGS))
     reason = None

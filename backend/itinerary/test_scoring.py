@@ -679,3 +679,33 @@ def test_goyos_own_measurement_still_outranks_the_online_view():
                          online_importance=0.1)
     factor, _ = scoring._prominence_factor(measured)
     assert factor == 0.9
+
+
+def test_a_curated_place_outranks_a_discovered_one_on_prominence():
+    """Taken at face value, a well-documented castle scored 0.9 against the
+    0.4 a GoYo place with no popularity measurement gets, so discovered places
+    outranked curated ones wholesale: a three-day Edinburgh trip came back as
+    Deep Sea World, Roslin and Bonnyrigg -- 146 km of driving with Edinburgh
+    Castle and Holyrood nowhere on it.
+
+    GoYo's own data is authoritative; the online view moves the needle by its
+    configured weight and no more.
+    """
+    from itinerary import scoring
+    from itinerary.types import Candidate
+
+    discovered = Candidate(place_id=-1, name="Far Castle", lat=0.0, lon=0.0,
+                           category_names=["Castle"], num_ratings=0,
+                           online_importance=0.95)
+    curated = Candidate(place_id=1, name="City Museum", lat=0.0, lon=0.0,
+                        category_names=["Museum"], num_ratings=50)
+
+    discovered_factor, _ = scoring._prominence_factor(discovered)
+    curated_factor, _ = scoring._prominence_factor(curated)
+
+    assert discovered_factor < curated_factor
+    # ...but still above a place nothing at all is known about, so being
+    # discovered is an advantage over being unknown.
+    unknown = Candidate(place_id=2, name="Nowhere", lat=0.0, lon=0.0,
+                        category_names=["Museum"], num_ratings=0)
+    assert discovered_factor > scoring._prominence_factor(unknown)[0]
