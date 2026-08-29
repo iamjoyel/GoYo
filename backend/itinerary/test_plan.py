@@ -1203,3 +1203,29 @@ def test_a_day_that_needed_repairing_still_fills_its_window():
         f"repaired day finished at {_last_departure(day)}")
     # ...and it did NOT go looking for another place to fill the time.
     assert set(_spot_ids(day)) <= {1, 2}
+
+
+def test_a_stops_ceiling_stops_at_closing_time_not_at_tomorrows_opening():
+    """The ceiling is the contiguous run of open minutes from arrival.
+
+    Asking an hours object how many minutes are open in the next 24 hours
+    counts TOMORROW's opening hours too, so a place shutting at 10:30 was
+    handed a ceiling well past its own closing time and expansion stretched
+    straight through it.
+    """
+    from itinerary.plan import _closing_ceilings
+    from itinerary.types import Day, Leg
+
+    hours = _hours_from_record(_restricted_hours("09:00", "10:30"))
+    day = Day(day_index=0, date="2026-07-06", legs=[
+        Leg(kind="spot", place_id=1, name="Closes early", lat=0.0, lon=0.0,
+            arrival_hhmm="09:25", departure_hhmm="10:10", duration_minutes=45),
+    ])
+
+    # 09:25 -> 10:30 is 65 minutes, and not one minute more.
+    assert _closing_ceilings(day, 0, {1: hours}) == {1: 65}
+
+    # A place with no hours on record gets no ceiling at all rather than a
+    # ceiling of zero -- unknown hours must never read as "shut".
+    assert _closing_ceilings(day, 0, {}) == {}
+    assert _closing_ceilings(day, 0, None) == {}

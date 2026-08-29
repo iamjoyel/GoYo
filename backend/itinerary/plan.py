@@ -276,7 +276,7 @@ def plan_trip(
         # other overrun would be.
         day = _expand_day(
             day, date_str, weekday, window, start_loc, end_loc, ordered,
-            requirements, travel_fn, venue_fn, hours_lookup,
+            requirements, travel_fn, venue_fn, hours_lookup, pace_limit,
         )
         # build_day has no idea where it sits in a multi-day trip (see its
         # own docstring) -- this is the assembler it told callers to expect.
@@ -328,7 +328,7 @@ def plan_trip(
                 day, weekday, window, requirements, hours_lookup, pace_limit)
             re_expanded = _expand_day(
                 day, date_str, weekday, window, start_loc, end_loc, ordered,
-                requirements, travel_fn, venue_fn, hours_lookup,
+                requirements, travel_fn, venue_fn, hours_lookup, pace_limit,
             )
             if _hard_violation_count(
                     re_expanded, weekday, window, requirements,
@@ -526,6 +526,9 @@ def _day_surplus_minutes(day: Day, window: tuple[str, str]) -> int:
 # stop's arrival returns exactly the minutes left until it closes.
 _CLOSING_PROBE_MINUTES = 24 * 60
 
+# How many times a round halves its request before giving up on stretching.
+_EXPANSION_BACKOFF_STEPS = 5
+
 
 def _hard_violation_count(day: Day, weekday: int, window: tuple[str, str],
                           requirements: TripRequirements, hours_lookup: dict,
@@ -564,21 +567,31 @@ def _closing_ceilings(day: Day, weekday: int, hours_lookup: dict | None) -> dict
             arrival = _hhmm_to_minutes(leg.arrival_hhmm)
             arrival_weekday = (weekday + arrival // (24 * 60)) % 7
             minute_of_day = arrival % (24 * 60)
-            open_for = open_minutes_in_window(
-                arrival_weekday, minute_of_day, minute_of_day + _CLOSING_PROBE_MINUTES)
+            # The longest stay that is open for EVERY one of its minutes.
+            # Simply asking how many minutes are open in the next 24 hours
+            # counts tomorrow's opening hours as well, which handed a place
+            # shutting at 10:30 a ceiling well past it.
+            low, high = 0, _CLOSING_PROBE_MINUTES
+            while low < high:
+                probe = (low + high + 1) // 2
+                if open_minutes_in_window(
+                        arrival_weekday, minute_of_day, minute_of_day + probe) == probe:
+                    low = probe
+                else:
+                    high = probe - 1
         except Exception:
             # An externally-supplied hours object that misbehaves costs this
             # stop its ceiling, never the trip.
             continue
-        if isinstance(open_for, (int, float)) and open_for >= 0:
-            ceilings[leg.place_id] = int(open_for)
+        ceilings[leg.place_id] = low
     return ceilings
 
 
 def _expand_day(day: Day, date_str: str, weekday: int, window: tuple[str, str],
                 start_loc: dict, end_loc: dict | None, ordered: list[Candidate],
                 requirements: TripRequirements, travel_fn, venue_fn,
-                hours_lookup: dict | None = None) -> Day:
+                hours_lookup: dict | None = None,
+                pace_limit: int | None = None) -> Day:
     """Spend the day's leftover time on the places already on it.
 
     A day that finished at 1:06pm inside a window running to 18:00 was not
@@ -607,6 +620,11 @@ def _expand_day(day: Day, date_str: str, weekday: int, window: tuple[str, str],
         if leg.kind == "spot" and leg.place_id is not None
     ]
 
+    # What the day already had before any stretching. Expansion may leave it
+    # no worse, never worse.
+    baseline_hard = _hard_violation_count(
+        day, weekday, window, requirements, hours_lookup or {}, pace_limit)
+
     total_surplus = 0
     for _ in range(_EXPANSION_ROUNDS):
         surplus = _day_surplus_minutes(day, window)
@@ -617,16 +635,37 @@ def _expand_day(day: Day, date_str: str, weekday: int, window: tuple[str, str],
         # the later ones back, which shortens how much of their own opening
         # hours they still have left.
         ceilings = _closing_ceilings(day, weekday, hours_lookup)
-        rebuilt = scheduling.build_day(
-            date_str, weekday, window, start_loc, end_loc, ordered,
-            requirements, travel_fn, venue_fn,
-            expansion=expansion.plan_expansion(
-                spots=[{**spot, "max_minutes": ceilings.get(spot["place_id"])}
-                       for spot in baseline_spots],
-                surplus=total_surplus,
-                include_meals=requirements.include_meals,
-            ),
-        )
+        spots = [{**spot, "max_minutes": ceilings.get(spot["place_id"])}
+                 for spot in baseline_spots]
+
+        # Capping each stop at its OWN closing time is not enough: stretching
+        # an early stop delays the ones after it, and a later stop can be
+        # pushed past its opening hours by time spent somewhere else
+        # entirely. Rather than abandon the whole expansion when that happens
+        # -- which is what left a repaired Edinburgh day finishing at 13:31 --
+        # ask for less time and try again, keeping the largest amount the day
+        # can actually absorb.
+        rebuilt = None
+        attempt = total_surplus
+        for _ in range(_EXPANSION_BACKOFF_STEPS):
+            candidate_day = scheduling.build_day(
+                date_str, weekday, window, start_loc, end_loc, ordered,
+                requirements, travel_fn, venue_fn,
+                expansion=expansion.plan_expansion(
+                    spots=spots,
+                    surplus=attempt,
+                    include_meals=requirements.include_meals,
+                ),
+            )
+            if _hard_violation_count(candidate_day, weekday, window, requirements,
+                                     hours_lookup or {}, pace_limit) <= baseline_hard:
+                rebuilt = candidate_day
+                break
+            attempt //= 2
+            if attempt <= 0:
+                break
+        if rebuilt is None:
+            return day
         # A round that cannot improve on what it started with is where this
         # stops -- there is nothing left that lengthening a visit can reach.
         if _day_surplus_minutes(rebuilt, window) >= surplus:
