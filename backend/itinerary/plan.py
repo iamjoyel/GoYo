@@ -722,6 +722,11 @@ def _variety_reach(bucket: list[Candidate], centre: tuple[float, float] | None) 
     return max(radius * _VARIETY_MAX_REACH, _VARIETY_MIN_REACH_KM)
 
 
+def _category_load(bucket: list[Candidate], names: set[str]) -> int:
+    """How many places in this day share any of `names`."""
+    return sum(1 for c in bucket if names & set(c.category_names))
+
+
 def _variety_destination(buckets: list[list[Candidate]], source: int,
                          names: set[str], pace_limit: int) -> int | None:
     """The nearest day with room that does not already have this kind."""
@@ -730,7 +735,14 @@ def _variety_destination(buckets: list[list[Candidate]], source: int,
     for index, bucket in enumerate(buckets):
         if index == source or len(bucket) >= pace_limit:
             continue
-        if any(names & set(other.category_names) for other in bucket):
+        # Somewhere with LESS of this kind, not necessarily none of it.
+        #
+        # Requiring a destination free of the category made the pass useless
+        # exactly when it was needed most: eleven of Edinburgh's places are
+        # photo spots, so on a six-day trip every day already had one, no
+        # destination ever qualified, and one day kept FOUR of them. Moving
+        # to a day that has fewer still levels the trip out.
+        if _category_load(bucket, names) + 1 >= _category_load(buckets[source], names):
             continue
         centre = _centroid(bucket)
         # An empty day is a perfect home for a duplicate and has no centre to

@@ -1126,3 +1126,36 @@ def test_a_longer_trip_gets_a_bigger_variety_budget():
     assert _variety_move_budget(3) == 6, "three-day behaviour must not change"
     assert _variety_move_budget(6) > _variety_move_budget(3)
     assert _variety_move_budget(1) >= 6, "a floor, so short trips still get swaps"
+
+
+def test_a_category_that_is_everywhere_is_levelled_not_left_bunched():
+    """Eleven of Edinburgh's thirty-three places are photo spots, so on a
+    six-day trip every day already had one -- no destination was ever free
+    of the category, no move qualified, and one day kept four of them.
+    Moving to a day that merely has FEWER still levels the trip out.
+    """
+    requirements = TripRequirements(
+        area=_wide_area(), start_date="2026-07-06", end_date="2026-07-08",
+        day_windows=[("09:00", "18:00")] * 3,
+        start_location={"name": "Hotel", "lat": 0.0, "lon": 0.0},
+        pace="balanced", travel_mode="driving", include_meals=False,
+        free_time_ratio=0.0,
+    )
+    # Six photo spots and three anchors, close together: every day will have
+    # a photo spot whatever happens, so the only question is the spread.
+    rows = [_place_row(i, f"Photo {i}", 0.001 * i, 0.0, ["Photo spot"])
+            for i in range(1, 7)]
+    rows += [_place_row(6 + i, f"Other {i}", 0.001 * (6 + i), 0.0, [f"Kind{i}"])
+             for i in range(1, 4)]
+    hours = {r["id"]: _always_open() for r in rows}
+
+    plan = plan_trip(requirements, rows, hours,
+                     {n: 45 for r in rows for n in r["categories"]},
+                     travel_fn=_fake_travel_fn)
+
+    per_day = [
+        len([l for l in d.legs if l.kind == "spot"
+             and "Photo spot" in _categories_of(rows, l.place_id)])
+        for d in plan.days
+    ]
+    assert max(per_day) - min(per_day) <= 1, per_day
