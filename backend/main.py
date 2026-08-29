@@ -7,6 +7,7 @@ from starlette.middleware.base import BaseHTTPMiddleware
 import re
 from pydantic import BaseModel, model_validator
 import key_service
+import knowledge_pipeline
 import place_signals
 import preferences
 from retention import run_retention
@@ -15,7 +16,7 @@ from itinerary.plan import plan_trip
 from itinerary.requirements import RequirementsError, build_requirements
 from itinerary import osm_venues as itinerary_osm_venues
 from itinerary import weather as itinerary_weather
-from sqlalchemy import create_engine, Column, Integer, String, Boolean, Float, UniqueConstraint, ForeignKey, Table, text, func, or_
+from sqlalchemy import create_engine, Column, Integer, String, Boolean, Float, UniqueConstraint, ForeignKey, Table, Text, text, func, or_
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.declarative import declarative_base
 from sqlalchemy.orm import sessionmaker, Session, relationship
@@ -799,6 +800,73 @@ class ItineraryItem(Base):
     position = Column(Integer, default=0)
     place_id = Column(Integer, index=True)
     planned_minutes = Column(Integer, default=0)
+
+
+class PlaceExternalSource(Base):
+    """Which open-data record a GoYo place corresponds to.
+
+    Its own table rather than columns on `places` because one place can be
+    known to several sources at once, and because adding a column to a table
+    that already exists in production is the operation that has broken this
+    app before -- a new table is created outright by create_all.
+
+    The link is what makes matching cheap AND stable: once Edinburgh Castle is
+    known to be Q23413, no amount of renaming on either side can lose it.
+    """
+    __tablename__ = "place_external_sources"
+    id = Column(Integer, primary_key=True, index=True)
+    place_id = Column(Integer, ForeignKey("places.id", ondelete="CASCADE"), index=True)
+    source = Column(String, index=True)          # "wikidata" | "osm"
+    external_id = Column(String, index=True)     # "Q23413"
+    source_url = Column(String, nullable=True)
+    created_at = Column(String)
+    updated_at = Column(String)
+    __table_args__ = (
+        UniqueConstraint("source", "external_id", name="_source_external_uc"),
+    )
+
+
+class PlaceImportCandidate(Base):
+    """A place the open data knows about and GoYo does not, held at the door.
+
+    Deliberately NOT written straight into `places`: that table is what the
+    itinerary engine treats as fact, and an unreviewed record from an external
+    source has no business in it. Candidates wait here until somebody approves
+    them.
+    """
+    __tablename__ = "place_import_candidates"
+    id = Column(Integer, primary_key=True, index=True)
+    place_name = Column(String, index=True)
+    latitude = Column(Float)
+    longitude = Column(Float)
+    description = Column(Text, nullable=True)
+    category = Column(String, nullable=True)
+    source = Column(String, index=True)
+    external_id = Column(String, index=True)
+    source_url = Column(String, nullable=True)
+    # How sure the collector is that this is a real, distinct, visitable place.
+    confidence = Column(Float, default=0.0)
+    # pending | approved | rejected | merged
+    status = Column(String, default="pending", index=True)
+    created_at = Column(String)
+    __table_args__ = (
+        UniqueConstraint("source", "external_id", name="_candidate_source_uc"),
+    )
+
+
+class DestinationKnowledge(Base):
+    """What the open data said about a destination, and when.
+
+    The whole point of the layer being affordable: the second traveller to ask
+    for Edinburgh is answered from here. Stored as JSON rather than rows
+    because it is a cache of someone else's data, never a source of truth --
+    it can be deleted at any time and the only cost is one slow request.
+    """
+    __tablename__ = "destination_knowledge"
+    id = Column(Integer, primary_key=True, index=True)
+    destination = Column(String, unique=True, index=True)
+    places_json = Column(Text)
+    source_updated_at = Column(String)
 
 
 class BehaviourEvent(Base):
@@ -5872,6 +5940,28 @@ def plan_itinerary(payload: dict, request: Request, db: Session = Depends(get_db
 
     south, north, west, east = requirements.area.bbox
     place_rows, approved_places = _plan_place_rows(db, requirements.area.bbox)
+
+    # The destination knowledge layer, IN FRONT of the engine and never inside
+    # it: find what the open data considers notable here, match it against what
+    # GoYo already has, and hand the combined pool to the Quick Build that
+    # follows. It chooses no days, no order and no times.
+    #
+    # Quick build only. The guided wizard's traveller has already said what
+    # they want, so widening the pool there would be answering a question they
+    # did not ask -- and it keeps the slower path off the flow that promises
+    # one tap.
+    knowledge_report = None
+    if getattr(requirements, "mode", "guided") == "quick":
+        knowledge_report = knowledge_pipeline.enrich_candidate_pool(
+            db,
+            {"PlaceExternalSource": PlaceExternalSource,
+             "PlaceImportCandidate": PlaceImportCandidate,
+             "DestinationKnowledge": DestinationKnowledge},
+            destination=requirements.area.name,
+            bbox=requirements.area.bbox,
+            place_rows=place_rows,
+        )
+        place_rows = knowledge_report.pop("place_rows", place_rows)
     hours_by_place_id = _plan_hours_by_place_id(db, approved_places)
     category_minutes = {c.name: c.default_spending_minutes for c in db.query(Category).all()}
 
@@ -5908,6 +5998,11 @@ def plan_itinerary(payload: dict, request: Request, db: Session = Depends(get_db
         weather_by_date=weather_by_date, area_name_fn=neighbourhood_name,
     )
     plan_dict = dataclasses.asdict(plan)
+    # What the knowledge layer contributed, so the effect is observable rather
+    # than a silent change in which places appear. Absent on a guided build,
+    # and absent when the layer is switched off.
+    if knowledge_report:
+        plan_dict.setdefault("summary", {})["knowledge"] = knowledge_report
 
     # Record what was proposed, and to whom. The plan is returned either way
     # -- this is a side effect of planning, never a precondition for it.

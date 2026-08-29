@@ -315,3 +315,137 @@ def test_an_email_in_the_body_cannot_borrow_someone_elses_tastes():
 
     # Attributed to the token holder, never to the address in the body.
     assert _generated_owners() == [email]
+
+
+# ── The destination knowledge layer ───────────────────────────────────────
+# It sits IN FRONT of the engine, so the tests that matter are: it can be
+# switched off, it never takes the trip down with it, and it does not put
+# unreviewed external data into a real plan.
+
+def _knowledge_places(monkeypatch, places):
+    """Make the collector answer with `places` and touch no network.
+
+    The cached knowledge is cleared first. The tests here share one database,
+    so without this the second test is answered from the first test's cache
+    and never reaches the stub -- which is the cache doing its job, and
+    invisible until it makes a test lie.
+    """
+    from knowledge import collector
+    monkeypatch.setattr(collector.wikidata, "fetch_places",
+                        lambda bbox, http_get=None: places)
+    db = main.SessionLocal()
+    try:
+        db.query(main.DestinationKnowledge).delete()
+        db.commit()
+    finally:
+        db.close()
+
+
+def _external(name, lat, lon, qid="Q1", category="castle", sitelinks=40):
+    from knowledge.types import ExternalPlace
+    return ExternalPlace(name=name, source="wikidata", external_id=qid,
+                         lat=lat, lon=lon, category=category,
+                         sitelink_count=sitelinks)
+
+
+def test_knowledge_links_a_place_it_recognises_without_duplicating_it(monkeypatch):
+    _stub_network(monkeypatch)
+    """A place GoYo already has must be LINKED, never staged again as new."""
+    place = _make_place(35.0, 135.75, ["Temple"], place_name="Kiyomizu-dera")
+    _knowledge_places(monkeypatch, [
+        _external("Kiyomizu-dera", 35.0, 135.75, qid="Q23413")])
+
+    response = client.post(_plan_url(), json=_plan_payload(mode="quick"))
+    assert response.status_code == 200
+
+    report = response.json()["summary"]["knowledge"]
+    assert report["matched"] == 1
+    assert report["new_candidates"] == 0
+
+    db = main.SessionLocal()
+    try:
+        link = db.query(main.PlaceExternalSource).filter_by(
+            external_id="Q23413").first()
+        assert link is not None and link.place_id == place
+        # ...and nothing was staged for a place that already exists.
+        assert db.query(main.PlaceImportCandidate).filter_by(
+            external_id="Q23413").first() is None
+    finally:
+        db.close()
+
+
+def test_an_unreviewed_candidate_never_reaches_a_real_plan(monkeypatch):
+    _stub_network(monkeypatch)
+    """The staging table exists so external data cannot become a stop before
+    somebody approves it. Pending must mean pending."""
+    _make_place(35.0, 135.75, ["Temple"], place_name="Kiyomizu-dera")
+    _knowledge_places(monkeypatch, [
+        _external("Somewhere Unreviewed", 35.01, 135.76, qid="Q9999")])
+
+    response = client.post(_plan_url(), json=_plan_payload(mode="quick"))
+    assert response.status_code == 200
+    plan = response.json()
+
+    report = plan["summary"]["knowledge"]
+    assert report["new_candidates"] == 1
+    assert report["added_to_pool"] == 0
+
+    scheduled = [leg.get("name") for day in plan["days"] for leg in day["legs"]]
+    assert "Somewhere Unreviewed" not in scheduled
+
+    db = main.SessionLocal()
+    try:
+        staged = db.query(main.PlaceImportCandidate).filter_by(
+            external_id="Q9999").first()
+        assert staged is not None and staged.status == "pending"
+    finally:
+        db.close()
+
+
+def test_a_failing_knowledge_layer_still_produces_a_trip(monkeypatch):
+    _stub_network(monkeypatch)
+    """The whole point of the layer being in front rather than inside."""
+    _make_place(35.0, 135.75, ["Temple"], place_name="Kiyomizu-dera")
+
+    def explodes(bbox, http_get=None):
+        raise OSError("wikidata unreachable")
+
+    from knowledge import collector
+    monkeypatch.setattr(collector.wikidata, "fetch_places", explodes)
+
+    response = client.post(_plan_url(), json=_plan_payload(mode="quick"))
+    assert response.status_code == 200
+    assert response.json()["days"]
+
+
+def test_the_guided_wizard_does_not_run_the_knowledge_layer(monkeypatch):
+    _stub_network(monkeypatch)
+    """A traveller who answered the questionnaire has already said what they
+    want; widening the pool there answers a question they did not ask."""
+    _make_place(35.0, 135.75, ["Temple"], place_name="Kiyomizu-dera")
+
+    def must_not_run(bbox, http_get=None):
+        raise AssertionError("knowledge layer ran on a guided build")
+
+    from knowledge import collector
+    monkeypatch.setattr(collector.wikidata, "fetch_places", must_not_run)
+
+    response = client.post(_plan_url(), json=_plan_payload(mode="guided"))
+    assert response.status_code == 200
+    assert "knowledge" not in (response.json().get("summary") or {})
+
+
+def test_the_layer_can_be_switched_off_entirely(monkeypatch):
+    _stub_network(monkeypatch)
+    _make_place(35.0, 135.75, ["Temple"], place_name="Kiyomizu-dera")
+    monkeypatch.setenv("GOYO_KNOWLEDGE_ENABLED", "0")
+
+    def must_not_run(bbox, http_get=None):
+        raise AssertionError("knowledge layer ran while disabled")
+
+    from knowledge import collector
+    monkeypatch.setattr(collector.wikidata, "fetch_places", must_not_run)
+
+    response = client.post(_plan_url(), json=_plan_payload(mode="quick"))
+    assert response.status_code == 200
+    assert response.json()["summary"]["knowledge"]["enabled"] is False

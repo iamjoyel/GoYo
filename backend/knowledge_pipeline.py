@@ -1,0 +1,230 @@
+"""Wiring the knowledge layer to the database and to Quick Build.
+
+`knowledge/` is pure and knows nothing about SQLAlchemy; this module is the
+only place the two meet. It owns three jobs:
+
+  * a cache backed by `destination_knowledge`,
+  * recording what matched (`place_external_sources`) and what did not
+    (`place_import_candidates`),
+  * handing Quick Build a candidate pool it already knows how to consume.
+
+Every function here returns something usable when anything goes wrong. The
+knowledge layer is an enhancement; Quick Build worked before it existed and
+must keep working when it fails.
+"""
+
+from __future__ import annotations
+
+import dataclasses
+import json as pyjson
+import logging
+import os
+import time
+from datetime import datetime, timezone
+
+from knowledge import collector, matching
+from knowledge.scoring import final_candidate_score, online_importance_score
+from knowledge.types import ExternalPlace
+
+log = logging.getLogger("goyo.knowledge")
+
+# A new candidate is only offered to Quick Build once somebody has approved it.
+# The staging table exists precisely so unreviewed external data cannot become
+# a stop on a real trip; set GOYO_KNOWLEDGE_USE_PENDING=1 to plan with pending
+# candidates too, which is useful on a fresh database with few places.
+_USE_PENDING = os.getenv("GOYO_KNOWLEDGE_USE_PENDING", "0").strip().lower() in (
+    "1", "true", "yes", "on")
+
+# Below this, a candidate is not worth showing anyone.
+_MIN_CANDIDATE_CONFIDENCE = 0.35
+
+
+def _now_iso() -> str:
+    return datetime.now(timezone.utc).isoformat()
+
+
+class DestinationCache:
+    """`destination_knowledge` behind the two methods collector.collect wants."""
+
+    def __init__(self, db, model):
+        self._db = db
+        self._model = model
+
+    def get(self, key):
+        row = self._db.query(self._model).filter(
+            self._model.destination == key).first()
+        if row is None or not row.places_json:
+            return None
+        places = [ExternalPlace(**p) for p in pyjson.loads(row.places_json)]
+        stored_at = float(row.source_updated_at or 0)
+        return places, stored_at
+
+    def put(self, key, places):
+        payload = pyjson.dumps([dataclasses.asdict(p) for p in places])
+        row = self._db.query(self._model).filter(
+            self._model.destination == key).first()
+        if row is None:
+            row = self._model(destination=key)
+            self._db.add(row)
+        row.places_json = payload
+        row.source_updated_at = str(time.time())
+        self._db.commit()
+
+
+def enrich_candidate_pool(db, models, destination: str, bbox,
+                          place_rows: list[dict]) -> dict:
+    """Add what the open data knows to the places GoYo already has.
+
+    Returns a report describing what happened, and -- the part that matters --
+    `place_rows` extended with any approved candidates. On any failure the
+    report says so and `place_rows` comes back untouched, which is exactly the
+    behaviour Quick Build had before this layer existed.
+
+    `models` carries the three ORM classes so this module needs no import from
+    main.py, which imports it.
+    """
+    report = {"enabled": collector.is_enabled(), "online_places": 0,
+              "matched": 0, "new_candidates": 0, "added_to_pool": 0}
+    if not collector.is_enabled():
+        return {**report, "place_rows": place_rows}
+
+    try:
+        cache = DestinationCache(db, models["DestinationKnowledge"])
+        external = collector.collect(destination, bbox, cache=cache)
+    except Exception:
+        log.exception("destination knowledge collection failed")
+        return {**report, "place_rows": place_rows}
+
+    if not external:
+        return {**report, "place_rows": place_rows}
+
+    try:
+        known = _known_external_ids(db, models["PlaceExternalSource"])
+        matches = matching.match_all(external, place_rows, known)
+        _record(db, models, matches)
+        extra = _approved_candidate_rows(db, models, bbox)
+    except Exception:
+        log.exception("destination knowledge matching failed")
+        return {**report, "online_places": len(external),
+                "place_rows": place_rows}
+
+    matched = [m for m in matches if m.is_match]
+    report.update({
+        "online_places": len(external),
+        "matched": len(matched),
+        "new_candidates": len(matches) - len(matched),
+        "added_to_pool": len(extra),
+    })
+    _attach_online_importance(place_rows, matched)
+    return {**report, "place_rows": place_rows + extra}
+
+
+def _known_external_ids(db, model) -> dict[str, int]:
+    return {
+        f"{row.source}:{row.external_id}": row.place_id
+        for row in db.query(model).all()
+        if row.place_id is not None
+    }
+
+
+def _attach_online_importance(place_rows: list[dict], matches) -> None:
+    """Blend the online view into the row the engine will score.
+
+    GoYo's own numbers are untouched -- `rating`, `popularity` and the rest
+    stay exactly as the database has them, per the requirement that internal
+    data stays authoritative. This only adds `online_importance`, which
+    scoring.py may use as a tie-breaker.
+    """
+    by_id = {row["id"]: row for row in place_rows}
+    for match in matches:
+        row = by_id.get(match.place_id)
+        if row is None:
+            continue
+        importance = online_importance_score(match.external)
+        row["online_importance"] = importance
+        row["blended_importance"] = final_candidate_score(
+            row.get("popularity"), importance)
+
+
+def _record(db, models, matches) -> None:
+    """Write the links and stage the newcomers. Never touches `places`."""
+    external_model = models["PlaceExternalSource"]
+    candidate_model = models["PlaceImportCandidate"]
+    now = _now_iso()
+    touched = False
+
+    for match in matches:
+        external = match.external
+        if match.is_match:
+            exists = db.query(external_model).filter(
+                external_model.source == external.source,
+                external_model.external_id == external.external_id).first()
+            if exists is None:
+                db.add(external_model(
+                    place_id=match.place_id, source=external.source,
+                    external_id=external.external_id,
+                    source_url=external.source_url,
+                    created_at=now, updated_at=now))
+                touched = True
+            continue
+
+        # A place with no coordinates cannot be visited, scheduled or routed,
+        # so it is not a candidate for anything.
+        if external.lat is None or external.lon is None:
+            continue
+        confidence = online_importance_score(external)
+        if confidence < _MIN_CANDIDATE_CONFIDENCE:
+            continue
+        exists = db.query(candidate_model).filter(
+            candidate_model.source == external.source,
+            candidate_model.external_id == external.external_id).first()
+        if exists is not None:
+            continue
+        db.add(candidate_model(
+            place_name=external.name, latitude=external.lat,
+            longitude=external.lon, description=external.description,
+            category=external.category, source=external.source,
+            external_id=external.external_id, source_url=external.source_url,
+            confidence=confidence, status="pending", created_at=now))
+        touched = True
+
+    if touched:
+        db.commit()
+
+
+def _approved_candidate_rows(db, models, bbox) -> list[dict]:
+    """Approved candidates, shaped exactly like a row from `places`.
+
+    Negative ids: these are not rows in `places` and must never be mistaken
+    for one by anything downstream that writes back -- a saved place, a rating,
+    a visit. The engine only ever reads an id, so a negative one routes,
+    schedules and scores exactly like any other.
+    """
+    model = models["PlaceImportCandidate"]
+    statuses = ["approved", "pending"] if _USE_PENDING else ["approved"]
+    south, north, west, east = bbox
+    rows = db.query(model).filter(
+        model.status.in_(statuses),
+        model.latitude >= south, model.latitude <= north,
+        model.longitude >= west, model.longitude <= east,
+    ).all()
+    return [
+        {
+            "id": -abs(row.id),
+            "name": row.place_name,
+            "lat": row.latitude,
+            "lon": row.longitude,
+            "categories": [row.category] if row.category else [],
+            # No invented numbers. The engine reads None as "not measured"
+            # and falls back to its own category defaults, which is the
+            # documented behaviour and the honest one.
+            "rating": None,
+            "num_ratings": 0,
+            "popularity": None,
+            "is_paid": False,
+            "status": "approved",
+            "online_importance": row.confidence,
+            "from_import_candidate": True,
+        }
+        for row in rows
+    ]
