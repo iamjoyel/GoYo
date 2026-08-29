@@ -1229,3 +1229,43 @@ def test_a_stops_ceiling_stops_at_closing_time_not_at_tomorrows_opening():
     # ceiling of zero -- unknown hours must never read as "shut".
     assert _closing_ceilings(day, 0, {}) == {}
     assert _closing_ceilings(day, 0, None) == {}
+
+
+def test_time_a_day_cannot_absorb_is_offered_as_free_time_not_left_silent():
+    """When every stop is boxed in by its own closing time, the day cannot be
+    stretched at all -- and it used to just stop, leaving a window running to
+    18:00 apparently ending at 11:20 for no stated reason.
+
+    The rule is that surplus goes to longer visits, then breaks, then meals,
+    then FLEXIBLE TIME -- never to another location. Naming the leftover is
+    the last step of that, not an optional flourish.
+    """
+    requirements = TripRequirements(
+        area=_wide_area(),
+        start_date="2026-07-06",
+        end_date="2026-07-06",
+        day_windows=[("09:00", "18:00")],
+        start_location={"name": "Hotel", "lat": 0.0, "lon": 0.0},
+        end_location={"name": "Hotel", "lat": 0.0, "lon": 0.0},
+        pace="relaxed",
+        travel_mode="driving",
+        include_meals=False,
+        free_time_ratio=0.0,
+    )
+    place_rows = [
+        _place_row(1, "A", 0.001, 0.0, ["cafe"]),
+        _place_row(2, "B", 0.002, 0.0, ["cafe"]),
+    ]
+    # Both shut before noon, so neither can take another minute.
+    hours_by_place_id = {1: _restricted_hours("09:00", "10:30"),
+                         2: _restricted_hours("09:00", "11:30")}
+
+    plan = plan_trip(requirements, place_rows, hours_by_place_id, {"cafe": 45},
+                     travel_fn=_fake_travel_fn)
+    day = plan.days[0]
+
+    free = [leg for leg in day.legs if leg.kind == "free"]
+    assert free, "a day that cannot fill its window must say so"
+    assert free[0].duration_minutes > 0
+    # ...and it still did not go looking for another place to fill the time.
+    assert set(_spot_ids(day)) <= {1, 2}

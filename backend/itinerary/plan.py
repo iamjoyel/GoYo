@@ -587,6 +587,32 @@ def _closing_ceilings(day: Day, weekday: int, hours_lookup: dict | None) -> dict
     return ceilings
 
 
+def _offer_leftover_as_free_time(
+    day: Day, spend, date_str: str, weekday: int, window: tuple[str, str],
+    start_loc: dict, end_loc: dict | None, ordered: list[Candidate],
+    requirements: TripRequirements, travel_fn, venue_fn,
+    hours_lookup: dict | None, pace_limit: int | None, baseline_hard: int,
+) -> Day:
+    """Name the time a fully-stretched day still cannot fill.
+
+    Kept only if it costs nothing: a day that already ends at its window, or
+    one where saying so would introduce a hard violation, is returned
+    untouched.
+    """
+    leftover = _day_surplus_minutes(day, window)
+    if leftover <= _EXPANSION_CONVERGED_MINUTES or spend is None:
+        return day
+    spend.flex_minutes = getattr(spend, "flex_minutes", 0) + leftover
+    with_free = scheduling.build_day(
+        date_str, weekday, window, start_loc, end_loc, ordered,
+        requirements, travel_fn, venue_fn, expansion=spend,
+    )
+    if _hard_violation_count(with_free, weekday, window, requirements,
+                             hours_lookup or {}, pace_limit) > baseline_hard:
+        return day
+    return with_free
+
+
 def _expand_day(day: Day, date_str: str, weekday: int, window: tuple[str, str],
                 start_loc: dict, end_loc: dict | None, ordered: list[Candidate],
                 requirements: TripRequirements, travel_fn, venue_fn,
@@ -625,6 +651,7 @@ def _expand_day(day: Day, date_str: str, weekday: int, window: tuple[str, str],
     baseline_hard = _hard_violation_count(
         day, weekday, window, requirements, hours_lookup or {}, pace_limit)
 
+    last_accepted = None
     total_surplus = 0
     for _ in range(_EXPANSION_ROUNDS):
         surplus = _day_surplus_minutes(day, window)
@@ -646,32 +673,53 @@ def _expand_day(day: Day, date_str: str, weekday: int, window: tuple[str, str],
         # ask for less time and try again, keeping the largest amount the day
         # can actually absorb.
         rebuilt = None
+        accepted = None
         attempt = total_surplus
         for _ in range(_EXPANSION_BACKOFF_STEPS):
+            spend = expansion.plan_expansion(
+                spots=spots,
+                surplus=attempt,
+                include_meals=requirements.include_meals,
+            )
             candidate_day = scheduling.build_day(
                 date_str, weekday, window, start_loc, end_loc, ordered,
-                requirements, travel_fn, venue_fn,
-                expansion=expansion.plan_expansion(
-                    spots=spots,
-                    surplus=attempt,
-                    include_meals=requirements.include_meals,
-                ),
+                requirements, travel_fn, venue_fn, expansion=spend,
             )
             if _hard_violation_count(candidate_day, weekday, window, requirements,
                                      hours_lookup or {}, pace_limit) <= baseline_hard:
-                rebuilt = candidate_day
+                rebuilt, accepted = candidate_day, spend
                 break
             attempt //= 2
             if attempt <= 0:
                 break
         if rebuilt is None:
-            return day
+            # Nothing could be absorbed at any size this round -- every stop
+            # is boxed in by its own hours. Stop stretching, but still let the
+            # day account for the time below.
+            break
+
+        last_accepted = accepted
+        stalled = _day_surplus_minutes(rebuilt, window) >= surplus
+        day = rebuilt
         # A round that cannot improve on what it started with is where this
         # stops -- there is nothing left that lengthening a visit can reach.
-        if _day_surplus_minutes(rebuilt, window) >= surplus:
-            return rebuilt
-        day = rebuilt
-    return day
+        if stalled:
+            break
+
+    # Every stop at its ceiling, every break at its longest, the meal already
+    # lengthened -- and the day STILL ends before its window does. What is
+    # left cannot be spent on the places without breaking the rule that
+    # nothing new may be added to fill time, so it is offered honestly as free
+    # time rather than vanishing into a day that merely looks like it stopped
+    # early.
+    return _offer_leftover_as_free_time(
+        day,
+        last_accepted or expansion.plan_expansion(
+            spots=baseline_spots, surplus=0,
+            include_meals=requirements.include_meals),
+        date_str, weekday, window, start_loc, end_loc, ordered,
+        requirements, travel_fn, venue_fn, hours_lookup, pace_limit,
+        baseline_hard)
 
 
 def _centroid(bucket: list[Candidate]) -> tuple[float, float] | None:
