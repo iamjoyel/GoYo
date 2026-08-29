@@ -436,8 +436,18 @@ def _select_day_candidates(
     neighbours in the pool are claimed by earlier picks this same day.
     """
     remaining = list(pool)
+    must_see_ids = set(requirements.must_see_ids or ())
     while remaining and len(context.chosen) < pace_limit:
-        scored = [scoring.score(c, requirements, context) for c in remaining]
+        # A place the traveller named is a CONSTRAINT, not a scoring bonus.
+        # Weight alone could never guarantee it: in quick mode `must_see` is
+        # worth 0.04, so on real data a requested place lost to a closer or
+        # better-rated one it had never been asked to beat -- three saved
+        # spots produced a trip with one of them on it. Requests are taken
+        # first, ranked among themselves; everything else competes for what
+        # is left. When there are more requests than the pace allows, the
+        # ones that do not fit are reported, never dropped quietly.
+        pending = [c for c in remaining if c.place_id in must_see_ids] or remaining
+        scored = [scoring.score(c, requirements, context) for c in pending]
         best = max(scored, key=lambda sc: sc.score)
         context.chosen.append(best.candidate)
         # Keep WHY this one won. Candidate has no field for it and

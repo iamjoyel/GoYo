@@ -1474,3 +1474,41 @@ def test_every_place_the_traveller_asked_for_survives_selection():
     scheduled = set(_spot_ids(plan.days[0]))
     assert {1, 2, 3} <= scheduled, (
         f"dropped a place the traveller asked for: scheduled {sorted(scheduled)}")
+
+
+def test_a_requested_place_beats_a_better_scoring_one_nobody_asked_for():
+    """On live data three saved spots produced a trip with ONE of them on it,
+    even after both variety mechanisms were taught about must-sees: in quick
+    mode the must_see weight is 0.04, so a requested place still lost to a
+    closer, better-rated one it had never been asked to beat.
+
+    A named place is a constraint, not a scoring bonus. Requests are taken
+    first, ranked among themselves; everything else competes for what is left.
+    """
+    from itinerary.plan import _select_day_candidates
+    from itinerary import scoring
+    from itinerary.types import Candidate, TripRequirements, Area
+
+    def candidate(place_id, rating):
+        return Candidate(place_id=place_id, name=f"P{place_id}", lat=0.0, lon=0.0,
+                         category_names=["Photo spot"], rating=rating, num_ratings=500)
+
+    requirements = TripRequirements(
+        area=Area(name="T", osm_type="relation", osm_id=1, bbox=(0.0, 1.0, 0.0, 1.0)),
+        start_date="2026-07-01", end_date="2026-07-01",
+        day_windows=[("09:00", "18:00")],
+        must_see_ids=[1, 2], mode="quick",
+    )
+    context = scoring.ScoreContext(
+        date="2026-07-01", weekday=2, window=("09:00", "18:00"),
+        origin=(0.0, 0.0), chosen=[])
+
+    # The two requested places are the WORST rated in the pool.
+    pool = [candidate(1, 3.0), candidate(2, 3.0),
+            candidate(3, 5.0), candidate(4, 5.0), candidate(5, 5.0)]
+    _select_day_candidates(pool, requirements, context, pace_limit=3)
+
+    chosen = [c.place_id for c in context.chosen]
+    assert {1, 2} <= set(chosen), f"a requested place was dropped: {chosen}"
+    # The last slot still goes to the best of the rest.
+    assert len(chosen) == 3
