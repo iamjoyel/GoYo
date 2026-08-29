@@ -6,9 +6,11 @@
 // duration is worse than a short one -- the reader cannot tell whether the
 // missing characters mattered.
 import 'package:flutter_app/saved_page.dart';
+import 'package:flutter_app/models/place_model.dart';
 import 'package:flutter_test/flutter_test.dart';
 
 void main() {
+  _wallClockTests();
   _countLabelTests();
   group('freeTimeLabel', () {
     test('fits on the timeline rather than trailing off', () {
@@ -73,6 +75,51 @@ void _countLabelTests() {
       expect(countLabel(0, 'meal'), '0 meals');
       expect(countLabel(1, 'spot'), '1 spot');
       expect(countLabel(3, 'spot'), '3 spots');
+    });
+  });
+}
+
+void _wallClockTests() {
+  ItineraryLeg leg(String type, String arrive, String depart) =>
+      ItineraryLeg.fromJson({
+        'type': type,
+        'arrival_hhmm': arrive,
+        'departure_hhmm': depart,
+        'duration_minutes': 30,
+      });
+
+  group('dayWallClockMinutes', () {
+    test('measures first arrival to last departure, buffers included', () {
+      // The reported day: 9:00am start, 5:58pm return. Summing the legs gave
+      // 7h32m because the per-stop buffers sit BETWEEN legs.
+      final legs = [
+        leg('stay', '09:00', '09:00'),
+        leg('travel', '09:00', '09:14'),
+        leg('spot', '09:41', '10:43'),   // 27m buffer before this one
+        leg('travel', '17:44', '17:58'),
+        leg('stay', '17:58', '17:58'),
+      ];
+      expect(dayWallClockMinutes(legs), 538);   // 8h58m, what a clock shows
+    });
+
+    test('an empty or unreadable day is zero, never a guess', () {
+      expect(dayWallClockMinutes(const []), 0);
+      expect(dayWallClockMinutes([leg('spot', 'nonsense', 'also bad')]), 0);
+    });
+  });
+
+  group('hhmmToMinutes', () {
+    test('reads both padded and unpadded times', () {
+      expect(hhmmToMinutes('09:39'), 579);
+      expect(hhmmToMinutes('9:39'), 579);
+      expect(hhmmToMinutes('00:00'), 0);
+      expect(hhmmToMinutes('23:59'), 1439);
+    });
+
+    test('rejects what it cannot trust rather than throwing', () {
+      for (final bad in [null, '', 'later', '25:00', '10:75', '10']) {
+        expect(hhmmToMinutes(bad), isNull, reason: 'for ${bad ?? "null"}');
+      }
     });
   });
 }

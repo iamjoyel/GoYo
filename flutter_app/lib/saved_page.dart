@@ -16,6 +16,7 @@ import 'itinerary_wizard.dart';
 import 'itinerary_map_page.dart';
 import 'explore_page.dart' show matchesTokenPrefixSearch;
 import 'widgets/action_popover.dart';
+import 'widgets/trip_notes_popover.dart';
 import 'widgets/place_sheet.dart';
 import 'package:url_launcher/url_launcher.dart';
 
@@ -1050,8 +1051,9 @@ class _SavedPageState extends State<SavedPage> {
   }
 
   Widget _planAction(IconData icon, String label, VoidCallback onTap,
-      {bool highlighted = false}) {
+      {bool highlighted = false, Key? key}) {
     return GestureDetector(
+      key: key,
       onTap: onTap,
       child: Container(
         padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 8),
@@ -1905,6 +1907,22 @@ class _SavedPageState extends State<SavedPage> {
                       style: GoYoType.heading,
                     ),
                   ),
+                  // Only when there is something to read. A plan with nothing
+                  // to report says nothing, which is the clean case and the
+                  // common one.
+                  if (_tripNotes().isNotEmpty) ...[
+                    _planAction(
+                      Icons.info_outline_rounded,
+                      'Notes',
+                      () => TripNotesPopover.show(
+                        context: context,
+                        notes: _tripNotes(),
+                        anchorKey: _notesAnchorKey,
+                      ),
+                      key: _notesAnchorKey,
+                    ),
+                    const SizedBox(width: 8),
+                  ],
                   _planAction(
                     _localSaveId != null
                         ? Icons.bookmark_added_rounded
@@ -1965,35 +1983,11 @@ class _SavedPageState extends State<SavedPage> {
                   ],
                 ),
               ),
-            // v2-only plan detail. Both lists are always empty on a v1 plan
-            // (see ItineraryPlan's doc comment in place_model.dart), so
-            // _buildPlanNoticeCard renders nothing for one -- not an empty
-            // card -- and a v1 trip looks exactly as it always has.
-            _buildPlanNoticeCard(
-              icon: Icons.auto_fix_high_rounded,
-              tint: GoYo.tealDark,
-              title: 'Your plan was adjusted',
-              lines: _builtPlan!.repairs,
-            ),
-            _buildPlanNoticeCard(
-              icon: Icons.event_busy_rounded,
-              tint: GoYo.amber,
-              title: "Couldn't fit your must-sees",
-              lines: _missedMustSeeLines(),
-            ),
-            // v2-only: the area has fewer days' worth of places than the
-            // traveller booked. Not a repair -- nothing was adjusted, the
-            // trip was always this size -- so it gets its own card rather
-            // than sitting under "Your plan was adjusted".
-            _buildPlanNoticeCard(
-              icon: Icons.explore_off_rounded,
-              tint: GoYo.tealDark,
-              title: 'About this destination',
-              lines: [
-                if (_builtPlan!.summary?['capacity_note'] is String)
-                  _builtPlan!.summary!['capacity_note'] as String,
-              ],
-            ),
+            // The notes these used to stack here -- repairs, must-sees that
+            // would not fit, what the destination could not fill -- now live
+            // behind the header's notes button (see _tripNotes). Four cards,
+            // two of them amber, pushed the trip itself off the first screen
+            // and made an ordinary outcome look like a failure.
             if (_builtPlan!.summary != null)
               _buildTripSummaryCard(_builtPlan!.summary!),
             _buildTimelineDayTabs(),
@@ -2069,12 +2063,7 @@ class _SavedPageState extends State<SavedPage> {
                   // both added, since a v1 leg often carries the same figure
                   // in each and adding them doubled every visit. Travel and
                   // meal legs only ever have duration_minutes.
-                  int totalDayMins = 0;
-                  for (final l in currentDay.legs) {
-                    totalDayMins += l.type == 'spot'
-                        ? (l.visitDurationMinutes ?? l.durationMinutes ?? 0)
-                        : (l.durationMinutes ?? 0);
-                  }
+                  final int totalDayMins = dayWallClockMinutes(currentDay.legs);
 
                   // Meal legs sit between spots in the leg sequence; map
                   // each lunch to the spot it follows, dinner to the day end.
@@ -2122,13 +2111,6 @@ class _SavedPageState extends State<SavedPage> {
                       // v2-only: this day's own warnings (a stop that
                       // wouldn't fit, a meal with no room). Always empty on
                       // a v1 plan, so nothing renders here for one.
-                      _buildPlanNoticeCard(
-                        icon: Icons.warning_amber_rounded,
-                        tint: GoYo.amber,
-                        title: 'Notes for Day $dayLabel',
-                        lines: currentDay.warnings,
-                        margin: const EdgeInsets.fromLTRB(20, 4, 20, 6),
-                      ),
                       Padding(
                         padding: const EdgeInsets.fromLTRB(20, 6, 20, 4),
                         child: GestureDetector(
@@ -2656,57 +2638,48 @@ class _SavedPageState extends State<SavedPage> {
     ];
   }
 
-  Widget _buildPlanNoticeCard({
-    required IconData icon,
-    required Color tint,
-    required String title,
-    required List<String> lines,
-    EdgeInsetsGeometry margin = const EdgeInsets.fromLTRB(20, 0, 20, 10),
-  }) {
-    if (lines.isEmpty) return const SizedBox.shrink();
-    return Container(
-      margin: margin,
-      padding: const EdgeInsets.all(12),
-      decoration: BoxDecoration(
-        color: tint.withValues(alpha: 0.13),
-        borderRadius: BorderRadius.circular(GoYoRadius.control),
-        border: Border.all(color: tint.withValues(alpha: 0.5)),
-      ),
-      child: Column(
-        crossAxisAlignment: CrossAxisAlignment.start,
-        children: [
-          Row(
-            children: [
-              Icon(icon, size: 15, color: tint),
-              const SizedBox(width: 8),
-              Expanded(
-                child: Text(
-                  title,
-                  style: TextStyle(
-                    fontSize: 12,
-                    fontWeight: FontWeight.w800,
-                    color: GoYo.ink,
-                  ),
-                ),
-              ),
-            ],
+  /// Everything the trip has to say about itself, gathered for the notes
+  /// popover. Empty groups are dropped, so a plan with nothing to report shows
+  /// no button at all rather than an empty sheet.
+  /// Anchors the notes popover to the button that opens it, so it grows out
+  /// of the control rather than the middle of the screen.
+  final GlobalKey _notesAnchorKey = GlobalKey();
+
+  List<TripNote> _tripNotes() {
+    final plan = _builtPlan;
+    if (plan == null) return const [];
+    final capacity = plan.summary?['capacity_note'];
+    final dayWarnings = [
+      for (final day in plan.days)
+        if (day.warnings.isNotEmpty)
+          TripNote(
+            icon: Icons.info_outline_rounded,
+            tint: GoYo.tealDark,
+            title: 'Day ${day.dayIndex + 1}',
+            lines: day.warnings,
           ),
-          for (final line in lines)
-            Padding(
-              padding: const EdgeInsets.only(top: 5),
-              child: Text(
-                line,
-                style: TextStyle(
-                  fontSize: 11.5,
-                  fontWeight: FontWeight.w600,
-                  color: GoYo.ink,
-                  height: 1.35,
-                ),
-              ),
-            ),
-        ],
+    ];
+    return [
+      TripNote(
+        icon: Icons.auto_fix_high_rounded,
+        tint: GoYo.tealDark,
+        title: 'Your plan was adjusted',
+        lines: plan.repairs,
       ),
-    );
+      TripNote(
+        icon: Icons.event_busy_rounded,
+        tint: GoYo.amber,
+        title: "Couldn't fit your must-sees",
+        lines: _missedMustSeeLines(),
+      ),
+      TripNote(
+        icon: Icons.explore_off_rounded,
+        tint: GoYo.tealDark,
+        title: 'About this destination',
+        lines: [if (capacity is String && capacity.isNotEmpty) capacity],
+      ),
+      ...dayWarnings,
+    ].where((note) => note.lines.isNotEmpty).toList();
   }
 
   Widget _buildTripSummaryCard(Map<String, dynamic> summary) {
@@ -3888,6 +3861,43 @@ DayLegLayout layoutDayLegs(List<ItineraryLeg> legs) {
 /// Top-level and pure so the pluralisation is testable on its own.
 String countLabel(int count, String noun) =>
     '$count $noun${count == 1 ? '' : 's'}';
+
+/// Minutes from the day's first arrival to its last departure -- what a clock
+/// on the wall would show.
+///
+/// Summing the legs instead read "Full day · 7h 32m" for a day running 9:00am
+/// to 5:58pm, because the per-stop buffers (the "+27m" on each card) sit
+/// BETWEEN legs and belong to none of them. The label says "full day", so it
+/// should agree with the times printed at the top and bottom of that day.
+///
+/// Returns 0 rather than guessing when either end is missing or unparseable.
+int dayWallClockMinutes(List<ItineraryLeg> legs) {
+  int? first;
+  int? last;
+  for (final leg in legs) {
+    final arrival = hhmmToMinutes(leg.arrivalTime);
+    final departure = hhmmToMinutes(leg.departureTime);
+    for (final value in [arrival, departure]) {
+      if (value == null) continue;
+      if (first == null || value < first) first = value;
+      if (last == null || value > last) last = value;
+    }
+  }
+  if (first == null || last == null) return 0;
+  return last - first;
+}
+
+/// "09:39" or "9:39" -> minutes since midnight. Null for anything else --
+/// these strings come off the wire and a malformed one must not throw.
+int? hhmmToMinutes(String? value) {
+  if (value == null) return null;
+  final match = RegExp(r'^\s*(\d{1,2}):(\d{2})').firstMatch(value);
+  if (match == null) return null;
+  final hours = int.parse(match.group(1)!);
+  final minutes = int.parse(match.group(2)!);
+  if (hours > 23 || minutes > 59) return null;
+  return hours * 60 + minutes;
+}
 
 String compactDuration(int? minutes) {
   // An unknown length is unknown. Printing a plausible one puts a number on
