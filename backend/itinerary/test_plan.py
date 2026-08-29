@@ -1163,3 +1163,43 @@ def test_a_category_that_is_everywhere_is_levelled_not_left_bunched():
         for d in plan.days
     ]
     assert max(per_day) - min(per_day) <= 1, per_day
+
+
+def test_a_day_that_needed_repairing_still_fills_its_window():
+    """Production, Edinburgh, 3 days: day 1 finished at 13:31 inside an
+    09:00-18:00 window while its untouched neighbours ran to 18:00. The only
+    thing different about it was that it had been repaired.
+
+    repair.py rebuilds a day from its stops' BASELINE lengths, so it discards
+    the expansion that had already been applied -- and nothing put it back.
+    One place closing early therefore emptied the whole afternoon.
+    """
+    requirements = TripRequirements(
+        area=_wide_area(),
+        start_date="2026-07-06",
+        end_date="2026-07-06",
+        day_windows=[("09:00", "18:00")],
+        start_location={"name": "Hotel", "lat": 0.0, "lon": 0.0},
+        end_location={"name": "Hotel", "lat": 0.0, "lon": 0.0},
+        pace="relaxed",
+        travel_mode="driving",
+        include_meals=False,
+        free_time_ratio=0.0,
+    )
+    place_rows = [
+        _place_row(1, "Closes early", 0.001, 0.0, ["cafe"]),
+        _place_row(2, "Open all day", 0.002, 0.0, ["cafe"]),
+    ]
+    # Place 1 shuts at 10:30, so stretching it triggers a hard violation and
+    # sends the day through repair -- the exact shape of the live failure.
+    hours_by_place_id = {1: _restricted_hours("09:00", "10:30"), 2: _always_open()}
+
+    plan = plan_trip(requirements, place_rows, hours_by_place_id, {"cafe": 45},
+                     travel_fn=_fake_travel_fn)
+    day = plan.days[0]
+
+    # Whatever repair decided to keep, the day still uses its afternoon...
+    assert _last_departure(day) >= "16:00", (
+        f"repaired day finished at {_last_departure(day)}")
+    # ...and it did NOT go looking for another place to fill the time.
+    assert set(_spot_ids(day)) <= {1, 2}

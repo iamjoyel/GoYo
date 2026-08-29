@@ -315,6 +315,28 @@ def plan_trip(
                         "else could resolve"
                     )
 
+            # Repair rebuilds the day from the stops' BASELINE lengths, so it
+            # throws the expansion away: a repaired day went back to finishing
+            # at 13:31 inside a window running to 18:00, while its untouched
+            # neighbours ran to 18:00. Spend the reclaimed time again on what
+            # repair decided to keep.
+            #
+            # Kept only if it introduces no new hard violation -- repair has
+            # just finished making this day legal, and expanding it again must
+            # not be allowed to undo that.
+            repaired_hard = _hard_violation_count(
+                day, weekday, window, requirements, hours_lookup, pace_limit)
+            re_expanded = _expand_day(
+                day, date_str, weekday, window, start_loc, end_loc, ordered,
+                requirements, travel_fn, venue_fn, hours_lookup,
+            )
+            if _hard_violation_count(
+                    re_expanded, weekday, window, requirements,
+                    hours_lookup, pace_limit) <= repaired_hard:
+                re_expanded.day_index = day.day_index
+                re_expanded.theme = day.theme
+                day = re_expanded
+
         final_spot_ids = {leg.place_id for leg in day.legs if leg.kind == "spot"}
         ordered_ids = {c.place_id for c in ordered}
 
@@ -503,6 +525,18 @@ def _day_surplus_minutes(day: Day, window: tuple[str, str]) -> int:
 # Far longer than any visit may reasonably run, so probing this far past a
 # stop's arrival returns exactly the minutes left until it closes.
 _CLOSING_PROBE_MINUTES = 24 * 60
+
+
+def _hard_violation_count(day: Day, weekday: int, window: tuple[str, str],
+                          requirements: TripRequirements, hours_lookup: dict,
+                          pace_limit: int | None) -> int:
+    """How many hard violations a day still has. Used to check that spending
+    a repaired day's reclaimed time did not undo the repair."""
+    return sum(
+        1 for v in validation.validate_day(
+            day, weekday, window, requirements, hours_lookup, pace_limit)
+        if v["severity"] == "hard"
+    )
 
 
 def _closing_ceilings(day: Day, weekday: int, hours_lookup: dict | None) -> dict:
