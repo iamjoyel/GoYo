@@ -209,3 +209,37 @@ class TestPoolBudget:
         pulls a day toward it whether or not it is ever chosen."""
         import knowledge_pipeline
         assert 0 < knowledge_pipeline._MAX_POOL_CANDIDATES <= 60
+
+
+class TestCandidateGeography:
+    def test_a_discovered_place_far_from_the_catalogue_is_left_out(self):
+        """Days are grouped by POSITION, so a scatter of outlying candidates
+        makes clustering build a day centred on them, and that day then picks
+        the best of a bucket containing nothing else. A three-day Edinburgh
+        trip came back as Barnbougle, Deep Sea World, Bavelaw, Melville, the
+        Mining Museum and Roslin -- 146 km, with Edinburgh Castle and Holyrood
+        nowhere on it -- and stayed that way after ranking was corrected.
+        """
+        import knowledge_pipeline
+
+        # GoYo's Edinburgh places sit around the city centre.
+        centre = knowledge_pipeline._catalogue_centre([
+            {"lat": 55.9486, "lon": -3.1999},
+            {"lat": 55.9533, "lon": -3.1883},
+        ])
+        assert centre is not None
+
+        from knowledge.matching import haversine_km
+        # Deep Sea World, North Queensferry -- inside the requested bbox and
+        # 13 km from anything the traveller asked for.
+        assert haversine_km(centre[0], centre[1], 56.0053, -3.3861) > \
+            knowledge_pipeline._MAX_CANDIDATE_KM
+        # Calton Hill is comfortably inside.
+        assert haversine_km(centre[0], centre[1], 55.9547, -3.1824) < \
+            knowledge_pipeline._MAX_CANDIDATE_KM
+
+    def test_an_empty_catalogue_does_not_reject_everything(self):
+        """With no GoYo places to centre on there is nothing to be far FROM,
+        and dropping every candidate would leave the trip empty."""
+        import knowledge_pipeline
+        assert knowledge_pipeline._catalogue_centre([]) is None

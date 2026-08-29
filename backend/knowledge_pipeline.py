@@ -48,6 +48,20 @@ _MIN_CANDIDATE_CONFIDENCE = 0.35
 # discovered, still staged, and still there for a later trip or an admin.
 _MAX_POOL_CANDIDATES = 40
 
+# How far a discovered place may sit from the middle of GoYo's own places in
+# this area before it stops being part of the same trip.
+#
+# Ranking alone could not fix this, because the damage happens in CLUSTERING:
+# days are grouped by position, so a scatter of outlying candidates makes
+# k-means build a day centred on them, and that day then picks the best of a
+# bucket containing nothing else. A three-day Edinburgh trip came back as
+# Barnbougle, Deep Sea World, Bavelaw, Melville, the Mining Museum and Roslin
+# -- 146 km, with Edinburgh Castle and Holyrood nowhere on it -- and stayed
+# that way after the ranking was corrected.
+#
+# The catalogue says where the trip is. Discovered places extend it there.
+_MAX_CANDIDATE_KM = 8.0
+
 
 def _now_iso() -> str:
     return datetime.now(timezone.utc).isoformat()
@@ -112,7 +126,7 @@ def enrich_candidate_pool(db, models, destination: str, bbox,
         known = _known_external_ids(db, models["PlaceExternalSource"])
         matches = matching.match_all(external, place_rows, known)
         _record(db, models, matches)
-        extra = _approved_candidate_rows(db, models, bbox)
+        extra = _approved_candidate_rows(db, models, bbox, place_rows)
     except Exception:
         log.exception("destination knowledge matching failed")
         return {**report, "online_places": len(external),
@@ -202,7 +216,17 @@ def _record(db, models, matches) -> None:
         db.commit()
 
 
-def _approved_candidate_rows(db, models, bbox) -> list[dict]:
+def _catalogue_centre(place_rows: list[dict]):
+    """Where GoYo's own places in this area actually are."""
+    points = [(r.get("lat"), r.get("lon")) for r in place_rows
+              if r.get("lat") is not None and r.get("lon") is not None]
+    if not points:
+        return None
+    return (sum(p[0] for p in points) / len(points),
+            sum(p[1] for p in points) / len(points))
+
+
+def _approved_candidate_rows(db, models, bbox, place_rows=None) -> list[dict]:
     """Approved candidates, shaped exactly like a row from `places`.
 
     Negative ids: these are not rows in `places` and must never be mistaken
@@ -218,8 +242,17 @@ def _approved_candidate_rows(db, models, bbox) -> list[dict]:
                     model.latitude >= south, model.latitude <= north,
                     model.longitude >= west, model.longitude <= east)
             .order_by(model.confidence.desc())
-            .limit(_MAX_POOL_CANDIDATES)
             .all())
+
+    centre = _catalogue_centre(place_rows or [])
+    if centre is not None:
+        rows = [
+            row for row in rows
+            if matching.haversine_km(centre[0], centre[1],
+                                     row.latitude, row.longitude)
+            <= _MAX_CANDIDATE_KM
+        ]
+    rows = rows[:_MAX_POOL_CANDIDATES]
     return [
         {
             "id": -abs(row.id),
