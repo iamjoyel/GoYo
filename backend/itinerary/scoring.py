@@ -196,7 +196,7 @@ def score(candidate: Candidate, requirements: TripRequirements, context: ScoreCo
         ("hours_fit", lambda: _hours_fit_factor(candidate, context)),
         ("weather", lambda: _weather_factor(candidate, context)),
         ("cost_fit", lambda: _cost_fit_factor(candidate, requirements)),
-        ("uniqueness", lambda: _uniqueness_factor(candidate, context)),
+        ("uniqueness", lambda: _uniqueness_factor(candidate, context, requirements)),
     ):
         weight = weights.get(weight_key, 0.0)
         if weight <= 0.0:
@@ -222,7 +222,7 @@ def score(candidate: Candidate, requirements: TripRequirements, context: ScoreCo
     # outranked five to one: three saved "Photo spot" places produced a trip
     # with one of them on it and a tourist attraction nobody asked for in
     # their place.
-    if candidate.place_id not in requirements.must_see_ids:
+    if not _asked_for(candidate, requirements):
         repeat = _repeat_fraction(candidate, context)
         if repeat > 0:
             total -= _REPEAT_CATEGORY_PENALTY * repeat
@@ -242,6 +242,18 @@ def score(candidate: Candidate, requirements: TripRequirements, context: ScoreCo
 # --------------------------------------------------------------------------
 # must-see
 # --------------------------------------------------------------------------
+
+def _asked_for(candidate: Candidate, requirements: TripRequirements) -> bool:
+    """Did the traveller name this place themselves?
+
+    Both of the variety mechanisms below consult this. Variety is a
+    tie-breaker among the places the ENGINE chose; penalising a place someone
+    explicitly asked for, because it resembles another place they explicitly
+    asked for, is the engine second-guessing the request. Three saved "Photo
+    spot" places produced a trip with one of them on it.
+    """
+    return candidate.place_id in requirements.must_see_ids
+
 
 def _must_see_factor(candidate: Candidate, requirements: TripRequirements) -> tuple[float, str | None]:
     if candidate.place_id in requirements.must_see_ids:
@@ -475,7 +487,16 @@ def _repeat_fraction(candidate: Candidate, context: ScoreContext) -> float:
     return len(overlap) / len(own) if overlap else 0.0
 
 
-def _uniqueness_factor(candidate: Candidate, context: ScoreContext) -> tuple[float, str | None]:
+def _uniqueness_factor(
+    candidate: Candidate, context: ScoreContext,
+    requirements: TripRequirements | None = None,
+) -> tuple[float, str | None]:
+    # The second of the two variety mechanisms, and the one that actually
+    # decided it: after the first of three same-category must-sees was
+    # picked, this dropped the other two below places nobody had asked for.
+    if requirements is not None and _asked_for(candidate, requirements):
+        return 1.0, None
+
     candidate_categories = set(candidate.category_names)
     if not candidate_categories:
         return 1.0, None  # nothing to compare against -- can't be a duplicate

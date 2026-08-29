@@ -1434,3 +1434,43 @@ def test_a_round_trip_return_is_not_labelled_start():
     assert (end_loc["lat"], end_loc["lon"]) == (start_loc["lat"], start_loc["lon"])
     # ...but not the same object.
     assert end_loc is not start_loc
+
+
+def test_every_place_the_traveller_asked_for_survives_selection():
+    """Three saved spots sharing one category produced a trip with ONE of them
+    on it and two places nobody asked for in their place.
+
+    Scoring has TWO variety mechanisms and both had to be taught this: the
+    repeat-category penalty, and the weighted `uniqueness` factor. Exempting
+    only the first left the outcome unchanged, because uniqueness is
+    re-evaluated after every pick -- so this test drives the whole selection
+    loop rather than a single score, which is what the scoring-level test
+    could not catch.
+    """
+    requirements = TripRequirements(
+        area=_wide_area(),
+        start_date="2026-07-06", end_date="2026-07-06",
+        day_windows=[("09:00", "18:00")],
+        start_location={"name": "Hotel", "lat": 0.0, "lon": 0.0},
+        end_location={"name": "Hotel", "lat": 0.0, "lon": 0.0},
+        pace="relaxed", travel_mode="driving",
+        include_meals=False, free_time_ratio=0.0,
+        mode="quick", must_see_ids=[1, 2, 3],
+    )
+    place_rows = [
+        _place_row(1, "Asked A", 0.001, 0.0, ["Photo spot"]),
+        _place_row(2, "Asked B", 0.002, 0.0, ["Photo spot"]),
+        _place_row(3, "Asked C", 0.003, 0.0, ["Photo spot"]),
+        # Better rated, different categories -- exactly what used to win.
+        _place_row(4, "Unasked 1", 0.004, 0.0, ["Tourist attraction"], rating=4.9),
+        _place_row(5, "Unasked 2", 0.005, 0.0, ["Castle"], rating=4.8),
+    ]
+    hours = {i: _always_open() for i in range(1, 6)}
+
+    plan = plan_trip(requirements, place_rows, hours,
+                     {"Photo spot": 60, "Tourist attraction": 60, "Castle": 60},
+                     travel_fn=_fake_travel_fn)
+
+    scheduled = set(_spot_ids(plan.days[0]))
+    assert {1, 2, 3} <= scheduled, (
+        f"dropped a place the traveller asked for: scheduled {sorted(scheduled)}")
