@@ -2766,7 +2766,7 @@ class _SavedPageState extends State<SavedPage> {
             runSpacing: 8,
             children: [
               _summaryStatChip(Icons.place_rounded,
-                  '${summary['spots_scheduled'] ?? 0} spots'),
+                  countLabel(summary['spots_scheduled'] as int? ?? 0, 'spot')),
               _summaryStatChip(Icons.route_rounded,
                   '${summary['total_distance_km'] ?? 0} km'),
               _summaryStatChip(
@@ -2775,7 +2775,7 @@ class _SavedPageState extends State<SavedPage> {
                   '${_formatDuration(visitMins)} visiting'),
               if (mealCount > 0)
                 _summaryStatChip(
-                    Icons.restaurant_rounded, '$mealCount meals'),
+                    Icons.restaurant_rounded, countLabel(mealCount, 'meal')),
               if (leftOut > 0)
                 _summaryStatChip(
                     Icons.error_outline_rounded, '$leftOut left out'),
@@ -3884,6 +3884,11 @@ DayLegLayout layoutDayLegs(List<ItineraryLeg> legs) {
 ///
 /// The long form is still used where there is room for it, in the trip
 /// summary chips.
+/// "1 meal", "2 meals" -- the summary chips read "1 meals" without this.
+/// Top-level and pure so the pluralisation is testable on its own.
+String countLabel(int count, String noun) =>
+    '$count $noun${count == 1 ? '' : 's'}';
+
 String compactDuration(int? minutes) {
   // An unknown length is unknown. Printing a plausible one puts a number on
   // the card that nobody calculated.

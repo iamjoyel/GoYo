@@ -1308,3 +1308,82 @@ def test_a_repaired_day_keeps_its_district_name():
 
     assert plan.days[0].theme == "Old Town", (
         f"district name lost, repairs were: {plan.repairs}")
+
+
+def test_the_trip_total_matches_the_distances_on_the_cards():
+    """The summary said "15.3 km" for a trip whose four travel cards read
+    5.2 + 4.7 + 3.2 + 6.9 = 20.0 km -- a total the traveller could not reach
+    by adding up anything on their own screen.
+
+    The cards show the ROAD distance travel_fn measured; the summary was
+    re-deriving a straight-line haversine, so the two differed by the whole
+    road-versus-crow-flies ratio (17.4 km of legs summarised as 11.2 km on
+    live data).
+    """
+    from itinerary.plan import _day_totals
+    from itinerary.types import Day, Leg
+
+    day = Day(day_index=0, date="2026-07-06", legs=[
+        Leg(kind="travel", name="Travel to A", lat=0.05, lon=0.0,
+            arrival_hhmm="09:00", departure_hhmm="09:10",
+            duration_minutes=10, distance_km=5.2),
+        Leg(kind="spot", place_id=1, name="A", lat=0.05, lon=0.0,
+            arrival_hhmm="09:10", departure_hhmm="10:10", duration_minutes=60),
+        Leg(kind="travel", name="Travel to B", lat=0.10, lon=0.0,
+            arrival_hhmm="10:10", departure_hhmm="10:22",
+            duration_minutes=12, distance_km=4.7),
+        Leg(kind="spot", place_id=2, name="B", lat=0.10, lon=0.0,
+            arrival_hhmm="10:22", departure_hhmm="11:22", duration_minutes=60),
+    ])
+
+    spots, distance_km, travel_minutes = _day_totals(day)
+    assert spots == 2
+    assert travel_minutes == 22
+    assert round(distance_km, 1) == 9.9      # 5.2 + 4.7, exactly the cards
+
+    # A leg with no measured distance still contributes an honest estimate
+    # rather than silently counting as zero.
+    day.legs[2].distance_km = None
+    _, fallback_km, _ = _day_totals(day)
+    assert fallback_km > 5.2
+
+
+def test_no_ascii_double_dash_reaches_the_traveller():
+    """The app joins a place to its reason with an em-dash, so a dropped
+    must-see rendered on the device as "Scott Monument — not selected for any
+    day -- exceeded the trip's pace limit": two different dashes doing the
+    same job in one sentence. "--" is this package's comment style and must
+    not leak into anything read on screen.
+    """
+    requirements = TripRequirements(
+        area=_wide_area(),
+        start_date="2026-07-06",
+        end_date="2026-07-06",
+        day_windows=[("09:00", "18:00")],
+        start_location={"name": "Hotel", "lat": 0.0, "lon": 0.0},
+        end_location={"name": "Hotel", "lat": 0.0, "lon": 0.0},
+        pace="relaxed",
+        travel_mode="driving",
+        include_meals=False,
+        free_time_ratio=0.0,
+        must_see_ids=[1, 2, 3],
+    )
+    place_rows = [
+        _place_row(1, "A", 0.001, 0.0, ["cafe"]),
+        _place_row(2, "B", 0.002, 0.0, ["cafe"]),
+        _place_row(3, "C", 0.003, 0.0, ["cafe"]),
+    ]
+    hours = {1: _restricted_hours("09:00", "09:20"), 2: _always_open(),
+             3: _always_open()}
+
+    plan = plan_trip(requirements, place_rows, hours, {"cafe": 45},
+                     travel_fn=_fake_travel_fn)
+
+    read_on_screen = [
+        *plan.repairs,
+        *[u["reason"] for u in plan.unscheduled],
+        *[w for day in plan.days for w in day.warnings],
+        *[leg.note or "" for day in plan.days for leg in day.legs],
+    ]
+    offenders = [text for text in read_on_screen if " -- " in text]
+    assert not offenders, offenders

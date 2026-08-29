@@ -9,6 +9,7 @@ import 'package:flutter_app/saved_page.dart';
 import 'package:flutter_test/flutter_test.dart';
 
 void main() {
+  _countLabelTests();
   group('freeTimeLabel', () {
     test('fits on the timeline rather than trailing off', () {
       // Seen on a device: "Open time · 1:32 pm · 2 hrs 24 mins — spontaneo..."
@@ -60,6 +61,18 @@ void main() {
         expect(compactDuration(minutes).length, lessThanOrEqualTo(7),
             reason: 'compactDuration($minutes) = ${compactDuration(minutes)}');
       }
+    });
+  });
+}
+
+void _countLabelTests() {
+  group('countLabel', () {
+    test('one is singular, everything else is plural', () {
+      expect(countLabel(1, 'meal'), '1 meal');
+      expect(countLabel(2, 'meal'), '2 meals');
+      expect(countLabel(0, 'meal'), '0 meals');
+      expect(countLabel(1, 'spot'), '1 spot');
+      expect(countLabel(3, 'spot'), '3 spots');
     });
   });
 }

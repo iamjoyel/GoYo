@@ -377,11 +377,44 @@ def plan_trip(
     if capacity_note:
         summary["capacity_note"] = capacity_note
 
-    return Plan(
+    plan = Plan(
         schema_version=2, days=days,
         unscheduled=_dedupe_unscheduled(unscheduled), repairs=repairs,
         summary=summary,
     )
+    _as_prose(plan)
+    return plan
+
+
+def _as_prose(plan: Plan) -> None:
+    """Turn this package's ASCII "--" into a real dash wherever a traveller
+    reads it.
+
+    "--" is the house style in comments and docstrings, and it leaked into the
+    strings that reach the screen: the app joins a place to its reason with an
+    em-dash, so a dropped must-see rendered as "Scott Monument — not selected
+    for any day -- exceeded the trip's pace limit", with two different dashes
+    doing the same job in one sentence.
+
+    Done here, at the one point every string has to pass through, rather than
+    in each of the fifteen literals that produce them -- which would leave the
+    sixteenth to be written wrong later.
+    """
+    def prose(text):
+        return text.replace(" -- ", " — ") if isinstance(text, str) else text
+
+    plan.repairs[:] = [prose(line) for line in plan.repairs]
+    for entry in plan.unscheduled:
+        if isinstance(entry, dict) and "reason" in entry:
+            entry["reason"] = prose(entry["reason"])
+    if isinstance(plan.summary.get("capacity_note"), str):
+        plan.summary["capacity_note"] = prose(plan.summary["capacity_note"])
+    for day in plan.days:
+        day.warnings[:] = [prose(line) for line in day.warnings]
+        for leg in day.legs:
+            leg.note = prose(leg.note)
+            if leg.reasons:
+                leg.reasons = [prose(r) for r in leg.reasons]
 
 
 # --------------------------------------------------------------------------
@@ -1229,14 +1262,17 @@ def _summary(days: list[Day], num_days: int) -> dict:
 def _day_totals(day: Day) -> tuple[int, float, int]:
     """(spot leg count, travel km, travel minutes) for one already-built day.
 
-    `Leg` does not carry travel_fn's raw distance figure -- scheduling.py
-    only keeps a human-readable copy of it in the travel leg's `note`
-    string (see scheduling.py's build_day) -- so distance here is measured
-    directly between consecutive leg positions with this module's own
-    haversine, the same "keep a private copy" convention every other
-    itinerary/ stage already follows. `duration_minutes` needs no such
-    re-derivation: scheduling.py already stores the real travel minutes
-    on every travel Leg.
+    Distance comes from the travel leg's own `distance_km`, which is the
+    ROAD distance travel_fn measured. It used to be re-derived here with a
+    straight-line haversine, because `Leg` genuinely did not carry the figure
+    -- but it has since `distance_km` was restored to show real distances on
+    the travel cards, and the two disagreed by the whole road-versus-crow-flies
+    ratio: a trip whose cards read 5.2 + 4.7 + 3.2 + 6.9 km summarised itself
+    as "15.3 km", a total the traveller could not reach by adding up anything
+    on their own screen.
+
+    Haversine remains the fallback for a leg with no measured distance, which
+    is the honest estimate when none was recorded.
     """
     spot_count = 0
     distance_km = 0.0
@@ -1247,7 +1283,10 @@ def _day_totals(day: Day) -> tuple[int, float, int]:
             spot_count += 1
         elif leg.kind == "travel":
             travel_minutes += leg.duration_minutes
-            if prev is not None:
+            measured = leg.distance_km
+            if isinstance(measured, (int, float)) and measured >= 0:
+                distance_km += float(measured)
+            elif prev is not None:
                 distance_km += _haversine_km(prev[0], prev[1], leg.lat, leg.lon)
         prev = (leg.lat, leg.lon)
     return spot_count, distance_km, travel_minutes
