@@ -23,6 +23,10 @@ COPY *.py .
 # same outage: container up, every worker dead on `import itinerary`, 502s.
 # Package directories must be listed. Add the next one here too.
 COPY itinerary/ ./itinerary/
+# Every package needs its own COPY: `COPY *.py .` takes the top-level modules
+# and nothing else, so adding knowledge/ without this line built an image whose
+# main.py imported a module that was not in it, and every worker died on start.
+COPY knowledge/ ./knowledge/
 
 # goyo.db / uploads / coin_secret.key land in the working directory —
 # mount a volume over /app/data and run from there to persist state.
