@@ -584,7 +584,19 @@ def _centroid(bucket: list[Candidate]) -> tuple[float, float] | None:
 # tightness for a more varied day, so it is bounded rather than run to
 # exhaustion: a day of two mountain peaks is worth fixing, a day that drives
 # across town to avoid a second photo spot is not.
-_MAX_VARIETY_MOVES = 6
+_VARIETY_MOVES_PER_DAY = 2
+_MIN_VARIETY_MOVES = 6
+
+
+def _variety_move_budget(num_days: int) -> int:
+    """How many swaps the variety pass gets, scaled to the trip's length.
+
+    This was a flat 6, tuned on a three-day trip -- and a six-day trip has
+    twice as many days to keep varied, so it ran out and left one day
+    holding FOUR photo spots. The floor keeps the three-day behaviour (and
+    its measured distance trade-off) exactly as it was.
+    """
+    return max(_MIN_VARIETY_MOVES, num_days * _VARIETY_MOVES_PER_DAY)
 
 # How far outside a day's own footprint a traded-in place may sit, as a
 # multiple of that day's radius. A day is a route: drag one stop in from
@@ -615,6 +627,7 @@ def _spread_repeated_categories(buckets: list[list[Candidate]], pace_limit: int)
     have its kind, and if there is no such day it simply stays. An area of
     nothing but mountain peaks still produces a trip.
     """
+    budget = _variety_move_budget(len(buckets))
     moves = 0
     for source, bucket in enumerate(buckets):
         seen: set[str] = set()
@@ -626,7 +639,7 @@ def _spread_repeated_categories(buckets: list[list[Candidate]], pace_limit: int)
             if not names <= seen:          # brings something new -- keep it
                 seen |= names
                 continue
-            if moves >= _MAX_VARIETY_MOVES:
+            if moves >= budget:
                 return
             target = _variety_destination(buckets, source, names, pace_limit)
             if target is not None:

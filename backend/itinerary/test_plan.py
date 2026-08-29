@@ -1115,3 +1115,14 @@ def test_a_day_whose_bucket_is_exactly_full_trades_rather_than_shrinks():
     # ...and the trade did not cost anyone a stop.
     per_day = [len([l for l in d.legs if l.kind == "spot"]) for d in plan.days]
     assert min(per_day) >= 2, per_day
+
+
+def test_a_longer_trip_gets_a_bigger_variety_budget():
+    """The swap budget was a flat 6, tuned on a three-day trip. A six-day
+    trip has twice as many days to keep varied, ran out of swaps, and left
+    one day holding four photo spots on live Edinburgh data."""
+    from itinerary.plan import _variety_move_budget
+
+    assert _variety_move_budget(3) == 6, "three-day behaviour must not change"
+    assert _variety_move_budget(6) > _variety_move_budget(3)
+    assert _variety_move_budget(1) >= 6, "a floor, so short trips still get swaps"
