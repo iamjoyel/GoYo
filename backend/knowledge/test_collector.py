@@ -66,10 +66,13 @@ class TestCache:
 
         first = collector.collect("Edinburgh", _BBOX, cache=cache,
                                   http_get=counting, now=lambda: 1000.0)
+        calls.clear()
         second = collector.collect("Edinburgh", _BBOX, cache=cache,
                                    http_get=counting, now=lambda: 1000.0)
         assert len(first) == len(second) == 1
-        assert len(calls) == 1
+        # The point is that the SECOND traveller pays nothing. The first may
+        # walk the sitelink-floor ladder more than once.
+        assert calls == []
 
     def test_the_same_city_typed_differently_is_the_same_city(self):
         cache = _Cache()
@@ -98,7 +101,7 @@ class TestCache:
         places = collector.collect("Edinburgh", _BBOX, cache=cache,
                                    http_get=counting,
                                    now=lambda: 60 * 24 * 3600.0)
-        assert len(calls) == 1
+        assert calls, "a stale entry must be refetched"
         assert places[0].name == "Refreshed"
 
     def test_a_cache_that_misbehaves_costs_speed_not_the_trip(self):

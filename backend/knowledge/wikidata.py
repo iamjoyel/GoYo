@@ -69,13 +69,23 @@ _CLASSES = {
     "Q41176": "building",
 }
 
-# How many Wikipedia language editions make a place worth considering. Two is
-# low enough to reach a city's second tier and high enough to leave out the
-# postboxes.
-_MIN_SITELINKS = 2
+# How many Wikipedia language editions make a place worth considering, tried
+# in order until enough places come back.
+#
+# Strictest FIRST, deliberately. The box service plus ORDER BY sitelinks makes
+# the endpoint sort everything that matches, so the cost is set by how many
+# match: a Paris-sized box at a floor of 2 took 65 seconds and came back 504,
+# while the same query for Edinburgh answered in a few. Asking for the
+# genuinely famous places is cheap everywhere, and the floor is only lowered
+# where a smaller place needs it.
+_SITELINK_FLOORS = (12, 5, 2)
+
+# Below this many results, try the next floor down.
+_ENOUGH_PLACES = 25
 
 
-def build_query(south: float, north: float, west: float, east: float) -> str:
+def build_query(south: float, north: float, west: float, east: float,
+                min_sitelinks: int = _SITELINK_FLOORS[-1]) -> str:
     """SPARQL for the best-known places inside a bounding box.
 
     Notability is decided by how many Wikipedia editions write about a place
@@ -116,7 +126,7 @@ WHERE {{
     bd:serviceParam wikibase:cornerNorthEast "Point({east} {north})"^^geo:wktLiteral .
   }}
   ?item wikibase:sitelinks ?sitelinks .
-  FILTER(?sitelinks >= {_MIN_SITELINKS})
+  FILTER(?sitelinks >= {min_sitelinks})
   VALUES ?class {{ {class_values} }}
   ?item wdt:P31 ?class .
   SERVICE wikibase:label {{ bd:serviceParam wikibase:language "en". }}
@@ -143,13 +153,25 @@ def fetch_places(bbox, http_get=None) -> list[ExternalPlace]:
     """
     south, north, west, east = bbox
     getter = http_get or _default_http_get
-    url = f"{_ENDPOINT}?format=json&query={urllib.parse.quote(build_query(south, north, west, east))}"
-    try:
-        payload = json.loads(getter(url).decode("utf-8"))
-        rows = payload["results"]["bindings"]
-        if not isinstance(rows, list):
-            raise ValueError("SPARQL bindings were not a list")
-    except Exception:
+
+    rows = None
+    for floor in _SITELINK_FLOORS:
+        query = build_query(south, north, west, east, min_sitelinks=floor)
+        url = f"{_ENDPOINT}?format=json&query={urllib.parse.quote(query)}"
+        try:
+            payload = json.loads(getter(url).decode("utf-8"))
+            candidate_rows = payload["results"]["bindings"]
+            if not isinstance(candidate_rows, list):
+                raise ValueError("SPARQL bindings were not a list")
+        except Exception:
+            # A floor the endpoint could not answer in time. A LOWER one is
+            # strictly more expensive, so there is nothing to gain by
+            # continuing down the ladder.
+            break
+        rows = candidate_rows
+        if len(candidate_rows) >= _ENOUGH_PLACES:
+            break
+    if rows is None:
         return []
 
     # One row per P31 value, so a place with four types arrives four times.

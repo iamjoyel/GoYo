@@ -132,3 +132,52 @@ def test_a_place_repeated_once_per_type_is_collapsed_to_one():
     assert len(places) == 1
     # ...and it kept a type this package actually understands.
     assert places[0].category in {"castle", "museum"}
+
+
+def test_the_strictest_floor_is_tried_first():
+    """The box service plus ORDER BY sitelinks makes the endpoint sort
+    everything that matches, so cost is set by how many match: Paris at a
+    floor of 2 took 65 seconds and returned 504, while Edinburgh answered in
+    a few. Asking for the genuinely famous places is cheap everywhere."""
+    from knowledge.wikidata import _SITELINK_FLOORS
+    assert list(_SITELINK_FLOORS) == sorted(_SITELINK_FLOORS, reverse=True)
+    assert _SITELINK_FLOORS[0] > _SITELINK_FLOORS[-1]
+
+
+def test_the_floor_is_lowered_only_when_too_little_comes_back():
+    from knowledge.wikidata import _ENOUGH_PLACES, _SITELINK_FLOORS
+    floors_used = []
+
+    def http_get(url):
+        import urllib.parse
+        floors_used.append(url)
+        # Always thin, so the ladder walks all the way down.
+        return json.dumps({"results": {"bindings": [_binding()]}}).encode()
+
+    fetch_places(_BBOX, http_get=http_get)
+    assert len(floors_used) == len(_SITELINK_FLOORS)
+
+    # ...and stops at the first floor that answers well.
+    plenty = []
+
+    def generous(url):
+        plenty.append(url)
+        rows = [_binding(qid=f"Q{i}", label=f"Place {i}")
+                for i in range(_ENOUGH_PLACES + 1)]
+        return json.dumps({"results": {"bindings": rows}}).encode()
+
+    fetch_places(_BBOX, http_get=generous)
+    assert len(plenty) == 1
+
+
+def test_a_floor_the_endpoint_cannot_answer_stops_the_ladder():
+    """A LOWER floor is strictly more expensive, so there is nothing to gain
+    by continuing down after a timeout."""
+    attempts = []
+
+    def times_out(url):
+        attempts.append(url)
+        raise OSError("504 Gateway Timeout")
+
+    assert fetch_places(_BBOX, http_get=times_out) == []
+    assert len(attempts) == 1
