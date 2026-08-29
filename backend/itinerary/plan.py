@@ -1163,7 +1163,13 @@ def _resolve_locations(
         end_loc = dict(requirements.end_location)
         end_loc.setdefault("name", f"{_display_area_name(requirements.area.name)} (end)")
     else:
-        end_loc = start_loc
+        # A trip with no end location returns to where it started. That is the
+        # same PLACE but not the same label -- aliasing the dict made the
+        # return card read "City of Edinburgh (start)" -- and sharing one
+        # object between two roles invites a mutation through one to surprise
+        # the other.
+        end_loc = dict(start_loc)
+        end_loc["name"] = f"{_display_area_name(requirements.area.name)} (end)"
 
     return start_loc, end_loc
 

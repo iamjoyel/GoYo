@@ -1409,3 +1409,28 @@ def test_the_trip_start_card_says_where_not_the_whole_address():
     # Nothing usable in, nothing invented out.
     assert _display_area_name("") == ""
     assert _display_area_name(None) is None
+
+
+def test_a_round_trip_return_is_not_labelled_start():
+    """With no end location the trip returns to where it started -- the same
+    place, but not the same label. Aliasing the two made the return card read
+    "City of Edinburgh (start)", and sharing one dict between two roles let a
+    mutation through either surprise the other.
+    """
+    from itinerary.plan import _resolve_locations
+    from itinerary.types import Area
+
+    requirements = TripRequirements(
+        area=Area(name="City of Edinburgh, Alba / Scotland",
+                  osm_type="relation", osm_id=1, bbox=(0.0, 1.0, 0.0, 1.0)),
+        start_date="2026-07-06", end_date="2026-07-06",
+        day_windows=[("09:00", "18:00")],
+    )
+    start_loc, end_loc = _resolve_locations(requirements, (0.5, 0.5))
+
+    assert start_loc["name"] == "City of Edinburgh (start)"
+    assert end_loc["name"] == "City of Edinburgh (end)"
+    # Same place...
+    assert (end_loc["lat"], end_loc["lon"]) == (start_loc["lat"], start_loc["lon"])
+    # ...but not the same object.
+    assert end_loc is not start_loc
