@@ -111,9 +111,10 @@ def plan_expansion(
     """Decide how to spend `surplus` minutes across a day's existing stops.
 
     `spots` is the day's spot legs in visiting order, each
-    `{"place_id", "visit_minutes", "categories"}`. Nothing outside that list
-    is ever referenced: this function cannot add a place because it is never
-    given one to add.
+    `{"place_id", "visit_minutes", "categories"}`, and optionally
+    `"max_minutes"` -- how long the stop may stay before its own closing
+    time. Nothing outside that list is ever referenced: this function cannot
+    add a place because it is never given one to add.
     """
     plan = ExpansionPlan(
         visit_minutes={s["place_id"]: int(s["visit_minutes"]) for s in spots},
@@ -129,6 +130,27 @@ def plan_expansion(
     return plan
 
 
+def _ceiling_for(spot: dict) -> int:
+    """The longest this stop may become.
+
+    Its own reasonable maximum, but never past closing time. Without the
+    second half, a day with hours to spare stretched a visit straight through
+    a museum's closing hour; validation then called that a hard violation and
+    repair cut the visit to the bone, leaving the day finishing at 1:31pm --
+    the very emptiness expansion exists to prevent. `max_minutes` absent, or
+    None, means nothing is known about closing and only the baseline ceiling
+    applies (unknown hours must never read as "shut" -- see validation.py).
+    """
+    baseline = int(spot["visit_minutes"])
+    ceiling = reasonable_maximum_minutes(baseline)
+    limit = spot.get("max_minutes")
+    if isinstance(limit, int) and limit >= 0:
+        ceiling = min(ceiling, limit)
+    # Never below what the stop already had: shortening is repair.py's job,
+    # and expansion must not hand back a shorter day than it was given.
+    return max(ceiling, baseline)
+
+
 def _stretch_visits(spots: list[dict], plan: ExpansionPlan, remaining: int) -> int:
     """Step 1 -- give the time to the places themselves, evenly.
 
@@ -138,8 +160,7 @@ def _stretch_visits(spots: list[dict], plan: ExpansionPlan, remaining: int) -> i
     what they would have taken is offered round again.
     """
     headroom = {
-        s["place_id"]: max(0, reasonable_maximum_minutes(int(s["visit_minutes"]))
-                           - int(s["visit_minutes"]))
+        s["place_id"]: max(0, _ceiling_for(s) - int(s["visit_minutes"]))
         for s in spots
     }
     while remaining > 0:

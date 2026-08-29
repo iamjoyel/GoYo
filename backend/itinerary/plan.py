@@ -276,7 +276,7 @@ def plan_trip(
         # other overrun would be.
         day = _expand_day(
             day, date_str, weekday, window, start_loc, end_loc, ordered,
-            requirements, travel_fn, venue_fn,
+            requirements, travel_fn, venue_fn, hours_lookup,
         )
         # build_day has no idea where it sits in a multi-day trip (see its
         # own docstring) -- this is the assembler it told callers to expect.
@@ -500,9 +500,51 @@ def _day_surplus_minutes(day: Day, window: tuple[str, str]) -> int:
     )
 
 
+# Far longer than any visit may reasonably run, so probing this far past a
+# stop's arrival returns exactly the minutes left until it closes.
+_CLOSING_PROBE_MINUTES = 24 * 60
+
+
+def _closing_ceilings(day: Day, weekday: int, hours_lookup: dict | None) -> dict:
+    """How many minutes each stop on `day` has before its own closing time.
+
+    A place is open when it is arrived at -- validation has the last word on
+    that -- so the open minutes counted from arrival run unbroken up to
+    closing, and probing a full day ahead measures exactly that gap.
+
+    Places with no hours on record are left out entirely rather than given a
+    ceiling of zero: most GoYo places have no hours filled in, and unknown
+    hours must never read as "shut".
+    """
+    ceilings: dict[int, int] = {}
+    if not hours_lookup:
+        return ceilings
+    for leg in day.legs:
+        if leg.kind != "spot" or leg.place_id is None:
+            continue
+        hours = hours_lookup.get(leg.place_id)
+        open_minutes_in_window = getattr(hours, "open_minutes_in_window", None)
+        if not getattr(hours, "hours_known", False) or not callable(open_minutes_in_window):
+            continue
+        try:
+            arrival = _hhmm_to_minutes(leg.arrival_hhmm)
+            arrival_weekday = (weekday + arrival // (24 * 60)) % 7
+            minute_of_day = arrival % (24 * 60)
+            open_for = open_minutes_in_window(
+                arrival_weekday, minute_of_day, minute_of_day + _CLOSING_PROBE_MINUTES)
+        except Exception:
+            # An externally-supplied hours object that misbehaves costs this
+            # stop its ceiling, never the trip.
+            continue
+        if isinstance(open_for, (int, float)) and open_for >= 0:
+            ceilings[leg.place_id] = int(open_for)
+    return ceilings
+
+
 def _expand_day(day: Day, date_str: str, weekday: int, window: tuple[str, str],
                 start_loc: dict, end_loc: dict | None, ordered: list[Candidate],
-                requirements: TripRequirements, travel_fn, venue_fn) -> Day:
+                requirements: TripRequirements, travel_fn, venue_fn,
+                hours_lookup: dict | None = None) -> Day:
     """Spend the day's leftover time on the places already on it.
 
     A day that finished at 1:06pm inside a window running to 18:00 was not
@@ -537,11 +579,16 @@ def _expand_day(day: Day, date_str: str, weekday: int, window: tuple[str, str],
         if surplus <= _EXPANSION_CONVERGED_MINUTES:
             break
         total_surplus += surplus
+        # Recomputed every round, not once: stretching an earlier stop pushes
+        # the later ones back, which shortens how much of their own opening
+        # hours they still have left.
+        ceilings = _closing_ceilings(day, weekday, hours_lookup)
         rebuilt = scheduling.build_day(
             date_str, weekday, window, start_loc, end_loc, ordered,
             requirements, travel_fn, venue_fn,
             expansion=expansion.plan_expansion(
-                spots=baseline_spots,
+                spots=[{**spot, "max_minutes": ceilings.get(spot["place_id"])}
+                       for spot in baseline_spots],
                 surplus=total_surplus,
                 include_meals=requirements.include_meals,
             ),

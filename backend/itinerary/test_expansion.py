@@ -153,3 +153,51 @@ def test_an_empty_day_gets_flexible_time_rather_than_a_suggestion_to_go_somewher
     assert plan.visit_minutes == {}
     assert plan.breaks == {}
     assert plan.flex_minutes == 480
+
+
+def test_a_stop_is_never_stretched_past_its_own_closing_time():
+    """Production, Edinburgh, 3 days, 09:00-18:00. Day 1 ended at 13:31 and
+    the repair log read "shortened the visit to National Museum of Scotland
+    to 20 minutes -- it would have closed before the visit was scheduled to
+    end", for a visit sitting at 12:12.
+
+    Expansion had stretched it straight through closing, validation called
+    that a hard violation, and repair cut it to the bone -- leaving four and
+    a half hours of the window empty, which is the exact emptiness expansion
+    exists to remove.
+    """
+    from itinerary.expansion import plan_expansion
+
+    spots = [
+        {"place_id": 1, "visit_minutes": 60, "categories": ["Museum"],
+         "max_minutes": 75},                      # closes 75 minutes after arrival
+        {"place_id": 2, "visit_minutes": 60, "categories": ["Park"]},
+    ]
+    plan = plan_expansion(spots=spots, surplus=600, include_meals=False)
+
+    assert plan.visit_minutes[1] <= 75, "stretched past closing time"
+    # ...and the stop with no closing time on record is still free to grow,
+    # so a capped neighbour does not freeze the whole day.
+    assert plan.visit_minutes[2] > 60
+
+
+def test_an_unknown_closing_time_never_shortens_a_visit():
+    """Most GoYo places have no hours on record. A missing ceiling must mean
+    "unconstrained", never "shut now" -- and expansion must never hand back a
+    day shorter than the one it was given."""
+    from itinerary.expansion import plan_expansion
+
+    for ceiling in (None, {}):
+        spot = {"place_id": 1, "visit_minutes": 60, "categories": ["Museum"]}
+        if ceiling is not None:
+            spot["max_minutes"] = None
+        plan = plan_expansion(spots=[spot], surplus=120, include_meals=False)
+        assert plan.visit_minutes[1] > 60
+
+    # A ceiling already below the baseline leaves the visit alone rather than
+    # shortening it: cutting a visit is repair.py's job, not expansion's.
+    plan = plan_expansion(
+        spots=[{"place_id": 1, "visit_minutes": 60, "categories": ["Museum"],
+                "max_minutes": 10}],
+        surplus=120, include_meals=False)
+    assert plan.visit_minutes[1] == 60
