@@ -489,6 +489,27 @@ def _cluster_into_days(
     return buckets
 
 
+def _display_area_name(name: str) -> str:
+    """The part of an area's name a traveller would actually say.
+
+    An area's `name` is Nominatim's `display_name`, which is deliberately
+    verbose so the search list can tell "Livingston, West Lothian" from
+    "Livingston, Texas". That is the right string to CHOOSE from and the
+    wrong one to live at the top of a trip: the start and return cards read
+    "City of Edinburgh, Alba / Scotl..." -- an administrative path, truncated
+    mid-word, where the traveller expects "City of Edinburgh".
+
+    Takes the first component, and prefers the English side of Nominatim's
+    bilingual "Gaelic / English" pairs, which it puts second.
+    """
+    if not isinstance(name, str):
+        return name
+    head = name.split(",")[0].strip()
+    if " / " in head:
+        head = head.split(" / ")[-1].strip()
+    return head or name
+
+
 def _unfilled_days_note(days: list[Day], requirements: TripRequirements) -> str | None:
     """Say plainly when the area has fewer days' worth of places than the
     traveller booked, or None when every day fills.
@@ -513,11 +534,11 @@ def _unfilled_days_note(days: list[Day], requirements: TripRequirements) -> str 
 
     empty = len(days) - filled
     if filled == 0:
-        return (f"{requirements.area.name} has no spots to plan around yet -- "
+        return (f"{_display_area_name(requirements.area.name)} has no spots to plan around yet -- "
                 f"all {len(days)} days are left open.")
     day_word = "day" if filled == 1 else "days"
     empty_word = "day is" if empty == 1 else "days are"
-    return (f"{requirements.area.name} has enough for {filled} {day_word} -- "
+    return (f"{_display_area_name(requirements.area.name)} has enough for {filled} {day_word} -- "
             f"the other {empty} {empty_word} left open.")
 
 
@@ -1136,11 +1157,11 @@ def _resolve_locations(
     to work with instead of raising a KeyError over a location nobody set.
     """
     start_loc = _coerce_location(
-        requirements.start_location, centre, f"{requirements.area.name} (start)")
+        requirements.start_location, centre, f"{_display_area_name(requirements.area.name)} (start)")
 
     if _has_valid_coords(requirements.end_location):
         end_loc = dict(requirements.end_location)
-        end_loc.setdefault("name", f"{requirements.area.name} (end)")
+        end_loc.setdefault("name", f"{_display_area_name(requirements.area.name)} (end)")
     else:
         end_loc = start_loc
 
@@ -1179,12 +1200,12 @@ def _resolve_day_locations(
     end_override = day_override.get("end")
 
     start_loc = (
-        _coerce_location(start_override, centre, f"{area_name} (day {day_index + 1} start)")
+        _coerce_location(start_override, centre, f"{_display_area_name(area_name)} (day {day_index + 1} start)")
         if start_override is not None
         else default_start_loc
     )
     end_loc = (
-        _coerce_location(end_override, centre, f"{area_name} (day {day_index + 1} end)")
+        _coerce_location(end_override, centre, f"{_display_area_name(area_name)} (day {day_index + 1} end)")
         if end_override is not None
         else default_end_for_day
     )

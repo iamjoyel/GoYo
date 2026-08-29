@@ -1387,3 +1387,25 @@ def test_no_ascii_double_dash_reaches_the_traveller():
     ]
     offenders = [text for text in read_on_screen if " -- " in text]
     assert not offenders, offenders
+
+
+def test_the_trip_start_card_says_where_not_the_whole_address():
+    """The start and return cards read "City of Edinburgh, Alba / Scotl..." --
+    Nominatim's administrative path, truncated mid-word, where the traveller
+    expects a place name.
+
+    The verbose form is right for the SEARCH list, which has to tell
+    "Livingston, West Lothian" from "Livingston, Texas"; it is wrong as the
+    label at the top and bottom of a day.
+    """
+    from itinerary.plan import _display_area_name
+
+    assert _display_area_name(
+        "City of Edinburgh, Alba / Scotland, United Kingdom") == "City of Edinburgh"
+    # Nominatim puts the English side of a bilingual pair second.
+    assert _display_area_name("Alba / Scotland") == "Scotland"
+    # A name that is already short is left exactly as it is.
+    assert _display_area_name("Edinburgh") == "Edinburgh"
+    # Nothing usable in, nothing invented out.
+    assert _display_area_name("") == ""
+    assert _display_area_name(None) is None
