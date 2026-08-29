@@ -281,12 +281,7 @@ def plan_trip(
         # build_day has no idea where it sits in a multi-day trip (see its
         # own docstring) -- this is the assembler it told callers to expect.
         day.day_index = day_index
-        theme = day_themes[day_index] if day_index < len(day_themes) else None
-        if theme:
-            # Surfaced through the day's own warnings channel rather than a
-            # new field, so an older client shows it as a note instead of
-            # ignoring a key it does not know.
-            day.warnings.insert(0, theme)
+        day.theme = day_themes[day_index] if day_index < len(day_themes) else None
 
         violations = validation.validate_day(day, weekday, window, requirements, hours_lookup, pace_limit)
         hard_present = any(v["severity"] == "hard" for v in violations)

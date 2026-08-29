@@ -16,6 +16,7 @@ ItineraryLeg _leg(String type, {String? name, String? meal}) =>
     ItineraryLeg(type: type, name: name ?? type, meal: meal);
 
 void main() {
+  _dayThemeTests();
   group('layoutDayLegs', () {
     test('a day with no spots still shows its meal and its free time', () {
       // The Glasgow case, exactly.
@@ -96,6 +97,35 @@ void main() {
 
       expect(layout.leading, isEmpty);
       expect(layout.afterSpot, isEmpty);
+    });
+  });
+}
+
+void _dayThemeTests() {
+  group('day district name', () {
+    test('a named district survives the wire and a save/reload', () {
+      final day = ItineraryDay.fromJson({
+        'day_index': 0,
+        'date': '2026-07-01',
+        'legs': const [],
+        'theme': '  Old Town  ',
+      });
+      expect(day.theme, 'Old Town');
+      // Saved plans are re-read from their own JSON, so the name must round-trip.
+      expect(ItineraryDay.fromJson(day.toJson()).theme, 'Old Town');
+    });
+
+    test('an unnamed day is null rather than an empty label', () {
+      for (final raw in [null, '', '   ']) {
+        final day = ItineraryDay.fromJson({
+          'day_index': 0,
+          'date': '2026-07-01',
+          'legs': const [],
+          if (raw != null) 'theme': raw,
+        });
+        expect(day.theme, isNull);
+        expect(day.toJson().containsKey('theme'), isFalse);
+      }
     });
   });
 }

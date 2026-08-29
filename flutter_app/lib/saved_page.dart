@@ -2092,6 +2092,33 @@ class _SavedPageState extends State<SavedPage> {
                   return Column(
                     crossAxisAlignment: CrossAxisAlignment.stretch,
                     children: [
+                      // Where this day actually is. "Day 1" answers when;
+                      // this answers where, which is the more useful half
+                      // once a trip has several days in one city.
+                      if (currentDay.theme != null)
+                        Padding(
+                          padding: const EdgeInsets.fromLTRB(20, 8, 20, 2),
+                          child: Row(
+                            children: [
+                              Icon(Icons.place_rounded,
+                                  size: 15, color: GoYo.teal),
+                              const SizedBox(width: 5),
+                              Expanded(
+                                child: Text(
+                                  currentDay.theme!,
+                                  maxLines: 1,
+                                  overflow: TextOverflow.ellipsis,
+                                  style: TextStyle(
+                                    color: GoYo.ink,
+                                    fontWeight: FontWeight.w700,
+                                    fontSize: 14.5,
+                                    letterSpacing: 0.1,
+                                  ),
+                                ),
+                              ),
+                            ],
+                          ),
+                        ),
                       // v2-only: this day's own warnings (a stop that
                       // wouldn't fit, a meal with no room). Always empty on
                       // a v1 plan, so nothing renders here for one.

@@ -165,6 +165,11 @@ class Day:
     legs: list[Leg] = field(default_factory=list)
     weather: Any | None = None
     warnings: list[str] = field(default_factory=list)
+    # Where this day is -- "Old Town". Its own field and NOT a warning: the
+    # app renders warnings in an amber card headed "Notes for Day 2", which
+    # is exactly the wrong frame for a place name. An older client ignores
+    # the key and simply shows an unnamed day.
+    theme: str | None = None
 
 
 @dataclass

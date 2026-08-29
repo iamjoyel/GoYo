@@ -328,11 +328,16 @@ class ItineraryDay {
   /// to fit opening hours"). Always empty for a v1 plan.
   final List<String> warnings;
 
+  /// v2-only: the district this day is spent in ("Old Town"). Null when the
+  /// engine could not name it, which is a cosmetic loss and never an error.
+  final String? theme;
+
   ItineraryDay({
     required this.dayIndex,
     required this.date,
     required this.legs,
     this.warnings = const [],
+    this.theme,
   });
 
   factory ItineraryDay.fromJson(Map<String, dynamic> json) {
@@ -341,6 +346,9 @@ class ItineraryDay {
       date: json['date']?.toString() ?? '',
       legs: _parseList(json['legs'], ItineraryLeg.fromJson),
       warnings: _stringList(json['warnings']),
+      theme: (json['theme']?.toString().trim().isNotEmpty ?? false)
+          ? json['theme'].toString().trim()
+          : null,
     );
   }
 
@@ -350,6 +358,7 @@ class ItineraryDay {
       'date': date,
       'legs': legs.map((l) => l.toJson()).toList(),
       if (warnings.isNotEmpty) 'warnings': warnings,
+      if (theme != null) 'theme': theme,
     };
   }
 }

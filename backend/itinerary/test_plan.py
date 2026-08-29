@@ -993,7 +993,11 @@ def test_a_composer_decides_the_days_but_never_the_clock():
         assert any(leg.kind == "travel" for leg in day.legs)
         assert all(leg.arrival_hhmm <= leg.departure_hhmm for leg in day.legs)
     # the theme the composer wrote reaches the traveller
-    assert any("Day about" in w for w in plan.days[0].warnings)
+    assert "Day about" in (plan.days[0].theme or "")
+    # ...on its own field, never as a warning: the app renders warnings
+    # in an amber "Notes for Day 1" card, which would frame a place name
+    # as a problem.
+    assert not any("Day about" in w for w in plan.days[0].warnings)
 
 
 # --------------------------------------------------------------------------

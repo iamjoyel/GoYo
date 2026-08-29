@@ -3758,6 +3758,15 @@ def geocode_area_candidates(query: str):
 
 _neighbourhood_cache: dict = {}
 
+# Naming is a nice-to-have on a builder whose headline promise is speed. A
+# healthy lookup measures ~0.2s, but if Nominatim is slow or rate-limiting,
+# one call per day would add timeout x days to every plan. After a failure,
+# stop asking for a while and let the days go unnamed -- the trip is worth
+# more than the labels.
+_NAMING_COOLDOWN_SECONDS = 120
+_NAMING_TIMEOUT_SECONDS = 3
+_naming_paused_until = 0.0
+
 
 def neighbourhood_name(lat: float, lon: float):
     """Name the district a coordinate sits in -- "Old Town", "Leith".
@@ -3772,10 +3781,13 @@ def neighbourhood_name(lat: float, lon: float):
     Returns None on anything unexpected -- a day without a name is a cosmetic
     loss, and must never delay or fail a trip.
     """
+    global _naming_paused_until
     key = (round(lat, 3), round(lon, 3))
     cached = _geo_cache_get(_neighbourhood_cache, key)
     if cached is not None:
         return cached or None
+    if time.time() < _naming_paused_until:
+        return None
     url = (
         "https://nominatim.openstreetmap.org/reverse?"
         f"lat={lat}&lon={lon}&format=json&zoom=14&addressdetails=1"
@@ -3783,7 +3795,7 @@ def neighbourhood_name(lat: float, lon: float):
     name = None
     try:
         req = urllib.request.Request(url, headers={"User-Agent": "GoYo-App/1.0"})
-        with urllib.request.urlopen(req, timeout=6) as response:
+        with urllib.request.urlopen(req, timeout=_NAMING_TIMEOUT_SECONDS) as response:
             address = pyjson.loads(response.read().decode("utf-8")).get("address") or {}
             for field in ("neighbourhood", "suburb", "quarter", "city_district",
                           "borough", "town", "village", "city"):
@@ -3792,7 +3804,11 @@ def neighbourhood_name(lat: float, lon: float):
                     name = sanitize_text(value.strip())[:60]
                     break
     except Exception:
-        name = None
+        # A reachable Nominatim that simply does not know this spot is cached
+        # as a miss below; an UNREACHABLE one must not be retried once per day
+        # for the rest of the plan.
+        _naming_paused_until = time.time() + _NAMING_COOLDOWN_SECONDS
+        return None
     # Cache the miss too ("" not None), so an unnamed spot is not re-fetched
     # on every rebuild of the same trip.
     _geo_cache_put(_neighbourhood_cache, key, name or "")
