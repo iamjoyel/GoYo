@@ -126,6 +126,13 @@ def _visit_minutes(
     but not this one, or simply a typo an admin made) is skipped rather
     than treated as 0 (which would wrongly drag the max down) or raising.
     """
+    # A figure measured for THIS place beats the category's average of many.
+    # `avg_visit_minutes` starts as the category default anyway and moves
+    # toward what visitors actually did, so preferring it is never worse --
+    # it was computed and stored and then simply never read.
+    if isinstance(candidate.place_visit_minutes, int) and candidate.place_visit_minutes > 0:
+        return candidate.place_visit_minutes + requirements.extra_buffer_minutes
+
     known_durations = [
         category_minutes[name] for name in candidate.category_names if name in category_minutes
     ]

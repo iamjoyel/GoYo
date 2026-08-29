@@ -3684,6 +3684,34 @@ def save_app_place(place: PlaceCreateSchema, request: Request,
 # miles/kilometres stay a presentation concern.
 UNIT_TO_KM = {"mi": 1.609344, "km": 1.0}
 
+# Geocoding answers change on OSM's timescale, not a traveller's, so they
+# cache for a long time -- but every distinct search a traveller types adds an
+# entry, and these dicts live for the life of the worker. Unbounded, that is a
+# memory leak with a slow fuse (itinerary/weather.py had the same one). Cap and
+# expire them the same way.
+_GEO_CACHE_TTL_SECONDS = 24 * 3600
+_GEO_CACHE_MAX_ENTRIES = 512
+
+
+def _geo_cache_get(cache: dict, key):
+    entry = cache.get(key)
+    if entry is None:
+        return None
+    stored_at, value = entry
+    if time.time() - stored_at > _GEO_CACHE_TTL_SECONDS:
+        cache.pop(key, None)
+        return None
+    return value
+
+
+def _geo_cache_put(cache: dict, key, value) -> None:
+    if len(cache) >= _GEO_CACHE_MAX_ENTRIES:
+        # dicts keep insertion order, so the first key is the least recently
+        # stored -- good enough when every entry expires on the same clock.
+        cache.pop(next(iter(cache)), None)
+    cache[key] = (time.time(), value)
+
+
 _geocode_cache: dict = {}
 _polygon_cache: dict = {}
 
@@ -3695,8 +3723,9 @@ def geocode_area_candidates(query: str):
     key = query.strip().lower()
     if not key:
         return []
-    if key in _geocode_cache:
-        return _geocode_cache[key]
+    cached = _geo_cache_get(_geocode_cache, key)
+    if cached is not None:
+        return cached
     url = (
         "https://nominatim.openstreetmap.org/search?q="
         f"{urllib.parse.quote(key)}&format=json&limit=10"
@@ -3722,10 +3751,53 @@ def geocode_area_candidates(query: str):
                     "osm_type": entry.get("osm_type"),
                     "osm_id": entry.get("osm_id"),
                 })
-            _geocode_cache[key] = candidates
+            _geo_cache_put(_geocode_cache, key, candidates)
             return candidates
     except Exception:
         return []
+
+_neighbourhood_cache: dict = {}
+
+
+def neighbourhood_name(lat: float, lon: float):
+    """Name the district a coordinate sits in -- "Old Town", "Leith".
+
+    Used to title a trip day after where it actually is instead of "Day 2".
+    Nominatim at zoom=14 answers with the neighbourhood level; the fields are
+    tried from most specific to least so a dense city gives a district and a
+    small town still gives the town rather than nothing.
+
+    Cached on ~110 m cells, because a day's centroid barely moves between two
+    builds of the same trip and Nominatim asks for one request a second.
+    Returns None on anything unexpected -- a day without a name is a cosmetic
+    loss, and must never delay or fail a trip.
+    """
+    key = (round(lat, 3), round(lon, 3))
+    cached = _geo_cache_get(_neighbourhood_cache, key)
+    if cached is not None:
+        return cached or None
+    url = (
+        "https://nominatim.openstreetmap.org/reverse?"
+        f"lat={lat}&lon={lon}&format=json&zoom=14&addressdetails=1"
+    )
+    name = None
+    try:
+        req = urllib.request.Request(url, headers={"User-Agent": "GoYo-App/1.0"})
+        with urllib.request.urlopen(req, timeout=6) as response:
+            address = pyjson.loads(response.read().decode("utf-8")).get("address") or {}
+            for field in ("neighbourhood", "suburb", "quarter", "city_district",
+                          "borough", "town", "village", "city"):
+                value = address.get(field)
+                if isinstance(value, str) and value.strip():
+                    name = sanitize_text(value.strip())[:60]
+                    break
+    except Exception:
+        name = None
+    # Cache the miss too ("" not None), so an unnamed spot is not re-fetched
+    # on every rebuild of the same trip.
+    _geo_cache_put(_neighbourhood_cache, key, name or "")
+    return name
+
 
 _country_cache: dict = {}
 
@@ -3733,8 +3805,9 @@ def country_from_latlon(lat: float, lon: float):
     """Reverse-geocode coordinates to a country name (Nominatim, zoom=3).
     Cached on coarse ~10 km cells — country lookups don't need precision."""
     key = (round(lat, 1), round(lon, 1))
-    if key in _country_cache:
-        return _country_cache[key]
+    cached = _geo_cache_get(_country_cache, key)
+    if cached is not None:
+        return cached
     url = (
         "https://nominatim.openstreetmap.org/reverse?"
         f"lat={lat}&lon={lon}&format=json&zoom=3&addressdetails=1"
@@ -3749,7 +3822,7 @@ def country_from_latlon(lat: float, lon: float):
                 country = sanitize_text(str(country)).strip()[:80] or None
     except Exception:
         country = None
-    _country_cache[key] = country
+    _geo_cache_put(_country_cache, key, country)
     return country
 
 def place_label_from_latlon(lat: float, lon: float):
@@ -3855,8 +3928,9 @@ def fetch_area_polygon(osm_type, osm_id):
     if not osm_type or not osm_id:
         return None
     key = f"{osm_type}:{osm_id}"
-    if key in _polygon_cache:
-        return _polygon_cache[key]
+    cached = _geo_cache_get(_polygon_cache, key)
+    if cached is not None:
+        return cached
     prefix = {"relation": "R", "way": "W", "node": "N"}.get(osm_type)
     if prefix is None:
         return None
@@ -3875,7 +3949,7 @@ def fetch_area_polygon(osm_type, osm_id):
                     geometry = None  # points/lines can't contain spots
     except Exception:
         geometry = None
-    _polygon_cache[key] = geometry
+    _geo_cache_put(_polygon_cache, key, geometry)
     return geometry
 
 def _point_in_ring(lat: float, lon: float, ring) -> bool:
@@ -5679,6 +5753,7 @@ def _plan_place_rows(db: Session, bbox) -> tuple[list[dict], list]:
             # None until the maintenance sweep has run; scoring reads None as
             # "no measurement", never as "unpopular".
             "popularity": p.popularity_score,
+            "avg_visit_minutes": p.avg_visit_minutes,
             "is_paid": bool(p.is_paid),
             "status": p.status or "approved",
         }
@@ -5788,7 +5863,7 @@ def plan_itinerary(payload: dict, request: Request, db: Session = Depends(get_db
     plan = plan_trip(
         requirements, place_rows, hours_by_place_id, category_minutes,
         is_inside=is_inside, travel_fn=_plan_travel_fn, venue_fn=venue_fn,
-        weather_by_date=weather_by_date,
+        weather_by_date=weather_by_date, area_name_fn=neighbourhood_name,
     )
     plan_dict = dataclasses.asdict(plan)
 

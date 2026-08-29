@@ -128,6 +128,7 @@ def plan_trip(
     venue_fn=None,
     weather_by_date: dict[str, object] | None = None,
     composer_impl=None,
+    area_name_fn=None,
 ) -> Plan:
     """Run the full pipeline and return a `Plan`.
 
@@ -194,7 +195,8 @@ def plan_trip(
         # The composition seam: who decides which places land on which day.
         # Deterministic unless a model is configured, and deterministic again
         # the moment one misbehaves -- see composer.py.
-        composed = (composer_impl or composer.DeterministicComposer(_cluster_into_days)
+        composed = (composer_impl or composer.DeterministicComposer(
+            _cluster_into_days, name_fn=area_name_fn)
                     ).compose(kept, requirements, num_days, pace_limit)
         day_buckets = [day.candidates for day in composed.days]
         day_themes = [day.theme for day in composed.days]

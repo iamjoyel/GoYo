@@ -64,13 +64,38 @@ class DeterministicComposer:
     than a branch.
     """
 
-    def __init__(self, cluster_fn: Callable):
+    def __init__(self, cluster_fn: Callable, name_fn: Callable | None = None):
         self._cluster_fn = cluster_fn
+        self._name_fn = name_fn
 
     def compose(self, candidates: list[Candidate], requirements: TripRequirements,
                 num_days: int, pace_limit: int) -> ComposedPlan:
         buckets = self._cluster_fn(candidates, num_days, pace_limit)
-        return ComposedPlan(days=[ComposedDay(candidates=list(b)) for b in buckets])
+        return ComposedPlan(days=[
+            ComposedDay(candidates=list(b), theme=self._theme_for(b))
+            for b in buckets
+        ])
+
+    def _theme_for(self, bucket: list[Candidate]) -> str | None:
+        """Name the day after where it actually is.
+
+        The day is already a geographic cluster, so its centre has a real
+        name -- "Old Town", "Leith" -- which is far more use to a traveller
+        than "Day 2". `name_fn` is injected because naming a coordinate means
+        a network call, and nothing else in this package reaches the network
+        from inside a pure function. No namer, or a namer that does not
+        recognise the spot, simply leaves the day unnamed: a missing name is
+        never worth failing or delaying a trip for.
+        """
+        if self._name_fn is None or not bucket:
+            return None
+        lat = sum(c.lat for c in bucket) / len(bucket)
+        lon = sum(c.lon for c in bucket) / len(bucket)
+        try:
+            name = self._name_fn(lat, lon)
+        except Exception:
+            return None
+        return name.strip() if isinstance(name, str) and name.strip() else None
 
 
 class LLMComposer:
@@ -169,7 +194,8 @@ class LLMComposer:
         return ComposedPlan(days=days)
 
 
-def choose_composer(cluster_fn: Callable, api_key: str | None) -> DeterministicComposer:
+def choose_composer(cluster_fn: Callable, api_key: str | None,
+                    name_fn: Callable | None = None) -> DeterministicComposer:
     """The composer this deployment should use.
 
     No key means the deterministic one, which is the normal case and a
@@ -177,4 +203,4 @@ def choose_composer(cluster_fn: Callable, api_key: str | None) -> DeterministicC
     """
     if api_key and api_key.strip():
         return LLMComposer(cluster_fn=cluster_fn, api_key=api_key.strip())
-    return DeterministicComposer(cluster_fn=cluster_fn)
+    return DeterministicComposer(cluster_fn=cluster_fn, name_fn=name_fn)

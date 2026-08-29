@@ -194,3 +194,52 @@ def test_composed_days_carry_only_candidates_never_raw_ids():
 
     assert isinstance(composed.days[0], ComposedDay)
     assert all(isinstance(c, Candidate) for c in composed.days[0].candidates)
+
+
+def _named_bucket():
+    from itinerary.types import Candidate
+    return [
+        Candidate(place_id=1, name="A", lat=55.95, lon=-3.19, category_names=["X"]),
+        Candidate(place_id=2, name="B", lat=55.97, lon=-3.21, category_names=["X"]),
+    ]
+
+
+def test_a_day_is_titled_after_the_district_it_sits_in():
+    """Days had no theme at all: DeterministicComposer always returned None,
+    so `day_themes` was plumbed the whole way through plan.py and never
+    carried anything. A day named "Old Town" tells a traveller more than
+    "Day 2"."""
+    from itinerary.composer import DeterministicComposer
+
+    seen = []
+
+    def namer(lat, lon):
+        seen.append((round(lat, 3), round(lon, 3)))
+        return "  Old Town  "
+
+    composer = DeterministicComposer(
+        cluster_fn=lambda c, n, p: [list(c)], name_fn=namer)
+    plan = composer.compose(_named_bucket(), object(), 1, 5)
+
+    assert plan.days[0].theme == "Old Town"       # trimmed
+    assert seen == [(55.96, -3.2)]                # the bucket's centroid
+
+
+def test_an_unnamed_or_broken_district_lookup_never_costs_a_trip():
+    """Naming is a network call, so it can fail or return nothing. A day
+    without a name is cosmetic; failing the plan over it would not be."""
+    from itinerary.composer import DeterministicComposer
+
+    def explodes(lat, lon):
+        raise RuntimeError("nominatim down")
+
+    for name_fn in (explodes, lambda lat, lon: None, lambda lat, lon: "   ", None):
+        composer = DeterministicComposer(
+            cluster_fn=lambda c, n, p: [list(c)], name_fn=name_fn)
+        plan = composer.compose(_named_bucket(), object(), 1, 5)
+        assert plan.days[0].theme is None
+
+    # An empty day is never named either, and never divides by zero.
+    composer = DeterministicComposer(
+        cluster_fn=lambda c, n, p: [[]], name_fn=lambda lat, lon: "Somewhere")
+    assert composer.compose([], object(), 1, 5).days[0].theme is None
