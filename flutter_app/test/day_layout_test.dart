@@ -121,7 +121,7 @@ void _dayThemeTests() {
           'day_index': 0,
           'date': '2026-07-01',
           'legs': const [],
-          if (raw != null) 'theme': raw,
+          'theme': ?raw,
         });
         expect(day.theme, isNull);
         expect(day.toJson().containsKey('theme'), isFalse);

@@ -319,6 +319,13 @@ class ItineraryLeg {
   }
 }
 
+/// The trimmed text of [value], or null when it is absent or blank -- an
+/// empty label is never worth rendering.
+String? _nonEmpty(Object? value) {
+  final text = value?.toString().trim();
+  return (text == null || text.isEmpty) ? null : text;
+}
+
 class ItineraryDay {
   final int dayIndex;
   final String date;
@@ -346,9 +353,7 @@ class ItineraryDay {
       date: json['date']?.toString() ?? '',
       legs: _parseList(json['legs'], ItineraryLeg.fromJson),
       warnings: _stringList(json['warnings']),
-      theme: (json['theme']?.toString().trim().isNotEmpty ?? false)
-          ? json['theme'].toString().trim()
-          : null,
+      theme: _nonEmpty(json['theme']),
     );
   }
 

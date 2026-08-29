@@ -3693,14 +3693,25 @@ _GEO_CACHE_TTL_SECONDS = 24 * 3600
 _GEO_CACHE_MAX_ENTRIES = 512
 
 
+_GEO_CACHE_MISS = object()
+
+
 def _geo_cache_get(cache: dict, key):
+    """The cached value, or `_GEO_CACHE_MISS` when there is nothing usable.
+
+    A distinct sentinel rather than None, because None is a perfectly good
+    ANSWER here -- "this coordinate has no country", "this area is a point and
+    so has no polygon". Testing `is not None` treated those as cache misses and
+    re-asked Nominatim, which rate-limits to a request a second, every single
+    time they came up.
+    """
     entry = cache.get(key)
     if entry is None:
-        return None
+        return _GEO_CACHE_MISS
     stored_at, value = entry
     if time.time() - stored_at > _GEO_CACHE_TTL_SECONDS:
         cache.pop(key, None)
-        return None
+        return _GEO_CACHE_MISS
     return value
 
 
@@ -3724,7 +3735,7 @@ def geocode_area_candidates(query: str):
     if not key:
         return []
     cached = _geo_cache_get(_geocode_cache, key)
-    if cached is not None:
+    if cached is not _GEO_CACHE_MISS:
         return cached
     url = (
         "https://nominatim.openstreetmap.org/search?q="
@@ -3832,7 +3843,7 @@ def country_from_latlon(lat: float, lon: float):
     Cached on coarse ~10 km cells — country lookups don't need precision."""
     key = (round(lat, 1), round(lon, 1))
     cached = _geo_cache_get(_country_cache, key)
-    if cached is not None:
+    if cached is not _GEO_CACHE_MISS:
         return cached
     url = (
         "https://nominatim.openstreetmap.org/reverse?"
@@ -3955,7 +3966,7 @@ def fetch_area_polygon(osm_type, osm_id):
         return None
     key = f"{osm_type}:{osm_id}"
     cached = _geo_cache_get(_polygon_cache, key)
-    if cached is not None:
+    if cached is not _GEO_CACHE_MISS:
         return cached
     prefix = {"relation": "R", "way": "W", "node": "N"}.get(osm_type)
     if prefix is None:

@@ -1269,3 +1269,42 @@ def test_time_a_day_cannot_absorb_is_offered_as_free_time_not_left_silent():
     assert free[0].duration_minutes > 0
     # ...and it still did not go looking for another place to fill the time.
     assert set(_spot_ids(day)) <= {1, 2}
+
+
+def test_a_repaired_day_keeps_its_district_name():
+    """repair.py rebuilds a day and carries day_index and weather across, but
+    theme was not on that list -- so the one day that needed repairing was
+    also the one day that lost its name. In the live 3-day Edinburgh plan it
+    was the only day reporting no district while its neighbours were named.
+    """
+    requirements = TripRequirements(
+        area=_wide_area(),
+        start_date="2026-07-06",
+        end_date="2026-07-06",
+        day_windows=[("09:00", "18:00")],
+        start_location={"name": "Hotel", "lat": 0.0, "lon": 0.0},
+        end_location={"name": "Hotel", "lat": 0.0, "lon": 0.0},
+        pace="relaxed",
+        travel_mode="driving",
+        include_meals=False,
+        free_time_ratio=0.0,
+    )
+    place_rows = [
+        _place_row(1, "Shuts at noon", 0.001, 0.0, ["cafe"]),
+        _place_row(2, "Open all day", 0.002, 0.0, ["cafe"]),
+    ]
+    hours_by_place_id = {1: _restricted_hours("09:00", "09:30"), 2: _always_open()}
+
+    class NamingComposer:
+        """Names every day, so a lost name is unambiguous."""
+        def compose(self, candidates, requirements, num_days, pace_limit):
+            from itinerary import composer as c
+            return c.ComposedPlan(days=[
+                c.ComposedDay(candidates=list(candidates), theme="Old Town")
+            ])
+
+    plan = plan_trip(requirements, place_rows, hours_by_place_id, {"cafe": 45},
+                     travel_fn=_fake_travel_fn, composer_impl=NamingComposer())
+
+    assert plan.days[0].theme == "Old Town", (
+        f"district name lost, repairs were: {plan.repairs}")

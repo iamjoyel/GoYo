@@ -146,6 +146,7 @@ def repair_day(
 
     must_see_ids = set(requirements.must_see_ids or [])
     date, day_index, weather = day.date, day.day_index, day.weather
+    theme = day.theme
 
     working_day = day
     working_ordered = list(ordered)  # our own list -- `ordered` itself is never touched
@@ -177,7 +178,7 @@ def repair_day(
             date, weekday, window, start_loc, end_loc,
             _try_reorder(working_ordered, target_id),
             requirements, travel_fn, venue_fn, hours_by_place_id, pace_limit,
-            baseline_hard, day_index, weather,
+            baseline_hard, day_index, weather, theme,
         )
         if result is not None:
             working_day, working_ordered = result
@@ -190,7 +191,7 @@ def repair_day(
         result = _attempt(
             date, weekday, window, start_loc, end_loc, shortened,
             requirements, travel_fn, venue_fn, hours_by_place_id, pace_limit,
-            baseline_hard, day_index, weather,
+            baseline_hard, day_index, weather, theme,
         )
         if result is not None:
             working_day, working_ordered = result
@@ -206,7 +207,7 @@ def repair_day(
         result = _attempt(
             date, weekday, window, start_loc, end_loc, substituted,
             requirements, travel_fn, venue_fn, hours_by_place_id, pace_limit,
-            baseline_hard, day_index, weather,
+            baseline_hard, day_index, weather, theme,
         )
         if result is not None:
             working_day, working_ordered = result
@@ -224,7 +225,7 @@ def repair_day(
         result = _attempt(
             date, weekday, window, start_loc, end_loc, dropped,
             requirements, travel_fn, venue_fn, hours_by_place_id, pace_limit,
-            baseline_hard, day_index, weather,
+            baseline_hard, day_index, weather, theme,
         )
         if result is not None:
             working_day, working_ordered = result
@@ -322,7 +323,7 @@ def _attempt(
     date: str, weekday: int, window: tuple[str, str], start_loc: dict, end_loc: dict | None,
     new_ordered: list[Candidate] | None, requirements: TripRequirements, travel_fn, venue_fn,
     hours_by_place_id: dict[int, object], pace_limit: int | None, baseline_hard: int,
-    day_index: int, weather: object,
+    day_index: int, weather: object, theme: str | None = None,
 ) -> tuple[Day, list[Candidate]] | None:
     """Rebuild the day from `new_ordered` via scheduling.build_day and keep
     the result ONLY if it strictly reduces the hard-violation count versus
@@ -337,7 +338,11 @@ def _attempt(
     # build_day has no idea which day of the trip it is or what weather was
     # already attached (see its own docstring on day_index) -- carry both
     # forward from the day being repaired rather than silently resetting them.
-    candidate_day = dataclasses.replace(candidate_day, day_index=day_index, weather=weather)
+    # theme is carried for the same reason day_index is: build_day does not
+    # know where the day sits in the trip or what it is called, so a repaired
+    # day would silently lose its district name.
+    candidate_day = dataclasses.replace(
+        candidate_day, day_index=day_index, weather=weather, theme=theme)
     candidate_violations = validation.validate_day(
         candidate_day, weekday, window, requirements, hours_by_place_id, pace_limit)
     if _hard_count(candidate_violations) < baseline_hard:

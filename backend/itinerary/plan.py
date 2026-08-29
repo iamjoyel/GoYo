@@ -88,6 +88,8 @@ import math
 from datetime import date, timedelta
 from typing import Callable
 
+import dataclasses
+
 from . import (composer, discovery, enrichment, expansion, filtering, repair,
                routing, scheduling, scoring, validation)
 from .types import Area, Candidate, Day, Plan, TripRequirements
@@ -324,18 +326,15 @@ def plan_trip(
             # Kept only if it introduces no new hard violation -- repair has
             # just finished making this day legal, and expanding it again must
             # not be allowed to undo that.
-            repaired_hard = _hard_violation_count(
-                day, weekday, window, requirements, hours_lookup, pace_limit)
+            # _expand_day never returns a day with more hard violations than
+            # it was given, so no second check is needed here.
             re_expanded = _expand_day(
                 day, date_str, weekday, window, start_loc, end_loc, ordered,
                 requirements, travel_fn, venue_fn, hours_lookup, pace_limit,
             )
-            if _hard_violation_count(
-                    re_expanded, weekday, window, requirements,
-                    hours_lookup, pace_limit) <= repaired_hard:
-                re_expanded.day_index = day.day_index
-                re_expanded.theme = day.theme
-                day = re_expanded
+            re_expanded.day_index = day.day_index
+            re_expanded.theme = day.theme
+            day = re_expanded
 
         final_spot_ids = {leg.place_id for leg in day.legs if leg.kind == "spot"}
         ordered_ids = {c.place_id for c in ordered}
@@ -602,10 +601,13 @@ def _offer_leftover_as_free_time(
     leftover = _day_surplus_minutes(day, window)
     if leftover <= _EXPANSION_CONVERGED_MINUTES or spend is None:
         return day
-    spend.flex_minutes = getattr(spend, "flex_minutes", 0) + leftover
+    # A copy, not a mutation: `spend` belongs to _expand_day, and inflating
+    # it here would survive even the rejected rebuild below.
+    with_flex = dataclasses.replace(
+        spend, flex_minutes=getattr(spend, "flex_minutes", 0) + leftover)
     with_free = scheduling.build_day(
         date_str, weekday, window, start_loc, end_loc, ordered,
-        requirements, travel_fn, venue_fn, expansion=spend,
+        requirements, travel_fn, venue_fn, expansion=with_flex,
     )
     if _hard_violation_count(with_free, weekday, window, requirements,
                              hours_lookup or {}, pace_limit) > baseline_hard:

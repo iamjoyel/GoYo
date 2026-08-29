@@ -31,6 +31,7 @@ changes.
 from __future__ import annotations
 
 import json
+import time
 import urllib.parse
 import urllib.request
 
@@ -60,6 +61,13 @@ _OVERPASS_TIMEOUT_S = 10  # short -- a slow Overpass mirror must not stall a bui
 # Overpass for the same spot on every day of a multi-day trip would be both
 # slow and rude to a fair-use public service.
 _VENUE_CACHE: dict = {}
+
+# Capped and aged out for the same reason weather.py's forecast cache is: the
+# key includes coordinates, so every new area a traveller tries adds an entry
+# that would otherwise stay for the life of the worker. The expansion backoff
+# rebuilds a day several times, so lookups arrive faster than they used to.
+_VENUE_CACHE_TTL_SECONDS = 24 * 3600
+_VENUE_CACHE_MAX_ENTRIES = 256
 
 
 def _build_query(lat: float, lon: float, radius_m: int) -> str:
@@ -155,9 +163,12 @@ def find_food_venues(lat: float, lon: float, radius_m: int, limit: int) -> list[
     instead of breaking the whole itinerary build.
     """
     cache_key = (round(lat, 3), round(lon, 3), radius_m)
-    cached = _VENUE_CACHE.get(cache_key)
-    if cached is not None:
-        return cached[:max(0, limit)]
+    entry = _VENUE_CACHE.get(cache_key)
+    if entry is not None:
+        stored_at, cached = entry
+        if time.time() - stored_at <= _VENUE_CACHE_TTL_SECONDS:
+            return cached[:max(0, limit)]
+        _VENUE_CACHE.pop(cache_key, None)
 
     query = _build_query(lat, lon, radius_m)
     try:
@@ -184,7 +195,11 @@ def find_food_venues(lat: float, lon: float, radius_m: int, limit: int) -> list[
         if venue is not None:
             venues.append(venue)
 
-    _VENUE_CACHE[cache_key] = venues
+    if len(_VENUE_CACHE) >= _VENUE_CACHE_MAX_ENTRIES:
+        # dicts keep insertion order, so the first key is the least recently
+        # stored -- enough when every entry ages out on the same clock.
+        _VENUE_CACHE.pop(next(iter(_VENUE_CACHE)), None)
+    _VENUE_CACHE[cache_key] = (time.time(), venues)
     # Slice semantics would turn a negative limit into "all but the last few",
     # which no caller means; treat it as "none".
     return venues[:max(0, limit)]
