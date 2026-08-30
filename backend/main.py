@@ -1200,12 +1200,21 @@ def _audit(actor: str, action: str, target: Optional[str] = None,
     the caller's transaction and never raises into the request path."""
     try:
         db = SessionLocal()
-        db.add(AuditLog(created_at=datetime.now().isoformat(),
-                        actor=(actor or "system"), action=action,
-                        target=target, detail=detail, ip_address=ip,
-                        severity=severity))
-        db.commit()
-        db.close()
+        try:
+            db.add(AuditLog(created_at=datetime.now().isoformat(),
+                            actor=(actor or "system"), action=action,
+                            target=target, detail=detail, ip_address=ip,
+                            severity=severity))
+            db.commit()
+        finally:
+            # close() in a finally, not after commit(). This function
+            # deliberately swallows every failure so an audit write can never
+            # break a request -- which meant every failed write also skipped
+            # the close and leaked its pooled connection for good. Fifteen of
+            # them exhausted the pool ("QueuePool limit of size 5 overflow 10
+            # reached") and the API stopped serving; it surfaced first as an
+            # unrelated CI test timing out on a connection.
+            db.close()
     except Exception:
         pass
 

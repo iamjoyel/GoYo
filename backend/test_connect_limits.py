@@ -1026,3 +1026,32 @@ def test_a_voice_note_is_not_treated_as_unreadable_text():
     match = _chat_pair(db)
     _send(db, match.id, text="", audio_url=VOICE_KEY, audio_secs=6)
     assert db.query(main.ConnectMessage).count() == 1
+
+
+def test_a_failing_audit_write_still_closes_its_session(monkeypatch):
+    """_audit swallows every failure so an audit write can never break a
+    request. close() sat after commit() on the happy path only, so a failed
+    write skipped it and left its pooled connection checked out.
+
+    Asserted on close() directly rather than by exhausting the pool: an
+    orphaned Session usually returns its connection when it is garbage
+    collected, which hides the leak locally and makes it surface somewhere
+    else entirely -- in CI it appeared as an unrelated test in this file
+    timing out with "QueuePool limit of size 5 overflow 10 reached".
+    """
+    closed = []
+    original_close = main.Session.close
+
+    def counting_close(self):
+        closed.append(1)
+        return original_close(self)
+
+    def failing_commit(self):
+        raise RuntimeError("audit table unavailable")
+
+    monkeypatch.setattr(main.Session, "close", counting_close)
+    monkeypatch.setattr(main.Session, "commit", failing_commit)
+
+    main._audit("someone", "an action that cannot be written")
+
+    assert closed, "a failed audit write left its session open"
