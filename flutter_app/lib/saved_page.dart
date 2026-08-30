@@ -16,6 +16,7 @@ import 'itinerary_wizard.dart';
 import 'itinerary_map_page.dart';
 import 'explore_page.dart' show matchesTokenPrefixSearch;
 import 'widgets/action_popover.dart';
+import 'widgets/time_window.dart';
 import 'widgets/trip_notes_popover.dart';
 import 'widgets/place_sheet.dart';
 import 'package:url_launcher/url_launcher.dart';
@@ -751,6 +752,43 @@ class _SavedPageState extends State<SavedPage> {
                     ),
                   ),
                 ),
+                const SizedBox(height: 10),
+                // The hours to be out. Quick Build could say WHERE and WHEN
+                // but not what time of day, so a one-tap traveller was always
+                // given 09:00-18:00 -- a setting only the guided wizard could
+                // reach. Two tap targets, one per end, so changing the finish
+                // never disturbs the start.
+                Row(
+                  children: [
+                    Expanded(
+                      child: _quickTimeField(
+                        label: 'From',
+                        time: _startTime,
+                        onPicked: (picked) {
+                          final next = windowWithStart(
+                              TimeWindow(_startTime, _endTime), picked);
+                          ItineraryGlobalState.instance.startTime = next.start;
+                          ItineraryGlobalState.instance.endTime = next.end;
+                        },
+                        setSheet: setSheet,
+                      ),
+                    ),
+                    const SizedBox(width: 8),
+                    Expanded(
+                      child: _quickTimeField(
+                        label: 'To',
+                        time: _endTime,
+                        onPicked: (picked) {
+                          final next = windowWithEnd(
+                              TimeWindow(_startTime, _endTime), picked);
+                          ItineraryGlobalState.instance.startTime = next.start;
+                          ItineraryGlobalState.instance.endTime = next.end;
+                        },
+                        setSheet: setSheet,
+                      ),
+                    ),
+                  ],
+                ),
                 const SizedBox(height: 14),
                 SizedBox(
                   width: double.infinity,
@@ -1050,6 +1088,61 @@ class _SavedPageState extends State<SavedPage> {
     );
   }
 
+  /// One end of the Quick Build touring window.
+  ///
+  /// Deliberately the same shape as the date row above it -- same container,
+  /// same radius, same icon-then-text -- because it answers the same kind of
+  /// question and should not look like a different kind of control.
+  Widget _quickTimeField({
+    required String label,
+    required TimeOfDay time,
+    required ValueChanged<TimeOfDay> onPicked,
+    required StateSetter setSheet,
+  }) {
+    return GestureDetector(
+      onTap: () async {
+        final picked = await pickGoYoTime(context, time);
+        if (picked == null) return;
+        onPicked(picked);
+        setSheet(() {});
+      },
+      child: Container(
+        padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 11),
+        decoration: BoxDecoration(
+          color: GoYo.teal.withValues(alpha: 0.12),
+          borderRadius: BorderRadius.circular(GoYoRadius.control),
+        ),
+        child: Row(
+          children: [
+            const Icon(Icons.schedule_rounded, size: 16, color: GoYo.tealDark),
+            const SizedBox(width: 8),
+            Expanded(
+              child: Column(
+                crossAxisAlignment: CrossAxisAlignment.start,
+                mainAxisSize: MainAxisSize.min,
+                children: [
+                  Text(label,
+                      style: TextStyle(
+                          fontSize: 9.5,
+                          fontWeight: FontWeight.w700,
+                          letterSpacing: 0.4,
+                          color: GoYo.textMuted)),
+                  Text(timeLabel(time),
+                      maxLines: 1,
+                      overflow: TextOverflow.ellipsis,
+                      style: TextStyle(
+                          fontSize: 12.5,
+                          fontWeight: FontWeight.w700,
+                          color: GoYo.ink)),
+                ],
+              ),
+            ),
+          ],
+        ),
+      ),
+    );
+  }
+
   Widget _planAction(IconData icon, String label, VoidCallback onTap,
       {bool highlighted = false, Key? key}) {
     return GestureDetector(
@@ -1069,12 +1162,17 @@ class _SavedPageState extends State<SavedPage> {
           mainAxisSize: MainAxisSize.min,
           children: [
             Icon(icon, size: 15, color: GoYo.tealDark),
-            const SizedBox(width: 5),
-            Text(label,
-                style: TextStyle(
-                    fontSize: 11.5,
-                    fontWeight: FontWeight.w700,
-                    color: GoYo.ink)),
+            // An empty label makes this icon-only. A fourth action in this
+            // row left the title no room and "Your trip" ellipsised to
+            // "Your...", so Notes carries its meaning in the icon alone.
+            if (label.isNotEmpty) ...[
+              const SizedBox(width: 5),
+              Text(label,
+                  style: TextStyle(
+                      fontSize: 11.5,
+                      fontWeight: FontWeight.w700,
+                      color: GoYo.ink)),
+            ],
           ],
         ),
       ),
@@ -1913,7 +2011,7 @@ class _SavedPageState extends State<SavedPage> {
                   if (_tripNotes().isNotEmpty) ...[
                     _planAction(
                       Icons.info_outline_rounded,
-                      'Notes',
+                      '',
                       () => TripNotesPopover.show(
                         context: context,
                         notes: _tripNotes(),
@@ -2857,7 +2955,13 @@ class _SavedPageState extends State<SavedPage> {
                   const SizedBox(width: 6),
                   Flexible(
                     child: Text(
-                      '${breakLeg.name ?? 'Break'} · $timeStr · '
+                      // No place name: the break sits directly beneath the
+                      // stop it belongs to, and including it ellipsised away
+                      // the two values that matter -- "Break at Camera
+                      // Obscura & World of Illusions · 12..." lost both the
+                      // time and the length. (The meal badge keeps ITS name,
+                      // because a meal venue is a different place.)
+                      'Break · $timeStr · '
                       '${breakLeg.durationMinutes ?? 0} min',
                       overflow: TextOverflow.ellipsis,
                       style: TextStyle(
@@ -3032,7 +3136,7 @@ class _SavedPageState extends State<SavedPage> {
         stayLeg.name != 'Base Accommodation' &&
         stayLeg.name != 'Base Hotel' &&
         !stayLeg.name!.startsWith('Map Base')) {
-      titleStr = stayLeg.name!;
+      titleStr = stripEndpointSuffix(stayLeg.name!);
     }
 
     final hrs = (totalDayMins ?? 0) ~/ 60;
@@ -3897,6 +4001,21 @@ int? hhmmToMinutes(String? value) {
   final minutes = int.parse(match.group(2)!);
   if (hours > 23 || minutes > 59) return null;
   return hours * 60 + minutes;
+}
+
+/// "City of Edinburgh (start)" -> "City of Edinburgh".
+///
+/// The engine tags the trip's two endpoints so they can be told apart on the
+/// map and in a saved plan, where nothing else labels them. This card already
+/// prints START FROM / RETURN TO above the name, so the suffix arrives as
+/// "City of Edinburgh (start)" under a heading that says the same thing.
+String stripEndpointSuffix(String name) {
+  for (final suffix in const [' (start)', ' (end)']) {
+    if (name.endsWith(suffix)) {
+      return name.substring(0, name.length - suffix.length);
+    }
+  }
+  return name;
 }
 
 String compactDuration(int? minutes) {

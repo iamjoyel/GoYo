@@ -10,6 +10,7 @@ import 'package:flutter_app/models/place_model.dart';
 import 'package:flutter_test/flutter_test.dart';
 
 void main() {
+  _endpointSuffixTests();
   _wallClockTests();
   _countLabelTests();
   group('freeTimeLabel', () {
@@ -120,6 +121,26 @@ void _wallClockTests() {
       for (final bad in [null, '', 'later', '25:00', '10:75', '10']) {
         expect(hhmmToMinutes(bad), isNull, reason: 'for ${bad ?? "null"}');
       }
+    });
+  });
+}
+
+void _endpointSuffixTests() {
+  group('stripEndpointSuffix', () {
+    test('drops the tag the card already says in its heading', () {
+      expect(stripEndpointSuffix('City of Edinburgh (start)'),
+          'City of Edinburgh');
+      expect(stripEndpointSuffix('City of Edinburgh (end)'),
+          'City of Edinburgh');
+    });
+
+    test('leaves a real name alone, brackets and all', () {
+      expect(stripEndpointSuffix('Edinburgh'), 'Edinburgh');
+      expect(stripEndpointSuffix('The Kelpies (Falkirk)'),
+          'The Kelpies (Falkirk)');
+      // Only a trailing tag counts -- not one in the middle of a name.
+      expect(stripEndpointSuffix('A (start) B'), 'A (start) B');
+      expect(stripEndpointSuffix(''), '');
     });
   });
 }

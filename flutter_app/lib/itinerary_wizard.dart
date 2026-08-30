@@ -10,6 +10,7 @@ import 'package:latlong2/latlong.dart';
 
 import 'api_config.dart';
 import 'app_theme.dart';
+import 'widgets/time_window.dart';
 import 'models/itinerary_state.dart';
 import 'models/place_model.dart';
 import 'widgets/action_popover.dart';
@@ -1620,37 +1621,15 @@ class _ItineraryWizardPageState extends State<ItineraryWizardPage> {
     );
   }
 
-  String _timeLabel(TimeOfDay t) {
-    final period = t.hour >= 12 ? 'PM' : 'AM';
-    int h = t.hour % 12;
-    if (h == 0) h = 12;
-    return '$h:${t.minute.toString().padLeft(2, '0')} $period';
-  }
+  // Both of these now live in widgets/time_window.dart, so Quick Build asks
+  // the same question with the same control and the two cannot drift.
+  String _timeLabel(TimeOfDay t) => timeLabel(t);
 
   Widget _dayTimeChip(int i, {required bool isStart}) {
     final t = isStart ? s.dayStartTimes[i] : s.dayEndTimes[i];
     return GestureDetector(
       onTap: () async {
-        final picked = await showTimePicker(
-          context: context,
-          initialTime: t,
-          builder: (context, child) => Theme(
-            data: Theme.of(context).copyWith(
-              colorScheme: GoYo.dark
-                  ? const ColorScheme.dark(
-                      primary: GoYo.teal,
-                      onPrimary: GoYo.navy,
-                      surface: Color(0xFF161B28),
-                    )
-                  : const ColorScheme.light(
-                      primary: GoYo.tealDark,
-                      onPrimary: Colors.white,
-                      onSurface: GoYo.navy,
-                    ),
-            ),
-            child: child ?? const SizedBox.shrink(),
-          ),
-        );
+        final picked = await pickGoYoTime(context, t);
         if (picked != null) {
           setState(() {
             if (isStart) {
