@@ -216,3 +216,80 @@ String shortPlaceLabel(String name) {
   final head = text.split(',').first.trim();
   return head.isEmpty ? text : head;
 }
+
+
+/// The wizard's area answer, recovered from a stored request payload.
+class RestoredArea {
+  final String name;
+  final String? osmType;
+  final int? osmId;
+  final List<double>? bbox;
+  final double? lat;
+  final double? lon;
+
+  const RestoredArea({
+    required this.name,
+    this.osmType,
+    this.osmId,
+    this.bbox,
+    this.lat,
+    this.lon,
+  });
+}
+
+/// Read the area back out of a plan's own request.
+///
+/// A trip survives an app restart because it is reloaded from history, but the
+/// wizard's answers live only in memory -- so "Edit trip" offered
+/// "Area to explore: Not chosen yet" for a trip plainly built for Edinburgh,
+/// and it had to be picked again before the trip would regenerate. The stored
+/// request already carries the area, so nothing new needs saving.
+///
+/// The payload has no coordinates, only a bounding box, so the centre is
+/// derived from it. That matters beyond display: without an area centre the
+/// wizard has nothing to plan from and `_baseLoc` falls back to the stay
+/// fields.
+RestoredArea? areaFromPayload(Map<String, dynamic>? payload) {
+  final raw = payload?['area'];
+  if (raw is! Map) return null;
+  final name = raw['name']?.toString().trim() ?? '';
+  if (name.isEmpty) return null;
+
+  // Nominatim order, the same the backend reads: south, north, west, east.
+  final bbox = (raw['bbox'] as List?)
+      ?.map((e) => e is num ? e.toDouble() : double.nan)
+      .toList();
+  final usable =
+      bbox != null && bbox.length == 4 && !bbox.any((v) => v.isNaN);
+
+  return RestoredArea(
+    name: name,
+    osmType: raw['osm_type']?.toString(),
+    osmId: (raw['osm_id'] as num?)?.toInt(),
+    bbox: usable ? bbox : null,
+    lat: usable ? (bbox[0] + bbox[1]) / 2 : null,
+    lon: usable ? (bbox[2] + bbox[3]) / 2 : null,
+  );
+}
+
+
+/// What a trip is called in History.
+///
+/// The base used to name it, and the base used to be seeded "Edinburgh Base",
+/// so every trip had one. With that fabrication removed a wizard trip fell
+/// through to "My trip" -- less useful than the place name it used to carry.
+/// The area is the honest fallback, and it is what quick build already uses.
+String tripHistoryLabel({
+  String? quickDestination,
+  String stayName = '',
+  String? areaName,
+}) {
+  final quick = quickDestination?.trim() ?? '';
+  if (quick.isNotEmpty) return 'Quick build · ${shortPlaceLabel(quick)}';
+  final stay = stayName.trim();
+  if (stay.isNotEmpty) return 'Trip · ${shortPlaceLabel(stay)}';
+  final area = areaName?.trim() ?? '';
+  if (area.isNotEmpty) return 'Trip · ${shortPlaceLabel(area)}';
+  return 'My trip';
+}
+

@@ -103,3 +103,32 @@ Future<TimeOfDay?> pickGoYoTime(BuildContext context, TimeOfDay initial) {
     ),
   );
 }
+
+
+/// The touring window a plan was built with, read back out of its own request.
+///
+/// Restored alongside the area when a trip is reloaded, so "Edit trip" shows
+/// the hours the traveller actually chose rather than the 9-to-6 default.
+/// Only the first day's window is taken: the wizard can vary them per day, but
+/// this is the single pair the sheet and the global state hold.
+TimeWindow? touringWindowFromPayload(Map<String, dynamic>? payload) {
+  final windows = payload?['day_windows'];
+  if (windows is! List || windows.isEmpty) return null;
+  final first = windows.first;
+  if (first is! List || first.length < 2) return null;
+  final start = _parseHhmm(first[0]);
+  final end = _parseHhmm(first[1]);
+  if (start == null || end == null) return null;
+  if (_minutesOf(end) <= _minutesOf(start)) return null;
+  return TimeWindow(start, end);
+}
+
+TimeOfDay? _parseHhmm(Object? value) {
+  final match = RegExp(r'^\s*(\d{1,2}):(\d{2})').firstMatch('${value ?? ''}');
+  if (match == null) return null;
+  final h = int.parse(match.group(1)!);
+  final m = int.parse(match.group(2)!);
+  if (h > 23 || m > 59) return null;
+  return TimeOfDay(hour: h, minute: m);
+}
+

@@ -10,6 +10,7 @@ const _nineToSix = TimeWindow(TimeOfDay(hour: 9, minute: 0),
     TimeOfDay(hour: 18, minute: 0));
 
 void main() {
+  _payloadWindowTests();
   group('timeLabel', () {
     test('reads the way a person says it', () {
       expect(timeLabel(_t(9)), '9:00 AM');
@@ -107,6 +108,34 @@ void main() {
           expect(_mins(w.start), inInclusiveRange(0, 24 * 60 - 1));
           expect(_mins(w.end), inInclusiveRange(0, 24 * 60 - 1));
         }
+      }
+    });
+  });
+}
+
+void _payloadWindowTests() {
+  group('touringWindowFromPayload', () {
+    test('reads back the hours the trip was built with', () {
+      final w = touringWindowFromPayload(const {
+        'day_windows': [['11:00', '16:00'], ['09:00', '18:00']],
+      });
+      expect(w!.start, const TimeOfDay(hour: 11, minute: 0));
+      expect(w.end, const TimeOfDay(hour: 16, minute: 0));
+    });
+
+    test('nothing usable restores nothing, so the default stands', () {
+      for (final payload in <Map<String, dynamic>?>[
+        null,
+        const {},
+        const {'day_windows': []},
+        const {'day_windows': 'nope'},
+        const {'day_windows': [['09:00']]},
+        const {'day_windows': [['bad', 'worse']]},
+        const {'day_windows': [['25:00', '26:00']]},
+        // An inverted pair is one the backend would reject anyway.
+        const {'day_windows': [['18:00', '09:00']]},
+      ]) {
+        expect(touringWindowFromPayload(payload), isNull, reason: '$payload');
       }
     });
   });

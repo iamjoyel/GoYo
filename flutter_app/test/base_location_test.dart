@@ -7,6 +7,8 @@ import 'package:flutter_app/models/itinerary_state.dart';
 import 'package:flutter_test/flutter_test.dart';
 
 void main() {
+  _tripTitleTests();
+  _restoredAreaTests();
   _staleAreaTests();
   group('effectiveBaseName', () {
     test('an unset base reads as the area, which is what is actually used', () {
@@ -62,6 +64,93 @@ void _staleAreaTests() {
       );
       // Or they simply kept typing.
       expect(isStaleAreaResponse('Edin', 'Edinburgh'), isTrue);
+    });
+  });
+}
+
+void _restoredAreaTests() {
+  group('areaFromPayload', () {
+    // The trip survives an app restart because it is reloaded from history,
+    // but the wizard's own answers live only in memory -- so "Edit trip"
+    // showed "Area to explore: Not chosen yet" for a trip plainly built for
+    // Edinburgh, and the area had to be picked again before it would
+    // regenerate. The stored request already carries it.
+    const payload = {
+      'area': {
+        'name': 'City of Edinburgh, Alba / Scotland, United Kingdom',
+        'osm_type': 'relation',
+        'osm_id': 1,
+        // Nominatim order, the same the backend reads: south, north, west, east.
+        'bbox': [55.85, 56.02, -3.45, -3.05],
+      },
+    };
+
+    test('recovers what the wizard needs to show the answer', () {
+      final area = areaFromPayload(payload);
+      expect(area, isNotNull);
+      expect(area!.name, 'City of Edinburgh, Alba / Scotland, United Kingdom');
+      expect(area.osmType, 'relation');
+      expect(area.osmId, 1);
+      expect(area.bbox, [55.85, 56.02, -3.45, -3.05]);
+    });
+
+    test('derives the centre, because the payload carries no coordinates', () {
+      // Without this the wizard has no area centre to plan from, and
+      // _baseLoc falls back to the stay fields -- which is how a trip
+      // anywhere ends up routed from a default.
+      final area = areaFromPayload(payload)!;
+      expect(area.lat, closeTo((55.85 + 56.02) / 2, 1e-9));
+      expect(area.lon, closeTo((-3.45 + -3.05) / 2, 1e-9));
+    });
+
+    test('a payload with nothing usable restores nothing', () {
+      expect(areaFromPayload(null), isNull);
+      expect(areaFromPayload(const {}), isNull);
+      expect(areaFromPayload(const {'area': 'not a map'}), isNull);
+      expect(areaFromPayload(const {'area': {'name': ''}}), isNull);
+    });
+
+    test('a malformed bbox costs the centre, not the area', () {
+      final area = areaFromPayload(const {
+        'area': {'name': 'Paris', 'bbox': [1, 2]},
+      });
+      expect(area!.name, 'Paris');
+      expect(area.lat, isNull);
+      expect(area.lon, isNull);
+    });
+  });
+}
+
+void _tripTitleTests() {
+  group('tripHistoryLabel', () {
+    test('a quick build is named after where it went', () {
+      expect(
+        tripHistoryLabel(quickDestination: 'City of Edinburgh, Alba / Scotland'),
+        'Quick build · City of Edinburgh',
+      );
+    });
+
+    test('a wizard trip is named after the base when one was chosen', () {
+      expect(
+        tripHistoryLabel(stayName: 'The Balmoral', areaName: 'Paris'),
+        'Trip · The Balmoral',
+      );
+    });
+
+    test('with no base it names the area, not nothing', () {
+      // Removing the fabricated "Edinburgh Base" seed left wizard trips
+      // titled "My trip" in History, where they used to carry a place name.
+      // The area is the honest one.
+      expect(
+        tripHistoryLabel(
+            stayName: '', areaName: 'City of Edinburgh, Alba / Scotland'),
+        'Trip · City of Edinburgh',
+      );
+    });
+
+    test('with nothing at all it still has a name', () {
+      expect(tripHistoryLabel(stayName: '', areaName: null), 'My trip');
+      expect(tripHistoryLabel(), 'My trip');
     });
   });
 }

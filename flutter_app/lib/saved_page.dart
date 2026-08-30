@@ -514,13 +514,12 @@ class _SavedPageState extends State<SavedPage> {
     final dates = _startDate != null && _endDate != null
         ? _formatDateRange(_startDate, _endDate)
         : '';
-    if (quickDestination != null && quickDestination.isNotEmpty) {
-      return ['Quick build · $quickDestination', if (dates.isNotEmpty) dates]
-          .join(' · ');
-    }
-    final stayName = _stayController.text.trim();
     return [
-      stayName.isNotEmpty ? 'Trip · $stayName' : 'My trip',
+      tripHistoryLabel(
+        quickDestination: quickDestination,
+        stayName: _stayController.text,
+        areaName: ItineraryGlobalState.instance.areaName,
+      ),
       if (dates.isNotEmpty) dates,
     ].join(' · ');
   }
@@ -1203,6 +1202,27 @@ class _SavedPageState extends State<SavedPage> {
       final end = tripDateFromPayload(payload, 'end_datetime', 'end_date');
       if (start != null) _startDate = start;
       if (end != null) _endDate = end;
+
+      // ...and the answers the WIZARD reads, which live only in memory. A
+      // trip reloaded after a restart opened "Edit trip" saying "Area to
+      // explore: Not chosen yet" for a trip plainly built for Edinburgh, and
+      // it had to be picked again before it would regenerate. The stored
+      // request already holds it.
+      final g = ItineraryGlobalState.instance;
+      final area = areaFromPayload(payload);
+      if (area != null) {
+        g.areaName = area.name;
+        g.areaOsmType = area.osmType;
+        g.areaOsmId = area.osmId;
+        g.areaBbox = area.bbox;
+        g.areaLat = area.lat;
+        g.areaLon = area.lon;
+      }
+      final window = touringWindowFromPayload(payload);
+      if (window != null) {
+        g.startTime = window.start;
+        g.endTime = window.end;
+      }
     });
     ProximityAlertService.instance.syncWithPlan();
   }
