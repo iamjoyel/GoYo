@@ -1512,3 +1512,52 @@ def test_a_requested_place_beats_a_better_scoring_one_nobody_asked_for():
     assert {1, 2} <= set(chosen), f"a requested place was dropped: {chosen}"
     # The last slot still goes to the best of the rest.
     assert len(chosen) == 3
+
+
+def test_a_discovered_place_is_not_reported_as_left_out():
+    """The device showed "57 left out" where GoYo has 25 Edinburgh places and
+    8 were scheduled -- the honest number is 17.
+
+    The knowledge layer adds up to 40 discovered candidates to the pool, and
+    every one not scheduled landed in `unscheduled`. They were never offered
+    to the traveller, so they were never left out; only places GoYo actually
+    has can be.
+    """
+    from itinerary.plan import _dedupe_unscheduled
+
+    entries = [
+        {"place_id": 7, "reason": "no time left"},
+        {"place_id": -3, "reason": "not selected for any day"},
+        {"place_id": 9, "reason": "no time left"},
+        {"place_id": -11, "reason": "not selected for any day"},
+    ]
+    kept = _dedupe_unscheduled(entries)
+
+    assert [e["place_id"] for e in kept] == [7, 9]
+
+
+def test_a_discovered_place_is_left_out_of_the_whole_plans_count():
+    """The same rule, through the real pipeline, so a saved plan and the map
+    agree with the summary card."""
+    requirements = TripRequirements(
+        area=_wide_area(),
+        start_date="2026-07-06", end_date="2026-07-06",
+        day_windows=[("09:00", "10:00")],   # room for one stop at most
+        start_location={"name": "Hotel", "lat": 0.0, "lon": 0.0},
+        end_location={"name": "Hotel", "lat": 0.0, "lon": 0.0},
+        pace="relaxed", travel_mode="driving",
+        include_meals=False, free_time_ratio=0.0, mode="quick",
+    )
+    place_rows = [
+        _place_row(1, "Curated", 0.001, 0.0, ["cafe"]),
+        _place_row(2, "Also curated", 0.002, 0.0, ["cafe"]),
+        # A discovered candidate, exactly as knowledge_pipeline shapes one.
+        _place_row(-5, "Discovered", 0.003, 0.0, ["cafe"]),
+    ]
+    hours = {1: _always_open(), 2: _always_open(), -5: _always_open()}
+
+    plan = plan_trip(requirements, place_rows, hours, {"cafe": 45},
+                     travel_fn=_fake_travel_fn)
+
+    reported = [u["place_id"] for u in plan.unscheduled]
+    assert all(pid > 0 for pid in reported), reported

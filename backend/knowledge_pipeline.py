@@ -23,7 +23,7 @@ import time
 from datetime import datetime, timezone
 
 from knowledge import collector, matching
-from knowledge.scoring import final_candidate_score, online_importance_score
+from knowledge.scoring import online_importance_score
 from knowledge.types import ExternalPlace
 
 log = logging.getLogger("goyo.knowledge")
@@ -125,7 +125,7 @@ def enrich_candidate_pool(db, models, destination: str, bbox,
     try:
         known = _known_external_ids(db, models["PlaceExternalSource"])
         matches = matching.match_all(external, place_rows, known)
-        _record(db, models, matches)
+        _record(db, models, matches, known)
         extra = _approved_candidate_rows(db, models, bbox, place_rows)
     except Exception:
         log.exception("destination knowledge matching failed")
@@ -156,39 +156,59 @@ def _attach_online_importance(place_rows: list[dict], matches) -> None:
 
     GoYo's own numbers are untouched -- `rating`, `popularity` and the rest
     stay exactly as the database has them, per the requirement that internal
-    data stays authoritative. This only adds `online_importance`, which
-    scoring.py may use as a tie-breaker.
+    data stays authoritative. This adds `online_importance` and nothing else:
+    scoring._prominence_factor reads it, strictly below a real measurement.
+
+    A `blended_importance` was written here too and read by nothing. That is
+    the third field in this codebase written into a payload no consumer ever
+    looked at -- avg_visit_minutes and online_importance were the others --
+    and each one sat there looking like plumbing until someone switched it on.
+    Anything added here needs its reader added with it.
     """
     by_id = {row["id"]: row for row in place_rows}
     for match in matches:
         row = by_id.get(match.place_id)
         if row is None:
             continue
-        importance = online_importance_score(match.external)
-        row["online_importance"] = importance
-        row["blended_importance"] = final_candidate_score(
-            row.get("popularity"), importance)
+        row["online_importance"] = online_importance_score(match.external)
 
 
-def _record(db, models, matches) -> None:
-    """Write the links and stage the newcomers. Never touches `places`."""
+def _record(db, models, matches, known_external_ids) -> None:
+    """Write the links and stage the newcomers. Never touches `places`.
+
+    Two queries, whatever the size of the answer. This runs on EVERY quick
+    build, not only on a cache miss, and it used to ask the database once per
+    external place -- about 170 round trips to Supabase per plan, which was
+    the bulk of what a "cached" 1.8-second build actually spent.
+
+    `known_external_ids` is the dict the caller already built from every
+    PlaceExternalSource row, so the link side needs no query of its own at
+    all; only the staged candidates have to be read.
+    """
     external_model = models["PlaceExternalSource"]
     candidate_model = models["PlaceImportCandidate"]
     now = _now_iso()
     touched = False
 
+    # One read for everything already staged, instead of one per place.
+    staged = {
+        (row.source, row.external_id)
+        for row in db.query(candidate_model).all()
+    }
+
     for match in matches:
         external = match.external
+        key = f"{external.source}:{external.external_id}"
         if match.is_match:
-            exists = db.query(external_model).filter(
-                external_model.source == external.source,
-                external_model.external_id == external.external_id).first()
-            if exists is None:
+            if key not in known_external_ids:
                 db.add(external_model(
                     place_id=match.place_id, source=external.source,
                     external_id=external.external_id,
                     source_url=external.source_url,
                     created_at=now, updated_at=now))
+                # Claim it in the caller's dict too, so two sources naming the
+                # same place in one pass cannot both insert it.
+                known_external_ids[key] = match.place_id
                 touched = True
             continue
 
@@ -199,10 +219,8 @@ def _record(db, models, matches) -> None:
         confidence = online_importance_score(external)
         if confidence < _MIN_CANDIDATE_CONFIDENCE:
             continue
-        exists = db.query(candidate_model).filter(
-            candidate_model.source == external.source,
-            candidate_model.external_id == external.external_id).first()
-        if exists is not None:
+        staged_key = (external.source, external.external_id)
+        if staged_key in staged:
             continue
         db.add(candidate_model(
             place_name=external.name, latitude=external.lat,
@@ -210,6 +228,7 @@ def _record(db, models, matches) -> None:
             category=external.category, source=external.source,
             external_id=external.external_id, source_url=external.source_url,
             confidence=confidence, status="pending", created_at=now))
+        staged.add(staged_key)
         touched = True
 
     if touched:

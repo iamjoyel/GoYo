@@ -246,3 +246,60 @@ class TestCandidateGeography:
         and dropping every candidate would leave the trip empty."""
         import knowledge_pipeline
         assert knowledge_pipeline._catalogue_centre([]) is None
+
+
+class TestRecordingCost:
+    """_record runs on EVERY quick build, not only on a cache miss."""
+
+    def test_it_does_not_query_once_per_discovered_place(self):
+        """One SELECT per external place meant ~170 round trips to Supabase on
+        every single quick build -- the bulk of what a "cached" 1.8-second
+        plan actually spent. The number of queries must not grow with the
+        number of places."""
+        import knowledge_pipeline
+        from knowledge.types import ExternalPlace, PlaceMatch
+
+        queries = []
+
+        class _Query:
+            def filter(self, *a, **k):
+                return self
+
+            def all(self):
+                return []
+
+            def first(self):
+                return None
+
+        class _Db:
+            def query(self, model):
+                queries.append(model)
+                return _Query()
+
+            def add(self, row):
+                pass
+
+            def commit(self):
+                pass
+
+        class _Model:
+            def __init__(self, **kwargs):
+                pass
+
+        models = {"PlaceExternalSource": _Model,
+                  "PlaceImportCandidate": _Model}
+
+        matches = [
+            PlaceMatch(
+                ExternalPlace(name=f"P{i}", source="wikidata",
+                              external_id=f"Q{i}", lat=55.9, lon=-3.1,
+                              category="castle", sitelink_count=40),
+                place_id=None, confidence=0.0, reason="new")
+            for i in range(120)
+        ]
+        knowledge_pipeline._record(_Db(), models, matches,
+                                   known_external_ids={})
+
+        assert len(queries) <= 2, (
+            f"{len(queries)} queries for 120 places -- this must not scale "
+            "with the number of places")

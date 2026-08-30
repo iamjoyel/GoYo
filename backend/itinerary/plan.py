@@ -1072,6 +1072,15 @@ def _dedupe_unscheduled(entries: list[dict]) -> list[dict]:
     unique: list[dict] = []
     for entry in entries:
         place_id = entry.get("place_id")
+        # A place DISCOVERED from open data carries a negative id
+        # (knowledge_pipeline._approved_candidate_rows) and was never offered
+        # to the traveller, so one that is not scheduled was not "left out".
+        # Counting them reported "57 left out" for an area where GoYo has 25
+        # places and 8 were scheduled. Dropped here, at the one point every
+        # path builds this list through, rather than at each of the three
+        # places that append to it.
+        if isinstance(place_id, int) and place_id < 0:
+            continue
         if place_id in seen:
             continue
         seen.add(place_id)
