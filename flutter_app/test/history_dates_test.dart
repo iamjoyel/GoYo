@@ -8,7 +8,7 @@
 // back with no dates at all. That is worse than a stale header: the rebuild path
 // early-returns when the dates are null, so Recalculate and drag-reorder both
 // silently did nothing until the traveller re-picked dates by hand.
-import 'package:flutter_app/saved_page.dart';
+import 'package:flutter_app/models/itinerary_state.dart';
 import 'package:flutter_test/flutter_test.dart';
 
 void main() {

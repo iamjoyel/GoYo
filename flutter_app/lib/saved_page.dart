@@ -408,6 +408,11 @@ class _SavedPageState extends State<SavedPage> {
         setState(() {
           _builtPlan = plan;
           _lastPayload = payload;
+          // Quick build never told the wizard where it went, so opening
+          // "Edit trip" straight after one offered "Area to explore: Not
+          // chosen yet" -- the same gap the two reload paths had. The
+          // payload holds it either way.
+          restoreTripAnswers(payload);
           _selectedDayIndex = 0;
           _hasUnsavedReorder = false;
           _completedDays.clear();
@@ -1196,33 +1201,11 @@ class _SavedPageState extends State<SavedPage> {
         ..addAll((rec['completed_days'] as List? ?? []).cast<int>());
       _activeHistoryId = fromLocal ? null : rec['id'];
       _localSaveId = fromLocal ? rec['id'] : null;
-      // Restore trip dates so rebuild/reorder keep working.
-      final start =
-          tripDateFromPayload(payload, 'start_datetime', 'start_date');
-      final end = tripDateFromPayload(payload, 'end_datetime', 'end_date');
-      if (start != null) _startDate = start;
-      if (end != null) _endDate = end;
-
-      // ...and the answers the WIZARD reads, which live only in memory. A
-      // trip reloaded after a restart opened "Edit trip" saying "Area to
-      // explore: Not chosen yet" for a trip plainly built for Edinburgh, and
-      // it had to be picked again before it would regenerate. The stored
-      // request already holds it.
-      final g = ItineraryGlobalState.instance;
-      final area = areaFromPayload(payload);
-      if (area != null) {
-        g.areaName = area.name;
-        g.areaOsmType = area.osmType;
-        g.areaOsmId = area.osmId;
-        g.areaBbox = area.bbox;
-        g.areaLat = area.lat;
-        g.areaLon = area.lon;
-      }
-      final window = touringWindowFromPayload(payload);
-      if (window != null) {
-        g.startTime = window.start;
-        g.endTime = window.end;
-      }
+      // The trip's own answers -- dates so rebuild/reorder keep working, and
+      // the area and daily window so "Edit trip" shows what it was built
+      // from. Shared with the Home screen's card, which restores the same
+      // trip by a different route.
+      restoreTripAnswers(payload);
     });
     ProximityAlertService.instance.syncWithPlan();
   }
@@ -4098,30 +4081,6 @@ Map<String, dynamic>? rebuildStartLocation({
   }
   if (storedStartLocation is Map) {
     return Map<String, dynamic>.from(storedStartLocation);
-  }
-  return null;
-}
-
-/// One trip date out of a stored itinerary payload, whichever engine wrote it.
-///
-/// Quick-build and every legacy record store v1's `start_datetime`/
-/// `end_datetime` as full ISO timestamps; the rebuilt planner stores v2's
-/// `start_date`/`end_date` as bare `YYYY-MM-DD`. Reading only the v1 keys left
-/// a reopened v2 trip with no dates at all — and because the rebuild path
-/// early-returns without them, Recalculate and drag-reorder both silently did
-/// nothing until the traveller re-picked dates by hand.
-///
-/// Returns null rather than throwing: a payload that cannot give up a date is
-/// a trip shown without one, never a screen that fails to open.
-DateTime? tripDateFromPayload(
-    Map<String, dynamic>? payload, String v1Key, String v2Key) {
-  if (payload == null) return null;
-  for (final key in [v1Key, v2Key]) {
-    final raw = payload[key];
-    if (raw is! String || raw.isEmpty) continue;
-    // v1 carries a time component, v2 does not; splitting handles both.
-    final parsed = DateTime.tryParse(raw.split('T')[0]);
-    if (parsed != null) return parsed;
   }
   return null;
 }

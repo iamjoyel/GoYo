@@ -1,5 +1,6 @@
 import 'package:flutter/material.dart';
 import 'package:shared_preferences/shared_preferences.dart';
+import '../widgets/time_window.dart';
 import 'place_model.dart';
 
 class ItineraryGlobalState {
@@ -293,3 +294,54 @@ String tripHistoryLabel({
   return 'My trip';
 }
 
+
+/// Put a stored trip's own answers back into the global state.
+///
+/// Every path that reloads a trip must call this. There are two of them --
+/// the Saved/History sheet and the Home screen's upcoming-trip card -- and
+/// they were near-copies of each other that each restored the plan, the
+/// payload and the dates. Neither restored the AREA, so "Edit trip" offered
+/// "Area to explore: Not chosen yet" for a trip plainly built for Edinburgh,
+/// and it had to be picked again before the trip would regenerate.
+///
+/// Fixing one copy left the other, which is why this lives in one place now.
+/// Nothing extra is saved: it all comes back out of the request the plan was
+/// built from.
+void restoreTripAnswers(Map<String, dynamic>? payload) {
+  final g = ItineraryGlobalState.instance;
+
+  final area = areaFromPayload(payload);
+  if (area != null) {
+    g.areaName = area.name;
+    g.areaOsmType = area.osmType;
+    g.areaOsmId = area.osmId;
+    g.areaBbox = area.bbox;
+    g.areaLat = area.lat;
+    g.areaLon = area.lon;
+  }
+
+  final start = tripDateFromPayload(payload, 'start_datetime', 'start_date');
+  final end = tripDateFromPayload(payload, 'end_datetime', 'end_date');
+  if (start != null) g.startDate = start;
+  if (end != null) g.endDate = end;
+
+  final window = touringWindowFromPayload(payload);
+  if (window != null) {
+    g.startTime = window.start;
+    g.endTime = window.end;
+  }
+}
+
+
+DateTime? tripDateFromPayload(
+    Map<String, dynamic>? payload, String v1Key, String v2Key) {
+  if (payload == null) return null;
+  for (final key in [v1Key, v2Key]) {
+    final raw = payload[key];
+    if (raw is! String || raw.isEmpty) continue;
+    // v1 carries a time component, v2 does not; splitting handles both.
+    final parsed = DateTime.tryParse(raw.split('T')[0]);
+    if (parsed != null) return parsed;
+  }
+  return null;
+}

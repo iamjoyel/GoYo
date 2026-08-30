@@ -16,7 +16,6 @@ import 'services/api_cache.dart';
 import 'services/app_sync.dart';
 import 'services/guest_store.dart';
 import 'services/local_itinerary_store.dart';
-import 'saved_page.dart' show tripDateFromPayload;
 import 'services/proximity_alert_service.dart';
 
 /// Theme-aware CTA style for the home page's filled buttons. Navy with
@@ -326,10 +325,9 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
     // Server records have positive ids; device-local saves are negative.
     final id = rec['id'];
     g.activeHistoryId = (id is int && id > 0) ? id : null;
-    final s = tripDateFromPayload(g.lastPayload, 'start_datetime', 'start_date');
-    final e = tripDateFromPayload(g.lastPayload, 'end_datetime', 'end_date');
-    if (s != null) g.startDate = s;
-    if (e != null) g.endDate = e;
+    // The trip's own answers -- area, dates, daily window -- so "Edit trip"
+    // shows what it was built from instead of an empty questionnaire.
+    restoreTripAnswers(g.lastPayload);
     ProximityAlertService.instance.syncWithPlan();
     widget.onOpenItinerary?.call();
   }
