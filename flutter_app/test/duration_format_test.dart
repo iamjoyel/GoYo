@@ -6,6 +6,7 @@
 // duration is worse than a short one -- the reader cannot tell whether the
 // missing characters mattered.
 import 'package:flutter_app/saved_page.dart';
+import 'package:flutter_app/models/itinerary_state.dart';
 import 'package:flutter_app/models/place_model.dart';
 import 'package:flutter_test/flutter_test.dart';
 
@@ -126,21 +127,25 @@ void _wallClockTests() {
 }
 
 void _endpointSuffixTests() {
-  group('stripEndpointSuffix', () {
+  group('shortPlaceLabel', () {
     test('drops the tag the card already says in its heading', () {
-      expect(stripEndpointSuffix('City of Edinburgh (start)'),
-          'City of Edinburgh');
-      expect(stripEndpointSuffix('City of Edinburgh (end)'),
-          'City of Edinburgh');
+      expect(shortPlaceLabel('City of Edinburgh (start)'), 'City of Edinburgh');
+      expect(shortPlaceLabel('City of Edinburgh (end)'), 'City of Edinburgh');
     });
 
-    test('leaves a real name alone, brackets and all', () {
-      expect(stripEndpointSuffix('Edinburgh'), 'Edinburgh');
-      expect(stripEndpointSuffix('The Kelpies (Falkirk)'),
-          'The Kelpies (Falkirk)');
-      // Only a trailing tag counts -- not one in the middle of a name.
-      expect(stripEndpointSuffix('A (start) B'), 'A (start) B');
-      expect(stripEndpointSuffix(''), '');
+    test('keeps the part a person would say, not the whole address', () {
+      // The guided wizard sends the base as the chosen area, which is
+      // Nominatim's display_name -- the card read it truncated mid-word.
+      expect(
+          shortPlaceLabel('City of Edinburgh, Alba / Scotland, United Kingdom'),
+          'City of Edinburgh');
+      expect(shortPlaceLabel('The Balmoral, 1 Princes Street'), 'The Balmoral');
+    });
+
+    test('leaves a plain name alone', () {
+      expect(shortPlaceLabel('Edinburgh'), 'Edinburgh');
+      expect(shortPlaceLabel(''), '');
+      expect(shortPlaceLabel('The Kelpies (Falkirk)'), 'The Kelpies (Falkirk)');
     });
   });
 }

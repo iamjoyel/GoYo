@@ -3136,7 +3136,7 @@ class _SavedPageState extends State<SavedPage> {
         stayLeg.name != 'Base Accommodation' &&
         stayLeg.name != 'Base Hotel' &&
         !stayLeg.name!.startsWith('Map Base')) {
-      titleStr = stripEndpointSuffix(stayLeg.name!);
+      titleStr = shortPlaceLabel(stayLeg.name!);
     }
 
     final hrs = (totalDayMins ?? 0) ~/ 60;
@@ -4001,21 +4001,6 @@ int? hhmmToMinutes(String? value) {
   final minutes = int.parse(match.group(2)!);
   if (hours > 23 || minutes > 59) return null;
   return hours * 60 + minutes;
-}
-
-/// "City of Edinburgh (start)" -> "City of Edinburgh".
-///
-/// The engine tags the trip's two endpoints so they can be told apart on the
-/// map and in a saved plan, where nothing else labels them. This card already
-/// prints START FROM / RETURN TO above the name, so the suffix arrives as
-/// "City of Edinburgh (start)" under a heading that says the same thing.
-String stripEndpointSuffix(String name) {
-  for (final suffix in const [' (start)', ' (end)']) {
-    if (name.endsWith(suffix)) {
-      return name.substring(0, name.length - suffix.length);
-    }
-  }
-  return name;
 }
 
 String compactDuration(int? minutes) {

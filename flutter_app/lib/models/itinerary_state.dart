@@ -12,7 +12,13 @@ class ItineraryGlobalState {
   DateTime? endDate;
   TimeOfDay startTime = const TimeOfDay(hour: 9, minute: 0);
   TimeOfDay endTime = const TimeOfDay(hour: 18, minute: 0);
-  final TextEditingController stayController = TextEditingController(text: "Edinburgh Base");
+  // Empty, NOT a place name. This used to be seeded "Edinburgh Base", which
+  // the wizard then displayed as the pre-filled accommodation for every trip
+  // whatever the destination -- a fabricated place shown as if the traveller
+  // had chosen it. What actually gets SENT when nothing is set is the chosen
+  // area's centre (itinerary_wizard._baseLoc), so the screen was disagreeing
+  // with the request. See `effectiveBaseName` below.
+  final TextEditingController stayController = TextEditingController();
   double stayLat = 55.95;
   double stayLon = -3.20;
   // Whether the three fields above are the traveller's own choice or still
@@ -106,7 +112,7 @@ class ItineraryGlobalState {
     endDate = null;
     startTime = const TimeOfDay(hour: 9, minute: 0);
     endTime = const TimeOfDay(hour: 18, minute: 0);
-    stayController.text = "Edinburgh Base";
+    stayController.text = '';
     stayLat = 55.95;
     stayLon = -3.20;
     stayIsSet = false;
@@ -151,4 +157,62 @@ class ItineraryGlobalState {
     dayStartLocs.clear();
     dayEndLocs.clear();
   }
+}
+
+
+/// What to show as the trip's base.
+///
+/// An unset base is not "nothing" and it is certainly not "Edinburgh Base" --
+/// it is the chosen area, because that is exactly what the wizard sends when
+/// the traveller has not named somewhere to stay
+/// (itinerary_wizard._baseLoc). This keeps the screen and the request saying
+/// the same thing.
+String effectiveBaseName({
+  required bool stayIsSet,
+  required String stayName,
+  required String? areaName,
+}) {
+  if (stayIsSet && stayName.trim().isNotEmpty) return stayName;
+  return areaName ?? '';
+}
+
+
+/// Whether an area-search reply arrived too late to be useful.
+///
+/// The search is debounced and the reply is awaited, so a traveller can pick
+/// a result before the request they typed comes back. Applying it then put
+/// their own chosen area back in the results list, underneath the card
+/// confirming they had chosen it.
+///
+/// The field holds the full name of whatever was chosen, so a reply whose
+/// term no longer matches what is in the field is answering a question
+/// nobody is asking any more.
+bool isStaleAreaResponse(String requestedTerm, String currentFieldText) =>
+    requestedTerm.trim() != currentFieldText.trim();
+
+
+/// The short, human half of a place name, for the start and return cards.
+///
+/// Two things get stripped. The engine tags its two endpoints "(start)" and
+/// "(end)" so they can be told apart on the map and in a saved plan, where
+/// nothing else labels them -- but these cards already print START FROM and
+/// RETURN TO above the name, so the tag arrives under a heading that says the
+/// same thing.
+///
+/// And the name itself may be an administrative path. The guided wizard sends
+/// the base as the chosen area, which is Nominatim's display_name, so the card
+/// read "City of Edinburgh, Alba / Scotland, United Kingdom" truncated
+/// mid-word. The first component is the part a person would say -- and for a
+/// base someone typed themselves ("The Balmoral, 1 Princes Street") it is
+/// still the half that identifies it.
+String shortPlaceLabel(String name) {
+  var text = name;
+  for (final suffix in const [' (start)', ' (end)']) {
+    if (text.endsWith(suffix)) {
+      text = text.substring(0, text.length - suffix.length);
+      break;
+    }
+  }
+  final head = text.split(',').first.trim();
+  return head.isEmpty ? text : head;
 }

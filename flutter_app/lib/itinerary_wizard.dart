@@ -493,6 +493,10 @@ class _ItineraryWizardPageState extends State<ItineraryWizardPage> {
 
   void _next() {
     if (!_validateStep(_step)) return;
+    // The keyboard belongs to the step that asked for typing. Left up, it
+    // followed the traveller onto the dates page and covered the third day's
+    // times.
+    FocusScope.of(context).unfocus();
     // Edit mode: finishing a question returns to the overview instead of
     // marching through the remaining pages.
     if (widget.editMode) {
@@ -1026,6 +1030,10 @@ class _ItineraryWizardPageState extends State<ItineraryWizardPage> {
               '${ApiConfig.baseUrl}/api/app/areas/search?q=${Uri.encodeComponent(term)}'))
           .timeout(const Duration(seconds: 20));
       if (!mounted) return;
+      // The traveller may have chosen an area while this was in flight. The
+      // reply then repopulated the list and their own choice reappeared
+      // underneath its confirmation card as something still to pick.
+      if (isStaleAreaResponse(term, _areaSearchCtrl.text)) return;
       if (res.statusCode == 200) {
         final data = jsonDecode(res.body) as Map<String, dynamic>;
         final list = (data['areas'] as List).cast<Map<String, dynamic>>();
@@ -1054,6 +1062,8 @@ class _ItineraryWizardPageState extends State<ItineraryWizardPage> {
   void _selectArea(Map<String, dynamic> area) {
     final name = area['name'] as String?;
     final spotCount = (area['spot_count'] as num?)?.toInt() ?? 0;
+    // Nothing typed before this choice should still be on its way.
+    _areaDebounce?.cancel();
     setState(() {
       s.areaName = name;
       s.areaOsmType = area['osm_type'] as String?;
@@ -1265,8 +1275,13 @@ class _ItineraryWizardPageState extends State<ItineraryWizardPage> {
             ),
             const SizedBox(width: 8),
             _mapButton(() async {
+              // Open the map where the TRIP is. Before the base is set,
+              // stayLat/stayLon are still the Edinburgh placeholder, so a
+              // Paris traveller was dropped in Scotland to pick their hotel.
               final r = await _pickOnMap(
-                  s.stayLat, s.stayLon, 'Set base', Icons.hotel);
+                  s.stayIsSet ? s.stayLat : (s.areaLat ?? s.stayLat),
+                  s.stayIsSet ? s.stayLon : (s.areaLon ?? s.stayLon),
+                  'Set base', Icons.hotel);
               if (r == null || !mounted) return;
               s.stayLat = r.$1;
               s.stayLon = r.$2;
@@ -1281,7 +1296,14 @@ class _ItineraryWizardPageState extends State<ItineraryWizardPage> {
           ],
         ),
         const SizedBox(height: 8),
-        _locationSummary(Icons.hotel_rounded, s.stayController.text),
+        // What will actually be used, not what happens to be in the field:
+        // an unset base plans from the chosen area's centre.
+        _locationSummary(
+            Icons.hotel_rounded,
+            effectiveBaseName(
+                stayIsSet: s.stayIsSet,
+                stayName: s.stayController.text,
+                areaName: s.areaName)),
         const SizedBox(height: 18),
         if (n == 0)
           Text('Pick your travel dates first to plan each day.',
@@ -2043,7 +2065,7 @@ class _ItineraryWizardPageState extends State<ItineraryWizardPage> {
     return _stepShell(
       'Must-see or must-skip?',
       'GoYo already plans your days from the approved spots inside '
-      '${s.areaName ?? 'your area'} — you don\'t have to pick anything '
+      '${shortPlaceLabel(s.areaName ?? 'your area')} — you don\'t have to pick anything '
       'here. Flag a place only if there\'s one you can\'t miss, or one to '
       'leave out.',
       [
