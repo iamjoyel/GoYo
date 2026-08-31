@@ -6005,10 +6005,28 @@ def plan_itinerary(payload: dict, request: Request, db: Session = Depends(get_db
     is_inside = (lambda lat, lon: point_in_area(lat, lon, polygon)) if polygon is not None else None
     _mark("polygon")
 
+    # plan_trip is 62s of a 64s cold build, and the only network inside it is
+    # routing and meal venues. Count both so the next change targets whichever
+    # one it actually is.
+    _calls = {"travel": 0, "travel_s": 0.0, "venue": 0, "venue_s": 0.0}
+
+    def counted_travel_fn(from_lat, from_lon, to_lat, to_lon, mode):
+        started = time.time()
+        try:
+            return _plan_travel_fn(from_lat, from_lon, to_lat, to_lon, mode)
+        finally:
+            _calls["travel"] += 1
+            _calls["travel_s"] += time.time() - started
+
     venue_fn = None
     if requirements.include_meals:
         def venue_fn(lat, lon, _radius=_PLAN_VENUE_RADIUS_M, _limit=_PLAN_VENUE_LIMIT):
-            return itinerary_osm_venues.find_food_venues(lat, lon, _radius, _limit)
+            started = time.time()
+            try:
+                return itinerary_osm_venues.find_food_venues(lat, lon, _radius, _limit)
+            finally:
+                _calls["venue"] += 1
+                _calls["venue_s"] += time.time() - started
 
     # A failed forecast means no weather data for scoring, not a failed
     # request -- fetch_weather() already returns {} for every failure mode
@@ -6023,15 +6041,16 @@ def plan_itinerary(payload: dict, request: Request, db: Session = Depends(get_db
     _mark("weather")
     plan = plan_trip(
         requirements, place_rows, hours_by_place_id, category_minutes,
-        is_inside=is_inside, travel_fn=_plan_travel_fn, venue_fn=venue_fn,
+        is_inside=is_inside, travel_fn=counted_travel_fn, venue_fn=venue_fn,
         weather_by_date=weather_by_date, area_name_fn=neighbourhood_name,
     )
     _mark("plan_trip")
     plan_dict = dataclasses.asdict(plan)
     # print, not log: uvicorn's logging config does not pick up this
     # module's logger, and the maintenance sweep already reports this way.
-    print(f"[itinerary] timings {_timings} total={sum(_timings.values()):.2f}s",
-          flush=True)
+    print(f"[itinerary] timings {_timings} total={sum(_timings.values()):.2f}s "
+          f"travel={_calls['travel']}x/{_calls['travel_s']:.1f}s "
+          f"venue={_calls['venue']}x/{_calls['venue_s']:.1f}s", flush=True)
     # What the knowledge layer contributed, so the effect is observable rather
     # than a silent change in which places appear. Absent on a guided build,
     # and absent when the layer is switched off.
