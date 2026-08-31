@@ -54,7 +54,15 @@ _USER_AGENT = "GoYo-App/1.0"
 # considered product decision, not a drive-by addition.
 _FOOD_AMENITIES = ("restaurant", "cafe", "fast_food")
 
-_OVERPASS_TIMEOUT_S = 5  # short -- a slow Overpass mirror must not stall a build
+# Three seconds, so the two mirrors together cannot outlast the whole-request
+# venue budget in main.py. A single lookup measured 11.9s at a five-second
+# timeout -- the first mirror timing out and the second answering slowly --
+# which blew a six-second budget on its own, because the budget is checked
+# BEFORE a call and cannot interrupt one already running.
+#
+# A mirror that has not answered in three seconds is not going to rescue a
+# one-tap build, and an empty result costs a restaurant name and nothing else.
+_OVERPASS_TIMEOUT_S = 3
 
 # When Overpass is unwell, stop asking for a while.
 #
