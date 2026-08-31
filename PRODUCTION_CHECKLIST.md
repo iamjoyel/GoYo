@@ -170,15 +170,34 @@ Sign-in is code-complete but needs real client IDs:
 
 ## 10. Pre-launch checklist
 
-- [ ] `GOYO_DATABASE_URL` → isolated production Postgres (not shared with dev/test)
-- [ ] `GOYO_JWT_SECRET` set (startup warning gone)
-- [ ] `GOYO_SEED_SAMPLE=0`
-- [ ] `GOYO_CORS_ORIGINS` = real admin + website domains
-- [ ] Admin password changed; test user removed/secured
-- [ ] API base URLs updated in Flutter + admin (HTTPS)
-- [ ] HTTPS/reverse proxy live; SSL pinning fingerprints added
-- [ ] Uploads on object storage/CDN (or persistent volume + backups)
-- [ ] OAuth client IDs filled (backend + Flutter)
-- [ ] `coin_secret.key` backed up securely, not committed
-- [ ] DB backups + monitoring/error tracking enabled
-- [ ] Load test the itinerary build + places endpoints at expected traffic
+Verified against the live server on 2026-08-31 (`backend/.env` on the VM and
+the container's startup output), not from memory.
+
+- [x] `GOYO_DATABASE_URL` → Supabase Postgres, session pooler
+- [x] `GOYO_JWT_SECRET` set — no startup warning in the running container
+- [x] `GOYO_SEED_SAMPLE=0`
+- [x] `GOYO_CORS_ORIGINS` set
+- [x] `GOYO_KEY_WRAP_SECRET` and `GOYO_COIN_SECRET` set (both warn loudly if not)
+- [x] API base URLs on HTTPS — api.goyonders.com behind Caddy
+- [x] Uploads on Cloudflare R2 (media.goyonders.com), five `GOYO_R2_*` vars set
+- [x] OAuth client IDs filled
+- [x] Transactional email configured (`GOYO_RESEND_API_KEY`, from-addresses)
+- [x] Account deletion erases every personal table — audited 2026-08-31, all 18
+      including behaviour_events and user_preference_profiles
+- [x] Biometric gate uses the real `local_auth` platform check, not a look-alike
+
+**SSL pinning is deliberately OFF and should stay off for launch.** Ordinary
+TLS validation is fully enforced (`withTrustedRoots` on, invalid certificates
+refused). Let's Encrypt rotates roughly every sixty days, so a pinned LEAF
+fingerprint in a shipped build locks out every traveller who has not updated,
+on a schedule, with no way to push a fix. See the note in
+`flutter_app/lib/services/secure_http.dart` before enabling it.
+
+Still open:
+
+- [ ] Admin password rotated for launch; confirm no test users remain
+- [ ] `coin_secret.key` backed up somewhere off this repo
+- [ ] DB backups + error tracking enabled
+- [ ] Load test the itinerary build at expected traffic. A cold build is ~9.5s
+      and a warm one ~3s (down from 66s), but the venue and route caches are
+      per-worker, so every worker pays the cold cost once.

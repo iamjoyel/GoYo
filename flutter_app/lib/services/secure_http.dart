@@ -34,14 +34,27 @@ export 'package:http/http.dart'
 /// `http://127.0.0.1:8000` dev backend) is passed through untouched, so the
 /// pin is dormant in development and active in production.
 ///
-/// To pin the production API, add the certificate fingerprint(s). Obtain one
-/// with `openssl s_client -connect api.goyo.app:443` piped into
-/// `openssl x509 -noout -fingerprint -sha256`, then paste the
-/// colon-separated hex below (case-insensitive). Keep two
-/// (leaf + backup) so cert rotation doesn't lock users out.
+/// DELIBERATELY EMPTY, and read this before filling it in.
+///
+/// The production API is api.goyonders.com behind Caddy, which uses Let's
+/// Encrypt. Those certificates rotate roughly every sixty days. A pinned LEAF
+/// fingerprint in a shipped build therefore stops working on a schedule, and
+/// every traveller who has not updated the app is locked out of GoYo entirely
+/// until they do -- a self-inflicted outage nobody can push a fix for.
+///
+/// Ordinary TLS validation is fully enforced either way: `withTrustedRoots`
+/// is on and `badCertificateCallback` returns false, so an invalid, expired
+/// or wrong-host certificate is already refused. Pinning is an EXTRA check,
+/// not the thing keeping the connection safe.
+///
+/// If it is wanted later, pin the ISRG intermediate rather than the leaf, ship
+/// at least two fingerprints so a rotation has somewhere to land, and have a
+/// way to turn it off remotely before the first build goes out.
+///
+///     openssl s_client -connect api.goyonders.com:443 -servername api.goyonders.com ///       | openssl x509 -noout -fingerprint -sha256
 const Map<String, List<String>> _pinnedSha256 = {
-  // 'api.goyo.app': [
-  //   'AA:BB:CC:...:FF',
+  // 'api.goyonders.com': [
+  //   'AA:BB:CC:...:FF',   // intermediate, not leaf -- see above
   // ],
 };
 
