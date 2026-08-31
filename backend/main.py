@@ -7,6 +7,7 @@ from starlette.middleware.base import BaseHTTPMiddleware
 import re
 from pydantic import BaseModel, model_validator
 import key_service
+import logging
 import knowledge_pipeline
 import place_signals
 import preferences
@@ -57,6 +58,8 @@ except ImportError:
 #   Production -> set GOYO_DATABASE_URL to a managed Postgres instance, e.g.
 #     postgresql+psycopg2://user:pass@host:5432/goyo
 # NEVER point production at the same database used for tests/dev.
+log = logging.getLogger("goyo")
+
 SQLALCHEMY_DATABASE_URL = os.getenv("GOYO_DATABASE_URL", "sqlite:///./goyo.db")
 
 # check_same_thread is a SQLite-only argument; omit it for other backends.
@@ -5941,6 +5944,18 @@ def plan_itinerary(payload: dict, request: Request, db: Session = Depends(get_db
     # planning works signed out, it just is not personalised.
     caller = (bearer_email(request) or "").strip().lower() or None
 
+    # Where a plan's time actually goes. "Make it faster" needs evidence, not
+    # a guess: a cold build measured 49s against 1.2s warm, and the caches
+    # that explain that gap are per-worker and invisible from outside.
+    _t0 = time.time()
+    _timings: dict[str, float] = {}
+
+    def _mark(stage: str) -> None:
+        nonlocal _t0
+        now = time.time()
+        _timings[stage] = round(now - _t0, 3)
+        _t0 = now
+
     # Personalisation: what this traveller has been saving, blended with what
     # they stated on their profile. Empty for a guest, and empty is NEUTRAL --
     # a traveller with no history ranks exactly as they did before any of this
@@ -5949,6 +5964,7 @@ def plan_itinerary(payload: dict, request: Request, db: Session = Depends(get_db
 
     south, north, west, east = requirements.area.bbox
     place_rows, approved_places = _plan_place_rows(db, requirements.area.bbox)
+    _mark("place_rows")
 
     # The destination knowledge layer, IN FRONT of the engine and never inside
     # it: find what the open data considers notable here, match it against what
@@ -5971,8 +5987,10 @@ def plan_itinerary(payload: dict, request: Request, db: Session = Depends(get_db
             place_rows=place_rows,
         )
         place_rows = knowledge_report.pop("place_rows", place_rows)
+    _mark("knowledge")
     hours_by_place_id = _plan_hours_by_place_id(db, approved_places)
     category_minutes = {c.name: c.default_spending_minutes for c in db.query(Category).all()}
+    _mark("hours_and_categories")
 
     # A polygon that can't be fetched (network down, unrecognised osm_type,
     # Nominatim rate-limiting) degrades to bbox-only discovery rather than
@@ -5985,6 +6003,7 @@ def plan_itinerary(payload: dict, request: Request, db: Session = Depends(get_db
     except Exception:
         polygon = None
     is_inside = (lambda lat, lon: point_in_area(lat, lon, polygon)) if polygon is not None else None
+    _mark("polygon")
 
     venue_fn = None
     if requirements.include_meals:
@@ -6001,12 +6020,16 @@ def plan_itinerary(payload: dict, request: Request, db: Session = Depends(get_db
     except Exception:
         weather_by_date = {}
 
+    _mark("weather")
     plan = plan_trip(
         requirements, place_rows, hours_by_place_id, category_minutes,
         is_inside=is_inside, travel_fn=_plan_travel_fn, venue_fn=venue_fn,
         weather_by_date=weather_by_date, area_name_fn=neighbourhood_name,
     )
+    _mark("plan_trip")
     plan_dict = dataclasses.asdict(plan)
+    log.info("itinerary timings %s total=%.2fs",
+             _timings, sum(_timings.values()))
     # What the knowledge layer contributed, so the effect is observable rather
     # than a silent change in which places appear. Absent on a guided build,
     # and absent when the layer is switched off.
