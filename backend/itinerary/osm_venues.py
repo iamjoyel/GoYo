@@ -54,7 +54,18 @@ _USER_AGENT = "GoYo-App/1.0"
 # considered product decision, not a drive-by addition.
 _FOOD_AMENITIES = ("restaurant", "cafe", "fast_food")
 
-_OVERPASS_TIMEOUT_S = 10  # short -- a slow Overpass mirror must not stall a build
+_OVERPASS_TIMEOUT_S = 5  # short -- a slow Overpass mirror must not stall a build
+
+# When Overpass is unwell, stop asking for a while.
+#
+# Measured on production: a cold three-day build spent 63.9 of its 66 seconds
+# in six venue lookups, while all 24 routing calls together took 0.8. With two
+# mirrors and a 10-second timeout each, one bad afternoon at Overpass cost
+# every meal on the trip its own full ladder of retries. After a failure the
+# next lookups return immediately and the scheduler falls back to its generic
+# meal block, which is what it already does for an empty result.
+_VENUE_COOLDOWN_SECONDS = 120
+_venues_paused_until = 0.0
 
 # Cache per (rounded lat, rounded lon, radius_m) -- restaurants near a point
 # do not change between one itinerary build and the next, and re-querying
@@ -162,6 +173,7 @@ def find_food_venues(lat: float, lon: float, radius_m: int, limit: int) -> list[
     when this comes back empty, so a flaky OSM mirror degrades the plan
     instead of breaking the whole itinerary build.
     """
+    global _venues_paused_until
     cache_key = (round(lat, 3), round(lon, 3), radius_m)
     entry = _VENUE_CACHE.get(cache_key)
     if entry is not None:
@@ -169,6 +181,11 @@ def find_food_venues(lat: float, lon: float, radius_m: int, limit: int) -> list[
         if time.time() - stored_at <= _VENUE_CACHE_TTL_SECONDS:
             return cached[:max(0, limit)]
         _VENUE_CACHE.pop(cache_key, None)
+
+    # A cached answer is always served, even while paused -- the pause is
+    # about not making NEW requests to a service that is struggling.
+    if time.time() < _venues_paused_until:
+        return []
 
     query = _build_query(lat, lon, radius_m)
     try:
@@ -180,6 +197,7 @@ def find_food_venues(lat: float, lon: float, radius_m: int, limit: int) -> list[
         # Deliberately broad: a network error, a timeout, a KeyError on a
         # malformed body, a non-list "elements" -- all mean the same thing
         # to the caller, "no venue data available right now".
+        _venues_paused_until = time.time() + _VENUE_COOLDOWN_SECONDS
         return []
 
     venues = []

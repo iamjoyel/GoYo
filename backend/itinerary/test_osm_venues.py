@@ -32,6 +32,8 @@ this file may touch the network.
 --------------------------------------------------------------------------
 """
 
+import time
+
 import pytest
 
 # This import is the RED failure: itinerary/osm_venues.py does not exist yet.
@@ -78,11 +80,15 @@ FIXTURE_RESPONSE = {"elements": FIXTURE_ELEMENTS}
 
 @pytest.fixture(autouse=True)
 def _clear_cache():
-    """Every test starts with a clean venue cache -- otherwise test order
-    would leak cached results between cases and hide bugs."""
+    """Every test starts with a clean venue cache AND no active cooldown --
+    otherwise test order leaks between cases and hides bugs. A test that
+    exercises a failure arms the circuit breaker, and every later test would
+    then get an empty result for the wrong reason."""
     osm_venues._VENUE_CACHE.clear()
+    osm_venues._venues_paused_until = 0.0
     yield
     osm_venues._VENUE_CACHE.clear()
+    osm_venues._venues_paused_until = 0.0
 
 
 def _fake_fetch_ok(*args, **kwargs):
@@ -254,3 +260,39 @@ def test_a_negative_limit_returns_nothing_rather_than_slicing_from_the_end(monke
     monkeypatch.setattr(osm_venues, "_fetch_overpass", lambda url, query, timeout: body)
     osm_venues._VENUE_CACHE.clear()
     assert osm_venues.find_food_venues(55.95, -3.19, 500, -1) == []
+
+
+def test_a_bad_overpass_afternoon_costs_one_lookup_not_every_meal(monkeypatch):
+    """Measured on production: a cold three-day build spent 63.9 of its 66
+    seconds in six venue lookups, while all 24 routing calls together took
+    0.8. Two mirrors at a ten-second timeout meant every meal on the trip
+    paid its own full ladder of retries.
+
+    After one failure the rest return immediately, and the scheduler falls
+    back to its generic meal block -- exactly what it already does for an
+    empty result.
+    """
+    attempts = []
+
+    def always_fails(*args, **kwargs):
+        attempts.append(1)
+        raise TimeoutError("overpass is having a day")
+
+    monkeypatch.setattr(osm_venues, "_fetch_overpass", always_fails)
+
+    # Six lookups, as a three-day trip with two meals a day would make.
+    for i in range(6):
+        assert osm_venues.find_food_venues(55.95 + i / 100, -3.19, 800, 5) == []
+
+    # One lookup's worth of tries (one per mirror), not six.
+    assert len(attempts) <= len(osm_venues.OVERPASS_URLS), attempts
+
+
+def test_the_cooldown_never_hides_an_answer_already_cached(monkeypatch):
+    """The pause is about not making NEW requests to a struggling service."""
+    monkeypatch.setattr(osm_venues, "_fetch_overpass", _fake_fetch_ok)
+    first = osm_venues.find_food_venues(55.95, -3.19, 800, 5)
+    assert first
+
+    osm_venues._venues_paused_until = time.time() + 999
+    assert osm_venues.find_food_venues(55.95, -3.19, 800, 5) == first
