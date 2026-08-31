@@ -6028,8 +6028,10 @@ def plan_itinerary(payload: dict, request: Request, db: Session = Depends(get_db
     )
     _mark("plan_trip")
     plan_dict = dataclasses.asdict(plan)
-    log.info("itinerary timings %s total=%.2fs",
-             _timings, sum(_timings.values()))
+    # print, not log: uvicorn's logging config does not pick up this
+    # module's logger, and the maintenance sweep already reports this way.
+    print(f"[itinerary] timings {_timings} total={sum(_timings.values()):.2f}s",
+          flush=True)
     # What the knowledge layer contributed, so the effect is observable rather
     # than a silent change in which places appear. Absent on a guided build,
     # and absent when the layer is switched off.
