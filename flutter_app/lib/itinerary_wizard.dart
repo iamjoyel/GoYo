@@ -669,6 +669,8 @@ class _ItineraryWizardPageState extends State<ItineraryWizardPage> {
   String _areaSummary() {
     if (s.areaName == null || s.areaName!.isEmpty) return 'Not chosen yet';
     final n = s.areaSpotCount;
+    // No count when none was looked up -- say nothing rather than "0".
+    if (n == null) return s.areaName!;
     return '${s.areaName} · $n approved spot${n == 1 ? '' : 's'}'
         '${n == 0 ? ' · none yet' : ''}';
   }
@@ -1128,7 +1130,9 @@ class _ItineraryWizardPageState extends State<ItineraryWizardPage> {
   }
 
   Widget _areaSelectedCard() {
+    // Only a COUNTED zero is empty. An unknown count is not a warning.
     final empty = s.areaSpotCount == 0;
+    final counted = s.areaSpotCount != null;
     return Container(
       padding: const EdgeInsets.all(12),
       decoration: BoxDecoration(
@@ -1156,15 +1160,17 @@ class _ItineraryWizardPageState extends State<ItineraryWizardPage> {
                         fontWeight: FontWeight.w800,
                         color: GoYo.ink)),
                 const SizedBox(height: 2),
-                Text(
-                  empty
-                      ? 'No approved spots here yet — this trip may come back empty.'
-                      : '${s.areaSpotCount} approved spot${s.areaSpotCount == 1 ? '' : 's'} inside this area',
-                  style: TextStyle(
-                      fontSize: 11.5,
-                      fontWeight: FontWeight.w600,
-                      color: empty ? GoYo.amber : GoYo.tealDark),
-                ),
+                if (counted)
+                  Text(
+                    empty
+                        ? 'No approved spots here yet — this trip may come back empty.'
+                        : '${s.areaSpotCount} approved spot'
+                            '${s.areaSpotCount == 1 ? '' : 's'} inside this area',
+                    style: TextStyle(
+                        fontSize: 11.5,
+                        fontWeight: FontWeight.w600,
+                        color: empty ? GoYo.amber : GoYo.tealDark),
+                  ),
               ],
             ),
           ),

@@ -51,7 +51,12 @@ class ItineraryGlobalState {
   // How many approved GoYo places fall inside the area's boundary — 0 is
   // common while production has few approved places, so the wizard shows
   // and warns on it rather than treating it as an edge case.
-  int areaSpotCount = 0;
+  /// How many approved spots the area holds, or null when that has not been
+  /// looked up. Nullable on purpose: a trip reloaded from its stored request
+  /// knows WHICH area it used but not how many spots it had, and reporting
+  /// that as 0 told the traveller their destination was empty when it holds
+  /// twenty-five.
+  int? areaSpotCount;
   String tripType = 'round_trip';
   String pace = 'relaxed';
   String travelMode = 'driving';
@@ -127,7 +132,7 @@ class ItineraryGlobalState {
     areaBbox = null;
     areaLat = null;
     areaLon = null;
-    areaSpotCount = 0;
+    areaSpotCount = null;
     tripType = 'round_trip';
     pace = 'relaxed';
     travelMode = 'driving';
