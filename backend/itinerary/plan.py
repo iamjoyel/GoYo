@@ -198,7 +198,9 @@ def plan_trip(
         # Deterministic unless a model is configured, and deterministic again
         # the moment one misbehaves -- see composer.py.
         composed = (composer_impl or composer.DeterministicComposer(
-            _cluster_into_days, name_fn=area_name_fn)
+            lambda cands, days_count, pace: _cluster_into_days(
+                cands, days_count, pace, requirements.must_see_ids),
+            name_fn=area_name_fn)
                     ).compose(kept, requirements, num_days, pace_limit)
         day_buckets = [day.candidates for day in composed.days]
         day_themes = [day.theme for day in composed.days]
@@ -465,6 +467,7 @@ def _select_day_candidates(
 
 def _cluster_into_days(
     kept: list[Candidate], num_days: int, pace_limit: int | None = None,
+    must_see_ids: list[int] | None = None,
 ) -> list[list[Candidate]]:
     """Split `kept` into `num_days` geographically-coherent buckets, one
     per trip day, via routing.cluster_points.
@@ -496,7 +499,69 @@ def _cluster_into_days(
     if pace_limit is not None and pace_limit > 0:
         _balance_day_buckets(buckets, pace_limit)
         _spread_repeated_categories(buckets, pace_limit)
+        _rescue_crowded_must_sees(buckets, pace_limit, must_see_ids or [])
     return buckets
+
+
+def _rescue_crowded_must_sees(
+    buckets: list[list[Candidate]], pace_limit: int, must_see_ids: list[int],
+) -> None:
+    """Move a requested place out of a day that cannot fit it.
+
+    Selection happens per day, from that day's bucket, so taking requests
+    first only helps WITHIN a bucket. Six saved spots over three days kept
+    only five: four landed in one day, which could seat three, while another
+    day filled its spare slot with a place nobody had asked for.
+
+    A surplus request moves to the nearest day with room, displacing that
+    day's least-wanted OPTIONAL place if it is full. It never displaces
+    another request, and it never grows a day beyond the traveller's pace.
+    """
+    wanted = set(must_see_ids)
+    if not wanted or len(buckets) < 2:
+        return
+
+    for source, bucket in enumerate(buckets):
+        # Whose requests exceed what this day can seat, worst first.
+        surplus = [c for c in bucket if c.place_id in wanted][pace_limit:]
+        for candidate in surplus:
+            target = _day_with_room_for(buckets, source, wanted, pace_limit)
+            if target is None:
+                continue
+            bucket.remove(candidate)
+            if len(buckets[target]) >= pace_limit:
+                # Drop that day's last optional place to make the seat.
+                optional = [c for c in buckets[target] if c.place_id not in wanted]
+                if not optional:
+                    bucket.append(candidate)   # nothing to give: leave it be
+                    continue
+                buckets[target].remove(optional[-1])
+            buckets[target].append(candidate)
+
+
+def _day_with_room_for(
+    buckets: list[list[Candidate]], source: int, wanted: set, pace_limit: int,
+) -> int | None:
+    """The nearest day that can seat one more request, or None.
+
+    Nearest by centroid, so a rescued place stays as close to the day it was
+    clustered into as the trip allows -- the whole point of clustering is that
+    a day does not sprawl.
+    """
+    origin = _centroid(buckets[source])
+    best: tuple[float, int] | None = None
+    for index, bucket in enumerate(buckets):
+        if index == source:
+            continue
+        requests_here = sum(1 for c in bucket if c.place_id in wanted)
+        if requests_here >= pace_limit:
+            continue          # already full of requests of its own
+        centre = _centroid(bucket)
+        distance = (0.0 if origin is None or centre is None
+                    else _haversine_km(origin[0], origin[1], centre[0], centre[1]))
+        if best is None or distance < best[0]:
+            best = (distance, index)
+    return best[1] if best else None
 
 
 def _display_area_name(name: str) -> str:

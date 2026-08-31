@@ -1561,3 +1561,31 @@ def test_a_discovered_place_is_left_out_of_the_whole_plans_count():
 
     reported = [u["place_id"] for u in plan.unscheduled]
     assert all(pid > 0 for pid in reported), reported
+
+
+def test_a_saved_spot_in_a_crowded_day_is_not_lost_to_a_filler_elsewhere():
+    """Six saved spots over three days kept only five, while three places
+    nobody asked for were scheduled.
+
+    Selection happens per DAY, from that day's geographic bucket. A saved spot
+    clustered into a day that is already at its pace limit loses, even though
+    another day is filling its spare slot with an optional place. Taking
+    requests first only helps WITHIN a bucket; this is about which bucket a
+    request lands in.
+    """
+    from itinerary.plan import _cluster_into_days
+    from itinerary.types import Candidate
+
+    def candidate(place_id, lat):
+        return Candidate(place_id=place_id, name=f"P{place_id}", lat=lat, lon=0.0,
+                         category_names=["Museum"], rating=4.0, num_ratings=50)
+
+    # Four requests bunched together, two optional places far away: clustering
+    # puts the four in one day and leaves the others a bucket with room.
+    kept = [candidate(1, 0.001), candidate(2, 0.002), candidate(3, 0.003),
+            candidate(4, 0.004), candidate(5, 5.0), candidate(6, 5.001)]
+    buckets = _cluster_into_days(kept, 2, pace_limit=3, must_see_ids=[1, 2, 3, 4])
+
+    placed = {c.place_id for bucket in buckets for c in bucket[:3]}
+    assert {1, 2, 3, 4} <= placed, (
+        f"a saved spot was left out of every day: {[[c.place_id for c in b] for b in buckets]}")
