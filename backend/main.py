@@ -5834,6 +5834,14 @@ _PLAN_VENUE_RADIUS_M = 1000  # meal-venue search radius around the traveller's p
 _PLAN_VENUE_LIMIT = 5
 _PLAN_FALLBACK_SPEED_KMH = 30.0  # matches itinerary/plan.py's own _default_travel_fn
 
+# How long one plan may spend looking up places to eat, in total.
+#
+# Meal venues are the slowest thing in a build by a wide margin -- 18.5s of a
+# 20.9s cold plan, in six successful lookups of about three seconds each. They
+# are also the most disposable: an empty result costs a named restaurant and
+# nothing else, because the scheduler falls back to a generic meal block.
+_PLAN_VENUE_BUDGET_S = 6.0
+
 def _plan_travel_fn(from_lat, from_lon, to_lat, to_lon, mode):
     """travel_fn for plan_trip(): the real OSRM-backed get_route_info(),
     degrading to a straight-line estimate on ANY failure.
@@ -6021,6 +6029,17 @@ def plan_itinerary(payload: dict, request: Request, db: Session = Depends(get_db
     venue_fn = None
     if requirements.include_meals:
         def venue_fn(lat, lon, _radius=_PLAN_VENUE_RADIUS_M, _limit=_PLAN_VENUE_LIMIT):
+            # A budget for the WHOLE request, not per call. The circuit
+            # breaker in osm_venues catches an Overpass that is failing; this
+            # catches one that is merely slow, which is the commoner case and
+            # the one that cost a cold build 18.5 of its 20.9 seconds across
+            # six successful three-second lookups.
+            #
+            # Spent in order, so the early days of a trip get named venues and
+            # only the later ones fall back to the generic meal block the
+            # scheduler already uses when Overpass says nothing.
+            if _calls["venue_s"] >= _PLAN_VENUE_BUDGET_S:
+                return []
             started = time.time()
             try:
                 return itinerary_osm_venues.find_food_venues(lat, lon, _radius, _limit)
