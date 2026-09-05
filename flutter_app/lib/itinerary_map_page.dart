@@ -646,17 +646,17 @@ class _ItineraryMapPageState extends State<ItineraryMapPage> {
           alignment: Alignment.center,
           padding: const EdgeInsets.symmetric(horizontal: 16),
           decoration: BoxDecoration(
-            color: selected ? GoYo.abyss : GoYo.card.withValues(alpha: 0.92),
+            color: selected ? GoYo.ctaFill : GoYo.card.withValues(alpha: 0.92),
             borderRadius: BorderRadius.circular(GoYoRadius.card),
             border: Border.all(
-                color: selected ? GoYo.abyss : GoYo.line),
+                color: selected ? GoYo.ctaFill : GoYo.line),
           ),
           child: Text(
             label,
             style: TextStyle(
               fontSize: 13,
               fontWeight: FontWeight.w800,
-              color: selected ? Colors.white : GoYo.ink,
+              color: selected ? GoYo.onCta : GoYo.ink,
             ),
           ),
         ),
@@ -708,7 +708,7 @@ class _ItineraryMapPageState extends State<ItineraryMapPage> {
                     : () => _openGoogleMaps(stops),
                 style: FilledButton.styleFrom(
                   backgroundColor: GoYo.dark ? GoYo.verdigris : GoYo.abyss,
-                  foregroundColor: GoYo.dark ? GoYo.abyss : Colors.white,
+                  foregroundColor: GoYo.onCta,
                   padding: const EdgeInsets.symmetric(vertical: 14),
                   shape: RoundedRectangleBorder(
                       borderRadius: BorderRadius.circular(GoYoRadius.control)),

@@ -323,15 +323,15 @@ class _PreferenceChipState extends State<_PreferenceChip> {
           curve: GoYoMotion.settleCurve,
           padding: const EdgeInsets.symmetric(horizontal: 13, vertical: 9),
           decoration: BoxDecoration(
-            color: selected ? GoYo.abyss : GoYo.bg,
+            color: selected ? GoYo.ctaFill : GoYo.bg,
             borderRadius: BorderRadius.circular(GoYoRadius.card),
-            border: Border.all(color: selected ? GoYo.abyss : GoYo.line),
+            border: Border.all(color: selected ? GoYo.ctaFill : GoYo.line),
           ),
           child: Row(
             mainAxisSize: MainAxisSize.min,
             children: [
               if (selected) ...[
-                Icon(Icons.check_rounded, size: 14, color: GoYo.verdigris),
+                Icon(Icons.check_rounded, size: 14, color: GoYo.onCta),
                 const SizedBox(width: 5),
               ],
               Text(
@@ -339,7 +339,7 @@ class _PreferenceChipState extends State<_PreferenceChip> {
                 style: TextStyle(
                   fontSize: 12.5,
                   fontWeight: FontWeight.w700,
-                  color: selected ? Colors.white : GoYo.textMuted,
+                  color: selected ? GoYo.onCta : GoYo.textMuted,
                 ),
               ),
             ],

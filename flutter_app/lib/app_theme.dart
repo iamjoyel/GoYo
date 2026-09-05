@@ -208,6 +208,21 @@ class GoYo {
   /// Text and icons on [ctaFill].
   static Color get onCta => dark ? abyss : Colors.white;
 
+  // ── The inverse surface ─────────────────────────────────────────────────
+  //
+  // A floating notice has to contrast with the PAGE, so it cannot be another
+  // dark panel in dark mode. GoYo.abyss was being used for snackbars and for
+  // the slide-to-complete track, which works on a pale ground and is 1.14:1
+  // on a dark one -- a toast nobody can see is a message nobody gets.
+
+  /// A surface that deliberately opposes the page: dark on light, light on
+  /// dark. For transient things that must be noticed — snackbars, a track.
+  static Color get inverseSurface =>
+      dark ? const Color(0xFFE9EDF0) : abyss;
+
+  /// Text and icons on [inverseSurface].
+  static Color get onInverseSurface => dark ? abyss : Colors.white;
+
   // ── Elevation ───────────────────────────────────────────────────────────
   //
   // Two steps, because there were two in practice and only one had a name:

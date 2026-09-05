@@ -708,7 +708,7 @@ void showPlaceSheet(
                                 : 'SLIDE TO COMPLETE',
                             enabled: deps.userEmail.isNotEmpty,
                             busy: claiming,
-                            trackColor: GoYo.abyss,
+                            trackColor: GoYo.inverseSurface,
                             thumbColor: GoYo.verdigris,
                             onCompleted: () async {
                               setSheetState(() => claiming = true);

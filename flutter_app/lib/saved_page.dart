@@ -798,8 +798,8 @@ class _SavedPageState extends State<SavedPage> {
                         : null,
                     icon: const Icon(Icons.bolt_rounded, size: 18),
                     style: FilledButton.styleFrom(
-                      backgroundColor: GoYo.abyss,
-                      foregroundColor: GoYo.verdigris,
+                      backgroundColor: GoYo.ctaFill,
+                      foregroundColor: GoYo.onCta,
                       disabledBackgroundColor: GoYo.line,
                       disabledForegroundColor: GoYo.textMuted,
                       shape: RoundedRectangleBorder(
@@ -1648,8 +1648,8 @@ class _SavedPageState extends State<SavedPage> {
             FilledButton.icon(
               onPressed: widget.onBrowseMap,
               style: FilledButton.styleFrom(
-                backgroundColor: GoYo.abyss,
-                foregroundColor: Colors.white,
+                backgroundColor: GoYo.ctaFill,
+                foregroundColor: GoYo.onCta,
                 shape: RoundedRectangleBorder(
                     borderRadius: BorderRadius.circular(GoYoRadius.control)),
                 padding:
@@ -2538,12 +2538,12 @@ class _SavedPageState extends State<SavedPage> {
                   decoration: BoxDecoration(
                     color: isOver
                         ? GoYo.verdigris.withValues(alpha: 0.3)
-                        : (isSelected ? GoYo.abyss : GoYo.card),
+                        : (isSelected ? GoYo.ctaFill : GoYo.card),
                     borderRadius: BorderRadius.circular(GoYoRadius.control),
                     border: Border.all(
                       color: isOver
                           ? GoYo.accent
-                          : (isSelected ? GoYo.abyss : GoYo.line),
+                          : (isSelected ? GoYo.ctaFill : GoYo.line),
                       width: isOver ? 2.0 : 1.0,
                     ),
                     boxShadow: isSelected ? null : GoYo.softShadow,
@@ -2558,7 +2558,7 @@ class _SavedPageState extends State<SavedPage> {
                             Icon(
                               Icons.check_circle_rounded,
                               size: 12,
-                              color: isSelected ? GoYo.verdigris : GoYo.accent,
+                              color: isSelected ? GoYo.onCta : GoYo.accent,
                             ),
                             const SizedBox(width: 4),
                           ],

@@ -98,6 +98,48 @@ void main() {
     }
   });
 
+  test('a fill is distinguishable from the page it sits on', () {
+    // The gap that let selected states disappear. Everything here checked a
+    // FOREGROUND against its ground; nothing checked whether a fill could be
+    // told apart from the surface behind it. GoYo.abyss was used as the
+    // "selected" fill for chips, tabs, day pills, chat bubbles and buttons —
+    // and against the dark page it is 1.14:1, so selected and unselected
+    // looked identical and your own chat bubbles had no edges.
+    //
+    // 3:1 is the WCAG threshold for a non-text boundary, which is what a
+    // fill's edge is.
+    for (final dark in [false, true]) {
+      GoYo.dark = dark;
+      final fills = <String, Color>{
+        'ctaFill': GoYo.ctaFill,
+        'inverseSurface': GoYo.inverseSurface,
+      };
+      final grounds = <String, Color>{'bg': GoYo.bg, 'card': GoYo.card};
+      fills.forEach((fillName, fill) {
+        grounds.forEach((groundName, ground) {
+          final ratio = contrast(fill, ground);
+          expect(ratio, greaterThanOrEqualTo(3.0),
+              reason: '$fillName on $groundName is '
+                  '${ratio.toStringAsFixed(2)}:1 in '
+                  '${dark ? 'dark' : 'light'} mode. A control whose fill '
+                  'matches the page has no edge, so a selected state reads '
+                  'as unselected.');
+        });
+      });
+    }
+  });
+
+  test('the inverse surface can carry its own text', () {
+    for (final dark in [false, true]) {
+      GoYo.dark = dark;
+      final ratio = contrast(GoYo.onInverseSurface, GoYo.inverseSurface);
+      expect(ratio, greaterThanOrEqualTo(4.5),
+          reason: 'onInverseSurface on inverseSurface is '
+              '${ratio.toStringAsFixed(2)}:1 in ${dark ? 'dark' : 'light'} '
+              'mode — a snackbar nobody can read is a message nobody gets.');
+    }
+  });
+
   test('the metallic is not mistaken for a text colour', () {
     // GoYo.brass is the decorative weight and does NOT clear 4.5:1 on the
     // light ground — that is why GoYo.brassInk exists. Pinning it here so a

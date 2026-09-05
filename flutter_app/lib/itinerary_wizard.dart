@@ -905,14 +905,14 @@ class _ItineraryWizardPageState extends State<ItineraryWizardPage> {
         margin: const EdgeInsets.only(bottom: 10),
         padding: const EdgeInsets.all(14),
         decoration: BoxDecoration(
-          color: selected ? GoYo.abyss : GoYo.card,
+          color: selected ? GoYo.ctaFill : GoYo.card,
           borderRadius: BorderRadius.circular(GoYoRadius.control),
-          border: Border.all(color: selected ? GoYo.abyss : GoYo.line),
+          border: Border.all(color: selected ? GoYo.ctaFill : GoYo.line),
         ),
         child: Row(
           children: [
             Icon(icon,
-                size: 22, color: selected ? GoYo.verdigris : GoYo.accent),
+                size: 22, color: selected ? GoYo.onCta : GoYo.accent),
             const SizedBox(width: 12),
             Expanded(
               child: Column(
@@ -922,14 +922,14 @@ class _ItineraryWizardPageState extends State<ItineraryWizardPage> {
                       style: TextStyle(
                           fontSize: 14.5,
                           fontWeight: FontWeight.w800,
-                          color: selected ? Colors.white : GoYo.ink)),
+                          color: selected ? GoYo.onCta : GoYo.ink)),
                   if (subtitle != null) ...[
                     const SizedBox(height: 2),
                     Text(subtitle,
                         style: TextStyle(
                             fontSize: 12,
                             color: selected
-                                ? Colors.white.withValues(alpha: 0.75)
+                                ? GoYo.onCta.withValues(alpha: 0.75)
                                 : GoYo.textMuted)),
                   ],
                 ],
@@ -952,23 +952,23 @@ class _ItineraryWizardPageState extends State<ItineraryWizardPage> {
         duration: GoYoMotion.quick,
         padding: const EdgeInsets.symmetric(horizontal: 13, vertical: 9),
         decoration: BoxDecoration(
-          color: selected ? GoYo.abyss : GoYo.bg,
+          color: selected ? GoYo.ctaFill : GoYo.bg,
           borderRadius: BorderRadius.circular(GoYoRadius.card),
-          border: Border.all(color: selected ? GoYo.abyss : GoYo.line),
+          border: Border.all(color: selected ? GoYo.ctaFill : GoYo.line),
         ),
         child: Row(
           mainAxisSize: MainAxisSize.min,
           children: [
             if (icon != null) ...[
               Icon(icon,
-                  size: 14, color: selected ? GoYo.verdigris : GoYo.textMuted),
+                  size: 14, color: selected ? GoYo.onCta : GoYo.textMuted),
               const SizedBox(width: 5),
             ],
             Text(label,
                 style: TextStyle(
                     fontSize: 12.5,
                     fontWeight: FontWeight.w700,
-                    color: selected ? Colors.white : GoYo.textMuted)),
+                    color: selected ? GoYo.onCta : GoYo.textMuted)),
           ],
         ),
       ),

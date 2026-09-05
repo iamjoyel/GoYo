@@ -145,9 +145,9 @@ class _VoiceBubbleState extends State<VoiceBubble> {
 
   @override
   Widget build(BuildContext context) {
-    final fg = widget.mine ? Colors.white : GoYo.ink;
+    final fg = widget.mine ? GoYo.onCta : GoYo.ink;
     final dim =
-        widget.mine ? Colors.white.withValues(alpha: 0.55) : GoYo.textMuted;
+        widget.mine ? GoYo.onCta.withValues(alpha: 0.55) : GoYo.textMuted;
     return SizedBox(
       width: 168,
       child: Row(
@@ -378,8 +378,8 @@ class _MessageBubbleState extends State<MessageBubble>
     final likes = (m['likes'] as int?) ?? 0;
     final quote =
         m['reply_to'] is Map ? Map<String, dynamic>.from(m['reply_to']) : null;
-    final fg = mine ? Colors.white : GoYo.ink;
-    final dim = mine ? Colors.white.withValues(alpha: 0.6) : GoYo.textMuted;
+    final fg = mine ? GoYo.onCta : GoYo.ink;
+    final dim = mine ? GoYo.onCta.withValues(alpha: 0.6) : GoYo.textMuted;
     return Container(
       key: key,
       margin: const EdgeInsets.symmetric(vertical: 3),
@@ -387,7 +387,7 @@ class _MessageBubbleState extends State<MessageBubble>
       constraints:
           BoxConstraints(maxWidth: MediaQuery.of(context).size.width * 0.72),
       decoration: BoxDecoration(
-        color: mine ? GoYo.abyss : GoYo.card,
+        color: mine ? GoYo.ctaFill : GoYo.card,
         borderRadius: BorderRadius.only(
           topLeft: const Radius.circular(16),
           topRight: const Radius.circular(16),

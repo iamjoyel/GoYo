@@ -214,7 +214,7 @@ class _SignupFlowPageState extends State<SignupFlowPage> {
       SnackBar(
         content: Text(message),
         behavior: SnackBarBehavior.floating,
-        backgroundColor: GoYo.abyss,
+        backgroundColor: GoYo.inverseSurface,
         shape:
             RoundedRectangleBorder(borderRadius: BorderRadius.circular(GoYoRadius.chip)),
         margin: const EdgeInsets.fromLTRB(20, 0, 20, 20),
@@ -925,8 +925,8 @@ class _SignupFlowPageState extends State<SignupFlowPage> {
           FilledButton(
             onPressed: (_canContinue && !_busy) ? _next : null,
             style: FilledButton.styleFrom(
-              backgroundColor: GoYo.abyss,
-              foregroundColor: Colors.white,
+              backgroundColor: GoYo.ctaFill,
+              foregroundColor: GoYo.onCta,
               disabledBackgroundColor: GoYo.line,
               disabledForegroundColor: GoYo.textMuted,
               padding: const EdgeInsets.symmetric(vertical: 16),

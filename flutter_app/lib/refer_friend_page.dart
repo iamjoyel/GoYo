@@ -191,7 +191,7 @@ class _ReferFriendPageState extends State<ReferFriendPage> {
                           style: FilledButton.styleFrom(
                             backgroundColor: GoYo.dark ? GoYo.verdigris : GoYo.abyss,
                             foregroundColor:
-                                GoYo.dark ? GoYo.abyss : Colors.white,
+                                GoYo.onCta,
                             padding: const EdgeInsets.symmetric(
                                 horizontal: 14, vertical: 10),
                             shape: RoundedRectangleBorder(

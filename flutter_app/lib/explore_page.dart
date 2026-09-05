@@ -478,7 +478,7 @@ class _ExplorePageState extends State<ExplorePage>
       SnackBar(
         content: Text(message),
         behavior: SnackBarBehavior.floating,
-        backgroundColor: GoYo.abyss,
+        backgroundColor: GoYo.inverseSurface,
         shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(GoYoRadius.chip)),
         margin: const EdgeInsets.fromLTRB(20, 0, 20, 20),
       ),
@@ -2013,7 +2013,7 @@ class _ExplorePageState extends State<ExplorePage>
                 padding: const EdgeInsets.symmetric(horizontal: 15),
                 alignment: Alignment.center,
                 decoration: BoxDecoration(
-                  color: selected ? GoYo.abyss : GoYo.card,
+                  color: selected ? GoYo.ctaFill : GoYo.card,
                   borderRadius: BorderRadius.circular(GoYoRadius.pill),
                   boxShadow: [
                     BoxShadow(
@@ -2025,7 +2025,7 @@ class _ExplorePageState extends State<ExplorePage>
                 ),
                 child: Text(
                   isAll ? 'All' : cat!.name,
-                  style: GoYoType.strongSmall.copyWith(color: selected ? GoYo.verdigris : GoYo.ink),
+                  style: GoYoType.strongSmall.copyWith(color: selected ? GoYo.onCta : GoYo.ink),
                 ),
               ),
             ),

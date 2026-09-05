@@ -423,17 +423,17 @@ class _ConnectPageState extends State<ConnectPage> {
           duration: GoYoMotion.quick,
           padding: const EdgeInsets.symmetric(vertical: 9),
           decoration: BoxDecoration(
-            color: selected ? GoYo.abyss : Colors.transparent,
+            color: selected ? GoYo.ctaFill : Colors.transparent,
             borderRadius: BorderRadius.circular(GoYoRadius.chip),
           ),
           child: Row(
             mainAxisAlignment: MainAxisAlignment.center,
             children: [
               Icon(icon,
-                  size: 15, color: selected ? GoYo.verdigris : GoYo.textMuted),
+                  size: 15, color: selected ? GoYo.onCta : GoYo.textMuted),
               const SizedBox(width: 6),
               Text(label,
-                  style: GoYoType.strongSmall.copyWith(color: selected ? Colors.white : GoYo.textMuted)),
+                  style: GoYoType.strongSmall.copyWith(color: selected ? GoYo.onCta : GoYo.textMuted)),
               if (index == 1)
                 ValueListenableBuilder<int>(
                   valueListenable: ConnectService.instance.unreadCount,

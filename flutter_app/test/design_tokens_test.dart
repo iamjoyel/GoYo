@@ -182,6 +182,38 @@ void main() {
             '\n${offenders.length} site(s):\n${offenders.take(25).join('\n')}');
   });
 
+  test('the brand dark is not used as a fill', () {
+    // GoYo.abyss is 1.14:1 against the dark page, so as a fill it is a
+    // shapeless void in dark mode — which is exactly what happened to every
+    // selected chip, tab and day pill. A control that means "selected" wants
+    // GoYo.ctaFill; a floating notice wants GoYo.inverseSurface. abyss stays
+    // a FOREGROUND colour, and the brand screen it is named for.
+    final offenders = <String>[];
+    // A ternary whose OTHER arm is a surface token is a fill; one whose
+    // other arm is a text colour is a foreground, and abyss is correct
+    // there (it is what sits on a verdigris or brass fill).
+    final asFill = RegExp(r'backgroundColor:\s*GoYo\.abyss|'
+        r'GoYo\.abyss\s*:\s*(GoYo\.(card|bg|line)|Colors\.transparent)');
+
+    for (final file in dartFiles()) {
+      final name = file.path.split(RegExp(r'[/\\]')).last;
+      // The sign-in screen is a deliberate full-bleed brand surface — it is
+      // the one place the brand dark IS the page.
+      if (name == 'login_page.dart') continue;
+      final lines = file.readAsLinesSync();
+      for (var i = 0; i < lines.length; i++) {
+        if (asFill.hasMatch(lines[i])) {
+          offenders.add('${file.path}:${i + 1}  ${lines[i].trim()}');
+        }
+      }
+    }
+
+    expect(offenders, isEmpty,
+        reason: 'Use GoYo.ctaFill for a selected/primary fill, or '
+            'GoYo.inverseSurface for something that must stand off the '
+            'page.\n${offenders.join('\n')}');
+  });
+
   test('the scale itself has no duplicate steps', () {
     // Two names for one value is how a scale starts drifting: callers pick by
     // feel rather than by meaning, and the two then diverge.
