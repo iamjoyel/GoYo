@@ -144,8 +144,12 @@ class GoYo {
   /// New token. Two files had independently reached for the same
   /// `Color(0xFF22C55E)`, which is how a palette acquires a fifth colour
   /// nobody chose.
+  /// The light value is darker than it looks like it should be on purpose: at
+  /// the obvious mid-green it only reached 3.1:1 on [bg], and this is text on
+  /// a profile at 12px, not a decorative dot. 5.2:1 puts it in line with the
+  /// other light-mode tokens rather than making it the one nobody can read.
   static Color get success =>
-      dark ? const Color(0xFF3FBF8A) : const Color(0xFF1E9E6A);
+      dark ? const Color(0xFF3FBF8A) : const Color(0xFF15754B);
 
   /// Soft background behind a confirmation.
   static Color get successTint =>
