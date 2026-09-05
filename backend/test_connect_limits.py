@@ -18,8 +18,37 @@ sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import main  # noqa: E402
 
 
+# Every helper below hands back a LIVE Session, and the 52 call sites take one
+# without closing it. That leaked a pooled connection per test and was invisible
+# for a long time, because an orphaned Session returns its connection when it is
+# garbage collected -- so collection stayed just ahead of a pool of 5 plus 10
+# overflow.
+#
+# It stopped staying ahead when the app got lighter: opencv and its detectors
+# now load on demand rather than at import, the process holds far less memory,
+# and CPython therefore collects far less often. The leak then surfaced exactly
+# where test_a_failing_audit_write_still_closes_its_session predicted it would
+# -- as an unrelated test in this file timing out on "QueuePool limit of size 5
+# overflow 10 reached", ten percent of the way through the file.
+#
+# Closing them per test is the fix. Doing it here rather than at 52 call sites
+# keeps the change to the thing that was actually wrong.
+_OPEN_SESSIONS = []
+
+
+@pytest.fixture(autouse=True)
+def _close_sessions_opened_by_this_test():
+    yield
+    while _OPEN_SESSIONS:
+        try:
+            _OPEN_SESSIONS.pop().close()
+        except Exception:
+            pass
+
+
 def _fresh_db():
     db = main.SessionLocal()
+    _OPEN_SESSIONS.append(db)
     for model in (main.SwipeAction, main.ConnectProfile, main.User):
         db.query(model).delete()
     db.commit()
