@@ -276,15 +276,7 @@ class _ProfilePageState extends State<ProfilePage> {
                         color: Colors.white.withValues(alpha: GoYo.dark ? 0.14 : 0.75),
                         width: 1.2,
                       ),
-                      boxShadow: [
-                        BoxShadow(
-                          color: GoYo.dark
-                              ? Colors.black.withValues(alpha: 0.45)
-                              : GoYo.abyss.withValues(alpha: 0.12),
-                          blurRadius: 24,
-                          offset: const Offset(0, 8),
-                        ),
-                      ],
+                      boxShadow: GoYo.glassShadow,
                     ),
                     child: Column(
                       children: [
