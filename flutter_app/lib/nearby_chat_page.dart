@@ -94,7 +94,7 @@ class _NearbyChatPageState extends State<NearbyChatPage> {
             Text(chat.name, style: const TextStyle(fontSize: 16)),
             Row(
               children: [
-                Icon(Icons.lock_rounded, size: 11, color: GoYo.verdigrisDeep),
+                Icon(Icons.lock_rounded, size: 11, color: GoYo.accent),
                 const SizedBox(width: 3),
                 Text(
                     chat.routed

@@ -137,13 +137,13 @@ class _ConnectSearchPageState extends State<ConnectSearchPage> {
                 hintStyle: TextStyle(color: GoYo.textMuted),
                 prefixIcon: Icon(Icons.search_rounded, color: GoYo.textMuted),
                 suffixIcon: _searching
-                    ? const Padding(
+                    ? Padding(
                         padding: EdgeInsets.all(12),
                         child: SizedBox(
                           width: 18,
                           height: 18,
                           child: CircularProgressIndicator(
-                              strokeWidth: 2, color: GoYo.verdigrisDeep),
+                              strokeWidth: 2, color: GoYo.accent),
                         ),
                       )
                     : (_controller.text.isEmpty
@@ -325,7 +325,7 @@ class _ConnectSearchPageState extends State<ConnectSearchPage> {
                 ? Text(
                     display.isNotEmpty ? display[0].toUpperCase() : '?',
                     style: TextStyle(
-                        fontWeight: FontWeight.w800, color: GoYo.verdigrisDeep),
+                        fontWeight: FontWeight.w800, color: GoYo.accent),
                   )
                 : null,
           ),
@@ -346,7 +346,7 @@ class _ConnectSearchPageState extends State<ConnectSearchPage> {
                       maxLines: 1,
                       overflow: TextOverflow.ellipsis,
                       style: TextStyle(
-                          fontSize: 12.5, color: GoYo.verdigrisDeep)),
+                          fontSize: 12.5, color: GoYo.accent)),
                 const SizedBox(height: 2),
                 Text(
                   [

@@ -51,8 +51,8 @@ class ComingSoonPage extends StatelessWidget {
                           color: GoYo.verdigris.withValues(alpha: 0.13),
                           shape: BoxShape.circle,
                         ),
-                        child: const Icon(Icons.rocket_launch_rounded,
-                            size: 38, color: GoYo.verdigrisDeep),
+                        child: Icon(Icons.rocket_launch_rounded,
+                            size: 38, color: GoYo.accent),
                       ),
                       const SizedBox(height: 20),
                       Text(

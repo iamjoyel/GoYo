@@ -462,7 +462,7 @@ class _LiquidGlassNavBarState extends State<_LiquidGlassNavBar> {
   Widget build(BuildContext context) {
     final dark = GoYo.dark;
     const teal = GoYo.verdigris;
-    const tealDark = GoYo.verdigrisDeep;
+    final tealDark = GoYo.accent;
 
     return SafeArea(
       minimum: const EdgeInsets.fromLTRB(14, 0, 14, 12),
@@ -717,7 +717,7 @@ class _GlowCapsule extends StatelessWidget {
       child: Row(
         mainAxisAlignment: MainAxisAlignment.center,
         children: [
-          avatar ?? Icon(filled, size: 21, color: dark ? teal : tealDark),
+          avatar ?? Icon(filled, size: 21, color: GoYo.accent),
           const SizedBox(width: 6),
           Flexible(
             child: Text(
@@ -727,7 +727,7 @@ class _GlowCapsule extends StatelessWidget {
               style: TextStyle(
                 fontSize: 12.5,
                 fontWeight: FontWeight.w800,
-                color: dark ? teal : tealDark,
+                color: GoYo.accent,
               ),
             ),
           ),

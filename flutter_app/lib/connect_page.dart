@@ -286,8 +286,8 @@ class _ConnectPageState extends State<ConnectPage> {
   @override
   Widget build(BuildContext context) {
     if (_loading) {
-      return const Center(
-          child: CircularProgressIndicator(color: GoYo.verdigrisDeep));
+      return Center(
+          child: CircularProgressIndicator(color: GoYo.accent));
     }
     if (_email == null) return _guestInvite();
     if (_profile == null) {
@@ -328,7 +328,7 @@ class _ConnectPageState extends State<ConnectPage> {
                       border: Border.all(color: GoYo.line),
                     ),
                     child: Icon(Icons.search_rounded,
-                        size: 20, color: GoYo.verdigrisDeep),
+                        size: 20, color: GoYo.accent),
                   ),
                 ),
                 GestureDetector(
@@ -350,7 +350,7 @@ class _ConnectPageState extends State<ConnectPage> {
                       border: Border.all(color: GoYo.line),
                     ),
                     child: Icon(Icons.bluetooth_searching_rounded,
-                        size: 20, color: GoYo.verdigrisDeep),
+                        size: 20, color: GoYo.accent),
                   ),
                 ),
                 GestureDetector(
@@ -364,7 +364,7 @@ class _ConnectPageState extends State<ConnectPage> {
                       border: Border.all(color: GoYo.line),
                     ),
                     child: Icon(Icons.manage_accounts_rounded,
-                        size: 20, color: GoYo.verdigrisDeep),
+                        size: 20, color: GoYo.accent),
                   ),
                 ),
               ],
@@ -475,8 +475,8 @@ class _ConnectPageState extends State<ConnectPage> {
                 color: GoYo.verdigris.withValues(alpha: 0.13),
                 shape: BoxShape.circle,
               ),
-              child: const Icon(Icons.people_alt_rounded,
-                  size: 38, color: GoYo.verdigrisDeep),
+              child: Icon(Icons.people_alt_rounded,
+                  size: 38, color: GoYo.accent),
             ),
             const SizedBox(height: 18),
             Text('Meet fellow travellers',
@@ -1024,7 +1024,7 @@ class _ProfileSetupFormState extends State<_ProfileSetupForm> {
             child: Checkbox(
               value: value,
               onChanged: onChanged,
-              activeColor: GoYo.verdigrisDeep,
+              activeColor: GoYo.accent,
               checkColor: Colors.white,
               materialTapTargetSize: MaterialTapTargetSize.shrinkWrap,
             ),
@@ -1104,30 +1104,30 @@ class _ProfileSetupFormState extends State<_ProfileSetupForm> {
             onPressed: _openPreview,
             icon: const Icon(Icons.visibility_rounded, size: 17),
             style: OutlinedButton.styleFrom(
-              foregroundColor: GoYo.verdigrisDeep,
-              side: BorderSide(color: GoYo.verdigrisDeep.withValues(alpha: 0.5), width: 1.4),
+              foregroundColor: GoYo.accent,
+              side: BorderSide(color: GoYo.accent.withValues(alpha: 0.5), width: 1.4),
               padding: const EdgeInsets.symmetric(vertical: 12),
               shape: RoundedRectangleBorder(
                   borderRadius: BorderRadius.circular(GoYoRadius.control)),
             ),
             label: Text('See how others see your profile',
-                style: GoYoType.strongSmall),
+                style: GoYoType.strongSmall.inheritsColour),
           ),
           const SizedBox(height: 14),
         ],
         // 1. Show me in Discover switch (first widget)
         Row(
           children: [
-            Icon(Icons.visibility_rounded, size: 17, color: GoYo.verdigrisDeep),
+            Icon(Icons.visibility_rounded, size: 17, color: GoYo.accent),
             const SizedBox(width: 8),
             Expanded(
               child: Text('Show me in Discover',
-                  style: GoYoType.strongSmall),
+                  style: GoYoType.strongSmall.inheritsColour),
             ),
             Switch(
               value: _discoverable,
               onChanged: (v) => setState(() => _discoverable = v),
-              activeTrackColor: GoYo.verdigrisDeep,
+              activeTrackColor: GoYo.accent,
               activeThumbColor: Colors.white,
             ),
           ],
@@ -1242,7 +1242,7 @@ class _ProfileSetupFormState extends State<_ProfileSetupForm> {
             children: [
               Icon(Icons.my_location_rounded,
                   size: 17,
-                  color: _lat != null ? GoYo.verdigrisDeep : GoYo.textMuted),
+                  color: _lat != null ? GoYo.accent : GoYo.textMuted),
               const SizedBox(width: 10),
               Expanded(
                 child: Text(
@@ -1257,15 +1257,15 @@ class _ProfileSetupFormState extends State<_ProfileSetupForm> {
               TextButton.icon(
                 onPressed: _locating ? null : _useMyLocation,
                 icon: _locating
-                    ? const SizedBox(
+                    ? SizedBox(
                         width: 13,
                         height: 13,
                         child: CircularProgressIndicator(
-                            strokeWidth: 2, color: GoYo.verdigrisDeep))
-                    : const Icon(Icons.gps_fixed_rounded,
-                        size: 15, color: GoYo.verdigrisDeep),
+                            strokeWidth: 2, color: GoYo.accent))
+                    : Icon(Icons.gps_fixed_rounded,
+                        size: 15, color: GoYo.accent),
                 label: Text('Use my location',
-                    style: GoYoType.strongSmall.copyWith(color: GoYo.verdigrisDeep)),
+                    style: GoYoType.strongSmall.copyWith(color: GoYo.accent)),
               ),
             ],
           ),
@@ -1363,7 +1363,7 @@ class _ProfileSetupFormState extends State<_ProfileSetupForm> {
             Switch(
               value: _showGender,
               onChanged: (v) => setState(() => _showGender = v),
-              activeTrackColor: GoYo.verdigrisDeep,
+              activeTrackColor: GoYo.accent,
               activeThumbColor: Colors.white,
             ),
           ],
@@ -1638,7 +1638,7 @@ class _ProfileSetupFormState extends State<_ProfileSetupForm> {
           ),
           label: Text(_saved == null ? 'Create profile' : 'Save changes',
               style:
-                  GoYoType.strong),
+                  GoYoType.strong.inheritsColour),
         ),
       ],
     );
@@ -1664,12 +1664,12 @@ class _ProfileSetupFormState extends State<_ProfileSetupForm> {
                   : null,
             ),
             child: _uploadingMain
-                ? const Center(
+                ? Center(
                     child: SizedBox(
                         width: 18,
                         height: 18,
                         child: CircularProgressIndicator(
-                            strokeWidth: 2, color: GoYo.verdigrisDeep)))
+                            strokeWidth: 2, color: GoYo.accent)))
                 : (url == null || url.isEmpty
                     ? Center(
                         child: Icon(Icons.add_a_photo_rounded,
@@ -2332,7 +2332,7 @@ class _DiscoverViewState extends State<_DiscoverView> {
                   Row(
                     children: [
                       Icon(Icons.near_me_rounded,
-                          color: GoYo.verdigrisDeep, size: 20),
+                          color: GoYo.accent, size: 20),
                       const SizedBox(width: 8),
                       Text('Nearby travellers',
                           style: GoYoType.heading),
@@ -2401,7 +2401,7 @@ class _DiscoverViewState extends State<_DiscoverView> {
                                     Row(
                                       children: [
                                         Icon(Icons.near_me_rounded,
-                                            size: 12, color: GoYo.verdigrisDeep),
+                                            size: 12, color: GoYo.accent),
                                         const SizedBox(width: 3),
                                         Text('${p['distance_km']} km away',
                                             style: GoYoType.strongSmall.copyWith(color: GoYo.textMuted)),
@@ -2506,7 +2506,7 @@ class _DiscoverViewState extends State<_DiscoverView> {
                             horizontal: 13, vertical: 13),
                         child: Row(
                           children: [
-                            Icon(icon, size: 18, color: GoYo.verdigrisDeep),
+                            Icon(icon, size: 18, color: GoYo.accent),
                             const SizedBox(width: 10),
                             Text(title,
                                 style: GoYoType.strongSmall),
@@ -2643,7 +2643,7 @@ class _DiscoverViewState extends State<_DiscoverView> {
                       child: Row(
                         children: [
                           Icon(Icons.place_rounded,
-                              size: 17, color: GoYo.verdigrisDeep),
+                              size: 17, color: GoYo.accent),
                           const SizedBox(width: 8),
                           Expanded(
                             child: Text(fromLabel,
@@ -2659,7 +2659,7 @@ class _DiscoverViewState extends State<_DiscoverView> {
                                 fromLabel = 'My home area';
                               }),
                               child: Text('Reset',
-                                  style: GoYoType.strongSmall.copyWith(color: GoYo.verdigrisDeep)),
+                                  style: GoYoType.strongSmall.copyWith(color: GoYo.accent)),
                             ),
                         ],
                       ),
@@ -2672,7 +2672,7 @@ class _DiscoverViewState extends State<_DiscoverView> {
                           icon: const Icon(Icons.my_location_rounded, size: 16),
                           label: const Text('Live location'),
                           style: OutlinedButton.styleFrom(
-                            foregroundColor: GoYo.verdigrisDeep,
+                            foregroundColor: GoYo.accent,
                             side: BorderSide(
                                 color: GoYo.verdigris.withValues(alpha: 0.6)),
                             shape: RoundedRectangleBorder(
@@ -2700,17 +2700,17 @@ class _DiscoverViewState extends State<_DiscoverView> {
                         contentPadding: const EdgeInsets.symmetric(
                             horizontal: 12, vertical: 11),
                         suffixIcon: searching
-                            ? const Padding(
+                            ? Padding(
                                 padding: EdgeInsets.all(12),
                                 child: SizedBox(
                                     width: 16,
                                     height: 16,
                                     child: CircularProgressIndicator(
                                         strokeWidth: 2,
-                                        color: GoYo.verdigrisDeep)))
+                                        color: GoYo.accent)))
                             : IconButton(
                                 icon: Icon(Icons.search_rounded,
-                                    color: GoYo.verdigrisDeep),
+                                    color: GoYo.accent),
                                 onPressed: searchLocation,
                               ),
                       ),
@@ -2726,7 +2726,7 @@ class _DiscoverViewState extends State<_DiscoverView> {
                 value: radius,
                 min: 5,
                 max: 500,
-                activeColor: GoYo.verdigrisDeep,
+                activeColor: GoYo.accent,
                 label: '${radius.round()} km',
                 divisions: 99,
                 onChanged: (v) => setSheet(() => radius = v),
@@ -2754,7 +2754,7 @@ class _DiscoverViewState extends State<_DiscoverView> {
                 min: 18,
                 max: 100,
                 divisions: 82,
-                activeColor: GoYo.verdigrisDeep,
+                activeColor: GoYo.accent,
                 labels: RangeLabels(
                     '${ages.start.round()}', '${ages.end.round()}'),
                 onChanged: (v) => setSheet(() => ages = v),
@@ -2804,14 +2804,14 @@ class _DiscoverViewState extends State<_DiscoverView> {
                             label: Text(e),
                             selected: ethnicities.contains(e),
                             selectedColor: GoYo.verdigris.withValues(alpha: 0.22),
-                            checkmarkColor: GoYo.verdigrisDeep,
+                            checkmarkColor: GoYo.accent,
                             backgroundColor: GoYo.bg,
                             side: BorderSide(
                                 color: ethnicities.contains(e)
                                     ? GoYo.verdigris
                                     : GoYo.line),
                             labelStyle: GoYoType.strongSmall.copyWith(color: ethnicities.contains(e)
-                                    ? GoYo.verdigrisDeep
+                                    ? GoYo.accent
                                     : GoYo.textMuted),
                             onSelected: (sel) => setSheet(() =>
                                 sel ? ethnicities.add(e) : ethnicities.remove(e)),
@@ -2869,7 +2869,7 @@ class _DiscoverViewState extends State<_DiscoverView> {
                               drinking = 'any';
                             }),
                             child: Text('Reset all',
-                                style: GoYoType.strongSmall.copyWith(color: GoYo.verdigrisDeep)),
+                                style: GoYoType.strongSmall.copyWith(color: GoYo.accent)),
                           ),
                       ],
                     ),
@@ -3019,8 +3019,8 @@ class _DiscoverViewState extends State<_DiscoverView> {
         // The card owns the whole page, edge to edge and down to the bottom.
         Positioned.fill(
           child: _loading
-              ? const Center(
-                  child: CircularProgressIndicator(color: GoYo.verdigrisDeep))
+              ? Center(
+                  child: CircularProgressIndicator(color: GoYo.accent))
               : _top == null
                   ? _emptyDeck()
                   : Stack(
@@ -3183,13 +3183,13 @@ class _DiscoverViewState extends State<_DiscoverView> {
                   tooltip: 'Nearby',
                   onPressed: _openNearby,
                   icon: Icon(Icons.near_me_rounded,
-                      size: 16, color: GoYo.verdigrisDeep),
+                      size: 16, color: GoYo.accent),
                 ),
                 IconButton(
                   visualDensity: VisualDensity.compact,
                   onPressed: _openFilters,
                   icon: Icon(Icons.tune_rounded,
-                      size: 16, color: GoYo.verdigrisDeep),
+                      size: 16, color: GoYo.accent),
                 ),
                 IconButton(
                   visualDensity: VisualDensity.compact,
@@ -3255,7 +3255,7 @@ class _DiscoverViewState extends State<_DiscoverView> {
                 opacity: likeOpacity,
                 child: _flingAction == 'star'
                     ? _stamp('STAR', GoYo.brass)
-                    : _stamp('CONNECT', GoYo.verdigrisDeep),
+                    : _stamp('CONNECT', GoYo.accent),
               ),
             ),
             Positioned(
@@ -3908,7 +3908,7 @@ class _ChatsViewState extends State<_ChatsView> {
                       decoration: BoxDecoration(
                           color: GoYo.card, shape: BoxShape.circle),
                       child: Icon(Icons.star_rounded,
-                          size: 13, color: GoYo.verdigrisDeep),
+                          size: 13, color: GoYo.accent),
                     ),
                   ),
               ],
@@ -3933,7 +3933,7 @@ class _ChatsViewState extends State<_ChatsView> {
         color: GoYo.verdigris.withValues(alpha: 0.15),
         alignment: Alignment.center,
         child: Text(name.isNotEmpty ? name[0].toUpperCase() : '?',
-            style: GoYoType.title.copyWith(color: GoYo.verdigrisDeep)),
+            style: GoYoType.title.copyWith(color: GoYo.accent)),
       );
 
   /// Their card, with the one action that matters: connect back.
@@ -4013,8 +4013,8 @@ class _ChatsViewState extends State<_ChatsView> {
   @override
   Widget build(BuildContext context) {
     if (_loading) {
-      return const Center(
-          child: CircularProgressIndicator(color: GoYo.verdigrisDeep));
+      return Center(
+          child: CircularProgressIndicator(color: GoYo.accent));
     }
     if (_matches.isEmpty && _intros.isEmpty && _likedYou.isEmpty) {
       return Center(
@@ -4036,7 +4036,7 @@ class _ChatsViewState extends State<_ChatsView> {
     }
     return RefreshIndicator(
       onRefresh: refresh,
-      color: GoYo.verdigrisDeep,
+      color: GoYo.accent,
       child: ListView(
         padding: const EdgeInsets.fromLTRB(20, 8, 20, 110),
         children: [
@@ -4705,7 +4705,7 @@ class _ChatScreenState extends State<_ChatScreen> {
                     style: TextStyle(
                         fontSize: 10.5,
                         fontWeight: FontWeight.w700,
-                        color: GoYo.verdigrisDeep),
+                        color: GoYo.accent),
                   ),
                   const SizedBox(height: 2),
                   Row(
@@ -5110,7 +5110,7 @@ class _ChatScreenState extends State<_ChatScreen> {
                   ? Icons.lock_rounded
                   : Icons.lock_open_rounded,
               size: 20,
-              color: GoYo.verdigrisDeep,
+              color: GoYo.accent,
             ),
           ),
           // Matched users can open each other's full profile.
@@ -5127,7 +5127,7 @@ class _ChatScreenState extends State<_ChatScreen> {
               );
             },
             icon: Icon(Icons.account_circle_rounded,
-                size: 24, color: GoYo.verdigrisDeep),
+                size: 24, color: GoYo.accent),
           ),
           // Harassment usually happens mid-conversation, so blocking has to be
           // reachable from here — not only from the Discover deck.
@@ -5154,8 +5154,8 @@ class _ChatScreenState extends State<_ChatScreen> {
         children: [
           Expanded(
             child: _loading
-                ? const Center(
-                    child: CircularProgressIndicator(color: GoYo.verdigrisDeep))
+                ? Center(
+                    child: CircularProgressIndicator(color: GoYo.accent))
                 : ListView.builder(
                     controller: _scroll,
                     padding: const EdgeInsets.fromLTRB(16, 12, 16, 8),
@@ -5347,8 +5347,8 @@ class _MatchProfilePageState extends State<_MatchProfilePage> {
             style: GoYoType.heading),
       ),
       body: _loading
-          ? const Center(
-              child: CircularProgressIndicator(color: GoYo.verdigrisDeep))
+          ? Center(
+              child: CircularProgressIndicator(color: GoYo.accent))
           : _error != null
               ? Center(
                   child: Padding(
@@ -5524,7 +5524,7 @@ class _MatchProfilePageState extends State<_MatchProfilePage> {
                           mainAxisSize: MainAxisSize.min,
                           children: [
                             Icon(Icons.where_to_vote_rounded,
-                                size: 13, color: GoYo.verdigrisDeep),
+                                size: 13, color: GoYo.accent),
                             const SizedBox(width: 5),
                             Text(t,
                                 style: GoYoType.strongSmall),
@@ -5574,7 +5574,7 @@ class _MatchProfilePageState extends State<_MatchProfilePage> {
             padding: const EdgeInsets.symmetric(vertical: 6),
             child: Row(
               children: [
-                Icon(icon, size: 16, color: GoYo.verdigrisDeep),
+                Icon(icon, size: 16, color: GoYo.accent),
                 const SizedBox(width: 10),
                 Text(
                   "$label: ",

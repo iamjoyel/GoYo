@@ -170,7 +170,7 @@ class _AccountSettingsPageState extends State<AccountSettingsPage> {
               color: GoYo.verdigris.withValues(alpha: 0.13),
               borderRadius: BorderRadius.circular(GoYoRadius.chip),
             ),
-            child: Icon(icon, size: 19, color: GoYo.verdigrisDeep),
+            child: Icon(icon, size: 19, color: GoYo.accent),
           ),
           const SizedBox(width: 12),
           Expanded(
@@ -197,7 +197,7 @@ class _AccountSettingsPageState extends State<AccountSettingsPage> {
           Switch(
             value: value,
             onChanged: onChanged,
-            activeTrackColor: GoYo.verdigrisDeep,
+            activeTrackColor: GoYo.accent,
             activeThumbColor: Colors.white,
           ),
         ],
@@ -228,7 +228,7 @@ class _AccountSettingsPageState extends State<AccountSettingsPage> {
                 color: GoYo.verdigris.withValues(alpha: 0.13),
                 borderRadius: BorderRadius.circular(GoYoRadius.chip),
               ),
-              child: Icon(icon, size: 19, color: GoYo.verdigrisDeep),
+              child: Icon(icon, size: 19, color: GoYo.accent),
             ),
             const SizedBox(width: 12),
             Expanded(

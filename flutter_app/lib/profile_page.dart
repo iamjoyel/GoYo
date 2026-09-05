@@ -241,7 +241,7 @@ class _ProfilePageState extends State<ProfilePage> {
       child: SafeArea(
         bottom: false,
         child: RefreshIndicator(
-          color: GoYo.verdigrisDeep,
+          color: GoYo.accent,
           onRefresh: _loadUserData,
           child: ListView(
             physics: const AlwaysScrollableScrollPhysics(),
@@ -564,7 +564,7 @@ class _ProfilePageState extends State<ProfilePage> {
         ),
         child: Row(
           children: [
-            Icon(icon, size: 19, color: GoYo.verdigrisDeep),
+            Icon(icon, size: 19, color: GoYo.accent),
             const SizedBox(width: 9),
             Expanded(
               child: Column(
@@ -654,7 +654,7 @@ class _ProfilePageState extends State<ProfilePage> {
                 color: GoYo.verdigris.withValues(alpha: 0.13),
                 borderRadius: BorderRadius.circular(GoYoRadius.chip),
               ),
-              child: Icon(icon, size: 19, color: GoYo.verdigrisDeep),
+              child: Icon(icon, size: 19, color: GoYo.accent),
             ),
             const SizedBox(width: 12),
             Expanded(

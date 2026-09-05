@@ -153,6 +153,35 @@ void main() {
             '${offenders.join('\n')}');
   });
 
+  test('the accent is chosen by the ground, not by the call site', () {
+    // verdigris and verdigrisDeep are two WEIGHTS of one colour. Which one is
+    // right depends on what is behind it, which a call site is in no position
+    // to know -- and the evidence is unambiguous: of 405 uses, 8 picked
+    // correctly and the rest painted the light-ground weight onto dark
+    // surfaces at 3.2:1, so switches that were on looked off and outlined
+    // buttons disappeared.
+    //
+    // GoYo.accent resolves the weight from the theme. The raw constants are
+    // for a FILL you control -- a brand panel, a map pin, a glow -- where you
+    // already know the ground because you drew it.
+    final offenders = <String>[];
+
+    for (final file in dartFiles()) {
+      final lines = file.readAsLinesSync();
+      for (var i = 0; i < lines.length; i++) {
+        if (!lines[i].contains('GoYo.verdigrisDeep')) continue;
+        if (lines[i].contains('ignore: accent-fill')) continue;
+        offenders.add('${file.path}:${i + 1}');
+      }
+    }
+
+    expect(offenders, isEmpty,
+        reason: 'Use GoYo.accent. If this really is a fill whose ground you '
+            'control, append the comment  // ignore: accent-fill  and say '
+            'what the ground is.'
+            '\n${offenders.length} site(s):\n${offenders.take(25).join('\n')}');
+  });
+
   test('the scale itself has no duplicate steps', () {
     // Two names for one value is how a scale starts drifting: callers pick by
     // feel rather than by meaning, and the two then diverge.

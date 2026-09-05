@@ -692,8 +692,8 @@ class _ExplorePageState extends State<ExplorePage>
                         color: GoYo.verdigris.withValues(alpha: 0.15),
                         borderRadius: BorderRadius.circular(GoYoRadius.chip),
                       ),
-                      child: const Icon(Icons.add_location_alt_rounded,
-                          color: GoYo.verdigrisDeep, size: 21),
+                      child: Icon(Icons.add_location_alt_rounded,
+                          color: GoYo.accent, size: 21),
                     ),
                     const SizedBox(width: 12),
                     Expanded(
@@ -931,12 +931,12 @@ class _ExplorePageState extends State<ExplorePage>
                           : null,
                     ),
                     child: uploading
-                        ? const Center(
+                        ? Center(
                             child: SizedBox(
                                 width: 18,
                                 height: 18,
                                 child: CircularProgressIndicator(
-                                    strokeWidth: 2, color: GoYo.verdigrisDeep)))
+                                    strokeWidth: 2, color: GoYo.accent)))
                         : (imageUrl == null
                             ? Center(
                                 child: Row(
@@ -1413,7 +1413,7 @@ class _ExplorePageState extends State<ExplorePage>
                       radius: (_myAccuracyM ?? 30).clamp(15.0, 250.0),
                       useRadiusInMeter: true,
                       color: GoYo.verdigris.withValues(alpha: 0.16),
-                      borderColor: GoYo.verdigrisDeep.withValues(alpha: 0.45),
+                      borderColor: GoYo.accent.withValues(alpha: 0.45),
                       borderStrokeWidth: 1.5,
                     ),
                   ],
@@ -1537,7 +1537,7 @@ class _ExplorePageState extends State<ExplorePage>
                     ],
                   ),
                   child: RefreshIndicator(
-                    color: GoYo.verdigrisDeep,
+                    color: GoYo.accent,
                     onRefresh: () => _fetchPlaces(force: true),
                     child: ListView(
                       controller: scrollController,
@@ -1604,12 +1604,12 @@ class _ExplorePageState extends State<ExplorePage>
                                         borderRadius:
                                             BorderRadius.circular(GoYoRadius.card),
                                       ),
-                                      child: const Text(
+                                      child: Text(
                                         'Top rated',
                                         style: TextStyle(
                                           fontSize: 11,
                                           fontWeight: FontWeight.w800,
-                                          color: GoYo.verdigrisDeep,
+                                          color: GoYo.accent,
                                         ),
                                       ),
                                     ),
@@ -1672,7 +1672,7 @@ class _ExplorePageState extends State<ExplorePage>
                                   child: Text(
                                     'Show more '
                                     '(${displayPlaces.length - _listVisible} left)',
-                                    style: GoYoType.strongSmall.copyWith(color: GoYo.verdigrisDeep),
+                                    style: GoYoType.strongSmall.copyWith(color: GoYo.accent),
                                   ),
                                 ),
                               ),
@@ -1746,7 +1746,7 @@ class _ExplorePageState extends State<ExplorePage>
                           setSheet(() {});
                         },
                         child: Text('Clear all',
-                            style: GoYoType.strongSmall.copyWith(color: GoYo.verdigrisDeep)),
+                            style: GoYoType.strongSmall.copyWith(color: GoYo.accent)),
                       ),
                   ],
                 ),
@@ -1796,8 +1796,8 @@ class _ExplorePageState extends State<ExplorePage>
                             ),
                           ),
                           if (_minRating == opt)
-                            const Icon(Icons.check_circle_rounded,
-                                size: 20, color: GoYo.verdigrisDeep),
+                            Icon(Icons.check_circle_rounded,
+                                size: 20, color: GoYo.accent),
                         ],
                       ),
                     ),
@@ -1833,7 +1833,7 @@ class _ExplorePageState extends State<ExplorePage>
                               borderRadius: BorderRadius.circular(GoYoRadius.control),
                               border: Border.all(
                                 color: _costFilter == value
-                                    ? GoYo.verdigrisDeep
+                                    ? GoYo.accent
                                     : GoYo.line,
                                 width: _costFilter == value ? 1.4 : 1,
                               ),
@@ -1843,7 +1843,7 @@ class _ExplorePageState extends State<ExplorePage>
                                 Icon(icon,
                                     size: 19,
                                     color: _costFilter == value
-                                        ? GoYo.verdigrisDeep
+                                        ? GoYo.accent
                                         : GoYo.textMuted),
                                 const SizedBox(height: 3),
                                 Text(
@@ -1852,7 +1852,7 @@ class _ExplorePageState extends State<ExplorePage>
                                     fontSize: 11.5,
                                     fontWeight: FontWeight.w800,
                                     color: _costFilter == value
-                                        ? GoYo.verdigrisDeep
+                                        ? GoYo.accent
                                         : GoYo.ink,
                                   ),
                                 ),
@@ -1890,7 +1890,7 @@ class _ExplorePageState extends State<ExplorePage>
       padding: const EdgeInsets.symmetric(horizontal: 16),
       child: Row(
         children: [
-          const Icon(Icons.search_rounded, color: GoYo.verdigrisDeep, size: 22),
+          Icon(Icons.search_rounded, color: GoYo.accent, size: 22),
           const SizedBox(width: 10),
           Expanded(
             child: TextField(
@@ -1940,12 +1940,12 @@ class _ExplorePageState extends State<ExplorePage>
                     Icon(Icons.tune_rounded,
                         size: 20,
                         color:
-                            filterActive ? GoYo.verdigrisDeep : GoYo.textMuted),
+                            filterActive ? GoYo.accent : GoYo.textMuted),
                     if (labelParts.isNotEmpty) ...[
                       const SizedBox(width: 4),
                       Text(
                         labelParts.join(' · '),
-                        style: GoYoType.strongSmall.copyWith(color: GoYo.verdigrisDeep),
+                        style: GoYoType.strongSmall.copyWith(color: GoYo.accent),
                       ),
                     ],
                   ],
@@ -1955,11 +1955,11 @@ class _ExplorePageState extends State<ExplorePage>
           }),
           const SizedBox(width: 6),
           if (_nearbyLoading)
-            const SizedBox(
+            SizedBox(
               width: 18,
               height: 18,
               child:
-                  CircularProgressIndicator(strokeWidth: 2, color: GoYo.verdigrisDeep),
+                  CircularProgressIndicator(strokeWidth: 2, color: GoYo.accent),
             )
           else if (_searchQuery.isNotEmpty || _nearbyActive)
             GestureDetector(
@@ -2071,11 +2071,11 @@ class _ExplorePageState extends State<ExplorePage>
                       width: 18,
                       height: 18,
                       child: CircularProgressIndicator(
-                          strokeWidth: 2.2, color: GoYo.verdigrisDeep),
+                          strokeWidth: 2.2, color: GoYo.accent),
                     ),
                   )
                 : Icon(icon,
-                    color: active ? GoYo.verdigrisDeep : GoYo.ink, size: 21),
+                    color: active ? GoYo.accent : GoYo.ink, size: 21),
           ),
         ),
       ),
@@ -2280,7 +2280,7 @@ class _MyLocationPuck extends StatelessWidget {
         height: 46,
         decoration: BoxDecoration(
           shape: BoxShape.circle,
-          color: GoYo.verdigrisDeep,
+          color: GoYo.accent,
           // White collar lifts the puck off busy map tiles.
           border: Border.all(color: Colors.white, width: 3),
           boxShadow: [
@@ -2309,7 +2309,7 @@ class _MyLocationPuck extends StatelessWidget {
   }
 
   Widget _fallback() => Container(
-        color: GoYo.verdigrisDeep,
+        color: GoYo.accent,
         child: const Icon(Icons.person_rounded, color: Colors.white, size: 24),
       );
 }
@@ -2334,7 +2334,7 @@ class _MapPin extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
-    final color = pending ? GoYo.brass : (saved ? GoYo.verdigrisDeep : GoYo.abyss);
+    final color = pending ? GoYo.brass : (saved ? GoYo.accent : GoYo.abyss);
 
     Widget head;
     if (saved) {

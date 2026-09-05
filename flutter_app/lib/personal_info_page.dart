@@ -1030,7 +1030,7 @@ class _PersonalInfoPageState extends State<PersonalInfoPage> {
                     : 'Next change available ${_usernameNextChange ?? 'in ~30 days'}',
                 style: TextStyle(
                   fontSize: 11.5,
-                  color: _canChangeUsername ? GoYo.verdigrisDeep : GoYo.textMuted,
+                  color: _canChangeUsername ? GoYo.accent : GoYo.textMuted,
                 ),
               ),
             ],

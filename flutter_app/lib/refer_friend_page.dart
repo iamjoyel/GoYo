@@ -104,10 +104,10 @@ class _ReferFriendPageState extends State<ReferFriendPage> {
             ),
             const SizedBox(height: 24),
             if (_loading)
-              const Padding(
+              Padding(
                 padding: EdgeInsets.all(40),
                 child: Center(
-                    child: CircularProgressIndicator(color: GoYo.verdigrisDeep)),
+                    child: CircularProgressIndicator(color: GoYo.accent)),
               )
             else if (_code.isEmpty)
               Container(
@@ -132,7 +132,7 @@ class _ReferFriendPageState extends State<ReferFriendPage> {
                     end: Alignment.bottomRight,
                     colors: [
                       GoYo.verdigris.withValues(alpha: 0.22),
-                      GoYo.verdigrisDeep.withValues(alpha: 0.10),
+                      GoYo.accent.withValues(alpha: 0.10),
                     ],
                   ),
                   borderRadius: BorderRadius.circular(GoYoRadius.card),
@@ -140,8 +140,8 @@ class _ReferFriendPageState extends State<ReferFriendPage> {
                 ),
                 child: Column(
                   children: [
-                    const Icon(Icons.card_giftcard_rounded,
-                        size: 40, color: GoYo.verdigrisDeep),
+                    Icon(Icons.card_giftcard_rounded,
+                        size: 40, color: GoYo.accent),
                     const SizedBox(height: 10),
                     Text(
                       'Invite friends, earn rewards',
@@ -183,7 +183,7 @@ class _ReferFriendPageState extends State<ReferFriendPage> {
                         Expanded(
                           child: Text(
                             _code,
-                            style: GoYoType.display.copyWith(color: GoYo.verdigrisDeep),
+                            style: GoYoType.display.copyWith(color: GoYo.accent),
                           ),
                         ),
                         FilledButton.icon(
@@ -247,7 +247,7 @@ class _ReferFriendPageState extends State<ReferFriendPage> {
                     Row(
                       children: [
                         Icon(Icons.people_alt_rounded,
-                            size: 18, color: GoYo.verdigrisDeep),
+                            size: 18, color: GoYo.accent),
                         const SizedBox(width: 8),
                         Text(
                           _friendsJoined == 0
@@ -299,7 +299,7 @@ class _ReferFriendPageState extends State<ReferFriendPage> {
               style: TextStyle(
                   fontSize: 13,
                   fontWeight: FontWeight.w800,
-                  color: GoYo.verdigrisDeep),
+                  color: GoYo.accent),
             ),
           ),
           const SizedBox(width: 10),
@@ -341,7 +341,7 @@ class _ReferFriendPageState extends State<ReferFriendPage> {
                   style: TextStyle(
                       fontSize: 11,
                       fontWeight: FontWeight.w900,
-                      color: GoYo.verdigrisDeep)),
+                      color: GoYo.accent)),
             ),
           ),
           const SizedBox(width: 10),

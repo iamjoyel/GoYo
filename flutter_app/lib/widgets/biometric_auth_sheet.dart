@@ -313,7 +313,7 @@ class _BiometricAuthSheetState extends State<BiometricAuthSheet>
               child: Text(
                 'Try again',
                 style: TextStyle(
-                    color: GoYo.verdigrisDeep,
+                    color: GoYo.accent,
                     fontSize: 16,
                     fontWeight: FontWeight.bold),
               ),

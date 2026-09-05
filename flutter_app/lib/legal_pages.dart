@@ -149,7 +149,7 @@ class LegalDocumentPage extends StatelessWidget {
                       style: TextStyle(
                         fontSize: 11.5,
                         fontWeight: FontWeight.w700,
-                        color: GoYo.verdigrisDeep,
+                        color: GoYo.accent,
                       ),
                     ),
                   ),
@@ -249,7 +249,7 @@ class LegalDocumentPage extends StatelessWidget {
                           width: 5,
                           height: 5,
                           decoration: BoxDecoration(
-                            color: GoYo.verdigrisDeep,
+                            color: GoYo.accent,
                             shape: BoxShape.circle,
                           ),
                         ),

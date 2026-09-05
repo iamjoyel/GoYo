@@ -352,7 +352,7 @@ class _MessageBubbleState extends State<MessageBubble>
               opacity: (_dragX.abs() / _replyThreshold).clamp(0.0, 1.0),
               child: Icon(Icons.reply_rounded,
                   size: 18,
-                  color: _passedThreshold ? GoYo.verdigrisDeep : GoYo.textMuted),
+                  color: _passedThreshold ? GoYo.accent : GoYo.textMuted),
             ),
           ),
           Align(

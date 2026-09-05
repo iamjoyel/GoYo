@@ -263,10 +263,10 @@ class _HelpPageState extends State<HelpPage> {
           ),
           const SizedBox(height: 10),
           if (_loading)
-            const Padding(
+            Padding(
               padding: EdgeInsets.all(20),
               child: Center(
-                  child: CircularProgressIndicator(color: GoYo.verdigrisDeep)),
+                  child: CircularProgressIndicator(color: GoYo.accent)),
             )
           else ...[
             if (_messages.isEmpty && _email.isNotEmpty)
@@ -328,7 +328,7 @@ class _HelpPageState extends State<HelpPage> {
                     style: TextStyle(
                         fontSize: 11,
                         fontWeight: FontWeight.w800,
-                        color: GoYo.verdigrisDeep)),
+                        color: GoYo.accent)),
               ),
             Text(m.text,
                 style: TextStyle(

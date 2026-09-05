@@ -728,7 +728,7 @@ class _ItineraryMapPageState extends State<ItineraryMapPage> {
     return Expanded(
       child: Column(
         children: [
-          Icon(icon, size: 18, color: color ?? GoYo.verdigrisDeep),
+          Icon(icon, size: 18, color: color ?? GoYo.accent),
           const SizedBox(height: 3),
           Text(
             text,

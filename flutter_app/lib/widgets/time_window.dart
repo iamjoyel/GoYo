@@ -93,8 +93,8 @@ Future<TimeOfDay?> pickGoYoTime(BuildContext context, TimeOfDay initial) {
                 onPrimary: GoYo.abyss,
                 surface: GoYo.card,
               )
-            : const ColorScheme.light(
-                primary: GoYo.verdigrisDeep,
+            : ColorScheme.light(
+                primary: GoYo.accent,
                 onPrimary: Colors.white,
                 onSurface: GoYo.abyss,
               ),

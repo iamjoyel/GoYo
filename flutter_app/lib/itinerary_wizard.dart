@@ -811,7 +811,7 @@ class _ItineraryWizardPageState extends State<ItineraryWizardPage> {
                             borderRadius: BorderRadius.circular(GoYoRadius.chip),
                           ),
                           child: Icon(rows[i].$1,
-                              size: 18, color: GoYo.verdigrisDeep),
+                              size: 18, color: GoYo.accent),
                         ),
                         const SizedBox(width: 12),
                         Expanded(
@@ -833,7 +833,7 @@ class _ItineraryWizardPageState extends State<ItineraryWizardPage> {
                           ),
                         ),
                         Icon(Icons.edit_rounded,
-                            size: 16, color: GoYo.verdigrisDeep),
+                            size: 16, color: GoYo.accent),
                       ],
                     ),
                   ),
@@ -912,7 +912,7 @@ class _ItineraryWizardPageState extends State<ItineraryWizardPage> {
         child: Row(
           children: [
             Icon(icon,
-                size: 22, color: selected ? GoYo.verdigris : GoYo.verdigrisDeep),
+                size: 22, color: selected ? GoYo.verdigris : GoYo.accent),
             const SizedBox(width: 12),
             Expanded(
               child: Column(
@@ -1100,13 +1100,13 @@ class _ItineraryWizardPageState extends State<ItineraryWizardPage> {
           style: TextStyle(fontSize: 13.5, color: GoYo.ink),
           decoration: _dec('e.g. Edinburgh, Glasgow…').copyWith(
             suffixIcon: _areaSearching
-                ? const Padding(
+                ? Padding(
                     padding: EdgeInsets.all(15),
                     child: SizedBox(
                       width: 16,
                       height: 16,
                       child: CircularProgressIndicator(
-                          strokeWidth: 2, color: GoYo.verdigrisDeep),
+                          strokeWidth: 2, color: GoYo.accent),
                     ),
                   )
                 : null,
@@ -1146,7 +1146,7 @@ class _ItineraryWizardPageState extends State<ItineraryWizardPage> {
       child: Row(
         children: [
           Icon(empty ? Icons.warning_amber_rounded : Icons.check_circle_rounded,
-              size: 18, color: empty ? GoYo.brass : GoYo.verdigrisDeep),
+              size: 18, color: empty ? GoYo.brass : GoYo.accent),
           const SizedBox(width: 10),
           Expanded(
             child: Column(
@@ -1169,7 +1169,7 @@ class _ItineraryWizardPageState extends State<ItineraryWizardPage> {
                     style: TextStyle(
                         fontSize: 11.5,
                         fontWeight: FontWeight.w600,
-                        color: empty ? GoYo.brass : GoYo.verdigrisDeep),
+                        color: empty ? GoYo.brass : GoYo.accent),
                   ),
               ],
             ),
@@ -1194,12 +1194,12 @@ class _ItineraryWizardPageState extends State<ItineraryWizardPage> {
           color: selected ? GoYo.verdigris.withValues(alpha: 0.1) : GoYo.card,
           borderRadius: BorderRadius.circular(GoYoRadius.control),
           border: Border.all(
-              color: selected ? GoYo.verdigrisDeep : GoYo.line,
+              color: selected ? GoYo.accent : GoYo.line,
               width: selected ? 1.5 : 1),
         ),
         child: Row(
           children: [
-            Icon(Icons.location_city_rounded, size: 20, color: GoYo.verdigrisDeep),
+            Icon(Icons.location_city_rounded, size: 20, color: GoYo.accent),
             const SizedBox(width: 10),
             Expanded(
               child: Text(name,
@@ -1234,7 +1234,7 @@ class _ItineraryWizardPageState extends State<ItineraryWizardPage> {
                     style: TextStyle(
                         fontSize: 11,
                         fontWeight: FontWeight.w800,
-                        color: empty ? GoYo.brass : GoYo.verdigrisDeep),
+                        color: empty ? GoYo.brass : GoYo.accent),
                   ),
                 ],
               ),
@@ -1335,7 +1335,7 @@ class _ItineraryWizardPageState extends State<ItineraryWizardPage> {
         crossAxisAlignment: CrossAxisAlignment.start,
         children: [
           Text('Day ${i + 1}',
-              style: GoYoType.strongSmall.copyWith(color: GoYo.verdigrisDeep)),
+              style: GoYoType.strongSmall.copyWith(color: GoYo.accent)),
           const SizedBox(height: 8),
           _dayLocRow(i, isStart: true),
           const SizedBox(height: 6),
@@ -1351,7 +1351,7 @@ class _ItineraryWizardPageState extends State<ItineraryWizardPage> {
     return Row(
       children: [
         Icon(isStart ? Icons.trip_origin_rounded : Icons.flag_rounded,
-            size: 15, color: isStart ? GoYo.verdigrisDeep : GoYo.brass),
+            size: 15, color: isStart ? GoYo.accent : GoYo.brass),
         const SizedBox(width: 8),
         SizedBox(
           width: 36,
@@ -1377,7 +1377,7 @@ class _ItineraryWizardPageState extends State<ItineraryWizardPage> {
           child: Padding(
             padding: const EdgeInsets.symmetric(horizontal: 4, vertical: 2),
             child:
-                Icon(Icons.edit_rounded, size: 16, color: GoYo.verdigrisDeep),
+                Icon(Icons.edit_rounded, size: 16, color: GoYo.accent),
           ),
         ),
       ],
@@ -1494,7 +1494,7 @@ class _ItineraryWizardPageState extends State<ItineraryWizardPage> {
         ),
         child: Row(
           children: [
-            Icon(icon, size: 16, color: GoYo.verdigrisDeep),
+            Icon(icon, size: 16, color: GoYo.accent),
             const SizedBox(width: 8),
             Expanded(
               child: Text(name.isEmpty ? 'Not set' : name,
@@ -1563,8 +1563,8 @@ class _ItineraryWizardPageState extends State<ItineraryWizardPage> {
             ),
             child: Row(
               children: [
-                const Icon(Icons.calendar_month_rounded,
-                    size: 20, color: GoYo.verdigrisDeep),
+                Icon(Icons.calendar_month_rounded,
+                    size: 20, color: GoYo.accent),
                 const SizedBox(width: 12),
                 Expanded(
                   child: Text(
@@ -1590,7 +1590,7 @@ class _ItineraryWizardPageState extends State<ItineraryWizardPage> {
           Text(
             '$_numDays day trip',
             style: TextStyle(
-                fontSize: 12, fontWeight: FontWeight.w700, color: GoYo.verdigrisDeep),
+                fontSize: 12, fontWeight: FontWeight.w700, color: GoYo.accent),
           ),
           const SizedBox(height: 18),
           Row(
@@ -1609,7 +1609,7 @@ class _ItineraryWizardPageState extends State<ItineraryWizardPage> {
                       style: TextStyle(
                           fontSize: 12,
                           fontWeight: FontWeight.w800,
-                          color: GoYo.verdigrisDeep)),
+                          color: GoYo.accent)),
                 ),
             ],
           ),
@@ -1628,7 +1628,7 @@ class _ItineraryWizardPageState extends State<ItineraryWizardPage> {
                   SizedBox(
                     width: 52,
                     child: Text('Day ${i + 1}',
-                        style: GoYoType.strongSmall.copyWith(color: GoYo.verdigrisDeep)),
+                        style: GoYoType.strongSmall.copyWith(color: GoYo.accent)),
                   ),
                   Expanded(child: _dayTimeChip(i, isStart: true)),
                   Padding(
@@ -2130,7 +2130,7 @@ class _ItineraryWizardPageState extends State<ItineraryWizardPage> {
                   style: TextStyle(
                       fontSize: 12.5,
                       fontWeight: FontWeight.w700,
-                      color: GoYo.verdigrisDeep),
+                      color: GoYo.accent),
                 ),
               ),
             ],

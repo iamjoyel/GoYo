@@ -360,7 +360,7 @@ class _OfflineMapsPageState extends State<OfflineMapsPage> {
                         ),
                         child: Row(
                           children: [
-                            Icon(Icons.map_rounded, color: GoYo.verdigrisDeep),
+                            Icon(Icons.map_rounded, color: GoYo.accent),
                             const SizedBox(width: 12),
                             Expanded(
                               child: Column(

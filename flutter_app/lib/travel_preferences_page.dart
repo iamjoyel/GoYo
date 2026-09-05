@@ -250,7 +250,7 @@ class _TravelPreferencesPageState extends State<TravelPreferencesPage> {
         children: [
           Row(
             children: [
-              Icon(icon, size: 17, color: GoYo.verdigrisDeep),
+              Icon(icon, size: 17, color: GoYo.accent),
               const SizedBox(width: 8),
               Text(
                 title,

@@ -59,7 +59,7 @@ class _NearbyBroadcastPageState extends State<NearbyBroadcastPage> {
             color: GoYo.verdigris.withValues(alpha: 0.08),
             child: Row(
               children: [
-                Icon(Icons.campaign_rounded, size: 18, color: GoYo.verdigrisDeep),
+                Icon(Icons.campaign_rounded, size: 18, color: GoYo.accent),
                 const SizedBox(width: 8),
                 Expanded(
                   child: Text(
@@ -137,7 +137,7 @@ class _NearbyBroadcastPageState extends State<NearbyBroadcastPage> {
                                       style: TextStyle(
                                           fontSize: 11.5,
                                           fontWeight: FontWeight.w800,
-                                          color: GoYo.verdigrisDeep)),
+                                          color: GoYo.accent)),
                                 ),
                               Text(m.text,
                                   style: TextStyle(

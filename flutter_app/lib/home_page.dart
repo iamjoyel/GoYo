@@ -360,8 +360,8 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
     if (isLoading) {
       return Container(
         color: GoYo.bg,
-        child: const Center(
-          child: CircularProgressIndicator(color: GoYo.verdigrisDeep),
+        child: Center(
+          child: CircularProgressIndicator(color: GoYo.accent),
         ),
       );
     }
@@ -415,7 +415,7 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
       color: GoYo.bg,
       child: SafeArea(
         child: RefreshIndicator(
-          color: GoYo.verdigrisDeep,
+          color: GoYo.accent,
           onRefresh: fetchData,
           child: SingleChildScrollView(
             physics: const AlwaysScrollableScrollPhysics(),
@@ -542,7 +542,7 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
                       ? Icons.notifications_rounded
                       : Icons.notifications_none_rounded,
                   size: 22,
-                  color: _notifCount > 0 ? GoYo.verdigrisDeep : GoYo.ink,
+                  color: _notifCount > 0 ? GoYo.accent : GoYo.ink,
                 ),
                 if (_notifCount > 0)
                   Positioned(
@@ -588,14 +588,14 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
             : <String, dynamic>{};
         return (
           Icons.people_rounded,
-          GoYo.verdigrisDeep,
+          GoYo.accent,
           'New connection',
           'You and ${other['first_name'] ?? 'a traveller'} are now connected — say hi!',
         );
       case 'message':
         return (
           Icons.chat_bubble_rounded,
-          GoYo.verdigrisDeep,
+          GoYo.accent,
           'New message',
           payload['text']?.toString() ?? 'You have a new message.',
         );
@@ -740,7 +740,7 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
               Row(
                 children: [
                   Icon(Icons.notifications_rounded,
-                      size: 20, color: GoYo.verdigrisDeep),
+                      size: 20, color: GoYo.accent),
                   const SizedBox(width: 8),
                   Text('Notifications',
                       style: GoYoType.heading),
@@ -756,7 +756,7 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
                         await _clearAllNotifications();
                       },
                       child: Text('Clear all',
-                          style: GoYoType.strongSmall.copyWith(color: GoYo.verdigrisDeep)),
+                          style: GoYoType.strongSmall.copyWith(color: GoYo.accent)),
                     ),
                 ],
               ),
@@ -817,7 +817,7 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
                             crossAxisAlignment: CrossAxisAlignment.start,
                             children: [
                               Icon(Icons.system_update_rounded,
-                                  size: 20, color: GoYo.verdigrisDeep),
+                                  size: 20, color: GoYo.accent),
                               const SizedBox(width: 10),
                               Expanded(
                                 child: Column(
@@ -962,7 +962,7 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
         ),
         child: Row(
           children: [
-            Icon(Icons.search_rounded, color: GoYo.verdigrisDeep, size: 22),
+            Icon(Icons.search_rounded, color: GoYo.accent, size: 22),
             SizedBox(width: 12),
             Expanded(
               child: Text(
@@ -1166,7 +1166,7 @@ class _CategoryChips extends StatelessWidget {
               ),
               child: Row(
                 children: [
-                  Icon(icon, size: 17, color: GoYo.verdigrisDeep),
+                  Icon(icon, size: 17, color: GoYo.accent),
                   const SizedBox(width: 7),
                   Text(
                     cat,
@@ -1301,7 +1301,7 @@ class _HighlightsCarouselState extends State<_HighlightsCarousel> {
               width: active ? 20 : 7,
               height: 7,
               decoration: BoxDecoration(
-                color: active ? GoYo.verdigrisDeep : GoYo.line,
+                color: active ? GoYo.accent : GoYo.line,
                 borderRadius: BorderRadius.circular(4),
               ),
             );
@@ -1389,8 +1389,8 @@ class _UpcomingTripCard extends StatelessWidget {
                     color: GoYo.verdigris.withValues(alpha: 0.15),
                     borderRadius: BorderRadius.circular(GoYoRadius.control),
                   ),
-                  child: const Icon(Icons.route_rounded,
-                      color: GoYo.verdigrisDeep, size: 23),
+                  child: Icon(Icons.route_rounded,
+                      color: GoYo.accent, size: 23),
                 ),
                 const SizedBox(width: 12),
                 Expanded(
@@ -1437,7 +1437,7 @@ class _UpcomingTripCard extends StatelessWidget {
                       // tint, so this is the weight that can be.
                       color: (started || startsToday)
                           ? GoYo.brassInk
-                          : GoYo.verdigrisDeep,
+                          : GoYo.accent,
                     ),
                   ),
                 ),
@@ -1466,7 +1466,7 @@ class _UpcomingTripCard extends StatelessWidget {
                   ),
                   child: Text(
                     'View itinerary',
-                    style: GoYoType.strongSmall,
+                    style: GoYoType.strongSmall.inheritsColour,
                   ),
                 ),
               ],
@@ -1506,8 +1506,8 @@ class _PlanTripCard extends StatelessWidget {
                 color: GoYo.verdigris.withValues(alpha: 0.15),
                 borderRadius: BorderRadius.circular(GoYoRadius.control),
               ),
-              child: const Icon(Icons.add_location_alt_rounded,
-                  color: GoYo.verdigrisDeep, size: 23),
+              child: Icon(Icons.add_location_alt_rounded,
+                  color: GoYo.accent, size: 23),
             ),
             const SizedBox(width: 12),
             Expanded(
@@ -1536,7 +1536,7 @@ class _PlanTripCard extends StatelessWidget {
               ),
               child: Text(
                 'Plan a trip',
-                style: GoYoType.strongSmall,
+                style: GoYoType.strongSmall.inheritsColour,
               ),
             ),
           ],
@@ -1705,7 +1705,7 @@ class _DestinationCard extends StatelessWidget {
                     price,
                     maxLines: 1,
                     overflow: TextOverflow.ellipsis,
-                    style: GoYoType.strongSmall.copyWith(color: GoYo.verdigrisDeep),
+                    style: GoYoType.strongSmall.copyWith(color: GoYo.accent),
                   ),
                   const SizedBox(height: 10),
                   SizedBox(

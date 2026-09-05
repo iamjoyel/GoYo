@@ -90,10 +90,10 @@ class _NotificationSettingsPageState extends State<NotificationSettingsPage> {
             ),
             const SizedBox(height: 20),
             if (_loading)
-              const Center(
+              Center(
                 child: Padding(
                   padding: EdgeInsets.all(30),
-                  child: CircularProgressIndicator(color: GoYo.verdigrisDeep),
+                  child: CircularProgressIndicator(color: GoYo.accent),
                 ),
               )
             else
@@ -159,7 +159,7 @@ class _NotificationSettingsPageState extends State<NotificationSettingsPage> {
               color: GoYo.verdigris.withValues(alpha: 0.13),
               borderRadius: BorderRadius.circular(GoYoRadius.chip),
             ),
-            child: Icon(icon, size: 19, color: GoYo.verdigrisDeep),
+            child: Icon(icon, size: 19, color: GoYo.accent),
           ),
           const SizedBox(width: 12),
           Expanded(
@@ -186,7 +186,7 @@ class _NotificationSettingsPageState extends State<NotificationSettingsPage> {
           Switch(
             value: _prefs[key] ?? true,
             onChanged: (v) => _toggle(key, v),
-            activeTrackColor: GoYo.verdigrisDeep,
+            activeTrackColor: GoYo.accent,
             activeThumbColor: Colors.white,
           ),
         ],

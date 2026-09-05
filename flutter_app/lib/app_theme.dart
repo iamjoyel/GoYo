@@ -109,6 +109,18 @@ class GoYo {
   /// pick with `GoYo.dark ? verdigris : verdigrisDeep`.
   static const Color verdigrisDeep = Color(0xFF1F6F69);
 
+  /// **The accent to use for anything drawn ON a page or card** — an icon, a
+  /// label, a border, a spinner, a selected state.
+  ///
+  /// [verdigris] and [verdigrisDeep] are two WEIGHTS of one colour, not two
+  /// colours, and picking between them is a function of the ground rather
+  /// than a choice a call site should be making. Leaving that to call sites
+  /// produced exactly what you would expect: of 405 uses, 8 picked correctly
+  /// and the rest painted the light-ground weight onto dark surfaces at
+  /// 3.2:1. Reach for this, and reach for the raw constants only when the
+  /// ground is a FILL you control — a brand panel, a map pin, a glow.
+  static Color get accent => dark ? verdigris : verdigrisDeep;
+
   /// The metallic. Decorative weight — for fills, rules and glows, never for
   /// small text on a light ground, where it only reaches 2.9:1. Use
   /// [brassInk] when it has to be read.
@@ -338,6 +350,27 @@ abstract final class GoYoType {
   static TextStyle get label => TextStyle(
         fontSize: 11, height: 1.2, letterSpacing: 0.7,
         fontWeight: FontWeight.w700, color: GoYo.textMuted,
+      );
+}
+
+/// The type scale, with the colour left off.
+///
+/// Every [GoYoType] step carries a colour, and applying one to a button label
+/// overrides the button's own `foregroundColor` — which is how eight labels
+/// ended up painted in `GoYo.ink` regardless of what they sat on. In light
+/// mode that made them the exact colour of their own fill: 1.0:1, invisible.
+///
+/// A `TextStyle` with no colour means "inherit", and that is what a button
+/// label wants: the button already states its foreground for the enabled AND
+/// disabled states, and restating the enabled one at the label would quietly
+/// break the disabled one.
+extension GoYoTypeInherit on TextStyle {
+  TextStyle get inheritsColour => TextStyle(
+        fontSize: fontSize,
+        height: height,
+        letterSpacing: letterSpacing,
+        fontWeight: fontWeight,
+        fontFamily: fontFamily,
       );
 }
 

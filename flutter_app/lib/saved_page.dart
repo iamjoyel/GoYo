@@ -697,8 +697,8 @@ class _SavedPageState extends State<SavedPage> {
                   padding: const EdgeInsets.symmetric(horizontal: 12),
                   child: Row(
                     children: [
-                      const Icon(Icons.travel_explore_rounded,
-                          size: 18, color: GoYo.verdigrisDeep),
+                      Icon(Icons.travel_explore_rounded,
+                          size: 18, color: GoYo.accent),
                       const SizedBox(width: 8),
                       Expanded(
                         child: TextField(
@@ -732,8 +732,8 @@ class _SavedPageState extends State<SavedPage> {
                     ),
                     child: Row(
                       children: [
-                        const Icon(Icons.calendar_month_rounded,
-                            size: 16, color: GoYo.verdigrisDeep),
+                        Icon(Icons.calendar_month_rounded,
+                            size: 16, color: GoYo.accent),
                         const SizedBox(width: 8),
                         Text(
                           _startDate != null && _endDate != null
@@ -807,7 +807,7 @@ class _SavedPageState extends State<SavedPage> {
                       padding: const EdgeInsets.symmetric(vertical: 13),
                     ),
                     label: Text('Build my trip in one tap',
-                        style: GoYoType.strong),
+                        style: GoYoType.strong.inheritsColour),
                   ),
                 ),
               ],
@@ -840,7 +840,7 @@ class _SavedPageState extends State<SavedPage> {
                 Row(
                   children: [
                     Icon(Icons.bookmark_rounded,
-                        size: 20, color: GoYo.verdigrisDeep),
+                        size: 20, color: GoYo.accent),
                     const SizedBox(width: 8),
                     Text('Saved itineraries',
                         style: GoYoType.heading),
@@ -856,7 +856,7 @@ class _SavedPageState extends State<SavedPage> {
                           style: TextStyle(
                               fontSize: 10.5,
                               fontWeight: FontWeight.w800,
-                              color: GoYo.verdigrisDeep)),
+                              color: GoYo.accent)),
                     ),
                     const Spacer(),
                     if (records.isNotEmpty)
@@ -932,10 +932,10 @@ class _SavedPageState extends State<SavedPage> {
                                     borderRadius:
                                         BorderRadius.circular(GoYoRadius.chip),
                                   ),
-                                  child: const Icon(
+                                  child: Icon(
                                       Icons.offline_pin_rounded,
                                       size: 20,
-                                      color: GoYo.verdigrisDeep),
+                                      color: GoYo.accent),
                                 ),
                                 const SizedBox(width: 12),
                                 Expanded(
@@ -1055,7 +1055,7 @@ class _SavedPageState extends State<SavedPage> {
         child: Row(
           mainAxisAlignment: MainAxisAlignment.center,
           children: [
-            Icon(icon, size: 16, color: GoYo.verdigrisDeep),
+            Icon(icon, size: 16, color: GoYo.accent),
             const SizedBox(width: 7),
             Text(label,
                 style: GoYoType.strongSmall),
@@ -1091,7 +1091,7 @@ class _SavedPageState extends State<SavedPage> {
         ),
         child: Row(
           children: [
-            const Icon(Icons.schedule_rounded, size: 16, color: GoYo.verdigrisDeep),
+            Icon(Icons.schedule_rounded, size: 16, color: GoYo.accent),
             const SizedBox(width: 8),
             Expanded(
               child: Column(
@@ -1130,12 +1130,12 @@ class _SavedPageState extends State<SavedPage> {
               : GoYo.card,
           borderRadius: BorderRadius.circular(GoYoRadius.chip),
           border:
-              Border.all(color: highlighted ? GoYo.verdigrisDeep : GoYo.line),
+              Border.all(color: highlighted ? GoYo.accent : GoYo.line),
         ),
         child: Row(
           mainAxisSize: MainAxisSize.min,
           children: [
-            Icon(icon, size: 15, color: GoYo.verdigrisDeep),
+            Icon(icon, size: 15, color: GoYo.accent),
             // An empty label makes this icon-only. A fourth action in this
             // row left the title no room and "Your trip" ellipsised to
             // "Your...", so Notes carries its meaning in the icon alone.
@@ -1273,7 +1273,7 @@ class _SavedPageState extends State<SavedPage> {
                   Row(
                     children: [
                       Icon(Icons.history_rounded,
-                          size: 20, color: GoYo.verdigrisDeep),
+                          size: 20, color: GoYo.accent),
                       const SizedBox(width: 8),
                       Text(
                         'Itinerary history',
@@ -1369,8 +1369,8 @@ class _SavedPageState extends State<SavedPage> {
                                       borderRadius:
                                           BorderRadius.circular(GoYoRadius.chip),
                                     ),
-                                    child: const Icon(Icons.route_rounded,
-                                        size: 20, color: GoYo.verdigrisDeep),
+                                    child: Icon(Icons.route_rounded,
+                                        size: 20, color: GoYo.accent),
                                   ),
                                   const SizedBox(width: 12),
                                   Expanded(
@@ -1615,8 +1615,8 @@ class _SavedPageState extends State<SavedPage> {
 
   Widget _buildSavedGrid() {
     if (_isLoading) {
-      return const Center(
-          child: CircularProgressIndicator(color: GoYo.verdigrisDeep));
+      return Center(
+          child: CircularProgressIndicator(color: GoYo.accent));
     }
     if (_savedPlaces.isEmpty) {
       return Center(
@@ -1630,8 +1630,8 @@ class _SavedPageState extends State<SavedPage> {
                 color: GoYo.verdigris.withValues(alpha: 0.13),
                 shape: BoxShape.circle,
               ),
-              child: const Icon(Icons.bookmark_border_rounded,
-                  size: 38, color: GoYo.verdigrisDeep),
+              child: Icon(Icons.bookmark_border_rounded,
+                  size: 38, color: GoYo.accent),
             ),
             const SizedBox(height: 18),
             Text(
@@ -1657,7 +1657,7 @@ class _SavedPageState extends State<SavedPage> {
               ),
               icon: const Icon(Icons.explore_rounded, size: 18),
               label: Text('Browse the map',
-                  style: GoYoType.strong),
+                  style: GoYoType.strong.inheritsColour),
             ),
           ],
         ),
@@ -1828,7 +1828,7 @@ class _SavedPageState extends State<SavedPage> {
                         ),
                         icon: const Icon(Icons.navigation_rounded, size: 15),
                         label: Text('Navigate',
-                            style: GoYoType.strongSmall),
+                            style: GoYoType.strongSmall.inheritsColour),
                       ),
                     ),
                   ],
@@ -1882,7 +1882,7 @@ class _SavedPageState extends State<SavedPage> {
                     Expanded(
                       child: _creationTile(
                         icon: Icons.auto_awesome_rounded,
-                        iconColor: GoYo.verdigrisDeep,
+                        iconColor: GoYo.accent,
                         title: 'Generate itinerary',
                         subtitle: 'Guided questionnaire',
                         onTap: _openWizard,
@@ -1921,11 +1921,11 @@ class _SavedPageState extends State<SavedPage> {
                     ),
                     child: Row(
                       children: [
-                        const SizedBox(
+                        SizedBox(
                           width: 14,
                           height: 14,
                           child: CircularProgressIndicator(
-                              strokeWidth: 2, color: GoYo.verdigrisDeep),
+                              strokeWidth: 2, color: GoYo.accent),
                         ),
                         const SizedBox(width: 10),
                         Text(
@@ -2057,7 +2057,7 @@ class _SavedPageState extends State<SavedPage> {
                       width: 13,
                       height: 13,
                       child: CircularProgressIndicator(
-                          strokeWidth: 2, color: GoYo.verdigrisDeep),
+                          strokeWidth: 2, color: GoYo.accent),
                     ),
                     SizedBox(width: 10),
                     Text(
@@ -2162,12 +2162,12 @@ class _SavedPageState extends State<SavedPage> {
                                 horizontal: 12, vertical: 10),
                             decoration: BoxDecoration(
                               color: isDayDone
-                                  ? GoYo.verdigrisDeep.withValues(alpha: 0.12)
+                                  ? GoYo.accent.withValues(alpha: 0.12)
                                   : GoYo.card,
                               borderRadius: BorderRadius.circular(GoYoRadius.control),
                               border: Border.all(
                                   color:
-                                      isDayDone ? GoYo.verdigrisDeep : GoYo.line),
+                                      isDayDone ? GoYo.accent : GoYo.line),
                             ),
                             child: Row(
                               children: [
@@ -2177,7 +2177,7 @@ class _SavedPageState extends State<SavedPage> {
                                       : Icons.radio_button_unchecked_rounded,
                                   size: 18,
                                   color: isDayDone
-                                      ? GoYo.verdigrisDeep
+                                      ? GoYo.accent
                                       : GoYo.textMuted,
                                 ),
                                 const SizedBox(width: 8),
@@ -2187,7 +2187,7 @@ class _SavedPageState extends State<SavedPage> {
                                         ? 'Day $dayLabel completed — nice one!'
                                         : 'Mark day $dayLabel as complete',
                                     style: GoYoType.strongSmall.copyWith(color: isDayDone
-                                          ? GoYo.verdigrisDeep
+                                          ? GoYo.accent
                                           : GoYo.ink),
                                   ),
                                 ),
@@ -2275,8 +2275,8 @@ class _SavedPageState extends State<SavedPage> {
                       color: GoYo.verdigris.withValues(alpha: 0.13),
                       shape: BoxShape.circle,
                     ),
-                    child: const Icon(Icons.auto_awesome_rounded,
-                        size: 34, color: GoYo.verdigrisDeep),
+                    child: Icon(Icons.auto_awesome_rounded,
+                        size: 34, color: GoYo.accent),
                   ),
                   const SizedBox(height: 14),
                   Text(
@@ -2542,7 +2542,7 @@ class _SavedPageState extends State<SavedPage> {
                     borderRadius: BorderRadius.circular(GoYoRadius.control),
                     border: Border.all(
                       color: isOver
-                          ? GoYo.verdigrisDeep
+                          ? GoYo.accent
                           : (isSelected ? GoYo.abyss : GoYo.line),
                       width: isOver ? 2.0 : 1.0,
                     ),
@@ -2558,7 +2558,7 @@ class _SavedPageState extends State<SavedPage> {
                             Icon(
                               Icons.check_circle_rounded,
                               size: 12,
-                              color: isSelected ? GoYo.verdigris : GoYo.verdigrisDeep,
+                              color: isSelected ? GoYo.verdigris : GoYo.accent,
                             ),
                             const SizedBox(width: 4),
                           ],
@@ -2606,7 +2606,7 @@ class _SavedPageState extends State<SavedPage> {
       child: Row(
         mainAxisSize: MainAxisSize.min,
         children: [
-          Icon(icon, size: 13, color: GoYo.verdigrisDeep),
+          Icon(icon, size: 13, color: GoYo.accent),
           const SizedBox(width: 5),
           Text(
             label,
@@ -2687,7 +2687,7 @@ class _SavedPageState extends State<SavedPage> {
         if (day.warnings.isNotEmpty)
           TripNote(
             icon: Icons.info_outline_rounded,
-            tint: GoYo.verdigrisDeep,
+            tint: GoYo.accent,
             title: 'Day ${day.dayIndex + 1}',
             lines: day.warnings,
           ),
@@ -2695,7 +2695,7 @@ class _SavedPageState extends State<SavedPage> {
     return [
       TripNote(
         icon: Icons.auto_fix_high_rounded,
-        tint: GoYo.verdigrisDeep,
+        tint: GoYo.accent,
         title: 'Your plan was adjusted',
         lines: plan.repairs,
       ),
@@ -2707,7 +2707,7 @@ class _SavedPageState extends State<SavedPage> {
       ),
       TripNote(
         icon: Icons.explore_off_rounded,
-        tint: GoYo.verdigrisDeep,
+        tint: GoYo.accent,
         title: 'About this destination',
         lines: [if (capacity is String && capacity.isNotEmpty) capacity],
       ),
@@ -2743,8 +2743,8 @@ class _SavedPageState extends State<SavedPage> {
         children: [
           Row(
             children: [
-              const Icon(Icons.insights_rounded,
-                  size: 16, color: GoYo.verdigrisDeep),
+              Icon(Icons.insights_rounded,
+                  size: 16, color: GoYo.accent),
               const SizedBox(width: 6),
               Text(
                 'Trip summary',
@@ -2754,7 +2754,7 @@ class _SavedPageState extends State<SavedPage> {
               if (cost != null)
                 Text(
                   'est £${(cost['total'] as num? ?? 0).toStringAsFixed(0)} pp',
-                  style: GoYoType.strongSmall.copyWith(color: GoYo.verdigrisDeep),
+                  style: GoYoType.strongSmall.copyWith(color: GoYo.accent),
                 ),
             ],
           ),
@@ -2810,15 +2810,15 @@ class _SavedPageState extends State<SavedPage> {
               padding:
                   const EdgeInsets.symmetric(horizontal: 12, vertical: 6),
               decoration: BoxDecoration(
-                color: GoYo.verdigrisDeep.withValues(alpha: 0.1),
+                color: GoYo.accent.withValues(alpha: 0.1),
                 borderRadius: BorderRadius.circular(GoYoRadius.card),
                 border: Border.all(
-                    color: GoYo.verdigrisDeep.withValues(alpha: 0.35)),
+                    color: GoYo.accent.withValues(alpha: 0.35)),
               ),
               child: Row(
                 mainAxisSize: MainAxisSize.min,
                 children: [
-                  Icon(Icons.explore_rounded, size: 14, color: GoYo.verdigrisDeep),
+                  Icon(Icons.explore_rounded, size: 14, color: GoYo.accent),
                   const SizedBox(width: 6),
                   Flexible(
                     child: Text(
@@ -2871,14 +2871,14 @@ class _SavedPageState extends State<SavedPage> {
             child: Container(
               padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 6),
               decoration: BoxDecoration(
-                color: GoYo.verdigrisDeep.withValues(alpha: 0.10),
+                color: GoYo.accent.withValues(alpha: 0.10),
                 borderRadius: BorderRadius.circular(GoYoRadius.card),
               ),
               child: Row(
                 mainAxisSize: MainAxisSize.min,
                 children: [
                   Icon(Icons.local_cafe_rounded,
-                      size: 14, color: GoYo.verdigrisDeep),
+                      size: 14, color: GoYo.accent),
                   const SizedBox(width: 6),
                   Flexible(
                     child: Text(
@@ -2991,7 +2991,7 @@ class _SavedPageState extends State<SavedPage> {
             child: Row(
               mainAxisSize: MainAxisSize.min,
               children: [
-                Icon(icon, size: 14, color: GoYo.verdigrisDeep),
+                Icon(icon, size: 14, color: GoYo.accent),
                 const SizedBox(width: 6),
                 Flexible(
                   child: Text(
@@ -3010,7 +3010,7 @@ class _SavedPageState extends State<SavedPage> {
                     padding: const EdgeInsets.symmetric(
                         horizontal: 6, vertical: 2),
                     decoration: BoxDecoration(
-                      color: GoYo.verdigrisDeep.withValues(alpha: 0.14),
+                      color: GoYo.accent.withValues(alpha: 0.14),
                       borderRadius: BorderRadius.circular(GoYoRadius.chip),
                     ),
                     child: Text(
@@ -3018,7 +3018,7 @@ class _SavedPageState extends State<SavedPage> {
                       style: TextStyle(
                         fontSize: 9.5,
                         fontWeight: FontWeight.w800,
-                        color: GoYo.verdigrisDeep,
+                        color: GoYo.accent,
                       ),
                     ),
                   ),
@@ -3224,10 +3224,10 @@ class _SavedPageState extends State<SavedPage> {
                       ),
                       child: Text(
                         arrival,
-                        style: const TextStyle(
+                        style: TextStyle(
                           fontSize: 10.5,
                           fontWeight: FontWeight.w800,
-                          color: GoYo.verdigrisDeep,
+                          color: GoYo.accent,
                         ),
                       ),
                     ),
@@ -3264,7 +3264,7 @@ class _SavedPageState extends State<SavedPage> {
                     decoration: done
                         ? TextDecoration.lineThrough
                         : TextDecoration.none,
-                    decorationColor: GoYo.verdigrisDeep,
+                    decorationColor: GoYo.accent,
                     decorationThickness: 2.2,
                   ),
                 ),
@@ -3312,7 +3312,7 @@ class _SavedPageState extends State<SavedPage> {
             ),
           ),
           if (done) ...[
-            Icon(Icons.check_circle_rounded, size: 18, color: GoYo.verdigrisDeep),
+            Icon(Icons.check_circle_rounded, size: 18, color: GoYo.accent),
             const SizedBox(width: 4),
           ],
           Icon(Icons.drag_indicator_rounded,
@@ -3377,7 +3377,7 @@ class _SavedPageState extends State<SavedPage> {
                       width: 20,
                       height: 20,
                       decoration: BoxDecoration(
-                        color: done ? GoYo.verdigrisDeep : GoYo.abyss,
+                        color: done ? GoYo.accent : GoYo.abyss,
                         shape: BoxShape.circle,
                         border: Border.all(color: Colors.white, width: 2),
                       ),
@@ -3423,8 +3423,8 @@ class _SavedPageState extends State<SavedPage> {
               padding: const EdgeInsets.fromLTRB(20, 16, 20, 12),
               child: Row(
                 children: [
-                  const Icon(Icons.route_rounded,
-                      color: GoYo.verdigrisDeep, size: 24),
+                  Icon(Icons.route_rounded,
+                      color: GoYo.accent, size: 24),
                   const SizedBox(width: 10),
                   Text(
                     'Itinerary',
@@ -3497,7 +3497,7 @@ class _SavedPageState extends State<SavedPage> {
                     ),
                     child: Text(
                       '${_savedPlaces.length}',
-                      style: GoYoType.strongSmall.copyWith(color: GoYo.verdigrisDeep),
+                      style: GoYoType.strongSmall.copyWith(color: GoYo.accent),
                     ),
                   ),
                   const Spacer(),
@@ -3533,7 +3533,7 @@ class _SavedPageState extends State<SavedPage> {
                   child: Row(
                     children: [
                       Icon(Icons.search_rounded,
-                          size: 18, color: GoYo.verdigrisDeep),
+                          size: 18, color: GoYo.accent),
                       const SizedBox(width: 8),
                       Expanded(
                         child: TextField(
@@ -3599,7 +3599,7 @@ class _SavedPageState extends State<SavedPage> {
                     label: Text(
                       'Plan a trip with these spots',
                       style:
-                          GoYoType.strong,
+                          GoYoType.strong.inheritsColour,
                     ),
                   ),
                 ),

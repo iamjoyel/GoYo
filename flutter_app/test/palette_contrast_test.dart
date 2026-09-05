@@ -34,9 +34,12 @@ void main() {
       final text = <String, Color>{
         'ink': GoYo.ink,
         'textMuted': GoYo.textMuted,
-        // The accent has a weight per ground: the deep one carries text on
-        // light, the lighter one on dark.
-        'accent': dark ? GoYo.verdigris : GoYo.verdigrisDeep,
+        // Was `dark ? verdigris : verdigrisDeep` — which asserted a pairing
+        // the app did not implement. 397 of 405 call sites used a raw
+        // constant instead, so this passed while the app painted the
+        // light-ground weight onto dark surfaces. Assert the token call
+        // sites are actually told to use.
+        'accent': GoYo.accent,
         'brassInk': GoYo.brassInk,
         'success': GoYo.success,
         'danger': GoYo.danger,

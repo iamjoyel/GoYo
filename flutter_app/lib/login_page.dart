@@ -335,10 +335,10 @@ class _LoginPageState extends State<LoginPage> {
                             width: 76,
                             height: 76,
                             decoration: BoxDecoration(
-                              gradient: const LinearGradient(
+                              gradient: LinearGradient(
                                 begin: Alignment.topLeft,
                                 end: Alignment.bottomRight,
-                                colors: [GoYo.verdigris, GoYo.verdigrisDeep],
+                                colors: [GoYo.verdigris, GoYo.accent],
                               ),
                               borderRadius: BorderRadius.circular(GoYoRadius.card),
                               boxShadow: [
@@ -390,11 +390,11 @@ class _LoginPageState extends State<LoginPage> {
                     crossAxisAlignment: CrossAxisAlignment.stretch,
                     children: [
                       if (_isLoading)
-                        const Padding(
+                        Padding(
                           padding: EdgeInsets.symmetric(vertical: 40),
                           child: Center(
                             child: CircularProgressIndicator(
-                                color: GoYo.verdigrisDeep),
+                                color: GoYo.accent),
                           ),
                         )
                       else ...[
@@ -440,12 +440,12 @@ class _LoginPageState extends State<LoginPage> {
                             child: Row(
                               mainAxisAlignment: MainAxisAlignment.center,
                               children: [
-                                const Icon(Icons.fingerprint_rounded,
-                                    size: 19, color: GoYo.verdigrisDeep),
+                                Icon(Icons.fingerprint_rounded,
+                                    size: 19, color: GoYo.accent),
                                 const SizedBox(width: 6),
                                 Text(
                                   'Sign in with passkey',
-                                  style: GoYoType.strongSmall.copyWith(color: GoYo.verdigrisDeep),
+                                  style: GoYoType.strongSmall.copyWith(color: GoYo.accent),
                                 ),
                               ],
                             ),
@@ -498,10 +498,10 @@ class _LoginPageState extends State<LoginPage> {
         style: TextStyle(
           fontSize: 11.5,
           height: 1.4,
-          color: GoYo.verdigrisDeep,
+          color: GoYo.accent,
           fontWeight: FontWeight.w700,
           decoration: TextDecoration.underline,
-          decorationColor: GoYo.verdigrisDeep,
+          decorationColor: GoYo.accent,
         ),
       ),
     );

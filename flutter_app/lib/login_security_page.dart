@@ -143,10 +143,10 @@ class _LoginSecurityPageState extends State<LoginSecurityPage> {
         ),
         const SizedBox(height: 14),
         if (_loadingDevices)
-          const Center(
+          Center(
             child: Padding(
               padding: EdgeInsets.all(16),
-              child: CircularProgressIndicator(color: GoYo.verdigrisDeep),
+              child: CircularProgressIndicator(color: GoYo.accent),
             ),
           )
         else if (_devices.isEmpty)
@@ -191,7 +191,7 @@ class _LoginSecurityPageState extends State<LoginSecurityPage> {
               color: GoYo.verdigris.withValues(alpha: 0.13),
               borderRadius: BorderRadius.circular(GoYoRadius.chip),
             ),
-            child: Icon(Icons.smartphone_rounded, size: 20, color: GoYo.verdigrisDeep),
+            child: Icon(Icons.smartphone_rounded, size: 20, color: GoYo.accent),
           ),
           const SizedBox(width: 12),
           Expanded(
@@ -226,7 +226,7 @@ class _LoginSecurityPageState extends State<LoginSecurityPage> {
                           style: TextStyle(
                               fontSize: 10,
                               fontWeight: FontWeight.w800,
-                              color: GoYo.verdigrisDeep),
+                              color: GoYo.accent),
                         ),
                       ),
                     ],
