@@ -93,7 +93,7 @@ class _ItineraryWizardPageState extends State<ItineraryWizardPage> {
   };
 
   /// Every approved spot on the map — source for the chosen area's spot
-  /// suggestions (see [_areaSuggestions]). Falls back to the saved list if
+  /// suggestions (see [splitAreaSpots]). Falls back to the saved list if
   /// the fetch fails.
   List<PlaceModel> _allPlaces = [];
 
@@ -1943,23 +1943,12 @@ class _ItineraryWizardPageState extends State<ItineraryWizardPage> {
   /// Approved places inside the chosen area's bounding box — what this step
   /// suggests, and (since the legacy scheduler still needs an explicit
   /// list) the pool [_generate] fills the trip from by default.
-  List<PlaceModel> _areaSuggestions() {
-    final bbox = s.areaBbox;
-    if (bbox == null || bbox.length < 4) return const [];
-    final south = bbox[0], north = bbox[1], west = bbox[2], east = bbox[3];
-    final source = _allPlaces.isNotEmpty ? _allPlaces : widget.savedPlaces;
-    return source
-        .where((p) =>
-            p.latitude >= south &&
-            p.latitude <= north &&
-            p.longitude >= west &&
-            p.longitude <= east)
-        .toList()
-      ..sort((a, b) {
-        final r = b.rating.compareTo(a.rating);
-        return r != 0 ? r : b.numRatings.compareTo(a.numRatings);
-      });
-  }
+  /// This step's two lists, split so nothing is offered twice.
+  AreaSpots get _spots => splitAreaSpots(
+        savedPlaces: widget.savedPlaces,
+        areaPlaces: _allPlaces.isNotEmpty ? _allPlaces : widget.savedPlaces,
+        bbox: s.areaBbox,
+      );
 
   /// Opens the must-see / avoid options for one suggested place — the
   /// single control each row offers, in the manner of an iOS context menu
@@ -2000,7 +1989,7 @@ class _ItineraryWizardPageState extends State<ItineraryWizardPage> {
     );
   }
 
-  Widget _spotSuggestionRow(PlaceModel p) {
+  Widget _spotSuggestionRow(PlaceModel p, {bool saved = false}) {
     final mustSee = s.mustSeePlaceIds.contains(p.id);
     final avoided = s.avoidPlaceIds.contains(p.id);
     final accent = mustSee ? GoYo.brass : (avoided ? GoYo.danger : GoYo.line);
@@ -2036,9 +2025,11 @@ class _ItineraryWizardPageState extends State<ItineraryWizardPage> {
                         ? 'Must-see'
                         : (avoided
                             ? 'Won\'t be included'
-                            : (p.rating > 0
-                                ? 'Rated ${p.rating.toStringAsFixed(1)} · ${p.numRatings} review${p.numRatings == 1 ? '' : 's'}'
-                                : 'Suggested in this area')),
+                            : (saved
+                                ? 'Saved by you'
+                                : (p.rating > 0
+                                    ? 'Rated ${p.rating.toStringAsFixed(1)} · ${p.numRatings} review${p.numRatings == 1 ? '' : 's'}'
+                                    : 'Suggested in this area'))),
                     style: TextStyle(
                         fontSize: 11,
                         fontWeight: FontWeight.w600,
@@ -2067,15 +2058,24 @@ class _ItineraryWizardPageState extends State<ItineraryWizardPage> {
   }
 
   Widget _stepSpots() {
-    final suggestions = _areaSuggestions();
+    final spots = _spots;
+    final saved = spots.saved;
+    final suggestions = spots.rest;
+    final allMustSee = saved.isNotEmpty &&
+        saved.every((p) => s.mustSeePlaceIds.contains(p.id));
     return _stepShell(
       'Must-see or must-skip?',
-      'GoYo already plans your days from the approved spots inside '
-      '${shortPlaceLabel(s.areaName ?? 'your area')} — you don\'t have to pick anything '
-      'here. Flag a place only if there\'s one you can\'t miss, or one to '
-      'leave out.',
+      saved.isEmpty
+          ? 'GoYo already plans your days from the approved spots inside '
+              "${shortPlaceLabel(s.areaName ?? 'your area')} — you don't have to pick "
+              "anything here. Flag a place only if there's one you can't miss, "
+              'or one to leave out.'
+          : 'You have ${saved.length} saved spot${saved.length == 1 ? '' : 's'} in '
+              '${shortPlaceLabel(s.areaName ?? 'this area')}. Mark the ones the trip '
+              'has to include — anything you leave alone can still be chosen, it '
+              "just isn't guaranteed.",
       [
-        if (suggestions.isEmpty)
+        if (saved.isEmpty && suggestions.isEmpty)
           Container(
             padding: const EdgeInsets.all(20),
             decoration: BoxDecoration(
@@ -2095,18 +2095,111 @@ class _ItineraryWizardPageState extends State<ItineraryWizardPage> {
                         color: GoYo.ink)),
                 const SizedBox(height: 4),
                 Text(
-                  'That\'s fine — GoYo still plans the trip around the area itself.',
+                  "That's fine — GoYo still plans the trip around the area itself.",
                   textAlign: TextAlign.center,
                   style: TextStyle(fontSize: 12, color: GoYo.textMuted),
                 ),
               ],
             ),
-          )
-        else
+          ),
+        if (saved.isNotEmpty) ...[
+          Row(
+            children: [
+              Expanded(child: _fieldLabel('Your saved spots')),
+              // One tap for the common case. Reversible, and labelled with
+              // what it will do rather than with what is currently true.
+              TextButton(
+                onPressed: () => setState(() {
+                  if (allMustSee) {
+                    s.mustSeePlaceIds
+                        .removeAll(saved.map((p) => p.id).toSet());
+                  } else {
+                    for (final p in saved) {
+                      s.mustSeePlaceIds.add(p.id);
+                      s.avoidPlaceIds.remove(p.id);
+                    }
+                  }
+                }),
+                style: TextButton.styleFrom(
+                  padding: const EdgeInsets.symmetric(horizontal: 8),
+                  minimumSize: Size.zero,
+                  tapTargetSize: MaterialTapTargetSize.shrinkWrap,
+                ),
+                child: Text(
+                  allMustSee ? 'Clear all' : 'Make all must-see',
+                  style: TextStyle(
+                      fontSize: 12.5,
+                      fontWeight: FontWeight.w700,
+                      color: GoYo.verdigrisDeep),
+                ),
+              ),
+            ],
+          ),
+          const SizedBox(height: 6),
+          ...saved.map((p) => _spotSuggestionRow(p, saved: true)),
+        ],
+        if (suggestions.isNotEmpty) ...[
+          if (saved.isNotEmpty) const SizedBox(height: 10),
+          _fieldLabel(saved.isEmpty
+              ? 'Spots in this area'
+              : 'More in this area'),
+          const SizedBox(height: 6),
           ...suggestions.map(_spotSuggestionRow),
+        ],
       ],
     );
   }
+}
+
+// ── The spot step's two lists ───────────────────────────────────────────
+//
+// Top-level and side-effect-free for the same reason the payload mapping
+// below is: lists in, lists out, no `this` and no BuildContext, so the rule
+// about what appears where is unit-testable without building a wizard.
+// See test/itinerary_plan_payload_test.dart.
+
+/// What the spot step offers, in two parts.
+typedef AreaSpots = ({List<PlaceModel> saved, List<PlaceModel> rest});
+
+/// Split the places inside [bbox] into the traveller's own saved spots and
+/// everything else.
+///
+/// Saved spots used to be mixed into one rating-sorted list with every other
+/// approved place, so in an area holding two hundred of them a saved one sat
+/// somewhere down the list with nothing marking it — even though it is the
+/// reason the traveller opened the planner.
+///
+/// Two rules this holds to:
+///  * **Saved order is the traveller's own**, not by rating. It is their
+///    shelf; re-sorting it by a number they did not choose makes it harder to
+///    find what they put there.
+///  * **No place appears in both lists.** A place listed twice reads as a bug
+///    whichever copy you tap, and flagging one copy would leave the other
+///    looking unflagged.
+AreaSpots splitAreaSpots({
+  required List<PlaceModel> savedPlaces,
+  required List<PlaceModel> areaPlaces,
+  required List<double>? bbox,
+}) {
+  if (bbox == null || bbox.length < 4) {
+    return (saved: const [], rest: const []);
+  }
+  bool inside(PlaceModel p) =>
+      p.latitude >= bbox[0] &&
+      p.latitude <= bbox[1] &&
+      p.longitude >= bbox[2] &&
+      p.longitude <= bbox[3];
+
+  final saved = savedPlaces.where(inside).toList();
+  final savedIds = savedPlaces.map((p) => p.id).toSet();
+  final rest = areaPlaces
+      .where((p) => inside(p) && !savedIds.contains(p.id))
+      .toList()
+    ..sort((a, b) {
+      final r = b.rating.compareTo(a.rating);
+      return r != 0 ? r : b.numRatings.compareTo(a.numRatings);
+    });
+  return (saved: saved, rest: rest);
 }
 
 // ── v2 planner payload mapping (Task D7) ────────────────────────────────

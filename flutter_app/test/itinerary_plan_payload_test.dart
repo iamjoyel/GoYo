@@ -8,9 +8,12 @@
 // pairing, and date/time formatting.
 import 'package:flutter/material.dart';
 import 'package:flutter_app/itinerary_wizard.dart';
+import 'package:flutter_app/models/place_model.dart';
 import 'package:flutter_test/flutter_test.dart';
 
 void main() {
+  _spotSplitTests();
+
   group('buildItineraryPlanPayload', () {
     Map<String, dynamic> call({
       Set<String> interests = const {},
@@ -214,6 +217,90 @@ void main() {
         },
         null,
       ]);
+    });
+  });
+}
+
+// ── The spot step's two lists ───────────────────────────────────────────
+
+void _spotSplitTests() {
+  PlaceModel place(int id, String name,
+          {double lat = 55.95,
+          double lon = -3.20,
+          double rating = 0,
+          int numRatings = 0}) =>
+      PlaceModel(
+        id: id,
+        placeName: name,
+        latitude: lat,
+        longitude: lon,
+        rating: rating,
+        numRatings: numRatings,
+      );
+
+  // Edinburgh-ish: south, north, west, east.
+  const bbox = [55.90, 56.00, -3.30, -3.10];
+
+  group('splitAreaSpots', () {
+    test('a saved spot is offered once, not in both lists', () {
+      final castle = place(1, 'Edinburgh Castle', rating: 4.8, numRatings: 900);
+      final result = splitAreaSpots(
+        savedPlaces: [castle],
+        areaPlaces: [castle, place(2, 'Holyrood', rating: 4.6)],
+        bbox: bbox,
+      );
+      expect(result.saved.map((p) => p.id), [1]);
+      expect(result.rest.map((p) => p.id), [2],
+          reason: 'A place in both lists reads as a bug whichever copy you '
+              'tap, and flagging one would leave the other looking unflagged.');
+    });
+
+    test('saved order is the traveller\'s own, not by rating', () {
+      final result = splitAreaSpots(
+        savedPlaces: [
+          place(1, 'Quiet garden', rating: 3.1),
+          place(2, 'Famous castle', rating: 4.9, numRatings: 5000),
+        ],
+        areaPlaces: const [],
+        bbox: bbox,
+      );
+      expect(result.saved.map((p) => p.id), [1, 2],
+          reason: 'It is their shelf — re-sorting it by a number they did not '
+              'choose makes it harder to find what they put there.');
+    });
+
+    test('the rest is best-rated first, review count breaking a tie', () {
+      final result = splitAreaSpots(
+        savedPlaces: const [],
+        areaPlaces: [
+          place(1, 'Fine', rating: 3.5, numRatings: 40),
+          place(2, 'Same 4.7, well reviewed', rating: 4.7, numRatings: 900),
+          place(3, 'Same 4.7, barely reviewed', rating: 4.7, numRatings: 10),
+        ],
+        bbox: bbox,
+      );
+      expect(result.rest.map((p) => p.id), [2, 3, 1]);
+    });
+
+    test('a saved spot outside the area is not offered', () {
+      final result = splitAreaSpots(
+        savedPlaces: [place(1, 'Somewhere in Spain', lat: 40.4, lon: -3.7)],
+        areaPlaces: const [],
+        bbox: bbox,
+      );
+      expect(result.saved, isEmpty,
+          reason: 'Carrying a spot from a previous trip into this one is how '
+              'a plan ends up 1,500km wide.');
+    });
+
+    test('no area chosen yet yields nothing rather than throwing', () {
+      final result = splitAreaSpots(
+        savedPlaces: [place(1, 'Castle')],
+        areaPlaces: [place(2, 'Holyrood')],
+        bbox: null,
+      );
+      expect(result.saved, isEmpty);
+      expect(result.rest, isEmpty);
     });
   });
 }
