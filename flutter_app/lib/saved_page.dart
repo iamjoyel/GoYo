@@ -581,8 +581,7 @@ class _SavedPageState extends State<SavedPage> {
         shape:
             RoundedRectangleBorder(borderRadius: BorderRadius.circular(GoYoRadius.card)),
         title: Text('Save itinerary',
-            style: TextStyle(
-                fontSize: 17, fontWeight: FontWeight.w800, color: GoYo.ink)),
+            style: GoYoType.heading),
         content: Column(
           mainAxisSize: MainAxisSize.min,
           crossAxisAlignment: CrossAxisAlignment.start,
@@ -590,7 +589,7 @@ class _SavedPageState extends State<SavedPage> {
             TextField(
               controller: nameController,
               autofocus: true,
-              style: TextStyle(fontSize: 14, color: GoYo.ink),
+              style: GoYoType.body,
               decoration: InputDecoration(
                 hintText: 'Itinerary name',
                 hintStyle: TextStyle(color: GoYo.textMuted),
@@ -687,8 +686,7 @@ class _SavedPageState extends State<SavedPage> {
                 const SizedBox(height: 4),
                 Text(
                   'Nearest saved spots are picked automatically, topped up with the best-rated places nearby.',
-                  style: TextStyle(
-                      fontSize: 12, color: GoYo.textMuted, height: 1.35),
+                  style: GoYoType.caption.copyWith(height: 1.35),
                 ),
                 const SizedBox(height: 14),
                 Container(
@@ -706,16 +704,10 @@ class _SavedPageState extends State<SavedPage> {
                         child: TextField(
                           controller: _quickLocationController,
                           onChanged: (_) => setSheet(() {}),
-                          style: TextStyle(
-                              fontSize: 13.5,
-                              fontWeight: FontWeight.w600,
-                              color: GoYo.ink),
+                          style: GoYoType.strongSmall,
                           decoration: InputDecoration(
                             hintText: 'Where to? e.g. Edinburgh',
-                            hintStyle: TextStyle(
-                                fontSize: 13,
-                                color: GoYo.textMuted,
-                                fontWeight: FontWeight.w400),
+                            hintStyle: GoYoType.subtle,
                             border: InputBorder.none,
                             isCollapsed: true,
                             contentPadding:
@@ -747,10 +739,7 @@ class _SavedPageState extends State<SavedPage> {
                           _startDate != null && _endDate != null
                               ? _formatDateRange(_startDate, _endDate)
                               : 'Select dates',
-                          style: TextStyle(
-                              fontSize: 12.5,
-                              fontWeight: FontWeight.w700,
-                              color: GoYo.ink),
+                          style: GoYoType.strongSmall,
                         ),
                       ],
                     ),
@@ -817,9 +806,8 @@ class _SavedPageState extends State<SavedPage> {
                           borderRadius: BorderRadius.circular(GoYoRadius.control)),
                       padding: const EdgeInsets.symmetric(vertical: 13),
                     ),
-                    label: const Text('Build my trip in one tap',
-                        style: TextStyle(
-                            fontWeight: FontWeight.w800, fontSize: 14)),
+                    label: Text('Build my trip in one tap',
+                        style: GoYoType.strong),
                   ),
                 ),
               ],
@@ -883,10 +871,7 @@ class _SavedPageState extends State<SavedPage> {
                         icon: Icon(Icons.delete_sweep_rounded,
                             size: 16, color: GoYo.danger),
                         label: Text('Clear all',
-                            style: TextStyle(
-                                fontSize: 12,
-                                fontWeight: FontWeight.w700,
-                                color: GoYo.danger)),
+                            style: GoYoType.strongSmall.copyWith(color: GoYo.danger)),
                       ),
                   ],
                 ),
@@ -898,10 +883,7 @@ class _SavedPageState extends State<SavedPage> {
                       child: Text(
                         'Nothing saved yet.\nBuild a trip and tap Save to keep it on this device.',
                         textAlign: TextAlign.center,
-                        style: TextStyle(
-                            color: GoYo.textMuted,
-                            fontSize: 13,
-                            height: 1.4),
+                        style: GoYoType.subtle.copyWith(height: 1.4),
                       ),
                     ),
                   )
@@ -965,10 +947,7 @@ class _SavedPageState extends State<SavedPage> {
                                         rec['name'] ?? 'Itinerary',
                                         maxLines: 1,
                                         overflow: TextOverflow.ellipsis,
-                                        style: TextStyle(
-                                            fontSize: 13.5,
-                                            fontWeight: FontWeight.w800,
-                                            color: GoYo.ink),
+                                        style: GoYoType.strongSmall,
                                       ),
                                       const SizedBox(height: 2),
                                       Text(
@@ -1047,10 +1026,7 @@ class _SavedPageState extends State<SavedPage> {
             ),
             const SizedBox(height: 10),
             Text(title,
-                style: TextStyle(
-                    fontSize: 13.5,
-                    fontWeight: FontWeight.w800,
-                    color: GoYo.ink)),
+                style: GoYoType.strongSmall),
             const SizedBox(height: 2),
             Text(subtitle,
                 maxLines: 1,
@@ -1082,10 +1058,7 @@ class _SavedPageState extends State<SavedPage> {
             Icon(icon, size: 16, color: GoYo.verdigrisDeep),
             const SizedBox(width: 7),
             Text(label,
-                style: TextStyle(
-                    fontSize: 12.5,
-                    fontWeight: FontWeight.w800,
-                    color: GoYo.ink)),
+                style: GoYoType.strongSmall),
           ],
         ),
       ),
@@ -1134,10 +1107,7 @@ class _SavedPageState extends State<SavedPage> {
                   Text(timeLabel(time),
                       maxLines: 1,
                       overflow: TextOverflow.ellipsis,
-                      style: TextStyle(
-                          fontSize: 12.5,
-                          fontWeight: FontWeight.w700,
-                          color: GoYo.ink)),
+                      style: GoYoType.strongSmall),
                 ],
               ),
             ),
@@ -1333,10 +1303,7 @@ class _SavedPageState extends State<SavedPage> {
                           icon: Icon(Icons.delete_sweep_rounded,
                               size: 16, color: GoYo.danger),
                           label: Text('Clear all',
-                              style: TextStyle(
-                                  fontSize: 12,
-                                  fontWeight: FontWeight.w700,
-                                  color: GoYo.danger)),
+                              style: GoYoType.strongSmall.copyWith(color: GoYo.danger)),
                         ),
                     ],
                   ),
@@ -1348,10 +1315,7 @@ class _SavedPageState extends State<SavedPage> {
                         child: Text(
                           'No saved itineraries yet.\nBuild a trip and tap Save to keep it here.',
                           textAlign: TextAlign.center,
-                          style: TextStyle(
-                              color: GoYo.textMuted,
-                              fontSize: 13,
-                              height: 1.4),
+                          style: GoYoType.subtle.copyWith(height: 1.4),
                         ),
                       ),
                     )
@@ -1418,11 +1382,7 @@ class _SavedPageState extends State<SavedPage> {
                                           rec['name'] ?? 'Itinerary',
                                           maxLines: 1,
                                           overflow: TextOverflow.ellipsis,
-                                          style: TextStyle(
-                                            fontSize: 13.5,
-                                            fontWeight: FontWeight.w800,
-                                            color: GoYo.ink,
-                                          ),
+                                          style: GoYoType.strongSmall,
                                         ),
                                         const SizedBox(height: 2),
                                         Text(
@@ -1682,7 +1642,7 @@ class _SavedPageState extends State<SavedPage> {
             Text(
               'Bookmark places on the map and\nthey will show up here.',
               textAlign: TextAlign.center,
-              style: TextStyle(color: GoYo.textMuted, fontSize: 13.5, height: 1.4),
+              style: GoYoType.subtle.copyWith(height: 1.4),
             ),
             const SizedBox(height: 20),
             FilledButton.icon(
@@ -1696,8 +1656,8 @@ class _SavedPageState extends State<SavedPage> {
                     const EdgeInsets.symmetric(horizontal: 24, vertical: 13),
               ),
               icon: const Icon(Icons.explore_rounded, size: 18),
-              label: const Text('Browse the map',
-                  style: TextStyle(fontWeight: FontWeight.w700, fontSize: 14.5)),
+              label: Text('Browse the map',
+                  style: GoYoType.strong),
             ),
           ],
         ),
@@ -1716,7 +1676,7 @@ class _SavedPageState extends State<SavedPage> {
             const SizedBox(height: 12),
             Text(
               'No saved spots match "${_savedSearchQuery.trim()}".',
-              style: TextStyle(color: GoYo.textMuted, fontSize: 13.5),
+              style: GoYoType.subtle,
             ),
           ],
         ),
@@ -1867,9 +1827,8 @@ class _SavedPageState extends State<SavedPage> {
                           minimumSize: const Size(0, 34),
                         ),
                         icon: const Icon(Icons.navigation_rounded, size: 15),
-                        label: const Text('Navigate',
-                            style: TextStyle(
-                                fontWeight: FontWeight.w800, fontSize: 13)),
+                        label: Text('Navigate',
+                            style: GoYoType.strongSmall),
                       ),
                     ),
                   ],
@@ -1904,8 +1863,7 @@ class _SavedPageState extends State<SavedPage> {
                   const SizedBox(height: 4),
                   Text(
                     'Build it in one tap, or answer a few questions for a tailored plan.',
-                    style: TextStyle(
-                        fontSize: 12.5, color: GoYo.textMuted, height: 1.35),
+                    style: GoYoType.caption.copyWith(height: 1.35),
                   ),
                   const SizedBox(height: 14),
                 ],
@@ -1972,10 +1930,7 @@ class _SavedPageState extends State<SavedPage> {
                         const SizedBox(width: 10),
                         Text(
                           'Building your trip…',
-                          style: TextStyle(
-                              fontSize: 12.5,
-                              fontWeight: FontWeight.w700,
-                              color: GoYo.ink),
+                          style: GoYoType.strongSmall,
                         ),
                       ],
                     ),
@@ -2073,12 +2028,7 @@ class _SavedPageState extends State<SavedPage> {
                     Expanded(
                       child: Text(
                         _builtPlan!.warning!,
-                        style: TextStyle(
-                          fontSize: 12,
-                          fontWeight: FontWeight.w600,
-                          color: GoYo.ink,
-                          height: 1.35,
-                        ),
+                        style: GoYoType.strongSmall.copyWith(height: 1.35),
                       ),
                     ),
                   ],
@@ -2112,11 +2062,7 @@ class _SavedPageState extends State<SavedPage> {
                     SizedBox(width: 10),
                     Text(
                       'Recalculating route times…',
-                      style: TextStyle(
-                        fontSize: 12,
-                        fontWeight: FontWeight.w700,
-                        color: GoYo.ink,
-                      ),
+                      style: GoYoType.strongSmall,
                     ),
                   ],
                 ),
@@ -2198,12 +2144,7 @@ class _SavedPageState extends State<SavedPage> {
                                   currentDay.theme!,
                                   maxLines: 1,
                                   overflow: TextOverflow.ellipsis,
-                                  style: TextStyle(
-                                    color: GoYo.ink,
-                                    fontWeight: FontWeight.w700,
-                                    fontSize: 14.5,
-                                    letterSpacing: 0.1,
-                                  ),
+                                  style: GoYoType.strong.copyWith(letterSpacing: 0.1),
                                 ),
                               ),
                             ],
@@ -2245,13 +2186,9 @@ class _SavedPageState extends State<SavedPage> {
                                     isDayDone
                                         ? 'Day $dayLabel completed — nice one!'
                                         : 'Mark day $dayLabel as complete',
-                                    style: TextStyle(
-                                      fontSize: 12.5,
-                                      fontWeight: FontWeight.w700,
-                                      color: isDayDone
+                                    style: GoYoType.strongSmall.copyWith(color: isDayDone
                                           ? GoYo.verdigrisDeep
-                                          : GoYo.ink,
-                                    ),
+                                          : GoYo.ink),
                                   ),
                                 ),
                                 if (isDayDone)
@@ -2350,8 +2287,7 @@ class _SavedPageState extends State<SavedPage> {
                   Text(
                     'Quick build gets you a trip in one tap.\nGenerate itinerary asks a few questions and tailors every day to you.',
                     textAlign: TextAlign.center,
-                    style: TextStyle(
-                        fontSize: 12.5, color: GoYo.textMuted, height: 1.4),
+                    style: GoYoType.caption.copyWith(height: 1.4),
                   ),
                 ],
               ),
@@ -2631,13 +2567,9 @@ class _SavedPageState extends State<SavedPage> {
                             // count from one, and the engine's own repair
                             // notes already say "day 2 (2026-08-26)".
                             'Day ${day.dayIndex + 1}',
-                            style: TextStyle(
-                              color: isOver
+                            style: GoYoType.strongSmall.copyWith(color: isOver
                                   ? GoYo.ink
-                                  : (isSelected ? GoYo.verdigris : GoYo.ink),
-                              fontWeight: FontWeight.w800,
-                              fontSize: 13,
-                            ),
+                                  : (isSelected ? GoYo.verdigris : GoYo.ink)),
                           ),
                         ],
                       ),
@@ -2816,21 +2748,13 @@ class _SavedPageState extends State<SavedPage> {
               const SizedBox(width: 6),
               Text(
                 'Trip summary',
-                style: TextStyle(
-                  fontSize: 12.5,
-                  fontWeight: FontWeight.w800,
-                  color: GoYo.ink,
-                ),
+                style: GoYoType.strongSmall,
               ),
               const Spacer(),
               if (cost != null)
                 Text(
                   'est £${(cost['total'] as num? ?? 0).toStringAsFixed(0)} pp',
-                  style: TextStyle(
-                    fontSize: 12.5,
-                    fontWeight: FontWeight.w800,
-                    color: GoYo.verdigrisDeep,
-                  ),
+                  style: GoYoType.strongSmall.copyWith(color: GoYo.verdigrisDeep),
                 ),
             ],
           ),
@@ -3504,12 +3428,7 @@ class _SavedPageState extends State<SavedPage> {
                   const SizedBox(width: 10),
                   Text(
                     'Itinerary',
-                    style: TextStyle(
-                      fontSize: 24,
-                      fontWeight: FontWeight.w800,
-                      color: GoYo.ink,
-                      letterSpacing: -0.5,
-                    ),
+                    style: GoYoType.title.copyWith(letterSpacing: -0.5),
                   ),
                   const Spacer(),
                   Container(
@@ -3521,11 +3440,7 @@ class _SavedPageState extends State<SavedPage> {
                     ),
                     child: Text(
                       '${_savedPlaces.length} saved spots',
-                      style: TextStyle(
-                        fontSize: 12,
-                        fontWeight: FontWeight.w700,
-                        color: GoYo.textMuted,
-                      ),
+                      style: GoYoType.strongSmall.copyWith(color: GoYo.textMuted),
                     ),
                   ),
                 ],
@@ -3582,11 +3497,7 @@ class _SavedPageState extends State<SavedPage> {
                     ),
                     child: Text(
                       '${_savedPlaces.length}',
-                      style: const TextStyle(
-                        fontSize: 13,
-                        fontWeight: FontWeight.w800,
-                        color: GoYo.verdigrisDeep,
-                      ),
+                      style: GoYoType.strongSmall.copyWith(color: GoYo.verdigrisDeep),
                     ),
                   ),
                   const Spacer(),
@@ -3629,18 +3540,10 @@ class _SavedPageState extends State<SavedPage> {
                           controller: _savedSearchController,
                           onChanged: (value) =>
                               setState(() => _savedSearchQuery = value),
-                          style: TextStyle(
-                            fontSize: 14,
-                            fontWeight: FontWeight.w600,
-                            color: GoYo.ink,
-                          ),
+                          style: GoYoType.strong,
                           decoration: InputDecoration(
                             hintText: 'Search your saved spots…',
-                            hintStyle: TextStyle(
-                              fontSize: 13.5,
-                              color: GoYo.textMuted,
-                              fontWeight: FontWeight.w400,
-                            ),
+                            hintStyle: GoYoType.subtle,
                             border: InputBorder.none,
                             isCollapsed: true,
                             contentPadding:
@@ -3693,10 +3596,10 @@ class _SavedPageState extends State<SavedPage> {
                           borderRadius: BorderRadius.circular(GoYoRadius.control)),
                     ),
                     icon: const Icon(Icons.route_rounded, size: 19),
-                    label: const Text(
+                    label: Text(
                       'Plan a trip with these spots',
                       style:
-                          TextStyle(fontWeight: FontWeight.w800, fontSize: 15),
+                          GoYoType.strong,
                     ),
                   ),
                 ),

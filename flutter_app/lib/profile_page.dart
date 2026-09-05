@@ -342,10 +342,7 @@ class _ProfilePageState extends State<ProfilePage> {
                           const SizedBox(height: 3),
                           Text(
                             _userEmail,
-                            style: TextStyle(
-                              fontSize: 13,
-                              color: GoYo.textMuted,
-                            ),
+                            style: GoYoType.subtle,
                           ),
                         ],
                         const SizedBox(height: 18),
@@ -358,20 +355,11 @@ class _ProfilePageState extends State<ProfilePage> {
                               children: [
                                 Text(
                                   'Explorer progress · Level $_level',
-                                  style: TextStyle(
-                                    fontSize: 12,
-                                    fontWeight: FontWeight.w800,
-                                    color: GoYo.ink,
-                                    letterSpacing: 0.2,
-                                  ),
+                                  style: GoYoType.strongSmall.copyWith(letterSpacing: 0.2),
                                 ),
                                 Text(
                                   '$_totalXp XP',
-                                  style: TextStyle(
-                                    fontSize: 12,
-                                    fontWeight: FontWeight.w900,
-                                    color: GoYo.success,
-                                  ),
+                                  style: GoYoType.strongSmall.copyWith(color: GoYo.success),
                                 ),
                               ],
                             ),
@@ -537,11 +525,7 @@ class _ProfilePageState extends State<ProfilePage> {
                       SizedBox(width: 8),
                       Text(
                         'Log out',
-                        style: TextStyle(
-                          fontSize: 15,
-                          fontWeight: FontWeight.w700,
-                          color: GoYo.danger,
-                        ),
+                        style: GoYoType.strong.copyWith(color: GoYo.danger),
                       ),
                     ],
                   ),
@@ -551,7 +535,7 @@ class _ProfilePageState extends State<ProfilePage> {
               Center(
                 child: Text(
                   'GoYo · Version 1.0.0',
-                  style: TextStyle(fontSize: 12, color: GoYo.textMuted),
+                  style: GoYoType.caption,
                 ),
               ),
             ],
@@ -590,11 +574,7 @@ class _ProfilePageState extends State<ProfilePage> {
                     title,
                     maxLines: 1,
                     overflow: TextOverflow.ellipsis,
-                    style: TextStyle(
-                      fontSize: 12.5,
-                      fontWeight: FontWeight.w800,
-                      color: GoYo.ink,
-                    ),
+                    style: GoYoType.strongSmall,
                   ),
                   const SizedBox(height: 1),
                   Text(
@@ -683,19 +663,12 @@ class _ProfilePageState extends State<ProfilePage> {
                 children: [
                   Text(
                     title,
-                    style: TextStyle(
-                      fontSize: 14.5,
-                      fontWeight: FontWeight.w700,
-                      color: GoYo.ink,
-                    ),
+                    style: GoYoType.strong,
                   ),
                   const SizedBox(height: 1),
                   Text(
                     subtitle,
-                    style: TextStyle(
-                      fontSize: 12,
-                      color: GoYo.textMuted,
-                    ),
+                    style: GoYoType.caption,
                   ),
                 ],
               ),

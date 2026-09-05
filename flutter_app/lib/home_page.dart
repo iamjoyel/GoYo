@@ -511,11 +511,7 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
             children: [
               Text(
                 _greeting,
-                style: TextStyle(
-                  fontSize: 14,
-                  fontWeight: FontWeight.w500,
-                  color: GoYo.textMuted,
-                ),
+                style: GoYoType.body.copyWith(color: GoYo.textMuted),
               ),
               const SizedBox(height: 3),
               Text(
@@ -760,10 +756,7 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
                         await _clearAllNotifications();
                       },
                       child: Text('Clear all',
-                          style: TextStyle(
-                              fontSize: 12,
-                              fontWeight: FontWeight.w700,
-                              color: GoYo.verdigrisDeep)),
+                          style: GoYoType.strongSmall.copyWith(color: GoYo.verdigrisDeep)),
                     ),
                 ],
               ),
@@ -778,10 +771,7 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
                             size: 36, color: GoYo.textMuted),
                         const SizedBox(height: 10),
                         Text("You're all caught up!",
-                            style: TextStyle(
-                                fontSize: 13.5,
-                                fontWeight: FontWeight.w700,
-                                color: GoYo.textMuted)),
+                            style: GoYoType.strongSmall.copyWith(color: GoYo.textMuted)),
                       ],
                     ),
                   ),
@@ -837,19 +827,13 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
                                     Text(
                                         _appUpdate!['title'] ??
                                             'App update',
-                                        style: TextStyle(
-                                            fontSize: 13.5,
-                                            fontWeight: FontWeight.w800,
-                                            color: GoYo.ink)),
+                                        style: GoYoType.strongSmall),
                                     if ((_appUpdate!['body'] ?? '')
                                         .toString()
                                         .isNotEmpty) ...[
                                       const SizedBox(height: 3),
                                       Text(_appUpdate!['body'],
-                                          style: TextStyle(
-                                              fontSize: 12,
-                                              color: GoYo.textMuted,
-                                              height: 1.35)),
+                                          style: GoYoType.caption.copyWith(height: 1.35)),
                                     ],
                                   ],
                                 ),
@@ -913,11 +897,7 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
                                       children: [
                                         Expanded(
                                           child: Text(title,
-                                              style: TextStyle(
-                                                  fontSize: 13,
-                                                  fontWeight:
-                                                      FontWeight.w800,
-                                                  color: GoYo.ink)),
+                                              style: GoYoType.strongSmall),
                                         ),
                                         if (pinned)
                                           Padding(
@@ -943,10 +923,7 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
                                                   ? 4
                                                   : 2,
                                           overflow: TextOverflow.ellipsis,
-                                          style: TextStyle(
-                                              fontSize: 12,
-                                              color: GoYo.textMuted,
-                                              height: 1.3)),
+                                          style: GoYoType.caption.copyWith(height: 1.3)),
                                     ],
                                   ],
                                 ),
@@ -990,7 +967,7 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
             Expanded(
               child: Text(
                 'Where do you want to go?',
-                style: TextStyle(color: GoYo.textMuted, fontSize: 14.5),
+                style: GoYoType.body.copyWith(color: GoYo.textMuted),
               ),
             ),
             Icon(Icons.tune_rounded, color: GoYo.ink, size: 20),
@@ -1112,11 +1089,7 @@ class _HeroBanner extends StatelessWidget {
                       subtitle,
                       maxLines: 2,
                       overflow: TextOverflow.ellipsis,
-                      style: TextStyle(
-                        fontSize: 12.5,
-                        color: Colors.white.withValues(alpha: 0.85),
-                        height: 1.3,
-                      ),
+                      style: GoYoType.caption.copyWith(color: Colors.white.withValues(alpha: 0.85), height: 1.3),
                     ),
                   ],
                   const SizedBox(height: 12),
@@ -1131,11 +1104,7 @@ class _HeroBanner extends StatelessWidget {
                       children: [
                         Text(
                           'Explore now',
-                          style: TextStyle(
-                            color: GoYo.abyss,
-                            fontWeight: FontWeight.w800,
-                            fontSize: 12.5,
-                          ),
+                          style: GoYoType.strongSmall.copyWith(color: GoYo.abyss),
                         ),
                         SizedBox(width: 4),
                         Icon(Icons.arrow_forward_rounded,
@@ -1201,11 +1170,7 @@ class _CategoryChips extends StatelessWidget {
                   const SizedBox(width: 7),
                   Text(
                     cat,
-                    style: TextStyle(
-                      fontSize: 13.5,
-                      fontWeight: FontWeight.w600,
-                      color: GoYo.ink,
-                    ),
+                    style: GoYoType.strongSmall,
                   ),
                 ],
               ),
@@ -1445,11 +1410,7 @@ class _UpcomingTripCard extends StatelessWidget {
                             '${days.length} day${days.length == 1 ? '' : 's'}',
                           if (spots > 0) '$spots spots',
                         ].join(' · '),
-                        style: TextStyle(
-                          fontSize: 12.5,
-                          fontWeight: FontWeight.w600,
-                          color: GoYo.textMuted,
-                        ),
+                        style: GoYoType.strongSmall.copyWith(color: GoYo.textMuted),
                       ),
                     ],
                   ),
@@ -1493,11 +1454,7 @@ class _UpcomingTripCard extends StatelessWidget {
                 Expanded(
                   child: Text(
                     dates,
-                    style: TextStyle(
-                      fontSize: 13.5,
-                      fontWeight: FontWeight.w600,
-                      color: GoYo.ink,
-                    ),
+                    style: GoYoType.strongSmall,
                   ),
                 ),
                 FilledButton(
@@ -1507,12 +1464,9 @@ class _UpcomingTripCard extends StatelessWidget {
                         horizontal: 18, vertical: 10),
                     radius: 12,
                   ),
-                  child: const Text(
+                  child: Text(
                     'View itinerary',
-                    style: TextStyle(
-                      fontSize: 12.5,
-                      fontWeight: FontWeight.w700,
-                    ),
+                    style: GoYoType.strongSmall,
                   ),
                 ),
               ],
@@ -1567,10 +1521,7 @@ class _PlanTripCard extends StatelessWidget {
                   const SizedBox(height: 3),
                   Text(
                     'Build an itinerary and it will show up here.',
-                    style: TextStyle(
-                      fontSize: 12.5,
-                      color: GoYo.textMuted,
-                    ),
+                    style: GoYoType.caption,
                   ),
                 ],
               ),
@@ -1583,9 +1534,9 @@ class _PlanTripCard extends StatelessWidget {
                     const EdgeInsets.symmetric(horizontal: 16, vertical: 10),
                 radius: 12,
               ),
-              child: const Text(
+              child: Text(
                 'Plan a trip',
-                style: TextStyle(fontSize: 12.5, fontWeight: FontWeight.w700),
+                style: GoYoType.strongSmall,
               ),
             ),
           ],
@@ -1754,11 +1705,7 @@ class _DestinationCard extends StatelessWidget {
                     price,
                     maxLines: 1,
                     overflow: TextOverflow.ellipsis,
-                    style: const TextStyle(
-                      fontSize: 12,
-                      fontWeight: FontWeight.w600,
-                      color: GoYo.verdigrisDeep,
-                    ),
+                    style: GoYoType.strongSmall.copyWith(color: GoYo.verdigrisDeep),
                   ),
                   const SizedBox(height: 10),
                   SizedBox(
@@ -1774,11 +1721,7 @@ class _DestinationCard extends StatelessWidget {
                           // Auto-mode cards are real spots on the map;
                           // manual cards keep the bookings teaser.
                           onTap != null ? 'View spot' : 'Book now',
-                          style: const TextStyle(
-                            color: GoYo.abyss,
-                            fontSize: 12.5,
-                            fontWeight: FontWeight.w800,
-                          ),
+                          style: GoYoType.strongSmall.copyWith(color: GoYo.abyss),
                         ),
                       ),
                     ),

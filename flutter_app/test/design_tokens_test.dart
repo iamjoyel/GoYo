@@ -106,6 +106,53 @@ void main() {
             'here.\n${offenders.join('\n')}');
   });
 
+  /// Pages whose body type has been migrated onto GoYoType. The list is here
+  /// rather than "all of lib" because the migration is going file by file —
+  /// add a page as it is done, and the rule then holds it there.
+  const migratedPages = {
+    'home_page.dart',
+    'explore_page.dart',
+    'saved_page.dart',
+    'profile_page.dart',
+    'connect_page.dart',
+  };
+
+  test('a migrated page picks its body type from the scale', () {
+    // The hole the other three tests left open. Radii and timings were being
+    // watched while ~500 hand-rolled TextStyles accumulated underneath them,
+    // in forty-odd combinations of size and weight that each looked
+    // reasonable alone — 12.5 next to 13 next to 13.5, all doing one job.
+    //
+    // The scale spans 12–25px. BELOW 12 is deliberate small chrome (badge and
+    // pill labels, counters) where a jump to the nearest step would overflow
+    // the thing it sits in, and 26+ is text sized to its container rather
+    // than to the scale — an avatar's initial fills the circle it is drawn
+    // in, the same way a 4px bar takes a 2px radius.
+    final offenders = <String>[];
+    final size = RegExp(r'fontSize:\s*([0-9.]+)');
+
+    for (final file in dartFiles()) {
+      final name = file.path.split(RegExp(r'[/\\]')).last;
+      if (!migratedPages.contains(name)) continue;
+      final lines = file.readAsLinesSync();
+      for (var i = 0; i < lines.length; i++) {
+        for (final m in size.allMatches(lines[i])) {
+          final value = double.parse(m.group(1)!);
+          if (value >= 12 && value < 26) {
+            offenders.add('${file.path}:${i + 1}  fontSize: ${m.group(1)}');
+          }
+        }
+      }
+    }
+
+    expect(offenders, isEmpty,
+        reason: 'Use a GoYoType style — display/title/heading/strong/body/'
+            'strongSmall/subtle/caption/label — with .copyWith() for a colour '
+            'the token does not already carry. If this really is text sized to '
+            'its container rather than to the scale, say so here.\n'
+            '${offenders.join('\n')}');
+  });
+
   test('the scale itself has no duplicate steps', () {
     // Two names for one value is how a scale starts drifting: callers pick by
     // feel rather than by meaning, and the two then diverge.

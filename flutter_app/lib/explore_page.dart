@@ -638,7 +638,7 @@ class _ExplorePageState extends State<ExplorePage>
 
     InputDecoration dec(String hint) => InputDecoration(
           hintText: hint,
-          hintStyle: TextStyle(fontSize: 13, color: GoYo.textMuted),
+          hintStyle: GoYoType.subtle,
           filled: true,
           fillColor: GoYo.bg,
           border: OutlineInputBorder(
@@ -717,7 +717,7 @@ class _ExplorePageState extends State<ExplorePage>
                 label('Name'),
                 TextField(
                   controller: nameCtrl,
-                  style: TextStyle(fontSize: 13.5, color: GoYo.ink),
+                  style: GoYoType.subtle.copyWith(color: GoYo.ink),
                   decoration: dec('What is this place called?'),
                 ),
                 label('Coordinates'),
@@ -728,7 +728,7 @@ class _ExplorePageState extends State<ExplorePage>
                         controller: latCtrl,
                         keyboardType: const TextInputType.numberWithOptions(
                             decimal: true, signed: true),
-                        style: TextStyle(fontSize: 13.5, color: GoYo.ink),
+                        style: GoYoType.subtle.copyWith(color: GoYo.ink),
                         decoration: dec('Latitude'),
                       ),
                     ),
@@ -738,7 +738,7 @@ class _ExplorePageState extends State<ExplorePage>
                         controller: lonCtrl,
                         keyboardType: const TextInputType.numberWithOptions(
                             decimal: true, signed: true),
-                        style: TextStyle(fontSize: 13.5, color: GoYo.ink),
+                        style: GoYoType.subtle.copyWith(color: GoYo.ink),
                         decoration: dec('Longitude'),
                       ),
                     ),
@@ -758,11 +758,7 @@ class _ExplorePageState extends State<ExplorePage>
                           selected: selected,
                           selectedColor: GoYo.abyss,
                           backgroundColor: GoYo.bg,
-                          labelStyle: TextStyle(
-                            fontSize: 12,
-                            fontWeight: FontWeight.w700,
-                            color: selected ? Colors.white : GoYo.textMuted,
-                          ),
+                          labelStyle: GoYoType.strongSmall.copyWith(color: selected ? Colors.white : GoYo.textMuted),
                           onSelected: (_) => setSheet(
                               () => categoryId = selected ? null : c.id),
                         ),
@@ -782,13 +778,9 @@ class _ExplorePageState extends State<ExplorePage>
                         selectedColor:
                             paid ? GoYo.brass : GoYo.success,
                         backgroundColor: GoYo.bg,
-                        labelStyle: TextStyle(
-                          fontSize: 12,
-                          fontWeight: FontWeight.w700,
-                          color: selected
+                        labelStyle: GoYoType.strongSmall.copyWith(color: selected
                               ? (paid ? GoYo.onBrass : GoYo.onSuccess)
-                              : GoYo.textMuted,
-                        ),
+                              : GoYo.textMuted),
                         onSelected: (_) => setSheet(() => isPaid = paid),
                       ),
                     );
@@ -811,10 +803,7 @@ class _ExplorePageState extends State<ExplorePage>
                     ),
                     const SizedBox(width: 10),
                     Text('Open 24 hours',
-                        style: TextStyle(
-                            fontSize: 13,
-                            fontWeight: FontWeight.w700,
-                            color: GoYo.ink)),
+                        style: GoYoType.strongSmall),
                   ],
                 ),
                 if (!is24Hours) ...[
@@ -844,13 +833,9 @@ class _ExplorePageState extends State<ExplorePage>
                                 const SizedBox(width: 8),
                                 Text(
                                   openTime ?? 'Opens',
-                                  style: TextStyle(
-                                    fontSize: 13.5,
-                                    fontWeight: FontWeight.w600,
-                                    color: openTime == null
+                                  style: GoYoType.strongSmall.copyWith(color: openTime == null
                                         ? GoYo.textMuted
-                                        : GoYo.ink,
-                                  ),
+                                        : GoYo.ink),
                                 ),
                               ],
                             ),
@@ -881,13 +866,9 @@ class _ExplorePageState extends State<ExplorePage>
                                 const SizedBox(width: 8),
                                 Text(
                                   closeTime ?? 'Closes',
-                                  style: TextStyle(
-                                    fontSize: 13.5,
-                                    fontWeight: FontWeight.w600,
-                                    color: closeTime == null
+                                  style: GoYoType.strongSmall.copyWith(color: closeTime == null
                                         ? GoYo.textMuted
-                                        : GoYo.ink,
-                                  ),
+                                        : GoYo.ink),
                                 ),
                               ],
                             ),
@@ -903,7 +884,7 @@ class _ExplorePageState extends State<ExplorePage>
                   minLines: 2,
                   maxLines: 3,
                   maxLength: 300,
-                  style: TextStyle(fontSize: 13.5, color: GoYo.ink),
+                  style: GoYoType.subtle.copyWith(color: GoYo.ink),
                   decoration: dec('What makes it worth visiting?'),
                 ),
                 label('Photo'),
@@ -965,9 +946,7 @@ class _ExplorePageState extends State<ExplorePage>
                                         size: 18, color: GoYo.textMuted),
                                     const SizedBox(width: 8),
                                     Text('Add a photo (optional)',
-                                        style: TextStyle(
-                                            fontSize: 12.5,
-                                            color: GoYo.textMuted)),
+                                        style: GoYoType.caption),
                                   ],
                                 ),
                               )
@@ -1644,11 +1623,7 @@ class _ExplorePageState extends State<ExplorePage>
                                     ),
                                     child: Text(
                                       '${displayPlaces.length} spots',
-                                      style: TextStyle(
-                                        fontSize: 12,
-                                        fontWeight: FontWeight.w700,
-                                        color: GoYo.textMuted,
-                                      ),
+                                      style: GoYoType.strongSmall.copyWith(color: GoYo.textMuted),
                                     ),
                                   ),
                                 ],
@@ -1697,11 +1672,7 @@ class _ExplorePageState extends State<ExplorePage>
                                   child: Text(
                                     'Show more '
                                     '(${displayPlaces.length - _listVisible} left)',
-                                    style: const TextStyle(
-                                      fontSize: 13,
-                                      fontWeight: FontWeight.w800,
-                                      color: GoYo.verdigrisDeep,
-                                    ),
+                                    style: GoYoType.strongSmall.copyWith(color: GoYo.verdigrisDeep),
                                   ),
                                 ),
                               ),
@@ -1775,10 +1746,7 @@ class _ExplorePageState extends State<ExplorePage>
                           setSheet(() {});
                         },
                         child: Text('Clear all',
-                            style: TextStyle(
-                                fontSize: 12.5,
-                                fontWeight: FontWeight.w800,
-                                color: GoYo.verdigrisDeep)),
+                            style: GoYoType.strongSmall.copyWith(color: GoYo.verdigrisDeep)),
                       ),
                   ],
                 ),
@@ -1824,11 +1792,7 @@ class _ExplorePageState extends State<ExplorePage>
                               opt == 0
                                   ? 'Any rating'
                                   : '${opt.toStringAsFixed(opt % 1 == 0 ? 0 : 1)} stars & up',
-                              style: TextStyle(
-                                fontSize: 14.5,
-                                fontWeight: FontWeight.w700,
-                                color: GoYo.ink,
-                              ),
+                              style: GoYoType.strong,
                             ),
                           ),
                           if (_minRating == opt)
@@ -1944,17 +1908,9 @@ class _ExplorePageState extends State<ExplorePage>
                 hintText: 'Search places, or a city + enter…',
                 border: InputBorder.none,
                 isCollapsed: true,
-                hintStyle: TextStyle(
-                  color: GoYo.textMuted,
-                  fontWeight: FontWeight.w500,
-                  fontSize: 14.5,
-                ),
+                hintStyle: GoYoType.body.copyWith(color: GoYo.textMuted),
               ),
-              style: TextStyle(
-                fontWeight: FontWeight.w600,
-                fontSize: 14.5,
-                color: GoYo.ink,
-              ),
+              style: GoYoType.strong,
             ),
           ),
           // Filters (rating + entry cost): tinted when active, shows the
@@ -1989,11 +1945,7 @@ class _ExplorePageState extends State<ExplorePage>
                       const SizedBox(width: 4),
                       Text(
                         labelParts.join(' · '),
-                        style: const TextStyle(
-                          fontSize: 12,
-                          fontWeight: FontWeight.w800,
-                          color: GoYo.verdigrisDeep,
-                        ),
+                        style: GoYoType.strongSmall.copyWith(color: GoYo.verdigrisDeep),
                       ),
                     ],
                   ],
@@ -2073,11 +2025,7 @@ class _ExplorePageState extends State<ExplorePage>
                 ),
                 child: Text(
                   isAll ? 'All' : cat!.name,
-                  style: TextStyle(
-                    fontSize: 13,
-                    fontWeight: FontWeight.w700,
-                    color: selected ? GoYo.verdigris : GoYo.ink,
-                  ),
+                  style: GoYoType.strongSmall.copyWith(color: selected ? GoYo.verdigris : GoYo.ink),
                 ),
               ),
             ),
@@ -2204,11 +2152,7 @@ class _ExplorePageState extends State<ExplorePage>
                           const SizedBox(width: 3),
                           Text(
                             place.rating.toStringAsFixed(1),
-                            style: TextStyle(
-                              fontSize: 12,
-                              fontWeight: FontWeight.w800,
-                              color: GoYo.ink,
-                            ),
+                            style: GoYoType.strongSmall,
                           ),
                         ],
                       ),
@@ -2229,11 +2173,7 @@ class _ExplorePageState extends State<ExplorePage>
                           const SizedBox(width: 3),
                           Text(
                             '${distanceMi.toStringAsFixed(1)} mi',
-                            style: TextStyle(
-                              fontSize: 12,
-                              fontWeight: FontWeight.w800,
-                              color: GoYo.ink,
-                            ),
+                            style: GoYoType.strongSmall,
                           ),
                         ],
                       ),

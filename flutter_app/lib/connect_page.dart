@@ -228,7 +228,7 @@ class _ConnectPageState extends State<ConnectPage> {
             Text(
               'You and ${other['display_name'] ?? 'a traveller'} both want to connect.',
               textAlign: TextAlign.center,
-              style: TextStyle(fontSize: 13, color: GoYo.textMuted),
+              style: GoYoType.subtle,
             ),
             const SizedBox(height: 14),
             UserAvatar(
@@ -271,8 +271,7 @@ class _ConnectPageState extends State<ConnectPage> {
             elevation: 0,
             iconTheme: IconThemeData(color: GoYo.ink),
             title: Text('Your traveller card',
-                style: TextStyle(
-                    color: GoYo.ink, fontWeight: FontWeight.w800, fontSize: 17)),
+                style: GoYoType.heading),
           ),
           body: _ProfileSetupForm(
             email: _email!,
@@ -434,10 +433,7 @@ class _ConnectPageState extends State<ConnectPage> {
                   size: 15, color: selected ? GoYo.verdigris : GoYo.textMuted),
               const SizedBox(width: 6),
               Text(label,
-                  style: TextStyle(
-                      fontSize: 12.5,
-                      fontWeight: FontWeight.w800,
-                      color: selected ? Colors.white : GoYo.textMuted)),
+                  style: GoYoType.strongSmall.copyWith(color: selected ? Colors.white : GoYo.textMuted)),
               if (index == 1)
                 ValueListenableBuilder<int>(
                   valueListenable: ConnectService.instance.unreadCount,
@@ -490,7 +486,7 @@ class _ConnectPageState extends State<ConnectPage> {
               'Swipe, match and chat with people exploring the same places.\nLog in from the Profile tab to start connecting.',
               textAlign: TextAlign.center,
               style:
-                  TextStyle(color: GoYo.textMuted, fontSize: 13, height: 1.4),
+                  GoYoType.subtle.copyWith(height: 1.4),
             ),
             if (widget.onOpenTrips != null) ...[
               const SizedBox(height: 20),
@@ -999,7 +995,7 @@ class _ProfileSetupFormState extends State<_ProfileSetupForm> {
 
   InputDecoration _dec(String hint) => InputDecoration(
         hintText: hint,
-        hintStyle: TextStyle(color: GoYo.textMuted, fontSize: 13),
+        hintStyle: GoYoType.subtle,
         filled: true,
         fillColor: GoYo.bg,
         border: OutlineInputBorder(
@@ -1036,11 +1032,7 @@ class _ProfileSetupFormState extends State<_ProfileSetupForm> {
           const SizedBox(width: 8),
           Text(
             'Visible on profile',
-            style: TextStyle(
-              fontSize: 12,
-              fontWeight: FontWeight.w600,
-              color: GoYo.textMuted,
-            ),
+            style: GoYoType.strongSmall.copyWith(color: GoYo.textMuted),
           ),
         ],
       ),
@@ -1076,10 +1068,7 @@ class _ProfileSetupFormState extends State<_ProfileSetupForm> {
             elevation: 0,
             iconTheme: IconThemeData(color: GoYo.ink),
             title: Text('How others see you',
-                style: TextStyle(
-                    fontSize: 16,
-                    fontWeight: FontWeight.w800,
-                    color: GoYo.ink)),
+                style: GoYoType.heading),
           ),
           body: SafeArea(
             child: Padding(
@@ -1105,7 +1094,7 @@ class _ProfileSetupFormState extends State<_ProfileSetupForm> {
           const SizedBox(height: 4),
           Text(
             'This is what other travellers see when you show up in Discover.',
-            style: TextStyle(fontSize: 12.5, color: GoYo.textMuted),
+            style: GoYoType.caption,
           ),
           const SizedBox(height: 12),
         ],
@@ -1121,8 +1110,8 @@ class _ProfileSetupFormState extends State<_ProfileSetupForm> {
               shape: RoundedRectangleBorder(
                   borderRadius: BorderRadius.circular(GoYoRadius.control)),
             ),
-            label: const Text('See how others see your profile',
-                style: TextStyle(fontWeight: FontWeight.w800, fontSize: 13.5)),
+            label: Text('See how others see your profile',
+                style: GoYoType.strongSmall),
           ),
           const SizedBox(height: 14),
         ],
@@ -1133,10 +1122,7 @@ class _ProfileSetupFormState extends State<_ProfileSetupForm> {
             const SizedBox(width: 8),
             Expanded(
               child: Text('Show me in Discover',
-                  style: TextStyle(
-                      fontSize: 13.5,
-                      fontWeight: FontWeight.w700,
-                      color: GoYo.ink)),
+                  style: GoYoType.strongSmall),
             ),
             Switch(
               value: _discoverable,
@@ -1178,7 +1164,7 @@ class _ProfileSetupFormState extends State<_ProfileSetupForm> {
                   _label('First name'),
                   TextField(
                       controller: _firstName,
-                      style: TextStyle(color: GoYo.ink, fontSize: 14),
+                      style: GoYoType.body,
                       decoration: _dec('Required')),
                 ],
               ),
@@ -1191,7 +1177,7 @@ class _ProfileSetupFormState extends State<_ProfileSetupForm> {
                   _label('Last name'),
                   TextField(
                       controller: _lastName,
-                      style: TextStyle(color: GoYo.ink, fontSize: 14),
+                      style: GoYoType.body,
                       decoration: _dec('Optional')),
                 ],
               ),
@@ -1217,7 +1203,7 @@ class _ProfileSetupFormState extends State<_ProfileSetupForm> {
                 child: DropdownButton<String>(
                   value: _selectedCountryCode,
                   dropdownColor: GoYo.card,
-                  style: TextStyle(color: GoYo.ink, fontSize: 14),
+                  style: GoYoType.body,
                   onChanged: (v) {
                     if (v != null) {
                       setState(() => _selectedCountryCode = v);
@@ -1235,7 +1221,7 @@ class _ProfileSetupFormState extends State<_ProfileSetupForm> {
               child: TextField(
                 controller: _phone,
                 keyboardType: TextInputType.phone,
-                style: TextStyle(color: GoYo.ink, fontSize: 14),
+                style: GoYoType.body,
                 decoration: _dec('Optional'),
               ),
             ),
@@ -1265,12 +1251,7 @@ class _ProfileSetupFormState extends State<_ProfileSetupForm> {
                       : 'No location set yet',
                   maxLines: 1,
                   overflow: TextOverflow.ellipsis,
-                  style: TextStyle(
-                    fontSize: 13,
-                    fontWeight: FontWeight.w600,
-                    color:
-                        _locationName.isNotEmpty ? GoYo.ink : GoYo.textMuted,
-                  ),
+                  style: GoYoType.strongSmall.copyWith(color: _locationName.isNotEmpty ? GoYo.ink : GoYo.textMuted),
                 ),
               ),
               TextButton.icon(
@@ -1284,10 +1265,7 @@ class _ProfileSetupFormState extends State<_ProfileSetupForm> {
                     : const Icon(Icons.gps_fixed_rounded,
                         size: 15, color: GoYo.verdigrisDeep),
                 label: Text('Use my location',
-                    style: TextStyle(
-                        fontSize: 12,
-                        fontWeight: FontWeight.w800,
-                        color: GoYo.verdigrisDeep)),
+                    style: GoYoType.strongSmall.copyWith(color: GoYo.verdigrisDeep)),
               ),
             ],
           ),
@@ -1325,10 +1303,7 @@ class _ProfileSetupFormState extends State<_ProfileSetupForm> {
                   _dob != null
                       ? "${_dob!.year.toString().padLeft(4, '0')}-${_dob!.month.toString().padLeft(2, '0')}-${_dob!.day.toString().padLeft(2, '0')}"
                       : 'Select DOB',
-                  style: TextStyle(
-                    color: _dob != null ? GoYo.ink : GoYo.textMuted,
-                    fontSize: 14,
-                  ),
+                  style: GoYoType.body.copyWith(color: _dob != null ? GoYo.ink : GoYo.textMuted),
                 ),
                 Icon(Icons.calendar_today_rounded, size: 17, color: GoYo.textMuted),
               ],
@@ -1383,10 +1358,7 @@ class _ProfileSetupFormState extends State<_ProfileSetupForm> {
             const SizedBox(width: 8),
             Expanded(
               child: Text('Show my gender in Discover',
-                  style: TextStyle(
-                      fontSize: 12.5,
-                      fontWeight: FontWeight.w600,
-                      color: GoYo.ink)),
+                  style: GoYoType.strongSmall),
             ),
             Switch(
               value: _showGender,
@@ -1405,7 +1377,7 @@ class _ProfileSetupFormState extends State<_ProfileSetupForm> {
             controller: _bio,
             maxLines: 3,
             maxLength: 300,
-            style: TextStyle(color: GoYo.ink, fontSize: 14),
+            style: GoYoType.body,
             decoration: _dec('Where have you been? Where to next?')),
         const SizedBox(height: 8),
         Divider(height: 24, color: GoYo.line),
@@ -1446,7 +1418,7 @@ class _ProfileSetupFormState extends State<_ProfileSetupForm> {
                 width: 160,
                 child: TextField(
                   controller: _interestInput,
-                  style: TextStyle(color: GoYo.ink, fontSize: 13),
+                  style: GoYoType.subtle.copyWith(color: GoYo.ink),
                   decoration: _dec('e.g. hiking'),
                   onChanged: (v) {
                     if (v.endsWith(' ')) _commitInterest(v);
@@ -1465,7 +1437,7 @@ class _ProfileSetupFormState extends State<_ProfileSetupForm> {
         _label('Job Title'),
         TextField(
           controller: _jobTitle,
-          style: TextStyle(color: GoYo.ink, fontSize: 14),
+          style: GoYoType.body,
           decoration: _dec('e.g. Engineer'),
         ),
         _visibleCheckbox(_showJobTitle, (v) => setState(() => _showJobTitle = v ?? true)),
@@ -1475,7 +1447,7 @@ class _ProfileSetupFormState extends State<_ProfileSetupForm> {
         _label('Company / Work'),
         TextField(
           controller: _work,
-          style: TextStyle(color: GoYo.ink, fontSize: 14),
+          style: GoYoType.body,
           decoration: _dec('e.g. Google'),
         ),
         _visibleCheckbox(_showWork, (v) => setState(() => _showWork = v ?? true)),
@@ -1488,7 +1460,7 @@ class _ProfileSetupFormState extends State<_ProfileSetupForm> {
           initialValue: _education,
           decoration: _dec('Select education'),
           dropdownColor: GoYo.card,
-          style: TextStyle(color: GoYo.ink, fontSize: 14),
+          style: GoYoType.body,
           onChanged: (v) => setState(() => _education = v),
           items: ['High school', 'Undergraduate', 'Postgraduate', 'Doctorate', 'Prefer not to say']
               .map((e) => DropdownMenuItem(value: e, child: Text(e)))
@@ -1504,10 +1476,10 @@ class _ProfileSetupFormState extends State<_ProfileSetupForm> {
               kEthnicityOptions.contains(_ethnicity.text) ? _ethnicity.text : null,
           decoration: _dec('Select ethnicity'),
           dropdownColor: GoYo.card,
-          style: TextStyle(color: GoYo.ink, fontSize: 14),
+          style: GoYoType.body,
           isExpanded: true,
           hint: Text('Prefer not to say',
-              style: TextStyle(color: GoYo.textMuted, fontSize: 14)),
+              style: GoYoType.body.copyWith(color: GoYo.textMuted)),
           onChanged: (v) => setState(() => _ethnicity.text = v ?? ''),
           items: kEthnicityOptions
               .map((e) => DropdownMenuItem(value: e, child: Text(e)))
@@ -1523,7 +1495,7 @@ class _ProfileSetupFormState extends State<_ProfileSetupForm> {
           initialValue: _diet,
           decoration: _dec('Select diet preference'),
           dropdownColor: GoYo.card,
-          style: TextStyle(color: GoYo.ink, fontSize: 14),
+          style: GoYoType.body,
           onChanged: (v) => setState(() => _diet = v),
           items: ['Vegan', 'Vegetarian', 'Non-vegetarian', 'Halal', 'Kosher', 'Pescatarian', 'Other', 'Prefer not to say']
               .map((e) => DropdownMenuItem(value: e, child: Text(e)))
@@ -1551,7 +1523,7 @@ class _ProfileSetupFormState extends State<_ProfileSetupForm> {
         ],
         TextField(
           controller: _languageInput,
-          style: TextStyle(color: GoYo.ink, fontSize: 14),
+          style: GoYoType.body,
           decoration: _dec('Search or type languages...'),
           onChanged: (val) {
             if (val.endsWith(' ') || val.endsWith(',')) {
@@ -1609,7 +1581,7 @@ class _ProfileSetupFormState extends State<_ProfileSetupForm> {
           initialValue: _drinking,
           decoration: _dec('Drinking'),
           dropdownColor: GoYo.card,
-          style: TextStyle(color: GoYo.ink, fontSize: 14),
+          style: GoYoType.body,
           onChanged: (v) => setState(() => _drinking = v ?? 'Prefer not to say'),
           items: ['Never', 'Socially', 'Regularly', 'Prefer not to say']
               .map((e) => DropdownMenuItem(value: e, child: Text(e)))
@@ -1624,7 +1596,7 @@ class _ProfileSetupFormState extends State<_ProfileSetupForm> {
           initialValue: _smoking,
           decoration: _dec('Smoking'),
           dropdownColor: GoYo.card,
-          style: TextStyle(color: GoYo.ink, fontSize: 14),
+          style: GoYoType.body,
           onChanged: (v) => setState(() => _smoking = v ?? 'Prefer not to say'),
           items: ['Never', 'Socially', 'Regularly', 'Prefer not to say']
               .map((e) => DropdownMenuItem(value: e, child: Text(e)))
@@ -1639,7 +1611,7 @@ class _ProfileSetupFormState extends State<_ProfileSetupForm> {
           initialValue: _drugs,
           decoration: _dec('Drugs'),
           dropdownColor: GoYo.card,
-          style: TextStyle(color: GoYo.ink, fontSize: 14),
+          style: GoYoType.body,
           onChanged: (v) => setState(() => _drugs = v ?? 'Prefer not to say'),
           items: ['Never', 'Socially', 'Regularly', 'Prefer not to say']
               .map((e) => DropdownMenuItem(value: e, child: Text(e)))
@@ -1666,7 +1638,7 @@ class _ProfileSetupFormState extends State<_ProfileSetupForm> {
           ),
           label: Text(_saved == null ? 'Create profile' : 'Save changes',
               style:
-                  const TextStyle(fontWeight: FontWeight.w800, fontSize: 14.5)),
+                  GoYoType.strong),
         ),
       ],
     );
@@ -1986,18 +1958,14 @@ class _DiscoverViewState extends State<_DiscoverView> {
                     ),
                     Text(
                       '$words/30',
-                      style: TextStyle(
-                        fontSize: 12,
-                        fontWeight: FontWeight.w800,
-                        color: over ? GoYo.danger : GoYo.textMuted,
-                      ),
+                      style: GoYoType.strongSmall.copyWith(color: over ? GoYo.danger : GoYo.textMuted),
                     ),
                   ],
                 ),
                 const SizedBox(height: 4),
                 Text(
                   'One short message, no connection needed — max 30 words.',
-                  style: TextStyle(fontSize: 12, color: GoYo.textMuted),
+                  style: GoYoType.caption,
                 ),
                 const SizedBox(height: 12),
                 TextField(
@@ -2006,10 +1974,10 @@ class _DiscoverViewState extends State<_DiscoverView> {
                   minLines: 2,
                   maxLines: 4,
                   onChanged: (_) => setSheet(() {}),
-                  style: TextStyle(fontSize: 14, color: GoYo.ink),
+                  style: GoYoType.body,
                   decoration: InputDecoration(
                     hintText: 'e.g. Your Kyoto photos are amazing — any tips?',
-                    hintStyle: TextStyle(fontSize: 13, color: GoYo.textMuted),
+                    hintStyle: GoYoType.subtle,
                     filled: true,
                     fillColor: GoYo.bg,
                     border: OutlineInputBorder(
@@ -2111,7 +2079,7 @@ class _DiscoverViewState extends State<_DiscoverView> {
             Text(
               '${other['display_name'] ?? 'They'} liked you back. Start planning together!',
               textAlign: TextAlign.center,
-              style: TextStyle(fontSize: 13, color: GoYo.textMuted),
+              style: GoYoType.subtle,
             ),
             const SizedBox(height: 14),
             UserAvatar(
@@ -2160,7 +2128,7 @@ class _DiscoverViewState extends State<_DiscoverView> {
           "You won't see each other in Discover, any match between you is "
           'removed, and neither of you can message the other. You can undo '
           'this from Account settings.',
-          style: TextStyle(fontSize: 13.5, color: GoYo.textMuted, height: 1.45),
+          style: GoYoType.subtle.copyWith(height: 1.45),
         ),
         actions: [
           TextButton(
@@ -2230,7 +2198,7 @@ class _DiscoverViewState extends State<_DiscoverView> {
               ListTile(
                 leading: Icon(Icons.flag_rounded, size: 19, color: GoYo.danger),
                 title: Text(r,
-                    style: TextStyle(fontSize: 14, color: GoYo.ink)),
+                    style: GoYoType.body),
                 onTap: () => Navigator.pop(ctx, r),
               ),
             Divider(height: 1, color: GoYo.line),
@@ -2240,10 +2208,7 @@ class _DiscoverViewState extends State<_DiscoverView> {
               leading:
                   Icon(Icons.block_rounded, size: 19, color: GoYo.danger),
               title: Text('Block instead',
-                  style: TextStyle(
-                      fontSize: 14,
-                      color: GoYo.ink,
-                      fontWeight: FontWeight.w700)),
+                  style: GoYoType.strong),
               subtitle: Text('You both disappear from each other',
                   style: TextStyle(fontSize: 11.5, color: GoYo.textMuted)),
               onTap: () => Navigator.pop(ctx, '__block__'),
@@ -2373,15 +2338,12 @@ class _DiscoverViewState extends State<_DiscoverView> {
                           style: GoYoType.heading),
                       const Spacer(),
                       Text('${people.length}',
-                          style: TextStyle(
-                              fontSize: 13,
-                              fontWeight: FontWeight.w800,
-                              color: GoYo.textMuted)),
+                          style: GoYoType.strongSmall.copyWith(color: GoYo.textMuted)),
                     ],
                   ),
                   const SizedBox(height: 4),
                   Text('Within 25 km of where you are now',
-                      style: TextStyle(fontSize: 12, color: GoYo.textMuted)),
+                      style: GoYoType.caption),
                   const SizedBox(height: 12),
                   if (people.isEmpty)
                     Padding(
@@ -2398,8 +2360,7 @@ class _DiscoverViewState extends State<_DiscoverView> {
                                     fontWeight: FontWeight.w600)),
                             const SizedBox(height: 4),
                             Text('Check back as more people join near you',
-                                style: TextStyle(
-                                    fontSize: 12, color: GoYo.textMuted)),
+                                style: GoYoType.caption),
                           ],
                         ),
                       ),
@@ -2434,10 +2395,7 @@ class _DiscoverViewState extends State<_DiscoverView> {
                                   children: [
                                     Text(
                                       '$name${p['age'] != null ? ', ${p['age']}' : ''}',
-                                      style: TextStyle(
-                                          fontSize: 15,
-                                          fontWeight: FontWeight.w800,
-                                          color: GoYo.ink),
+                                      style: GoYoType.strong,
                                     ),
                                     const SizedBox(height: 2),
                                     Row(
@@ -2446,10 +2404,7 @@ class _DiscoverViewState extends State<_DiscoverView> {
                                             size: 12, color: GoYo.verdigrisDeep),
                                         const SizedBox(width: 3),
                                         Text('${p['distance_km']} km away',
-                                            style: TextStyle(
-                                                fontSize: 12.5,
-                                                fontWeight: FontWeight.w600,
-                                                color: GoYo.textMuted)),
+                                            style: GoYoType.strongSmall.copyWith(color: GoYo.textMuted)),
                                       ],
                                     ),
                                   ],
@@ -2554,10 +2509,7 @@ class _DiscoverViewState extends State<_DiscoverView> {
                             Icon(icon, size: 18, color: GoYo.verdigrisDeep),
                             const SizedBox(width: 10),
                             Text(title,
-                                style: TextStyle(
-                                    fontSize: 13.5,
-                                    fontWeight: FontWeight.w800,
-                                    color: GoYo.ink)),
+                                style: GoYoType.strongSmall),
                             const Spacer(),
                             Flexible(
                               child: Text(
@@ -2565,10 +2517,7 @@ class _DiscoverViewState extends State<_DiscoverView> {
                                 textAlign: TextAlign.right,
                                 maxLines: 1,
                                 overflow: TextOverflow.ellipsis,
-                                style: TextStyle(
-                                    fontSize: 12.5,
-                                    fontWeight: FontWeight.w600,
-                                    color: GoYo.textMuted),
+                                style: GoYoType.strongSmall.copyWith(color: GoYo.textMuted),
                               ),
                             ),
                             const SizedBox(width: 4),
@@ -2622,10 +2571,7 @@ class _DiscoverViewState extends State<_DiscoverView> {
                       selected: current == o[0],
                       selectedColor: GoYo.abyss,
                       backgroundColor: GoYo.bg,
-                      labelStyle: TextStyle(
-                          fontSize: 12,
-                          fontWeight: FontWeight.w700,
-                          color: current == o[0]
+                      labelStyle: GoYoType.strongSmall.copyWith(color: current == o[0]
                               ? Colors.white
                               : GoYo.textMuted),
                       onSelected: (_) => onPick(o[0]),
@@ -2703,10 +2649,7 @@ class _DiscoverViewState extends State<_DiscoverView> {
                             child: Text(fromLabel,
                                 maxLines: 1,
                                 overflow: TextOverflow.ellipsis,
-                                style: TextStyle(
-                                    fontSize: 13,
-                                    fontWeight: FontWeight.w700,
-                                    color: GoYo.ink)),
+                                style: GoYoType.strongSmall),
                           ),
                           if (fromLat != null)
                             GestureDetector(
@@ -2716,10 +2659,7 @@ class _DiscoverViewState extends State<_DiscoverView> {
                                 fromLabel = 'My home area';
                               }),
                               child: Text('Reset',
-                                  style: TextStyle(
-                                      fontSize: 12.5,
-                                      fontWeight: FontWeight.w700,
-                                      color: GoYo.verdigrisDeep)),
+                                  style: GoYoType.strongSmall.copyWith(color: GoYo.verdigrisDeep)),
                             ),
                         ],
                       ),
@@ -2744,13 +2684,13 @@ class _DiscoverViewState extends State<_DiscoverView> {
                     const SizedBox(height: 8),
                     TextField(
                       controller: searchCtrl,
-                      style: TextStyle(fontSize: 13.5, color: GoYo.ink),
+                      style: GoYoType.subtle.copyWith(color: GoYo.ink),
                       textInputAction: TextInputAction.search,
                       onSubmitted: (_) => searchLocation(),
                       decoration: InputDecoration(
                         hintText: 'Search a city or area…',
                         hintStyle:
-                            TextStyle(fontSize: 13, color: GoYo.textMuted),
+                            GoYoType.subtle,
                         filled: true,
                         fillColor: GoYo.bg,
                         border: OutlineInputBorder(
@@ -2843,10 +2783,7 @@ class _DiscoverViewState extends State<_DiscoverView> {
                             selected: gender == g,
                             selectedColor: GoYo.abyss,
                             backgroundColor: GoYo.bg,
-                            labelStyle: TextStyle(
-                                fontSize: 12,
-                                fontWeight: FontWeight.w700,
-                                color: gender == g
+                            labelStyle: GoYoType.strongSmall.copyWith(color: gender == g
                                     ? Colors.white
                                     : GoYo.textMuted),
                             onSelected: (_) => setSheet(() => gender = g),
@@ -2873,10 +2810,7 @@ class _DiscoverViewState extends State<_DiscoverView> {
                                 color: ethnicities.contains(e)
                                     ? GoYo.verdigris
                                     : GoYo.line),
-                            labelStyle: TextStyle(
-                                fontSize: 12,
-                                fontWeight: FontWeight.w600,
-                                color: ethnicities.contains(e)
+                            labelStyle: GoYoType.strongSmall.copyWith(color: ethnicities.contains(e)
                                     ? GoYo.verdigrisDeep
                                     : GoYo.textMuted),
                             onSelected: (sel) => setSheet(() =>
@@ -2935,10 +2869,7 @@ class _DiscoverViewState extends State<_DiscoverView> {
                               drinking = 'any';
                             }),
                             child: Text('Reset all',
-                                style: TextStyle(
-                                    fontSize: 12.5,
-                                    fontWeight: FontWeight.w700,
-                                    color: GoYo.verdigrisDeep)),
+                                style: GoYoType.strongSmall.copyWith(color: GoYo.verdigrisDeep)),
                           ),
                       ],
                     ),
@@ -3350,8 +3281,7 @@ class _DiscoverViewState extends State<_DiscoverView> {
             borderRadius: BorderRadius.circular(GoYoRadius.chip),
           ),
           child: Text(text,
-              style: TextStyle(
-                  fontSize: 22, fontWeight: FontWeight.w900, color: color)),
+              style: GoYoType.title.copyWith(color: color)),
         ),
       );
 
@@ -3368,7 +3298,7 @@ class _DiscoverViewState extends State<_DiscoverView> {
           Text(
               'Refresh to see profiles you passed on,\nor widen your filters to meet more people.',
               textAlign: TextAlign.center,
-              style: TextStyle(fontSize: 12.5, color: GoYo.textMuted)),
+              style: GoYoType.caption),
           const SizedBox(height: 14),
           FilledButton.icon(
             onPressed: () => _fetch(recyclePassed: true),
@@ -3598,10 +3528,7 @@ class ProfileCard extends StatelessWidget {
                     profile['bio'],
                     maxLines: 2,
                     overflow: TextOverflow.ellipsis,
-                    style: TextStyle(
-                        fontSize: 12.5,
-                        color: Colors.white.withValues(alpha: 0.9),
-                        height: 1.3),
+                    style: GoYoType.caption.copyWith(color: Colors.white.withValues(alpha: 0.9), height: 1.3),
                   ),
                 ],
                 if (interests.isNotEmpty) ...[
@@ -3825,8 +3752,7 @@ class _ChatsViewState extends State<_ChatsView> {
                 ),
                 child: Text(
                   intro['text'] ?? '',
-                  style: TextStyle(
-                      fontSize: 14, color: GoYo.ink, height: 1.4),
+                  style: GoYoType.body.copyWith(height: 1.4),
                 ),
               ),
               const SizedBox(height: 16),
@@ -3879,7 +3805,7 @@ class _ChatsViewState extends State<_ChatsView> {
                   },
                   child: Text('Just dismiss',
                       style:
-                          TextStyle(fontSize: 12, color: GoYo.textMuted)),
+                          GoYoType.caption),
                 ),
               ),
             ],
@@ -3915,16 +3841,13 @@ class _ChatsViewState extends State<_ChatsView> {
                 crossAxisAlignment: CrossAxisAlignment.start,
                 children: [
                   Text(sender['first_name'] ?? 'Traveller',
-                      style: TextStyle(
-                          fontSize: 13.5,
-                          fontWeight: FontWeight.w800,
-                          color: GoYo.ink)),
+                      style: GoYoType.strongSmall),
                   const SizedBox(height: 2),
                   Text(
                     intro['text'] ?? '',
                     maxLines: 1,
                     overflow: TextOverflow.ellipsis,
-                    style: TextStyle(fontSize: 12, color: GoYo.textMuted),
+                    style: GoYoType.caption,
                   ),
                 ],
               ),
@@ -4010,10 +3933,7 @@ class _ChatsViewState extends State<_ChatsView> {
         color: GoYo.verdigris.withValues(alpha: 0.15),
         alignment: Alignment.center,
         child: Text(name.isNotEmpty ? name[0].toUpperCase() : '?',
-            style: TextStyle(
-                fontSize: 20,
-                fontWeight: FontWeight.w800,
-                color: GoYo.verdigrisDeep)),
+            style: GoYoType.title.copyWith(color: GoYo.verdigrisDeep)),
       );
 
   /// Their card, with the one action that matters: connect back.
@@ -4109,7 +4029,7 @@ class _ChatsViewState extends State<_ChatsView> {
             const SizedBox(height: 4),
             Text('When you and another traveller both swipe right,\nyour chat opens here.',
                 textAlign: TextAlign.center,
-                style: TextStyle(fontSize: 12.5, color: GoYo.textMuted)),
+                style: GoYoType.caption),
           ],
         ),
       );
@@ -4131,10 +4051,7 @@ class _ChatsViewState extends State<_ChatsView> {
                       style: GoYoType.strongSmall),
                   const SizedBox(width: 6),
                   Text('${_likedYou.length}',
-                      style: TextStyle(
-                          fontSize: 12.5,
-                          fontWeight: FontWeight.w700,
-                          color: GoYo.textMuted)),
+                      style: GoYoType.strongSmall.copyWith(color: GoYo.textMuted)),
                 ],
               ),
             ),
@@ -4216,10 +4133,7 @@ class _ChatsViewState extends State<_ChatsView> {
                         Text(other['display_name'] ?? '',
                             maxLines: 1,
                             overflow: TextOverflow.ellipsis,
-                            style: TextStyle(
-                                fontSize: 14.5,
-                                fontWeight: FontWeight.w800,
-                                color: GoYo.ink)),
+                            style: GoYoType.strong),
                         const SizedBox(height: 2),
                         Text(
                           last != null
@@ -4227,12 +4141,7 @@ class _ChatsViewState extends State<_ChatsView> {
                               : 'You matched — say hi!',
                           maxLines: 1,
                           overflow: TextOverflow.ellipsis,
-                          style: TextStyle(
-                              fontSize: 12,
-                              color: unread > 0 ? GoYo.ink : GoYo.textMuted,
-                              fontWeight: unread > 0
-                                  ? FontWeight.w700
-                                  : FontWeight.w400),
+                          style: GoYoType.caption.copyWith(color: unread > 0 ? GoYo.ink : GoYo.textMuted),
                         ),
                       ],
                     ),
@@ -4297,7 +4206,7 @@ class _ChatScreenState extends State<_ChatScreen> {
           'This conversation is removed for both of you, you stop appearing '
           'to each other in Discover, and neither can message the other. You '
           'can undo it from Account settings.',
-          style: TextStyle(fontSize: 13.5, color: GoYo.textMuted, height: 1.45),
+          style: GoYoType.subtle.copyWith(height: 1.45),
         ),
         actions: [
           TextButton(
@@ -4431,7 +4340,7 @@ class _ChatScreenState extends State<_ChatScreen> {
                       'do where we must, such as acting on a report. The code '
                       "below identifies this chat's key; if it ever changes, "
                       'the conversation was re-keyed.',
-              style: TextStyle(fontSize: 13.5, color: GoYo.textMuted),
+              style: GoYoType.subtle,
             ),
             if (code != null) ...[
               const SizedBox(height: 14),
@@ -4815,7 +4724,7 @@ class _ChatScreenState extends State<_ChatScreen> {
                           maxLines: 1,
                           overflow: TextOverflow.ellipsis,
                           style:
-                              TextStyle(fontSize: 12, color: GoYo.textMuted),
+                              GoYoType.caption,
                         ),
                       ),
                     ],
@@ -5186,10 +5095,7 @@ class _ChatScreenState extends State<_ChatScreen> {
               child: Text(widget.other['display_name'] ?? 'Chat',
                   maxLines: 1,
                   overflow: TextOverflow.ellipsis,
-                  style: TextStyle(
-                      fontSize: 16,
-                      fontWeight: FontWeight.w800,
-                      color: GoYo.ink)),
+                  style: GoYoType.heading),
             ),
           ],
         ),
@@ -5280,10 +5186,7 @@ class _ChatScreenState extends State<_ChatScreen> {
                       size: 12, color: GoYo.danger),
                   const SizedBox(width: 8),
                   Text('Recording  ${_recordSecs}s',
-                      style: TextStyle(
-                          fontSize: 12.5,
-                          fontWeight: FontWeight.w700,
-                          color: GoYo.danger)),
+                      style: GoYoType.strongSmall.copyWith(color: GoYo.danger)),
                   const Spacer(),
                   Text('release to send · slide away to cancel',
                       style: TextStyle(fontSize: 10.5, color: GoYo.textMuted)),
@@ -5299,13 +5202,13 @@ class _ChatScreenState extends State<_ChatScreen> {
                   Expanded(
                     child: TextField(
                       controller: _input,
-                      style: TextStyle(color: GoYo.ink, fontSize: 14),
+                      style: GoYoType.body,
                       minLines: 1,
                       maxLines: 4,
                       decoration: InputDecoration(
                         hintText: 'Message…',
                         hintStyle:
-                            TextStyle(color: GoYo.textMuted, fontSize: 13.5),
+                            GoYoType.subtle,
                         filled: true,
                         fillColor: GoYo.bg,
                         border: OutlineInputBorder(
@@ -5441,8 +5344,7 @@ class _MatchProfilePageState extends State<_MatchProfilePage> {
         elevation: 0,
         iconTheme: IconThemeData(color: GoYo.ink),
         title: Text('Traveller profile',
-            style: TextStyle(
-                fontSize: 16, fontWeight: FontWeight.w800, color: GoYo.ink)),
+            style: GoYoType.heading),
       ),
       body: _loading
           ? const Center(
@@ -5454,7 +5356,7 @@ class _MatchProfilePageState extends State<_MatchProfilePage> {
                     child: Text(_error!,
                         textAlign: TextAlign.center,
                         style:
-                            TextStyle(fontSize: 13, color: GoYo.textMuted)),
+                            GoYoType.subtle),
                   ),
                 )
               : _body(),
@@ -5512,7 +5414,7 @@ class _MatchProfilePageState extends State<_MatchProfilePage> {
                           d['home_name'],
                       ].join(' · '),
                       style:
-                          TextStyle(fontSize: 12.5, color: GoYo.textMuted),
+                          GoYoType.caption,
                     ),
                   ],
                 ),
@@ -5525,7 +5427,7 @@ class _MatchProfilePageState extends State<_MatchProfilePage> {
             padding: const EdgeInsets.fromLTRB(20, 12, 20, 0),
             child: Text(d['bio'],
                 style:
-                    TextStyle(fontSize: 13.5, color: GoYo.ink, height: 1.4)),
+                    GoYoType.subtle.copyWith(color: GoYo.ink, height: 1.4)),
           ),
         _buildAboutMeDetails(d),
         if (interests.isNotEmpty) ...[
@@ -5544,10 +5446,7 @@ class _MatchProfilePageState extends State<_MatchProfilePage> {
                           borderRadius: BorderRadius.circular(GoYoRadius.control),
                         ),
                         child: Text(i,
-                            style: TextStyle(
-                                fontSize: 12,
-                                fontWeight: FontWeight.w700,
-                                color: GoYo.ink)),
+                            style: GoYoType.strongSmall),
                       ))
                   .toList(),
             ),
@@ -5628,10 +5527,7 @@ class _MatchProfilePageState extends State<_MatchProfilePage> {
                                 size: 13, color: GoYo.verdigrisDeep),
                             const SizedBox(width: 5),
                             Text(t,
-                                style: TextStyle(
-                                    fontSize: 12,
-                                    fontWeight: FontWeight.w700,
-                                    color: GoYo.ink)),
+                                style: GoYoType.strongSmall),
                           ],
                         ),
                       ))
@@ -5682,20 +5578,12 @@ class _MatchProfilePageState extends State<_MatchProfilePage> {
                 const SizedBox(width: 10),
                 Text(
                   "$label: ",
-                  style: TextStyle(
-                    fontSize: 13,
-                    fontWeight: FontWeight.w700,
-                    color: GoYo.textMuted,
-                  ),
+                  style: GoYoType.strongSmall.copyWith(color: GoYo.textMuted),
                 ),
                 Expanded(
                   child: Text(
                     value,
-                    style: TextStyle(
-                      fontSize: 13,
-                      fontWeight: FontWeight.w600,
-                      color: GoYo.ink,
-                    ),
+                    style: GoYoType.strongSmall,
                   ),
                 ),
               ],
