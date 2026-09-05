@@ -44,9 +44,14 @@ class ThemeController extends ValueNotifier<bool> {
 
   Future<void> setMode(GoYoTheme next) async {
     _mode = next;
+    // Resolve BEFORE persisting. A switch has to answer on the frame the
+    // finger lifted, and SharedPreferences is a round trip to disk — with the
+    // write first, every toggle sat waiting on I/O before anything moved.
+    // The choice is still saved, it just isn't on the path between the tap
+    // and the repaint.
+    _resolve();
     final prefs = await SharedPreferences.getInstance();
     await prefs.setString(_modeKey, next.name);
-    _resolve();
   }
 
   /// Kept so the existing one-tap switches still work: it flips between light

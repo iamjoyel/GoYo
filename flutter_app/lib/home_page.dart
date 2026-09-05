@@ -1671,7 +1671,9 @@ class _DestinationCard extends StatelessWidget {
             Navigator.push(
               context,
               MaterialPageRoute(
-                builder: (_) => const ComingSoonPage(featureName: 'Bookings'),
+                // Not const: a const page is never rebuilt, so it keeps the
+                // palette it was built with (see test/route_rebuild_test.dart).
+                builder: (_) => ComingSoonPage(featureName: 'Bookings'),
               ),
             );
           },

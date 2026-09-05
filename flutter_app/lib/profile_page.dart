@@ -454,7 +454,10 @@ class _ProfilePageState extends State<ProfilePage> {
                   () => Navigator.push(
                     context,
                     MaterialPageRoute(
-                        builder: (context) => const AccountSettingsPage()),
+                        // Not const: a const page is never rebuilt, so it
+                        // keeps the palette it was built with (see
+                        // test/route_rebuild_test.dart).
+                        builder: (context) => AccountSettingsPage()),
                   ),
                 ),
                 _menuItem(
@@ -464,7 +467,7 @@ class _ProfilePageState extends State<ProfilePage> {
                   () => Navigator.push(
                     context,
                     MaterialPageRoute(
-                        builder: (_) => const TravelPreferencesPage()),
+                        builder: (_) => TravelPreferencesPage()),
                   ),
                 ),
               ]),
@@ -481,7 +484,7 @@ class _ProfilePageState extends State<ProfilePage> {
                   () => Navigator.push(
                     context,
                     MaterialPageRoute(
-                        builder: (_) => const ReferFriendPage()),
+                        builder: (_) => ReferFriendPage()),
                   ),
                 ),
                 // "Wallet — payments and credits" removed for the same reason
@@ -501,7 +504,7 @@ class _ProfilePageState extends State<ProfilePage> {
                   'FAQs and contact us',
                   () => Navigator.push(
                     context,
-                    MaterialPageRoute(builder: (_) => const HelpPage()),
+                    MaterialPageRoute(builder: (_) => HelpPage()),
                   ),
                 ),
               ]),

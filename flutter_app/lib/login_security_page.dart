@@ -10,7 +10,6 @@ import 'services/auth_service.dart';
 import 'models/itinerary_state.dart';
 import 'services/app_sync.dart';
 import 'services/passkey_store.dart';
-import 'main.dart';
 
 class LoginSecurityPage extends StatefulWidget {
   const LoginSecurityPage({super.key});
@@ -535,10 +534,11 @@ class _LoginSecurityPageState extends State<LoginSecurityPage> {
         await PasskeyStore.instance.clear();
         final prefs = await SharedPreferences.getInstance();
         await prefs.clear();
-        navigator.pushAndRemoveUntil(
-          MaterialPageRoute(builder: (_) => const MainScreen()),
-          (route) => false,
-        );
+        // Back to the shell, which re-checks auth and starts the tabs over.
+        // This used to push a fresh MainScreen, which froze the palette — see
+        // _onAuthChanged in main.dart.
+        navigator.popUntil((route) => route.isFirst);
+        AuthSync.instance.bump();
       } else {
         throw Exception('Failed to submit request');
       }

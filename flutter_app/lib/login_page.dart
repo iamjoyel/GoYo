@@ -4,10 +4,10 @@ import 'package:flutter/foundation.dart'
 import 'package:flutter/material.dart';
 import 'services/secure_http.dart' as http;  // pinned client (SSL pinning + sanitizers)
 import 'package:shared_preferences/shared_preferences.dart';
-import 'main.dart';
 import 'api_config.dart';
 import 'app_theme.dart';
 import 'widgets/biometric_auth_sheet.dart';
+import 'services/app_sync.dart';
 import 'services/auth_service.dart';
 import 'services/guest_store.dart';
 import 'services/settings_service.dart';
@@ -108,7 +108,7 @@ class _LoginPageState extends State<LoginPage> {
     // Carry any guest data (saved spots, itinerary history) into the account.
     await GuestStore.migrateToAccount(result.email);
     SettingsService.instance.recordLoginEvent(); // device history
-    _navigateToHome();
+    _announceSignedIn();
   }
 
   /// Google/Apple came back: either the traveller already has an account (sign
@@ -133,13 +133,13 @@ class _LoginPageState extends State<LoginPage> {
     }
   }
 
-  void _navigateToHome() {
-    if (mounted) {
-      Navigator.pushReplacement(
-        context,
-        MaterialPageRoute(builder: (context) => const MainScreen()),
-      );
-    }
+  /// Signed in. LoginPage is already a TAB of the shell (slot 3 when signed
+  /// out), so there is nothing to navigate to — pushing a second MainScreen
+  /// here stacked a whole extra shell on top of the first, and left the
+  /// visible one outside the theme listener in main.dart. Announcing it
+  /// instead lets the shell swap this tab for the profile and start over.
+  void _announceSignedIn() {
+    AuthSync.instance.bump();
   }
 
   // ── Google ─────────────────────────────────────────────────────────────
@@ -244,7 +244,7 @@ class _LoginPageState extends State<LoginPage> {
                   : 'Traveler'));
       await GuestStore.migrateToAccount(_passkeyEmail);
       SettingsService.instance.recordLoginEvent();
-      _navigateToHome();
+      _announceSignedIn();
     } catch (_) {
       _showError('Could not reach the GoYo server. Check your connection.');
     } finally {

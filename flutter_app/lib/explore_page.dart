@@ -1497,7 +1497,10 @@ class _ExplorePageState extends State<ExplorePage>
                     () async {
                   await Navigator.push(
                     context,
-                    MaterialPageRoute(builder: (_) => const OfflineMapsPage()),
+                    // Not const: a const page is never rebuilt, so it keeps
+                    // the palette it was built with (see
+                    // test/route_rebuild_test.dart).
+                    MaterialPageRoute(builder: (_) => OfflineMapsPage()),
                   );
                   if (mounted) _fetchPlaces();
                 }),

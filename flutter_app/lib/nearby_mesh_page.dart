@@ -253,7 +253,9 @@ class _NearbyMeshPageState extends State<NearbyMeshPage> {
           GestureDetector(
             onTap: () => Navigator.push(
               context,
-              MaterialPageRoute(builder: (_) => const NearbyBroadcastPage()),
+              // Not const: a const page is never rebuilt, so it keeps the
+              // palette it was built with (see test/route_rebuild_test.dart).
+              MaterialPageRoute(builder: (_) => NearbyBroadcastPage()),
             ),
             child: Container(
               padding: const EdgeInsets.all(14),

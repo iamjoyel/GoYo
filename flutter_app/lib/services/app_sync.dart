@@ -19,6 +19,24 @@ class SavedSpotsSync extends ChangeNotifier {
   void bump() => notifyListeners();
 }
 
+/// Fires when the signed-in account changes — a sign-in, a sign-out, or an
+/// account deletion.
+///
+/// Those three moments used to be handled by pushing a fresh [MainScreen]
+/// from wherever they happened, which reset the tabs but also moved the
+/// visible shell out from under main.dart's theme listener — so the palette
+/// froze until something unrelated rebuilt it. The shell already knows how to
+/// re-check auth; it only needed telling. Announcing it here rather than
+/// passing a callback down follows the same reasoning as [ExploreFocus]
+/// below: account deletion happens three screens deep, and threading a
+/// callback through every page in between is how that gets skipped.
+class AuthSync extends ChangeNotifier {
+  AuthSync._();
+  static final AuthSync instance = AuthSync._();
+
+  void bump() => notifyListeners();
+}
+
 /// Deep-link into the Explore tab: the home page (highlights, top
 /// destinations, category chips) requests a spot or category, then switches
 /// tabs; the Explore page consumes the request when it can fulfil it.
