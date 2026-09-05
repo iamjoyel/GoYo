@@ -250,7 +250,7 @@ class _TravelPreferencesPageState extends State<TravelPreferencesPage> {
         children: [
           Row(
             children: [
-              Icon(icon, size: 17, color: GoYo.tealDark),
+              Icon(icon, size: 17, color: GoYo.verdigrisDeep),
               const SizedBox(width: 8),
               Text(
                 title,
@@ -323,15 +323,15 @@ class _PreferenceChipState extends State<_PreferenceChip> {
           curve: GoYoMotion.settleCurve,
           padding: const EdgeInsets.symmetric(horizontal: 13, vertical: 9),
           decoration: BoxDecoration(
-            color: selected ? GoYo.navy : GoYo.bg,
+            color: selected ? GoYo.abyss : GoYo.bg,
             borderRadius: BorderRadius.circular(GoYoRadius.card),
-            border: Border.all(color: selected ? GoYo.navy : GoYo.line),
+            border: Border.all(color: selected ? GoYo.abyss : GoYo.line),
           ),
           child: Row(
             mainAxisSize: MainAxisSize.min,
             children: [
               if (selected) ...[
-                Icon(Icons.check_rounded, size: 14, color: GoYo.teal),
+                Icon(Icons.check_rounded, size: 14, color: GoYo.verdigris),
                 const SizedBox(width: 5),
               ],
               Text(

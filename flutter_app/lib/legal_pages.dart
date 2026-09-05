@@ -141,7 +141,7 @@ class LegalDocumentPage extends StatelessWidget {
                     padding: const EdgeInsets.symmetric(
                         horizontal: 12, vertical: 7),
                     decoration: BoxDecoration(
-                      color: GoYo.teal.withValues(alpha: 0.13),
+                      color: GoYo.verdigris.withValues(alpha: 0.13),
                       borderRadius: BorderRadius.circular(GoYoRadius.chip),
                     ),
                     child: Text(
@@ -149,7 +149,7 @@ class LegalDocumentPage extends StatelessWidget {
                       style: TextStyle(
                         fontSize: 11.5,
                         fontWeight: FontWeight.w700,
-                        color: GoYo.tealDark,
+                        color: GoYo.verdigrisDeep,
                       ),
                     ),
                   ),
@@ -192,7 +192,7 @@ class LegalDocumentPage extends StatelessWidget {
               width: 4,
               height: 18,
               decoration: BoxDecoration(
-                color: GoYo.teal,
+                color: GoYo.verdigris,
                 borderRadius: BorderRadius.circular(2),
               ),
             ),
@@ -249,7 +249,7 @@ class LegalDocumentPage extends StatelessWidget {
                           width: 5,
                           height: 5,
                           decoration: BoxDecoration(
-                            color: GoYo.tealDark,
+                            color: GoYo.verdigrisDeep,
                             shape: BoxShape.circle,
                           ),
                         ),

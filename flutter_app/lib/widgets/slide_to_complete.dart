@@ -14,7 +14,7 @@ Future<void> showStandCloserPopup(BuildContext context,
       shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(GoYoRadius.card)),
       title: Row(
         children: [
-          const Icon(Icons.location_off_rounded, color: GoYo.amber, size: 22),
+          const Icon(Icons.location_off_rounded, color: GoYo.brass, size: 22),
           const SizedBox(width: 8),
           Expanded(
             child: Text(
@@ -35,8 +35,8 @@ Future<void> showStandCloserPopup(BuildContext context,
         FilledButton(
           onPressed: () => Navigator.pop(dCtx),
           style: FilledButton.styleFrom(
-            backgroundColor: GoYo.teal,
-            foregroundColor: GoYo.navy,
+            backgroundColor: GoYo.verdigris,
+            foregroundColor: GoYo.abyss,
             shape:
                 RoundedRectangleBorder(borderRadius: BorderRadius.circular(GoYoRadius.chip)),
           ),

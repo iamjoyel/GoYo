@@ -44,9 +44,14 @@ class ThemeController extends ValueNotifier<bool> {
 
   Future<void> setMode(GoYoTheme next) async {
     _mode = next;
+    // Resolve BEFORE persisting. A switch has to answer on the frame the
+    // finger lifted, and SharedPreferences is a round trip to disk — with the
+    // write first, every toggle sat waiting on I/O before anything moved.
+    // The choice is still saved, it just isn't on the path between the tap
+    // and the repaint.
+    _resolve();
     final prefs = await SharedPreferences.getInstance();
     await prefs.setString(_modeKey, next.name);
-    _resolve();
   }
 
   /// Kept so the existing one-tap switches still work: it flips between light
@@ -75,49 +80,148 @@ class ThemeController extends ValueNotifier<bool> {
 
 /// GoYo brand palette — shared across all pages.
 ///
-/// Brand colors (teal, navy, amber) are constant across themes; the surface
-/// and text tokens below switch with [dark].
+/// "Deep ocean and brass". The old palette was a navy with a neon cyan on it,
+/// which read as software rather than as travel — a bright saturated accent is
+/// what makes an interface look like a dashboard. This one moves the ground to
+/// a deep petrol, the accent to a muted jewel green that does not glow, and
+/// keeps a single metallic for the moments that are genuinely worth marking.
+///
+/// The discipline that makes it read as premium is restraint, not richness:
+/// [brass] is for arrival — a level earned, a trip finished — and appears on
+/// almost no ordinary screen. An accent everywhere is an accent nowhere.
+///
+/// Brand colors (abyss, verdigris, brass) are constant across themes; the
+/// surface and text tokens below switch with [dark].
 class GoYo {
   static bool dark = false;
 
-  // Brand constants — identical in light and dark mode.
-  static const Color navy = Color(0xFF0F1B3B);
-  static const Color teal = Color(0xFF4EE2D6);
-  static const Color tealDark = Color(0xFF17BBAE);
-  static const Color amber = Color(0xFFFFB020);
+  // ── Brand constants — identical in light and dark mode ──────────────────
 
-  // Semantic, theme-aware tokens.
-  /// Page background.
-  static Color get bg => dark ? const Color(0xFF0B0E14) : const Color(0xFFF6F8FB);
+  /// The brand dark. A petrol blue-green with the depth navy was reaching for.
+  static const Color abyss = Color(0xFF0B1F2A);
+
+  /// The accent, at the weight that reads on a DARK ground.
+  static const Color verdigris = Color(0xFF48B3A9);
+
+  /// The same accent at the weight that reads on a LIGHT ground — 5.5:1 on
+  /// [bg], so it is legible as body text, which the lighter one is not.
+  /// The pairing is the same one the old teal/tealDark had, and call sites
+  /// pick with `GoYo.dark ? verdigris : verdigrisDeep`.
+  static const Color verdigrisDeep = Color(0xFF1F6F69);
+
+  /// The metallic. Decorative weight — for fills, rules and glows, never for
+  /// small text on a light ground, where it only reaches 2.9:1. Use
+  /// [brassInk] when it has to be read.
+  static const Color brass = Color(0xFFC08A3E);
+
+  // ── Semantic, theme-aware tokens ────────────────────────────────────────
+
+  /// Page background. Warm off-white rather than a cool grey: a gallery wall,
+  /// not a spreadsheet.
+  static Color get bg => dark ? const Color(0xFF0A0F14) : const Color(0xFFF7F5F1);
 
   /// Card / sheet / elevated surface.
-  static Color get card => dark ? const Color(0xFF161B28) : Colors.white;
+  static Color get card => dark ? const Color(0xFF141B22) : Colors.white;
 
-  /// Hairline borders and dividers.
-  static Color get line => dark ? const Color(0xFF272E41) : const Color(0xFFE8ECF2);
+  /// Hairline borders and dividers. Carries the ground's warmth in light mode,
+  /// or it reads as a grey line drawn on a cream page.
+  static Color get line => dark ? const Color(0xFF232C36) : const Color(0xFFE6E2DA);
 
-  /// Primary text ("ink"): navy in light mode, near-white in dark mode.
-  static Color get ink => dark ? const Color(0xFFE8ECF5) : navy;
+  /// Primary text ("ink"): the brand dark in light mode, near-white in dark.
+  static Color get ink => dark ? const Color(0xFFE9EDF0) : abyss;
 
   /// Secondary text.
   static Color get textMuted =>
-      dark ? const Color(0xFF97A0B5) : const Color(0xFF6E7787);
+      dark ? const Color(0xFF93A1AD) : const Color(0xFF5C6B72);
 
-  /// Destructive actions (delete, log out, clear).
+  /// Brass at a weight that can be read — 6:1 on [bg]. The metallic itself is
+  /// too light to carry text on a pale ground.
+  static Color get brassInk =>
+      dark ? const Color(0xFFD9A85C) : const Color(0xFF8A5F20);
+
+  /// Confirmation — a visit claimed, a spot verified, a route walkable.
+  ///
+  /// New token. Two files had independently reached for the same
+  /// `Color(0xFF22C55E)`, which is how a palette acquires a fifth colour
+  /// nobody chose.
+  /// The light value is darker than it looks like it should be on purpose: at
+  /// the obvious mid-green it only reached 3.1:1 on [bg], and this is text on
+  /// a profile at 12px, not a decorative dot. 5.2:1 puts it in line with the
+  /// other light-mode tokens rather than making it the one nobody can read.
+  static Color get success =>
+      dark ? const Color(0xFF3FBF8A) : const Color(0xFF15754B);
+
+  /// Soft background behind a confirmation.
+  static Color get successTint =>
+      dark ? const Color(0xFF10291F) : const Color(0xFFE3F4EC);
+
+  /// Destructive actions (delete, log out, clear). Warmer than the old red —
+  /// a delete confirmation should read as serious, not as an alarm.
   static Color get danger =>
-      dark ? const Color(0xFFF87171) : const Color(0xFFDC2626);
+      dark ? const Color(0xFFF08A82) : const Color(0xFFC1453C);
 
   /// Soft background behind destructive actions.
   static Color get dangerTint =>
-      dark ? const Color(0xFF35191D) : const Color(0xFFFDECEC);
+      dark ? const Color(0xFF33191A) : const Color(0xFFFBEAE8);
 
+  // ── Text on a saturated fill ────────────────────────────────────────────
+  //
+  // A badge is text on a FILL, not on the page, and the two fills behave
+  // differently: the metallic is mid-tone in BOTH themes, while the green
+  // flips from dark to light with the theme. Guessing "white" for both is how
+  // the Paid badge ended up at 3.0:1 in light mode and the Free badge at
+  // 2.1:1 in dark. Named here, checked in palette_contrast_test.
+
+  /// Text and icons on a [brass] fill. Always the dark ink — white on the
+  /// metallic is 3.0:1 whichever theme you are in.
+  static Color get onBrass => abyss;
+
+  /// Text and icons on a [success] fill. Flips with the theme, because the
+  /// green does: dark green in light mode wants white, light green in dark
+  /// mode wants ink.
+  static Color get onSuccess => dark ? abyss : Colors.white;
+
+  // ── The filled call-to-action ───────────────────────────────────────────
+  //
+  // A filled button flips which end of the palette it sits on: the brand dark
+  // carries white in light mode, and would disappear into the ground in dark
+  // mode, where the accent carries the brand dark instead. That pair was
+  // written out by hand at eight sites in two different ways -- seven Save
+  // buttons using Colors.black and one CTA helper using the brand dark -- so
+  // the two drifted. Naming it here is what stops them drifting again.
+
+  /// Fill for a primary button.
+  static Color get ctaFill => dark ? verdigris : abyss;
+
+  /// Text and icons on [ctaFill].
+  static Color get onCta => dark ? abyss : Colors.white;
+
+  // ── Elevation ───────────────────────────────────────────────────────────
+  //
+  // Two steps, because there were two in practice and only one had a name:
+  // every glass surface in the app invented its own heavier shadow inline.
+
+  /// A card lifted just off the page.
   static List<BoxShadow> get softShadow => [
         BoxShadow(
           color: dark
               ? Colors.black.withValues(alpha: 0.35)
-              : navy.withValues(alpha: 0.06),
+              : abyss.withValues(alpha: 0.06),
           blurRadius: 18,
           offset: const Offset(0, 6),
+        ),
+      ];
+
+  /// A floating translucent surface — the nav bar, a hero card, a popover.
+  /// Bigger surfaces read as thicker material, so this is deeper and softer
+  /// than [softShadow] rather than simply darker.
+  static List<BoxShadow> get glassShadow => [
+        BoxShadow(
+          color: dark
+              ? Colors.black.withValues(alpha: 0.55)
+              : abyss.withValues(alpha: 0.13),
+          blurRadius: 28,
+          offset: const Offset(0, 10),
         ),
       ];
 }

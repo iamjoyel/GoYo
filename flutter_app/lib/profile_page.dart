@@ -241,7 +241,7 @@ class _ProfilePageState extends State<ProfilePage> {
       child: SafeArea(
         bottom: false,
         child: RefreshIndicator(
-          color: GoYo.tealDark,
+          color: GoYo.verdigrisDeep,
           onRefresh: _loadUserData,
           child: ListView(
             physics: const AlwaysScrollableScrollPhysics(),
@@ -270,23 +270,13 @@ class _ProfilePageState extends State<ProfilePage> {
                   child: Container(
                     padding: const EdgeInsets.fromLTRB(20, 24, 20, 20),
                     decoration: BoxDecoration(
-                      color: GoYo.dark
-                          ? const Color(0xFF161B28).withValues(alpha: 0.55)
-                          : Colors.white.withValues(alpha: 0.55),
+                      color: GoYo.card.withValues(alpha: 0.55),
                       borderRadius: BorderRadius.circular(GoYoRadius.sheet),
                       border: Border.all(
                         color: Colors.white.withValues(alpha: GoYo.dark ? 0.14 : 0.75),
                         width: 1.2,
                       ),
-                      boxShadow: [
-                        BoxShadow(
-                          color: GoYo.dark
-                              ? Colors.black.withValues(alpha: 0.45)
-                              : GoYo.navy.withValues(alpha: 0.12),
-                          blurRadius: 24,
-                          offset: const Offset(0, 8),
-                        ),
-                      ],
+                      boxShadow: GoYo.glassShadow,
                     ),
                     child: Column(
                       children: [
@@ -296,7 +286,7 @@ class _ProfilePageState extends State<ProfilePage> {
                               padding: const EdgeInsets.all(3),
                               decoration: BoxDecoration(
                                 shape: BoxShape.circle,
-                                border: Border.all(color: GoYo.teal, width: 2.5),
+                                border: Border.all(color: GoYo.verdigris, width: 2.5),
                               ),
                               child: CircleAvatar(
                                 radius: 44,
@@ -306,14 +296,14 @@ class _ProfilePageState extends State<ProfilePage> {
                                     : null,
                                 child: _isUploading
                                     ? const CircularProgressIndicator(
-                                        color: GoYo.teal, strokeWidth: 2.5)
+                                        color: GoYo.verdigris, strokeWidth: 2.5)
                                     : (_profileImageUrl.isEmpty
                                         ? Text(
                                             _userInitial,
                                             style: const TextStyle(
                                               fontSize: 34,
                                               fontWeight: FontWeight.w800,
-                                              color: GoYo.teal,
+                                              color: GoYo.verdigris,
                                             ),
                                           )
                                         : null),
@@ -328,15 +318,15 @@ class _ProfilePageState extends State<ProfilePage> {
                                 child: Container(
                                   padding: const EdgeInsets.all(7),
                                   decoration: BoxDecoration(
-                                    color: GoYo.teal,
+                                    color: GoYo.verdigris,
                                     shape: BoxShape.circle,
                                     border:
-                                        Border.all(color: GoYo.navy, width: 2),
+                                        Border.all(color: GoYo.abyss, width: 2),
                                   ),
                                   child: Icon(
                                     Icons.photo_camera_rounded,
                                     size: 14,
-                                    color: GoYo.navy,
+                                    color: GoYo.abyss,
                                   ),
                                 ),
                               ),
@@ -377,10 +367,10 @@ class _ProfilePageState extends State<ProfilePage> {
                                 ),
                                 Text(
                                   '$_totalXp XP',
-                                  style: const TextStyle(
+                                  style: TextStyle(
                                     fontSize: 12,
                                     fontWeight: FontWeight.w900,
-                                    color: Color(0xFF22C55E),
+                                    color: GoYo.success,
                                   ),
                                 ),
                               ],
@@ -397,8 +387,8 @@ class _ProfilePageState extends State<ProfilePage> {
                                   minHeight: 10,
                                   backgroundColor:
                                       GoYo.line.withValues(alpha: 0.45),
-                                  valueColor: const AlwaysStoppedAnimation<Color>(
-                                      Color(0xFF22C55E)),
+                                  valueColor: AlwaysStoppedAnimation<Color>(
+                                      GoYo.success),
                                 ),
                               ),
                             ),
@@ -454,7 +444,10 @@ class _ProfilePageState extends State<ProfilePage> {
                   () => Navigator.push(
                     context,
                     MaterialPageRoute(
-                        builder: (context) => const AccountSettingsPage()),
+                        // Not const: a const page is never rebuilt, so it
+                        // keeps the palette it was built with (see
+                        // test/route_rebuild_test.dart).
+                        builder: (context) => AccountSettingsPage()),
                   ),
                 ),
                 _menuItem(
@@ -464,7 +457,7 @@ class _ProfilePageState extends State<ProfilePage> {
                   () => Navigator.push(
                     context,
                     MaterialPageRoute(
-                        builder: (_) => const TravelPreferencesPage()),
+                        builder: (_) => TravelPreferencesPage()),
                   ),
                 ),
               ]),
@@ -481,7 +474,7 @@ class _ProfilePageState extends State<ProfilePage> {
                   () => Navigator.push(
                     context,
                     MaterialPageRoute(
-                        builder: (_) => const ReferFriendPage()),
+                        builder: (_) => ReferFriendPage()),
                   ),
                 ),
                 // "Wallet — payments and credits" removed for the same reason
@@ -501,7 +494,7 @@ class _ProfilePageState extends State<ProfilePage> {
                   'FAQs and contact us',
                   () => Navigator.push(
                     context,
-                    MaterialPageRoute(builder: (_) => const HelpPage()),
+                    MaterialPageRoute(builder: (_) => HelpPage()),
                   ),
                 ),
               ]),
@@ -578,16 +571,16 @@ class _ProfilePageState extends State<ProfilePage> {
       child: Container(
         padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 12),
         decoration: BoxDecoration(
-          color: GoYo.teal.withValues(alpha: GoYo.dark ? 0.12 : 0.16),
+          color: GoYo.verdigris.withValues(alpha: GoYo.dark ? 0.12 : 0.16),
           borderRadius: BorderRadius.circular(GoYoRadius.control),
           border: Border.all(
-            color: GoYo.teal.withValues(alpha: 0.35),
+            color: GoYo.verdigris.withValues(alpha: 0.35),
             width: 1,
           ),
         ),
         child: Row(
           children: [
-            Icon(icon, size: 19, color: GoYo.tealDark),
+            Icon(icon, size: 19, color: GoYo.verdigrisDeep),
             const SizedBox(width: 9),
             Expanded(
               child: Column(
@@ -630,7 +623,7 @@ class _ProfilePageState extends State<ProfilePage> {
           width: 4,
           height: 16,
           decoration: BoxDecoration(
-            color: GoYo.teal,
+            color: GoYo.verdigris,
             borderRadius: BorderRadius.circular(2),
           ),
         ),
@@ -678,10 +671,10 @@ class _ProfilePageState extends State<ProfilePage> {
               width: 38,
               height: 38,
               decoration: BoxDecoration(
-                color: GoYo.teal.withValues(alpha: 0.13),
+                color: GoYo.verdigris.withValues(alpha: 0.13),
                 borderRadius: BorderRadius.circular(GoYoRadius.chip),
               ),
-              child: Icon(icon, size: 19, color: GoYo.tealDark),
+              child: Icon(icon, size: 19, color: GoYo.verdigrisDeep),
             ),
             const SizedBox(width: 12),
             Expanded(
@@ -783,7 +776,7 @@ class _ThemeToggleButton extends StatelessWidget {
                 border: Border.all(color: GoYo.line, width: 1.2),
                 boxShadow: [
                   BoxShadow(
-                    color: (dark ? GoYo.teal : const Color(0xFFFFB020))
+                    color: (dark ? GoYo.verdigris : GoYo.brass)
                         .withValues(alpha: 0.25),
                     blurRadius: 12,
                   ),
@@ -804,7 +797,7 @@ class _ThemeToggleButton extends StatelessWidget {
                   dark ? Icons.dark_mode_rounded : Icons.light_mode_rounded,
                   key: ValueKey<bool>(dark),
                   size: 22,
-                  color: dark ? GoYo.teal : const Color(0xFFFFB020),
+                  color: dark ? GoYo.verdigris : GoYo.brass,
                 ),
               ),
             ),

@@ -93,7 +93,7 @@ class _OfflineMapsPageState extends State<OfflineMapsPage> {
                 child: Text(
                     'That\'s a large area — zoom in a bit for a faster, smaller download.',
                     style: TextStyle(
-                        fontSize: 12, color: GoYo.amber, fontWeight: FontWeight.w600)),
+                        fontSize: 12, color: GoYo.brass, fontWeight: FontWeight.w600)),
               ),
           ],
         ),
@@ -103,7 +103,7 @@ class _OfflineMapsPageState extends State<OfflineMapsPage> {
               child: const Text('Cancel')),
           FilledButton(
             style: FilledButton.styleFrom(
-                backgroundColor: GoYo.teal, foregroundColor: GoYo.navy),
+                backgroundColor: GoYo.verdigris, foregroundColor: GoYo.abyss),
             onPressed: () => Navigator.pop(ctx, true),
             child: const Text('Download'),
           ),
@@ -265,7 +265,7 @@ class _OfflineMapsPageState extends State<OfflineMapsPage> {
                     child: Container(
                       margin: const EdgeInsets.all(20),
                       decoration: BoxDecoration(
-                        border: Border.all(color: GoYo.teal, width: 2),
+                        border: Border.all(color: GoYo.verdigris, width: 2),
                         borderRadius: BorderRadius.circular(GoYoRadius.chip),
                       ),
                     ),
@@ -286,7 +286,7 @@ class _OfflineMapsPageState extends State<OfflineMapsPage> {
                                   value: (_phase != null || _progress == 0)
                                       ? null
                                       : _progress,
-                                  color: GoYo.teal),
+                                  color: GoYo.verdigris),
                             ),
                             const SizedBox(height: 12),
                             Text(
@@ -321,7 +321,7 @@ class _OfflineMapsPageState extends State<OfflineMapsPage> {
                 FilledButton.icon(
                   onPressed: _downloading ? null : _downloadVisible,
                   style: FilledButton.styleFrom(
-                      backgroundColor: GoYo.teal, foregroundColor: GoYo.navy),
+                      backgroundColor: GoYo.verdigris, foregroundColor: GoYo.abyss),
                   icon: const Icon(Icons.download_rounded, size: 18),
                   label: const Text('Save area'),
                 ),
@@ -360,7 +360,7 @@ class _OfflineMapsPageState extends State<OfflineMapsPage> {
                         ),
                         child: Row(
                           children: [
-                            Icon(Icons.map_rounded, color: GoYo.tealDark),
+                            Icon(Icons.map_rounded, color: GoYo.verdigrisDeep),
                             const SizedBox(width: 12),
                             Expanded(
                               child: Column(

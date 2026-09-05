@@ -143,7 +143,7 @@ class _ConnectSearchPageState extends State<ConnectSearchPage> {
                           width: 18,
                           height: 18,
                           child: CircularProgressIndicator(
-                              strokeWidth: 2, color: GoYo.tealDark),
+                              strokeWidth: 2, color: GoYo.verdigrisDeep),
                         ),
                       )
                     : (_controller.text.isEmpty
@@ -270,8 +270,8 @@ class _ConnectSearchPageState extends State<ConnectSearchPage> {
                       icon: const Icon(Icons.favorite_rounded, size: 18),
                       label: Text(connected ? 'Request sent' : 'Connect'),
                       style: ElevatedButton.styleFrom(
-                        backgroundColor: GoYo.teal,
-                        foregroundColor: GoYo.navy,
+                        backgroundColor: GoYo.verdigris,
+                        foregroundColor: GoYo.abyss,
                         disabledBackgroundColor: GoYo.line,
                         padding: const EdgeInsets.symmetric(vertical: 14),
                         shape: RoundedRectangleBorder(
@@ -315,7 +315,7 @@ class _ConnectSearchPageState extends State<ConnectSearchPage> {
         children: [
           CircleAvatar(
             radius: 24,
-            backgroundColor: GoYo.teal.withValues(alpha: 0.15),
+            backgroundColor: GoYo.verdigris.withValues(alpha: 0.15),
             backgroundImage: (img != null && img.isNotEmpty)
                 ? NetworkImage(img.startsWith('http')
                     ? img
@@ -325,7 +325,7 @@ class _ConnectSearchPageState extends State<ConnectSearchPage> {
                 ? Text(
                     display.isNotEmpty ? display[0].toUpperCase() : '?',
                     style: TextStyle(
-                        fontWeight: FontWeight.w800, color: GoYo.tealDark),
+                        fontWeight: FontWeight.w800, color: GoYo.verdigrisDeep),
                   )
                 : null,
           ),
@@ -346,7 +346,7 @@ class _ConnectSearchPageState extends State<ConnectSearchPage> {
                       maxLines: 1,
                       overflow: TextOverflow.ellipsis,
                       style: TextStyle(
-                          fontSize: 12.5, color: GoYo.tealDark)),
+                          fontSize: 12.5, color: GoYo.verdigrisDeep)),
                 const SizedBox(height: 2),
                 Text(
                   [
@@ -368,8 +368,8 @@ class _ConnectSearchPageState extends State<ConnectSearchPage> {
             child: ElevatedButton(
               onPressed: (busy || done) ? null : () => _connect(p),
               style: ElevatedButton.styleFrom(
-                backgroundColor: GoYo.teal,
-                foregroundColor: GoYo.navy,
+                backgroundColor: GoYo.verdigris,
+                foregroundColor: GoYo.abyss,
                 disabledBackgroundColor: GoYo.line,
                 disabledForegroundColor: GoYo.textMuted,
                 padding: const EdgeInsets.symmetric(horizontal: 14),
@@ -383,7 +383,7 @@ class _ConnectSearchPageState extends State<ConnectSearchPage> {
                       width: 14,
                       height: 14,
                       child: CircularProgressIndicator(
-                          strokeWidth: 2, color: GoYo.navy))
+                          strokeWidth: 2, color: GoYo.abyss))
                   : Text(done ? 'Sent' : 'Connect'),
             ),
           ),

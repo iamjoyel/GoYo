@@ -4,10 +4,10 @@ import 'package:flutter/foundation.dart'
 import 'package:flutter/material.dart';
 import 'services/secure_http.dart' as http;  // pinned client (SSL pinning + sanitizers)
 import 'package:shared_preferences/shared_preferences.dart';
-import 'main.dart';
 import 'api_config.dart';
 import 'app_theme.dart';
 import 'widgets/biometric_auth_sheet.dart';
+import 'services/app_sync.dart';
 import 'services/auth_service.dart';
 import 'services/guest_store.dart';
 import 'services/settings_service.dart';
@@ -74,7 +74,7 @@ class _LoginPageState extends State<LoginPage> {
       SnackBar(
         content: Text(message),
         behavior: SnackBarBehavior.floating,
-        backgroundColor: GoYo.navy,
+        backgroundColor: GoYo.abyss,
         shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(GoYoRadius.chip)),
         margin: const EdgeInsets.fromLTRB(20, 0, 20, 20),
       ),
@@ -108,7 +108,7 @@ class _LoginPageState extends State<LoginPage> {
     // Carry any guest data (saved spots, itinerary history) into the account.
     await GuestStore.migrateToAccount(result.email);
     SettingsService.instance.recordLoginEvent(); // device history
-    _navigateToHome();
+    _announceSignedIn();
   }
 
   /// Google/Apple came back: either the traveller already has an account (sign
@@ -133,13 +133,13 @@ class _LoginPageState extends State<LoginPage> {
     }
   }
 
-  void _navigateToHome() {
-    if (mounted) {
-      Navigator.pushReplacement(
-        context,
-        MaterialPageRoute(builder: (context) => const MainScreen()),
-      );
-    }
+  /// Signed in. LoginPage is already a TAB of the shell (slot 3 when signed
+  /// out), so there is nothing to navigate to — pushing a second MainScreen
+  /// here stacked a whole extra shell on top of the first, and left the
+  /// visible one outside the theme listener in main.dart. Announcing it
+  /// instead lets the shell swap this tab for the profile and start over.
+  void _announceSignedIn() {
+    AuthSync.instance.bump();
   }
 
   // ── Google ─────────────────────────────────────────────────────────────
@@ -244,7 +244,7 @@ class _LoginPageState extends State<LoginPage> {
                   : 'Traveler'));
       await GuestStore.migrateToAccount(_passkeyEmail);
       SettingsService.instance.recordLoginEvent();
-      _navigateToHome();
+      _announceSignedIn();
     } catch (_) {
       _showError('Could not reach the GoYo server. Check your connection.');
     } finally {
@@ -260,7 +260,7 @@ class _LoginPageState extends State<LoginPage> {
   @override
   Widget build(BuildContext context) {
     return Scaffold(
-      backgroundColor: GoYo.navy,
+      backgroundColor: GoYo.abyss,
       body: Stack(
         children: [
           // Decorative backdrop
@@ -272,7 +272,7 @@ class _LoginPageState extends State<LoginPage> {
               height: 260,
               decoration: BoxDecoration(
                 shape: BoxShape.circle,
-                color: GoYo.teal.withValues(alpha: 0.10),
+                color: GoYo.verdigris.withValues(alpha: 0.10),
               ),
             ),
           ),
@@ -313,7 +313,7 @@ class _LoginPageState extends State<LoginPage> {
                       GoYo.dark
                           ? Icons.light_mode_rounded
                           : Icons.dark_mode_rounded,
-                      color: GoYo.teal,
+                      color: GoYo.verdigris,
                       size: 21,
                     ),
                   ),
@@ -338,12 +338,12 @@ class _LoginPageState extends State<LoginPage> {
                               gradient: const LinearGradient(
                                 begin: Alignment.topLeft,
                                 end: Alignment.bottomRight,
-                                colors: [GoYo.teal, Color(0xFF17BBAE)],
+                                colors: [GoYo.verdigris, GoYo.verdigrisDeep],
                               ),
                               borderRadius: BorderRadius.circular(GoYoRadius.card),
                               boxShadow: [
                                 BoxShadow(
-                                  color: GoYo.teal.withValues(alpha: 0.35),
+                                  color: GoYo.verdigris.withValues(alpha: 0.35),
                                   blurRadius: 30,
                                   offset: const Offset(0, 10),
                                 ),
@@ -394,7 +394,7 @@ class _LoginPageState extends State<LoginPage> {
                           padding: EdgeInsets.symmetric(vertical: 40),
                           child: Center(
                             child: CircularProgressIndicator(
-                                color: GoYo.tealDark),
+                                color: GoYo.verdigrisDeep),
                           ),
                         )
                       else ...[
@@ -431,7 +431,7 @@ class _LoginPageState extends State<LoginPage> {
                           border: GoYo.line,
                           leading: _buildGoogleIcon(size: 20),
                           label: 'Continue with Google',
-                          labelColor: GoYo.navy,
+                          labelColor: GoYo.abyss,
                         ),
                         if (_hasPasskey) ...[
                           const SizedBox(height: 18),
@@ -441,11 +441,11 @@ class _LoginPageState extends State<LoginPage> {
                               mainAxisAlignment: MainAxisAlignment.center,
                               children: [
                                 const Icon(Icons.fingerprint_rounded,
-                                    size: 19, color: GoYo.tealDark),
+                                    size: 19, color: GoYo.verdigrisDeep),
                                 const SizedBox(width: 6),
                                 Text(
                                   'Sign in with passkey',
-                                  style: GoYoType.strongSmall.copyWith(color: GoYo.tealDark),
+                                  style: GoYoType.strongSmall.copyWith(color: GoYo.verdigrisDeep),
                                 ),
                               ],
                             ),
@@ -498,10 +498,10 @@ class _LoginPageState extends State<LoginPage> {
         style: TextStyle(
           fontSize: 11.5,
           height: 1.4,
-          color: GoYo.tealDark,
+          color: GoYo.verdigrisDeep,
           fontWeight: FontWeight.w700,
           decoration: TextDecoration.underline,
-          decorationColor: GoYo.tealDark,
+          decorationColor: GoYo.verdigrisDeep,
         ),
       ),
     );

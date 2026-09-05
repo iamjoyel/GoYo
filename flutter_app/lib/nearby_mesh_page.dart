@@ -93,14 +93,14 @@ class _NearbyMeshPageState extends State<NearbyMeshPage> {
           Container(
             padding: const EdgeInsets.all(14),
             decoration: BoxDecoration(
-              color: GoYo.teal.withValues(alpha: 0.1),
+              color: GoYo.verdigris.withValues(alpha: 0.1),
               borderRadius: BorderRadius.circular(GoYoRadius.control),
-              border: Border.all(color: GoYo.teal.withValues(alpha: 0.3)),
+              border: Border.all(color: GoYo.verdigris.withValues(alpha: 0.3)),
             ),
             child: Row(
               children: [
                 Icon(Icons.bluetooth_searching_rounded,
-                    color: GoYo.tealDark, size: 26),
+                    color: GoYo.verdigrisDeep, size: 26),
                 const SizedBox(width: 12),
                 Expanded(
                   child: Text(
@@ -172,11 +172,11 @@ class _NearbyMeshPageState extends State<NearbyMeshPage> {
                             width: 22,
                             height: 22,
                             child: CircularProgressIndicator(
-                                strokeWidth: 2, color: GoYo.tealDark))
+                                strokeWidth: 2, color: GoYo.verdigrisDeep))
                       else
                         Switch(
                           value: enabled,
-                          activeThumbColor: GoYo.teal,
+                          activeThumbColor: GoYo.verdigris,
                           onChanged: _toggle,
                         ),
                     ],
@@ -193,7 +193,7 @@ class _NearbyMeshPageState extends State<NearbyMeshPage> {
                                 ? Icons.check_circle_rounded
                                 : Icons.circle_outlined,
                             size: 14,
-                            color: enabled ? GoYo.tealDark : GoYo.textMuted,
+                            color: enabled ? GoYo.verdigrisDeep : GoYo.textMuted,
                           ),
                           const SizedBox(width: 6),
                           Expanded(
@@ -223,19 +223,19 @@ class _NearbyMeshPageState extends State<NearbyMeshPage> {
                           padding: const EdgeInsets.symmetric(
                               horizontal: 10, vertical: 5),
                           decoration: BoxDecoration(
-                            color: GoYo.amber.withValues(alpha: 0.15),
+                            color: GoYo.brass.withValues(alpha: 0.15),
                             borderRadius: BorderRadius.circular(GoYoRadius.card),
                           ),
                           child: Row(
                             mainAxisSize: MainAxisSize.min,
                             children: [
                               Icon(Icons.battery_saver_rounded,
-                                  size: 14, color: GoYo.amber),
+                                  size: 14, color: GoYo.brass),
                               const SizedBox(width: 6),
                               Text('Battery saver — scanning less to save power',
                                   style: TextStyle(
                                       fontSize: 11.5,
-                                      color: GoYo.amber,
+                                      color: GoYo.brass,
                                       fontWeight: FontWeight.w700)),
                             ],
                           ),
@@ -253,7 +253,9 @@ class _NearbyMeshPageState extends State<NearbyMeshPage> {
           GestureDetector(
             onTap: () => Navigator.push(
               context,
-              MaterialPageRoute(builder: (_) => const NearbyBroadcastPage()),
+              // Not const: a const page is never rebuilt, so it keeps the
+              // palette it was built with (see test/route_rebuild_test.dart).
+              MaterialPageRoute(builder: (_) => NearbyBroadcastPage()),
             ),
             child: Container(
               padding: const EdgeInsets.all(14),
@@ -264,7 +266,7 @@ class _NearbyMeshPageState extends State<NearbyMeshPage> {
               ),
               child: Row(
                 children: [
-                  Icon(Icons.campaign_rounded, color: GoYo.tealDark),
+                  Icon(Icons.campaign_rounded, color: GoYo.verdigrisDeep),
                   const SizedBox(width: 12),
                   Expanded(
                     child: Column(
@@ -317,9 +319,9 @@ class _NearbyMeshPageState extends State<NearbyMeshPage> {
                             CircleAvatar(
                               radius: 20,
                               backgroundColor:
-                                  GoYo.teal.withValues(alpha: 0.12),
+                                  GoYo.verdigris.withValues(alpha: 0.12),
                               child: Icon(Icons.history_rounded,
-                                  size: 18, color: GoYo.tealDark),
+                                  size: 18, color: GoYo.verdigrisDeep),
                             ),
                             const SizedBox(width: 12),
                             Expanded(
@@ -374,11 +376,11 @@ class _NearbyMeshPageState extends State<NearbyMeshPage> {
                           color: GoYo.card,
                           borderRadius: BorderRadius.circular(GoYoRadius.control),
                           border: Border.all(
-                              color: GoYo.teal.withValues(alpha: 0.4)),
+                              color: GoYo.verdigris.withValues(alpha: 0.4)),
                         ),
                         child: Row(
                           children: [
-                            Icon(Icons.chat_rounded, color: GoYo.tealDark),
+                            Icon(Icons.chat_rounded, color: GoYo.verdigrisDeep),
                             const SizedBox(width: 12),
                             Expanded(
                               child: Text(c.name,
@@ -387,7 +389,7 @@ class _NearbyMeshPageState extends State<NearbyMeshPage> {
                                       color: GoYo.ink)),
                             ),
                             Icon(Icons.lock_rounded,
-                                size: 14, color: GoYo.tealDark),
+                                size: 14, color: GoYo.verdigrisDeep),
                           ],
                         ),
                       ),
@@ -445,9 +447,9 @@ class _NearbyMeshPageState extends State<NearbyMeshPage> {
                             CircleAvatar(
                               radius: 22,
                               backgroundColor:
-                                  GoYo.teal.withValues(alpha: 0.15),
+                                  GoYo.verdigris.withValues(alpha: 0.15),
                               child: Icon(Icons.person_rounded,
-                                  color: GoYo.tealDark),
+                                  color: GoYo.verdigrisDeep),
                             ),
                             const SizedBox(width: 12),
                             Expanded(
@@ -467,7 +469,7 @@ class _NearbyMeshPageState extends State<NearbyMeshPage> {
                               ),
                             ),
                             Icon(Icons.chat_bubble_outline_rounded,
-                                color: GoYo.tealDark, size: 18),
+                                color: GoYo.verdigrisDeep, size: 18),
                           ],
                         ),
                       ),
@@ -516,9 +518,9 @@ class _NearbyMeshPageState extends State<NearbyMeshPage> {
                             CircleAvatar(
                               radius: 20,
                               backgroundColor:
-                                  GoYo.teal.withValues(alpha: 0.12),
+                                  GoYo.verdigris.withValues(alpha: 0.12),
                               child: Icon(Icons.hub_rounded,
-                                  size: 18, color: GoYo.tealDark),
+                                  size: 18, color: GoYo.verdigrisDeep),
                             ),
                             const SizedBox(width: 12),
                             Expanded(
@@ -541,7 +543,7 @@ class _NearbyMeshPageState extends State<NearbyMeshPage> {
                               ),
                             ),
                             Icon(Icons.chat_bubble_outline_rounded,
-                                color: GoYo.tealDark, size: 18),
+                                color: GoYo.verdigrisDeep, size: 18),
                           ],
                         ),
                       ),
@@ -585,7 +587,7 @@ class _NearbyMeshPageState extends State<NearbyMeshPage> {
                           onPressed: () =>
                               _mesh.unblockPerson(b.nodeId),
                           child: Text('Unblock',
-                              style: TextStyle(color: GoYo.tealDark)),
+                              style: TextStyle(color: GoYo.verdigrisDeep)),
                         ),
                       ),
                   ],

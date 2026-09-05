@@ -116,7 +116,7 @@ class GoYoApp extends StatelessWidget {
           brightness: dark ? Brightness.dark : Brightness.light,
           scaffoldBackgroundColor: GoYo.bg,
           colorScheme: ColorScheme.fromSeed(
-            seedColor: GoYo.teal,
+            seedColor: GoYo.verdigris,
             brightness: dark ? Brightness.dark : Brightness.light,
           ),
         );
@@ -157,16 +157,59 @@ class _MainScreenState extends State<MainScreen> {
   // now hosts the Connect tab).
   bool _showSavedSpots = false;
   bool _showItinerary = false;
+  // Bumped on every sign-in/sign-out/deletion and used as the tab stack's
+  // key, so the tabs are torn down and rebuilt rather than carrying the
+  // previous account's state into the next one — see [_onAuthChanged].
+  int _authEpoch = 0;
 
   @override
   void initState() {
     super.initState();
+    AuthSync.instance.addListener(_onAuthChanged);
+    _checkAuth();
+  }
+
+  @override
+  void dispose() {
+    AuthSync.instance.removeListener(_onAuthChanged);
+    super.dispose();
+  }
+
+  /// The signed-in account changed somewhere in the app.
+  ///
+  /// Each of the three sites that cause this — sign-in, sign-out, account
+  /// deletion — used to push a fresh `MainScreen`. That reset the tabs, but it
+  /// also left the visible shell OUTSIDE the theme listener in [GoYoApp], and
+  /// because a pushed `const MainScreen()` is the same canonicalised instance
+  /// every rebuild, the shell then never rebuilt again: the palette froze
+  /// until an unrelated `setState` (tapping a nav item) happened to refresh
+  /// it. That is the "the dark theme button does nothing until I change page"
+  /// bug, and `test/route_rebuild_test.dart` now fails if a second shell is
+  /// ever constructed.
+  ///
+  /// Re-checking here gives the same clean slate without a second shell:
+  /// re-keying the tab stack disposes every tab's state, and resetting the
+  /// index and overlays matches what a freshly built shell looked like.
+  void _onAuthChanged() {
+    if (!mounted) return;
+    setState(() {
+      _authEpoch++;
+      _selectedIndex = 0;
+      _showSavedSpots = false;
+      _showItinerary = false;
+      // Back to the spinner until _checkAuth answers. Without this the tabs
+      // build once against the PREVIOUS account: IndexedStack builds every
+      // child, so a sign-out mounts a fresh ProfilePage that fires
+      // authenticated requests with the token already cleared.
+      _isLoadingAuth = true;
+    });
     _checkAuth();
   }
 
   Future<void> _checkAuth() async {
     final prefs = await SharedPreferences.getInstance();
     final email = prefs.getString('user_email');
+    if (!mounted) return;
     setState(() {
       _isAuthenticated = email != null && email.isNotEmpty;
       _isLoadingAuth = false;
@@ -192,7 +235,7 @@ class _MainScreenState extends State<MainScreen> {
     if (_isLoadingAuth) {
       return const Scaffold(
         body: Center(
-          child: CircularProgressIndicator(color: Color(0xFF4EE2D6)),
+          child: CircularProgressIndicator(color: GoYo.verdigris),
         ),
       );
     }
@@ -266,6 +309,9 @@ class _MainScreenState extends State<MainScreen> {
 
   Widget _buildTabs() {
     return IndexedStack(
+      // Re-keyed on every auth change so the next account never inherits the
+      // last one's tab state — see [_onAuthChanged].
+      key: ValueKey(_authEpoch),
       index: _selectedIndex,
       children: [
         HomePage(
@@ -322,10 +368,10 @@ class _MainScreenState extends State<MainScreen> {
       );
     }
 
-    navigator.pushAndRemoveUntil(
-      MaterialPageRoute(builder: (context) => const MainScreen()),
-      (route) => false,
-    );
+    // Back to the shell's root, then let it start the tabs over. This used to
+    // push a whole new MainScreen; see [_onAuthChanged] for why it must not.
+    navigator.popUntil((route) => route.isFirst);
+    AuthSync.instance.bump();
   }
 
   static const _navItems = [
@@ -415,8 +461,8 @@ class _LiquidGlassNavBarState extends State<_LiquidGlassNavBar> {
   @override
   Widget build(BuildContext context) {
     final dark = GoYo.dark;
-    const teal = Color(0xFF4EE2D6);
-    const tealDark = Color(0xFF17BBAE);
+    const teal = GoYo.verdigris;
+    const tealDark = GoYo.verdigrisDeep;
 
     return SafeArea(
       minimum: const EdgeInsets.fromLTRB(14, 0, 14, 12),
@@ -429,23 +475,13 @@ class _LiquidGlassNavBarState extends State<_LiquidGlassNavBar> {
             decoration: BoxDecoration(
               // Water-clear glass: barely any fill, just blur, a bright
               // rim and a specular sheen (added below).
-              color: dark
-                  ? const Color(0xFF161B28).withValues(alpha: 0.26)
-                  : Colors.white.withValues(alpha: 0.26),
+              color: GoYo.card.withValues(alpha: 0.26),
               borderRadius: BorderRadius.circular(_height / 2),
               border: Border.all(
                 color: Colors.white.withValues(alpha: dark ? 0.18 : 0.8),
                 width: 1.3,
               ),
-              boxShadow: [
-                BoxShadow(
-                  color: dark
-                      ? Colors.black.withValues(alpha: 0.4)
-                      : const Color(0xFF0F1B3B).withValues(alpha: 0.10),
-                  blurRadius: 26,
-                  offset: const Offset(0, 10),
-                ),
-              ],
+              boxShadow: GoYo.glassShadow,
             ),
             child: LayoutBuilder(
               builder: (context, constraints) {

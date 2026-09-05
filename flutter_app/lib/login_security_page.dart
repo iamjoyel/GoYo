@@ -10,7 +10,6 @@ import 'services/auth_service.dart';
 import 'models/itinerary_state.dart';
 import 'services/app_sync.dart';
 import 'services/passkey_store.dart';
-import 'main.dart';
 
 class LoginSecurityPage extends StatefulWidget {
   const LoginSecurityPage({super.key});
@@ -147,7 +146,7 @@ class _LoginSecurityPageState extends State<LoginSecurityPage> {
           const Center(
             child: Padding(
               padding: EdgeInsets.all(16),
-              child: CircularProgressIndicator(color: GoYo.tealDark),
+              child: CircularProgressIndicator(color: GoYo.verdigrisDeep),
             ),
           )
         else if (_devices.isEmpty)
@@ -189,10 +188,10 @@ class _LoginSecurityPageState extends State<LoginSecurityPage> {
             width: 40,
             height: 40,
             decoration: BoxDecoration(
-              color: GoYo.teal.withValues(alpha: 0.13),
+              color: GoYo.verdigris.withValues(alpha: 0.13),
               borderRadius: BorderRadius.circular(GoYoRadius.chip),
             ),
-            child: Icon(Icons.smartphone_rounded, size: 20, color: GoYo.tealDark),
+            child: Icon(Icons.smartphone_rounded, size: 20, color: GoYo.verdigrisDeep),
           ),
           const SizedBox(width: 12),
           Expanded(
@@ -219,7 +218,7 @@ class _LoginSecurityPageState extends State<LoginSecurityPage> {
                         padding: const EdgeInsets.symmetric(
                             horizontal: 7, vertical: 2),
                         decoration: BoxDecoration(
-                          color: GoYo.teal.withValues(alpha: 0.18),
+                          color: GoYo.verdigris.withValues(alpha: 0.18),
                           borderRadius: BorderRadius.circular(GoYoRadius.card),
                         ),
                         child: Text(
@@ -227,7 +226,7 @@ class _LoginSecurityPageState extends State<LoginSecurityPage> {
                           style: TextStyle(
                               fontSize: 10,
                               fontWeight: FontWeight.w800,
-                              color: GoYo.tealDark),
+                              color: GoYo.verdigrisDeep),
                         ),
                       ),
                     ],
@@ -315,8 +314,8 @@ class _LoginSecurityPageState extends State<LoginSecurityPage> {
             ),
             Switch.adaptive(
               value: _passkeyEnabled,
-              activeThumbColor: const Color(0xFF4EE2D6),
-              activeTrackColor: const Color(0xFF4EE2D6).withValues(alpha: 0.5),
+              activeThumbColor: GoYo.verdigris,
+              activeTrackColor: GoYo.verdigris.withValues(alpha: 0.5),
               onChanged: (value) {
                 if (value) {
                   _enablePasskey();
@@ -421,7 +420,7 @@ class _LoginSecurityPageState extends State<LoginSecurityPage> {
           ),
           TextButton(
             onPressed: () => Navigator.pop(ctx, true),
-            child: const Text('Remove', style: TextStyle(color: Colors.red)),
+            child: Text('Remove', style: TextStyle(color: GoYo.danger)),
           ),
         ],
       ),
@@ -451,10 +450,11 @@ class _LoginSecurityPageState extends State<LoginSecurityPage> {
         const SizedBox(height: 10),
         ListTile(
           contentPadding: EdgeInsets.zero,
-          title: const Text('Delete account', style: TextStyle(color: Colors.red, fontWeight: FontWeight.w600)),
+          title: Text('Delete account',
+              style: TextStyle(color: GoYo.danger, fontWeight: FontWeight.w600)),
           subtitle: Text('Restorable for 30 days. Your data is kept for up to 5 years.',
               style: TextStyle(color: GoYo.textMuted)),
-          trailing: const Icon(Icons.chevron_right, color: Colors.red),
+          trailing: Icon(Icons.chevron_right, color: GoYo.danger),
           onTap: _showDeleteAccountDialog,
         ),
       ],
@@ -492,7 +492,7 @@ class _LoginSecurityPageState extends State<LoginSecurityPage> {
           ),
           TextButton(
             onPressed: () => Navigator.pop(ctx, true),
-            child: const Text('Request Deletion', style: TextStyle(color: Colors.red)),
+            child: Text('Request Deletion', style: TextStyle(color: GoYo.danger)),
           ),
         ],
       ),
@@ -535,10 +535,11 @@ class _LoginSecurityPageState extends State<LoginSecurityPage> {
         await PasskeyStore.instance.clear();
         final prefs = await SharedPreferences.getInstance();
         await prefs.clear();
-        navigator.pushAndRemoveUntil(
-          MaterialPageRoute(builder: (_) => const MainScreen()),
-          (route) => false,
-        );
+        // Back to the shell, which re-checks auth and starts the tabs over.
+        // This used to push a fresh MainScreen, which froze the palette — see
+        // _onAuthChanged in main.dart.
+        navigator.popUntil((route) => route.isFirst);
+        AuthSync.instance.bump();
       } else {
         throw Exception('Failed to submit request');
       }

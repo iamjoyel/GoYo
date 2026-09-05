@@ -268,13 +268,7 @@ class _Card extends StatelessWidget {
                 color: (GoYo.dark ? Colors.white : Colors.black)
                     .withValues(alpha: 0.08),
               ),
-              boxShadow: [
-                BoxShadow(
-                  color: Colors.black.withValues(alpha: GoYo.dark ? 0.5 : 0.18),
-                  blurRadius: 32,
-                  offset: const Offset(0, 12),
-                ),
-              ],
+              boxShadow: GoYo.glassShadow,
             ),
             child: Column(
               mainAxisSize: MainAxisSize.min,

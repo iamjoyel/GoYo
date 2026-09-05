@@ -81,7 +81,7 @@ class _BlockedTravellersPageState extends State<BlockedTravellersPage> {
             onPressed: () => Navigator.pop(ctx, true),
             child: Text('Unblock',
                 style: TextStyle(
-                    color: GoYo.tealDark, fontWeight: FontWeight.w800)),
+                    color: GoYo.verdigrisDeep, fontWeight: FontWeight.w800)),
           ),
         ],
       ),
@@ -126,7 +126,7 @@ class _BlockedTravellersPageState extends State<BlockedTravellersPage> {
             style: GoYoType.heading),
       ),
       body: _loading
-          ? const Center(child: CircularProgressIndicator(color: GoYo.tealDark))
+          ? const Center(child: CircularProgressIndicator(color: GoYo.verdigrisDeep))
           : _blocked.isEmpty
               ? _empty()
               : ListView.separated(
@@ -199,11 +199,11 @@ class _BlockedTravellersPageState extends State<BlockedTravellersPage> {
                   width: 18,
                   height: 18,
                   child: CircularProgressIndicator(
-                      strokeWidth: 2, color: GoYo.tealDark))
+                      strokeWidth: 2, color: GoYo.verdigrisDeep))
               : TextButton(
                   onPressed: () => _unblock(p),
                   child: Text('Unblock',
-                      style: GoYoType.strongSmall.copyWith(color: GoYo.tealDark)),
+                      style: GoYoType.strongSmall.copyWith(color: GoYo.verdigrisDeep)),
                 ),
         ],
       ),

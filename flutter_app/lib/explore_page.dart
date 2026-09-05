@@ -478,7 +478,7 @@ class _ExplorePageState extends State<ExplorePage>
       SnackBar(
         content: Text(message),
         behavior: SnackBarBehavior.floating,
-        backgroundColor: GoYo.navy,
+        backgroundColor: GoYo.abyss,
         shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(GoYoRadius.chip)),
         margin: const EdgeInsets.fromLTRB(20, 0, 20, 20),
       ),
@@ -689,11 +689,11 @@ class _ExplorePageState extends State<ExplorePage>
                       width: 40,
                       height: 40,
                       decoration: BoxDecoration(
-                        color: GoYo.teal.withValues(alpha: 0.15),
+                        color: GoYo.verdigris.withValues(alpha: 0.15),
                         borderRadius: BorderRadius.circular(GoYoRadius.chip),
                       ),
                       child: const Icon(Icons.add_location_alt_rounded,
-                          color: GoYo.tealDark, size: 21),
+                          color: GoYo.verdigrisDeep, size: 21),
                     ),
                     const SizedBox(width: 12),
                     Expanded(
@@ -756,7 +756,7 @@ class _ExplorePageState extends State<ExplorePage>
                         child: ChoiceChip(
                           label: Text(c.name),
                           selected: selected,
-                          selectedColor: GoYo.navy,
+                          selectedColor: GoYo.abyss,
                           backgroundColor: GoYo.bg,
                           labelStyle: TextStyle(
                             fontSize: 12,
@@ -780,12 +780,14 @@ class _ExplorePageState extends State<ExplorePage>
                         label: Text(paid ? 'Paid' : 'Free'),
                         selected: selected,
                         selectedColor:
-                            paid ? GoYo.amber : const Color(0xFF16A34A),
+                            paid ? GoYo.brass : GoYo.success,
                         backgroundColor: GoYo.bg,
                         labelStyle: TextStyle(
                           fontSize: 12,
                           fontWeight: FontWeight.w700,
-                          color: selected ? Colors.white : GoYo.textMuted,
+                          color: selected
+                              ? (paid ? GoYo.onBrass : GoYo.onSuccess)
+                              : GoYo.textMuted,
                         ),
                         onSelected: (_) => setSheet(() => isPaid = paid),
                       ),
@@ -802,7 +804,7 @@ class _ExplorePageState extends State<ExplorePage>
                         fit: BoxFit.fill,
                         child: Switch(
                           value: is24Hours,
-                          activeThumbColor: GoYo.teal,
+                          activeThumbColor: GoYo.verdigris,
                           onChanged: (v) => setSheet(() => is24Hours = v),
                         ),
                       ),
@@ -953,7 +955,7 @@ class _ExplorePageState extends State<ExplorePage>
                                 width: 18,
                                 height: 18,
                                 child: CircularProgressIndicator(
-                                    strokeWidth: 2, color: GoYo.tealDark)))
+                                    strokeWidth: 2, color: GoYo.verdigrisDeep)))
                         : (imageUrl == null
                             ? Center(
                                 child: Row(
@@ -1029,8 +1031,8 @@ class _ExplorePageState extends State<ExplorePage>
                                 );
                               },
                         style: FilledButton.styleFrom(
-                          backgroundColor: GoYo.teal,
-                          foregroundColor: GoYo.navy,
+                          backgroundColor: GoYo.verdigris,
+                          foregroundColor: GoYo.abyss,
                           padding: const EdgeInsets.symmetric(vertical: 14),
                           shape: RoundedRectangleBorder(
                               borderRadius: BorderRadius.circular(GoYoRadius.control)),
@@ -1431,8 +1433,8 @@ class _ExplorePageState extends State<ExplorePage>
                       point: _myLocation!,
                       radius: (_myAccuracyM ?? 30).clamp(15.0, 250.0),
                       useRadiusInMeter: true,
-                      color: GoYo.teal.withValues(alpha: 0.16),
-                      borderColor: GoYo.tealDark.withValues(alpha: 0.45),
+                      color: GoYo.verdigris.withValues(alpha: 0.16),
+                      borderColor: GoYo.verdigrisDeep.withValues(alpha: 0.45),
                       borderStrokeWidth: 1.5,
                     ),
                   ],
@@ -1497,7 +1499,10 @@ class _ExplorePageState extends State<ExplorePage>
                     () async {
                   await Navigator.push(
                     context,
-                    MaterialPageRoute(builder: (_) => const OfflineMapsPage()),
+                    // Not const: a const page is never rebuilt, so it keeps
+                    // the palette it was built with (see
+                    // test/route_rebuild_test.dart).
+                    MaterialPageRoute(builder: (_) => OfflineMapsPage()),
                   );
                   if (mounted) _fetchPlaces();
                 }),
@@ -1546,14 +1551,14 @@ class _ExplorePageState extends State<ExplorePage>
                     ),
                     boxShadow: [
                       BoxShadow(
-                        color: GoYo.navy.withValues(alpha: 0.18),
+                        color: GoYo.abyss.withValues(alpha: 0.18),
                         blurRadius: 20,
                         offset: const Offset(0, -6),
                       ),
                     ],
                   ),
                   child: RefreshIndicator(
-                    color: GoYo.tealDark,
+                    color: GoYo.verdigrisDeep,
                     onRefresh: () => _fetchPlaces(force: true),
                     child: ListView(
                       controller: scrollController,
@@ -1594,7 +1599,7 @@ class _ExplorePageState extends State<ExplorePage>
                                     width: 4,
                                     height: 18,
                                     decoration: BoxDecoration(
-                                      color: GoYo.teal,
+                                      color: GoYo.verdigris,
                                       borderRadius: BorderRadius.circular(2),
                                     ),
                                   ),
@@ -1616,7 +1621,7 @@ class _ExplorePageState extends State<ExplorePage>
                                           horizontal: 8, vertical: 4),
                                       decoration: BoxDecoration(
                                         color:
-                                            GoYo.teal.withValues(alpha: 0.15),
+                                            GoYo.verdigris.withValues(alpha: 0.15),
                                         borderRadius:
                                             BorderRadius.circular(GoYoRadius.card),
                                       ),
@@ -1625,7 +1630,7 @@ class _ExplorePageState extends State<ExplorePage>
                                         style: TextStyle(
                                           fontSize: 11,
                                           fontWeight: FontWeight.w800,
-                                          color: GoYo.tealDark,
+                                          color: GoYo.verdigrisDeep,
                                         ),
                                       ),
                                     ),
@@ -1685,7 +1690,7 @@ class _ExplorePageState extends State<ExplorePage>
                                 padding:
                                     const EdgeInsets.symmetric(vertical: 12),
                                 decoration: BoxDecoration(
-                                  color: GoYo.teal.withValues(alpha: 0.12),
+                                  color: GoYo.verdigris.withValues(alpha: 0.12),
                                   borderRadius: BorderRadius.circular(GoYoRadius.control),
                                 ),
                                 child: Center(
@@ -1695,7 +1700,7 @@ class _ExplorePageState extends State<ExplorePage>
                                     style: const TextStyle(
                                       fontSize: 13,
                                       fontWeight: FontWeight.w800,
-                                      color: GoYo.tealDark,
+                                      color: GoYo.verdigrisDeep,
                                     ),
                                   ),
                                 ),
@@ -1773,7 +1778,7 @@ class _ExplorePageState extends State<ExplorePage>
                             style: TextStyle(
                                 fontSize: 12.5,
                                 fontWeight: FontWeight.w800,
-                                color: GoYo.tealDark)),
+                                color: GoYo.verdigrisDeep)),
                       ),
                   ],
                 ),
@@ -1801,7 +1806,7 @@ class _ExplorePageState extends State<ExplorePage>
                       margin: const EdgeInsets.only(bottom: 4),
                       decoration: BoxDecoration(
                         color: _minRating == opt
-                            ? GoYo.teal.withValues(alpha: 0.14)
+                            ? GoYo.verdigris.withValues(alpha: 0.14)
                             : Colors.transparent,
                         borderRadius: BorderRadius.circular(GoYoRadius.control),
                       ),
@@ -1828,7 +1833,7 @@ class _ExplorePageState extends State<ExplorePage>
                           ),
                           if (_minRating == opt)
                             const Icon(Icons.check_circle_rounded,
-                                size: 20, color: GoYo.tealDark),
+                                size: 20, color: GoYo.verdigrisDeep),
                         ],
                       ),
                     ),
@@ -1859,12 +1864,12 @@ class _ExplorePageState extends State<ExplorePage>
                                 const EdgeInsets.symmetric(vertical: 11),
                             decoration: BoxDecoration(
                               color: _costFilter == value
-                                  ? GoYo.teal.withValues(alpha: 0.14)
+                                  ? GoYo.verdigris.withValues(alpha: 0.14)
                                   : GoYo.bg,
                               borderRadius: BorderRadius.circular(GoYoRadius.control),
                               border: Border.all(
                                 color: _costFilter == value
-                                    ? GoYo.tealDark
+                                    ? GoYo.verdigrisDeep
                                     : GoYo.line,
                                 width: _costFilter == value ? 1.4 : 1,
                               ),
@@ -1874,7 +1879,7 @@ class _ExplorePageState extends State<ExplorePage>
                                 Icon(icon,
                                     size: 19,
                                     color: _costFilter == value
-                                        ? GoYo.tealDark
+                                        ? GoYo.verdigrisDeep
                                         : GoYo.textMuted),
                                 const SizedBox(height: 3),
                                 Text(
@@ -1883,7 +1888,7 @@ class _ExplorePageState extends State<ExplorePage>
                                     fontSize: 11.5,
                                     fontWeight: FontWeight.w800,
                                     color: _costFilter == value
-                                        ? GoYo.tealDark
+                                        ? GoYo.verdigrisDeep
                                         : GoYo.ink,
                                   ),
                                 ),
@@ -1912,7 +1917,7 @@ class _ExplorePageState extends State<ExplorePage>
         borderRadius: BorderRadius.circular(GoYoRadius.card),
         boxShadow: [
           BoxShadow(
-            color: GoYo.navy.withValues(alpha: 0.12),
+            color: GoYo.abyss.withValues(alpha: 0.12),
             blurRadius: 16,
             offset: const Offset(0, 4),
           ),
@@ -1921,7 +1926,7 @@ class _ExplorePageState extends State<ExplorePage>
       padding: const EdgeInsets.symmetric(horizontal: 16),
       child: Row(
         children: [
-          const Icon(Icons.search_rounded, color: GoYo.tealDark, size: 22),
+          const Icon(Icons.search_rounded, color: GoYo.verdigrisDeep, size: 22),
           const SizedBox(width: 10),
           Expanded(
             child: TextField(
@@ -1969,7 +1974,7 @@ class _ExplorePageState extends State<ExplorePage>
                     const EdgeInsets.symmetric(horizontal: 8, vertical: 5),
                 decoration: BoxDecoration(
                   color: filterActive
-                      ? GoYo.teal.withValues(alpha: 0.16)
+                      ? GoYo.verdigris.withValues(alpha: 0.16)
                       : Colors.transparent,
                   borderRadius: BorderRadius.circular(GoYoRadius.chip),
                 ),
@@ -1979,7 +1984,7 @@ class _ExplorePageState extends State<ExplorePage>
                     Icon(Icons.tune_rounded,
                         size: 20,
                         color:
-                            filterActive ? GoYo.tealDark : GoYo.textMuted),
+                            filterActive ? GoYo.verdigrisDeep : GoYo.textMuted),
                     if (labelParts.isNotEmpty) ...[
                       const SizedBox(width: 4),
                       Text(
@@ -1987,7 +1992,7 @@ class _ExplorePageState extends State<ExplorePage>
                         style: const TextStyle(
                           fontSize: 12,
                           fontWeight: FontWeight.w800,
-                          color: GoYo.tealDark,
+                          color: GoYo.verdigrisDeep,
                         ),
                       ),
                     ],
@@ -2002,7 +2007,7 @@ class _ExplorePageState extends State<ExplorePage>
               width: 18,
               height: 18,
               child:
-                  CircularProgressIndicator(strokeWidth: 2, color: GoYo.tealDark),
+                  CircularProgressIndicator(strokeWidth: 2, color: GoYo.verdigrisDeep),
             )
           else if (_searchQuery.isNotEmpty || _nearbyActive)
             GestureDetector(
@@ -2056,11 +2061,11 @@ class _ExplorePageState extends State<ExplorePage>
                 padding: const EdgeInsets.symmetric(horizontal: 15),
                 alignment: Alignment.center,
                 decoration: BoxDecoration(
-                  color: selected ? GoYo.navy : GoYo.card,
+                  color: selected ? GoYo.abyss : GoYo.card,
                   borderRadius: BorderRadius.circular(GoYoRadius.pill),
                   boxShadow: [
                     BoxShadow(
-                      color: GoYo.navy.withValues(alpha: 0.1),
+                      color: GoYo.abyss.withValues(alpha: 0.1),
                       blurRadius: 10,
                       offset: const Offset(0, 3),
                     ),
@@ -2071,7 +2076,7 @@ class _ExplorePageState extends State<ExplorePage>
                   style: TextStyle(
                     fontSize: 13,
                     fontWeight: FontWeight.w700,
-                    color: selected ? GoYo.teal : GoYo.ink,
+                    color: selected ? GoYo.verdigris : GoYo.ink,
                   ),
                 ),
               ),
@@ -2106,7 +2111,7 @@ class _ExplorePageState extends State<ExplorePage>
               borderRadius: BorderRadius.circular(GoYoRadius.control),
               boxShadow: [
                 BoxShadow(
-                  color: GoYo.navy.withValues(alpha: 0.14),
+                  color: GoYo.abyss.withValues(alpha: 0.14),
                   blurRadius: 12,
                   offset: const Offset(0, 4),
                 ),
@@ -2118,11 +2123,11 @@ class _ExplorePageState extends State<ExplorePage>
                       width: 18,
                       height: 18,
                       child: CircularProgressIndicator(
-                          strokeWidth: 2.2, color: GoYo.tealDark),
+                          strokeWidth: 2.2, color: GoYo.verdigrisDeep),
                     ),
                   )
                 : Icon(icon,
-                    color: active ? GoYo.tealDark : GoYo.ink, size: 21),
+                    color: active ? GoYo.verdigrisDeep : GoYo.ink, size: 21),
           ),
         ),
       ),
@@ -2170,7 +2175,7 @@ class _ExplorePageState extends State<ExplorePage>
                     end: Alignment.bottomCenter,
                     colors: [
                       Colors.transparent,
-                      GoYo.navy.withValues(alpha: 0.82),
+                      GoYo.abyss.withValues(alpha: 0.82),
                     ],
                   ),
                 ),
@@ -2195,7 +2200,7 @@ class _ExplorePageState extends State<ExplorePage>
                         mainAxisSize: MainAxisSize.min,
                         children: [
                           const Icon(Icons.star_rounded,
-                              color: GoYo.amber, size: 15),
+                              color: GoYo.brass, size: 15),
                           const SizedBox(width: 3),
                           Text(
                             place.rating.toStringAsFixed(1),
@@ -2213,7 +2218,7 @@ class _ExplorePageState extends State<ExplorePage>
                       padding: const EdgeInsets.symmetric(
                           horizontal: 9, vertical: 5),
                       decoration: BoxDecoration(
-                        color: GoYo.teal.withValues(alpha: 0.92),
+                        color: GoYo.verdigris.withValues(alpha: 0.92),
                         borderRadius: BorderRadius.circular(GoYoRadius.card),
                       ),
                       child: Row(
@@ -2257,7 +2262,7 @@ class _ExplorePageState extends State<ExplorePage>
                   height: 38,
                   decoration: BoxDecoration(
                     color: isSaved
-                        ? GoYo.teal
+                        ? GoYo.verdigris
                         : Colors.black.withValues(alpha: 0.35),
                     shape: BoxShape.circle,
                   ),
@@ -2265,7 +2270,7 @@ class _ExplorePageState extends State<ExplorePage>
                     isSaved
                         ? Icons.bookmark_rounded
                         : Icons.bookmark_outline_rounded,
-                    color: isSaved ? GoYo.navy : Colors.white,
+                    color: isSaved ? GoYo.abyss : Colors.white,
                     size: 19,
                   ),
                 ),
@@ -2335,12 +2340,12 @@ class _MyLocationPuck extends StatelessWidget {
         height: 46,
         decoration: BoxDecoration(
           shape: BoxShape.circle,
-          color: GoYo.tealDark,
+          color: GoYo.verdigrisDeep,
           // White collar lifts the puck off busy map tiles.
           border: Border.all(color: Colors.white, width: 3),
           boxShadow: [
             BoxShadow(
-              color: GoYo.navy.withValues(alpha: 0.35),
+              color: GoYo.abyss.withValues(alpha: 0.35),
               blurRadius: 10,
               offset: const Offset(0, 3),
             ),
@@ -2364,7 +2369,7 @@ class _MyLocationPuck extends StatelessWidget {
   }
 
   Widget _fallback() => Container(
-        color: GoYo.tealDark,
+        color: GoYo.verdigrisDeep,
         child: const Icon(Icons.person_rounded, color: Colors.white, size: 24),
       );
 }
@@ -2389,7 +2394,7 @@ class _MapPin extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
-    final color = pending ? GoYo.amber : (saved ? GoYo.tealDark : GoYo.navy);
+    final color = pending ? GoYo.brass : (saved ? GoYo.verdigrisDeep : GoYo.abyss);
 
     Widget head;
     if (saved) {
@@ -2407,7 +2412,7 @@ class _MapPin extends StatelessWidget {
           fit: BoxFit.cover,
           errorBuilder: (_, _, _) => const Icon(
             Icons.place_rounded,
-            color: GoYo.teal,
+            color: GoYo.verdigris,
             size: 18,
           ),
         ),
@@ -2415,7 +2420,7 @@ class _MapPin extends StatelessWidget {
     } else {
       head = const Icon(
         Icons.place_rounded,
-        color: GoYo.teal,
+        color: GoYo.verdigris,
         size: 18,
       );
     }
@@ -2432,7 +2437,7 @@ class _MapPin extends StatelessWidget {
             border: Border.all(color: Colors.white, width: 2.5),
             boxShadow: [
               BoxShadow(
-                color: GoYo.navy.withValues(alpha: 0.35),
+                color: GoYo.abyss.withValues(alpha: 0.35),
                 blurRadius: 6,
                 offset: const Offset(0, 3),
               ),

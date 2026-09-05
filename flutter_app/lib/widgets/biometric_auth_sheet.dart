@@ -208,7 +208,7 @@ class _BiometricAuthSheetState extends State<BiometricAuthSheet>
         ? Colors.green
         : failed
             ? GoYo.danger
-            : const Color(0xFF4EE2D6);
+            : GoYo.verdigris;
 
     return Container(
       padding: const EdgeInsets.symmetric(horizontal: 24.0, vertical: 32.0),
@@ -313,7 +313,7 @@ class _BiometricAuthSheetState extends State<BiometricAuthSheet>
               child: Text(
                 'Try again',
                 style: TextStyle(
-                    color: GoYo.tealDark,
+                    color: GoYo.verdigrisDeep,
                     fontSize: 16,
                     fontWeight: FontWeight.bold),
               ),
