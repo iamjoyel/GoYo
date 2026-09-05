@@ -785,7 +785,9 @@ class _ExplorePageState extends State<ExplorePage>
                         labelStyle: TextStyle(
                           fontSize: 12,
                           fontWeight: FontWeight.w700,
-                          color: selected ? Colors.white : GoYo.textMuted,
+                          color: selected
+                              ? (paid ? GoYo.onBrass : GoYo.onSuccess)
+                              : GoYo.textMuted,
                         ),
                         onSelected: (_) => setSheet(() => isPaid = paid),
                       ),

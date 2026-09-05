@@ -164,6 +164,23 @@ class GoYo {
   static Color get dangerTint =>
       dark ? const Color(0xFF33191A) : const Color(0xFFFBEAE8);
 
+  // ── Text on a saturated fill ────────────────────────────────────────────
+  //
+  // A badge is text on a FILL, not on the page, and the two fills behave
+  // differently: the metallic is mid-tone in BOTH themes, while the green
+  // flips from dark to light with the theme. Guessing "white" for both is how
+  // the Paid badge ended up at 3.0:1 in light mode and the Free badge at
+  // 2.1:1 in dark. Named here, checked in palette_contrast_test.
+
+  /// Text and icons on a [brass] fill. Always the dark ink — white on the
+  /// metallic is 3.0:1 whichever theme you are in.
+  static Color get onBrass => abyss;
+
+  /// Text and icons on a [success] fill. Flips with the theme, because the
+  /// green does: dark green in light mode wants white, light green in dark
+  /// mode wants ink.
+  static Color get onSuccess => dark ? abyss : Colors.white;
+
   // ── The filled call-to-action ───────────────────────────────────────────
   //
   // A filled button flips which end of the palette it sits on: the brand dark

@@ -197,6 +197,11 @@ class _MainScreenState extends State<MainScreen> {
       _selectedIndex = 0;
       _showSavedSpots = false;
       _showItinerary = false;
+      // Back to the spinner until _checkAuth answers. Without this the tabs
+      // build once against the PREVIOUS account: IndexedStack builds every
+      // child, so a sign-out mounts a fresh ProfilePage that fires
+      // authenticated requests with the token already cleared.
+      _isLoadingAuth = true;
     });
     _checkAuth();
   }
@@ -204,6 +209,7 @@ class _MainScreenState extends State<MainScreen> {
   Future<void> _checkAuth() async {
     final prefs = await SharedPreferences.getInstance();
     final email = prefs.getString('user_email');
+    if (!mounted) return;
     setState(() {
       _isAuthenticated = email != null && email.isNotEmpty;
       _isLoadingAuth = false;

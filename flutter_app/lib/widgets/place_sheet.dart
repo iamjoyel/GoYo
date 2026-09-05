@@ -468,15 +468,19 @@ void showPlaceSheet(
                                               ? Icons.payments_rounded
                                               : Icons.money_off_rounded,
                                           size: 12,
-                                          color: Colors.white,
+                                          color: place.isPaid
+                                              ? GoYo.onBrass
+                                              : GoYo.onSuccess,
                                         ),
                                         const SizedBox(width: 4),
                                         Text(
                                           place.isPaid ? 'Paid' : 'Free',
-                                          style: const TextStyle(
+                                          style: TextStyle(
                                             fontSize: 10.5,
                                             fontWeight: FontWeight.w900,
-                                            color: Colors.white,
+                                            color: place.isPaid
+                                                ? GoYo.onBrass
+                                                : GoYo.onSuccess,
                                             letterSpacing: 0.3,
                                           ),
                                         ),

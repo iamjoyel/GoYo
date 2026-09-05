@@ -74,6 +74,27 @@ void main() {
     }
   });
 
+  test('a filled badge can be read in both themes', () {
+    // The gap the first version of this test had: it checked text against the
+    // page and card grounds, but a badge is text on a FILL. The entry-cost
+    // badge was white on the metallic at 3.02:1 and passed anyway, because
+    // nothing here looked at that pair.
+    for (final dark in [false, true]) {
+      GoYo.dark = dark;
+      final pairs = <String, List<Color>>{
+        'paid badge': [GoYo.onBrass, GoYo.brass],
+        'free badge': [GoYo.onSuccess, GoYo.success],
+      };
+      pairs.forEach((name, pair) {
+        final ratio = contrast(pair[0], pair[1]);
+        expect(ratio, greaterThanOrEqualTo(4.5),
+            reason: '$name is ${ratio.toStringAsFixed(2)}:1 in '
+                '${dark ? 'dark' : 'light'} mode. A badge is text on a fill — '
+                'check the pair, not the fill against the page.');
+      });
+    }
+  });
+
   test('the metallic is not mistaken for a text colour', () {
     // GoYo.brass is the decorative weight and does NOT clear 4.5:1 on the
     // light ground — that is why GoYo.brassInk exists. Pinning it here so a
