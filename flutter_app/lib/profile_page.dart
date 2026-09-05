@@ -270,9 +270,7 @@ class _ProfilePageState extends State<ProfilePage> {
                   child: Container(
                     padding: const EdgeInsets.fromLTRB(20, 24, 20, 20),
                     decoration: BoxDecoration(
-                      color: GoYo.dark
-                          ? const Color(0xFF161B28).withValues(alpha: 0.55)
-                          : Colors.white.withValues(alpha: 0.55),
+                      color: GoYo.card.withValues(alpha: 0.55),
                       borderRadius: BorderRadius.circular(GoYoRadius.sheet),
                       border: Border.all(
                         color: Colors.white.withValues(alpha: GoYo.dark ? 0.14 : 0.75),
@@ -377,10 +375,10 @@ class _ProfilePageState extends State<ProfilePage> {
                                 ),
                                 Text(
                                   '$_totalXp XP',
-                                  style: const TextStyle(
+                                  style: TextStyle(
                                     fontSize: 12,
                                     fontWeight: FontWeight.w900,
-                                    color: Color(0xFF22C55E),
+                                    color: GoYo.success,
                                   ),
                                 ),
                               ],
@@ -397,8 +395,8 @@ class _ProfilePageState extends State<ProfilePage> {
                                   minHeight: 10,
                                   backgroundColor:
                                       GoYo.line.withValues(alpha: 0.45),
-                                  valueColor: const AlwaysStoppedAnimation<Color>(
-                                      Color(0xFF22C55E)),
+                                  valueColor: AlwaysStoppedAnimation<Color>(
+                                      GoYo.success),
                                 ),
                               ),
                             ),
@@ -786,7 +784,7 @@ class _ThemeToggleButton extends StatelessWidget {
                 border: Border.all(color: GoYo.line, width: 1.2),
                 boxShadow: [
                   BoxShadow(
-                    color: (dark ? GoYo.verdigris : const Color(0xFFFFB020))
+                    color: (dark ? GoYo.verdigris : GoYo.brass)
                         .withValues(alpha: 0.25),
                     blurRadius: 12,
                   ),
@@ -807,7 +805,7 @@ class _ThemeToggleButton extends StatelessWidget {
                   dark ? Icons.dark_mode_rounded : Icons.light_mode_rounded,
                   key: ValueKey<bool>(dark),
                   size: 22,
-                  color: dark ? GoYo.verdigris : const Color(0xFFFFB020),
+                  color: dark ? GoYo.verdigris : GoYo.brass,
                 ),
               ),
             ),

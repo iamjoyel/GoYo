@@ -22,13 +22,15 @@ import 'services/proximity_alert_service.dart';
 /// white text in light mode; teal with navy text in dark mode (a navy fill
 /// disappears against the dark background, and the M3 default foreground
 /// for a custom fill is unreadable in dark mode).
-ButtonStyle _ctaButtonStyle({EdgeInsetsGeometry? padding, double radius = 14}) {
+ButtonStyle _ctaButtonStyle({EdgeInsetsGeometry? padding, double? radius}) {
   return FilledButton.styleFrom(
-    backgroundColor: GoYo.dark ? GoYo.verdigris : GoYo.abyss,
-    foregroundColor: GoYo.dark ? GoYo.abyss : Colors.white,
+    backgroundColor: GoYo.ctaFill,
+    foregroundColor: GoYo.onCta,
     padding: padding,
     shape: RoundedRectangleBorder(
-      borderRadius: BorderRadius.circular(radius),
+      // The default was a bare 14 — the same value as GoYoRadius.control, but
+      // written as a number, so the scale could move without it.
+      borderRadius: BorderRadius.circular(radius ?? GoYoRadius.control),
     ),
   );
 }
@@ -1470,10 +1472,10 @@ class _UpcomingTripCard extends StatelessWidget {
                     style: TextStyle(
                       fontSize: 10.5,
                       fontWeight: FontWeight.w800,
-                      // Amber pops on the dark tint; the darker shade is
-                      // needed for contrast on the light tint.
+                      // The metallic is too light to read on the light
+                      // tint, so this is the weight that can be.
                       color: (started || startsToday)
-                          ? (GoYo.dark ? GoYo.brass : const Color(0xFFB45309))
+                          ? GoYo.brassInk
                           : GoYo.verdigrisDeep,
                     ),
                   ),

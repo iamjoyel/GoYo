@@ -3223,8 +3223,7 @@ class _DiscoverViewState extends State<_DiscoverView> {
           child: Container(
             padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 4),
             decoration: BoxDecoration(
-              color: (GoYo.dark ? const Color(0xFF161B28) : Colors.white)
-                  .withValues(alpha: 0.38),
+              color: GoYo.card.withValues(alpha: 0.38),
               borderRadius: BorderRadius.circular(GoYoRadius.pill),
               border: Border.all(
                 color:

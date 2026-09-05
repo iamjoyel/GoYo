@@ -76,7 +76,9 @@ class ItineraryMapPage extends StatefulWidget {
 
 class _ItineraryMapPageState extends State<ItineraryMapPage> {
   final MapController _map = MapController();
-  static const Color _routeGreen = Color(0xFF22C55E);
+  // Theme-aware, so the route reads on both grounds; it was the second
+  // independent copy of the same green before GoYo.success existed.
+  static Color get _routeGreen => GoYo.success;
 
   late final List<int> _dayIndexes;
   int _selectedDay = 0; // 0 = all days, otherwise a day index

@@ -338,7 +338,7 @@ class _LoginPageState extends State<LoginPage> {
                               gradient: const LinearGradient(
                                 begin: Alignment.topLeft,
                                 end: Alignment.bottomRight,
-                                colors: [GoYo.verdigris, Color(0xFF17BBAE)],
+                                colors: [GoYo.verdigris, GoYo.verdigrisDeep],
                               ),
                               borderRadius: BorderRadius.circular(GoYoRadius.card),
                               boxShadow: [

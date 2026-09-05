@@ -780,7 +780,7 @@ class _ExplorePageState extends State<ExplorePage>
                         label: Text(paid ? 'Paid' : 'Free'),
                         selected: selected,
                         selectedColor:
-                            paid ? GoYo.brass : const Color(0xFF16A34A),
+                            paid ? GoYo.brass : GoYo.success,
                         backgroundColor: GoYo.bg,
                         labelStyle: TextStyle(
                           fontSize: 12,

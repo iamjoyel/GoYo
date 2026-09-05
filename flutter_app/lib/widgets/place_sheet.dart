@@ -457,7 +457,7 @@ void showPlaceSheet(
                                     decoration: BoxDecoration(
                                       color: place.isPaid
                                           ? GoYo.brass
-                                          : const Color(0xFF16A34A),
+                                          : GoYo.success,
                                       borderRadius: BorderRadius.circular(GoYoRadius.chip),
                                     ),
                                     child: Row(

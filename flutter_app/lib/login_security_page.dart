@@ -314,8 +314,8 @@ class _LoginSecurityPageState extends State<LoginSecurityPage> {
             ),
             Switch.adaptive(
               value: _passkeyEnabled,
-              activeThumbColor: const Color(0xFF4EE2D6),
-              activeTrackColor: const Color(0xFF4EE2D6).withValues(alpha: 0.5),
+              activeThumbColor: GoYo.verdigris,
+              activeTrackColor: GoYo.verdigris.withValues(alpha: 0.5),
               onChanged: (value) {
                 if (value) {
                   _enablePasskey();
@@ -420,7 +420,7 @@ class _LoginSecurityPageState extends State<LoginSecurityPage> {
           ),
           TextButton(
             onPressed: () => Navigator.pop(ctx, true),
-            child: const Text('Remove', style: TextStyle(color: Colors.red)),
+            child: Text('Remove', style: TextStyle(color: GoYo.danger)),
           ),
         ],
       ),
@@ -450,10 +450,11 @@ class _LoginSecurityPageState extends State<LoginSecurityPage> {
         const SizedBox(height: 10),
         ListTile(
           contentPadding: EdgeInsets.zero,
-          title: const Text('Delete account', style: TextStyle(color: Colors.red, fontWeight: FontWeight.w600)),
+          title: Text('Delete account',
+              style: TextStyle(color: GoYo.danger, fontWeight: FontWeight.w600)),
           subtitle: Text('Restorable for 30 days. Your data is kept for up to 5 years.',
               style: TextStyle(color: GoYo.textMuted)),
-          trailing: const Icon(Icons.chevron_right, color: Colors.red),
+          trailing: Icon(Icons.chevron_right, color: GoYo.danger),
           onTap: _showDeleteAccountDialog,
         ),
       ],
@@ -491,7 +492,7 @@ class _LoginSecurityPageState extends State<LoginSecurityPage> {
           ),
           TextButton(
             onPressed: () => Navigator.pop(ctx, true),
-            child: const Text('Request Deletion', style: TextStyle(color: Colors.red)),
+            child: Text('Request Deletion', style: TextStyle(color: GoYo.danger)),
           ),
         ],
       ),

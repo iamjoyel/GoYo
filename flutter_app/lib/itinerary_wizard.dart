@@ -1532,10 +1532,10 @@ class _ItineraryWizardPageState extends State<ItineraryWizardPage> {
               builder: (context, child) => Theme(
                 data: Theme.of(context).copyWith(
                   colorScheme: GoYo.dark
-                      ? const ColorScheme.dark(
+                      ? ColorScheme.dark(
                           primary: GoYo.verdigris,
                           onPrimary: GoYo.abyss,
-                          surface: Color(0xFF161B28),
+                          surface: GoYo.card,
                         )
                       : const ColorScheme.light(
                           primary: GoYo.verdigris,

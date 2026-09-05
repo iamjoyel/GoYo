@@ -156,10 +156,10 @@ class _SavedPageState extends State<SavedPage> {
         return Theme(
           data: Theme.of(context).copyWith(
             colorScheme: GoYo.dark
-                ? const ColorScheme.dark(
+                ? ColorScheme.dark(
                     primary: GoYo.verdigris,
                     onPrimary: GoYo.abyss,
-                    surface: Color(0xFF161B28),
+                    surface: GoYo.card,
                   )
                 : const ColorScheme.light(
                     primary: GoYo.verdigris,
@@ -3500,7 +3500,7 @@ class _SavedPageState extends State<SavedPage> {
               child: Row(
                 children: [
                   const Icon(Icons.route_rounded,
-                      color: Color(0xFF17BBAE), size: 24),
+                      color: GoYo.verdigrisDeep, size: 24),
                   const SizedBox(width: 10),
                   Text(
                     'Itinerary',

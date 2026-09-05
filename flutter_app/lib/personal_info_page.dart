@@ -334,8 +334,8 @@ class _PersonalInfoPageState extends State<PersonalInfoPage> {
               const SizedBox(width: 10),
               ElevatedButton(
                 style: ElevatedButton.styleFrom(
-                  backgroundColor: GoYo.dark ? GoYo.verdigris : Colors.black,
-                  foregroundColor: GoYo.dark ? GoYo.abyss : Colors.white,
+                  backgroundColor: GoYo.ctaFill,
+                  foregroundColor: GoYo.onCta,
                 ),
                 onPressed: () async {
                   final newFirst = _firstNameController.text.trim();
@@ -468,8 +468,8 @@ class _PersonalInfoPageState extends State<PersonalInfoPage> {
               const SizedBox(width: 10),
               ElevatedButton(
                 style: ElevatedButton.styleFrom(
-                  backgroundColor: GoYo.dark ? GoYo.verdigris : Colors.black,
-                  foregroundColor: GoYo.dark ? GoYo.abyss : Colors.white,
+                  backgroundColor: GoYo.ctaFill,
+                  foregroundColor: GoYo.onCta,
                 ),
                 onPressed: () async {
                   final newPhone = _phoneController.text.trim().isEmpty
@@ -593,8 +593,8 @@ class _PersonalInfoPageState extends State<PersonalInfoPage> {
               const SizedBox(width: 10),
               ElevatedButton(
                 style: ElevatedButton.styleFrom(
-                  backgroundColor: GoYo.dark ? GoYo.verdigris : Colors.black,
-                  foregroundColor: GoYo.dark ? GoYo.abyss : Colors.white,
+                  backgroundColor: GoYo.ctaFill,
+                  foregroundColor: GoYo.onCta,
                 ),
                 onPressed: () async {
                   await _saveUserData({'dob': _dob});
@@ -694,8 +694,8 @@ class _PersonalInfoPageState extends State<PersonalInfoPage> {
               const SizedBox(width: 10),
               ElevatedButton(
                 style: ElevatedButton.styleFrom(
-                  backgroundColor: GoYo.dark ? GoYo.verdigris : Colors.black,
-                  foregroundColor: GoYo.dark ? GoYo.abyss : Colors.white,
+                  backgroundColor: GoYo.ctaFill,
+                  foregroundColor: GoYo.onCta,
                 ),
                 onPressed: () async {
                   await _saveUserData({'gender': _gender});
@@ -845,8 +845,8 @@ class _PersonalInfoPageState extends State<PersonalInfoPage> {
               const SizedBox(width: 10),
               ElevatedButton(
                 style: ElevatedButton.styleFrom(
-                  backgroundColor: GoYo.dark ? GoYo.verdigris : Colors.black,
-                  foregroundColor: GoYo.dark ? GoYo.abyss : Colors.white,
+                  backgroundColor: GoYo.ctaFill,
+                  foregroundColor: GoYo.onCta,
                 ),
                 onPressed: () async {
                   final parts = [
@@ -988,8 +988,8 @@ class _PersonalInfoPageState extends State<PersonalInfoPage> {
               const SizedBox(width: 10),
               ElevatedButton(
                 style: ElevatedButton.styleFrom(
-                  backgroundColor: GoYo.dark ? GoYo.verdigris : Colors.black,
-                  foregroundColor: GoYo.dark ? GoYo.abyss : Colors.white,
+                  backgroundColor: GoYo.ctaFill,
+                  foregroundColor: GoYo.onCta,
                 ),
                 onPressed: _savingUserName ? null : _saveUsername,
                 child: _savingUserName
@@ -1103,8 +1103,8 @@ class _PersonalInfoPageState extends State<PersonalInfoPage> {
               const SizedBox(width: 10),
               ElevatedButton(
                 style: ElevatedButton.styleFrom(
-                  backgroundColor: GoYo.dark ? GoYo.verdigris : Colors.black,
-                  foregroundColor: GoYo.dark ? GoYo.abyss : Colors.white,
+                  backgroundColor: GoYo.ctaFill,
+                  foregroundColor: GoYo.onCta,
                 ),
                 onPressed: onSave,
                 child: const Text('Save'),

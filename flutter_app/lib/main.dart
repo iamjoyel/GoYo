@@ -229,7 +229,7 @@ class _MainScreenState extends State<MainScreen> {
     if (_isLoadingAuth) {
       return const Scaffold(
         body: Center(
-          child: CircularProgressIndicator(color: Color(0xFF4EE2D6)),
+          child: CircularProgressIndicator(color: GoYo.verdigris),
         ),
       );
     }
@@ -455,8 +455,8 @@ class _LiquidGlassNavBarState extends State<_LiquidGlassNavBar> {
   @override
   Widget build(BuildContext context) {
     final dark = GoYo.dark;
-    const teal = Color(0xFF4EE2D6);
-    const tealDark = Color(0xFF17BBAE);
+    const teal = GoYo.verdigris;
+    const tealDark = GoYo.verdigrisDeep;
 
     return SafeArea(
       minimum: const EdgeInsets.fromLTRB(14, 0, 14, 12),
@@ -469,23 +469,13 @@ class _LiquidGlassNavBarState extends State<_LiquidGlassNavBar> {
             decoration: BoxDecoration(
               // Water-clear glass: barely any fill, just blur, a bright
               // rim and a specular sheen (added below).
-              color: dark
-                  ? const Color(0xFF161B28).withValues(alpha: 0.26)
-                  : Colors.white.withValues(alpha: 0.26),
+              color: GoYo.card.withValues(alpha: 0.26),
               borderRadius: BorderRadius.circular(_height / 2),
               border: Border.all(
                 color: Colors.white.withValues(alpha: dark ? 0.18 : 0.8),
                 width: 1.3,
               ),
-              boxShadow: [
-                BoxShadow(
-                  color: dark
-                      ? Colors.black.withValues(alpha: 0.4)
-                      : const Color(0xFF0F1B3B).withValues(alpha: 0.10),
-                  blurRadius: 26,
-                  offset: const Offset(0, 10),
-                ),
-              ],
+              boxShadow: GoYo.glassShadow,
             ),
             child: LayoutBuilder(
               builder: (context, constraints) {
