@@ -6543,8 +6543,6 @@ with engine.connect() as _conn:
 
 # ── Content moderation: inappropriate-language filter ────────────────────────
 import re as _re
-import cv2 as _cv2
-import numpy as _np
 
 BANNED_WORDS = {
     "fuck", "shit", "bitch", "asshole", "bastard", "cunt", "dick", "pussy",
@@ -6577,19 +6575,62 @@ def contains_banned_words(text: str) -> bool:
 # cascades, mirrored passes for side-on faces, small images upscaled so distant
 # faces reach the detector's minimum, and a whole-body fallback for photos
 # where the face is only a few pixels across.
-_FACE_CASCADES = [
-    _cv2.CascadeClassifier(_cv2.data.haarcascades + name)
-    for name in (
-        "haarcascade_frontalface_default.xml",
-        "haarcascade_frontalface_alt2.xml",
-        "haarcascade_profileface.xml",
-    )
-]
-_UPPER_BODY_CASCADE = _cv2.CascadeClassifier(
-    _cv2.data.haarcascades + "haarcascade_upperbody.xml")
+# LOADED ON FIRST USE, NOT AT IMPORT. opencv, numpy, four Haar cascades and
+# the HOG people detector together cost a few hundred MB resident, and every
+# uvicorn worker was paying that at startup, forever, for a check that only
+# runs when somebody uploads a Connect profile photo.
+#
+# The box is a 956 MB Oracle micro instance. Two workers each holding that
+# much idle is what put it into swap and got the container OOM-killed --
+# which the app saw as Caddy returning 504 in 69ms because `backend:8000`
+# had stopped resolving. On a bad day a fifth to a half of all API calls
+# failed that way, across every endpoint, including ones that touch no
+# images at all.
+_cv2 = None
+_np = None
+_FACE_CASCADES = None
+_UPPER_BODY_CASCADE = None
+_HOG_PEOPLE = None
+_VISION_LOCK = threading.Lock()
+
+
+def _load_vision():
+    """Import the vision stack and build its detectors, once.
+
+    Idempotent and safe to call from several request threads at once. Kept as
+    one function so there is a single place that knows the cost is deferred --
+    a second lazy path added elsewhere would quietly reintroduce the problem.
+    """
+    global _cv2, _np, _FACE_CASCADES, _UPPER_BODY_CASCADE, _HOG_PEOPLE
+    if _cv2 is not None:
+        return
+    with _VISION_LOCK:
+        if _cv2 is not None:   # another thread got here first
+            return
+        import cv2
+        import numpy
+        _FACE_CASCADES = [
+            cv2.CascadeClassifier(cv2.data.haarcascades + name)
+            for name in (
+                "haarcascade_frontalface_default.xml",
+                "haarcascade_frontalface_alt2.xml",
+                "haarcascade_profileface.xml",
+            )
+        ]
+        _UPPER_BODY_CASCADE = cv2.CascadeClassifier(
+            cv2.data.haarcascades + "haarcascade_upperbody.xml")
+        hog = cv2.HOGDescriptor()
+        hog.setSVMDetector(cv2.HOGDescriptor_getDefaultPeopleDetector())
+        _HOG_PEOPLE = hog
+        _np = numpy
+        # Assigned LAST: _cv2 is the flag every caller checks, so it must not
+        # become non-None until everything above it is ready.
+        _cv2 = cv2
+
 
 def _decode_image(data: bytes):
     """Decode raw upload bytes to an OpenCV BGR image. No filesystem."""
+    _load_vision()
     try:
         arr = _np.frombuffer(data, dtype=_np.uint8)
         return _cv2.imdecode(arr, _cv2.IMREAD_COLOR)
@@ -6598,6 +6639,7 @@ def _decode_image(data: bytes):
 
 def image_has_person(data: bytes) -> bool:
     """True if the image plausibly contains a person."""
+    _load_vision()
     try:
         img = _decode_image(data)
         if img is None or img.size == 0:
@@ -6648,11 +6690,11 @@ def image_has_person(data: bytes) -> bool:
         return True
 
 def _build_hog():
-    hog = _cv2.HOGDescriptor()
-    hog.setSVMDetector(_cv2.HOGDescriptor_getDefaultPeopleDetector())
-    return hog
-
-_HOG_PEOPLE = _build_hog()
+    """The people detector. Built by _load_vision on first use; this stays as
+    a named function because the detector it returns is worth being able to
+    rebuild on its own."""
+    _load_vision()
+    return _HOG_PEOPLE
 
 # ── Moderation tuning ────────────────────────────────────────────────────────
 TRUST_REPORT_PENALTY = 15.0

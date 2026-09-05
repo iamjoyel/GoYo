@@ -32,5 +32,14 @@ COPY knowledge/ ./knowledge/
 # mount a volume over /app/data and run from there to persist state.
 EXPOSE 8000
 
-# WAL-mode SQLite (enabled at startup) makes multi-worker safe.
-CMD ["uvicorn", "main:app", "--host", "0.0.0.0", "--port", "8000", "--workers", "2"]
+# Worker count comes from WEB_CONCURRENCY, defaulting to ONE.
+#
+# This used to hardcode --workers 2, which silently overrode the
+# WEB_CONCURRENCY already set in .env -- so the knob existed and did nothing.
+# One is the right default here: each worker is a full copy of the app, and on
+# the 956 MB instance two of them was what drove the box into swap and got the
+# container OOM-killed. Raise it on a machine with the memory to spare.
+#
+# exec form via sh so ${WEB_CONCURRENCY} expands; exec so uvicorn keeps PID 1
+# and still receives Docker's stop signal.
+CMD ["sh", "-c", "exec uvicorn main:app --host 0.0.0.0 --port 8000 --workers ${WEB_CONCURRENCY:-1}"]
