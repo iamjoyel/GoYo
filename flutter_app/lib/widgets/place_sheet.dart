@@ -320,7 +320,7 @@ void showPlaceSheet(
             borderRadius: const BorderRadius.vertical(top: Radius.circular(GoYoRadius.sheet)),
             border: Border.all(
               color: isCompleted
-                  ? GoYo.teal.withValues(alpha: 0.6)
+                  ? GoYo.verdigris.withValues(alpha: 0.6)
                   : GoYo.line.withValues(alpha: 0.5),
               width: 1.2,
             ),
@@ -364,7 +364,7 @@ void showPlaceSheet(
                                         child: const Center(
                                           child: CircularProgressIndicator(
                                             strokeWidth: 2,
-                                            color: GoYo.tealDark,
+                                            color: GoYo.verdigrisDeep,
                                           ),
                                         ),
                                       );
@@ -424,7 +424,7 @@ void showPlaceSheet(
                                         vertical: 4,
                                       ),
                                       decoration: BoxDecoration(
-                                        color: GoYo.amber,
+                                        color: GoYo.brass,
                                         borderRadius: BorderRadius.circular(GoYoRadius.chip),
                                       ),
                                       child: const Row(
@@ -456,7 +456,7 @@ void showPlaceSheet(
                                     ),
                                     decoration: BoxDecoration(
                                       color: place.isPaid
-                                          ? GoYo.amber
+                                          ? GoYo.brass
                                           : const Color(0xFF16A34A),
                                       borderRadius: BorderRadius.circular(GoYoRadius.chip),
                                     ),
@@ -513,7 +513,7 @@ void showPlaceSheet(
                         decoration: BoxDecoration(
                           gradient: LinearGradient(
                             colors: isCompleted
-                                ? [GoYo.teal, GoYo.tealDark]
+                                ? [GoYo.verdigris, GoYo.verdigrisDeep]
                                 : [
                                     const Color(0xFF7B5CFF),
                                     const Color(0xFF5636D6),
@@ -571,7 +571,7 @@ void showPlaceSheet(
                           width: 40,
                           height: 40,
                           decoration: BoxDecoration(
-                            color: isSaved ? GoYo.teal : GoYo.card,
+                            color: isSaved ? GoYo.verdigris : GoYo.card,
                             shape: BoxShape.circle,
                             boxShadow: [
                               BoxShadow(
@@ -607,7 +607,7 @@ void showPlaceSheet(
                               vertical: 5,
                             ),
                             decoration: BoxDecoration(
-                              color: GoYo.teal.withValues(alpha: 0.13),
+                              color: GoYo.verdigris.withValues(alpha: 0.13),
                               borderRadius: BorderRadius.circular(GoYoRadius.card),
                             ),
                             child: Text(
@@ -615,7 +615,7 @@ void showPlaceSheet(
                               style: const TextStyle(
                                 fontSize: 12,
                                 fontWeight: FontWeight.w700,
-                                color: GoYo.tealDark,
+                                color: GoYo.verdigrisDeep,
                               ),
                             ),
                           );
@@ -640,7 +640,7 @@ void showPlaceSheet(
                           : avgRating >= starValue - 0.75
                           ? Icons.star_half_rounded
                           : Icons.star_outline_rounded;
-                      return Icon(icon, color: GoYo.amber, size: 22);
+                      return Icon(icon, color: GoYo.brass, size: 22);
                     }),
                     const SizedBox(width: 8),
                     Text(
@@ -663,7 +663,7 @@ void showPlaceSheet(
                             ? Icons.access_time_filled_rounded
                             : Icons.schedule_rounded,
                         size: 17,
-                        color: GoYo.tealDark,
+                        color: GoYo.verdigrisDeep,
                       ),
                       const SizedBox(width: 7),
                       Text(
@@ -704,8 +704,8 @@ void showPlaceSheet(
                                 : 'SLIDE TO COMPLETE',
                             enabled: deps.userEmail.isNotEmpty,
                             busy: claiming,
-                            trackColor: GoYo.navy,
-                            thumbColor: GoYo.teal,
+                            trackColor: GoYo.abyss,
+                            thumbColor: GoYo.verdigris,
                             onCompleted: () async {
                               setSheetState(() => claiming = true);
                               final prevLevel = deps.userLevel();
@@ -752,7 +752,7 @@ void showPlaceSheet(
                             width: 58,
                             height: 58,
                             decoration: BoxDecoration(
-                              color: GoYo.teal,
+                              color: GoYo.verdigris,
                               shape: BoxShape.circle,
                               boxShadow: [
                                 BoxShadow(
@@ -764,7 +764,7 @@ void showPlaceSheet(
                             ),
                             child: const Icon(
                               Icons.navigation_rounded,
-                              color: GoYo.navy,
+                              color: GoYo.abyss,
                               size: 24,
                             ),
                           ),
@@ -788,10 +788,10 @@ void showPlaceSheet(
                   Container(
                     padding: const EdgeInsets.all(14),
                     decoration: BoxDecoration(
-                      color: GoYo.teal.withValues(alpha: 0.1),
+                      color: GoYo.verdigris.withValues(alpha: 0.1),
                       borderRadius: BorderRadius.circular(GoYoRadius.control),
                       border: Border.all(
-                        color: GoYo.teal.withValues(alpha: 0.35),
+                        color: GoYo.verdigris.withValues(alpha: 0.35),
                       ),
                     ),
                     child: Column(
@@ -801,7 +801,7 @@ void showPlaceSheet(
                           children: const [
                             Icon(
                               Icons.emoji_events_rounded,
-                              color: GoYo.amber,
+                              color: GoYo.brass,
                               size: 20,
                             ),
                             SizedBox(width: 6),
@@ -810,7 +810,7 @@ void showPlaceSheet(
                               style: TextStyle(
                                 fontSize: 14,
                                 fontWeight: FontWeight.w800,
-                                color: GoYo.tealDark,
+                                color: GoYo.verdigrisDeep,
                               ),
                             ),
                           ],
@@ -846,7 +846,7 @@ void showPlaceSheet(
                                   starValue <= myRating
                                       ? Icons.star_rounded
                                       : Icons.star_outline_rounded,
-                                  color: GoYo.amber,
+                                  color: GoYo.brass,
                                   size: 26,
                                 ),
                               );
@@ -874,9 +874,9 @@ void showPlaceSheet(
                                         }
                                       },
                                 style: OutlinedButton.styleFrom(
-                                  foregroundColor: GoYo.tealDark,
+                                  foregroundColor: GoYo.verdigrisDeep,
                                   side: BorderSide(
-                                    color: GoYo.teal.withValues(alpha: 0.6),
+                                    color: GoYo.verdigris.withValues(alpha: 0.6),
                                   ),
                                   shape: RoundedRectangleBorder(
                                     borderRadius: BorderRadius.circular(GoYoRadius.chip),
@@ -900,9 +900,9 @@ void showPlaceSheet(
                               child: OutlinedButton.icon(
                                 onPressed: () => _sharePlace(deps, place),
                                 style: OutlinedButton.styleFrom(
-                                  foregroundColor: GoYo.tealDark,
+                                  foregroundColor: GoYo.verdigrisDeep,
                                   side: BorderSide(
-                                    color: GoYo.teal.withValues(alpha: 0.6),
+                                    color: GoYo.verdigris.withValues(alpha: 0.6),
                                   ),
                                   shape: RoundedRectangleBorder(
                                     borderRadius: BorderRadius.circular(GoYoRadius.chip),
@@ -932,12 +932,12 @@ void showPlaceSheet(
                                   width: 40,
                                   height: 40,
                                   decoration: const BoxDecoration(
-                                    color: GoYo.teal,
+                                    color: GoYo.verdigris,
                                     shape: BoxShape.circle,
                                   ),
                                   child: const Icon(
                                     Icons.navigation_rounded,
-                                    color: GoYo.navy,
+                                    color: GoYo.abyss,
                                     size: 19,
                                   ),
                                 ),
@@ -1065,7 +1065,7 @@ class _DescriptionState extends State<_Description> {
                         style: TextStyle(
                           fontSize: 13.5,
                           fontWeight: FontWeight.w600,
-                          color: GoYo.tealDark,
+                          color: GoYo.verdigrisDeep,
                         ),
                       ),
                       const SizedBox(width: 2),
@@ -1073,7 +1073,7 @@ class _DescriptionState extends State<_Description> {
                         turns: _expanded ? 0.5 : 0,
                         duration: GoYoMotion.quick,
                         child: Icon(Icons.keyboard_arrow_down_rounded,
-                            size: 18, color: GoYo.tealDark),
+                            size: 18, color: GoYo.verdigrisDeep),
                       ),
                     ],
                   ),

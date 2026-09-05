@@ -74,7 +74,7 @@ class _LoginPageState extends State<LoginPage> {
       SnackBar(
         content: Text(message),
         behavior: SnackBarBehavior.floating,
-        backgroundColor: GoYo.navy,
+        backgroundColor: GoYo.abyss,
         shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(GoYoRadius.chip)),
         margin: const EdgeInsets.fromLTRB(20, 0, 20, 20),
       ),
@@ -260,7 +260,7 @@ class _LoginPageState extends State<LoginPage> {
   @override
   Widget build(BuildContext context) {
     return Scaffold(
-      backgroundColor: GoYo.navy,
+      backgroundColor: GoYo.abyss,
       body: Stack(
         children: [
           // Decorative backdrop
@@ -272,7 +272,7 @@ class _LoginPageState extends State<LoginPage> {
               height: 260,
               decoration: BoxDecoration(
                 shape: BoxShape.circle,
-                color: GoYo.teal.withValues(alpha: 0.10),
+                color: GoYo.verdigris.withValues(alpha: 0.10),
               ),
             ),
           ),
@@ -313,7 +313,7 @@ class _LoginPageState extends State<LoginPage> {
                       GoYo.dark
                           ? Icons.light_mode_rounded
                           : Icons.dark_mode_rounded,
-                      color: GoYo.teal,
+                      color: GoYo.verdigris,
                       size: 21,
                     ),
                   ),
@@ -338,12 +338,12 @@ class _LoginPageState extends State<LoginPage> {
                               gradient: const LinearGradient(
                                 begin: Alignment.topLeft,
                                 end: Alignment.bottomRight,
-                                colors: [GoYo.teal, Color(0xFF17BBAE)],
+                                colors: [GoYo.verdigris, Color(0xFF17BBAE)],
                               ),
                               borderRadius: BorderRadius.circular(GoYoRadius.card),
                               boxShadow: [
                                 BoxShadow(
-                                  color: GoYo.teal.withValues(alpha: 0.35),
+                                  color: GoYo.verdigris.withValues(alpha: 0.35),
                                   blurRadius: 30,
                                   offset: const Offset(0, 10),
                                 ),
@@ -394,7 +394,7 @@ class _LoginPageState extends State<LoginPage> {
                           padding: EdgeInsets.symmetric(vertical: 40),
                           child: Center(
                             child: CircularProgressIndicator(
-                                color: GoYo.tealDark),
+                                color: GoYo.verdigrisDeep),
                           ),
                         )
                       else ...[
@@ -431,7 +431,7 @@ class _LoginPageState extends State<LoginPage> {
                           border: GoYo.line,
                           leading: _buildGoogleIcon(size: 20),
                           label: 'Continue with Google',
-                          labelColor: GoYo.navy,
+                          labelColor: GoYo.abyss,
                         ),
                         if (_hasPasskey) ...[
                           const SizedBox(height: 18),
@@ -441,11 +441,11 @@ class _LoginPageState extends State<LoginPage> {
                               mainAxisAlignment: MainAxisAlignment.center,
                               children: [
                                 const Icon(Icons.fingerprint_rounded,
-                                    size: 19, color: GoYo.tealDark),
+                                    size: 19, color: GoYo.verdigrisDeep),
                                 const SizedBox(width: 6),
                                 Text(
                                   'Sign in with passkey',
-                                  style: GoYoType.strongSmall.copyWith(color: GoYo.tealDark),
+                                  style: GoYoType.strongSmall.copyWith(color: GoYo.verdigrisDeep),
                                 ),
                               ],
                             ),
@@ -498,10 +498,10 @@ class _LoginPageState extends State<LoginPage> {
         style: TextStyle(
           fontSize: 11.5,
           height: 1.4,
-          color: GoYo.tealDark,
+          color: GoYo.verdigrisDeep,
           fontWeight: FontWeight.w700,
           decoration: TextDecoration.underline,
-          decorationColor: GoYo.tealDark,
+          decorationColor: GoYo.verdigrisDeep,
         ),
       ),
     );

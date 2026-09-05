@@ -266,7 +266,7 @@ class _HelpPageState extends State<HelpPage> {
             const Padding(
               padding: EdgeInsets.all(20),
               child: Center(
-                  child: CircularProgressIndicator(color: GoYo.tealDark)),
+                  child: CircularProgressIndicator(color: GoYo.verdigrisDeep)),
             )
           else ...[
             if (_messages.isEmpty && _email.isNotEmpty)
@@ -314,7 +314,7 @@ class _HelpPageState extends State<HelpPage> {
         constraints:
             BoxConstraints(maxWidth: MediaQuery.of(context).size.width * 0.78),
         decoration: BoxDecoration(
-          color: mine ? GoYo.teal : GoYo.card,
+          color: mine ? GoYo.verdigris : GoYo.card,
           borderRadius: BorderRadius.circular(GoYoRadius.control),
           border: mine ? null : Border.all(color: GoYo.line),
         ),
@@ -328,11 +328,11 @@ class _HelpPageState extends State<HelpPage> {
                     style: TextStyle(
                         fontSize: 11,
                         fontWeight: FontWeight.w800,
-                        color: GoYo.tealDark)),
+                        color: GoYo.verdigrisDeep)),
               ),
             Text(m.text,
                 style: TextStyle(
-                    fontSize: 14, color: mine ? GoYo.navy : GoYo.ink)),
+                    fontSize: 14, color: mine ? GoYo.abyss : GoYo.ink)),
           ],
         ),
       ),
@@ -371,15 +371,15 @@ class _HelpPageState extends State<HelpPage> {
               width: 46,
               height: 46,
               decoration: BoxDecoration(
-                color: _sending ? GoYo.line : GoYo.teal,
+                color: _sending ? GoYo.line : GoYo.verdigris,
                 shape: BoxShape.circle,
               ),
               child: _sending
                   ? const Padding(
                       padding: EdgeInsets.all(13),
                       child: CircularProgressIndicator(
-                          strokeWidth: 2, color: GoYo.navy))
-                  : const Icon(Icons.send_rounded, color: GoYo.navy, size: 20),
+                          strokeWidth: 2, color: GoYo.abyss))
+                  : const Icon(Icons.send_rounded, color: GoYo.abyss, size: 20),
             ),
           ),
         ],

@@ -344,7 +344,7 @@ class _ItineraryMapPageState extends State<ItineraryMapPage> {
         children: [
           Row(
             children: [
-              Icon(Icons.restaurant_rounded, size: 18, color: GoYo.amber),
+              Icon(Icons.restaurant_rounded, size: 18, color: GoYo.brass),
               const SizedBox(width: 8),
               Expanded(child: Text(m.name, style: GoYoType.heading)),
             ],
@@ -644,10 +644,10 @@ class _ItineraryMapPageState extends State<ItineraryMapPage> {
           alignment: Alignment.center,
           padding: const EdgeInsets.symmetric(horizontal: 16),
           decoration: BoxDecoration(
-            color: selected ? GoYo.navy : GoYo.card.withValues(alpha: 0.92),
+            color: selected ? GoYo.abyss : GoYo.card.withValues(alpha: 0.92),
             borderRadius: BorderRadius.circular(GoYoRadius.card),
             border: Border.all(
-                color: selected ? GoYo.navy : GoYo.line),
+                color: selected ? GoYo.abyss : GoYo.line),
           ),
           child: Text(
             label,
@@ -705,8 +705,8 @@ class _ItineraryMapPageState extends State<ItineraryMapPage> {
                     ? null
                     : () => _openGoogleMaps(stops),
                 style: FilledButton.styleFrom(
-                  backgroundColor: GoYo.dark ? GoYo.teal : GoYo.navy,
-                  foregroundColor: GoYo.dark ? GoYo.navy : Colors.white,
+                  backgroundColor: GoYo.dark ? GoYo.verdigris : GoYo.abyss,
+                  foregroundColor: GoYo.dark ? GoYo.abyss : Colors.white,
                   padding: const EdgeInsets.symmetric(vertical: 14),
                   shape: RoundedRectangleBorder(
                       borderRadius: BorderRadius.circular(GoYoRadius.control)),
@@ -726,7 +726,7 @@ class _ItineraryMapPageState extends State<ItineraryMapPage> {
     return Expanded(
       child: Column(
         children: [
-          Icon(icon, size: 18, color: color ?? GoYo.tealDark),
+          Icon(icon, size: 18, color: color ?? GoYo.verdigrisDeep),
           const SizedBox(height: 3),
           Text(
             text,
@@ -746,7 +746,7 @@ class _ItineraryMapPageState extends State<ItineraryMapPage> {
         children: [
           Icon(Icons.location_on_rounded,
               size: 30,
-              color: GoYo.navy,
+              color: GoYo.abyss,
               shadows: const [
                 Shadow(
                     color: Colors.black38, blurRadius: 6, offset: Offset(0, 2))
@@ -755,7 +755,7 @@ class _ItineraryMapPageState extends State<ItineraryMapPage> {
             padding:
                 const EdgeInsets.symmetric(horizontal: 7, vertical: 2.5),
             decoration: BoxDecoration(
-              color: GoYo.navy,
+              color: GoYo.abyss,
               borderRadius: BorderRadius.circular(GoYoRadius.chip),
               border: Border.all(color: Colors.white, width: 1.2),
               boxShadow: const [
@@ -792,7 +792,7 @@ class _ItineraryMapPageState extends State<ItineraryMapPage> {
                   style: TextStyle(
                       fontSize: 14,
                       fontWeight: FontWeight.w900,
-                      color: GoYo.navy)),
+                      color: GoYo.abyss)),
         ),
       );
 
@@ -805,7 +805,7 @@ class _ItineraryMapPageState extends State<ItineraryMapPage> {
         width: 34,
         height: 34,
         decoration: BoxDecoration(
-          color: GoYo.amber,
+          color: GoYo.brass,
           borderRadius: BorderRadius.circular(GoYoRadius.chip),
           border: Border.all(color: Colors.white, width: 2),
           boxShadow: const [

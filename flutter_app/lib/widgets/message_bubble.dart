@@ -161,7 +161,7 @@ class _VoiceBubbleState extends State<VoiceBubble> {
               decoration: BoxDecoration(
                 color: widget.mine
                     ? Colors.white.withValues(alpha: 0.18)
-                    : GoYo.teal.withValues(alpha: 0.22),
+                    : GoYo.verdigris.withValues(alpha: 0.22),
                 shape: BoxShape.circle,
               ),
               child: _loading
@@ -352,7 +352,7 @@ class _MessageBubbleState extends State<MessageBubble>
               opacity: (_dragX.abs() / _replyThreshold).clamp(0.0, 1.0),
               child: Icon(Icons.reply_rounded,
                   size: 18,
-                  color: _passedThreshold ? GoYo.tealDark : GoYo.textMuted),
+                  color: _passedThreshold ? GoYo.verdigrisDeep : GoYo.textMuted),
             ),
           ),
           Align(
@@ -387,7 +387,7 @@ class _MessageBubbleState extends State<MessageBubble>
       constraints:
           BoxConstraints(maxWidth: MediaQuery.of(context).size.width * 0.72),
       decoration: BoxDecoration(
-        color: mine ? GoYo.navy : GoYo.card,
+        color: mine ? GoYo.abyss : GoYo.card,
         borderRadius: BorderRadius.only(
           topLeft: const Radius.circular(16),
           topRight: const Radius.circular(16),
@@ -489,7 +489,7 @@ class _MessageBubbleState extends State<MessageBubble>
         borderRadius: BorderRadius.circular(GoYoRadius.chip),
         border: Border(
             left: BorderSide(
-                color: mine ? Colors.white70 : GoYo.teal, width: 2.5)),
+                color: mine ? Colors.white70 : GoYo.verdigris, width: 2.5)),
       ),
       child: Column(
         crossAxisAlignment: CrossAxisAlignment.start,

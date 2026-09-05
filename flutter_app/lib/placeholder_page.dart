@@ -48,11 +48,11 @@ class PlaceholderPage extends StatelessWidget {
                         width: 84,
                         height: 84,
                         decoration: BoxDecoration(
-                          color: GoYo.teal.withValues(alpha: 0.13),
+                          color: GoYo.verdigris.withValues(alpha: 0.13),
                           shape: BoxShape.circle,
                         ),
                         child: const Icon(Icons.description_rounded,
-                            size: 38, color: GoYo.tealDark),
+                            size: 38, color: GoYo.verdigrisDeep),
                       ),
                       const SizedBox(height: 20),
                       Text(

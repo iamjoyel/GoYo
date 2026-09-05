@@ -94,7 +94,7 @@ class _NearbyChatPageState extends State<NearbyChatPage> {
             Text(chat.name, style: const TextStyle(fontSize: 16)),
             Row(
               children: [
-                Icon(Icons.lock_rounded, size: 11, color: GoYo.tealDark),
+                Icon(Icons.lock_rounded, size: 11, color: GoYo.verdigrisDeep),
                 const SizedBox(width: 3),
                 Text(
                     chat.routed
@@ -183,14 +183,14 @@ class _NearbyChatPageState extends State<NearbyChatPage> {
                               maxWidth:
                                   MediaQuery.of(context).size.width * 0.72),
                           decoration: BoxDecoration(
-                            color: m.mine ? GoYo.teal : GoYo.card,
+                            color: m.mine ? GoYo.verdigris : GoYo.card,
                             borderRadius: BorderRadius.circular(GoYoRadius.control),
                             border: m.mine ? null : Border.all(color: GoYo.line),
                           ),
                           child: Text(
                             m.text,
                             style: TextStyle(
-                                color: m.mine ? GoYo.navy : GoYo.ink,
+                                color: m.mine ? GoYo.abyss : GoYo.ink,
                                 fontSize: 14),
                           ),
                         ),
@@ -236,9 +236,9 @@ class _NearbyChatPageState extends State<NearbyChatPage> {
                       width: 46,
                       height: 46,
                       decoration: const BoxDecoration(
-                          color: GoYo.teal, shape: BoxShape.circle),
+                          color: GoYo.verdigris, shape: BoxShape.circle),
                       child: const Icon(Icons.send_rounded,
-                          color: GoYo.navy, size: 20),
+                          color: GoYo.abyss, size: 20),
                     ),
                   ),
                 ],

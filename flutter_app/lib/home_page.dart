@@ -24,8 +24,8 @@ import 'services/proximity_alert_service.dart';
 /// for a custom fill is unreadable in dark mode).
 ButtonStyle _ctaButtonStyle({EdgeInsetsGeometry? padding, double radius = 14}) {
   return FilledButton.styleFrom(
-    backgroundColor: GoYo.dark ? GoYo.teal : GoYo.navy,
-    foregroundColor: GoYo.dark ? GoYo.navy : Colors.white,
+    backgroundColor: GoYo.dark ? GoYo.verdigris : GoYo.abyss,
+    foregroundColor: GoYo.dark ? GoYo.abyss : Colors.white,
     padding: padding,
     shape: RoundedRectangleBorder(
       borderRadius: BorderRadius.circular(radius),
@@ -359,7 +359,7 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
       return Container(
         color: GoYo.bg,
         child: const Center(
-          child: CircularProgressIndicator(color: GoYo.tealDark),
+          child: CircularProgressIndicator(color: GoYo.verdigrisDeep),
         ),
       );
     }
@@ -413,7 +413,7 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
       color: GoYo.bg,
       child: SafeArea(
         child: RefreshIndicator(
-          color: GoYo.tealDark,
+          color: GoYo.verdigrisDeep,
           onRefresh: fetchData,
           child: SingleChildScrollView(
             physics: const AlwaysScrollableScrollPhysics(),
@@ -544,7 +544,7 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
                       ? Icons.notifications_rounded
                       : Icons.notifications_none_rounded,
                   size: 22,
-                  color: _notifCount > 0 ? GoYo.tealDark : GoYo.ink,
+                  color: _notifCount > 0 ? GoYo.verdigrisDeep : GoYo.ink,
                 ),
                 if (_notifCount > 0)
                   Positioned(
@@ -590,28 +590,28 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
             : <String, dynamic>{};
         return (
           Icons.people_rounded,
-          GoYo.tealDark,
+          GoYo.verdigrisDeep,
           'New connection',
           'You and ${other['first_name'] ?? 'a traveller'} are now connected — say hi!',
         );
       case 'message':
         return (
           Icons.chat_bubble_rounded,
-          GoYo.tealDark,
+          GoYo.verdigrisDeep,
           'New message',
           payload['text']?.toString() ?? 'You have a new message.',
         );
       case 'intro':
         return (
           Icons.waving_hand_rounded,
-          GoYo.amber,
+          GoYo.brass,
           'Intro message',
           payload['text']?.toString() ?? 'Someone said hi without connecting.',
         );
       case 'admin':
         return (
           Icons.campaign_rounded,
-          GoYo.amber,
+          GoYo.brass,
           payload['title']?.toString() ?? 'A note from GoYo',
           payload['body']?.toString() ?? '',
         );
@@ -742,7 +742,7 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
               Row(
                 children: [
                   Icon(Icons.notifications_rounded,
-                      size: 20, color: GoYo.tealDark),
+                      size: 20, color: GoYo.verdigrisDeep),
                   const SizedBox(width: 8),
                   Text('Notifications',
                       style: GoYoType.heading),
@@ -761,7 +761,7 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
                           style: TextStyle(
                               fontSize: 12,
                               fontWeight: FontWeight.w700,
-                              color: GoYo.tealDark)),
+                              color: GoYo.verdigrisDeep)),
                     ),
                 ],
               ),
@@ -815,17 +815,17 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
                           margin: const EdgeInsets.only(bottom: 8),
                           padding: const EdgeInsets.all(12),
                           decoration: BoxDecoration(
-                            color: GoYo.teal.withValues(alpha: 0.1),
+                            color: GoYo.verdigris.withValues(alpha: 0.1),
                             borderRadius: BorderRadius.circular(GoYoRadius.control),
                             border: Border.all(
                                 color:
-                                    GoYo.teal.withValues(alpha: 0.45)),
+                                    GoYo.verdigris.withValues(alpha: 0.45)),
                           ),
                           child: Row(
                             crossAxisAlignment: CrossAxisAlignment.start,
                             children: [
                               Icon(Icons.system_update_rounded,
-                                  size: 20, color: GoYo.tealDark),
+                                  size: 20, color: GoYo.verdigrisDeep),
                               const SizedBox(width: 10),
                               Expanded(
                                 child: Column(
@@ -889,12 +889,12 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
                           padding: const EdgeInsets.all(12),
                           decoration: BoxDecoration(
                             color: pinned
-                                ? GoYo.amber.withValues(alpha: 0.10)
+                                ? GoYo.brass.withValues(alpha: 0.10)
                                 : GoYo.bg,
                             borderRadius: BorderRadius.circular(GoYoRadius.control),
                             border: Border.all(
                                 color: pinned
-                                    ? GoYo.amber.withValues(alpha: 0.5)
+                                    ? GoYo.brass.withValues(alpha: 0.5)
                                     : GoYo.line),
                           ),
                           child: Row(
@@ -924,7 +924,7 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
                                             child: Icon(
                                                 Icons.push_pin_rounded,
                                                 size: 11,
-                                                color: GoYo.amber),
+                                                color: GoYo.brass),
                                           ),
                                         Text(
                                             ServerTime.day(n['created_at']),
@@ -983,7 +983,7 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
         ),
         child: Row(
           children: [
-            Icon(Icons.search_rounded, color: GoYo.tealDark, size: 22),
+            Icon(Icons.search_rounded, color: GoYo.verdigrisDeep, size: 22),
             SizedBox(width: 12),
             Expanded(
               child: Text(
@@ -1007,7 +1007,7 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
             width: 4,
             height: 18,
             decoration: BoxDecoration(
-              color: GoYo.teal,
+              color: GoYo.verdigris,
               borderRadius: BorderRadius.circular(2),
             ),
           ),
@@ -1074,7 +1074,7 @@ class _HeroBanner extends StatelessWidget {
               fit: BoxFit.cover,
               errorBuilder: (_, _, _) => Container(
                 height: 180,
-                color: GoYo.navy,
+                color: GoYo.abyss,
               ),
             ),
             Positioned.fill(
@@ -1084,8 +1084,8 @@ class _HeroBanner extends StatelessWidget {
                     begin: Alignment.topCenter,
                     end: Alignment.bottomCenter,
                     colors: [
-                      GoYo.navy.withValues(alpha: 0.15),
-                      GoYo.navy.withValues(alpha: 0.78),
+                      GoYo.abyss.withValues(alpha: 0.15),
+                      GoYo.abyss.withValues(alpha: 0.78),
                     ],
                   ),
                 ),
@@ -1121,7 +1121,7 @@ class _HeroBanner extends StatelessWidget {
                   Container(
                     padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 8),
                     decoration: BoxDecoration(
-                      color: GoYo.teal,
+                      color: GoYo.verdigris,
                       borderRadius: BorderRadius.circular(GoYoRadius.pill),
                     ),
                     child: Row(
@@ -1130,14 +1130,14 @@ class _HeroBanner extends StatelessWidget {
                         Text(
                           'Explore now',
                           style: TextStyle(
-                            color: GoYo.navy,
+                            color: GoYo.abyss,
                             fontWeight: FontWeight.w800,
                             fontSize: 12.5,
                           ),
                         ),
                         SizedBox(width: 4),
                         Icon(Icons.arrow_forward_rounded,
-                            color: GoYo.navy, size: 15),
+                            color: GoYo.abyss, size: 15),
                       ],
                     ),
                   ),
@@ -1195,7 +1195,7 @@ class _CategoryChips extends StatelessWidget {
               ),
               child: Row(
                 children: [
-                  Icon(icon, size: 17, color: GoYo.tealDark),
+                  Icon(icon, size: 17, color: GoYo.verdigrisDeep),
                   const SizedBox(width: 7),
                   Text(
                     cat,
@@ -1281,7 +1281,7 @@ class _HighlightsCarouselState extends State<_HighlightsCarousel> {
                   Image.network(
                     imageUrl,
                     fit: BoxFit.cover,
-                    errorBuilder: (_, _, _) => Container(color: GoYo.navy),
+                    errorBuilder: (_, _, _) => Container(color: GoYo.abyss),
                   ),
                   Positioned.fill(
                     child: DecoratedBox(
@@ -1291,7 +1291,7 @@ class _HighlightsCarouselState extends State<_HighlightsCarousel> {
                           end: Alignment.bottomCenter,
                           colors: [
                             Colors.transparent,
-                            GoYo.navy.withValues(alpha: 0.8),
+                            GoYo.abyss.withValues(alpha: 0.8),
                           ],
                         ),
                       ),
@@ -1304,7 +1304,7 @@ class _HighlightsCarouselState extends State<_HighlightsCarousel> {
                     child: Row(
                       children: [
                         const Icon(Icons.local_fire_department_rounded,
-                            color: GoYo.amber, size: 18),
+                            color: GoYo.brass, size: 18),
                         const SizedBox(width: 6),
                         Expanded(
                           child: Text(
@@ -1334,7 +1334,7 @@ class _HighlightsCarouselState extends State<_HighlightsCarousel> {
               width: active ? 20 : 7,
               height: 7,
               decoration: BoxDecoration(
-                color: active ? GoYo.tealDark : GoYo.line,
+                color: active ? GoYo.verdigrisDeep : GoYo.line,
                 borderRadius: BorderRadius.circular(4),
               ),
             );
@@ -1419,11 +1419,11 @@ class _UpcomingTripCard extends StatelessWidget {
                   width: 44,
                   height: 44,
                   decoration: BoxDecoration(
-                    color: GoYo.teal.withValues(alpha: 0.15),
+                    color: GoYo.verdigris.withValues(alpha: 0.15),
                     borderRadius: BorderRadius.circular(GoYoRadius.control),
                   ),
                   child: const Icon(Icons.route_rounded,
-                      color: GoYo.tealDark, size: 23),
+                      color: GoYo.verdigrisDeep, size: 23),
                 ),
                 const SizedBox(width: 12),
                 Expanded(
@@ -1457,8 +1457,8 @@ class _UpcomingTripCard extends StatelessWidget {
                       const EdgeInsets.symmetric(horizontal: 10, vertical: 5),
                   decoration: BoxDecoration(
                     color: (started || startsToday)
-                        ? GoYo.amber.withValues(alpha: 0.18)
-                        : GoYo.teal.withValues(alpha: 0.18),
+                        ? GoYo.brass.withValues(alpha: 0.18)
+                        : GoYo.verdigris.withValues(alpha: 0.18),
                     borderRadius: BorderRadius.circular(GoYoRadius.card),
                   ),
                   child: Text(
@@ -1473,8 +1473,8 @@ class _UpcomingTripCard extends StatelessWidget {
                       // Amber pops on the dark tint; the darker shade is
                       // needed for contrast on the light tint.
                       color: (started || startsToday)
-                          ? (GoYo.dark ? GoYo.amber : const Color(0xFFB45309))
-                          : GoYo.tealDark,
+                          ? (GoYo.dark ? GoYo.brass : const Color(0xFFB45309))
+                          : GoYo.verdigrisDeep,
                     ),
                   ),
                 ),
@@ -1547,11 +1547,11 @@ class _PlanTripCard extends StatelessWidget {
               width: 44,
               height: 44,
               decoration: BoxDecoration(
-                color: GoYo.teal.withValues(alpha: 0.15),
+                color: GoYo.verdigris.withValues(alpha: 0.15),
                 borderRadius: BorderRadius.circular(GoYoRadius.control),
               ),
               child: const Icon(Icons.add_location_alt_rounded,
-                  color: GoYo.tealDark, size: 23),
+                  color: GoYo.verdigrisDeep, size: 23),
             ),
             const SizedBox(width: 12),
             Expanded(
@@ -1711,14 +1711,14 @@ class _DestinationCard extends StatelessWidget {
                     padding:
                         const EdgeInsets.symmetric(horizontal: 9, vertical: 5),
                     decoration: BoxDecoration(
-                      color: GoYo.navy.withValues(alpha: 0.82),
+                      color: GoYo.abyss.withValues(alpha: 0.82),
                       borderRadius: BorderRadius.circular(GoYoRadius.card),
                     ),
                     child: Row(
                       mainAxisSize: MainAxisSize.min,
                       children: [
                         const Icon(Icons.star_rounded,
-                            color: GoYo.amber, size: 13),
+                            color: GoYo.brass, size: 13),
                         const SizedBox(width: 3),
                         Text(
                           rating != null && rating! > 0
@@ -1755,7 +1755,7 @@ class _DestinationCard extends StatelessWidget {
                     style: const TextStyle(
                       fontSize: 12,
                       fontWeight: FontWeight.w600,
-                      color: GoYo.tealDark,
+                      color: GoYo.verdigrisDeep,
                     ),
                   ),
                   const SizedBox(height: 10),
@@ -1764,7 +1764,7 @@ class _DestinationCard extends StatelessWidget {
                     child: Container(
                       padding: const EdgeInsets.symmetric(vertical: 9),
                       decoration: BoxDecoration(
-                        color: GoYo.teal,
+                        color: GoYo.verdigris,
                         borderRadius: BorderRadius.circular(GoYoRadius.chip),
                       ),
                       child: Center(
@@ -1773,7 +1773,7 @@ class _DestinationCard extends StatelessWidget {
                           // manual cards keep the bookings teaser.
                           onTap != null ? 'View spot' : 'Book now',
                           style: const TextStyle(
-                            color: GoYo.navy,
+                            color: GoYo.abyss,
                             fontSize: 12.5,
                             fontWeight: FontWeight.w800,
                           ),

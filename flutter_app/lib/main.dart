@@ -116,7 +116,7 @@ class GoYoApp extends StatelessWidget {
           brightness: dark ? Brightness.dark : Brightness.light,
           scaffoldBackgroundColor: GoYo.bg,
           colorScheme: ColorScheme.fromSeed(
-            seedColor: GoYo.teal,
+            seedColor: GoYo.verdigris,
             brightness: dark ? Brightness.dark : Brightness.light,
           ),
         );

@@ -214,7 +214,7 @@ class _SignupFlowPageState extends State<SignupFlowPage> {
       SnackBar(
         content: Text(message),
         behavior: SnackBarBehavior.floating,
-        backgroundColor: GoYo.navy,
+        backgroundColor: GoYo.abyss,
         shape:
             RoundedRectangleBorder(borderRadius: BorderRadius.circular(GoYoRadius.chip)),
         margin: const EdgeInsets.fromLTRB(20, 0, 20, 20),
@@ -310,7 +310,7 @@ class _SignupFlowPageState extends State<SignupFlowPage> {
                     height: 5,
                     margin: EdgeInsets.only(right: i == _stepCount - 1 ? 0 : 6),
                     decoration: BoxDecoration(
-                      color: i <= _step ? GoYo.tealDark : GoYo.line,
+                      color: i <= _step ? GoYo.verdigrisDeep : GoYo.line,
                       borderRadius: BorderRadius.circular(3),
                     ),
                   ),
@@ -350,13 +350,13 @@ class _SignupFlowPageState extends State<SignupFlowPage> {
               begin: Alignment.topLeft,
               end: Alignment.bottomRight,
               colors: [
-                GoYo.teal.withValues(alpha: 0.28),
-                GoYo.tealDark.withValues(alpha: 0.16),
+                GoYo.verdigris.withValues(alpha: 0.28),
+                GoYo.verdigrisDeep.withValues(alpha: 0.16),
               ],
             ),
             borderRadius: BorderRadius.circular(GoYoRadius.card),
           ),
-          child: Icon(icon, color: GoYo.tealDark, size: 27),
+          child: Icon(icon, color: GoYo.verdigrisDeep, size: 27),
         ),
         const SizedBox(height: 18),
         Text(
@@ -408,13 +408,13 @@ class _SignupFlowPageState extends State<SignupFlowPage> {
         Container(
           padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 13),
           decoration: BoxDecoration(
-            color: GoYo.tealDark.withValues(alpha: 0.08),
+            color: GoYo.verdigrisDeep.withValues(alpha: 0.08),
             borderRadius: BorderRadius.circular(GoYoRadius.control),
           ),
           child: Row(
             children: [
               Icon(Icons.verified_user_rounded,
-                  size: 18, color: GoYo.tealDark),
+                  size: 18, color: GoYo.verdigrisDeep),
               const SizedBox(width: 10),
               Expanded(
                 child: Text(
@@ -438,10 +438,10 @@ class _SignupFlowPageState extends State<SignupFlowPage> {
             child: TextButton.icon(
               onPressed: () => setState(() => _showReferral = true),
               icon: Icon(Icons.card_giftcard_rounded,
-                  size: 18, color: GoYo.tealDark),
+                  size: 18, color: GoYo.verdigrisDeep),
               label: Text(
                 'Have a referral code?',
-                style: GoYoType.strongSmall.copyWith(color: GoYo.tealDark),
+                style: GoYoType.strongSmall.copyWith(color: GoYo.verdigrisDeep),
               ),
               style: TextButton.styleFrom(padding: EdgeInsets.zero),
             ),
@@ -483,7 +483,7 @@ class _SignupFlowPageState extends State<SignupFlowPage> {
               color: GoYo.card,
               borderRadius: BorderRadius.circular(GoYoRadius.control),
               border: Border.all(
-                color: dob == null ? GoYo.line : GoYo.tealDark,
+                color: dob == null ? GoYo.line : GoYo.verdigrisDeep,
                 width: dob == null ? 1.4 : 1.8,
               ),
               boxShadow: GoYo.softShadow,
@@ -491,7 +491,7 @@ class _SignupFlowPageState extends State<SignupFlowPage> {
             child: Row(
               children: [
                 Icon(Icons.calendar_month_rounded,
-                    size: 21, color: dob == null ? GoYo.textMuted : GoYo.tealDark),
+                    size: 21, color: dob == null ? GoYo.textMuted : GoYo.verdigrisDeep),
                 const SizedBox(width: 12),
                 Expanded(
                   child: Text(
@@ -508,7 +508,7 @@ class _SignupFlowPageState extends State<SignupFlowPage> {
           const SizedBox(height: 14),
           Row(
             children: [
-              Icon(Icons.check_circle_rounded, size: 17, color: GoYo.tealDark),
+              Icon(Icons.check_circle_rounded, size: 17, color: GoYo.verdigrisDeep),
               const SizedBox(width: 8),
               Text(
                 "You're ${_ageFrom(dob)} years old",
@@ -559,7 +559,7 @@ class _SignupFlowPageState extends State<SignupFlowPage> {
                   ? const ColorScheme.dark()
                   : const ColorScheme.light())
               .copyWith(
-            primary: GoYo.tealDark,
+            primary: GoYo.verdigrisDeep,
             onPrimary: Colors.white,
             surface: GoYo.card,
             onSurface: GoYo.ink,
@@ -603,11 +603,11 @@ class _SignupFlowPageState extends State<SignupFlowPage> {
           padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 17),
           decoration: BoxDecoration(
             color: selected
-                ? GoYo.tealDark.withValues(alpha: 0.10)
+                ? GoYo.verdigrisDeep.withValues(alpha: 0.10)
                 : GoYo.card,
             borderRadius: BorderRadius.circular(GoYoRadius.control),
             border: Border.all(
-              color: selected ? GoYo.tealDark : GoYo.line,
+              color: selected ? GoYo.verdigrisDeep : GoYo.line,
               width: selected ? 1.8 : 1.4,
             ),
             boxShadow: selected ? null : GoYo.softShadow,
@@ -615,7 +615,7 @@ class _SignupFlowPageState extends State<SignupFlowPage> {
           child: Row(
             children: [
               Icon(icon,
-                  size: 22, color: selected ? GoYo.tealDark : GoYo.textMuted),
+                  size: 22, color: selected ? GoYo.verdigrisDeep : GoYo.textMuted),
               const SizedBox(width: 13),
               Expanded(
                 child: Text(
@@ -628,7 +628,7 @@ class _SignupFlowPageState extends State<SignupFlowPage> {
                     ? Icons.radio_button_checked_rounded
                     : Icons.radio_button_unchecked_rounded,
                 size: 21,
-                color: selected ? GoYo.tealDark : GoYo.line,
+                color: selected ? GoYo.verdigrisDeep : GoYo.line,
               ),
             ],
           ),
@@ -659,10 +659,10 @@ class _SignupFlowPageState extends State<SignupFlowPage> {
               : TextButton.icon(
                   onPressed: _busy ? null : () => _sendCode(resend: true),
                   icon: Icon(Icons.refresh_rounded,
-                      size: 18, color: GoYo.tealDark),
+                      size: 18, color: GoYo.verdigrisDeep),
                   label: Text(
                     'Send a new code',
-                    style: GoYoType.strongSmall.copyWith(color: GoYo.tealDark),
+                    style: GoYoType.strongSmall.copyWith(color: GoYo.verdigrisDeep),
                   ),
                 ),
         ),
@@ -702,7 +702,7 @@ class _SignupFlowPageState extends State<SignupFlowPage> {
                     border: Border.all(
                       color: _codeRejected
                           ? GoYo.danger
-                          : (filled || active ? GoYo.tealDark : GoYo.line),
+                          : (filled || active ? GoYo.verdigrisDeep : GoYo.line),
                       width: filled || active || _codeRejected ? 1.8 : 1.4,
                     ),
                     boxShadow: GoYo.softShadow,
@@ -775,9 +775,9 @@ class _SignupFlowPageState extends State<SignupFlowPage> {
           hintText: hint,
           labelStyle: TextStyle(color: GoYo.textMuted, fontSize: 14),
           floatingLabelStyle:
-              TextStyle(color: GoYo.tealDark, fontWeight: FontWeight.w700),
+              TextStyle(color: GoYo.verdigrisDeep, fontWeight: FontWeight.w700),
           hintStyle: TextStyle(color: GoYo.textMuted, fontWeight: FontWeight.w400),
-          icon: Icon(icon, size: 20, color: GoYo.tealDark),
+          icon: Icon(icon, size: 20, color: GoYo.verdigrisDeep),
           border: InputBorder.none,
           contentPadding: const EdgeInsets.symmetric(vertical: 16),
         ),
@@ -810,10 +810,10 @@ class _SignupFlowPageState extends State<SignupFlowPage> {
                   height: 22,
                   decoration: BoxDecoration(
                     color:
-                        _acceptedLegal ? GoYo.tealDark : Colors.transparent,
+                        _acceptedLegal ? GoYo.verdigrisDeep : Colors.transparent,
                     borderRadius: BorderRadius.circular(GoYoRadius.chip),
                     border: Border.all(
-                      color: _acceptedLegal ? GoYo.tealDark : GoYo.line,
+                      color: _acceptedLegal ? GoYo.verdigrisDeep : GoYo.line,
                       width: 1.8,
                     ),
                   ),
@@ -865,10 +865,10 @@ class _SignupFlowPageState extends State<SignupFlowPage> {
         style: TextStyle(
           fontSize: 12.5,
           height: 1.45,
-          color: GoYo.tealDark,
+          color: GoYo.verdigrisDeep,
           fontWeight: FontWeight.w700,
           decoration: TextDecoration.underline,
-          decorationColor: GoYo.tealDark,
+          decorationColor: GoYo.verdigrisDeep,
         ),
       ),
     );
@@ -925,7 +925,7 @@ class _SignupFlowPageState extends State<SignupFlowPage> {
           FilledButton(
             onPressed: (_canContinue && !_busy) ? _next : null,
             style: FilledButton.styleFrom(
-              backgroundColor: GoYo.navy,
+              backgroundColor: GoYo.abyss,
               foregroundColor: Colors.white,
               disabledBackgroundColor: GoYo.line,
               disabledForegroundColor: GoYo.textMuted,

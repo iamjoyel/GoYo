@@ -80,16 +80,16 @@ class ThemeController extends ValueNotifier<bool> {
 
 /// GoYo brand palette — shared across all pages.
 ///
-/// Brand colors (teal, navy, amber) are constant across themes; the surface
-/// and text tokens below switch with [dark].
+/// Brand colors (abyss, verdigris, brass) are constant across themes; the
+/// surface and text tokens below switch with [dark].
 class GoYo {
   static bool dark = false;
 
   // Brand constants — identical in light and dark mode.
-  static const Color navy = Color(0xFF0F1B3B);
-  static const Color teal = Color(0xFF4EE2D6);
-  static const Color tealDark = Color(0xFF17BBAE);
-  static const Color amber = Color(0xFFFFB020);
+  static const Color abyss = Color(0xFF0F1B3B);
+  static const Color verdigris = Color(0xFF4EE2D6);
+  static const Color verdigrisDeep = Color(0xFF17BBAE);
+  static const Color brass = Color(0xFFFFB020);
 
   // Semantic, theme-aware tokens.
   /// Page background.
@@ -101,8 +101,8 @@ class GoYo {
   /// Hairline borders and dividers.
   static Color get line => dark ? const Color(0xFF272E41) : const Color(0xFFE8ECF2);
 
-  /// Primary text ("ink"): navy in light mode, near-white in dark mode.
-  static Color get ink => dark ? const Color(0xFFE8ECF5) : navy;
+  /// Primary text ("ink"): the brand dark in light mode, near-white in dark.
+  static Color get ink => dark ? const Color(0xFFE8ECF5) : abyss;
 
   /// Secondary text.
   static Color get textMuted =>
@@ -120,7 +120,7 @@ class GoYo {
         BoxShadow(
           color: dark
               ? Colors.black.withValues(alpha: 0.35)
-              : navy.withValues(alpha: 0.06),
+              : abyss.withValues(alpha: 0.06),
           blurRadius: 18,
           offset: const Offset(0, 6),
         ),

@@ -56,10 +56,10 @@ class _NearbyBroadcastPageState extends State<NearbyBroadcastPage> {
           Container(
             width: double.infinity,
             padding: const EdgeInsets.all(12),
-            color: GoYo.teal.withValues(alpha: 0.08),
+            color: GoYo.verdigris.withValues(alpha: 0.08),
             child: Row(
               children: [
-                Icon(Icons.campaign_rounded, size: 18, color: GoYo.tealDark),
+                Icon(Icons.campaign_rounded, size: 18, color: GoYo.verdigrisDeep),
                 const SizedBox(width: 8),
                 Expanded(
                   child: Text(
@@ -123,7 +123,7 @@ class _NearbyBroadcastPageState extends State<NearbyBroadcastPage> {
                               maxWidth:
                                   MediaQuery.of(context).size.width * 0.75),
                           decoration: BoxDecoration(
-                            color: m.mine ? GoYo.teal : GoYo.card,
+                            color: m.mine ? GoYo.verdigris : GoYo.card,
                             borderRadius: BorderRadius.circular(GoYoRadius.control),
                             border: m.mine ? null : Border.all(color: GoYo.line),
                           ),
@@ -137,11 +137,11 @@ class _NearbyBroadcastPageState extends State<NearbyBroadcastPage> {
                                       style: TextStyle(
                                           fontSize: 11.5,
                                           fontWeight: FontWeight.w800,
-                                          color: GoYo.tealDark)),
+                                          color: GoYo.verdigrisDeep)),
                                 ),
                               Text(m.text,
                                   style: TextStyle(
-                                      color: m.mine ? GoYo.navy : GoYo.ink,
+                                      color: m.mine ? GoYo.abyss : GoYo.ink,
                                       fontSize: 14)),
                             ],
                           ),
@@ -188,9 +188,9 @@ class _NearbyBroadcastPageState extends State<NearbyBroadcastPage> {
                       width: 46,
                       height: 46,
                       decoration: const BoxDecoration(
-                          color: GoYo.teal, shape: BoxShape.circle),
+                          color: GoYo.verdigris, shape: BoxShape.circle),
                       child: const Icon(Icons.campaign_rounded,
-                          color: GoYo.navy, size: 22),
+                          color: GoYo.abyss, size: 22),
                     ),
                   ),
                 ],

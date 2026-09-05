@@ -89,14 +89,14 @@ Future<TimeOfDay?> pickGoYoTime(BuildContext context, TimeOfDay initial) {
       data: Theme.of(context).copyWith(
         colorScheme: GoYo.dark
             ? const ColorScheme.dark(
-                primary: GoYo.teal,
-                onPrimary: GoYo.navy,
+                primary: GoYo.verdigris,
+                onPrimary: GoYo.abyss,
                 surface: Color(0xFF161B28),
               )
             : const ColorScheme.light(
-                primary: GoYo.tealDark,
+                primary: GoYo.verdigrisDeep,
                 onPrimary: Colors.white,
-                onSurface: GoYo.navy,
+                onSurface: GoYo.abyss,
               ),
       ),
       child: child ?? const SizedBox.shrink(),
