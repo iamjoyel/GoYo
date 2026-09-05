@@ -3,14 +3,14 @@
 > **Purpose:** Single-file orientation guide for any AI model or developer.
 > Read this first to find any file, route, model, or feature without searching.
 > Root: `O:\GoYo App` · Git repo (`main`, remote `github.com/iamjoyel/GoYo`, **private**)
-> · Last verified: **2026-08-21** at commit `57fa3d4`.
+> · Last verified: **2026-09-05** at commit `9702c65`.
 
 GoYo is a travel app: explore places on a map, build multi-day road-trip
 itineraries, earn XP/levels/coins by visiting spots, and meet fellow
 travellers ("Connect"). Four components, one shared backend.
 
 **Live:** the backend runs in production at `https://api.goyonders.com`; the
-phone app is in Google Play **closed testing** at `1.0.0+14`. A fuller prose
+phone app is in Google Play **closed testing** at `1.0.0+24`. A fuller prose
 reference (infrastructure, external services, every table) is published as an
 artifact — this file is the *find-the-code* map.
 
@@ -20,10 +20,10 @@ artifact — this file is the *find-the-code* map.
 
 | Component | Path | Stack | Dev port | Entry point |
 |---|---|---|---|---|
-| Backend API | `backend/` | Python 3.13, FastAPI, SQLAlchemy 2, uvicorn | **8000** | `backend/main.py` (**8,504 lines**) + `backend/itinerary/` package |
-| Mobile app | `flutter_app/` | Flutter/Dart, 70 files | — (device) | `flutter_app/lib/main.dart` |
+| Backend API | `backend/` | Python 3.13, FastAPI, SQLAlchemy 2, uvicorn | **8000** | `backend/main.py` (**8,793 lines**) + `backend/itinerary/` + `backend/knowledge/` |
+| Mobile app | `flutter_app/` | Flutter/Dart, 72 files in `lib/` | — (device) | `flutter_app/lib/main.dart` |
 | Admin dashboard | `admin_dashboard/` | React 19 + TypeScript + Vite, axios, lucide-react | **5173** | `admin_dashboard/src/main.tsx` |
-| Marketing website | `GoYo website/frontend/` | React 19 + Vite + Three.js (@react-three/fiber, drei) | **5174** | `GoYo website/frontend/src/main.jsx` |
+| Marketing website | `GoYo website/frontend/` | React 19 + Vite 8 (MPA) + Three.js (@react-three/fiber, drei) | **5174** | `GoYo website/frontend/src/main.jsx` + 6 more HTML entries |
 
 App ID `com.goyonders.goyo` on Android (applicationId + namespace), iOS/macOS
 (PRODUCT_BUNDLE_IDENTIFIER) and Linux. The Dart package is still named
@@ -70,58 +70,59 @@ by GitHub Actions for amd64+arm64 and pulled from
 
 ## 2. Backend — `backend/main.py` (line-anchored map)
 
-Models and routes live in **one file**; the itinerary planner is a separate
-package. **39 tables, 270 columns, 124 HTTP routes + 1 WebSocket.**
+Models and routes live in **one file**; the itinerary planner and the
+destination-knowledge layer are separate packages.
+**42 tables, 338 columns, 124 HTTP routes + 1 WebSocket.**
 
 | Lines (≈) | Section |
 |---|---|
-| 1–66 | Imports (incl. `key_service`, `place_signals`, `preferences`, `retention`, `itinerary.plan`) |
-| 67–76 | DB engine, `SessionLocal`, `Base` |
-| 77–170 | Sanitization & validation helpers: `sanitize_text` 96, `deep_sanitize` 109, validators, `save_upload_image` (magic-byte check, re-encode, 1600 px downscale) |
-| 171–287 | **Media storage backend** — R2 config 177–183, `_r2_client` 189, put 252, delete 277 |
-| 288–358 | `OwnershipGuardMiddleware` — you must prove the email you claim to act as |
-| 359–425 | `SanitizationMiddleware` — sanitizes query/headers/cookies/JSON body; hardening headers on responses |
-| **426–860** | **SQLAlchemy models** (see table below) |
-| 861–976 | `create_all` + **guarded migrations** (`ALTER TABLE … ADD COLUMN IF NOT EXISTS` for Postgres, PRAGMA-driven for SQLite) |
-| 977–1040 | `AccessGuardMiddleware` — admin auth, innermost so CORS wraps its 401s |
-| 1041–1060 | `MetricsMiddleware` — in-process live performance counters |
-| 1061–1120 | `app = FastAPI`, middleware stack (Access → Ownership → CORS → Sanitization → GZip → Metrics), `/` → `/docs`, `/uploads` mount |
-| 1121–1254 | `get_db`, Pydantic schemas, JWT config (`HS256`) + session tokens |
-| 1255–1290 | Sign-up tickets (30-min `typ:"signup"` JWT that `decode_session_token` refuses) |
-| 1291–1327 | Transactional email (Resend) + email-code admin login |
-| 1328–1657 | Social sign-in (Google/Apple) verification and upsert |
-| 1658–1728 | `seed_data` |
-| 1729–2036 | **Auth routes:** register 1729, login 1777, request-code 1809, verify-code 1860, reset-password 1901, admin login-email 1913, google 1954, apple 1964 |
-| 1973–2126 | Sign-up completion: send-code 2038, complete 2053 |
-| 2127–2694 | **Admin routes:** upload 2127, coins 2134, stats 2174, analytics 2237, audit 2448, users CRUD 2456–2508, maintenance 2523, deletion-requests 2540, content (highlights/destinations/home) 2559–2673 |
-| 2696–3436 | **App/user routes:** home feed 2696, user get/put 2768+, username change 2821, notification prefs 2877, behaviour signals 3015, travel prefs 3115, referrals 3156, support 3195, login/device history 3337 |
-| 3433–3498 | Places list cache (30 s in-process + **ETag/304** + pagination) |
-| 3499–3677 | Offline road graph for on-device routing |
-| 3678–4066 | Geocode + area containment (Nominatim, polygon fetch, point-in-polygon) |
-| 4067–4106 | Gamification: visit claiming (GPS radius), XP & levels |
-| 4107–4369 | **Coin economy** — HMAC sealing 4107, global vault 4193, referral reward 4301 |
-| 4370–4807 | Account deletion lifecycle (soft delete → restore / recycle) |
-| 4808–5203 | Scheduled maintenance, visit photos 5078 |
-| 5204–5362 | Telemetry ingest 5204, categories 5260 |
-| 5266–5623 | Admin categories 5266, admin places CRUD + review 5363–5545 |
-| **5624–5917** | **Itinerary HTTP adapter** — `plan_trip` wrapper 5731; history (max 10/user) 5808–5901 |
-| **5918–6254** | **Connect models** (13 tables) + moderation constants |
-| 6255–6608 | Moderation: language filter 6255, face check 6281, tuning 6368, opaque handles 6503, like limits 6541, profile detail 6570 |
-| 6609–7253 | Connect profile CRUD 6609, discovery 6884, search 6988, likes 7040, nearby 7087, full details 7136, report-message 7216 |
-| 7254–7502 | Swipe + mutual matching 7254, intros 7379–7477 |
-| 7488–7793 | Matches 7503, voice notes 7588, chat 7644–7976 |
-| 7794–8056 | **Key custody** — master key 7834, chat keys |
-| 8057–8231 | Reports & automated moderation 8057, block/unblock 8085–8128, mesh reports 8187 |
-| 8232–8331 | Notifications inbox 8232, app-update notices 8310 |
-| 8332–8415 | WebSocket manager + `@app.websocket("/ws/connect/{email}")` 8373 |
-| 8416–8504 | `backfill_coin_economy`, startup calls, `uvicorn.run` on 8000 |
+| 1–45 | Imports (incl. `key_service`, `knowledge_pipeline`, `place_signals`, `preferences`, `retention`, `itinerary.plan`) |
+| 46–79 | DB engine, `SessionLocal`, `Base` |
+| 81–174 | Sanitization & validation helpers: `sanitize_text` 100, `deep_sanitize` 113, validators, `save_upload_image` 210 (magic-byte check, re-encode, 1600 px downscale) |
+| 175–291 | **Media storage backend** — R2 config, `_r2_client` 193, put/delete 210–290 |
+| 292–362 | `OwnershipGuardMiddleware` — you must prove the email you claim to act as |
+| 363–429 | `SanitizationMiddleware` — sanitizes query/headers/cookies/JSON body; hardening headers on responses |
+| **430–931** | **SQLAlchemy models** (see table below) |
+| 932–1047 | `create_all` 932 + **guarded migrations** (`ALTER TABLE … ADD COLUMN IF NOT EXISTS` for Postgres, PRAGMA-driven for SQLite) |
+| 1048–1098 | `AccessGuardMiddleware` — admin auth, innermost so CORS wraps its 401s |
+| 1099–1131 | `MetricsMiddleware` — in-process live performance counters |
+| 1132–1191 | `app = FastAPI` 1132, middleware stack (Access → Ownership → CORS → Sanitization → GZip → Metrics), `/` → `/docs`, `/uploads` mount |
+| 1192–1334 | `get_db` 1192, `require_self` 1237, Pydantic schemas, JWT config (`HS256`) + session tokens 1318 |
+| 1335–1370 | Sign-up tickets (30-min `typ:"signup"` JWT that `decode_session_token` refuses) |
+| 1371–1407 | Transactional email (Resend) + email-code admin login |
+| 1408–1737 | Social sign-in (Google/Apple) verification and upsert |
+| 1738–1808 | `seed_data` |
+| 1809–2052 | **Auth routes:** register 1809, login 1857, request-code 1889, verify-code 1940, reset-password 1981, admin login-email 1993, google 2034, apple 2044 |
+| 2053–2206 | Sign-up completion: send-code 2118, complete 2133 |
+| 2207–2775 | **Admin routes:** upload 2207, coins 2214, stats 2254, analytics 2317, audit 2528, users CRUD 2536–2601, maintenance 2603, deletion-requests 2620, content (highlights/destinations/config) 2639–2774 |
+| 2776–3512 | **App/user routes:** home feed 2776, user get/put 2848+, username change 2932, notification prefs 2969, behaviour signals + learned profile 3095, travel prefs 3213, referrals 3237, support 3282, login/device history 3417 |
+| 3513–3578 | Places list cache (30 s in-process + **ETag/304** + pagination), `/places/in-bounds` 3562 |
+| 3579–3757 | Offline road graph for on-device routing |
+| 3758–4257 | Geocode + area containment (Nominatim, polygon fetch, point-in-polygon), `/places/search` 4112, ratings 4222 |
+| 4258–4297 | Gamification: XP & levels |
+| 4298–4560 | **Coin economy** — HMAC sealing 4322, global vault 4384, referral reward 4492 |
+| 4561–4998 | Account deletion lifecycle (soft delete → restore / recycle), `purge_personal_data` 4647 |
+| 4999–5274 | Scheduled maintenance (voice-note expiry, notification expiry, `recompute_place_signals` 5054), visit claiming 5190 |
+| 5275–5455 | Visit photos 5276, saved places 5317, telemetry ingest 5401 |
+| 5456–5820 | Categories 5457, admin categories 5488, admin places CRUD + review 5560–5677, place hours 5679–5770 |
+| **5821–6206** | **Itinerary HTTP adapter** — OSRM `get_route_info` 5786, `_plan_travel_fn` 5845, `_effective_preferences` 5916, `plan_itinerary` 5936; history (max 10/user) 6097–6206 |
+| **6207–6543** | **Connect models** (13 tables) + moderation constants |
+| 6544–6897 | Moderation: language filter 6557, face check 6599, tuning 6657, opaque handles 6792, like limits 6830, profile detail 6859 |
+| 6898–7542 | Connect profile CRUD 6898, geocode/areas 7085, discovery 7173, search 7277, likes 7329, nearby 7377, full details 7426, report-message 7505 |
+| 7543–7776 | Swipe + mutual matching 7552, undo 7648, intros 7677–7776 |
+| 7777–8082 | Matches 7792, voice notes 7877, chat 7933–8082 |
+| 8083–8345 | **Key custody** — master key 8087, chat keys 8136, moderation read 8195 |
+| 8346–8520 | Reports & automated moderation 8346, block/unblock 8374–8439, mesh reports 8476 |
+| 8521–8620 | Notifications inbox 8521, app-update notices 8600 |
+| 8621–8704 | WebSocket manager 8622 + `@app.websocket("/ws/connect/{email}")` 8662 |
+| 8705–8793 | `backfill_coin_economy`, startup calls, `uvicorn.run` on 8000 |
 
 **Route prefixes:** `/api/auth/*` · `/api/admin/*` · `/api/app/*` ·
 `/api/connect/*` · `/ws/connect/{email}` · `/uploads/{key}`.
 
-### Tables (39)
+### Tables (42)
 
-Defined 426–860 and 5918–6254. Grouped by domain:
+Defined 430–931 and 6207–6543. Grouped by domain:
 
 - **Identity** `users` `login_codes` `login_events` `deletion_requests`
   `deleted_accounts` `referrals` `audit_logs`
@@ -129,6 +130,8 @@ Defined 426–860 and 5918–6254. Grouped by domain:
   `place_ratings` `visit_photos`
 - **Itineraries & learning** `generated_itineraries` `itinerary_items`
   `saved_itineraries` `behaviour_events` `user_preference_profiles`
+- **Destination knowledge** `place_external_sources` `place_import_candidates`
+  `destination_knowledge`
 - **Connect** `connect_profiles` `connect_swipes` `connect_matches`
   `connect_intros` `connect_messages` `connect_message_likes`
   `connect_master_keys` `connect_chat_keys` `connect_notifications`
@@ -141,16 +144,44 @@ Defined 426–860 and 5918–6254. Grouped by domain:
 
 `requirements` → `discovery` → `enrichment` → `filtering` → `scoring` →
 `routing` (day clustering + within-day order) → `scheduling` (real timeline) →
-`validation` → `repair` → `plan`/`composer`. Supporting: `hours` (weekly
-opening hours), `weather` (Open-Meteo + suitability), `osm_venues` (Overpass),
-`expansion` (how a day spends leftover time), `types`. Each has a paired
-`test_*.py`. The legacy in-`main.py` engine was **deleted**.
+`validation` → `repair`, composed by `plan.py` (1,459 lines — the only module
+that wires the stages together). Supporting: `hours` (weekly opening hours),
+`weather` (Open-Meteo + suitability), `osm_venues` (Overpass, meal venues only),
+`expansion` (how a day spends leftover time), `composer` (the seam where an LLM
+may choose day grouping/themes — `DeterministicComposer` is the default *and*
+the permanent fallback), `types`. Each has a paired `test_*.py`.
+The legacy in-`main.py` engine was **deleted**.
+
+Invariants the whole package holds to, each documented at its own site:
+- **No third-party import.** `itinerary/` may not import main.py, FastAPI,
+  SQLAlchemy or Pydantic — that is what makes every stage testable without
+  booting the app. OSRM, Overpass and area containment arrive as injected
+  callables (`travel_fn`, `venue_fn`, `is_inside`).
+- **No silent losses.** Every discovered candidate ends the run either as a
+  scheduled `spot` leg or named in `Plan.unscheduled` with a reason.
+- **Unknown hours read as open, not closed.** Most GoYo places have none.
+- **Validation only reports; repair only acts.** A repair rung is kept only if
+  it *strictly* reduces the day's hard-violation count.
+- **Surplus time is never backfilled with places** — `expansion.py` spends it
+  on longer visits, a break, a proper meal, then honest flexible time.
+- `PACE_LIMITS` is a documented **copy** of main.py's dict; do not let it drift.
+
+### `backend/knowledge/` — destination knowledge (5 modules)
+
+`collector` (the one entry point, cache + budget) → `wikidata` (one SPARQL
+query per bbox, CC0 data) → `matching` (name + distance against GoYo's own
+places) → `scoring` (`online_importance`, never called a popularity rating) ·
+`types`. `backend/knowledge_pipeline.py` is the **only** place it meets
+SQLAlchemy. Runs **in front of Quick Build only**; off with
+`GOYO_KNOWLEDGE_ENABLED=0`; every failure degrades to "GoYo's own places".
 
 ### Other backend modules
 
-`key_service.py` (chat-key wrapping) · `place_signals.py` · `preferences.py`
-(behaviour → profile fold) · `retention.py` (6 policies) · `production_init.py`
-· `seed_admin.py`.
+`key_service.py` (chat-key wrapping) · `place_signals.py` (honest derived
+place attributes) · `preferences.py` (behaviour → profile fold; **not saving is
+neutral, never negative**) · `retention.py` (6 policies) · `knowledge_pipeline.py`
+· `production_init.py` · `seed_admin.py`. Tests: 28 files across
+`backend/`, `backend/itinerary/` and `backend/knowledge/`.
 
 ### Auth: you must prove the email you claim to act as
 
@@ -158,7 +189,7 @@ Previously every `/api/app` and `/api/connect` route took the caller's email as
 ordinary input, so knowing an address was enough to read someone's data or act
 as them. Two layers now:
 
-- `OwnershipGuardMiddleware` (288) rejects any request naming an **actor** it
+- `OwnershipGuardMiddleware` (292) rejects any request naming an **actor** it
   cannot tie to a session token — `email`/`user_email`/`viewer`/`swiper_email`/
   `sender_email`/`reporter_email` params and the `{email}` segment of
   owner-scoped paths. It does **not** treat `target_email`, `reported_email` or
@@ -199,10 +230,10 @@ Pages (root of `lib/`), largest first:
 | File | Lines | What it is |
 |---|---|---|
 | `connect_page.dart` | 5760 | Traveller matching: discover/swipe, intros, matches, encrypted chat (largest file) |
-| `saved_page.dart` | 3947 | Itinerary tab + saved-places grid: day timeline, drag-reorder, travel badges |
+| `saved_page.dart` | 4085 | Itinerary tab + saved-places grid: day timeline, drag-reorder, travel badges |
 | `explore_page.dart` | 2484 | Map explore (flutter_map, OSM tiles), token-prefix search, category chips, min-rating filter, live GPS puck |
-| `itinerary_wizard.dart` | 2231 | 8-question trip builder |
-| `home_page.dart` | 1792 | Home feed: highlights, upcoming-trip card, top destinations |
+| `itinerary_wizard.dart` | 2238 | 8-question trip builder |
+| `home_page.dart` | 1790 | Home feed: highlights, upcoming-trip card, top destinations |
 | `personal_info_page.dart` | 1171 | Edit personal data |
 | `signup_flow_page.dart` | 964 | 4-step sign-up (name → dob → gender → email code + Terms tick) |
 | `itinerary_map_page.dart` | 817 | "Full" view: OSRM polylines, start/end pins, Google Maps hand-off |
@@ -239,7 +270,15 @@ keys + biometric gate, **1-hour** unlock window) · `connect_service.dart` ·
 `paused`) · `mesh_*.dart` (6 files: service, crypto, frames, routes, blocks,
 report queue) · `auth_service.dart` · `auth_config.dart` · `passkey_store.dart`
 · `coin_vault.dart` · `telemetry_service.dart` · `travel_prefs.dart` ·
-`voice_note_service.dart` · `message_filter.dart` · `proximity_alert_service.dart`.
+`voice_note_service.dart` · `message_filter.dart` ·
+`proximity_alert_service.dart` (buzz within 100 m of a spot scheduled for
+*today*) · `app_sync.dart` (cross-tab change signals — the tabs live in an
+`IndexedStack`, so each page's `initState` runs once and would otherwise go
+stale) · `app_routing.dart` (one-shot notification-tap intents) ·
+`guest_store.dart` (device-local saved spots + history for signed-out users,
+migrated to the account on login) · `local_itinerary_store.dart` (the manual
+**Save** — full plan JSON on disk, opens with no connection; distinct from the
+rolling 10-entry History) · `settings_service.dart`.
 
 `lib/models/`: `place_model.dart`, `itinerary_state.dart`.
 
@@ -250,17 +289,32 @@ with a 4-line "Read more" description) · `message_bubble.dart` (528) ·
 use this, never a new bottom sheet, for action lists) · `biometric_auth_sheet.dart`
 · `celebration_overlay.dart` · `slide_to_complete.dart` ·
 `mesh_moderation_sheet.dart` · `google_mark.dart` · `user_avatar.dart` ·
-`safe_map_camera.dart`.
+`safe_map_camera.dart` · `time_window.dart` (the shared start/end hour control,
+used by both the wizard and Quick Build) · `trip_notes_popover.dart`.
 
 **Design system.** All UI is built on `app_theme.dart` tokens —
 `GoYoRadius` (chip 10 / control 14 / card 20 / sheet 26 / pill 999),
 `GoYoMotion` (press 90 / quick 200 / settle 320 / momentum 400) and
 `GoYoType` (wordmark / display / title / heading / strong / body / strongSmall /
-subtle / caption / label / mono). `test/design_tokens_test.dart` **fails the
-build** on a bare radius, duration or `GoogleFonts.` call outside `app_theme.dart`
-and `main.dart`. Invoke the `apple-design` skill before any UI work.
+subtle / caption / label / mono).
 
-`test/` — 31 files, 178 tests.
+**Palette: "deep ocean and brass"** (2026-09-05). Brand constants `abyss`
+(petrol ground) · `verdigris` / `verdigrisDeep` (the accent at its on-dark and
+on-light weights) · `brass` (the metallic, used sparingly — for arrival, not
+decoration). Theme-aware: `bg` `card` `line` `ink` `textMuted` `success`
+`successTint` `danger` `dangerTint` `brassInk`, plus the pairs that stop each
+call site guessing a foreground — `ctaFill`/`onCta`, `onBrass`, `onSuccess` —
+and a two-step elevation, `softShadow` and `glassShadow`.
+
+Three tests hold it together, and each was written because something got
+through: `design_tokens_test.dart` fails on a bare radius, duration or
+`GoogleFonts.` call, **and on a `fontSize` between 12 and 25 in a migrated
+page** · `palette_contrast_test.dart` holds every text token to 4.5:1 on both
+grounds and every badge to 4.5:1 against its own fill · `route_rebuild_test.dart`
+fails on a `const` route builder or a second `MainScreen`.
+Invoke the `apple-design` skill before any UI work.
+
+`test/` — 37 files.
 
 ---
 
@@ -286,18 +340,34 @@ and `main.dart`. Invoke the `apple-design` skill before any UI work.
 
 ## 5. Marketing website — `GoYo website/frontend/src/`
 
-Single-page: `App.jsx` renders Nav → Hero → Showcase → Features → Download →
+A Vite **multi-page** build, live at `goyonders.com` (Cloudflare, auto-deploys
+on push to `main`). Seven HTML entries listed in `vite.config.js`
+`build.rollupOptions.input`: `index` · `faq` · `how-it-works` · `about` ·
+`privacy` · `terms` · `delete-account` (the last is required by Play's Data
+safety form and must stay reachable without the app). Each entry mounts
+`src/entries/*.jsx` → `src/pages/*Page.jsx`, wrapped in `pages/PageLayout.jsx`.
+
+The home page is `App.jsx`: Nav → Hero → Showcase → Features → Download →
 Footer → ChatBot. 3D via `components/three/` (R3F globe, phone rig) and
-`components/phone/*`. Bot: `components/bot/` with rule-based `lib/botBrain.js`.
-`components/StoreBadges.jsx` — **store links are placeholders**.
+`components/phone/*`. Bot "Yondr": `components/bot/` with rule-based
+`lib/botBrain.js`. Legal copy lives in `lib/legalContent.js` as structured
+blocks, kept in wording-sync with the app's `legal_pages.dart`.
+`components/StoreBadges.jsx` — **store links are placeholders** behind a
+`LAUNCHED` flag. Tests: vitest, configured in its **own `vitest.config.js`**.
 Docs: `GoYo website/project_documentation.md`.
+
+⚠️ `vite.config.js` is parsed by `wrangler deploy` — keep it free of
+`node:url` / `import.meta.url`, and never put test config in it, or every
+deploy silently fails while the site keeps serving the last good build.
 
 ---
 
 ## 6. CI/CD
 
 Six path-filtered GitHub Actions workflows in `.github/workflows/`:
-`ci-backend` (pytest, 367 tests) · `ci-flutter` (analyze + 178 tests) ·
+`ci-backend` (pytest over an explicit file list **plus** `itinerary/` and
+`knowledge/` — ~536 test functions; a new top-level `test_*.py` must be added
+to that list by hand or it never runs) · `ci-flutter` (analyze + ~296 tests) ·
 `ci-admin` (tsc + eslint + build) · `ci-website` (lint + vitest + build) ·
 `publish-backend` (multi-arch image → ghcr, on push to main and `v*` tags) ·
 `cd` (GitHub Release on `v*` tags).
@@ -320,6 +390,15 @@ different HTTP package and broke CI on unchanged code.
   each new package directory to the Dockerfile explicitly.
 - **Never run `dart format` on an existing file** — keep diffs to the lines the
   change needs.
+- **A `const` page pushed onto the Navigator can never restyle itself.** GoYo's
+  colours are statics, so nothing depends on the theme and a screen only
+  repaints when rebuilt from above — which a `const` constructor defeats, since
+  it hands back the same canonicalised instance. Three sites re-hosted the whole
+  shell that way and froze the palette until an unrelated `setState`; that was
+  the "dark mode does nothing until I change page" bug. `MainScreen` is now
+  constructed **only** by `MaterialApp.home`, auth changes are announced via
+  `AuthSync` (`services/app_sync.dart`), and `route_rebuild_test.dart` fails the
+  build if either rule is broken.
 - **Connect is recoverable encryption, NOT end-to-end.** The server can unwrap
   the master key and therefore decrypt messages. That is deliberate: chat
   history survives a reinstall, and moderation of reported messages is possible.
@@ -328,7 +407,16 @@ different HTTP package and broke CI on unchanged code.
   must never log or store it.
 - **The free mapping APIs are unmetered.** Nominatim, Overpass and OSRM are
   fair-use public instances and itinerary generation needs all three. Overpass
-  has 3 mirrors configured; the other two have none.
+  has 3 mirrors configured; the other two have none. A plan therefore carries
+  its own time budgets: `_PLAN_VENUE_BUDGET_S` caps meal lookups for the whole
+  request (spent in order, so early days get named venues and later ones fall
+  back to a generic meal block), and `osm_venues` has a circuit breaker for an
+  Overpass that is failing rather than merely slow. Cold build ≈9.5 s, warm ≈3 s
+  — but the route and venue caches are **per-worker**, so every worker pays the
+  cold cost once.
+- **Wikidata's user-agent policy is enforced** and its SPARQL traps are silent:
+  a wrong class QID, a `FILTER` on `?class` instead of the item, or `NOT IN`
+  vs `VALUES` separator all fail into "no knowledge" rather than an error.
 - Coin ledger rows are HMAC-sealed — hand-editing `user_coins`/`global_vault`
   invalidates the signature rather than minting currency.
 - OAuth is **the only way in**. Google Sign-In needs the running build's SHA-1
@@ -353,3 +441,18 @@ different HTTP package and broke CI on unchanged code.
   three `.symbols` files needed to decode an obfuscated crash. Builds +1..+13
   are committed; from +14 they are gitignored (155 MB was too much for the
   repo), so they now need archiving off-machine. See `release-symbols/README.md`.
+- **`GOYO_KNOWLEDGE_USE_PENDING=1` is ON in production.** Quick Build therefore
+  plans with unreviewed Wikidata candidates. Two bounds keep that honest and
+  must not be relaxed: `_MAX_POOL_CANDIDATES = 40` (unbounded, 160 Edinburgh
+  candidates turned a 1.8 s plan into 96 s) and `_MAX_CANDIDATE_KM = 8.0` from
+  the centre of GoYo's own places (k-means groups by position, so one outlier
+  drags a whole day to it — a three-day Edinburgh trip once came back 146 km
+  away with the Castle nowhere on it). Discovered places enter with **negative
+  ids** so nothing mistakes one for a row in `places`.
+- **Personalisation reads the caller from the session token, never the body.**
+  `/api/app/itinerary/plan` is not behind the ownership guard, so an email in
+  the payload would let anyone plan against another traveller's learned tastes
+  and read them back off the results. Guests plan fine, just unpersonalised.
+- **Connect chat keys derive from `GOYO_KEY_WRAP_SECRET`,** which can never be
+  rotated or lost, and `key_service.py` warns loudly while the dev default is
+  in use.
