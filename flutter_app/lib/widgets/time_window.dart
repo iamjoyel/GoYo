@@ -86,19 +86,7 @@ Future<TimeOfDay?> pickGoYoTime(BuildContext context, TimeOfDay initial) {
     context: context,
     initialTime: initial,
     builder: (context, child) => Theme(
-      data: Theme.of(context).copyWith(
-        colorScheme: GoYo.dark
-            ? ColorScheme.dark(
-                primary: GoYo.verdigris,
-                onPrimary: GoYo.abyss,
-                surface: GoYo.card,
-              )
-            : ColorScheme.light(
-                primary: GoYo.accent,
-                onPrimary: Colors.white,
-                onSurface: GoYo.abyss,
-              ),
-      ),
+      data: goYoPickerTheme(context),
       child: child ?? const SizedBox.shrink(),
     ),
   );

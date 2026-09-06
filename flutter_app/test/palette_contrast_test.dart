@@ -1,8 +1,8 @@
-import 'dart:math' as math;
-
 import 'package:flutter/material.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:flutter_app/app_theme.dart';
+
+import 'support/contrast.dart';
 
 /// A colour that cannot be read is not a design decision, it is a bug.
 ///
@@ -14,18 +14,6 @@ import 'package:flutter_app/app_theme.dart';
 /// WCAG 2.1 AA wants 4.5:1 for normal text. Every token below is used as text
 /// somewhere, so every token below is held to it, in both themes.
 void main() {
-  double channel(double v) =>
-      v <= 0.03928 ? v / 12.92 : math.pow((v + 0.055) / 1.055, 2.4).toDouble();
-
-  double luminance(Color c) =>
-      0.2126 * channel(c.r) + 0.7152 * channel(c.g) + 0.0722 * channel(c.b);
-
-  double contrast(Color a, Color b) {
-    final la = luminance(a), lb = luminance(b);
-    final hi = math.max(la, lb), lo = math.min(la, lb);
-    return (hi + 0.05) / (lo + 0.05);
-  }
-
   /// Text tokens, paired with every ground they are actually drawn on.
   void checkTheme(String label, {required bool dark}) {
     test('$label: every text colour is readable on both surfaces', () {
@@ -87,6 +75,12 @@ void main() {
       final pairs = <String, List<Color>>{
         'paid badge': [GoYo.onBrass, GoYo.brass],
         'free badge': [GoYo.onSuccess, GoYo.success],
+        // Both added after the sweep that found them white in one theme:
+        // the delete affordance and the unread count sat on `danger`, which
+        // is a deep red in light mode and a salmon in dark, and the accent
+        // is a fill too -- a switch thumb, a checkbox tick, a timeline dot.
+        'destructive fill': [GoYo.onDanger, GoYo.danger],
+        'accent fill': [GoYo.onCta, GoYo.accent],
       };
       pairs.forEach((name, pair) {
         final ratio = contrast(pair[0], pair[1]);
@@ -149,6 +143,59 @@ void main() {
     expect(contrast(GoYo.brass, GoYo.bg), lessThan(4.5),
         reason: 'If brass now clears 4.5:1, brassInk may be redundant — check '
             'deliberately rather than letting the two drift together.');
+  });
+
+  testWidgets('the pickers are themed from the palette, not from Material',
+      (tester) async {
+    // What this catches: the four picker call sites each built a fresh
+    // `ColorScheme.dark()` / `.light()` -- the Material BASELINE -- and named
+    // three fields on it. Every field they did not name came back as a
+    // Material default, and the date-range picker draws on one of them: the
+    // days between the two endpoints took the baseline `secondaryContainer`
+    // (a cyan) under the baseline `onSurface` (white). 1.8:1, measured off
+    // the handset, in the control that shows which days the trip covers.
+    //
+    // Checking the three pairs the picker actually paints is the only way to
+    // see that; nothing that looks at GoYo's own tokens ever would.
+    for (final dark in [false, true]) {
+      GoYo.dark = dark;
+      final theme = dark ? 'dark' : 'light';
+      late ColorScheme scheme;
+
+      await tester.pumpWidget(MaterialApp(
+        theme: ThemeData(
+          useMaterial3: true,
+          brightness: dark ? Brightness.dark : Brightness.light,
+          colorScheme: ColorScheme.fromSeed(
+            seedColor: GoYo.verdigris,
+            brightness: dark ? Brightness.dark : Brightness.light,
+          ),
+        ),
+        home: Builder(builder: (context) {
+          scheme = goYoPickerTheme(context).colorScheme;
+          return const SizedBox.shrink();
+        }),
+      ));
+
+      final pairs = <String, List<Color>>{
+        'the selected day': [scheme.onPrimary, scheme.primary],
+        'a day in between': [
+          scheme.onSecondaryContainer,
+          // The range wash is translucent, so measure it composited on the
+          // sheet rather than as if it were solid.
+          over(scheme.secondaryContainer, scheme.surface),
+        ],
+        'an unselected day': [scheme.onSurface, scheme.surface],
+      };
+
+      pairs.forEach((what, pair) {
+        final ratio = contrast(pair[0], pair[1]);
+        expect(ratio, greaterThanOrEqualTo(4.5),
+            reason: 'In $theme mode $what is '
+                '${ratio.toStringAsFixed(2)}:1. A picker is a control the '
+                'traveller reads dates off, not decoration.');
+      });
+    }
   });
 
   tearDown(() => GoYo.dark = false);

@@ -193,6 +193,14 @@ class GoYo {
   /// mode wants ink.
   static Color get onSuccess => dark ? abyss : Colors.white;
 
+  /// Text and icons on a [danger] fill. Flips for the same reason [onSuccess]
+  /// does: the red is deep in light mode and a salmon in dark, so white reads
+  /// on it at 5.0:1 in one theme and 2.4:1 in the other. All three of the
+  /// app's destructive fills -- the unread count, the swipe-to-delete
+  /// affordance and the recording mic -- had spelled out `Colors.white`, and
+  /// so were legible in light mode and washed out in dark.
+  static Color get onDanger => dark ? abyss : Colors.white;
+
   // ── The filled call-to-action ───────────────────────────────────────────
   //
   // A filled button flips which end of the palette it sits on: the brand dark
@@ -387,6 +395,43 @@ extension GoYoTypeInherit on TextStyle {
         fontWeight: fontWeight,
         fontFamily: fontFamily,
       );
+}
+
+/// The Material pickers — date, date range and time — in GoYo's palette.
+///
+/// Four call sites each built a fresh `ColorScheme.dark()` or `.light()` and
+/// overrode three fields on it. Those constructors are the MATERIAL BASELINE,
+/// not this app's scheme, so every field nobody named came back off-brand —
+/// and two of them are drawn on:
+///
+/// * The date-range picker fills the days BETWEEN the two endpoints with
+///   `secondaryContainer`, which the baseline sets to a cyan the palette has
+///   never contained, and writes the dates on it in the baseline `onSurface`
+///   — white. 1.8:1, in the control whose whole job is showing which days
+///   the trip covers.
+/// * The date-of-birth picker went further and rebuilt the entire
+///   `ThemeData`, losing the app's font, and put white on the accent, which
+///   is the LIGHT weight in dark mode: 2.5:1 on the selected day.
+///
+/// Deriving from the app's own theme means a field nobody names is already
+/// right, rather than being whatever Material shipped as a default. Only the
+/// deliberate differences are stated below.
+ThemeData goYoPickerTheme(BuildContext context) {
+  final theme = Theme.of(context);
+  return theme.copyWith(
+    colorScheme: theme.colorScheme.copyWith(
+      // The accent is a constant in both themes, so what sits on it is a
+      // constant too — the brand dark, at 6.7:1, in light mode and dark.
+      primary: GoYo.verdigris,
+      onPrimary: GoYo.abyss,
+      surface: GoYo.card,
+      onSurface: GoYo.ink,
+      // The in-between days of a selected range. A wash of the accent rather
+      // than a fill, because these days are context, not the choice itself.
+      secondaryContainer: GoYo.verdigris.withValues(alpha: 0.22),
+      onSecondaryContainer: GoYo.ink,
+    ),
+  );
 }
 
 /// Motion.

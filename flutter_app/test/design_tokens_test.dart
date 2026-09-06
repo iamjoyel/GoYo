@@ -192,19 +192,32 @@ void main() {
     // A ternary whose OTHER arm is a surface token is a fill; one whose
     // other arm is a text colour is a foreground, and abyss is correct
     // there (it is what sits on a verdigris or brass fill).
-    final asFill = RegExp(r'backgroundColor:\s*GoYo\.abyss|'
-        r'GoYo\.abyss\s*:\s*(GoYo\.(card|bg|line)|Colors\.transparent)');
+    //
+    // Both halves were widened after a sweep found four fills the first
+    // version could not see. It read each file a LINE AT A TIME, so a ternary
+    // the formatter had wrapped over three lines matched nothing; and it knew
+    // only the name `backgroundColor`, while ChoiceChip spells the same thing
+    // `selectedColor`. Three chip rows and a segmented control were invisible
+    // when selected in dark mode the whole time this test was passing.
+    const surface = r'(GoYo\.(card|bg|line)|Colors\.transparent)';
+    final asFill = RegExp(
+        r'(backgroundColor|selectedColor|activeColor|fillColor)\s*:\s*'
+        r'GoYo\.abyss\b'
+        '|' r'GoYo\.abyss\s*:\s*' '$surface'
+        '|' '$surface' r'\s*:\s*GoYo\.abyss\b');
 
     for (final file in dartFiles()) {
       final name = file.path.split(RegExp(r'[/\\]')).last;
       // The sign-in screen is a deliberate full-bleed brand surface — it is
       // the one place the brand dark IS the page.
       if (name == 'login_page.dart') continue;
-      final lines = file.readAsLinesSync();
-      for (var i = 0; i < lines.length; i++) {
-        if (asFill.hasMatch(lines[i])) {
-          offenders.add('${file.path}:${i + 1}  ${lines[i].trim()}');
-        }
+      // Read the whole file rather than line by line: a wrapped ternary is
+      // still a fill, and that is exactly the form that got through.
+      final source = file.readAsStringSync();
+      for (final m in asFill.allMatches(source)) {
+        final line = '\n'.allMatches(source.substring(0, m.start)).length + 1;
+        offenders.add('${file.path}:$line  '
+            '${m.group(0)!.replaceAll(RegExp(r'\s+'), ' ')}');
       }
     }
 

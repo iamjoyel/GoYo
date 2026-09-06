@@ -756,9 +756,10 @@ class _ExplorePageState extends State<ExplorePage>
                         child: ChoiceChip(
                           label: Text(c.name),
                           selected: selected,
-                          selectedColor: GoYo.abyss,
+                          selectedColor: GoYo.ctaFill,
                           backgroundColor: GoYo.bg,
-                          labelStyle: GoYoType.strongSmall.copyWith(color: selected ? Colors.white : GoYo.textMuted),
+                          labelStyle: GoYoType.strongSmall.copyWith(
+                              color: selected ? GoYo.onCta : GoYo.textMuted),
                           onSelected: (_) => setSheet(
                               () => categoryId = selected ? null : c.id),
                         ),

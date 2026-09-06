@@ -198,7 +198,7 @@ class _AccountSettingsPageState extends State<AccountSettingsPage> {
             value: value,
             onChanged: onChanged,
             activeTrackColor: GoYo.accent,
-            activeThumbColor: Colors.white,
+            activeThumbColor: GoYo.onCta,
           ),
         ],
       ),

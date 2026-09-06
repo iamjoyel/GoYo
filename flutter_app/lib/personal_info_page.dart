@@ -993,11 +993,11 @@ class _PersonalInfoPageState extends State<PersonalInfoPage> {
                 ),
                 onPressed: _savingUserName ? null : _saveUsername,
                 child: _savingUserName
-                    ? const SizedBox(
+                    ? SizedBox(
                         width: 16,
                         height: 16,
                         child: CircularProgressIndicator(
-                            strokeWidth: 2, color: Colors.white))
+                            strokeWidth: 2, color: GoYo.onCta))
                     : const Text('Save'),
               ),
             ],

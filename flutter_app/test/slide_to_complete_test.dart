@@ -1,6 +1,9 @@
 import 'package:flutter/material.dart';
 import 'package:flutter_test/flutter_test.dart';
+import 'package:flutter_app/app_theme.dart';
 import 'package:flutter_app/widgets/slide_to_complete.dart';
+
+import 'support/contrast.dart';
 
 Widget _wrap(Widget child) => MaterialApp(
       home: Scaffold(
@@ -68,6 +71,87 @@ void main() {
     await tester.pumpAndSettle();
     expect(attempts, 2, reason: 'after a rejection the slider must be usable again');
   });
+
+  /// The bug every test above walked straight past.
+  ///
+  /// They all check what the slider DOES -- drags, snaps back, fires once --
+  /// and none of them looked at what it PAINTS. So when the track moved to
+  /// GoYo.inverseSurface, which is a near-white panel in dark mode, and the
+  /// label kept the widget's `Colors.white` default, the whole suite stayed
+  /// green while the only instruction on the spot card was white on white.
+  ///
+  /// Behaviour and appearance are both the widget's job.
+  testWidgets('what it paints can be read in both themes', (tester) async {
+    for (final dark in [false, true]) {
+      GoYo.dark = dark;
+      final theme = dark ? 'dark' : 'light';
+
+      await tester.pumpWidget(_wrap(SlideToComplete(
+        label: 'SLIDE TO COMPLETE',
+        onCompleted: () async => true,
+      )));
+
+      final fills = tester
+          .widgetList<Container>(find.byType(Container))
+          .map((c) => c.decoration)
+          .whereType<BoxDecoration>()
+          .where((d) => d.color != null)
+          .toList();
+      // The track is the opaque rounded rectangle; the progress bar behind
+      // the thumb is the translucent one, and the thumb is the circle.
+      final track = fills
+          .firstWhere((d) => d.shape != BoxShape.circle && d.color!.a == 1.0)
+          .color!;
+      final thumb =
+          fills.firstWhere((d) => d.shape == BoxShape.circle).color!;
+
+      final label =
+          tester.widget<Text>(find.text('SLIDE TO COMPLETE')).style!.color!;
+      final flag = tester.widget<Icon>(find.byIcon(Icons.flag_rounded)).color!;
+
+      expect(contrast(label, track), greaterThanOrEqualTo(4.5),
+          reason: 'In $theme mode the label is '
+              '${contrast(label, track).toStringAsFixed(2)}:1 on its own '
+              'track. This is the instruction telling the traveller what to '
+              'do with the control.');
+      expect(contrast(flag, thumb), greaterThanOrEqualTo(4.5),
+          reason: 'In $theme mode the thumb icon is '
+              '${contrast(flag, thumb).toStringAsFixed(2)}:1 on the thumb.');
+      expect(contrast(track, GoYo.card), greaterThanOrEqualTo(3.0),
+          reason: 'In $theme mode the track is '
+              '${contrast(track, GoYo.card).toStringAsFixed(2)}:1 against the '
+              'sheet it sits on, so the control has no edge.');
+    }
+  });
+
+  testWidgets('the busy spinner is visible on the thumb', (tester) async {
+    for (final dark in [false, true]) {
+      GoYo.dark = dark;
+      await tester.pumpWidget(_wrap(SlideToComplete(
+        label: 'SLIDE TO COMPLETE',
+        busy: true,
+        onCompleted: () async => true,
+      )));
+
+      final thumb = tester
+          .widgetList<Container>(find.byType(Container))
+          .map((c) => c.decoration)
+          .whereType<BoxDecoration>()
+          .firstWhere((d) => d.shape == BoxShape.circle)
+          .color!;
+      final spinner = tester
+          .widget<CircularProgressIndicator>(
+              find.byType(CircularProgressIndicator))
+          .color!;
+
+      expect(contrast(spinner, thumb), greaterThanOrEqualTo(4.5),
+          reason: 'The claim is in flight and the spinner is the only sign '
+              'of it; in ${dark ? 'dark' : 'light'} mode it is '
+              '${contrast(spinner, thumb).toStringAsFixed(2)}:1.');
+    }
+  });
+
+  tearDown(() => GoYo.dark = false);
 
   testWidgets('disabled slider ignores drags', (tester) async {
     var fired = 0;

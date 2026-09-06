@@ -558,10 +558,10 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
                       ),
                       child: Text(
                         _notifCount > 9 ? '9+' : '$_notifCount',
-                        style: const TextStyle(
+                        style: TextStyle(
                           fontSize: 9,
                           fontWeight: FontWeight.w900,
-                          color: Colors.white,
+                          color: GoYo.onDanger,
                         ),
                       ),
                     ),

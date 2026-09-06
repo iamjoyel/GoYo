@@ -53,14 +53,19 @@ Future<void> showStandCloserPopup(BuildContext context,
 /// The thumb must be dragged all the way to the right to fire [onCompleted].
 /// While [busy] is true a spinner replaces the thumb icon and dragging is
 /// disabled. The widget snaps back if released early or if the claim fails.
+///
+/// It takes no colours. It used to take three -- track, thumb and label --
+/// and that is precisely how the label went missing: the track was moved onto
+/// [GoYo.inverseSurface], which is a near-WHITE panel in dark mode, while the
+/// label kept the widget's `Colors.white` default. White on white, in the one
+/// control the whole spot card exists to offer. A fill and the thing written
+/// on it are one decision, so the widget makes it here rather than trusting
+/// two arguments at a call site to be changed together.
 class SlideToComplete extends StatefulWidget {
   final String label;
   final bool busy;
   final bool enabled;
   final Future<bool> Function() onCompleted;
-  final Color trackColor;
-  final Color thumbColor;
-  final Color labelColor;
 
   const SlideToComplete({
     super.key,
@@ -68,9 +73,6 @@ class SlideToComplete extends StatefulWidget {
     required this.onCompleted,
     this.busy = false,
     this.enabled = true,
-    this.trackColor = const Color(0xFF14313D),
-    this.thumbColor = const Color(0xFF27C0A8),
-    this.labelColor = Colors.white,
   });
 
   @override
@@ -90,6 +92,14 @@ class _SlideToCompleteState extends State<SlideToComplete> {
         final trackWidth = constraints.maxWidth;
         final maxDrag = trackWidth - _thumbSize - 10;
         final busy = widget.busy || _claiming;
+
+        // Two grounds, two foregrounds. The track opposes the page, so its
+        // text flips with the theme; the thumb is the brand accent, a
+        // constant in both themes, so the brand dark sits on it in both.
+        final track = GoYo.inverseSurface;
+        final onTrack = GoYo.onInverseSurface;
+        final thumb = GoYo.verdigris;
+        final onThumb = GoYo.abyss;
 
         return GestureDetector(
           onHorizontalDragUpdate: busy || !widget.enabled
@@ -118,9 +128,7 @@ class _SlideToCompleteState extends State<SlideToComplete> {
           child: Container(
             height: _height,
             decoration: BoxDecoration(
-              color: widget.enabled
-                  ? widget.trackColor
-                  : widget.trackColor.withValues(alpha: 0.45),
+              color: widget.enabled ? track : track.withValues(alpha: 0.45),
               borderRadius: BorderRadius.circular(_height / 2),
             ),
             child: Stack(
@@ -134,7 +142,7 @@ class _SlideToCompleteState extends State<SlideToComplete> {
                   width: _thumbSize + 10 + maxDrag * _drag,
                   child: Container(
                     decoration: BoxDecoration(
-                      color: widget.thumbColor.withValues(alpha: 0.25),
+                      color: thumb.withValues(alpha: 0.25),
                       borderRadius: BorderRadius.circular(_height / 2),
                     ),
                   ),
@@ -156,7 +164,7 @@ class _SlideToCompleteState extends State<SlideToComplete> {
                             maxLines: 1,
                             overflow: TextOverflow.ellipsis,
                             style: TextStyle(
-                              color: widget.labelColor,
+                              color: onTrack,
                               fontWeight: FontWeight.w800,
                               fontSize: 14.5,
                               letterSpacing: 0.3,
@@ -165,8 +173,7 @@ class _SlideToCompleteState extends State<SlideToComplete> {
                         ),
                         const SizedBox(width: 6),
                         Icon(Icons.keyboard_double_arrow_right_rounded,
-                            color: widget.labelColor.withValues(alpha: 0.8),
-                            size: 20),
+                            color: onTrack.withValues(alpha: 0.8), size: 20),
                       ],
                     ),
                   ),
@@ -179,8 +186,8 @@ class _SlideToCompleteState extends State<SlideToComplete> {
                     height: _thumbSize,
                     decoration: BoxDecoration(
                       color: widget.enabled
-                          ? widget.thumbColor
-                          : widget.thumbColor.withValues(alpha: 0.5),
+                          ? thumb
+                          : thumb.withValues(alpha: 0.5),
                       shape: BoxShape.circle,
                       boxShadow: [
                         BoxShadow(
@@ -191,15 +198,14 @@ class _SlideToCompleteState extends State<SlideToComplete> {
                       ],
                     ),
                     child: busy
-                        ? const Padding(
-                            padding: EdgeInsets.all(13),
+                        ? Padding(
+                            padding: const EdgeInsets.all(13),
                             child: CircularProgressIndicator(
                               strokeWidth: 2.4,
-                              color: Colors.white,
+                              color: onThumb,
                             ),
                           )
-                        : const Icon(Icons.flag_rounded,
-                            color: Colors.white, size: 24),
+                        : Icon(Icons.flag_rounded, color: onThumb, size: 24),
                   ),
                 ),
               ],

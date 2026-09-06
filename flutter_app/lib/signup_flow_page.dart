@@ -554,17 +554,7 @@ class _SignupFlowPageState extends State<SignupFlowPage> {
       lastDate: latest,
       helpText: 'Select your date of birth',
       builder: (context, child) => Theme(
-        data: (GoYo.dark ? ThemeData.dark() : ThemeData.light()).copyWith(
-          colorScheme: (GoYo.dark
-                  ? const ColorScheme.dark()
-                  : const ColorScheme.light())
-              .copyWith(
-            primary: GoYo.accent,
-            onPrimary: Colors.white,
-            surface: GoYo.card,
-            onSurface: GoYo.ink,
-          ),
-        ),
+        data: goYoPickerTheme(context),
         child: child!,
       ),
     );
@@ -818,8 +808,7 @@ class _SignupFlowPageState extends State<SignupFlowPage> {
                     ),
                   ),
                   child: _acceptedLegal
-                      ? const Icon(Icons.check_rounded,
-                          size: 15, color: Colors.white)
+                      ? Icon(Icons.check_rounded, size: 15, color: GoYo.onCta)
                       : null,
                 ),
               ),
@@ -934,11 +923,11 @@ class _SignupFlowPageState extends State<SignupFlowPage> {
                   borderRadius: BorderRadius.circular(GoYoRadius.control)),
             ),
             child: _busy
-                ? const SizedBox(
+                ? SizedBox(
                     width: 20,
                     height: 20,
                     child: CircularProgressIndicator(
-                        strokeWidth: 2.2, color: Colors.white),
+                        strokeWidth: 2.2, color: GoYo.onCta),
                   )
                 : Row(
                     mainAxisAlignment: MainAxisAlignment.center,

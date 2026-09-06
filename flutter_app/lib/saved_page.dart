@@ -154,19 +154,7 @@ class _SavedPageState extends State<SavedPage> {
       lastDate: DateTime(2100),
       builder: (context, child) {
         return Theme(
-          data: Theme.of(context).copyWith(
-            colorScheme: GoYo.dark
-                ? ColorScheme.dark(
-                    primary: GoYo.verdigris,
-                    onPrimary: GoYo.abyss,
-                    surface: GoYo.card,
-                  )
-                : const ColorScheme.light(
-                    primary: GoYo.verdigris,
-                    onPrimary: GoYo.abyss,
-                    onSurface: GoYo.abyss,
-                  ),
-          ),
+          data: goYoPickerTheme(context),
           child: child ?? const SizedBox.shrink(),
         );
       },
@@ -2569,7 +2557,7 @@ class _SavedPageState extends State<SavedPage> {
                             'Day ${day.dayIndex + 1}',
                             style: GoYoType.strongSmall.copyWith(color: isOver
                                   ? GoYo.ink
-                                  : (isSelected ? GoYo.verdigris : GoYo.ink)),
+                                  : (isSelected ? GoYo.onCta : GoYo.ink)),
                           ),
                         ],
                       ),
@@ -2579,7 +2567,7 @@ class _SavedPageState extends State<SavedPage> {
                           color: isOver
                               ? GoYo.ink
                               : (isSelected
-                                  ? Colors.white.withValues(alpha: 0.75)
+                                  ? GoYo.onCta.withValues(alpha: 0.75)
                                   : GoYo.textMuted),
                           fontWeight: FontWeight.w600,
                           fontSize: 10.5,
@@ -3331,8 +3319,7 @@ class _SavedPageState extends State<SavedPage> {
           color: GoYo.danger,
           borderRadius: BorderRadius.circular(GoYoRadius.card),
         ),
-        child:
-            const Icon(Icons.delete_rounded, color: Colors.white, size: 24),
+        child: Icon(Icons.delete_rounded, color: GoYo.onDanger, size: 24),
       ),
       onDismissed: (direction) {
         setState(() {
@@ -3377,20 +3364,23 @@ class _SavedPageState extends State<SavedPage> {
                       width: 20,
                       height: 20,
                       decoration: BoxDecoration(
-                        color: done ? GoYo.accent : GoYo.abyss,
+                        color: done ? GoYo.accent : GoYo.ctaFill,
                         shape: BoxShape.circle,
-                        border: Border.all(color: Colors.white, width: 2),
+                        // The ring punches the dot out of the rail behind it,
+                        // so it is the PAGE colour -- this row sits straight
+                        // on the scaffold, not on a card.
+                        border: Border.all(color: GoYo.bg, width: 2),
                       ),
                       child: Center(
                         child: done
-                            ? const Icon(Icons.check_rounded,
-                                size: 12, color: Colors.white)
+                            ? Icon(Icons.check_rounded,
+                                size: 12, color: GoYo.onCta)
                             : Text(
                                 '$spotNumber',
-                                style: const TextStyle(
+                                style: TextStyle(
                                   fontSize: 9.5,
                                   fontWeight: FontWeight.w800,
-                                  color: GoYo.verdigris,
+                                  color: GoYo.onCta,
                                 ),
                               ),
                       ),

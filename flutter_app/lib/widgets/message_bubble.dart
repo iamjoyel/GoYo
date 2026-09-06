@@ -160,7 +160,7 @@ class _VoiceBubbleState extends State<VoiceBubble> {
               height: 32,
               decoration: BoxDecoration(
                 color: widget.mine
-                    ? Colors.white.withValues(alpha: 0.18)
+                    ? GoYo.onCta.withValues(alpha: 0.18)
                     : GoYo.verdigris.withValues(alpha: 0.22),
                 shape: BoxShape.circle,
               ),
@@ -485,11 +485,14 @@ class _MessageBubbleState extends State<MessageBubble>
       margin: const EdgeInsets.only(bottom: 6),
       padding: const EdgeInsets.fromLTRB(8, 5, 8, 5),
       decoration: BoxDecoration(
-        color: (mine ? Colors.white : GoYo.ink).withValues(alpha: 0.08),
+        color: (mine ? GoYo.onCta : GoYo.ink).withValues(alpha: 0.08),
         borderRadius: BorderRadius.circular(GoYoRadius.chip),
         border: Border(
             left: BorderSide(
-                color: mine ? Colors.white70 : GoYo.verdigris, width: 2.5)),
+                color: mine
+                    ? GoYo.onCta.withValues(alpha: 0.7)
+                    : GoYo.verdigris,
+                width: 2.5)),
       ),
       child: Column(
         crossAxisAlignment: CrossAxisAlignment.start,

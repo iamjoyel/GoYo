@@ -1025,7 +1025,7 @@ class _ProfileSetupFormState extends State<_ProfileSetupForm> {
               value: value,
               onChanged: onChanged,
               activeColor: GoYo.accent,
-              checkColor: Colors.white,
+              checkColor: GoYo.onCta,
               materialTapTargetSize: MaterialTapTargetSize.shrinkWrap,
             ),
           ),
@@ -1128,7 +1128,7 @@ class _ProfileSetupFormState extends State<_ProfileSetupForm> {
               value: _discoverable,
               onChanged: (v) => setState(() => _discoverable = v),
               activeTrackColor: GoYo.accent,
-              activeThumbColor: Colors.white,
+              activeThumbColor: GoYo.onCta,
             ),
           ],
         ),
@@ -1330,7 +1330,7 @@ class _ProfileSetupFormState extends State<_ProfileSetupForm> {
                       padding: const EdgeInsets.symmetric(vertical: 9),
                       decoration: BoxDecoration(
                         color: _gender == g
-                            ? GoYo.abyss
+                            ? GoYo.ctaFill
                             : Colors.transparent,
                         borderRadius: BorderRadius.circular(GoYoRadius.chip),
                       ),
@@ -1341,7 +1341,7 @@ class _ProfileSetupFormState extends State<_ProfileSetupForm> {
                           fontSize: 11.5,
                           fontWeight: FontWeight.w700,
                           color: _gender == g
-                              ? Colors.white
+                              ? GoYo.onCta
                               : GoYo.textMuted,
                         ),
                       ),
@@ -1364,7 +1364,7 @@ class _ProfileSetupFormState extends State<_ProfileSetupForm> {
               value: _showGender,
               onChanged: (v) => setState(() => _showGender = v),
               activeTrackColor: GoYo.accent,
-              activeThumbColor: Colors.white,
+              activeThumbColor: GoYo.onCta,
             ),
           ],
         ),
@@ -2429,7 +2429,7 @@ class _DiscoverViewState extends State<_DiscoverView> {
                                       color: GoYo.verdigris,
                                       shape: BoxShape.circle),
                                   child: const Icon(Icons.favorite_rounded,
-                                      color: Colors.white, size: 20),
+                                      color: GoYo.abyss, size: 20),
                                 ),
                               ),
                             ],
@@ -2569,11 +2569,10 @@ class _DiscoverViewState extends State<_DiscoverView> {
                     ChoiceChip(
                       label: Text(o[1]),
                       selected: current == o[0],
-                      selectedColor: GoYo.abyss,
+                      selectedColor: GoYo.ctaFill,
                       backgroundColor: GoYo.bg,
-                      labelStyle: GoYoType.strongSmall.copyWith(color: current == o[0]
-                              ? Colors.white
-                              : GoYo.textMuted),
+                      labelStyle: GoYoType.strongSmall.copyWith(
+                          color: current == o[0] ? GoYo.onCta : GoYo.textMuted),
                       onSelected: (_) => onPick(o[0]),
                     ),
                 ],
@@ -2781,11 +2780,10 @@ class _DiscoverViewState extends State<_DiscoverView> {
                             label:
                                 Text(g[0].toUpperCase() + g.substring(1)),
                             selected: gender == g,
-                            selectedColor: GoYo.abyss,
+                            selectedColor: GoYo.ctaFill,
                             backgroundColor: GoYo.bg,
-                            labelStyle: GoYoType.strongSmall.copyWith(color: gender == g
-                                    ? Colors.white
-                                    : GoYo.textMuted),
+                            labelStyle: GoYoType.strongSmall.copyWith(
+                                color: gender == g ? GoYo.onCta : GoYo.textMuted),
                             onSelected: (_) => setSheet(() => gender = g),
                           ),
                       ],
@@ -3436,14 +3434,14 @@ class ProfileCard extends StatelessWidget {
                     child: Row(
                       mainAxisSize: MainAxisSize.min,
                       children: [
-                        const Icon(Icons.star_rounded,
-                            size: 14, color: Colors.white),
+                        Icon(Icons.star_rounded,
+                            size: 14, color: GoYo.onBrass),
                         const SizedBox(width: 4),
                         Text('Starred you',
                             style: TextStyle(
                                 fontSize: 11,
                                 fontWeight: FontWeight.w900,
-                                color: Colors.white)),
+                                color: GoYo.onBrass)),
                       ],
                     ),
                   ),
@@ -5247,7 +5245,7 @@ class _ChatScreenState extends State<_ChatScreen> {
                                 ? Icons.mic_rounded
                                 : Icons.mic_none_rounded,
                             size: 20,
-                            color: _recording ? Colors.white : GoYo.abyss),
+                            color: _recording ? GoYo.onDanger : GoYo.abyss),
                       ),
                     )
                   else

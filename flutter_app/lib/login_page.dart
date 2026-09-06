@@ -338,7 +338,16 @@ class _LoginPageState extends State<LoginPage> {
                               gradient: LinearGradient(
                                 begin: Alignment.topLeft,
                                 end: Alignment.bottomRight,
-                                colors: [GoYo.verdigris, GoYo.accent],
+                                // A brand mark, so it is the same object in
+                                // both themes. It used to end on GoYo.accent,
+                                // which collapses the gradient to one flat
+                                // teal in dark mode -- and the glyph on it
+                                // took GoYo.ink, which flips to near-white
+                                // there and washed out at 2.5:1.
+                                colors: [
+                                  GoYo.verdigris,
+                                  GoYo.verdigrisDeep, // ignore: accent-fill
+                                ],
                               ),
                               borderRadius: BorderRadius.circular(GoYoRadius.card),
                               boxShadow: [
@@ -349,8 +358,8 @@ class _LoginPageState extends State<LoginPage> {
                                 ),
                               ],
                             ),
-                            child: Icon(Icons.travel_explore_rounded,
-                                color: GoYo.ink, size: 38),
+                            child: const Icon(Icons.travel_explore_rounded,
+                                color: GoYo.abyss, size: 38),
                           ),
                           const SizedBox(height: 22),
                           Text(

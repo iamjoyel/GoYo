@@ -321,7 +321,7 @@ class _ProfilePageState extends State<ProfilePage> {
                                     color: GoYo.verdigris,
                                     shape: BoxShape.circle,
                                     border:
-                                        Border.all(color: GoYo.abyss, width: 2),
+                                        Border.all(color: GoYo.card, width: 2),
                                   ),
                                   child: Icon(
                                     Icons.photo_camera_rounded,

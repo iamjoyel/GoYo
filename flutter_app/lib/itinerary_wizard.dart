@@ -936,8 +936,7 @@ class _ItineraryWizardPageState extends State<ItineraryWizardPage> {
               ),
             ),
             if (selected)
-              const Icon(Icons.check_circle_rounded,
-                  size: 20, color: GoYo.verdigris),
+              Icon(Icons.check_circle_rounded, size: 20, color: GoYo.onCta),
           ],
         ),
       ),
@@ -1479,10 +1478,10 @@ class _ItineraryWizardPageState extends State<ItineraryWizardPage> {
         child: Container(
           padding: const EdgeInsets.all(13),
           decoration: BoxDecoration(
-            color: GoYo.abyss,
+            color: GoYo.ctaFill,
             borderRadius: BorderRadius.circular(GoYoRadius.control),
           ),
-          child: const Icon(Icons.pin_drop_rounded, size: 20, color: GoYo.verdigris),
+          child: Icon(Icons.pin_drop_rounded, size: 20, color: GoYo.onCta),
         ),
       );
 
@@ -1530,19 +1529,7 @@ class _ItineraryWizardPageState extends State<ItineraryWizardPage> {
               firstDate: DateTime.now(),
               lastDate: DateTime(2100),
               builder: (context, child) => Theme(
-                data: Theme.of(context).copyWith(
-                  colorScheme: GoYo.dark
-                      ? ColorScheme.dark(
-                          primary: GoYo.verdigris,
-                          onPrimary: GoYo.abyss,
-                          surface: GoYo.card,
-                        )
-                      : const ColorScheme.light(
-                          primary: GoYo.verdigris,
-                          onPrimary: GoYo.abyss,
-                          onSurface: GoYo.abyss,
-                        ),
-                ),
+                data: goYoPickerTheme(context),
                 child: child ?? const SizedBox.shrink(),
               ),
             );

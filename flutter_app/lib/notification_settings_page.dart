@@ -187,7 +187,7 @@ class _NotificationSettingsPageState extends State<NotificationSettingsPage> {
             value: _prefs[key] ?? true,
             onChanged: (v) => _toggle(key, v),
             activeTrackColor: GoYo.accent,
-            activeThumbColor: Colors.white,
+            activeThumbColor: GoYo.onCta,
           ),
         ],
       ),

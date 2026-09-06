@@ -111,6 +111,24 @@ class GoYoApp extends StatelessWidget {
       builder: (context, dark, _) {
         // Keep the launcher icon in step with whatever the theme resolved to.
         AppIconService.instance.refresh();
+        // The phone's own clock, battery and signal are drawn ON our page,
+        // so they are foreground colours like any other -- and the app had
+        // never said which. With nothing declared, the icons keep whatever
+        // the last screen happened to set, which is how the full-screen date
+        // picker ended up drawing a white clock on a cream page.
+        final systemBars = SystemUiOverlayStyle(
+          statusBarColor: Colors.transparent,
+          // Android reads "icon brightness"; iOS reads the bar's own. They
+          // are opposites, and naming both is the only way to be right on
+          // each.
+          statusBarIconBrightness: dark ? Brightness.light : Brightness.dark,
+          statusBarBrightness: dark ? Brightness.dark : Brightness.light,
+          systemNavigationBarColor: GoYo.bg,
+          systemNavigationBarIconBrightness:
+              dark ? Brightness.light : Brightness.dark,
+        );
+        SystemChrome.setSystemUIOverlayStyle(systemBars);
+
         final base = ThemeData(
           useMaterial3: true,
           brightness: dark ? Brightness.dark : Brightness.light,
@@ -119,6 +137,11 @@ class GoYoApp extends StatelessWidget {
             seedColor: GoYo.verdigris,
             brightness: dark ? Brightness.dark : Brightness.light,
           ),
+          // An AppBar overrides the style above with one it guesses from its
+          // own background, and the pickers are the only screens in the app
+          // that still use one. State it here so their guess cannot differ
+          // from the theme the rest of the app is drawn in.
+          appBarTheme: AppBarTheme(systemOverlayStyle: systemBars),
         );
         return MaterialApp(
           title: 'GoYo',
@@ -129,7 +152,10 @@ class GoYoApp extends StatelessWidget {
           ),
           // Passing `dark` makes this a fresh widget on every toggle so the
           // whole shell re-builds with the new palette (state is preserved).
-          home: MainScreen(dark: dark),
+          home: AnnotatedRegion<SystemUiOverlayStyle>(
+            value: systemBars,
+            child: MainScreen(dark: dark),
+          ),
         );
       },
     );
