@@ -200,8 +200,16 @@ class _ConnectPageState extends State<ConnectPage> {
       _chatsKey.currentState?.refresh();
       if (_subPage != 1) {
         final msg = event['message'] ?? {};
+        // Never the payload. Sealed, it is a line of base64; unsealed while
+        // the gate is shut, it is the message the gate exists to withhold --
+        // and a snackbar is exactly where someone glancing at a borrowed
+        // phone would read it.
+        final tellable = msg['encrypted'] != true &&
+            ConnectCrypto.isUnlocked &&
+            (msg['text'] ?? '').toString().isNotEmpty;
         ScaffoldMessenger.of(context).showSnackBar(SnackBar(
-          content: Text('New message: ${msg['text'] ?? ''}'),
+          content: Text(
+              tellable ? 'New message: ${msg['text']}' : 'New message'),
           duration: const Duration(seconds: 2),
         ));
       }
@@ -4310,14 +4318,32 @@ class _ChatScreenState extends State<_ChatScreen> {
     super.initState();
     _fetch();
     // Real-time delivery: append messages for this match as they arrive.
-    _sub = ConnectService.instance.events.listen((event) {
-      if (event['type'] == 'message' &&
-          event['match_id'] == widget.matchId &&
-          mounted) {
-        setState(() =>
-            _messages.add(Map<String, dynamic>.from(event['message'])));
-        _scrollToEnd();
+    //
+    // The payload used to go into the list verbatim, which got three things
+    // wrong at once. It never passed through [_readable], so a sealed message
+    // rendered as its own base64. It ignored the lock, so a message arriving
+    // while the thread was locked walked in behind the gate. And it never
+    // checked whether the message was already there, so one that the fetch
+    // had also returned -- or one of your own, echoed back over the socket --
+    // appeared twice with the same text.
+    _sub = ConnectService.instance.events.listen((event) async {
+      if (event['type'] != 'message' ||
+          event['match_id'] != widget.matchId ||
+          !mounted) {
+        return;
       }
+      final raw = Map<String, dynamic>.from(event['message']);
+      if (!ConnectCrypto.isUnlocked) {
+        // Say the thread has moved on; do not say what was said.
+        setState(() => _locked = true);
+        return;
+      }
+      final ready = await _readable(raw);
+      if (!mounted) return;
+      final id = ready['id'];
+      if (id != null && _messages.any((m) => m['id'] == id)) return;
+      setState(() => _messages.add(ready));
+      _scrollToEnd();
     });
   }
 
