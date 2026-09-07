@@ -98,13 +98,27 @@ void main() {
       expect(ConnectCrypto.isUnlocked, isFalse);
     });
 
-    test('reading is still possible while locked, so a chat is not bricked',
+    test('a locked device cannot READ either, which is the point of the gate',
         () async {
       final sealed = await ConnectCrypto.encrypt(1, 'readable later');
       ConnectCrypto.lock();
-      // Decryption re-reads the key from the keystore. The gate guards
-      // SENDING, where a downgrade to plaintext would be silent and harmful.
-      expect(await ConnectCrypto.decrypt(1, sealed!), 'readable later');
+      // This test used to assert the opposite, on the reasoning that the gate
+      // guards SENDING because a silent downgrade to plaintext is the
+      // dangerous case. That is a real risk, but it is not the one the prompt
+      // is raised for: nobody borrows a phone to send messages as you, they
+      // borrow it to read yours. Reading was the path with no check on it, so
+      // dismissing the prompt with Back opened every conversation -- verified
+      // on the handset, and contradicting the privacy policy, which promises
+      // a fingerprint "before the key that opens them will be used".
+      expect(() => ConnectCrypto.decrypt(1, sealed!),
+          throwsA(isA<ConnectLockedException>()));
+    });
+
+    test('a locked device cannot read voice notes either', () async {
+      final sealed = await ConnectCrypto.encryptBytes(1, [1, 2, 3, 4]);
+      ConnectCrypto.lock();
+      expect(() => ConnectCrypto.decryptBytes(1, sealed!),
+          throwsA(isA<ConnectLockedException>()));
     });
   });
 

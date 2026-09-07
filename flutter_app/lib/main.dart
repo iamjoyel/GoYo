@@ -15,6 +15,7 @@ import 'saved_page.dart';
 import 'connect_page.dart';
 import 'models/itinerary_state.dart';
 import 'services/app_sync.dart';
+import 'services/connect_crypto.dart';
 import 'services/app_icon_service.dart';
 import 'services/auth_service.dart';
 import 'services/mesh_report_queue.dart';
@@ -170,7 +171,8 @@ class MainScreen extends StatefulWidget {
   State<MainScreen> createState() => _MainScreenState();
 }
 
-class _MainScreenState extends State<MainScreen> {
+class _MainScreenState extends State<MainScreen>
+    with WidgetsBindingObserver {
   int _selectedIndex = 0;
   bool _isAuthenticated = false;
   bool _isLoadingAuth = true;
@@ -191,14 +193,36 @@ class _MainScreenState extends State<MainScreen> {
   @override
   void initState() {
     super.initState();
+    WidgetsBinding.instance.addObserver(this);
     AuthSync.instance.addListener(_onAuthChanged);
     _checkAuth();
   }
 
   @override
   void dispose() {
+    WidgetsBinding.instance.removeObserver(this);
     AuthSync.instance.removeListener(_onAuthChanged);
     super.dispose();
+  }
+
+  /// Drop the Connect unlock the moment the app leaves the foreground, so
+  /// opening it always challenges again.
+  ///
+  /// The unlock window slides on every use, so anyone who opened Connect
+  /// once an hour was never asked a second time -- which is why it felt like
+  /// it lasted a day. The window is the wrong instrument for this: what the
+  /// gate is actually protecting against is someone picking the phone up,
+  /// and that boundary is the app being reopened, not a clock.
+  ///
+  /// `paused` rather than `inactive`: inactive also fires for a notification
+  /// shade pull or an incoming call overlay, and locking on those would put
+  /// a prompt in front of someone who never left.
+  @override
+  void didChangeAppLifecycleState(AppLifecycleState state) {
+    if (state == AppLifecycleState.paused ||
+        state == AppLifecycleState.detached) {
+      ConnectCrypto.lock();
+    }
   }
 
   /// The signed-in account changed somewhere in the app.

@@ -2,6 +2,7 @@ import 'dart:convert';
 import 'dart:math' as math;
 
 import 'package:flutter/material.dart';
+import 'package:flutter/services.dart';
 import 'package:flutter_map/flutter_map.dart';
 import 'package:latlong2/latlong.dart';
 import 'package:url_launcher/url_launcher.dart';
@@ -477,62 +478,76 @@ class _ItineraryMapPageState extends State<ItineraryMapPage> {
       userAgentPackageName: 'com.goyonders.goyo',
     );
 
-    return Scaffold(
-      backgroundColor: GoYo.bg,
-      body: Stack(
-        children: [
-          Positioned.fill(
-            child: FlutterMap(
-              mapController: _map,
-              options: MapOptions(
-                initialCameraFit: initialBounds == null
-                    ? null
-                    : CameraFit.bounds(
-                        bounds: initialBounds,
-                        padding: const EdgeInsets.fromLTRB(50, 130, 50, 280)),
+    // The one screen whose ground does not follow the theme. Its tiles are
+    // full-colour in both modes (see the note by the TileLayer), so the
+    // status bar sits on a pale map whichever theme is on -- and the
+    // app-wide style, which correctly tracks the theme everywhere else,
+    // puts a white clock on it in dark. Dark icons are right here in both,
+    // because the ground is the same in both.
+    return AnnotatedRegion<SystemUiOverlayStyle>(
+      value: const SystemUiOverlayStyle(
+        statusBarColor: Colors.transparent,
+        statusBarIconBrightness: Brightness.dark,
+        statusBarBrightness: Brightness.light,
+      ),
+      child: Scaffold(
+        backgroundColor: GoYo.bg,
+        body: Stack(
+          children: [
+            Positioned.fill(
+              child: FlutterMap(
+                mapController: _map,
+                options: MapOptions(
+                  initialCameraFit: initialBounds == null
+                      ? null
+                      : CameraFit.bounds(
+                          bounds: initialBounds,
+                          padding: const EdgeInsets.fromLTRB(50, 130, 50, 280)),
+                ),
+                children: [
+                  // Full-colour tiles in both themes (no dark inversion) —
+                  // ocean, land and roads keep their real map colours.
+                  tiles,
+                  // OpenStreetMap tile-usage policy requires visible attribution.
+                  RichAttributionWidget(
+                    alignment: AttributionAlignment.bottomLeft,
+                    attributions: [
+                      TextSourceAttribution(
+                        'OpenStreetMap contributors',
+                        onTap: () => launchUrl(
+                          Uri.parse('https://www.openstreetmap.org/copyright'),
+                        ),
+                      ),
+                    ],
+                  ),
+                  // Road-following green route for each visible day.
+                  PolylineLayer(
+                    polylines: [
+                      for (final r in visible)
+                        Polyline(
+                          points: r.geometry,
+                          strokeWidth: 4.5,
+                          color: _routeGreen,
+                          borderStrokeWidth: 1.5,
+                          borderColor: Colors.white.withValues(alpha: 0.8),
+                        ),
+                    ],
+                  ),
+                  MarkerLayer(
+                    markers: [
+                      for (final r in visible)
+                        ..._markersForDay(r),
+                    ],
+                  ),
+                ],
               ),
-              children: [
-                // Full-colour tiles in both themes (no dark inversion) —
-                // ocean, land and roads keep their real map colours.
-                tiles,
-                // OpenStreetMap tile-usage policy requires visible attribution.
-                RichAttributionWidget(
-                  alignment: AttributionAlignment.bottomLeft,
-                  attributions: [
-                    TextSourceAttribution(
-                      'OpenStreetMap contributors',
-                      onTap: () => launchUrl(
-                        Uri.parse('https://www.openstreetmap.org/copyright'),
-                      ),
-                    ),
-                  ],
-                ),
-                // Road-following green route for each visible day.
-                PolylineLayer(
-                  polylines: [
-                    for (final r in visible)
-                      Polyline(
-                        points: r.geometry,
-                        strokeWidth: 4.5,
-                        color: _routeGreen,
-                        borderStrokeWidth: 1.5,
-                        borderColor: Colors.white.withValues(alpha: 0.8),
-                      ),
-                  ],
-                ),
-                MarkerLayer(
-                  markers: [
-                    for (final r in visible)
-                      ..._markersForDay(r),
-                  ],
-                ),
-              ],
             ),
-          ),
-          _backButton(),
-          _dayChips(),
-          _summaryCard(spotCount, totalKm, totalMin, doneCount, stops),
-        ],
+            _backButton(),
+            _dayChips(),
+            _summaryCard(spotCount, totalKm, totalMin, doneCount, stops),
+          ],
+        ),
+
       ),
     );
   }

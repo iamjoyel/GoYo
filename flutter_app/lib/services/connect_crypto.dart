@@ -71,15 +71,18 @@ class ConnectCrypto {
 
   // ── Biometric gate ────────────────────────────────────────────────────────
 
-  /// How long one check is good for.
+  /// How long one check is good for WITHIN a single foreground session.
   ///
-  /// An hour, not five minutes. Five made sense when the private key lived
-  /// only on this device and losing it lost the conversation — the gate was
-  /// the last line. Keys are recoverable from the server now, so the gate
-  /// guards against a borrowed phone rather than against catastrophe, and a
-  /// prompt on almost every visit to Connect was paying more friction than
-  /// that buys. An hour still means a phone handed over for a few minutes
-  /// cannot be read cold once it lapses.
+  /// An hour, not five minutes: a prompt between one message and the next
+  /// buys nothing, because whoever is holding the phone has already answered
+  /// it once in this sitting.
+  ///
+  /// It is no longer what decides whether you are asked on the way in. The
+  /// window slides on every use, so anyone who opened Connect once an hour
+  /// was never challenged again -- "it lasts a day" was the accurate
+  /// description of that. [lock] is now called when the app leaves the
+  /// foreground, so opening the app always challenges, and this only governs
+  /// how often you are asked while you are already in there.
   static const _unlockWindow = Duration(hours: 1);
   static DateTime? _unlockedAt;
 
@@ -295,13 +298,26 @@ class ConnectCrypto {
     try {
       final clear = await decryptBytes(matchId, base64Decode(blob));
       return clear == null ? null : utf8.decode(clear);
+    } on ConnectLockedException {
+      // Not the same as null. Null means this device holds no key, which is
+      // permanent and tells the reader to reinstall; locked is answered by
+      // the prompt. Swallowing one into the other is how a security gate
+      // turns into a confusing error message.
+      rethrow;
     } catch (_) {
       return null; // not valid base64, or not valid UTF-8 underneath
     }
   }
 
   /// Open sealed bytes. Null when they cannot be read on this device.
+  ///
+  /// Gated on [isUnlocked], which [encryptBytes] already was and this was not.
+  /// The asymmetry had it exactly backwards. Sealing a message is not what a
+  /// borrowed phone gets used for -- READING one is, and reading was the path
+  /// with no check on it, so dismissing the prompt with Back left every
+  /// conversation open. The prompt looked like a gate and guarded nothing.
   static Future<Uint8List?> decryptBytes(int matchId, List<int> blob) async {
+    if (!isUnlocked) throw const ConnectLockedException();
     final key = await _chatKey(matchId);
     if (key == null) return null;
     try {

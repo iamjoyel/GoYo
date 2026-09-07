@@ -156,7 +156,12 @@ class _ConnectPageState extends State<ConnectPage> {
   /// returning traveller's history readable again.
   Future<void> _ensureKeys() async {
     try {
-      await ConnectCrypto.unlock(reason: 'Unlock your Connect messages');
+      // Answering the prompt is the point of raising it; the result used to
+      // be discarded here, so a dismissed prompt still warmed the keys.
+      if (!await ConnectCrypto.unlock(
+          reason: 'Unlock your Connect messages')) {
+        return;
+      }
       await ConnectCrypto.warmUp();
     } catch (_) {}
   }
@@ -3636,14 +3641,22 @@ class _ChatsViewState extends State<_ChatsView> {
         final matchList = (body['matches'] as List)
             .map((e) => Map<String, dynamic>.from(e))
             .toList();
-        if (matchList.any((m) =>
-            m['last_message'] is Map &&
-            m['last_message']['encrypted'] == true)) {
-          await ConnectCrypto.unlock(reason: 'Unlock your Connect messages');
-        }
+        // Same reasoning as the thread itself: gate on a conversation
+        // EXISTING, not on its preview happening to be sealed. A plaintext
+        // preview is still the last thing somebody said.
+        final anyMessages = matchList.any((m) => m['last_message'] is Map);
+        final unlocked = !anyMessages ||
+            await ConnectCrypto.unlock(
+                reason: 'Unlock your Connect messages');
         for (final m in matchList) {
           final last = m['last_message'];
-          if (last is Map && last['encrypted'] == true) {
+          if (last is! Map) continue;
+          if (!unlocked) {
+            last['text'] = 'Locked';
+            last['encrypted'] = false;
+            continue;
+          }
+          if (last['encrypted'] == true) {
             final clear = await ConnectCrypto.decrypt(
                 m['match_id'] as int, (last['text'] ?? '').toString());
             last['text'] = clear ?? 'Encrypted message';
@@ -4292,8 +4305,10 @@ class _ChatScreenState extends State<_ChatScreen> {
     if (quote is Map) {
       final q = Map<String, dynamic>.from(quote);
       if (q['encrypted'] == true) {
-        final clear = await ConnectCrypto.decrypt(
-            widget.matchId, (q['text'] ?? '').toString());
+        final clear = ConnectCrypto.isUnlocked
+            ? await ConnectCrypto.decrypt(
+                widget.matchId, (q['text'] ?? '').toString())
+            : null;
         q['text'] = clear ?? 'Message';
         q['encrypted'] = false;
       }
@@ -4302,6 +4317,16 @@ class _ChatScreenState extends State<_ChatScreen> {
     }
 
     if (m['encrypted'] != true) return out;
+    // Locked and unreadable are different problems with different answers:
+    // one is fixed by the prompt, the other means this device lost the key.
+    // Saying the second when the first is true sends people to reinstall
+    // over a prompt they dismissed.
+    if (!ConnectCrypto.isUnlocked) {
+      out['text'] = 'Locked \u2014 verify it is you to read this';
+      out['undecryptable'] = false;
+      out['encrypted'] = false;
+      return out;
+    }
     final clear = await ConnectCrypto.decrypt(
         widget.matchId, (m['text'] ?? '').toString());
     out['text'] = clear ?? "Message can't be read on this device";
@@ -4309,6 +4334,56 @@ class _ChatScreenState extends State<_ChatScreen> {
     out['encrypted'] = false;
     return out;
   }
+
+  /// Shown in place of the thread when the challenge was not answered.
+  ///
+  /// A dismissed prompt used to leave no trace at all -- the conversation
+  /// simply opened and every line was readable. It replaces the messages
+  /// rather than sitting above them, because a banner over a legible thread
+  /// would be a label, not a gate.
+  Widget _lockedPanel() => Center(
+        child: Padding(
+          padding: const EdgeInsets.symmetric(horizontal: 40),
+          child: Column(
+            mainAxisSize: MainAxisSize.min,
+            children: [
+              Container(
+                width: 76,
+                height: 76,
+                decoration: BoxDecoration(
+                  color: GoYo.verdigris.withValues(alpha: 0.14),
+                  shape: BoxShape.circle,
+                ),
+                child: Icon(Icons.lock_rounded, size: 32, color: GoYo.accent),
+              ),
+              const SizedBox(height: 18),
+              Text('Messages are locked',
+                  style: GoYoType.heading, textAlign: TextAlign.center),
+              const SizedBox(height: 8),
+              Text(
+                'Verify it is you to read this conversation.',
+                textAlign: TextAlign.center,
+                style: GoYoType.subtle,
+              ),
+              const SizedBox(height: 20),
+              FilledButton.icon(
+                onPressed: _fetch,
+                style: FilledButton.styleFrom(
+                  backgroundColor: GoYo.ctaFill,
+                  foregroundColor: GoYo.onCta,
+                  padding: const EdgeInsets.symmetric(
+                      horizontal: 22, vertical: 13),
+                  shape: RoundedRectangleBorder(
+                      borderRadius:
+                          BorderRadius.circular(GoYoRadius.control)),
+                ),
+                icon: const Icon(Icons.lock_open_rounded, size: 18),
+                label: Text('Unlock', style: GoYoType.strong.inheritsColour),
+              ),
+            ],
+          ),
+        ),
+      );
 
   /// Shown once per conversation so the promise is legible, and so the two
   /// people can compare codes if they want certainty rather than trust.
@@ -4361,6 +4436,10 @@ class _ChatScreenState extends State<_ChatScreen> {
   /// inferring encryption from a decrypt that happened to succeed.
   bool _encrypted = false;
 
+  /// The prompt was raised for this conversation and not answered. Distinct
+  /// from [_encrypted], which is about whether a key exists at all.
+  bool _locked = false;
+
   Future<void> _fetch() async {
     try {
       final res = await http.get(Uri.parse(
@@ -4378,21 +4457,32 @@ class _ChatScreenState extends State<_ChatScreen> {
         // with no explanation and no way forward.
         // Ask for the fingerprint only when there is actually something sealed
         // to open — an all-plaintext thread should not raise a prompt.
-        if (list.any((m) => m is Map && m['encrypted'] == true)) {
-          await ConnectCrypto.unlock(reason: 'Unlock your Connect messages');
-        }
+        // Gate the THREAD, not the sealed lines inside it.
+        //
+        // "Is this message encrypted?" was the wrong question to gate on.
+        // A message sent before this pair had a key is stored in the clear
+        // and comes back with `encrypted: false`, so a conversation can be
+        // entirely plaintext -- and then the prompt was never raised, and
+        // dismissing it appeared to do nothing because there was nothing to
+        // decrypt. What the gate protects is the CONVERSATION, whatever
+        // shape its lines happen to be stored in.
+        final locked = !await ConnectCrypto.unlock(
+            reason: 'Unlock your Connect messages');
         final decoded = <Map<String, dynamic>>[];
-        for (final raw in list) {
-          decoded.add(await _readable(Map<String, dynamic>.from(raw)));
+        if (!locked) {
+          for (final raw in list) {
+            decoded.add(await _readable(Map<String, dynamic>.from(raw)));
+          }
         }
         if (!mounted) return;
         setState(() {
           _messages
             ..clear()
             ..addAll(decoded);
+          _locked = locked;
           _loading = false;
         });
-        _scrollToEnd();
+        if (!locked) _scrollToEnd();
       }
     } catch (_) {
       if (mounted) setState(() => _loading = false);
@@ -5154,7 +5244,9 @@ class _ChatScreenState extends State<_ChatScreen> {
             child: _loading
                 ? Center(
                     child: CircularProgressIndicator(color: GoYo.accent))
-                : ListView.builder(
+                : _locked
+                    ? _lockedPanel()
+                    : ListView.builder(
                     controller: _scroll,
                     padding: const EdgeInsets.fromLTRB(16, 12, 16, 8),
                     itemCount: _messages.length,
@@ -5172,8 +5264,8 @@ class _ChatScreenState extends State<_ChatScreen> {
                     },
                   ),
           ),
-          if (_replyingTo != null) _replyBar(),
-          if (_recording)
+          if (!_locked && _replyingTo != null) _replyBar(),
+          if (!_locked && _recording)
             Container(
               width: double.infinity,
               color: GoYo.danger.withValues(alpha: 0.12),
@@ -5191,7 +5283,8 @@ class _ChatScreenState extends State<_ChatScreen> {
                 ],
               ),
             ),
-          SafeArea(
+          if (!_locked)
+            SafeArea(
             child: Container(
               padding: const EdgeInsets.fromLTRB(16, 8, 12, 12),
               color: GoYo.card,
