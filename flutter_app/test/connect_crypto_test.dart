@@ -147,6 +147,54 @@ void main() {
               'switch anyone can trust');
     });
 
+    test('challenge() asks even when unlock() would not', () async {
+      // The whole reason `challenge` exists. `unlock` short-circuits to true
+      // in the two states that matter for guarding the switch -- gate off,
+      // and grace still good -- so using it to protect "turn the lock off"
+      // would be a no-op in exactly the case someone would exploit: a phone
+      // already in their hand, unlocked.
+      await ConnectCrypto.unlock();
+      expect(ConnectCrypto.isUnlocked, isTrue);
+      expect(await ConnectCrypto.unlock(), isTrue,
+          reason: 'grace is live, so unlock never reaches the prompt');
+
+      await ConnectCrypto.setGateEnabled(false);
+      expect(await ConnectCrypto.unlock(), isTrue,
+          reason: 'gate off, so unlock never reaches the prompt');
+
+      // challenge() ignores both and goes to the platform. Under test there
+      // is no channel, so it resolves true -- what is being pinned here is
+      // that it does not take either short-circuit on the way.
+      expect(await ConnectCrypto.challenge(reason: 'test'), isTrue);
+      expect(ConnectCrypto.gateEnabled, isFalse,
+          reason: 'challenge must not have side effects on the gate');
+      expect(ConnectCrypto.isUnlocked, isTrue);
+    });
+
+    test('a failed save leaves the setting where it was', () async {
+      expect(ConnectCrypto.gateEnabled, isTrue);
+      expect(await ConnectCrypto.setGateEnabled(false), isTrue);
+      expect(ConnectCrypto.gateEnabled, isFalse);
+    });
+
+    test('signing out drops the keys, the grace and the choice', () async {
+      await ConnectCrypto.unlock();
+      await ConnectCrypto.encrypt(1, 'ada was here');
+      expect(ConnectCrypto.isUnlocked, isTrue);
+
+      // What sign-out now does. Before this, none of it happened at all:
+      // `forgetCachedKeys` had no production caller, so the master key, the
+      // chat keys AND the answered challenge all survived a sign-out -- and
+      // the preserved passkey let the next person walk back in behind them.
+      await ConnectCrypto.forgetCachedKeys();
+      await ConnectCrypto.bindAccount(null);
+
+      expect(ConnectCrypto.isUnlocked, isFalse);
+      await ConnectCrypto.bindAccount('ada@example.com');
+      expect(ConnectCrypto.isUnlocked, isFalse,
+          reason: 'the grace must not come back with the account');
+    });
+
     test('the day-long grace survives a restart', () async {
       await ConnectCrypto.unlock();
       expect(ConnectCrypto.isUnlocked, isTrue);

@@ -1,3 +1,4 @@
+import 'dart:async';
 import 'dart:convert';
 import 'dart:typed_data';
 
@@ -95,11 +96,36 @@ class ConnectCrypto {
   static bool _gateEnabled = true;
   static bool get gateEnabled => _gateEnabled;
 
+  /// Bumped whenever the gate opens or closes.
+  ///
+  /// Screens hold decrypted content, so they have to hear about the boundary
+  /// rather than find out on their next fetch. Without it, answering the
+  /// challenge left every chat preview still reading "Locked" until a
+  /// pull-to-refresh nobody would think to try, and switching the lock back
+  /// ON left the decrypted list sitting on screen -- a switch whose first act
+  /// is to change nothing visible.
+  static final ValueNotifier<int> lockState = ValueNotifier<int>(0);
+
+  /// Announce a change, but never inside the caller's stack.
+  ///
+  /// [isUnlocked] is read during `build` (an intro row asks it), and it calls
+  /// [lock] when the day runs out -- so notifying synchronously would be a
+  /// setState in the middle of a build. The microtask lands after the frame's
+  /// build phase instead.
+  static void _announce() =>
+      scheduleMicrotask(() => lockState.value = lockState.value + 1);
+
   static String get _gateKey => 'goyo_connect_gate_${_account ?? ""}';
   static String get _unlockedAtKey => 'goyo_unlocked_at_${_account ?? ""}';
 
   /// Turn the challenge on or off for this account.
-  static Future<void> setGateEnabled(bool on) async {
+  ///
+  /// Returns false if the choice could not be written down. It used to
+  /// swallow that in a bare `catch`, so a failed keystore write reported
+  /// success and the setting silently reverted on the next launch -- for a
+  /// security control, "I saved that" has to be true or said so.
+  static Future<bool> setGateEnabled(bool on) async {
+    final previous = _gateEnabled;
     _gateEnabled = on;
     try {
       await _store.write(key: _gateKey, value: on ? '1' : '0');
@@ -109,7 +135,42 @@ class ConnectCrypto {
         _unlockedAt = null;
         await _store.delete(key: _unlockedAtKey);
       }
-    } catch (_) {}
+      _announce();
+      return true;
+    } catch (_) {
+      _gateEnabled = previous;
+      return false;
+    }
+  }
+
+  /// Challenge the device holder RIGHT NOW, whatever the gate's state.
+  ///
+  /// [unlock] cannot be used to guard a change to the gate itself: it returns
+  /// true without asking when the gate is off, and again when the day's grace
+  /// is still good. Guarding the "Lock my messages" switch with it would be a
+  /// no-op in exactly the case that matters -- someone holding an already
+  /// unlocked phone, reaching for the switch that turns the lock off.
+  ///
+  /// Does not start or extend the grace period. This proves who is holding
+  /// the phone; it does not open the messages.
+  static Future<bool> challenge({required String reason}) async {
+    // Nothing to challenge with. The gate was never enforceable on this
+    // device, so refusing here would only trap someone in a setting they
+    // could not change -- same reasoning as `unlock`.
+    if (!await BiometricAvailability.isAvailable()) return true;
+    try {
+      return await LocalAuthentication().authenticate(
+        localizedReason: reason,
+        options: const AuthenticationOptions(
+          stickyAuth: true,
+          biometricOnly: false,
+        ),
+      );
+    } on PlatformException {
+      return false;
+    } on MissingPluginException {
+      return true; // no platform channel (tests, desktop)
+    }
   }
 
   /// Read the per-account choice and any unexpired grace back from disk.
@@ -178,6 +239,7 @@ class ConnectCrypto {
   /// again and another did not.
   static Future<void> _markUnlocked() async {
     _unlockedAt = DateTime.now();
+    _announce();
     try {
       await _store.write(
           key: _unlockedAtKey, value: _unlockedAt!.toIso8601String());
@@ -185,10 +247,23 @@ class ConnectCrypto {
   }
 
   /// Forget the verification and drop the keys from memory.
+  ///
+  /// [onLock] lets the voice-note cache clear itself here without this file
+  /// having to know about temp directories. Locking used to leave decrypted
+  /// `.m4a` copies on disk: the keys were gone, but the clips they had opened
+  /// were not.
+  static final List<void Function()> onLock = [];
+
   static void lock() {
     _unlockedAt = null;
     _master = null;
     _chatKeys.clear();
+    for (final f in onLock) {
+      try {
+        f();
+      } catch (_) {}
+    }
+    _announce();
   }
 
   // ── Account binding ───────────────────────────────────────────────────────
@@ -202,6 +277,12 @@ class ConnectCrypto {
     _master = null;
     _chatKeys.clear();
     _unlockedAt = null;
+    // Default to LOCKED for the window between here and the read below.
+    // `_gateEnabled` is static: without this, signing in as someone who
+    // locks their messages, on a phone where the previous person had the
+    // lock switched off, left `isUnlocked` answering true until storage came
+    // back — and a fast tap on Connect got in during that gap.
+    _gateEnabled = true;
     // The choice and any unexpired grace belong to the account and outlive
     // the process, so they are read back rather than defaulted.
     await _loadGateState();
@@ -317,8 +398,16 @@ class ConnectCrypto {
   ///
   /// Callers use it to decide whether to show the padlock, rather than
   /// inferring it from a decrypt that happened to work.
-  static Future<bool> ready(int matchId) async =>
-      await _chatKey(matchId) != null;
+  /// True when this conversation can be read and written.
+  ///
+  /// Returns false while the gate is shut rather than fetching the key, which
+  /// is what it used to do -- so opening a locked thread quietly refetched
+  /// and re-cached the very key [lock] had just evicted, and `lock`'s "drop
+  /// the keys" contract did not survive the next screen.
+  static Future<bool> ready(int matchId) async {
+    if (!isUnlocked) return false;
+    return await _chatKey(matchId) != null;
+  }
 
   // ── Sealing ───────────────────────────────────────────────────────────────
 
@@ -404,6 +493,7 @@ class ConnectCrypto {
   /// detects a conversation that has been re-keyed, not a server that is
   /// listening. The wording in the UI must not overstate it.
   static Future<String?> keyFingerprint(int matchId) async {
+    if (!isUnlocked) return null;
     final key = await _chatKey(matchId);
     if (key == null) return null;
     final digest = await Sha256().hash(key);

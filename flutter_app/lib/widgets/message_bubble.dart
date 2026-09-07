@@ -90,7 +90,19 @@ class _VoiceBubbleState extends State<VoiceBubble> {
 
     // Already fetched once this session: resume without going back to the
     // network, so a pause/play tap is instant.
+    //
+    // The gate is still checked. This shortcut used to skip it entirely, so
+    // the FIRST play asked for a fingerprint and every one after it did not
+    // -- including after the day's grace had run out and the keys had been
+    // dropped. A decrypted clip on disk is the same secret as the message.
     if (_file != null && await _file!.exists()) {
+      if (!ConnectCrypto.isUnlocked) {
+        if (!await ConnectCrypto.unlock(
+            reason: 'Unlock to play this note')) {
+          if (mounted) setState(() => _failed = true);
+          return;
+        }
+      }
       await VoicePlayer.play(widget.audioUrl, _file!);
       if (mounted) setState(() {});
       return;

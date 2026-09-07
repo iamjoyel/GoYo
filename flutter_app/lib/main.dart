@@ -16,6 +16,8 @@ import 'connect_page.dart';
 import 'models/itinerary_state.dart';
 import 'services/app_sync.dart';
 import 'services/connect_crypto.dart';
+import 'services/voice_note_service.dart';
+import 'services/connect_service.dart';
 import 'services/app_icon_service.dart';
 import 'services/auth_service.dart';
 import 'services/mesh_report_queue.dart';
@@ -72,6 +74,12 @@ void main() async {
     // until the app is backgrounded — doing it while running disables the
     // alias the task was launched from and Android closes the app.
     AppIconService.instance.start();
+    // Locking the Connect gate drops the keys; it has to drop what those keys
+    // already opened too, or decrypted `.m4a` copies sit in the cache with
+    // the lock shut. Registered here so connect_crypto need not know about
+    // temp directories.
+    ConnectCrypto.onLock
+        .add(() => unawaited(VoiceNoteService.clearPlaybackCache()));
     // Under "Use device setting", the phone changing its own theme has to
     // reach the controller; nothing else is listening for it.
     WidgetsBinding.instance.platformDispatcher.onPlatformBrightnessChanged =
@@ -171,8 +179,7 @@ class MainScreen extends StatefulWidget {
   State<MainScreen> createState() => _MainScreenState();
 }
 
-class _MainScreenState extends State<MainScreen>
-    with WidgetsBindingObserver {
+class _MainScreenState extends State<MainScreen> {
   int _selectedIndex = 0;
 
   /// Connect's slot in the tab stack. Named because two places open it and a
@@ -197,14 +204,12 @@ class _MainScreenState extends State<MainScreen>
   @override
   void initState() {
     super.initState();
-    WidgetsBinding.instance.addObserver(this);
     AuthSync.instance.addListener(_onAuthChanged);
     _checkAuth();
   }
 
   @override
   void dispose() {
-    WidgetsBinding.instance.removeObserver(this);
     AuthSync.instance.removeListener(_onAuthChanged);
     super.dispose();
   }
@@ -406,6 +411,21 @@ class _MainScreenState extends State<MainScreen>
     ItineraryGlobalState.instance.clear();
     ProgressSync.instance.clear();
     AuthService.instance.signOut();
+    // Drop the Connect keys and the answered challenge with the session.
+    //
+    // `forgetCachedKeys` had no production caller at all, so none of this was
+    // being cleared: the master key, the chat keys and the unlock timestamp
+    // all survived a sign-out. Since the passkey is deliberately preserved
+    // below, whoever was handed the signed-out phone could tap it, land back
+    // in the same account, and reach Connect with NO challenge -- `unlock`
+    // saw a grace period the previous person had earned. Binding to null
+    // afterwards stops the next sign-in short-circuiting on an unchanged
+    // account name.
+    unawaited(ConnectCrypto.forgetCachedKeys()
+        .then((_) => ConnectCrypto.bindAccount(null)));
+    // The websocket was authenticated as the person signing out and stayed
+    // open until somebody else signed in, still delivering their messages.
+    ConnectService.instance.disconnect();
     ProximityAlertService.instance.syncWithPlan();
     final navigator = Navigator.of(context, rootNavigator: true);
 

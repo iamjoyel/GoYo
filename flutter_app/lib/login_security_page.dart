@@ -4,6 +4,7 @@ import 'package:shared_preferences/shared_preferences.dart';
 import 'services/secure_http.dart' as http;  // pinned client (SSL pinning + sanitizers)
 import 'dart:convert';
 import 'api_config.dart';
+import 'services/connect_crypto.dart';
 import 'widgets/biometric_auth_sheet.dart';
 import 'services/settings_service.dart';
 import 'services/auth_service.dart';
@@ -527,6 +528,11 @@ class _LoginSecurityPageState extends State<LoginSecurityPage> {
         ItineraryGlobalState.instance.clear();
         ProgressSync.instance.clear();
         AuthService.instance.signOut();
+        // Deletion has to take the conversation keys too, or they outlive the
+        // account they belong to and sit in the keystore indefinitely.
+        await ConnectCrypto.forgetCachedKeys();
+        await ConnectCrypto.bindAccount(null);
+        if (!mounted) return;
         final navigator = Navigator.of(context, rootNavigator: true);
         // Unlike sign-out, deletion must take the passkey with it — and
         // prefs.clear() no longer reaches the token now that it lives in the

@@ -46,6 +46,32 @@ const List<String> kEthnicityOptions = [
 /// radius/age/gender filter engine) and Chats (matches + real-time chat).
 /// Matching is mutual-opt-in: a conversation only opens when both sides
 /// swiped right on each other.
+/// Whether a conversation is fully sealed — the claim the padlock makes.
+///
+/// Pure and top-level so it can be tested without a chat screen: the rule it
+/// encodes has been wrong twice in opposite directions, and both times the
+/// icon was the only place it lived.
+///
+/// It is NOT "does a key exist" — that was the first mistake, and it left a
+/// closed padlock over conversations stored entirely in the clear. It is also
+/// not "is every row flagged encrypted" — that was the second, because a
+/// voice note is posted with `text: ''` and `encrypted: false` (the AUDIO is
+/// sealed, not the row), so one voice note reported a fully sealed thread as
+/// partly readable.
+///
+/// A row only counts against the thread when it carries words that anyone
+/// could read: not deleted, not sealed, not a voice note, and not empty.
+bool threadIsSealed({required bool hasKey, required List<dynamic> messages}) {
+  if (!hasKey) return false;
+  return !messages.any((m) {
+    if (m is! Map) return false;
+    if (m['deleted'] == true) return false;
+    if (m['encrypted'] == true) return false;
+    if ((m['audio_url'] ?? '').toString().isNotEmpty) return false;
+    return (m['text'] ?? '').toString().isNotEmpty;
+  });
+}
+
 class ConnectPage extends StatefulWidget {
   /// Lets guests jump to trip planning (Connect itself needs an account).
   final VoidCallback? onOpenTrips;
@@ -70,6 +96,9 @@ class _ConnectPageState extends State<ConnectPage> {
     _init();
     AppRouting.openChatMatchId.addListener(_handleChatIntent);
     AppRouting.openChatsList.addListener(_handleChatsListIntent);
+    // Redraw when the gate opens or shuts. Answering the challenge at the
+    // door has to reach the list that is already built and showing "Locked".
+    ConnectCrypto.lockState.addListener(_onLockChanged);
     // The tab may already have an intent waiting: the notification is tapped
     // on Home, which switches to Connect, so by the time this runs the value
     // is set. Without this the very first redirect of a session is dropped.
@@ -124,8 +153,16 @@ class _ConnectPageState extends State<ConnectPage> {
   void dispose() {
     AppRouting.openChatMatchId.removeListener(_handleChatIntent);
     AppRouting.openChatsList.removeListener(_handleChatsListIntent);
+    ConnectCrypto.lockState.removeListener(_onLockChanged);
     _eventSub?.cancel();
     super.dispose();
+  }
+
+  /// The gate opened or shut: repaint, and refetch whatever holds content.
+  void _onLockChanged() {
+    if (!mounted) return;
+    setState(() {});
+    _chatsKey.currentState?.refresh();
   }
 
   Future<void> _init() async {
@@ -1024,6 +1061,44 @@ class _ProfileSetupFormState extends State<_ProfileSetupForm> {
             const EdgeInsets.symmetric(horizontal: 14, vertical: 12),
       );
 
+  /// Turning the lock OFF has to be proved; turning it on does not.
+  ///
+  /// The switch used to flip on tap and persist immediately, which made the
+  /// whole gate decorative: anyone holding an unlocked phone could reach the
+  /// traveller card and switch the lock off in one tap, then read everything
+  /// it was protecting. Off is the direction that removes protection, so off
+  /// is the direction that needs proof.
+  ///
+  /// [ConnectCrypto.unlock] cannot do this -- it returns true without asking
+  /// whenever the gate is already off or the day's grace is live, which is
+  /// precisely this situation. [ConnectCrypto.challenge] always asks.
+  ///
+  /// The state is NOT flipped optimistically: a dismissed prompt has to leave
+  /// the switch exactly where it was, the same rule `_enablePasskey` follows.
+  Future<void> _setLockMessages(bool on) async {
+    final messenger = ScaffoldMessenger.of(context);
+
+    if (!on) {
+      final proved = await ConnectCrypto.challenge(
+          reason: 'Confirm it is you to turn off the message lock');
+      if (!mounted) return;
+      if (!proved) {
+        messenger.showSnackBar(const SnackBar(
+            content: Text('Not changed — the lock stays on.')));
+        return;
+      }
+    }
+
+    final saved = await ConnectCrypto.setGateEnabled(on);
+    if (!mounted) return;
+    if (!saved) {
+      messenger.showSnackBar(const SnackBar(
+          content: Text("Couldn't save that. The lock is unchanged.")));
+      return;
+    }
+    setState(() => _lockMessages = on);
+  }
+
   Widget _label(String text) => Padding(
         padding: const EdgeInsets.only(bottom: 6, top: 14),
         child: Text(text,
@@ -1183,10 +1258,7 @@ class _ProfileSetupFormState extends State<_ProfileSetupForm> {
             ),
             Switch(
               value: _lockMessages,
-              onChanged: (v) async {
-                setState(() => _lockMessages = v);
-                await ConnectCrypto.setGateEnabled(v);
-              },
+              onChanged: _setLockMessages,
               activeTrackColor: GoYo.accent,
               activeThumbColor: GoYo.onCta,
             ),
@@ -3813,8 +3885,14 @@ class _ChatsViewState extends State<_ChatsView> {
                   color: GoYo.bg,
                   borderRadius: BorderRadius.circular(GoYoRadius.control),
                 ),
+                // An intro IS a message someone sent you, so it sits behind
+                // the same gate. `refresh()` only ever masked `last_message`,
+                // which left the Chats tab showing every preview as "Locked"
+                // with a stranger's full intro legible directly above them.
                 child: Text(
-                  intro['text'] ?? '',
+                  ConnectCrypto.isUnlocked
+                      ? (intro['text'] ?? '')
+                      : 'Locked \u2014 verify it is you to read this',
                   style: GoYoType.body.copyWith(height: 1.4),
                 ),
               ),
@@ -3907,7 +3985,9 @@ class _ChatsViewState extends State<_ChatsView> {
                       style: GoYoType.strongSmall),
                   const SizedBox(height: 2),
                   Text(
-                    intro['text'] ?? '',
+                    ConnectCrypto.isUnlocked
+                        ? (intro['text'] ?? '')
+                        : 'Locked',
                     maxLines: 1,
                     overflow: TextOverflow.ellipsis,
                     style: GoYoType.caption,
@@ -4326,6 +4406,10 @@ class _ChatScreenState extends State<_ChatScreen> {
     // checked whether the message was already there, so one that the fetch
     // had also returned -- or one of your own, echoed back over the socket --
     // appeared twice with the same text.
+    // An open thread has to follow the gate too: sitting in a conversation
+    // across the 24h boundary used to leave it decrypted and the composer
+    // live, with no lock anywhere on screen.
+    ConnectCrypto.lockState.addListener(_onLockChanged);
     _sub = ConnectService.instance.events.listen((event) async {
       if (event['type'] != 'message' ||
           event['match_id'] != widget.matchId ||
@@ -4335,20 +4419,57 @@ class _ChatScreenState extends State<_ChatScreen> {
       final raw = Map<String, dynamic>.from(event['message']);
       if (!ConnectCrypto.isUnlocked) {
         // Say the thread has moved on; do not say what was said.
-        setState(() => _locked = true);
+        setState(() {
+          _locked = true;
+          _messages.clear();
+        });
         return;
       }
-      final ready = await _readable(raw);
-      if (!mounted) return;
-      final id = ready['id'];
-      if (id != null && _messages.any((m) => m['id'] == id)) return;
-      setState(() => _messages.add(ready));
-      _scrollToEnd();
+      try {
+        final ready = await _readable(raw);
+        if (!mounted) return;
+        final id = ready['id'];
+        if (id != null && _messages.any((m) => m['id'] == id)) return;
+        setState(() {
+          // The gate can only have opened since the check above, so a panel
+          // still showing here would strand the thread: `_locked` was set by
+          // this listener and only `_fetch` ever cleared it.
+          _locked = false;
+          _messages.add(ready);
+        });
+        _scrollToEnd();
+      } on ConnectLockedException {
+        // The window can expire between the check above and the decrypt.
+        // Without this the throw escapes an async listener body into the
+        // zone as an unhandled error rather than reaching the subscription.
+        if (mounted) {
+          setState(() {
+            _locked = true;
+            _messages.clear();
+          });
+        }
+      } catch (_) {
+        // A single undisplayable message must not take the stream down.
+      }
     });
+  }
+
+  /// The gate moved under an open conversation.
+  void _onLockChanged() {
+    if (!mounted) return;
+    if (!ConnectCrypto.isUnlocked) {
+      setState(() {
+        _messages.clear();
+        _locked = true;
+      });
+    } else if (_locked) {
+      _fetch();
+    }
   }
 
   @override
   void dispose() {
+    ConnectCrypto.lockState.removeListener(_onLockChanged);
     _sub?.cancel();
     _recordTimer?.cancel();
     _input.dispose();
@@ -4384,6 +4505,18 @@ class _ChatScreenState extends State<_ChatScreen> {
       }
       if (q['voice'] == true) q['text'] = 'Voice note';
       out['reply_to'] = q;
+    }
+
+    // The gate check sits ABOVE the plaintext early-return on purpose.
+    // Below it, a message stored in the clear (sent before this pair had a
+    // key) walked straight out of this function whatever the gate said --
+    // harmless only because today's two callers pre-check, and a trap for
+    // the third one somebody adds later.
+    if (!ConnectCrypto.isUnlocked) {
+      out['text'] = 'Locked \u2014 verify it is you to read this';
+      out['undecryptable'] = false;
+      out['encrypted'] = false;
+      return out;
     }
 
     if (m['encrypted'] != true) return out;
@@ -4473,10 +4606,7 @@ class _ChatScreenState extends State<_ChatScreen> {
       context: context,
       builder: (ctx) => AlertDialog(
         backgroundColor: GoYo.card,
-        title: Text(
-            code == null
-                ? 'Not encrypted yet'
-                : (_encrypted ? 'Encrypted' : 'Partly encrypted'),
+        title: Text(code == null ? 'Not encrypted yet' : 'Encrypted',
             style: TextStyle(color: GoYo.ink)),
         content: Column(
           mainAxisSize: MainAxisSize.min,
@@ -4496,17 +4626,6 @@ class _ChatScreenState extends State<_ChatScreen> {
                       'the conversation was re-keyed.',
               style: GoYoType.subtle,
             ),
-            // Saying "encrypted" over a thread that starts in the clear
-            // would be the padlock's old lie in words.
-            if (code != null && !_encrypted) ...[
-              const SizedBox(height: 10),
-              Text(
-                'Some earlier messages here were sent before this chat had a '
-                'key, so they are stored in readable form and stay that way. '
-                'Everything from the key onwards is sealed.',
-                style: GoYoType.subtle.copyWith(color: GoYo.brassInk),
-              ),
-            ],
             if (code != null) ...[
               const SizedBox(height: 14),
               SelectableText(
@@ -4545,10 +4664,14 @@ class _ChatScreenState extends State<_ChatScreen> {
         // are stored in the clear, so the icon sat closed over conversations
         // that were entirely plaintext. One readable line means the thread is
         // not sealed, and the icon should say so.
+        //
+        // A voice note is the trap here. It is posted with `text: ''` and
+        // `encrypted: false` (see the upload in `_stopAndUpload`) because the
+        // AUDIO is sealed, not the row -- so counting the row as a plaintext
+        // message made one voice note report a fully sealed thread as partly
+        // in the clear. A row carrying no words cannot be a readable message.
         final hasKey = await ConnectCrypto.ready(widget.matchId);
-        final anyClear = list.any((m) =>
-            m is Map && m['deleted'] != true && m['encrypted'] != true);
-        final sealed = hasKey && !anyClear;
+        final sealed = threadIsSealed(hasKey: hasKey, messages: list);
         if (mounted && sealed != _encrypted) {
           setState(() => _encrypted = sealed);
         }
@@ -4581,7 +4704,22 @@ class _ChatScreenState extends State<_ChatScreen> {
           _loading = false;
         });
         if (!locked) _scrollToEnd();
+      } else if (mounted) {
+        // Anything but 200 used to skip the whole block, `_loading = false`
+        // included, so the thread showed a spinner that never stopped.
+        setState(() => _loading = false);
       }
+    } on ConnectLockedException {
+      // The one exception whose entire purpose is "do not show this" was
+      // being caught by the bare handler below and turned into "keep showing
+      // it": `_messages` kept the previous decrypted contents and `_locked`
+      // kept its old value, so the thread rendered in full.
+      if (!mounted) return;
+      setState(() {
+        _messages.clear();
+        _locked = true;
+        _loading = false;
+      });
     } catch (_) {
       if (mounted) setState(() => _loading = false);
     }
@@ -4775,6 +4913,18 @@ class _ChatScreenState extends State<_ChatScreen> {
       }
       sealed = await ConnectCrypto.encrypt(widget.matchId, updated);
     } on ConnectLockedException {
+      return;
+    }
+
+    // Sending falls back to plaintext when no key is available, by design --
+    // a first message should not be dropped because the key has not arrived.
+    // An EDIT is different: the message is already sealed on the server, and
+    // saving it in the clear would silently downgrade existing ciphertext,
+    // which no amount of "the network was flaky" justifies.
+    if (sealed == null && m['encrypted'] == true) {
+      if (!mounted) return;
+      ScaffoldMessenger.of(context).showSnackBar(const SnackBar(
+          content: Text("Not saved — couldn't re-encrypt. Try again.")));
       return;
     }
 
