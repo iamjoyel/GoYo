@@ -174,6 +174,10 @@ class MainScreen extends StatefulWidget {
 class _MainScreenState extends State<MainScreen>
     with WidgetsBindingObserver {
   int _selectedIndex = 0;
+
+  /// Connect's slot in the tab stack. Named because two places open it and a
+  /// bare 2 in both is how they drift apart.
+  static const int _connectTab = 2;
   bool _isAuthenticated = false;
   bool _isLoadingAuth = true;
   // Logged-in profile photo shown as the Profile tab icon in the nav bar
@@ -205,24 +209,18 @@ class _MainScreenState extends State<MainScreen>
     super.dispose();
   }
 
-  /// Drop the Connect unlock the moment the app leaves the foreground, so
-  /// opening it always challenges again.
+  /// Raise the Connect challenge, if it is due, when that tab is opened.
   ///
-  /// The unlock window slides on every use, so anyone who opened Connect
-  /// once an hour was never asked a second time -- which is why it felt like
-  /// it lasted a day. The window is the wrong instrument for this: what the
-  /// gate is actually protecting against is someone picking the phone up,
-  /// and that boundary is the app being reopened, not a clock.
+  /// It belongs on this door and nowhere else. The page's own `initState`
+  /// was the wrong place because the tabs live in an `IndexedStack` and are
+  /// all built at app start, so the prompt met people on the Home screen
+  /// before they had asked for anything.
   ///
-  /// `paused` rather than `inactive`: inactive also fires for a notification
-  /// shade pull or an incoming call overlay, and locking on those would put
-  /// a prompt in front of someone who never left.
-  @override
-  void didChangeAppLifecycleState(AppLifecycleState state) {
-    if (state == AppLifecycleState.paused ||
-        state == AppLifecycleState.detached) {
-      ConnectCrypto.lock();
-    }
+  /// A no-op when the day-long grace is still good, or when the traveller
+  /// has switched the challenge off.
+  void _challengeForConnect() {
+    unawaited(
+        ConnectCrypto.unlock(reason: 'Unlock your Connect messages'));
   }
 
   /// The signed-in account changed somewhere in the app.
@@ -314,6 +312,7 @@ class _MainScreenState extends State<MainScreen>
               _showItinerary = false;
               _selectedIndex = i;
             });
+            if (i == _connectTab) _challengeForConnect();
           },
         ),
       ),
@@ -370,7 +369,10 @@ class _MainScreenState extends State<MainScreen>
           // Tapping a chat notification has to leave the Home tab; the
           // destination it wants is published via AppRouting and picked up by
           // whichever page owns it.
-          onOpenConnect: () => setState(() => _selectedIndex = 2),
+          onOpenConnect: () {
+            setState(() => _selectedIndex = _connectTab);
+            _challengeForConnect();
+          },
           onOpenProfile: () => setState(() => _selectedIndex = 3),
         ),
         // Non-const so theme toggles rebuild the tab with the new palette.

@@ -26,6 +26,9 @@ void main() {
     });
     ConnectCrypto.lock();
     await ConnectCrypto.bindAccount(account);
+    // The gate flag is a static, so without this it leaks from whichever
+    // test ran last and the failures land in the wrong place.
+    await ConnectCrypto.setGateEnabled(true);
     await ConnectCrypto.unlock();
   }
 
@@ -119,6 +122,41 @@ void main() {
       ConnectCrypto.lock();
       expect(() => ConnectCrypto.decryptBytes(1, sealed!),
           throwsA(isA<ConnectLockedException>()));
+    });
+
+    test('switched off, there is nothing to answer', () async {
+      final sealed = await ConnectCrypto.encrypt(1, 'no prompt for this');
+      ConnectCrypto.lock();
+      expect(ConnectCrypto.isUnlocked, isFalse);
+
+      await ConnectCrypto.setGateEnabled(false);
+      // Off is not "unencrypted". The message is still sealed on the wire --
+      // what is gone is the challenge, and conflating the two would make this
+      // switch a data-safety change rather than a convenience one.
+      expect(ConnectCrypto.isUnlocked, isTrue);
+      expect(await ConnectCrypto.decrypt(1, sealed!), 'no prompt for this');
+      expect(sealed, isNot(contains('no prompt')));
+    });
+
+    test('switching it back on does not inherit the old grace', () async {
+      await ConnectCrypto.setGateEnabled(false);
+      expect(ConnectCrypto.isUnlocked, isTrue);
+      await ConnectCrypto.setGateEnabled(true);
+      expect(ConnectCrypto.isUnlocked, isFalse,
+          reason: 'a switch whose first act is to change nothing is not a '
+              'switch anyone can trust');
+    });
+
+    test('the day-long grace survives a restart', () async {
+      await ConnectCrypto.unlock();
+      expect(ConnectCrypto.isUnlocked, isTrue);
+      // What a cold start does: the statics are gone and the account is bound
+      // again, so the answer has to come back from storage rather than from
+      // memory. A grace that cannot do that is a session, not a day, and
+      // "don't ask again for 24 hours" would be false on every relaunch.
+      await ConnectCrypto.bindAccount('someone.else@example.com');
+      await ConnectCrypto.bindAccount('ada@example.com');
+      expect(ConnectCrypto.isUnlocked, isTrue);
     });
   });
 

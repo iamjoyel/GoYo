@@ -155,13 +155,14 @@ class _ConnectPageState extends State<ConnectPage> {
   /// restores it after a reinstall — so doing it here, once, is what makes a
   /// returning traveller's history readable again.
   Future<void> _ensureKeys() async {
+    // No challenge here. This runs from the page's own load, which happens at
+    // app start because the tabs are an IndexedStack -- raising it here put
+    // the prompt in front of people who were still on Home. Opening the
+    // Connect tab is what asks now (see `_challengeForConnect` in main).
+    //
+    // Warming the master key is not a read of anyone's messages: it fetches
+    // and caches the key, and `decryptBytes` still refuses while locked.
     try {
-      // Answering the prompt is the point of raising it; the result used to
-      // be discarded here, so a dismissed prompt still warmed the keys.
-      if (!await ConnectCrypto.unlock(
-          reason: 'Unlock your Connect messages')) {
-        return;
-      }
       await ConnectCrypto.warmUp();
     } catch (_) {}
   }
@@ -551,6 +552,9 @@ class _ProfileSetupFormState extends State<_ProfileSetupForm> {
   String _locationName = '';
   bool _locating = false;
   bool _discoverable = true;
+  /// Mirrors [ConnectCrypto.gateEnabled]; read once so the switch can be
+  /// drawn without waiting on storage.
+  bool _lockMessages = ConnectCrypto.gateEnabled;
   bool _saving = false;
   bool _uploadingMain = false;
   Map<String, dynamic>? _saved;
@@ -644,6 +648,7 @@ class _ProfileSetupFormState extends State<_ProfileSetupForm> {
     _work = TextEditingController(text: e?['work'] ?? '');
     _ethnicity = TextEditingController(text: e?['ethnicity'] ?? '');
     _languageInput = TextEditingController();
+    _lockMessages = ConnectCrypto.gateEnabled;
 
     _fetchLatest();
 
@@ -1132,6 +1137,48 @@ class _ProfileSetupFormState extends State<_ProfileSetupForm> {
             Switch(
               value: _discoverable,
               onChanged: (v) => setState(() => _discoverable = v),
+              activeTrackColor: GoYo.accent,
+              activeThumbColor: GoYo.onCta,
+            ),
+          ],
+        ),
+        const SizedBox(height: 4),
+        // Turning the challenge off is a legitimate choice, so it is stated
+        // plainly rather than buried: plenty of people already unlock the
+        // phone itself with a fingerprint and do not want a second one in
+        // front of their messages. The subtitle says what does NOT change,
+        // because "off" must not read as "unencrypted".
+        Row(
+          crossAxisAlignment: CrossAxisAlignment.start,
+          children: [
+            Padding(
+              padding: const EdgeInsets.only(top: 2),
+              child: Icon(Icons.lock_rounded, size: 17, color: GoYo.accent),
+            ),
+            const SizedBox(width: 8),
+            Expanded(
+              child: Column(
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [
+                  Text('Lock my messages',
+                      style: GoYoType.strongSmall.inheritsColour),
+                  const SizedBox(height: 2),
+                  Text(
+                    _lockMessages
+                        ? 'Asked once a day when you open Connect.'
+                        : 'Off. Messages stay encrypted either way — this '
+                            'only turns off the check.',
+                    style: GoYoType.caption,
+                  ),
+                ],
+              ),
+            ),
+            Switch(
+              value: _lockMessages,
+              onChanged: (v) async {
+                setState(() => _lockMessages = v);
+                await ConnectCrypto.setGateEnabled(v);
+              },
               activeTrackColor: GoYo.accent,
               activeThumbColor: GoYo.onCta,
             ),
@@ -3641,13 +3688,10 @@ class _ChatsViewState extends State<_ChatsView> {
         final matchList = (body['matches'] as List)
             .map((e) => Map<String, dynamic>.from(e))
             .toList();
-        // Same reasoning as the thread itself: gate on a conversation
-        // EXISTING, not on its preview happening to be sealed. A plaintext
-        // preview is still the last thing somebody said.
-        final anyMessages = matchList.any((m) => m['last_message'] is Map);
-        final unlocked = !anyMessages ||
-            await ConnectCrypto.unlock(
-                reason: 'Unlock your Connect messages');
+        // Reads the gate, does not raise it. The challenge is asked once,
+        // when the Connect tab is opened; a list refresh that re-asked would
+        // put a prompt in front of every pull-to-refresh.
+        final unlocked = ConnectCrypto.isUnlocked;
         for (final m in matchList) {
           final last = m['last_message'];
           if (last is! Map) continue;
@@ -4367,7 +4411,7 @@ class _ChatScreenState extends State<_ChatScreen> {
               ),
               const SizedBox(height: 20),
               FilledButton.icon(
-                onPressed: _fetch,
+                onPressed: _unlockAndReload,
                 style: FilledButton.styleFrom(
                   backgroundColor: GoYo.ctaFill,
                   foregroundColor: GoYo.onCta,
@@ -4385,6 +4429,14 @@ class _ChatScreenState extends State<_ChatScreen> {
         ),
       );
 
+  /// Ask again, because the traveller asked us to.
+  Future<void> _unlockAndReload() async {
+    if (await ConnectCrypto.unlock(
+        reason: 'Unlock your Connect messages')) {
+      await _fetch();
+    }
+  }
+
   /// Shown once per conversation so the promise is legible, and so the two
   /// people can compare codes if they want certainty rather than trust.
   Future<void> _showEncryptionInfo() async {
@@ -4395,7 +4447,10 @@ class _ChatScreenState extends State<_ChatScreen> {
       context: context,
       builder: (ctx) => AlertDialog(
         backgroundColor: GoYo.card,
-        title: Text(code == null ? 'Not encrypted yet' : 'Encrypted',
+        title: Text(
+            code == null
+                ? 'Not encrypted yet'
+                : (_encrypted ? 'Encrypted' : 'Partly encrypted'),
             style: TextStyle(color: GoYo.ink)),
         content: Column(
           mainAxisSize: MainAxisSize.min,
@@ -4415,6 +4470,17 @@ class _ChatScreenState extends State<_ChatScreen> {
                       'the conversation was re-keyed.',
               style: GoYoType.subtle,
             ),
+            // Saying "encrypted" over a thread that starts in the clear
+            // would be the padlock's old lie in words.
+            if (code != null && !_encrypted) ...[
+              const SizedBox(height: 10),
+              Text(
+                'Some earlier messages here were sent before this chat had a '
+                'key, so they are stored in readable form and stay that way. '
+                'Everything from the key onwards is sealed.',
+                style: GoYoType.subtle.copyWith(color: GoYo.brassInk),
+              ),
+            ],
             if (code != null) ...[
               const SizedBox(height: 14),
               SelectableText(
@@ -4432,8 +4498,8 @@ class _ChatScreenState extends State<_ChatScreen> {
     );
   }
 
-  /// Whether this conversation has a key — drives the padlock, rather than
-  /// inferring encryption from a decrypt that happened to succeed.
+  /// Whether every message in this conversation is sealed — which is what
+  /// the padlock claims, and therefore what it must be computed from.
   bool _encrypted = false;
 
   /// The prompt was raised for this conversation and not answered. Distinct
@@ -4447,9 +4513,18 @@ class _ChatScreenState extends State<_ChatScreen> {
       if (res.statusCode == 200 && mounted) {
         final body = jsonDecode(res.body);
         final list = body['messages'] as List;
-        final ready = await ConnectCrypto.ready(widget.matchId);
-        if (mounted && ready != _encrypted) {
-          setState(() => _encrypted = ready);
+        // The padlock says the MESSAGES are sealed. `ready()` only says a
+        // key EXISTS for this pair, which is a different claim -- and the gap
+        // between them is where a real bug hid: messages sent before the key
+        // are stored in the clear, so the icon sat closed over conversations
+        // that were entirely plaintext. One readable line means the thread is
+        // not sealed, and the icon should say so.
+        final hasKey = await ConnectCrypto.ready(widget.matchId);
+        final anyClear = list.any((m) =>
+            m is Map && m['deleted'] != true && m['encrypted'] != true);
+        final sealed = hasKey && !anyClear;
+        if (mounted && sealed != _encrypted) {
+          setState(() => _encrypted = sealed);
         }
         // If the keystore has lost this account's identity, every sealed
         // message in the list is unopenable. Detect it once here so the screen
@@ -4457,17 +4532,14 @@ class _ChatScreenState extends State<_ChatScreen> {
         // with no explanation and no way forward.
         // Ask for the fingerprint only when there is actually something sealed
         // to open — an all-plaintext thread should not raise a prompt.
-        // Gate the THREAD, not the sealed lines inside it.
+        // Gate the THREAD, not the sealed lines inside it: a message sent
+        // before this pair had a key is stored in the clear, so asking "is
+        // this line encrypted?" left whole plaintext conversations open.
         //
-        // "Is this message encrypted?" was the wrong question to gate on.
-        // A message sent before this pair had a key is stored in the clear
-        // and comes back with `encrypted: false`, so a conversation can be
-        // entirely plaintext -- and then the prompt was never raised, and
-        // dismissing it appeared to do nothing because there was nothing to
-        // decrypt. What the gate protects is the CONVERSATION, whatever
-        // shape its lines happen to be stored in.
-        final locked = !await ConnectCrypto.unlock(
-            reason: 'Unlock your Connect messages');
+        // Reads the gate rather than raising it -- the challenge is asked on
+        // the way into Connect. The locked panel's button asks again, because
+        // that one is the traveller choosing to.
+        final locked = !ConnectCrypto.isUnlocked;
         final decoded = <Map<String, dynamic>>[];
         if (!locked) {
           for (final raw in list) {

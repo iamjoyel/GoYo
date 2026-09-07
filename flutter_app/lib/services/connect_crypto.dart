@@ -71,22 +71,61 @@ class ConnectCrypto {
 
   // ── Biometric gate ────────────────────────────────────────────────────────
 
-  /// How long one check is good for WITHIN a single foreground session.
+  /// How long one answered challenge is good for: a day, from the moment it
+  /// was answered.
   ///
-  /// An hour, not five minutes: a prompt between one message and the next
-  /// buys nothing, because whoever is holding the phone has already answered
-  /// it once in this sitting.
+  /// Fixed, not sliding. The old hour slid forward on every use, so anyone
+  /// who opened Connect once an hour was never asked again and the grace had
+  /// no end -- and an hour that never expires is a worse promise than a day
+  /// that does, because nobody can predict the first one.
   ///
-  /// It is no longer what decides whether you are asked on the way in. The
-  /// window slides on every use, so anyone who opened Connect once an hour
-  /// was never challenged again -- "it lasts a day" was the accurate
-  /// description of that. [lock] is now called when the app leaves the
-  /// foreground, so opening the app always challenges, and this only governs
-  /// how often you are asked while you are already in there.
-  static const _unlockWindow = Duration(hours: 1);
+  /// Persisted, because a grace period that forgets itself when the app
+  /// closes is not a day, it is a session. [_unlockedAtKey] holds the
+  /// timestamp; it is per-account and cleared on sign-out.
+  static const _unlockWindow = Duration(hours: 24);
   static DateTime? _unlockedAt;
 
+  /// Whether the challenge is raised at all.
+  ///
+  /// A real choice, not a hidden one: someone who already unlocks their phone
+  /// with a fingerprint may reasonably not want a second one in front of
+  /// their messages, and making them answer it anyway just teaches them to
+  /// dismiss prompts. Off means [isUnlocked] is always true -- the messages
+  /// stay encrypted at rest either way, this only governs the challenge.
+  static bool _gateEnabled = true;
+  static bool get gateEnabled => _gateEnabled;
+
+  static String get _gateKey => 'goyo_connect_gate_${_account ?? ""}';
+  static String get _unlockedAtKey => 'goyo_unlocked_at_${_account ?? ""}';
+
+  /// Turn the challenge on or off for this account.
+  static Future<void> setGateEnabled(bool on) async {
+    _gateEnabled = on;
+    try {
+      await _store.write(key: _gateKey, value: on ? '1' : '0');
+      // Turning it back ON must not inherit a grace period earned before it
+      // was switched off, or the first thing the new setting does is nothing.
+      if (on) {
+        _unlockedAt = null;
+        await _store.delete(key: _unlockedAtKey);
+      }
+    } catch (_) {}
+  }
+
+  /// Read the per-account choice and any unexpired grace back from disk.
+  static Future<void> _loadGateState() async {
+    try {
+      _gateEnabled = (await _store.read(key: _gateKey)) != '0';
+      final raw = await _store.read(key: _unlockedAtKey);
+      _unlockedAt = raw == null ? null : DateTime.tryParse(raw);
+    } catch (_) {
+      _gateEnabled = true;
+      _unlockedAt = null;
+    }
+  }
+
   static bool get isUnlocked {
+    if (!_gateEnabled) return true;
     final at = _unlockedAt;
     if (at == null) return false;
     if (DateTime.now().difference(at) > _unlockWindow) {
@@ -101,12 +140,14 @@ class ConnectCrypto {
   /// On a device with no screen lock there is nothing to challenge with, so
   /// this allows the work rather than making Connect unusable.
   static Future<bool> unlock({String reason = 'Unlock your messages'}) async {
-    if (isUnlocked) {
-      _unlockedAt = DateTime.now(); // sliding window while in use
-      return true;
-    }
+    // Switched off: there is nothing to answer.
+    if (!_gateEnabled) return true;
+    // Deliberately does NOT push the timestamp forward. The day runs from
+    // the challenge that was answered, not from the last time the app
+    // happened to look.
+    if (isUnlocked) return true;
     if (!await BiometricAvailability.isAvailable()) {
-      _unlockedAt = DateTime.now();
+      await _markUnlocked();
       return true;
     }
     bool ok;
@@ -125,8 +166,22 @@ class ConnectCrypto {
     } on MissingPluginException {
       ok = true; // no platform channel (tests, desktop)
     }
-    if (ok) _unlockedAt = DateTime.now();
+    if (ok) await _markUnlocked();
     return ok;
+  }
+
+  /// Record the answer, in memory and on disk.
+  ///
+  /// Both success paths go through here. The no-screen-lock path used to set
+  /// only the field, so on those devices the day was really a session -- a
+  /// difference nobody would notice until they wondered why one phone asked
+  /// again and another did not.
+  static Future<void> _markUnlocked() async {
+    _unlockedAt = DateTime.now();
+    try {
+      await _store.write(
+          key: _unlockedAtKey, value: _unlockedAt!.toIso8601String());
+    } catch (_) {}
   }
 
   /// Forget the verification and drop the keys from memory.
@@ -147,6 +202,9 @@ class ConnectCrypto {
     _master = null;
     _chatKeys.clear();
     _unlockedAt = null;
+    // The choice and any unexpired grace belong to the account and outlive
+    // the process, so they are read back rather than defaulted.
+    await _loadGateState();
   }
 
   /// Wipe this device's cached keys. Nothing is lost — they come back from the
@@ -155,6 +213,7 @@ class ConnectCrypto {
     final keys = List<int>.from(_chatKeys.keys);
     lock();
     try {
+      await _store.delete(key: _unlockedAtKey);
       await _store.delete(key: _masterCacheKey);
       for (final id in keys) {
         await _store.delete(key: _chatCacheKey(id));
