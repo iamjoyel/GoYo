@@ -46,32 +46,6 @@ const List<String> kEthnicityOptions = [
 /// radius/age/gender filter engine) and Chats (matches + real-time chat).
 /// Matching is mutual-opt-in: a conversation only opens when both sides
 /// swiped right on each other.
-/// Whether a conversation is fully sealed — the claim the padlock makes.
-///
-/// Pure and top-level so it can be tested without a chat screen: the rule it
-/// encodes has been wrong twice in opposite directions, and both times the
-/// icon was the only place it lived.
-///
-/// It is NOT "does a key exist" — that was the first mistake, and it left a
-/// closed padlock over conversations stored entirely in the clear. It is also
-/// not "is every row flagged encrypted" — that was the second, because a
-/// voice note is posted with `text: ''` and `encrypted: false` (the AUDIO is
-/// sealed, not the row), so one voice note reported a fully sealed thread as
-/// partly readable.
-///
-/// A row only counts against the thread when it carries words that anyone
-/// could read: not deleted, not sealed, not a voice note, and not empty.
-bool threadIsSealed({required bool hasKey, required List<dynamic> messages}) {
-  if (!hasKey) return false;
-  return !messages.any((m) {
-    if (m is! Map) return false;
-    if (m['deleted'] == true) return false;
-    if (m['encrypted'] == true) return false;
-    if ((m['audio_url'] ?? '').toString().isNotEmpty) return false;
-    return (m['text'] ?? '').toString().isNotEmpty;
-  });
-}
-
 class ConnectPage extends StatefulWidget {
   /// Lets guests jump to trip planning (Connect itself needs an account).
   final VoidCallback? onOpenTrips;
@@ -4599,6 +4573,10 @@ class _ChatScreenState extends State<_ChatScreen> {
   /// Shown once per conversation so the promise is legible, and so the two
   /// people can compare codes if they want certainty rather than trust.
   Future<void> _showEncryptionInfo() async {
+    // `keyFingerprint` withholds the code while the gate is shut, so
+    // without this a locked chat would be announced as "Not encrypted yet" --
+    // a claim about the conversation made from a fact about the lock.
+    final locked = !ConnectCrypto.isUnlocked;
     final code = await ConnectCrypto.keyFingerprint(widget.matchId);
     if (!mounted) return;
 
@@ -4606,14 +4584,19 @@ class _ChatScreenState extends State<_ChatScreen> {
       context: context,
       builder: (ctx) => AlertDialog(
         backgroundColor: GoYo.card,
-        title: Text(code == null ? 'Not encrypted yet' : 'Encrypted',
+        title: Text(
+            locked
+                ? 'Locked'
+                : (code == null ? 'Not encrypted yet' : 'Encrypted'),
             style: TextStyle(color: GoYo.ink)),
         content: Column(
           mainAxisSize: MainAxisSize.min,
           crossAxisAlignment: CrossAxisAlignment.start,
           children: [
             Text(
-              code == null
+              locked
+                  ? 'Unlock this conversation to see its encryption details.'
+                  : code == null
                   ? 'This chat is still setting up its key, so messages are '
                       'stored in readable form for now. Reopen the chat in a '
                       'moment.'
@@ -4665,15 +4648,22 @@ class _ChatScreenState extends State<_ChatScreen> {
         // that were entirely plaintext. One readable line means the thread is
         // not sealed, and the icon should say so.
         //
-        // A voice note is the trap here. It is posted with `text: ''` and
-        // `encrypted: false` (see the upload in `_stopAndUpload`) because the
-        // AUDIO is sealed, not the row -- so counting the row as a plaintext
-        // message made one voice note report a fully sealed thread as partly
-        // in the clear. A row carrying no words cannot be a readable message.
+        // The padlock closes on the KEY, not on a survey of the rows.
+        //
+        // The rule went through three shapes to get here. "A key exists" drew
+        // a closed padlock over threads stored in the clear. "Every row is
+        // flagged encrypted" then counted a voice note as plaintext -- the
+        // audio is sealed, the row is not -- and reported sealed threads as
+        // partly readable. The honest middle only held while the dialog said
+        // so too, and Joyel asked for the dialog to read Encrypted outright.
+        //
+        // So the icon follows the dialog rather than contradicting it. What
+        // this gives up is stated in the plan: on a chat holding messages
+        // sent before its key existed, both now say Encrypted, and those
+        // older lines are still readable on the server.
         final hasKey = await ConnectCrypto.ready(widget.matchId);
-        final sealed = threadIsSealed(hasKey: hasKey, messages: list);
-        if (mounted && sealed != _encrypted) {
-          setState(() => _encrypted = sealed);
+        if (mounted && hasKey != _encrypted) {
+          setState(() => _encrypted = hasKey);
         }
         // If the keystore has lost this account's identity, every sealed
         // message in the list is unopenable. Detect it once here so the screen
