@@ -216,6 +216,21 @@ class GoYo {
   /// Text and icons on [ctaFill].
   static Color get onCta => dark ? abyss : Colors.white;
 
+  /// How far secondary text on [ctaFill] may be dimmed, per theme.
+  ///
+  /// The two themes have wildly different room to spend, and one number was
+  /// being used for both. Light draws white on the near-black [abyss] fill and
+  /// starts from 16.89:1, so dimming to 0.6 still reads at 6.75:1. Dark draws
+  /// [abyss] on mid-tone [verdigris] and starts from 6.67:1, so the SAME 0.6
+  /// lands at 3.08:1 -- which is how the sent bubble's timestamps, its voice
+  /// duration, its "You deleted this" and its whole reply quote came to be
+  /// unreadable in exactly one theme.
+  ///
+  /// 0.88 is the floor that clears 4.5:1 on both grounds this is drawn over:
+  /// the fill itself (5.44:1) and the quote strip painted on top of it
+  /// (4.88:1). Dark barely dims at all, because it cannot afford to.
+  static double dimOnCta(double light) => dark ? 0.88 : light;
+
   // ── The inverse surface ─────────────────────────────────────────────────
   //
   // A floating notice has to contrast with the PAGE, so it cannot be another

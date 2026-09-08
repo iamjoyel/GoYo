@@ -198,5 +198,49 @@ void main() {
     }
   });
 
+  test('secondary text on a sent bubble survives being dimmed', () {
+    // The bug this pins: one alpha was used for both themes. Light draws
+    // `onCta` white on the near-black `abyss` fill and can afford to drop to
+    // 0.55; dark draws it as `abyss` on mid-tone `verdigris`, where the same
+    // 0.55 measured 2.76:1. The voice duration, the timestamps, the "edited"
+    // label, the deleted-message row and the entire reply quote were all
+    // below 4.5:1 -- in dark only, which is why reading the light theme said
+    // everything was fine.
+    //
+    // The numbers below are the LIGHT alphas, passed through GoYo.dimOnCta
+    // exactly as the widget passes them. Revert that helper to `light` and
+    // seven of these fail.
+    for (final dark in [false, true]) {
+      GoYo.dark = dark;
+      final theme = dark ? 'dark' : 'light';
+
+      // The quote strip is a translucent wash ON the fill, so anything drawn
+      // in it is measured against the composite, not against the fill.
+      final quoteStrip =
+          over(GoYo.onCta.withValues(alpha: 0.08), GoYo.ctaFill);
+
+      final cases = <String, List<Object>>{
+        // what                       light alpha, ground,     minimum
+        'the voice-note duration': [0.55, GoYo.ctaFill, 4.5],
+        'the timestamp and "edited"': [0.6, GoYo.ctaFill, 4.5],
+        '"You deleted this"': [0.6, GoYo.ctaFill, 4.5],
+        'the deleted-message icon': [0.55, GoYo.ctaFill, 3.0],
+        'the reply quote label': [0.75, quoteStrip, 4.5],
+        'the reply quote text': [0.72, quoteStrip, 4.5],
+        'the reply quote mic icon': [0.7, quoteStrip, 3.0],
+      };
+
+      cases.forEach((what, spec) {
+        final ground = spec[1] as Color;
+        final ink = GoYo.onCta.withValues(alpha: GoYo.dimOnCta(spec[0] as double));
+        final ratio = contrast(over(ink, ground), ground);
+        expect(ratio, greaterThanOrEqualTo(spec[2] as double),
+            reason: 'In $theme mode $what is ${ratio.toStringAsFixed(2)}:1 '
+                'against its own bubble. Dimming is a tone, not a licence to '
+                'stop being readable.');
+      });
+    }
+  });
+
   tearDown(() => GoYo.dark = false);
 }

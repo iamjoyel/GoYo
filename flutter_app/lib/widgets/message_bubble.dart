@@ -158,8 +158,11 @@ class _VoiceBubbleState extends State<VoiceBubble> {
   @override
   Widget build(BuildContext context) {
     final fg = widget.mine ? GoYo.onCta : GoYo.ink;
-    final dim =
-        widget.mine ? GoYo.onCta.withValues(alpha: 0.55) : GoYo.textMuted;
+    // 0.55 is the LIGHT figure; see GoYo.dimOnCta for why dark needs its own.
+    // At 0.55 on dark's verdigris fill the duration read 2.76:1.
+    final dim = widget.mine
+        ? GoYo.onCta.withValues(alpha: GoYo.dimOnCta(0.55))
+        : GoYo.textMuted;
     return SizedBox(
       width: 168,
       child: Row(
@@ -391,7 +394,9 @@ class _MessageBubbleState extends State<MessageBubble>
     final quote =
         m['reply_to'] is Map ? Map<String, dynamic>.from(m['reply_to']) : null;
     final fg = mine ? GoYo.onCta : GoYo.ink;
-    final dim = mine ? GoYo.onCta.withValues(alpha: 0.6) : GoYo.textMuted;
+    final dim = mine
+        ? GoYo.onCta.withValues(alpha: GoYo.dimOnCta(0.6))
+        : GoYo.textMuted;
     return Container(
       key: key,
       margin: const EdgeInsets.symmetric(vertical: 3),
@@ -425,13 +430,16 @@ class _MessageBubbleState extends State<MessageBubble>
               mainAxisSize: MainAxisSize.min,
               children: [
                 Icon(Icons.block_rounded,
-                    size: 13, color: fg.withValues(alpha: 0.55)),
+                    size: 13,
+                    color: fg.withValues(
+                        alpha: mine ? GoYo.dimOnCta(0.55) : 0.55)),
                 const SizedBox(width: 5),
                 Text(mine ? 'You deleted this' : 'Message deleted',
                     style: TextStyle(
                         fontSize: 13,
                         fontStyle: FontStyle.italic,
-                        color: fg.withValues(alpha: 0.6))),
+                        color: fg.withValues(
+                            alpha: mine ? GoYo.dimOnCta(0.6) : 0.6))),
               ],
             )
           else
@@ -514,7 +522,8 @@ class _MessageBubbleState extends State<MessageBubble>
               style: TextStyle(
                   fontSize: 10,
                   fontWeight: FontWeight.w700,
-                  color: fg.withValues(alpha: 0.75))),
+                  color: fg.withValues(
+                      alpha: mine ? GoYo.dimOnCta(0.75) : 0.75))),
           const SizedBox(height: 1),
           Row(
             mainAxisSize: MainAxisSize.min,
@@ -523,7 +532,9 @@ class _MessageBubbleState extends State<MessageBubble>
                 Padding(
                   padding: const EdgeInsets.only(right: 4),
                   child: Icon(Icons.mic_rounded,
-                      size: 11, color: fg.withValues(alpha: 0.7)),
+                      size: 11,
+                      color: fg.withValues(
+                          alpha: mine ? GoYo.dimOnCta(0.7) : 0.7)),
                 ),
               Flexible(
                 child: Text(
@@ -531,7 +542,9 @@ class _MessageBubbleState extends State<MessageBubble>
                   maxLines: 1,
                   overflow: TextOverflow.ellipsis,
                   style: TextStyle(
-                      fontSize: 11.5, color: fg.withValues(alpha: 0.72)),
+                      fontSize: 11.5,
+                      color: fg.withValues(
+                          alpha: mine ? GoYo.dimOnCta(0.72) : 0.72)),
                 ),
               ),
             ],
