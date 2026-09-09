@@ -1,0 +1,14 @@
+{
+  // Cloudflare Workers Build runs `npx wrangler versions upload` as its deploy
+  // step. Without this file wrangler has no entry-point and fails with
+  // "Missing entry-point to Worker script or to assets directory" -- the site
+  // is a static asset bundle, so point wrangler at the Vite `dist/`.
+  "name": "goyo-website",
+  "compatibility_date": "2026-09-09",
+  "assets": {
+    // A multi-page build (index, faq, how-it-works, about, privacy, terms,
+    // delete-account). Default html handling serves /about -> about.html, so
+    // do NOT use single-page-application fallback -- each route is a real page.
+    "directory": "./dist"
+  }
+}
