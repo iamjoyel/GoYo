@@ -1,0 +1,14 @@
+{
+  // Cloudflare Workers Build runs `npx wrangler versions upload` as its deploy
+  // step. Without this file wrangler has no entry-point and fails with
+  // "Missing entry-point to Worker script or to assets directory" -- the admin
+  // dashboard is a static asset bundle, so point wrangler at the Vite `dist/`.
+  "name": "goyoadmin",
+  "compatibility_date": "2026-09-09",
+  "assets": {
+    "directory": "./dist",
+    // The dashboard routes client-side with react-router's BrowserRouter, so a
+    // deep link like /users must serve index.html rather than 404.
+    "not_found_handling": "single-page-application"
+  }
+}
