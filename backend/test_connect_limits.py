@@ -1201,3 +1201,24 @@ def test_nearby_distance_is_measured_to_the_snapped_home():
     raw = round(main.calculate_haversine_km(olat, olon, 1.234, 1.234), 1)
     assert got == expected, "distance must be computed to the snapped home"
     assert got != raw, "snapping must actually change an off-grid home's distance"
+
+
+def test_unblock_by_handle_lifts_a_block():
+    """The blocked-travellers screen only has each person's public handle (the
+    listing carries no email), so unblock must accept `blocked_id`. Guards the
+    client fix for the 400 that surfaced once the use-before-assignment crash
+    was gone."""
+    db = _fresh_db()
+    _user(db, "ann@x.com", "Ann")
+    ben = _user(db, "ben@x.com", "Ben")
+    handle = main._public_id_for(db, ben)
+    db.add(main.ConnectBlock(blocker_email="ann@x.com", blocked_email="ben@x.com",
+                             created_at=main._now_str()))
+    db.commit()
+    resp = main.connect_unblock(
+        main.BlockSchema(blocker_email="ann@x.com", blocked_id=handle),
+        _AuthedRequest("ann@x.com"), db)
+    assert resp["status"] == "unblocked"
+    assert db.query(main.ConnectBlock).filter(
+        main.ConnectBlock.blocker_email == "ann@x.com").first() is None, \
+        "unblock via the handle must remove the block row"

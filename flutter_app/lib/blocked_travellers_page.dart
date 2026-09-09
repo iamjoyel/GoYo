@@ -59,8 +59,11 @@ class _BlockedTravellersPageState extends State<BlockedTravellersPage> {
   }
 
   Future<void> _unblock(Map<String, dynamic> person) async {
-    final email = (person['email'] ?? '').toString();
-    final name = (person['display_name'] ?? email).toString();
+    // Unblock by the privacy-safe handle the list carries, NOT an email: the
+    // blocked-list endpoint returns `id` and no address, so the old
+    // `blocked_email` was always empty and the server rejected it with 400.
+    final id = (person['id'] ?? '').toString();
+    final name = (person['display_name'] ?? id).toString();
     final ok = await showDialog<bool>(
       context: context,
       builder: (ctx) => AlertDialog(
@@ -88,16 +91,16 @@ class _BlockedTravellersPageState extends State<BlockedTravellersPage> {
     );
     if (ok != true || !mounted) return;
 
-    setState(() => _busy.add(email));
+    setState(() => _busy.add(id));
     try {
       final res = await http.post(
         Uri.parse('${ApiConfig.baseUrl}/api/connect/unblock'),
         headers: {'Content-Type': 'application/json'},
-        body: jsonEncode({'blocker_email': _email, 'blocked_email': email}),
+        body: jsonEncode({'blocker_email': _email, 'blocked_id': id}),
       );
       if (!mounted) return;
       if (res.statusCode == 200) {
-        setState(() => _blocked.removeWhere((b) => b['email'] == email));
+        setState(() => _blocked.removeWhere((b) => b['id'] == id));
         ScaffoldMessenger.of(context)
             .showSnackBar(SnackBar(content: Text('$name unblocked.')));
       } else {
@@ -110,7 +113,7 @@ class _BlockedTravellersPageState extends State<BlockedTravellersPage> {
             content: Text('Could not reach GoYo — check your connection.')));
       }
     } finally {
-      if (mounted) setState(() => _busy.remove(email));
+      if (mounted) setState(() => _busy.remove(id));
     }
   }
 
@@ -162,10 +165,10 @@ class _BlockedTravellersPageState extends State<BlockedTravellersPage> {
       );
 
   Widget _row(Map<String, dynamic> p) {
-    final email = (p['email'] ?? '').toString();
-    final name = (p['display_name'] ?? email).toString();
+    final id = (p['id'] ?? '').toString();
+    final name = (p['display_name'] ?? id).toString();
     final img = (p['image'] ?? '').toString();
-    final busy = _busy.contains(email);
+    final busy = _busy.contains(id);
     return Container(
       padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 12),
       decoration: BoxDecoration(
