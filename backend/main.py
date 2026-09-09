@@ -7693,7 +7693,7 @@ def connect_swipe_undo(data: SwipeUndoSchema, request: Request,
     """Take back a pass so the profile shows up in Discover again. Only
     passes can be undone — likes/stars may already have produced a match."""
     require_self(request, data.swiper_email)
-    target_email = _resolve_subject(db, data.target_id, target_email)
+    target_email = _resolve_subject(db, data.target_id, data.target_email)
     swipe = (
         db.query(SwipeAction)
         .filter(SwipeAction.swiper_email == data.swiper_email,
@@ -8419,7 +8419,7 @@ def connect_block(data: BlockSchema, request: Request,
     """Block a traveller: they disappear from your Discover and Nearby decks
     and from your matches, and neither of you can message the other."""
     require_self(request, data.blocker_email)
-    blocked_email_in = _resolve_subject(db, data.blocked_id, blocked_email_in)
+    blocked_email_in = _resolve_subject(db, data.blocked_id, data.blocked_email)
     blocker = (data.blocker_email or "").strip().lower()
     blocked = (blocked_email_in or "").strip().lower()
     if not blocked:
@@ -8447,7 +8447,7 @@ def connect_unblock(data: BlockSchema, request: Request,
     """Undo a block you made. Only the blocker can lift it — being blocked is
     not something the blocked party gets to reverse."""
     require_self(request, data.blocker_email)
-    blocked_email_in = _resolve_subject(db, data.blocked_id, blocked_email_in)
+    blocked_email_in = _resolve_subject(db, data.blocked_id, data.blocked_email)
     blocker = (data.blocker_email or "").strip().lower()
     blocked = (blocked_email_in or "").strip().lower()
     (db.query(ConnectBlock)
@@ -8483,7 +8483,7 @@ def connect_blocks(email: str, request: Request,
 def connect_report(data: ReportSchema, request: Request,
                    db: Session = Depends(get_db)):
     require_self(request, data.reporter_email)  # framing someone else
-    reported_email = _resolve_subject(db, data.reported_id, reported_email)
+    reported_email = _resolve_subject(db, data.reported_id, data.reported_email)
     if data.reporter_email == reported_email:
         raise HTTPException(status_code=400, detail="Cannot report yourself")
     _get_profile_or_404(db, data.reporter_email)
