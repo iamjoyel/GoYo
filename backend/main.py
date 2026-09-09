@@ -76,7 +76,14 @@ def get_password_hash(password):
     return bcrypt.hashpw(password.encode('utf-8'), bcrypt.gensalt()).decode('utf-8')
 
 def verify_password(plain_password, hashed_password):
-    return bcrypt.checkpw(plain_password.encode('utf-8'), hashed_password.encode('utf-8'))
+    # bcrypt.checkpw raises ValueError on a stored hash that isn't valid bcrypt
+    # (empty/malformed). Treat that as a failed check, not a 500 -- otherwise a
+    # bad hash turns login into a crash and a 500-vs-401 account-existence oracle.
+    try:
+        return bcrypt.checkpw(plain_password.encode('utf-8'),
+                              (hashed_password or '').encode('utf-8'))
+    except (ValueError, TypeError):
+        return False
 
 # ── Data sanitization & validation ───────────────────────────────────────────
 #
@@ -171,6 +178,11 @@ _IMAGE_MAGIC = {
     "webp": (b"RIFF",),  # + WEBP at offset 8, checked below
 }
 MAX_UPLOAD_BYTES = 8 * 1024 * 1024  # 8 MB
+# Cap on a JSON request body. The sanitizing middleware reads the whole body
+# into memory before any handler runs, so an uncapped body is a cheap memory
+# vector. 2 MB is orders of magnitude above any legitimate JSON payload; large
+# uploads are multipart (a different content-type) and keep their own 8 MB cap.
+MAX_JSON_BODY_BYTES = 2 * 1024 * 1024  # 2 MB
 
 # ── Media storage backend ────────────────────────────────────────────────
 # Cloudflare R2 (S3-compatible) when all five vars are set, else local disk.
@@ -390,7 +402,16 @@ class SanitizationMiddleware(BaseHTTPMiddleware):
         if request.method in ("POST", "PUT", "PATCH"):
             content_type = request.headers.get("content-type", "")
             if "application/json" in content_type:
+                clen = request.headers.get("content-length", "")
+                if clen.isdigit() and int(clen) > MAX_JSON_BODY_BYTES:
+                    return JSONResponse(
+                        status_code=413,
+                        content={"detail": "Request body too large"})
                 body = await request.body()
+                if len(body) > MAX_JSON_BODY_BYTES:
+                    return JSONResponse(
+                        status_code=413,
+                        content={"detail": "Request body too large"})
                 if body:
                     if b"\x00" in body:
                         return JSONResponse(
@@ -3494,7 +3515,12 @@ def create_app_deletion_request(req: DeletionCreateSchema, request: Request,
     return result
 
 @app.post("/api/app/user/profile-image")
-def upload_profile_image(email: str = Form(...), file: UploadFile = File(...), db: Session = Depends(get_db)):
+def upload_profile_image(request: Request, email: str = Form(...),
+                         file: UploadFile = File(...), db: Session = Depends(get_db)):
+    # The actor arrives in a Form field, which the ownership middleware does
+    # not parse -- so this must prove the caller owns the account itself, or
+    # anyone could overwrite (and delete) any user's avatar knowing only email.
+    require_self(request, email)
     user = db.query(User).filter(User.email == email).first()
     if not user:
         raise HTTPException(status_code=404, detail="User not found")
@@ -5276,10 +5302,14 @@ def get_user_progress(email: str, db: Session = Depends(get_db)):
 @app.post("/api/app/places/{place_id}/photos")
 def add_visit_photo(
     place_id: int,
+    request: Request,
     user_email: str = Form(...),
     file: UploadFile = File(...),
     db: Session = Depends(get_db),
 ):
+    # Actor is in a Form field (middleware doesn't parse bodies), so prove it
+    # here -- otherwise anyone can post photos in another traveller's name.
+    require_self(request, user_email)
     email = user_email.strip().lower()
     if not db.query(Place).filter(Place.id == place_id).first():
         raise HTTPException(status_code=404, detail="Place not found")
@@ -5304,14 +5334,20 @@ def add_visit_photo(
     return {"status": "added", "image_url": photo.image_url, "photos_used": count + 1, "photos_left": 2 - count}
 
 @app.get("/api/app/places/{place_id}/photos")
-def get_visit_photos(place_id: int, db: Session = Depends(get_db)):
+def get_visit_photos(place_id: int, request: Request, db: Session = Depends(get_db)):
     rows = (
         db.query(VisitPhoto)
         .filter(VisitPhoto.place_id == place_id)
         .order_by(VisitPhoto.id.desc())
         .all()
     )
-    return [{"id": p.id, "user_email": p.user_email, "image_url": p.image_url} for p in rows]
+    # Photos are public, but a contributor's email is not: only ever echo the
+    # caller's own address (the client uses it to mark "your photos"); everyone
+    # else's is redacted so this endpoint can't enumerate who visited a place.
+    caller = (bearer_email(request) or "").strip().lower()
+    return [{"id": p.id,
+             "user_email": p.user_email if (caller and p.user_email == caller) else None,
+             "image_url": p.image_url} for p in rows]
 
 # User Saved Places Endpoints
 @app.get("/api/app/users/{email}/saved-places", response_model=List[int])
