@@ -1170,3 +1170,34 @@ def test_undo_block_report_do_not_500_on_the_resolve_line():
         main.SwipeUndoSchema(swiper_email="ann@x.com", target_email="ben@x.com"),
         _AuthedRequest("ann@x.com"), db)
     assert r == {"restored": False}
+
+
+# ── location privacy: distance is to a coarsened home, not the true point ─────
+# discover and nearby both take a caller-supplied origin, so returning distance
+# to a traveller's exact home let a few chosen origins triangulate it. Distance
+# is now measured to the home snapped to a ~1 km grid.
+
+def test_home_snapping_coarsens_an_exact_coordinate():
+    import pytest as _pytest
+    assert main._snap_home(1.234) == _pytest.approx(1.23)
+    assert main._snap_home(51.5074) == _pytest.approx(51.51)
+    # an exact home is never used verbatim for a distance
+    assert main._snap_home(51.5074) != 51.5074
+
+
+def test_nearby_distance_is_measured_to_the_snapped_home():
+    db = _fresh_db()
+    _user(db, "me@x.com", "Me")
+    far = _user(db, "far@x.com", "Far")
+    far.home_lat = 1.234          # deliberately off the 0.01 grid
+    far.home_lon = 1.234
+    db.commit()
+    olat, olon = 1.0, 1.0
+    res = main.connect_nearby(email="me@x.com", lat=olat, lon=olon,
+                              radius_km=10000, limit=50, db=db)
+    got = next(p["distance_km"] for p in res["profiles"]
+               if p.get("display_name") == "Far")
+    expected = round(main._coarse_distance_km(olat, olon, 1.234, 1.234), 1)
+    raw = round(main.calculate_haversine_km(olat, olon, 1.234, 1.234), 1)
+    assert got == expected, "distance must be computed to the snapped home"
+    assert got != raw, "snapping must actually change an off-grid home's distance"

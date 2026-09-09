@@ -1875,19 +1875,49 @@ def register_user(user: RegisterSchema, db: Session = Depends(get_db)):
             _apply_referral(db, email, user.referral_code)
     return new_user
 
+# Per-account sign-in lockout. The per-IP limiter in AccessGuardMiddleware stops
+# one host spraying many accounts; this stops many hosts (or one behind a NAT)
+# spraying ONE account. Counts only failures, keyed by email, in memory.
+_LOGIN_FAILURES: dict = {}          # email -> [timestamps of failed logins]
+_LOGIN_MAX_FAILURES = 8
+_LOGIN_FAIL_WINDOW_S = 300.0        # 5 minutes
+
+def _login_locked(email: str) -> bool:
+    now = time.time()
+    fails = [t for t in _LOGIN_FAILURES.get(email, []) if now - t < _LOGIN_FAIL_WINDOW_S]
+    _LOGIN_FAILURES[email] = fails
+    return len(fails) >= _LOGIN_MAX_FAILURES
+
+def _note_login_failure(email: str):
+    now = time.time()
+    fails = [t for t in _LOGIN_FAILURES.get(email, []) if now - t < _LOGIN_FAIL_WINDOW_S]
+    fails.append(now)
+    if len(_LOGIN_FAILURES) > 10000:    # cap memory under abuse
+        _LOGIN_FAILURES.clear()
+    _LOGIN_FAILURES[email] = fails
+
 @app.post("/api/auth/login", response_model=UserSchema)
 def login_user(credentials: LoginSchema, request: Request,
                db: Session = Depends(get_db)):
     ip = request.client.host if request.client else None
+    email_key = (credentials.email or "").strip().lower()
+    if _login_locked(email_key):
+        raise HTTPException(
+            status_code=429,
+            detail="Too many attempts — try again in a few minutes")
     user = db.query(User).filter(User.email == credentials.email).first()
     if not user:
+        _note_login_failure(email_key)
         raise HTTPException(status_code=401, detail="Invalid email or password")
 
     if not verify_password(credentials.password, user.password):
+        _note_login_failure(email_key)
         # Audit failed sign-ins for privileged accounts (credential attacks).
         if user.role == "Admin":
             _audit(user.email, "admin_login_failed", ip=ip, severity="warning")
         raise HTTPException(status_code=401, detail="Invalid email or password")
+
+    _LOGIN_FAILURES.pop(email_key, None)   # a real sign-in clears the counter
 
     if user.status == "Suspended":
         raise HTTPException(status_code=403, detail="Account is suspended")
@@ -5434,16 +5464,30 @@ def redact_telemetry_text(value: str) -> str:
         r"[A-Za-z0-9._+-]+(?:@|%40|%2540)[A-Za-z0-9.-]+\.[A-Za-z]{2,}",
         "{email}", value, flags=re.IGNORECASE)
 
+_TELEMETRY_HITS: dict = {}          # ip -> [timestamps]
+_TELEMETRY_LIMIT = 30               # batches per window per IP
+_TELEMETRY_WINDOW_S = 60.0
+
 @app.post("/api/app/telemetry")
-def ingest_telemetry(batch: TelemetryBatchSchema, db: Session = Depends(get_db)):
+def ingest_telemetry(batch: TelemetryBatchSchema, request: Request,
+                     db: Session = Depends(get_db)):
     """Crash and performance reports from the app.
 
     Unauthenticated on purpose: crashes matter most when they happen to a
     signed-out user, or before sign-in finishes, and requiring a token would
     lose exactly the reports worth having. Nothing here is tied to an account,
-    so there is no ownership to prove — the trade is that the endpoint is
-    spammable, which the batch cap and the 90-day sweep below contain.
+    so there is no ownership to prove. It stays anonymous but is rate-limited
+    per IP (plus the batch cap and 90-day sweep below) so it can't be flooded.
     """
+    ip = request.client.host if request.client else "?"
+    now = time.time()
+    hits = [t for t in _TELEMETRY_HITS.get(ip, []) if now - t < _TELEMETRY_WINDOW_S]
+    if len(hits) >= _TELEMETRY_LIMIT:
+        raise HTTPException(status_code=429, detail="Slow down")
+    hits.append(now)
+    if len(_TELEMETRY_HITS) > 10000:
+        _TELEMETRY_HITS.clear()
+    _TELEMETRY_HITS[ip] = hits
     if not batch.events:
         return {"status": "ok", "accepted": 0}
     now = datetime.now().isoformat()
@@ -5812,6 +5856,22 @@ def calculate_haversine_km(lat1, lon1, lat2, lon2):
     a = math.sin(dlat / 2)**2 + math.cos(math.radians(lat1)) * math.cos(math.radians(lat2)) * math.sin(dlon / 2)**2
     c = 2 * math.atan2(math.sqrt(a), math.sqrt(1 - a))
     return round(R * c, 2)
+
+# Distance to another traveller is measured to a coarsened copy of their saved
+# home, snapped to a ~1 km grid. The raw coordinate is never exposed anywhere,
+# but distance itself leaks position: /connect/discover and /connect/nearby both
+# take a caller-supplied origin, so a handful of chosen origins triangulate a
+# home from the returned distances. Measuring to the grid cell (not the true
+# point) caps that resolution at the grid size -- the same reason home_name is
+# only ever city-level.
+_HOME_SNAP_DEG = 0.01
+
+def _snap_home(coord: float) -> float:
+    return round(coord / _HOME_SNAP_DEG) * _HOME_SNAP_DEG
+
+def _coarse_distance_km(from_lat, from_lon, home_lat, home_lon):
+    return calculate_haversine_km(from_lat, from_lon,
+                                  _snap_home(home_lat), _snap_home(home_lon))
 
 # Memo for OSRM leg lookups: rebuilds/reorders re-request the same pairs
 # over and over — serving repeats from memory keeps the itinerary engine
@@ -7333,7 +7393,7 @@ def connect_discover(
         if center_lat is None or center_lon is None:
             dist = 0.0
         else:
-            dist = calculate_haversine_km(center_lat, center_lon, c.home_lat, c.home_lon)
+            dist = _coarse_distance_km(center_lat, center_lon, c.home_lat, c.home_lon)
             if dist > radius_km:
                 continue
         shared = len(my_interests & {i.lower() for i in (c.interests or "").split(",") if i})
@@ -7491,7 +7551,7 @@ def connect_nearby(
             continue
         if c.home_lat is None or c.home_lon is None:
             continue
-        dist = calculate_haversine_km(lat, lon, c.home_lat, c.home_lon)
+        dist = _coarse_distance_km(lat, lon, c.home_lat, c.home_lon)
         if dist > radius_km:
             continue
         entry = _discovery_profile(db, c)
