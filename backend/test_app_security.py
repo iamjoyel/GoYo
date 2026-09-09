@@ -1,0 +1,224 @@
+"""Authorization and input-hardening on the /api/app surface.
+
+These tests exist because a QA pass (2026-09-09) found two write endpoints
+that took the actor in a Form field and so slipped past both the ownership
+middleware (which never parses bodies) and require_self -- anyone could
+overwrite any user's avatar or post photos in another user's name. They also
+cover the contributor-email redaction on the public photos listing, the
+verify_password crash guard, and the JSON body-size cap.
+
+Same DB hazard as test_itinerary_plan_api.py: import `main` only after
+GOYO_DATABASE_URL points at a scratch file, or a bare import elsewhere in the
+suite could aim it at the real database.
+"""
+import io
+import os
+import sys
+
+import pytest
+
+_SCRATCH_DB = os.path.join(os.path.dirname(os.path.abspath(__file__)),
+                           "_test_app_security.db")
+for _suffix in ("", "-wal", "-shm"):
+    try:
+        os.remove(_SCRATCH_DB + _suffix)
+    except (FileNotFoundError, PermissionError):
+        pass
+
+os.environ.setdefault("GOYO_DATABASE_URL", f"sqlite:///{_SCRATCH_DB}")
+os.environ.setdefault("GOYO_SEED_SAMPLE", "0")
+
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+import main  # noqa: E402
+from fastapi.testclient import TestClient  # noqa: E402
+from PIL import Image  # noqa: E402
+
+client = TestClient(main.app)
+
+
+def teardown_module(module):
+    main.engine.dispose()
+    for suffix in ("", "-wal", "-shm"):
+        try:
+            os.remove(_SCRATCH_DB + suffix)
+        except (FileNotFoundError, PermissionError):
+            pass
+
+
+# ── helpers ──────────────────────────────────────────────────────────────────
+
+def _png_bytes(color=(180, 40, 40)):
+    buf = io.BytesIO()
+    Image.new("RGB", (8, 8), color).save(buf, "PNG")
+    return buf.getvalue()
+
+
+def _auth(email):
+    return {"Authorization": f"Bearer {main.create_session_token(email)}"}
+
+
+@pytest.fixture(autouse=True)
+def _clean_db():
+    db = main.SessionLocal()
+    for model in (main.VisitPhoto, main.PlaceVisit, main.Place, main.User):
+        db.query(model).delete()
+    db.commit()
+    db.close()
+    yield
+
+
+def _user(email, name, password="x"):
+    db = main.SessionLocal()
+    db.add(main.User(user_name=name, email=email, password=password, role="User",
+                     status="Active", joined="2026-01-01"))
+    db.commit()
+    db.close()
+
+
+def _place(name="Tower Bridge"):
+    db = main.SessionLocal()
+    p = main.Place(place_name=name, latitude=51.5, longitude=-0.07,
+                   description="x", rating=0, num_ratings=0, status="approved",
+                   created_at="2026-01-01", created_by="admin@goyo.com")
+    db.add(p)
+    db.commit()
+    pid = p.id
+    db.close()
+    return pid
+
+
+def _visit(email, place_id):
+    db = main.SessionLocal()
+    db.add(main.PlaceVisit(user_email=email, place_id=place_id,
+                           visited_at="2026-01-02"))
+    db.commit()
+    db.close()
+
+
+# ── profile-image: must prove ownership ──────────────────────────────────────
+
+def test_profile_image_rejects_no_token():
+    _user("ann@x.com", "Ann")
+    r = client.post("/api/app/user/profile-image",
+                    data={"email": "ann@x.com"},
+                    files={"file": ("a.png", _png_bytes(), "image/png")})
+    assert r.status_code == 401, "avatar upload with no token must be refused"
+
+
+def test_profile_image_rejects_another_users_token():
+    _user("ann@x.com", "Ann")
+    _user("mal@x.com", "Mal")
+    r = client.post("/api/app/user/profile-image",
+                    data={"email": "ann@x.com"},
+                    files={"file": ("a.png", _png_bytes(), "image/png")},
+                    headers=_auth("mal@x.com"))
+    assert r.status_code == 401, "one user must not overwrite another's avatar"
+
+
+def test_profile_image_accepts_the_owner():
+    _user("ann@x.com", "Ann")
+    r = client.post("/api/app/user/profile-image",
+                    data={"email": "ann@x.com"},
+                    files={"file": ("a.png", _png_bytes(), "image/png")},
+                    headers=_auth("ann@x.com"))
+    assert r.status_code == 200
+    assert r.json()["url"], "the owner's own upload still works"
+
+
+# ── place photos: must prove the claimed identity ────────────────────────────
+
+def test_place_photo_rejects_no_token():
+    _user("ann@x.com", "Ann")
+    pid = _place()
+    _visit("ann@x.com", pid)
+    r = client.post(f"/api/app/places/{pid}/photos",
+                    data={"user_email": "ann@x.com"},
+                    files={"file": ("a.png", _png_bytes(), "image/png")})
+    assert r.status_code == 401
+
+
+def test_place_photo_rejects_another_users_token():
+    _user("ann@x.com", "Ann")
+    _user("mal@x.com", "Mal")
+    pid = _place()
+    _visit("ann@x.com", pid)
+    r = client.post(f"/api/app/places/{pid}/photos",
+                    data={"user_email": "ann@x.com"},
+                    files={"file": ("a.png", _png_bytes(), "image/png")},
+                    headers=_auth("mal@x.com"))
+    assert r.status_code == 401, "cannot post a photo in another traveller's name"
+
+
+def test_place_photo_accepts_the_owner():
+    _user("ann@x.com", "Ann")
+    pid = _place()
+    _visit("ann@x.com", pid)
+    r = client.post(f"/api/app/places/{pid}/photos",
+                    data={"user_email": "ann@x.com"},
+                    files={"file": ("a.png", _png_bytes(), "image/png")},
+                    headers=_auth("ann@x.com"))
+    assert r.status_code == 200
+    assert r.json()["status"] == "added"
+
+
+# ── public photos listing: no email harvesting ───────────────────────────────
+
+def _seed_two_photos():
+    _user("ann@x.com", "Ann")
+    _user("ben@x.com", "Ben")
+    pid = _place()
+    _visit("ann@x.com", pid)
+    _visit("ben@x.com", pid)
+    for who in ("ann@x.com", "ben@x.com"):
+        client.post(f"/api/app/places/{pid}/photos",
+                    data={"user_email": who},
+                    files={"file": ("a.png", _png_bytes(), "image/png")},
+                    headers=_auth(who))
+    return pid
+
+
+def test_photos_listing_shows_only_the_callers_own_email():
+    pid = _seed_two_photos()
+    r = client.get(f"/api/app/places/{pid}/photos", headers=_auth("ann@x.com"))
+    assert r.status_code == 200
+    by_owner = {row["user_email"] for row in r.json()}
+    assert "ann@x.com" in by_owner, "the caller still sees their own photo tagged"
+    assert "ben@x.com" not in by_owner, "another contributor's email must be redacted"
+    assert None in by_owner, "the other photo is present but its email is null"
+
+
+def test_photos_listing_redacts_all_emails_for_a_guest():
+    pid = _seed_two_photos()
+    r = client.get(f"/api/app/places/{pid}/photos")   # no token
+    assert r.status_code == 200
+    assert all(row["user_email"] is None for row in r.json()), \
+        "a signed-out viewer must not learn any contributor's email"
+
+
+# ── login robustness: a bad stored hash is 401, never 500 ─────────────────────
+
+def test_login_with_malformed_hash_is_401_not_500():
+    # An account whose stored password is not valid bcrypt (empty here) must
+    # not crash verify_password; it should just fail the check.
+    _user("empty@x.com", "Empty", password="")
+    r = client.post("/api/auth/login",
+                    json={"email": "empty@x.com", "password": "guess"})
+    assert r.status_code == 401
+    # and a non-existent account returns the same 401 -- no existence oracle.
+    r2 = client.post("/api/auth/login",
+                     json={"email": "nobody@x.com", "password": "guess"})
+    assert r2.status_code == 401
+
+
+# ── request-body size cap ─────────────────────────────────────────────────────
+
+def test_oversized_json_body_is_rejected():
+    big = {"email": "x@x.com", "password": "p", "junk": "A" * (main.MAX_JSON_BODY_BYTES + 1000)}
+    r = client.post("/api/auth/login", json=big)
+    assert r.status_code == 413, "a body over the cap must be refused before the handler"
+
+
+def test_normal_json_body_still_passes_the_cap():
+    r = client.post("/api/auth/login",
+                    json={"email": "nobody@x.com", "password": "p"})
+    assert r.status_code == 401, "a normal small body reaches the handler as before"
