@@ -222,3 +222,46 @@ def test_normal_json_body_still_passes_the_cap():
     r = client.post("/api/auth/login",
                     json={"email": "nobody@x.com", "password": "p"})
     assert r.status_code == 401, "a normal small body reaches the handler as before"
+
+
+# ── per-account sign-in lockout ──────────────────────────────────────────────
+
+def test_login_locks_an_account_after_repeated_failures():
+    main._LOGIN_FAILURES.clear()
+    main.AccessGuardMiddleware._auth_hits.clear()   # don't let the per-IP cap interfere
+    _user("lock@x.com", "Lock", password=main.get_password_hash("correct-horse"))
+    for _ in range(main._LOGIN_MAX_FAILURES):
+        r = client.post("/api/auth/login",
+                        json={"email": "lock@x.com", "password": "wrong"})
+        assert r.status_code == 401
+    # budget spent: even the RIGHT password is now refused with 429, not 200.
+    r = client.post("/api/auth/login",
+                    json={"email": "lock@x.com", "password": "correct-horse"})
+    assert r.status_code == 429, "the account must be locked after too many failures"
+    main._LOGIN_FAILURES.clear()
+
+
+def test_a_successful_login_clears_the_failure_counter():
+    main._LOGIN_FAILURES.clear()
+    main.AccessGuardMiddleware._auth_hits.clear()
+    _user("ok@x.com", "Ok", password=main.get_password_hash("right"))
+    for _ in range(main._LOGIN_MAX_FAILURES - 1):    # one short of the lock
+        client.post("/api/auth/login", json={"email": "ok@x.com", "password": "no"})
+    good = client.post("/api/auth/login", json={"email": "ok@x.com", "password": "right"})
+    assert good.status_code == 200
+    # the counter reset, so a fresh wrong attempt is a plain 401, not a 429.
+    again = client.post("/api/auth/login", json={"email": "ok@x.com", "password": "no"})
+    assert again.status_code == 401
+    main._LOGIN_FAILURES.clear()
+
+
+# ── telemetry rate limit ─────────────────────────────────────────────────────
+
+def test_telemetry_is_rate_limited_per_ip():
+    main._TELEMETRY_HITS.clear()
+    ev = {"install_id": "qa", "events": [{"kind": "metric", "name": "m"}]}
+    for _ in range(main._TELEMETRY_LIMIT):
+        assert client.post("/api/app/telemetry", json=ev).status_code == 200
+    assert client.post("/api/app/telemetry", json=ev).status_code == 429, \
+        "telemetry past the per-IP budget must be throttled"
+    main._TELEMETRY_HITS.clear()

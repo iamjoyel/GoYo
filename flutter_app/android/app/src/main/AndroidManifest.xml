@@ -23,6 +23,8 @@
     <application
         android:label="GoYo"
         android:name="${applicationName}"
+        android:allowBackup="false"
+        android:fullBackupContent="false"
         android:icon="@mipmap/ic_launcher">
         <!-- MainActivity has NO launcher intent-filter; the two aliases below
              are the launcher entries. The app enables exactly one at runtime
