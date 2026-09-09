@@ -49,7 +49,8 @@ def _close_sessions_opened_by_this_test():
 def _fresh_db():
     db = main.SessionLocal()
     _OPEN_SESSIONS.append(db)
-    for model in (main.SwipeAction, main.ConnectProfile, main.User):
+    for model in (main.SwipeAction, main.ConnectBlock, main.ConnectReport,
+                  main.ConnectProfile, main.User):
         db.query(model).delete()
     db.commit()
     return db
@@ -1084,3 +1085,88 @@ def test_a_failing_audit_write_still_closes_its_session(monkeypatch):
     main._audit("someone", "an action that cannot be written")
 
     assert closed, "a failed audit write left its session open"
+
+
+# ── Connect actions: block / unblock / report / undo-pass ────────────────────
+# These four handlers each read the subject from a local variable *before* it is
+# assigned (`x = _resolve_subject(db, id, x)`), which raises UnboundLocalError and
+# 500s every call -- so block, report and undo-pass were dead in shipped builds.
+# The correct form reads `data.<field>` (as connect_send_intro already does).
+# Nothing called these routes at any level before, which is why CI stayed green;
+# these tests call the handlers directly through the real require_self path.
+
+def test_undo_pass_restores_a_passed_profile():
+    db = _fresh_db()
+    _user(db, "ann@x.com", "Ann")
+    _user(db, "ben@x.com", "Ben")
+    db.add(main.SwipeAction(swiper_email="ann@x.com", target_email="ben@x.com",
+                            action="pass", created_at=main._now_str(),
+                            source="deck"))
+    db.commit()
+    resp = main.connect_swipe_undo(
+        main.SwipeUndoSchema(swiper_email="ann@x.com", target_email="ben@x.com"),
+        _AuthedRequest("ann@x.com"), db)
+    assert resp == {"restored": True}
+    assert db.query(main.SwipeAction).filter(
+        main.SwipeAction.swiper_email == "ann@x.com",
+        main.SwipeAction.action == "pass").first() is None, \
+        "the undone pass must be gone so the profile returns to Discover"
+
+
+def test_block_records_a_block():
+    db = _fresh_db()
+    _user(db, "ann@x.com", "Ann")
+    _user(db, "ben@x.com", "Ben")
+    resp = main.connect_block(
+        main.BlockSchema(blocker_email="ann@x.com", blocked_email="ben@x.com"),
+        _AuthedRequest("ann@x.com"), db)
+    assert resp["status"] == "blocked"
+    assert db.query(main.ConnectBlock).filter(
+        main.ConnectBlock.blocker_email == "ann@x.com",
+        main.ConnectBlock.blocked_email == "ben@x.com").first() is not None, \
+        "blocking someone must actually record the block"
+
+
+def test_unblock_lifts_an_existing_block():
+    db = _fresh_db()
+    _user(db, "ann@x.com", "Ann")
+    _user(db, "ben@x.com", "Ben")
+    db.add(main.ConnectBlock(blocker_email="ann@x.com", blocked_email="ben@x.com",
+                             created_at=main._now_str()))
+    db.commit()
+    resp = main.connect_unblock(
+        main.BlockSchema(blocker_email="ann@x.com", blocked_email="ben@x.com"),
+        _AuthedRequest("ann@x.com"), db)
+    assert resp["status"] == "unblocked"
+    assert db.query(main.ConnectBlock).filter(
+        main.ConnectBlock.blocker_email == "ann@x.com").first() is None, \
+        "lifting a block must remove the row so the pair can see each other again"
+
+
+def test_report_records_a_report():
+    db = _fresh_db()
+    _user(db, "ann@x.com", "Ann")
+    _user(db, "ben@x.com", "Ben")
+    resp = main.connect_report(
+        main.ReportSchema(reporter_email="ann@x.com", reported_email="ben@x.com",
+                          reason="spam"),
+        _AuthedRequest("ann@x.com"), db)
+    assert resp["status"] == "received"
+    assert db.query(main.ConnectReport).filter(
+        main.ConnectReport.reporter_email == "ann@x.com",
+        main.ConnectReport.reported_email == "ben@x.com").first() is not None, \
+        "reporting someone must record the report for moderation"
+
+
+def test_undo_block_report_do_not_500_on_the_resolve_line():
+    """Regression guard for the use-before-assignment bug specifically: even
+    with the legacy email path (target_id=None), the handlers must reach a
+    normal return, not raise UnboundLocalError."""
+    db = _fresh_db()
+    _user(db, "ann@x.com", "Ann")
+    _user(db, "ben@x.com", "Ben")
+    # undo with no matching pass -> restored False, must not raise
+    r = main.connect_swipe_undo(
+        main.SwipeUndoSchema(swiper_email="ann@x.com", target_email="ben@x.com"),
+        _AuthedRequest("ann@x.com"), db)
+    assert r == {"restored": False}
