@@ -362,15 +362,18 @@ textarea.input { resize: vertical; }
   margin-bottom: 24px;
 }
 
+/* The value comes FIRST in the markup, not the label. A label long enough to
+   wrap would otherwise push its own number down and break the alignment of
+   the whole row -- and several of them do wrap at narrow desktop widths. */
 .metric {
   background: var(--surface);
   padding: 16px 18px;
   display: flex;
   flex-direction: column;
-  gap: 6px;
+  gap: 4px;
   min-width: 0;
 }
-.metric-hero { padding: 22px 24px; gap: 10px; }
+.metric-hero { padding: 22px 24px; gap: 8px; }
 
 .metric-label {
   font-size: 0.7rem;

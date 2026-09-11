@@ -71,15 +71,15 @@ export function Analytics() {
       {/* KPI row */}
       <div className="metric-row">
         <div className="metric metric-hero">
-          <div className="metric-label">Sessions today</div>
           <div className="metric-value">{k.sessions_today}</div>
+          <div className="metric-label">Sessions today</div>
           <div className="metric-trend"><Sparkline data={data.sessions_by_day || []} /></div>
           <div className="metric-note">App opens, last 14 days</div>
         </div>
         {secondary.map(s => (
           <div key={s.label} className="metric">
-            <div className="metric-label">{s.label}</div>
             <div className="metric-value">{s.value}</div>
+            <div className="metric-label">{s.label}</div>
             {s.trend && (
               <div className="metric-trend"><Sparkline data={s.trend} width={96} height={24} /></div>
             )}

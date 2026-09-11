@@ -97,25 +97,25 @@ export function Coins() {
           payout can happen at all. The rest are context for it. */}
       <div className="metric-row">
         <div className="metric metric-hero">
+          <div className="metric-value">{data.vault.toLocaleString()}</div>
           <div className="metric-label" style={{ display: 'flex', alignItems: 'center', gap: 7 }}>
             <GoldCoin size={15} /> Main vault
           </div>
-          <div className="metric-value">{data.vault.toLocaleString()}</div>
           <div className="metric-note">of {data.total_minted.toLocaleString()} minted lifetime</div>
         </div>
         <div className="metric">
-          <div className="metric-label">In traveller wallets</div>
           <div className="metric-value">{inWallets.toLocaleString()}</div>
+          <div className="metric-label">In traveller wallets</div>
         </div>
         <div className="metric">
-          <div className="metric-label">Pending payouts</div>
           <div className={`metric-value${data.awaiting_count > 0 ? ' metric-warn' : ''}`}>
             {data.awaiting_count}
           </div>
+          <div className="metric-label">Pending payouts</div>
         </div>
         <div className="metric">
-          <div className="metric-label">Tampered seals</div>
           <div className={`metric-value${tampered > 0 ? ' metric-alert' : ''}`}>{tampered}</div>
+          <div className="metric-label">Tampered seals</div>
         </div>
       </div>
 

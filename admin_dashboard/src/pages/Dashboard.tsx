@@ -44,15 +44,15 @@ export function Dashboard() {
           the secondaries start at index 1. */}
       <div className="metric-row">
         <div className="metric metric-hero">
-          <div className="metric-label">Online now</div>
           <div className="metric-value">{ov.online_now || 0}</div>
+          <div className="metric-label">Online now</div>
           <div className="metric-trend"><Sparkline data={data.active_by_day || []} /></div>
           <div className="metric-note">{ov.active_24h || 0} active in last 24h · 14-day trend</div>
         </div>
         {data.stats.slice(1).map(stat => (
           <div key={stat.label} className="metric">
-            <div className="metric-label">{stat.label}</div>
             <div className="metric-value">{stat.value}</div>
+            <div className="metric-label">{stat.label}</div>
           </div>
         ))}
       </div>

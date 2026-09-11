@@ -2,13 +2,6 @@
   "version": "0.0.1",
   "configurations": [
     {
-      "name": "backend",
-      "runtimeExecutable": "venv/Scripts/python.exe",
-      "runtimeArgs": ["main.py"],
-      "cwd": "backend",
-      "port": 8000
-    },
-    {
       "name": "admin-dashboard",
       "runtimeExecutable": "npm",
       "runtimeArgs": ["run", "dev", "--prefix", "admin_dashboard"],
