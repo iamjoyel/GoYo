@@ -136,7 +136,8 @@ export function Coins() {
             <p>{rows.length === 0 ? 'No wallets yet.' : 'No travellers match your search.'}</p>
           </div>
         ) : (
-          filtered.map(item => (
+          <div className="panel-scroll">
+          {filtered.map(item => (
             <div key={item.email} className="list-row">
               {/* Plain rank numerals — the medals were three more colours
                   saying what the number beside them already said. */}
@@ -163,7 +164,8 @@ export function Coins() {
                 <GoldCoin size={18} /> {item.coins.toLocaleString()}
               </div>
             </div>
-          ))
+          ))}
+          </div>
         )}
       </div>
     </div>

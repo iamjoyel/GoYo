@@ -268,7 +268,16 @@ export const api = {
   // Dashboard
   getStats: () => axios.get<StatsResponse>(`${ADMIN}/stats`).then(res => res.data),
   getAnalytics: () => axios.get<Analytics>(`${ADMIN}/analytics`).then(res => res.data),
-  getAudit: (limit = 100) => axios.get<AuditEntry[]>(`${ADMIN}/audit?limit=${limit}`).then(res => res.data),
+  // Filtering is done by the backend, not in the browser: the panel only holds
+  // the newest page, so a local search would say "no matches" for an actor who
+  // simply hasn't acted recently.
+  getAudit: (limit = 100, filters: { q?: string; action?: string } = {}) => {
+    const params = new URLSearchParams({ limit: String(limit) });
+    if (filters.q?.trim()) params.set('q', filters.q.trim());
+    if (filters.action) params.set('action', filters.action);
+    return axios.get<AuditEntry[]>(`${ADMIN}/audit?${params}`).then(res => res.data);
+  },
+  getAuditActions: () => axios.get<string[]>(`${ADMIN}/audit/actions`).then(res => res.data),
 
   // GoYo coins (sealed ledger — admin-only view)
   getCoins: () => axios.get<CoinsResponse>(`${ADMIN}/coins`).then(res => res.data),

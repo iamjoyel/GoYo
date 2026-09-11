@@ -1,4 +1,5 @@
 import { useEffect, useState } from 'react';
+import { Search } from 'lucide-react';
 import { api } from '../api';
 import type { Analytics as AnalyticsData, AuditEntry, DayPoint } from '../api';
 import { DonutChart, BarList, AreaChart, Sparkline } from '../components/Charts';
@@ -30,6 +31,9 @@ function timeAgo(iso: string) {
 export function Analytics() {
   const [data, setData] = useState<AnalyticsData | null>(null);
   const [audit, setAudit] = useState<AuditEntry[]>([]);
+  const [auditActions, setAuditActions] = useState<string[]>([]);
+  const [auditQuery, setAuditQuery] = useState('');
+  const [auditAction, setAuditAction] = useState('');
   const [error, setError] = useState('');
   const [series, setSeries] = useState<Series>('sessions_by_day');
 
@@ -38,12 +42,34 @@ export function Analytics() {
     const load = () => {
       api.getAnalytics().then(d => { if (active) { setData(d); setError(''); } })
         .catch(() => { if (active) setError('Could not load analytics. Is the backend running?'); });
-      api.getAudit(60).then(a => { if (active) setAudit(a); }).catch(() => {});
     };
     load();
     const timer = setInterval(load, 20000); // keep the daily report live
     return () => { active = false; clearInterval(timer); };
   }, []);
+
+  // The dropdown is built from the actions actually present in the log, so a
+  // new _audit() call site appears here without anyone maintaining a list.
+  useEffect(() => {
+    let active = true;
+    api.getAuditActions().then(a => { if (active) setAuditActions(a); }).catch(() => {});
+    return () => { active = false; };
+  }, []);
+
+  // The audit fetch is separate because it carries the filters, and the server
+  // does the filtering — see api.getAudit. Typing waits for a pause before
+  // asking; the poll then keeps the filtered view as live as the rest.
+  useEffect(() => {
+    let active = true;
+    const load = () => {
+      api.getAudit(60, { q: auditQuery, action: auditAction })
+        .then(a => { if (active) setAudit(a); })
+        .catch(() => {});
+    };
+    const debounce = setTimeout(load, auditQuery ? 300 : 0);
+    const timer = setInterval(load, 20000);
+    return () => { active = false; clearTimeout(debounce); clearInterval(timer); };
+  }, [auditQuery, auditAction]);
 
   if (error) return <div className="panel"><div className="empty-state">{error}</div></div>;
   if (!data) return <div className="spinner" />;
@@ -229,7 +255,7 @@ export function Analytics() {
       {/* Issues reported */}
       <div className="panel" style={{ marginBottom: 16 }}>
         <div className="panel-head"><h2>Issues reported by users</h2></div>
-        <div className="table-wrap">
+        <div className="table-wrap panel-scroll">
           {data.issues.length === 0
             ? <div className="empty-state" style={{ padding: 24 }}>No user reports.</div>
             : <table>
@@ -254,10 +280,46 @@ export function Analytics() {
 
       {/* Audit log */}
       <div className="panel">
-        <div className="panel-head"><h2>Audit log</h2></div>
-        <div className="table-wrap">
+        <div className="panel-head" style={{ flexWrap: 'wrap', gap: 10 }}>
+          <h2>Audit log</h2>
+          <div style={{ display: 'flex', gap: 8, alignItems: 'center', flexWrap: 'wrap' }}>
+            <div className="input-icon-wrap" style={{ width: 210 }}>
+              <Search size={15} />
+              <input
+                className="input"
+                placeholder="Search actor or target…"
+                value={auditQuery}
+                onChange={e => setAuditQuery(e.target.value)}
+              />
+            </div>
+            <select
+              className="input"
+              style={{ width: 190 }}
+              value={auditAction}
+              onChange={e => setAuditAction(e.target.value)}
+            >
+              <option value="">All actions</option>
+              {auditActions.map(a => <option key={a} value={a}>{a}</option>)}
+            </select>
+            {(auditQuery || auditAction) && (
+              <button
+                className="btn btn-ghost btn-sm"
+                onClick={() => { setAuditQuery(''); setAuditAction(''); }}
+              >
+                Clear
+              </button>
+            )}
+          </div>
+        </div>
+        <div className="table-wrap panel-scroll">
           {audit.length === 0
-            ? <div className="empty-state" style={{ padding: 24 }}>No audit events yet.</div>
+            ? <div className="empty-state" style={{ padding: 24 }}>
+                {/* An audit log must never let "nothing matched your filter"
+                    read as "this person did nothing". */}
+                {auditQuery || auditAction
+                  ? 'No audit events match this filter.'
+                  : 'No audit events yet.'}
+              </div>
             : <table>
               <thead><tr><th>Severity</th><th>Action</th><th>Actor</th><th>Target</th><th>When</th></tr></thead>
               <tbody>

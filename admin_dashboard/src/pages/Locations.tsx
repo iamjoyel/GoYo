@@ -362,6 +362,7 @@ export function Locations() {
               User submissions — approve to publish, reject to hide &amp; void points
             </span>
           </div>
+          <div className="panel-scroll-sm">
           {pendingPlaces.map(item => (
             <div key={item.id} className="list-row">
               {item.image_url
@@ -406,6 +407,7 @@ export function Locations() {
               </button>
             </div>
           ))}
+          </div>
         </div>
       )}
 
@@ -429,7 +431,8 @@ export function Locations() {
             <p>{places.length === 0 ? 'No locations yet. Add one to place it on the explorer map.' : 'No locations match your search.'}</p>
           </div>
         ) : (
-          listedPlaces.map(item => (
+          <div className="panel-scroll">
+          {listedPlaces.map(item => (
             <div key={item.id} className="list-row">
               {item.image_url
                 ? <img src={imageUrl(item.image_url)} className="thumb" alt={item.place_name} />
@@ -476,7 +479,8 @@ export function Locations() {
               <button className="icon-btn" onClick={() => openPlace(item)}><Edit2 size={15} /></button>
               <button className="icon-btn danger" onClick={() => setDeleteTarget(item)}><Trash2 size={15} /></button>
             </div>
-          ))
+          ))}
+          </div>
         )}
       </div>
 

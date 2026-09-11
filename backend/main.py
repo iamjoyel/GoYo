@@ -2666,12 +2666,48 @@ def get_analytics(db: Session = Depends(get_db)):
     }
 
 @app.get("/api/admin/audit")
-def get_audit_log(limit: int = 100, db: Session = Depends(get_db)):
-    rows = (db.query(AuditLog).order_by(AuditLog.id.desc())
+def get_audit_log(limit: int = 100, q: str = "", action: str = "",
+                  db: Session = Depends(get_db)):
+    """The audit trail, newest first, optionally filtered.
+
+    Filtering happens here rather than in the browser on purpose. The panel
+    only ever holds the most recent page, so a client-side search would report
+    "no matches" for an actor who simply hasn't acted recently -- which reads
+    as "this person did nothing" when looking through an audit log. That is
+    exactly the wrong answer to give about a security record.
+
+    `q` is a case-insensitive substring over actor/action/target/detail;
+    `action` is an exact match for the dropdown. Both columns are indexed.
+    """
+    query = db.query(AuditLog)
+    action = (action or "").strip()
+    if action:
+        query = query.filter(AuditLog.action == action)
+    term = (q or "").strip()
+    if term:
+        like = f"%{term}%"
+        query = query.filter(or_(
+            AuditLog.actor.ilike(like),
+            AuditLog.action.ilike(like),
+            AuditLog.target.ilike(like),
+            AuditLog.detail.ilike(like),
+        ))
+    rows = (query.order_by(AuditLog.id.desc())
             .limit(min(max(limit, 1), 500)).all())
     return [{"id": r.id, "time": r.created_at, "actor": r.actor,
              "action": r.action, "target": r.target, "detail": r.detail,
              "ip": r.ip_address, "severity": r.severity} for r in rows]
+
+@app.get("/api/admin/audit/actions")
+def get_audit_actions(db: Session = Depends(get_db)):
+    """Every distinct action present in the log, for the filter dropdown.
+
+    Derived from the data rather than hard-coded, so an action added by a new
+    `_audit()` call site shows up in the filter without anyone remembering to
+    add it here.
+    """
+    rows = db.query(AuditLog.action).distinct().all()
+    return sorted({r[0] for r in rows if r[0]})
 
 @app.get("/api/admin/users", response_model=List[UserSchema])
 def get_users(db: Session = Depends(get_db)):
