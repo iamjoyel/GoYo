@@ -254,7 +254,8 @@ export function ContentManager() {
           {highlights.length === 0 ? (
             <div className="empty-state">No highlights yet.</div>
           ) : (
-            highlights.map(item => (
+            <div className="panel-scroll">
+            {highlights.map(item => (
               <div key={item.id} className="list-row">
                 {item.image_url
                   ? <img src={imageUrl(item.image_url)} className="thumb" alt={item.title} />
@@ -279,7 +280,8 @@ export function ContentManager() {
                 <button className="icon-btn" onClick={() => openHl(item)}><Edit2 size={15} /></button>
                 <button className="icon-btn danger" onClick={() => setDeleteTarget({ kind: 'highlight', item })}><Trash2 size={15} /></button>
               </div>
-            ))
+            ))}
+            </div>
           )}
         </div>
 
@@ -334,7 +336,8 @@ export function ContentManager() {
           {destinations.length === 0 ? (
             <div className="empty-state">No destinations yet.</div>
           ) : (
-            destinations.map(item => (
+            <div className="panel-scroll">
+            {destinations.map(item => (
               <div key={item.id} className="list-row">
                 {item.image_url
                   ? <img src={imageUrl(item.image_url)} className="thumb" alt={item.title} />
@@ -346,7 +349,8 @@ export function ContentManager() {
                 <button className="icon-btn" onClick={() => openDest(item)}><Edit2 size={15} /></button>
                 <button className="icon-btn danger" onClick={() => setDeleteTarget({ kind: 'destination', item })}><Trash2 size={15} /></button>
               </div>
-            ))
+            ))}
+            </div>
           )}
         </div>
       </div>

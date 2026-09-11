@@ -347,35 +347,89 @@ textarea.input { resize: vertical; }
 }
 .panel-body { padding: 20px; }
 
-.stat-grid {
+/* ---------- Metrics: one primary, the rest secondary ---------- */
+/* The dividers are a 1px grid gap showing the border colour through, so a row
+   reads as one surface with internal rules rather than as four separate cards
+   all competing to be looked at first. */
+.metric-row {
   display: grid;
-  grid-template-columns: repeat(auto-fit, minmax(220px, 1fr));
-  gap: 16px;
+  grid-template-columns: minmax(240px, 1.6fr) repeat(auto-fit, minmax(130px, 1fr));
+  gap: 1px;
+  background: var(--border);
+  border: 1px solid var(--border);
+  border-radius: var(--radius);
+  overflow: hidden;
   margin-bottom: 24px;
 }
 
-.stat-card {
+/* The value comes FIRST in the markup, not the label. A label long enough to
+   wrap would otherwise push its own number down and break the alignment of
+   the whole row -- and several of them do wrap at narrow desktop widths. */
+.metric {
   background: var(--surface);
-  border: 1px solid var(--border);
-  border-radius: var(--radius);
-  padding: 20px;
+  padding: 16px 18px;
   display: flex;
-  align-items: center;
-  gap: 16px;
+  flex-direction: column;
+  gap: 4px;
+  min-width: 0;
 }
-.stat-icon {
-  width: 44px;
-  height: 44px;
-  border-radius: 10px;
-  display: grid;
-  place-items: center;
-  flex-shrink: 0;
+.metric-hero { padding: 22px 24px; gap: 8px; }
+
+.metric-label {
+  font-size: 0.7rem;
+  font-weight: 600;
+  letter-spacing: 0.07em;
+  text-transform: uppercase;
+  color: var(--faint);
 }
-.stat-value { font-size: 1.5rem; font-weight: 700; line-height: 1.2; }
-.stat-label { font-size: 0.8rem; color: var(--muted); }
+
+/* Hierarchy here is size and weight only, never colour. Tabular figures stop
+   a polling number changing its own width between refreshes, and the negative
+   tracking keeps the large size from reading as spaced-out. */
+.metric-value {
+  font-weight: 700;
+  font-size: 1.5rem;
+  line-height: 1.05;
+  letter-spacing: -0.02em;
+  font-variant-numeric: tabular-nums;
+}
+.metric-hero .metric-value { font-size: 2.6rem; }
+
+.metric-note { font-size: 0.78rem; color: var(--muted); }
+.metric-trend { color: var(--muted); margin-top: 2px; }
+
+/* The only exception to the no-colour rule: a number reporting a real fault. */
+.metric-value.metric-alert { color: var(--danger); }
+.metric-value.metric-warn  { color: var(--warning); }
+
+/* One column on a phone, never two. The divider hairlines are the row's own
+   background showing through the 1px gap, so any grid cell left unfilled
+   paints as a solid empty tile — and an odd number of secondaries in a
+   two-column grid always leaves one. `auto-fit` above collapses its spare
+   tracks to zero width, so only an explicit column count can cause this. */
+@media (max-width: 720px) {
+  .metric-row { grid-template-columns: 1fr; }
+  .metric-hero .metric-value { font-size: 2.1rem; }
+}
 
 /* ---------- Tables ---------- */
 .table-wrap { overflow-x: auto; }
+
+/* Long lists scroll inside their own panel, so one busy section can't push
+   everything below it off the page. The panel header stays put because only
+   the body scrolls; inside a table the column headers stick too, since a
+   scrolled audit row means nothing once you can't see which column is which.
+
+   The cap is a fraction of the viewport, not a fixed height: a tall monitor
+   should show more rows, not the same handful with dead space under it. The
+   floor keeps roughly four rows visible on a short laptop screen -- below
+   that the panel stops being a list and becomes a peephole -- and the ceiling
+   stops a single list from swallowing a whole 4K screen, which would hide the
+   fact that anything follows it. */
+.panel-scroll { max-height: clamp(260px, 52vh, 720px); overflow-y: auto; }
+.panel-scroll-sm { max-height: clamp(200px, 34vh, 480px); overflow-y: auto; }
+.panel-scroll thead th,
+.panel-scroll-sm thead th { position: sticky; top: 0; z-index: 1; }
 table { width: 100%; border-collapse: collapse; text-align: left; }
 th {
   padding: 12px 20px;
@@ -415,11 +469,16 @@ tbody tr:last-child td { border-bottom: none; }
   white-space: nowrap;
 }
 .badge::before { content: ''; width: 6px; height: 6px; border-radius: 50%; background: currentColor; }
-.badge-success { background: var(--success-tint); color: var(--success); }
-.badge-danger  { background: var(--danger-tint);  color: var(--danger); }
-.badge-warning { background: var(--warning-tint); color: var(--warning); }
-.badge-neutral { background: var(--surface-3); color: var(--muted); }
-.badge-accent  { background: var(--accent-tint); color: var(--accent-hover); }
+/* Two treatments, not five. Every pill sits on the same neutral surface; only
+   the states that want an admin's attention carry a colour, and they carry it
+   in the text and dot rather than in a tinted fill. Success and accent fold
+   into neutral — a healthy row does not need to shout, and the colour was
+   saying nothing the label hadn't already said. */
+.badge-neutral,
+.badge-success,
+.badge-accent  { background: var(--surface-3); color: var(--muted); }
+.badge-warning { background: var(--surface-3); color: var(--warning); }
+.badge-danger  { background: var(--surface-3); color: var(--danger); }
 
 /* ---------- Dropdown menu ---------- */
 .dropdown { position: relative; }
@@ -690,3 +749,15 @@ tbody tr:last-child td { border-bottom: none; }
 .meter-top span:last-child { font-weight: 600; }
 .meter-bar { height: 6px; background: var(--surface-3); border-radius: 3px; overflow: hidden; }
 .meter-fill { height: 100%; border-radius: 3px; background: var(--accent); transition: width 0.4s ease; }
+
+/* ---------- Reduced motion ---------- */
+/* Nothing that moves in this panel is load-bearing — it is all polish, so all
+   of it can go for anyone who has asked the OS for less movement. */
+@media (prefers-reduced-motion: reduce) {
+  *, *::before, *::after {
+    animation-duration: 0.01ms !important;
+    animation-iteration-count: 1 !important;
+    transition-duration: 0.01ms !important;
+    scroll-behavior: auto !important;
+  }
+}
