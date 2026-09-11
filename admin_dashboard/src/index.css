@@ -195,6 +195,9 @@ p  { color: var(--muted); }
   .main { margin-left: 0; }
   .icon-btn.menu-btn { display: grid; }
   .page { padding: 20px 16px; }
+  /* The topbar kept its 28px desktop gutter while the page dropped to 16,
+     so the title sat out of line with everything under it. */
+  .topbar { padding: 0 16px; }
 }
 
 /* ---------- Avatar ---------- */
@@ -344,7 +347,12 @@ textarea.input { resize: vertical; }
   gap: 12px;
   padding: 16px 20px;
   border-bottom: 1px solid var(--border);
+  /* Panel headers carry a title plus controls (search, filters, buttons).
+     Without wrapping, the title was the thing that gave, breaking a two-word
+     heading over two lines while the controls beside it stayed on one. */
+  flex-wrap: wrap;
 }
+.panel-head > h2 { white-space: nowrap; }
 .panel-body { padding: 20px; }
 
 /* ---------- Metrics: one primary, the rest secondary ---------- */
@@ -639,6 +647,56 @@ tbody tr:last-child td { border-bottom: none; }
 
 .grid-2 { display: grid; grid-template-columns: 1fr 1fr; gap: 16px; }
 @media (max-width: 640px) { .grid-2 { grid-template-columns: 1fr; } }
+
+/* ---------- Page layouts ---------- */
+/* These were inline styles on the pages, which meant they had no breakpoints
+   and stayed multi-column down to a phone. Every one uses minmax(0, …) for
+   its flexible track: a bare 1fr refuses to shrink below its content, which
+   is what lets a wide table shove a grid past the viewport edge.
+
+   .split-cols and .list-detail-cols collapse at 900px, the same width the nav
+   sidebar does, so the shell changes shape once rather than twice. */
+.split-cols {
+  display: grid;
+  grid-template-columns: minmax(0, 2fr) minmax(260px, 1fr);
+  gap: 16px;
+}
+.list-detail-cols {
+  display: grid;
+  grid-template-columns: 260px minmax(0, 1fr);
+  gap: 16px;
+}
+.pair-cols { display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 1fr); gap: 16px; }
+
+@media (max-width: 900px) {
+  .split-cols,
+  .list-detail-cols { grid-template-columns: minmax(0, 1fr); }
+}
+@media (max-width: 640px) {
+  .pair-cols { grid-template-columns: minmax(0, 1fr); }
+}
+
+/* A category row in the Locations manager: name, minutes, XP, actions.
+   On a phone the three fixed tracks left ~70px for the name, so the name and
+   the buttons take a full row each and the two number fields pair up. */
+.cat-row { display: grid; grid-template-columns: 1fr 70px 70px auto; gap: 8px; align-items: center; }
+/* The legend's `display` lives here rather than inline on the element: an
+   inline style outranks a stylesheet rule, so the media query below could
+   never have hidden it. */
+.cat-row-legend {
+  display: flex;
+  gap: 6px;
+  font-size: 0.7rem;
+  color: var(--muted);
+  margin-top: 5px;
+  padding-left: 2px;
+}
+@media (max-width: 560px) {
+  .cat-row { grid-template-columns: 1fr 1fr; }
+  .cat-row > :first-child,
+  .cat-row > :last-child { grid-column: 1 / -1; }
+  .cat-row-legend { display: none; }
+}
 
 .pagination {
   display: flex;

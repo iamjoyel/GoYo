@@ -797,7 +797,7 @@ export function Locations() {
         {/* Add new */}
         <div style={{ padding: 12, background: 'var(--surface-3)', borderRadius: 'var(--radius-sm)', marginBottom: 16 }}>
           <div style={{ fontWeight: 700, fontSize: '0.8rem', marginBottom: 8 }}>Add a category</div>
-          <div style={{ display: 'grid', gridTemplateColumns: '1fr 70px 70px auto', gap: 8, alignItems: 'center' }}>
+          <div className="cat-row">
             <input className="input" placeholder="Name (e.g. Museum)" value={newCat.name}
               style={{ padding: '7px 10px' }}
               onChange={e => setNewCat({ ...newCat, name: e.target.value })}
@@ -812,7 +812,9 @@ export function Locations() {
               <Plus size={15} /> Add
             </button>
           </div>
-          <div style={{ display: 'flex', gap: 6, fontSize: '0.7rem', color: 'var(--muted)', marginTop: 5, paddingLeft: 2 }}>
+          {/* Column legend for the row above. It aligns to the fixed 70px
+              tracks, so it is hidden once those stack — see .cat-row-legend. */}
+          <div className="cat-row-legend">
             <span style={{ flex: 1 }}>name</span><span style={{ width: 70, textAlign: 'center' }}>min</span>
             <span style={{ width: 70, textAlign: 'center' }}>XP</span><span style={{ width: 62 }} />
           </div>
@@ -831,7 +833,7 @@ export function Locations() {
             const dirty = e.name !== cat.name || e.minutes !== (cat.default_spending_minutes ?? 60) || e.points !== (cat.points ?? 10);
             return (
               <div key={cat.id} style={{ padding: '8px 10px', background: 'var(--surface-3)', borderRadius: 'var(--radius-sm)' }}>
-                <div style={{ display: 'grid', gridTemplateColumns: '1fr 70px 70px auto', gap: 8, alignItems: 'center' }}>
+                <div className="cat-row">
                   <input className="input" style={{ padding: '7px 10px' }} value={e.name}
                     onChange={ev => setCatEditing({ ...catEditing, [cat.id]: { ...e, name: ev.target.value } })} />
                   <input className="input" type="number" min="0" step="5" style={{ width: 70, textAlign: 'center', padding: '7px 6px' }}

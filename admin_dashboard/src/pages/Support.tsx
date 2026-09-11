@@ -110,8 +110,13 @@ export default function Support() {
   };
 
   return (
-    <div className="page">
-      <div className="page-head">
+    // No wrapper .page here: Layout already renders one, and nesting them
+    // applied the gutter twice — most visible on a phone, where it was eating
+    // 32px of a 375px screen. The header class is .page-header like every
+    // other page; .page-head was never defined and styled nothing.
+    <div>
+      <div className="page-header">
+        <div>
         <h1>
           <MessageSquare size={20} style={{ verticalAlign: -3, marginRight: 8 }} />
           Support
@@ -121,6 +126,7 @@ export default function Support() {
             ? 'No questions waiting for a reply.'
             : `${waiting} conversation${waiting === 1 ? '' : 's'} waiting for a reply.`}
         </p>
+        </div>
       </div>
 
       <div className="panel" style={{ marginBottom: 16 }}>
@@ -172,9 +178,9 @@ export default function Support() {
           No one has asked anything yet.
         </div>
       ) : (
-        <div style={{ display: 'grid', gridTemplateColumns: '260px 1fr', gap: 16 }}>
+        <div className="list-detail-cols">
           {/* Thread list */}
-          <div className="panel" style={{ maxHeight: 560, overflowY: 'auto' }}>
+          <div className="panel panel-scroll">
             {ordered.map(t => (
               <button
                 key={t.email}
@@ -215,7 +221,7 @@ export default function Support() {
                   <h2>{active.user_name}</h2>
                   <span style={{ fontSize: 12, color: 'var(--muted)' }}>{active.email}</span>
                 </div>
-                <div className="panel-body" style={{ maxHeight: 380, overflowY: 'auto' }}>
+                <div className="panel-body panel-scroll-sm">
                   {active.messages.map((m, i) => (
                     <div
                       key={i}

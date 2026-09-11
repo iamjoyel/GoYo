@@ -57,7 +57,7 @@ export function Dashboard() {
         ))}
       </div>
 
-      <div style={{ display: 'grid', gridTemplateColumns: 'minmax(0, 2fr) minmax(260px, 1fr)', gap: 16 }} className="dash-cols">
+      <div className="split-cols">
         <div className="panel">
           <div className="panel-head">
             <h2>Recent Signups</h2>

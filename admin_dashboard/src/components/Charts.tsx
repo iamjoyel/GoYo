@@ -115,8 +115,10 @@ export function BarList({ data, color = CHART_COLORS[1] }: { data: Slice[]; colo
   if (!data.length) return <div className="empty-state" style={{ padding: 20, fontSize: 13 }}>No data yet</div>;
   return (
     <div style={{ display: 'flex', flexDirection: 'column', gap: 10 }}>
+      {/* The label track gives way before the bar does: a fixed 110px left
+          barely a third of a phone screen for the bar itself. */}
       {data.map(d => (
-        <div key={d.label} style={{ display: 'grid', gridTemplateColumns: '110px 1fr 36px', alignItems: 'center', gap: 10, fontSize: 12.5 }}>
+        <div key={d.label} style={{ display: 'grid', gridTemplateColumns: 'minmax(64px, 110px) minmax(0, 1fr) 36px', alignItems: 'center', gap: 10, fontSize: 12.5 }}>
           <span style={{ color: 'var(--text)', overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }} title={d.label}>{d.label}</span>
           <span style={{ background: 'var(--bg-elev, rgba(255,255,255,0.05))', borderRadius: 6, height: 10, overflow: 'hidden' }}>
             <span style={{ display: 'block', height: '100%', width: `${(d.value / max) * 100}%`, background: color, borderRadius: 6 }} />

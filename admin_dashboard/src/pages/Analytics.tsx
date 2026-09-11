@@ -156,7 +156,7 @@ export function Analytics() {
         <div className="panel">
           <div className="panel-head"><h2>Performance (this server)</h2></div>
           <div className="panel-body">
-            <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: 12 }}>
+            <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(120px, 1fr))', gap: 12 }}>
               <Metric label="Requests served" value={p.requests.toLocaleString()} />
               <Metric label="Requests / min" value={String(p.requests_per_min)} />
               <Metric label="Avg latency" value={`${p.avg_latency_ms} ms`} />
@@ -169,7 +169,7 @@ export function Analytics() {
         <div className="panel">
           <div className="panel-head"><h2>Security (last 24h)</h2></div>
           <div className="panel-body">
-            <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: 12 }}>
+            <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(120px, 1fr))', gap: 12 }}>
               <Metric label="Failed admin logins" value={String(data.security.admin_login_failed_24h)} tone={data.security.admin_login_failed_24h > 0 ? 'warn' : 'good'} />
               <Metric label="Blocked admin calls" value={String(data.security.auth_denied_24h)} tone={data.security.auth_denied_24h > 0 ? 'warn' : 'good'} />
               <Metric label="Critical events" value={String(data.security.critical_events_24h)} tone={data.security.critical_events_24h > 0 ? 'bad' : 'good'} />
@@ -224,7 +224,7 @@ export function Analytics() {
               </div>
             )}
 
-            <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: 16 }}>
+            <div className="pair-cols">
               <div>
                 <h3 style={{ fontSize: 13, margin: '0 0 8px' }}>Top crashes</h3>
                 {data.client.top_crashes.length === 0
