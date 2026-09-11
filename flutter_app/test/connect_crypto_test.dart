@@ -195,6 +195,66 @@ void main() {
           reason: 'the grace must not come back with the account');
     });
 
+    test('a second bind waits for the setting instead of the placeholder',
+        () async {
+      // The bug this pins, and it is the whole of it.
+      //
+      // `bindAccount` assigns `_account` synchronously, then awaits the read
+      // of the per-account gate setting. Between those two lines `_gateEnabled`
+      // sits on its locked-by-default placeholder. A SECOND caller arriving in
+      // that window matched the already-assigned account, took the early
+      // return, and read the placeholder as if it were the answer.
+      //
+      // On the phone that second caller was the Connect tab's own door: the
+      // first tap of a cold start raised a fingerprint prompt at someone who
+      // had switched the lock off, and the tap after it behaved.
+      FlutterSecureStorage.setMockInitialValues({
+        // '0' is how setGateEnabled(false) writes "lock switched off".
+        'goyo_connect_gate_bob@example.com': '0',
+      });
+      ConnectCrypto.lock();
+      await ConnectCrypto.bindAccount(null);
+
+      // What is pinned is the ORDERING, because that is what the bug was.
+      // Asserting `gateEnabled` after awaiting the second call proves nothing
+      // here: the mock keystore answers in a microtask, so a single `await`
+      // is enough for the first call's read to land and the old code passes.
+      // A real keystore takes real time, and then it does not.
+      final done = <String>[];
+
+      // Deliberately NOT awaited: this is the window the bug lived in.
+      final first = ConnectCrypto
+          .bindAccount('bob@example.com')
+          .then((_) => done.add('first'));
+      final second = ConnectCrypto
+          .bindAccount('bob@example.com')
+          .then((_) => done.add('second'));
+
+      await Future.wait([first, second]);
+
+      expect(done.first, 'first',
+          reason: 'the second bind finished while the first was still reading '
+              'the setting, so it handed its caller the locked-by-default '
+              'placeholder — and Connect asked for a fingerprint that the '
+              'traveller had switched off');
+      expect(ConnectCrypto.gateEnabled, isFalse);
+    });
+
+    test('a bind reads the switched-off setting back from storage', () async {
+      FlutterSecureStorage.setMockInitialValues({
+        'goyo_connect_gate_cleo@example.com': '0',
+      });
+      ConnectCrypto.lock();
+      await ConnectCrypto.bindAccount(null);
+      await ConnectCrypto.bindAccount('cleo@example.com');
+
+      expect(ConnectCrypto.gateEnabled, isFalse);
+      // With the gate off there is nothing to answer, so this must not reach
+      // the platform at all -- it is what makes the door a no-op.
+      expect(ConnectCrypto.isUnlocked, isTrue);
+      expect(await ConnectCrypto.unlock(), isTrue);
+    });
+
     test('the day-long grace survives a restart', () async {
       await ConnectCrypto.unlock();
       expect(ConnectCrypto.isUnlocked, isTrue);

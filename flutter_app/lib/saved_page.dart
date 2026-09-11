@@ -20,7 +20,7 @@ import 'widgets/action_popover.dart';
 import 'widgets/time_window.dart';
 import 'widgets/trip_notes_popover.dart';
 import 'widgets/place_sheet.dart';
-import 'package:url_launcher/url_launcher.dart';
+import 'services/maps_launcher.dart';
 
 /// How the page is presented:
 /// - [itinerary]: the trip planner, shown in the bottom-nav Itinerary tab.
@@ -177,10 +177,19 @@ class _SavedPageState extends State<SavedPage> {
     return _placesById[placeId];
   }
 
+  /// Say something went wrong, rather than leaving the screen unchanged.
+  void _snack(String message) {
+    if (!mounted) return;
+    ScaffoldMessenger.of(context)
+        .showSnackBar(SnackBar(content: Text(message)));
+  }
+
   Future<void> _launchNavigation(double lat, double lon) async {
-    final url = Uri.parse('https://www.google.com/maps/search/?api=1&query=$lat,$lon');
-    if (await canLaunchUrl(url)) {
-      await launchUrl(url, mode: LaunchMode.externalApplication);
+    // Was: `if (await canLaunchUrl(url)) launchUrl(...)` and nothing else --
+    // so when canLaunchUrl answered false from an undeclared <queries> intent,
+    // the Navigate button did nothing and said nothing. See openInMaps.
+    if (!await openInMaps(mapsSearchUri(lat, lon))) {
+      _snack('Could not open Maps');
     }
   }
 
@@ -1567,14 +1576,21 @@ class _SavedPageState extends State<SavedPage> {
 
     try {
       final res = await http.delete(Uri.parse('${ApiConfig.baseUrl}/api/app/users/$email/saved-places/clear'));
+      if (!mounted) return;
       if (res.statusCode == 200) {
         setState(() {
           _savedPlaces.clear();
         });
         SavedSpotsSync.instance.bump(); // sync explore bookmarks + profile count
+      } else {
+        // Anything but 200 used to fall out of the `if` and leave the spots on
+        // screen with no explanation -- the same shape as the Navigate button
+        // that did nothing: the app knew it had failed and kept it to itself.
+        _snack("Couldn't clear your saved spots. Try again.");
       }
     } catch (e) {
       debugPrint('Error clearing saved places: $e');
+      if (mounted) _snack("Couldn't clear your saved spots. Try again.");
     }
   }
 
@@ -1591,14 +1607,18 @@ class _SavedPageState extends State<SavedPage> {
     }
     try {
       final res = await http.delete(Uri.parse('${ApiConfig.baseUrl}/api/app/users/$email/saved-places/$placeId'));
+      if (!mounted) return;
       if (res.statusCode == 200) {
         setState(() {
           _savedPlaces.removeWhere((p) => p.id == placeId);
         });
         SavedSpotsSync.instance.bump(); // sync explore bookmarks + profile count
+      } else {
+        _snack("Couldn't remove that spot. Try again.");
       }
     } catch (e) {
       debugPrint('Error unsaving place: $e');
+      if (mounted) _snack("Couldn't remove that spot. Try again.");
     }
   }
 

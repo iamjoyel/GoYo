@@ -239,9 +239,24 @@ class _MainScreenState extends State<MainScreen> {
   ///
   /// A no-op when the day-long grace is still good, or when the traveller
   /// has switched the challenge off.
+  ///
+  /// The bind is not optional and not an optimisation. "Switched off" is a
+  /// per-account setting living in secure storage, and the only thing that
+  /// reads it back is [ConnectCrypto.bindAccount] -- which, until this
+  /// method called it, ran from ConnectPage's own `_init`. That page is built
+  /// lazily, on the frame AFTER this tap. So the first tap of every cold
+  /// start asked `unlock` a question it could not answer yet, got the
+  /// locked-by-default placeholder, and raised a fingerprint prompt at people
+  /// who had turned the lock off. The second tap behaved, which is exactly
+  /// what made it look intermittent.
   void _challengeForConnect() {
-    unawaited(
-        ConnectCrypto.unlock(reason: 'Unlock your Connect messages'));
+    unawaited(() async {
+      final prefs = await SharedPreferences.getInstance();
+      final email = prefs.getString('user_email');
+      if (email == null || email.isEmpty) return;
+      await ConnectCrypto.bindAccount(email);
+      await ConnectCrypto.unlock(reason: 'Unlock your Connect messages');
+    }());
   }
 
   /// The signed-in account changed somewhere in the app.

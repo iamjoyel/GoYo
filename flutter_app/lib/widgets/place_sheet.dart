@@ -4,7 +4,7 @@ import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:geolocator/geolocator.dart';
 import 'package:image_picker/image_picker.dart';
-import 'package:url_launcher/url_launcher.dart';
+import '../services/maps_launcher.dart';
 
 import '../api_config.dart';
 import '../app_theme.dart';
@@ -246,18 +246,20 @@ void _sharePlace(PlaceSheetDeps deps, PlaceModel place) {
   deps.showSnack('Share message copied to clipboard');
 }
 
-Future<void> _launchMaps(double latitude, double longitude) async {
-  final Uri url = Uri.parse(
-    'https://www.google.com/maps/search/?api=1&query=$latitude,$longitude',
-  );
-  try {
-    if (await canLaunchUrl(url)) {
-      await launchUrl(url, mode: LaunchMode.externalApplication);
-    } else {
-      await launchUrl(url);
-    }
-  } catch (e) {
-    debugPrint("Error launching maps: $e");
+Future<bool> _launchMaps(double latitude, double longitude) =>
+    openInMaps(mapsSearchUri(latitude, longitude));
+
+/// Close the sheet and hand the coordinate to the maps app.
+///
+/// Both navigate buttons announced "Opening Google Maps…" and then threw the
+/// result away, so a hand-off that failed looked exactly like one that worked.
+/// The snack now has to be told whether it was telling the truth.
+Future<void> _navigateTo(
+    BuildContext ctx, PlaceSheetDeps deps, PlaceModel place) async {
+  Navigator.pop(ctx);
+  deps.showSnack('Opening Google Maps…');
+  if (!await _launchMaps(place.latitude, place.longitude)) {
+    deps.showSnack('Could not open Maps');
   }
 }
 
@@ -725,11 +727,7 @@ void showPlaceSheet(
                       Tooltip(
                         message: 'Navigate',
                         child: GestureDetector(
-                          onTap: () {
-                            Navigator.pop(ctx);
-                            deps.showSnack('Opening Google Maps…');
-                            _launchMaps(place.latitude, place.longitude);
-                          },
+                          onTap: () => _navigateTo(ctx, deps, place),
                           child: Container(
                             width: 58,
                             height: 58,
@@ -905,11 +903,7 @@ void showPlaceSheet(
                             Tooltip(
                               message: 'Navigate',
                               child: GestureDetector(
-                                onTap: () {
-                                  Navigator.pop(ctx);
-                                  deps.showSnack('Opening Google Maps…');
-                                  _launchMaps(place.latitude, place.longitude);
-                                },
+                                onTap: () => _navigateTo(ctx, deps, place),
                                 child: Container(
                                   width: 40,
                                   height: 40,

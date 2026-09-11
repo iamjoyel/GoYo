@@ -92,5 +92,21 @@
             <action android:name="android.intent.action.PROCESS_TEXT"/>
             <data android:mimeType="text/plain"/>
         </intent>
+        <!--
+          url_launcher's canLaunchUrl asks the package manager whether anything
+          can handle a link. On Android 11+ that question is answered from THIS
+          list rather than from what is installed, so an undeclared intent comes
+          back "nothing can open it" even with Google Maps on the phone. The
+          saved-spot card gated its Navigate button on that answer and did
+          nothing at all when it came back false.
+        -->
+        <intent>
+            <action android:name="android.intent.action.VIEW"/>
+            <data android:scheme="https"/>
+        </intent>
+        <intent>
+            <action android:name="android.intent.action.VIEW"/>
+            <data android:scheme="http"/>
+        </intent>
     </queries>
 </manifest>

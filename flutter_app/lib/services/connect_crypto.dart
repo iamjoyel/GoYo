@@ -270,9 +270,25 @@ class ConnectCrypto {
 
   /// Point the crypto at an account. Keys are per-account, so switching
   /// travellers must never carry one person's keys into another's session.
+  /// The gate-state read currently in flight, if any.
+  ///
+  /// The early return below fires whenever the account is unchanged, and
+  /// `_account` is assigned BEFORE the storage read is awaited -- so a second
+  /// caller arriving while the first is still reading used to sail straight
+  /// past with `_gateEnabled` sitting on its locked-by-default placeholder.
+  /// That placeholder is deliberately the safe answer for a lock, but it is
+  /// the WRONG answer for someone who switched the lock off, and it is what
+  /// made Connect demand a fingerprint from people who had turned it off.
+  static Future<void>? _gateLoad;
+
   static Future<void> bindAccount(String? email) async {
     final next = (email ?? '').trim().toLowerCase();
-    if (next == (_account ?? '')) return;
+    if (next == (_account ?? '')) {
+      // Already bound, or binding right now. Wait for the real answer rather
+      // than letting the caller read the placeholder.
+      await _gateLoad;
+      return;
+    }
     _account = next.isEmpty ? null : next;
     _master = null;
     _chatKeys.clear();
@@ -285,7 +301,9 @@ class ConnectCrypto {
     _gateEnabled = true;
     // The choice and any unexpired grace belong to the account and outlive
     // the process, so they are read back rather than defaulted.
-    await _loadGateState();
+    final load = _loadGateState();
+    _gateLoad = load;
+    await load;
   }
 
   /// Wipe this device's cached keys. Nothing is lost — they come back from the

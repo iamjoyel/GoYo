@@ -7,6 +7,8 @@ import 'package:flutter_map/flutter_map.dart';
 import 'package:latlong2/latlong.dart';
 import 'package:url_launcher/url_launcher.dart';
 
+import 'services/maps_launcher.dart';
+
 import 'api_config.dart';
 import 'app_theme.dart';
 import 'models/place_model.dart';
@@ -389,8 +391,7 @@ class _ItineraryMapPageState extends State<ItineraryMapPage> {
   }
 
   Future<void> _openGoogleMaps(List<_RouteStop> stops) async {
-    final ok = await launchUrl(_googleMapsUri(stops),
-        mode: LaunchMode.externalApplication);
+    final ok = await openInMaps(_googleMapsUri(stops));
     if (!ok) _snack('Could not open Google Maps');
   }
 
