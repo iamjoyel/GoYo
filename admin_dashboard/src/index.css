@@ -418,9 +418,16 @@ textarea.input { resize: vertical; }
 /* Long lists scroll inside their own panel, so one busy section can't push
    everything below it off the page. The panel header stays put because only
    the body scrolls; inside a table the column headers stick too, since a
-   scrolled audit row means nothing once you can't see which column is which. */
-.panel-scroll { max-height: 420px; overflow-y: auto; }
-.panel-scroll-sm { max-height: 300px; overflow-y: auto; }
+   scrolled audit row means nothing once you can't see which column is which.
+
+   The cap is a fraction of the viewport, not a fixed height: a tall monitor
+   should show more rows, not the same handful with dead space under it. The
+   floor keeps roughly four rows visible on a short laptop screen -- below
+   that the panel stops being a list and becomes a peephole -- and the ceiling
+   stops a single list from swallowing a whole 4K screen, which would hide the
+   fact that anything follows it. */
+.panel-scroll { max-height: clamp(260px, 52vh, 720px); overflow-y: auto; }
+.panel-scroll-sm { max-height: clamp(200px, 34vh, 480px); overflow-y: auto; }
 .panel-scroll thead th,
 .panel-scroll-sm thead th { position: sticky; top: 0; z-index: 1; }
 table { width: 100%; border-collapse: collapse; text-align: left; }
