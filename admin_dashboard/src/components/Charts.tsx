@@ -4,6 +4,56 @@
 import { CHART_COLORS } from './chart-colors';
 
 interface Slice { label: string; value: number }
+interface Point { date: string; count: number }
+
+/**
+ * Project a series of daily buckets onto an SVG box. Shared by AreaChart and
+ * Sparkline so the two can never drift apart in how they place a point.
+ */
+function project(data: Point[], w: number, h: number, pad: number) {
+  const max = Math.max(1, ...data.map(d => d.count));
+  const n = data.length;
+  const x = (i: number) => pad + (i / Math.max(1, n - 1)) * (w - pad * 2);
+  const y = (v: number) => h - pad - (v / max) * (h - pad * 2);
+  const line = data
+    .map((d, i) => `${i === 0 ? 'M' : 'L'} ${x(i).toFixed(1)} ${y(d.count).toFixed(1)}`)
+    .join(' ');
+  const total = data.reduce((s, d) => s + d.count, 0);
+  return { x, y, max, n, line, total };
+}
+
+/**
+ * A bare trend line for a metric tile — no axes, labels, gridlines or fill.
+ * Monochrome by design: it inherits `currentColor`, so the tile decides the
+ * colour rather than the chart introducing one.
+ *
+ * An all-zero window draws a dimmed flat baseline and no end marker. That is
+ * a real measurement of nothing happening, and it must not be dressed up to
+ * look like a trend.
+ */
+export function Sparkline({ data, width = 116, height = 30 }:
+  { data: Point[]; width?: number; height?: number }) {
+  if (!data?.length) return null;
+  const pad = 3;
+  const { x, y, line, total, n } = project(data, width, height, pad);
+  const empty = total === 0;
+
+  return (
+    <svg
+      viewBox={`0 0 ${width} ${height}`} width={width} height={height}
+      style={{ display: 'block', overflow: 'visible' }}
+      role="img" aria-label={`Trend over the last ${n} days`}
+    >
+      <path
+        d={line} fill="none" stroke="currentColor" strokeWidth="1.5"
+        strokeLinejoin="round" strokeLinecap="round" opacity={empty ? 0.25 : 0.75}
+      />
+      {!empty && (
+        <circle cx={x(n - 1)} cy={y(data[n - 1].count)} r="2.4" fill="currentColor" />
+      )}
+    </svg>
+  );
+}
 
 /** Donut/pie with a side legend. */
 export function DonutChart({ data, size = 150 }: { data: Slice[]; size?: number }) {
@@ -80,16 +130,11 @@ export function BarList({ data, color = CHART_COLORS[1] }: { data: Slice[]; colo
 
 /** Area+line chart over a series of daily buckets. */
 export function AreaChart({ data, color = CHART_COLORS[0], height = 160 }:
-  { data: { date: string; count: number }[]; color?: string; height?: number }) {
+  { data: Point[]; color?: string; height?: number }) {
   const w = 560, h = height, pad = 24;
-  const max = Math.max(1, ...data.map(d => d.count));
-  const n = data.length;
-  const x = (i: number) => pad + (i / Math.max(1, n - 1)) * (w - pad * 2);
-  const y = (v: number) => h - pad - (v / max) * (h - pad * 2);
-  const line = data.map((d, i) => `${i === 0 ? 'M' : 'L'} ${x(i).toFixed(1)} ${y(d.count).toFixed(1)}`).join(' ');
+  const { x, y, max, n, line, total: totalOverWindow } = project(data, w, h, pad);
   const area = `${line} L ${x(n - 1).toFixed(1)} ${h - pad} L ${x(0).toFixed(1)} ${h - pad} Z`;
   const fmt = (s: string) => { const p = s.slice(5); return p.replace('-', '/'); };
-  const totalOverWindow = data.reduce((s, d) => s + d.count, 0);
 
   return (
     <div style={{ width: '100%', overflowX: 'auto' }}>

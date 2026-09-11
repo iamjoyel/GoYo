@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useMemo, useState } from 'react';
-import { Search, ShieldCheck, ShieldAlert, Medal, UserPlus, Wallet } from 'lucide-react';
+import { Search } from 'lucide-react';
 import { api, errorMessage } from '../api';
 import type { CoinsResponse } from '../api';
 import { useToast } from '../components/toast-context';
@@ -64,9 +64,6 @@ export function Coins() {
     () => rows.filter(r => !r.verified).length + (data.vault_verified ? 0 : 1),
     [rows, data.vault_verified]);
 
-  const rankColor = (rank: number) =>
-    rank === 1 ? '#F5B301' : rank === 2 ? '#9AA3B2' : rank === 3 ? '#CD7F32' : 'var(--muted)';
-
   return (
     <div>
       <div className="page-header">
@@ -84,60 +81,41 @@ export function Coins() {
       {/* Vault empty + travellers waiting: how new coins get generated. */}
       {data.awaiting_count > 0 && (
         <div style={{
-          display: 'flex', alignItems: 'center', gap: 10, marginBottom: 16,
-          padding: '12px 16px', borderRadius: 10,
-          background: 'rgba(245,179,1,0.12)', border: '1px solid rgba(245,179,1,0.4)',
+          marginBottom: 16, padding: '12px 16px',
+          borderRadius: 'var(--radius-sm)',
+          border: '1px solid var(--border-strong)',
+          borderLeft: '3px solid var(--warning)',
+          fontSize: '0.86rem',
         }}>
-          <UserPlus size={18} style={{ color: '#F5B301', flexShrink: 0 }} />
-          <div style={{ fontSize: '0.86rem' }}>
-            <strong>{data.awaiting_count}</strong> payout{data.awaiting_count === 1 ? '' : 's'} pending —
-            no coins available in the vault. <strong>Create an account or refer a friend to
-            generate coins.</strong>
-          </div>
+          <strong>{data.awaiting_count}</strong> payout{data.awaiting_count === 1 ? '' : 's'} pending —
+          no coins available in the vault. <strong>Create an account or refer a friend to
+          generate coins.</strong>
         </div>
       )}
 
-      {/* Summary tiles */}
-      <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(190px, 1fr))', gap: 14, marginBottom: 18 }}>
-        <div className="panel" style={{ padding: 16, display: 'flex', alignItems: 'center', gap: 12 }}>
-          <div style={{ width: 44, height: 44, borderRadius: 12, display: 'grid', placeItems: 'center', background: 'rgba(245,179,1,0.14)' }}>
-            <GoldCoin size={30} />
+      {/* The vault balance leads — it is the number that decides whether a
+          payout can happen at all. The rest are context for it. */}
+      <div className="metric-row">
+        <div className="metric metric-hero">
+          <div className="metric-label" style={{ display: 'flex', alignItems: 'center', gap: 7 }}>
+            <GoldCoin size={15} /> Main vault
           </div>
-          <div>
-            <div style={{ fontSize: '1.4rem', fontWeight: 800 }}>{data.vault.toLocaleString()}</div>
-            <div style={{ fontSize: '0.8rem', color: 'var(--muted)' }}>
-              Main vault (of {data.total_minted.toLocaleString()} minted)
-            </div>
+          <div className="metric-value">{data.vault.toLocaleString()}</div>
+          <div className="metric-note">of {data.total_minted.toLocaleString()} minted lifetime</div>
+        </div>
+        <div className="metric">
+          <div className="metric-label">In traveller wallets</div>
+          <div className="metric-value">{inWallets.toLocaleString()}</div>
+        </div>
+        <div className="metric">
+          <div className="metric-label">Pending payouts</div>
+          <div className={`metric-value${data.awaiting_count > 0 ? ' metric-warn' : ''}`}>
+            {data.awaiting_count}
           </div>
         </div>
-        <div className="panel" style={{ padding: 16, display: 'flex', alignItems: 'center', gap: 12 }}>
-          <div style={{ width: 44, height: 44, borderRadius: 12, display: 'grid', placeItems: 'center', background: 'rgba(34,197,94,0.14)' }}>
-            <Wallet size={22} style={{ color: '#22C55E' }} />
-          </div>
-          <div>
-            <div style={{ fontSize: '1.4rem', fontWeight: 800 }}>{inWallets.toLocaleString()}</div>
-            <div style={{ fontSize: '0.8rem', color: 'var(--muted)' }}>In traveller wallets</div>
-          </div>
-        </div>
-        <div className="panel" style={{ padding: 16, display: 'flex', alignItems: 'center', gap: 12 }}>
-          <div style={{ width: 44, height: 44, borderRadius: 12, display: 'grid', placeItems: 'center', background: data.awaiting_count > 0 ? 'rgba(245,179,1,0.14)' : 'rgba(99,102,241,0.14)' }}>
-            <UserPlus size={22} style={{ color: data.awaiting_count > 0 ? '#F5B301' : 'var(--accent, #6366F1)' }} />
-          </div>
-          <div>
-            <div style={{ fontSize: '1.4rem', fontWeight: 800 }}>{data.awaiting_count}</div>
-            <div style={{ fontSize: '0.8rem', color: 'var(--muted)' }}>Pending payouts</div>
-          </div>
-        </div>
-        <div className="panel" style={{ padding: 16, display: 'flex', alignItems: 'center', gap: 12 }}>
-          <div style={{ width: 44, height: 44, borderRadius: 12, display: 'grid', placeItems: 'center', background: tampered > 0 ? 'rgba(220,38,38,0.14)' : 'rgba(34,197,94,0.14)' }}>
-            {tampered > 0
-              ? <ShieldAlert size={22} style={{ color: 'var(--danger)' }} />
-              : <ShieldCheck size={22} style={{ color: '#22C55E' }} />}
-          </div>
-          <div>
-            <div style={{ fontSize: '1.4rem', fontWeight: 800 }}>{tampered}</div>
-            <div style={{ fontSize: '0.8rem', color: 'var(--muted)' }}>Tampered seals</div>
-          </div>
+        <div className="metric">
+          <div className="metric-label">Tampered seals</div>
+          <div className={`metric-value${tampered > 0 ? ' metric-alert' : ''}`}>{tampered}</div>
         </div>
       </div>
 
@@ -160,31 +138,28 @@ export function Coins() {
         ) : (
           filtered.map(item => (
             <div key={item.email} className="list-row">
-              <div style={{ width: 34, textAlign: 'center', fontWeight: 800, color: rankColor(item.rank) }}>
-                {item.rank <= 3 ? <Medal size={18} style={{ color: rankColor(item.rank) }} /> : `#${item.rank}`}
+              {/* Plain rank numerals — the medals were three more colours
+                  saying what the number beside them already said. */}
+              <div style={{
+                width: 34, textAlign: 'center', fontWeight: 700,
+                color: 'var(--faint)', fontVariantNumeric: 'tabular-nums',
+              }}>
+                {item.rank}
               </div>
               <div className="grow" style={{ marginLeft: 6 }}>
                 <div className="title" style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
                   {item.user_name}
-                  {item.awaiting_coins && (
-                    <span className="badge" style={{ background: 'var(--warning, #F5B301)', color: '#000', fontSize: '0.68rem' }}>
-                      pending
-                    </span>
-                  )}
-                  {item.status === 'Deleted' && (
-                    <span className="badge" style={{ background: 'var(--muted)', color: '#fff', fontSize: '0.68rem' }}>
-                      deleted
-                    </span>
-                  )}
-                  {!item.verified && (
-                    <span className="badge" style={{ background: 'var(--danger)', color: '#fff', fontSize: '0.68rem' }}>
-                      tampered
-                    </span>
-                  )}
+                  {item.awaiting_coins && <span className="badge badge-warning">pending</span>}
+                  {item.status === 'Deleted' && <span className="badge badge-neutral">deleted</span>}
+                  {!item.verified && <span className="badge badge-danger">tampered</span>}
                 </div>
                 <div className="sub">{item.email} · {item.level} level{item.level === 1 ? '' : 's'} paid</div>
               </div>
-              <div style={{ display: 'flex', alignItems: 'center', gap: 7, fontWeight: 800, color: '#F5B301' }}>
+              {/* The coin stays as the brand cue; the figure reads in the same
+                  weight as every other number in the panel. */}
+              <div className="metric-value" style={{
+                fontSize: '1rem', display: 'flex', alignItems: 'center', gap: 7,
+              }}>
                 <GoldCoin size={18} /> {item.coins.toLocaleString()}
               </div>
             </div>

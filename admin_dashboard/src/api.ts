@@ -202,6 +202,12 @@ export interface StatsResponse {
     total_categories: number;
     total_destinations: number;
   };
+  /**
+   * 14-day daily-active trend behind the dashboard sparkline. Distinct users
+   * per day, built by the backend the same way the analytics endpoint builds
+   * `dau_by_day`, so the two pages always agree for a given day.
+   */
+  active_by_day: DayPoint[];
   recentUsers: AdminUser[];
 }
 

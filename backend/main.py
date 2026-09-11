@@ -2397,6 +2397,21 @@ def get_stats(db: Session = Depends(get_db)):
                   .filter(LoginEvent.created_at >= cutoff_24h)
                   .distinct().count())
 
+    # 14-day daily-active trend behind the dashboard's sparkline. Distinct
+    # users per day, counted exactly the way the analytics endpoint builds
+    # dau_by_day, so the two screens can never report different numbers for
+    # the same day. Unlike that one this filters to the window in SQL: the
+    # dashboard polls every 15s and must not scan the whole login table.
+    now = datetime.now()
+    days = [(now - timedelta(days=i)).strftime("%Y-%m-%d") for i in range(13, -1, -1)]
+    cutoff_14d = (now - timedelta(days=14)).isoformat()
+    seen_by_day = {}
+    for email, ts in (db.query(LoginEvent.user_email, LoginEvent.created_at)
+                      .filter(LoginEvent.created_at >= cutoff_14d).all()):
+        if ts and len(ts) >= 10:
+            seen_by_day.setdefault(ts[:10], set()).add(email)
+    active_by_day = [{"date": d, "count": len(seen_by_day.get(d, set()))} for d in days]
+
     return {
         "stats": [
             {"label": "Online Now", "value": str(online_now)},
@@ -2414,6 +2429,7 @@ def get_stats(db: Session = Depends(get_db)):
             "total_categories": total_categories,
             "total_destinations": total_destinations,
         },
+        "active_by_day": active_by_day,
         # Exactly the columns the dashboard's "recent users" table renders.
         # This used to return the raw ORM rows, which FastAPI serialised whole
         # — bcrypt password hashes, phone numbers, addresses, dates of birth

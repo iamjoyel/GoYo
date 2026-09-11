@@ -1,9 +1,7 @@
 import { useEffect, useState } from 'react';
-import { Activity, Users, MapPin, Flag, Gauge, ShieldAlert, Clock } from 'lucide-react';
 import { api } from '../api';
-import type { Analytics as AnalyticsData, AuditEntry } from '../api';
-import { DonutChart, BarList, AreaChart } from '../components/Charts';
-import { CHART_COLORS } from '../components/chart-colors';
+import type { Analytics as AnalyticsData, AuditEntry, DayPoint } from '../api';
+import { DonutChart, BarList, AreaChart, Sparkline } from '../components/Charts';
 
 type Series = 'sessions_by_day' | 'dau_by_day' | 'visits_by_day';
 const SERIES_LABEL: Record<Series, string> = {
@@ -52,11 +50,13 @@ export function Analytics() {
 
   const k = data.kpis;
   const p = data.performance;
-  const kpis = [
-    { icon: <Activity size={20} />, label: 'Sessions today', value: k.sessions_today, color: CHART_COLORS[0] },
-    { icon: <Users size={20} />, label: 'Active users today', value: k.dau_today, color: CHART_COLORS[1] },
-    { icon: <MapPin size={20} />, label: 'Places completed today', value: k.visits_today, color: CHART_COLORS[5] },
-    { icon: <Flag size={20} />, label: 'Issues reported', value: k.issues_total, color: CHART_COLORS[3] },
+  // Sessions today leads; the rest support it. Each carries its own 14-day
+  // trend where one exists — issues have no series, so they get no line
+  // rather than a flat one implying we measured a trend of nothing.
+  const secondary: { label: string; value: number; trend?: DayPoint[] }[] = [
+    { label: 'Active users today', value: k.dau_today, trend: data.dau_by_day },
+    { label: 'Places completed', value: k.visits_today, trend: data.visits_by_day },
+    { label: 'Issues reported', value: k.issues_total },
   ];
 
   return (
@@ -69,11 +69,20 @@ export function Analytics() {
       </div>
 
       {/* KPI row */}
-      <div className="stat-grid">
-        {kpis.map(s => (
-          <div key={s.label} className="stat-card">
-            <div className="stat-icon" style={{ color: s.color, background: 'rgba(255,255,255,0.04)' }}>{s.icon}</div>
-            <div><div className="stat-value">{s.value}</div><div className="stat-label">{s.label}</div></div>
+      <div className="metric-row">
+        <div className="metric metric-hero">
+          <div className="metric-label">Sessions today</div>
+          <div className="metric-value">{k.sessions_today}</div>
+          <div className="metric-trend"><Sparkline data={data.sessions_by_day || []} /></div>
+          <div className="metric-note">App opens, last 14 days</div>
+        </div>
+        {secondary.map(s => (
+          <div key={s.label} className="metric">
+            <div className="metric-label">{s.label}</div>
+            <div className="metric-value">{s.value}</div>
+            {s.trend && (
+              <div className="metric-trend"><Sparkline data={s.trend} width={96} height={24} /></div>
+            )}
           </div>
         ))}
       </div>
@@ -93,7 +102,9 @@ export function Analytics() {
         </div>
         <div className="panel-body">
           <div style={{ fontSize: 12.5, color: 'var(--muted)', marginBottom: 4 }}>{SERIES_LABEL[series]}</div>
-          <AreaChart data={data[series]} color={series === 'visits_by_day' ? CHART_COLORS[5] : series === 'dau_by_day' ? CHART_COLORS[1] : CHART_COLORS[0]} />
+          {/* One colour for all three series — the label above already says
+              which one is showing, so switching hue only added noise. */}
+          <AreaChart data={data[series]} />
         </div>
       </div>
 
@@ -110,14 +121,14 @@ export function Analytics() {
             { label: 'Matches', value: data.connect.matches },
             { label: 'Messages', value: data.connect.messages },
             { label: 'Reports', value: data.connect.reports },
-          ]} color={CHART_COLORS[4]} />
+          ]} />
         </div></div>
       </div>
 
       {/* Performance + Security */}
       <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(300px, 1fr))', gap: 16, marginBottom: 16 }}>
         <div className="panel">
-          <div className="panel-head"><h2><Gauge size={16} style={{ verticalAlign: -2, marginRight: 6 }} />Performance (this server)</h2></div>
+          <div className="panel-head"><h2>Performance (this server)</h2></div>
           <div className="panel-body">
             <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: 12 }}>
               <Metric label="Requests served" value={p.requests.toLocaleString()} />
@@ -125,12 +136,12 @@ export function Analytics() {
               <Metric label="Avg latency" value={`${p.avg_latency_ms} ms`} />
               <Metric label="Error rate" value={`${p.error_rate}%`} tone={p.error_rate > 5 ? 'bad' : 'good'} />
               <Metric label="Errors total" value={String(p.errors)} />
-              <Metric label="Uptime" value={fmtUptime(p.uptime_seconds)} icon={<Clock size={13} />} />
+              <Metric label="Uptime" value={fmtUptime(p.uptime_seconds)} />
             </div>
           </div>
         </div>
         <div className="panel">
-          <div className="panel-head"><h2><ShieldAlert size={16} style={{ verticalAlign: -2, marginRight: 6 }} />Security (last 24h)</h2></div>
+          <div className="panel-head"><h2>Security (last 24h)</h2></div>
           <div className="panel-body">
             <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: 12 }}>
               <Metric label="Failed admin logins" value={String(data.security.admin_login_failed_24h)} tone={data.security.admin_login_failed_24h > 0 ? 'warn' : 'good'} />
@@ -147,7 +158,7 @@ export function Analytics() {
       {data.client && (
         <div className="panel" style={{ marginBottom: 16 }}>
           <div className="panel-head">
-            <h2><Gauge size={16} style={{ verticalAlign: -2, marginRight: 6 }} />App health on devices (last 7 days)</h2>
+            <h2>App health on devices (last 7 days)</h2>
           </div>
           <div className="panel-body">
             <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit,minmax(150px,1fr))', gap: 12, marginBottom: 16 }}>
@@ -269,12 +280,17 @@ export function Analytics() {
   );
 }
 
-function Metric({ label, value, tone, icon }: { label: string; value: string; tone?: 'good' | 'bad' | 'warn'; icon?: React.ReactNode }) {
-  const color = tone === 'bad' ? 'var(--danger)' : tone === 'warn' ? 'var(--warning)' : tone === 'good' ? 'var(--success)' : 'var(--text)';
+/**
+ * A small secondary figure. `tone` only ever colours a number that reports a
+ * problem — "good" is deliberately not a colour, because a healthy reading is
+ * the expected case and does not need to announce itself.
+ */
+function Metric({ label, value, tone }: { label: string; value: string; tone?: 'good' | 'bad' | 'warn' }) {
+  const alert = tone === 'bad' ? ' metric-alert' : tone === 'warn' ? ' metric-warn' : '';
   return (
-    <div style={{ padding: '10px 12px', borderRadius: 12, background: 'rgba(255,255,255,0.03)' }}>
-      <div style={{ fontSize: 18, fontWeight: 800, color, display: 'flex', alignItems: 'center', gap: 6 }}>{icon}{value}</div>
-      <div style={{ fontSize: 11.5, color: 'var(--muted)', marginTop: 2 }}>{label}</div>
+    <div style={{ padding: '2px 0' }}>
+      <div className={`metric-value${alert}`} style={{ fontSize: '1.25rem' }}>{value}</div>
+      <div className="metric-label" style={{ marginTop: 4 }}>{label}</div>
     </div>
   );
 }
