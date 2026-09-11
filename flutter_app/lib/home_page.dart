@@ -9,6 +9,7 @@ import 'api_config.dart';
 import 'services/app_routing.dart';
 import 'services/server_time.dart';
 import 'app_theme.dart';
+import 'widgets/place_image.dart';
 import 'coming_soon_page.dart';
 import 'models/itinerary_state.dart';
 import 'models/place_model.dart';
@@ -347,13 +348,15 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
     return 'Good evening';
   }
 
-  String _resolveImage(String? url, {String fallbackSeed = 'travel'}) {
-    var resolved = url ?? 'https://picsum.photos/seed/$fallbackSeed/1200/800';
-    if (resolved.startsWith('/')) {
-      resolved = '${ApiConfig.baseUrl}$resolved';
-    }
-    return resolved;
-  }
+  /// The stored path, or a stock photo when the content has no image.
+  ///
+  /// Deliberately returns the path UNRESOLVED: [PlaceImage] turns a relative
+  /// `/uploads/...` into the right CDN variant, and passes an absolute URL
+  /// (the stock fallback below) straight through.
+  String _resolveImage(String? url, {String fallbackSeed = 'travel'}) =>
+      (url == null || url.trim().isEmpty)
+          ? 'https://picsum.photos/seed/$fallbackSeed/1200/800'
+          : url;
 
   @override
   Widget build(BuildContext context) {
@@ -1012,6 +1015,11 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
     _refreshTimer = Timer.periodic(const Duration(seconds: 30), (_) {
       if (mounted) {
         fetchData();
+        // The bell used to be refreshed only once, in initState, because
+        // Connect's WebSocket was open from launch and pushed anything new.
+        // Connect is no longer built until it is opened, so without this a
+        // message that arrives while you sit on Home is never noticed.
+        _fetchNotifications();
       }
     });
   }
@@ -1046,15 +1054,11 @@ class _HeroBanner extends StatelessWidget {
         borderRadius: BorderRadius.circular(GoYoRadius.card),
         child: Stack(
           children: [
-            Image.network(
-              imageUrl,
+            PlaceImage(
+              path: imageUrl,
+              size: ImageVariant.medium,
               height: 180,
               width: double.infinity,
-              fit: BoxFit.cover,
-              errorBuilder: (_, _, _) => Container(
-                height: 180,
-                color: GoYo.abyss,
-              ),
             ),
             Positioned.fill(
               child: DecoratedBox(
@@ -1245,10 +1249,9 @@ class _HighlightsCarouselState extends State<_HighlightsCarousel> {
               child: Stack(
                 fit: StackFit.expand,
                 children: [
-                  Image.network(
-                    imageUrl,
-                    fit: BoxFit.cover,
-                    errorBuilder: (_, _, _) => Container(color: GoYo.abyss),
+                  PlaceImage(
+                    path: imageUrl,
+                    size: ImageVariant.medium,
                   ),
                   Positioned.fill(
                     child: DecoratedBox(
@@ -1645,16 +1648,11 @@ class _DestinationCard extends StatelessWidget {
               children: [
                 ClipRRect(
                   borderRadius: const BorderRadius.vertical(top: Radius.circular(GoYoRadius.card)),
-                  child: Image.network(
-                    imageUrl,
+                  child: PlaceImage(
+                    path: imageUrl,
+                    size: ImageVariant.medium,
                     height: 120,
                     width: double.infinity,
-                    fit: BoxFit.cover,
-                    errorBuilder: (_, _, _) => Container(
-                      height: 120,
-                      color: GoYo.line,
-                      child: Icon(Icons.image_rounded, color: GoYo.textMuted),
-                    ),
                   ),
                 ),
                 Positioned(

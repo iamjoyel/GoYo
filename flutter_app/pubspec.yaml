@@ -36,6 +36,9 @@ dependencies:
   cupertino_icons: ^1.0.8
   google_fonts: ^8.0.2
   carousel_slider: ^5.1.2
+  # Place photos had NO disk cache — every launch re-downloaded every image.
+  # Gives us on-disk caching plus decode-size limits (widgets/place_image.dart).
+  cached_network_image: ^3.4.1
   flutter_map: ^8.3.0
   latlong2: ^0.9.1
   http: ^1.6.0

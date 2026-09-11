@@ -219,6 +219,71 @@ def _r2_client():
         )
     return _r2
 
+# ── Responsive image variants ────────────────────────────────────────────────
+#
+# One 1600 px original used to serve every context — a 38 px map pin pulled the
+# same ~290 KB file as the full-screen hero. Opening Explore fetched tens of
+# them at once and saturated a phone's connection, which is why photos took
+# minutes and why unrelated API calls queued behind them.
+#
+# So each upload also stores two smaller derivatives, in WebP (markedly smaller
+# than JPEG at the same quality, decoded natively by Flutter on both platforms):
+#
+#     <uuid>.<kind>      original, long edge <= 1600 px   (unchanged)
+#     <uuid>_md.webp     long edge <= 800 px              list/grid cards
+#     <uuid>_th.webp     long edge <= 320 px              pins, thumbs, preview
+#
+# The keys are derived by CONVENTION, not stored in a column: adding a column
+# needs a guarded ALTER (create_all never adds one) and that has taken this
+# service down before. The backfill script gives every pre-existing image its
+# derivatives too, so the convention always resolves and the client never pays
+# a 404 round trip to discover that.
+IMAGE_VARIANTS = {"md": (800, 82), "th": (320, 75)}
+
+
+def variant_key(file_name: str, suffix: str) -> str:
+    """`abc.jpg` + `th` -> `abc_th.webp`. The one place the naming lives."""
+    stem = file_name.rsplit(".", 1)[0]
+    return f"{stem}_{suffix}.webp"
+
+
+def _put_object(file_name: str, data: bytes, content_type: str):
+    """Store one object, R2 in production or ./uploads locally."""
+    if _USE_R2:
+        _r2_client().put_object(
+            Bucket=R2_BUCKET,
+            Key=file_name,
+            Body=data,
+            ContentType=content_type,
+            CacheControl="public, max-age=31536000, immutable",
+        )
+    else:
+        os.makedirs("uploads", exist_ok=True)
+        with open(os.path.join("uploads", file_name), "wb") as buffer:
+            buffer.write(data)
+
+
+def _store_variants(file_name: str, img) -> None:
+    """Write the _md/_th WebP derivatives beside the original.
+
+    Best-effort by design: a derivative that fails to encode must never fail
+    the upload, because the original is already stored and the client falls
+    back to it. Failure costs bandwidth, not correctness.
+    """
+    from io import BytesIO
+    for suffix, (max_px, quality) in IMAGE_VARIANTS.items():
+        try:
+            copy = img.copy()
+            copy.thumbnail((max_px, max_px))
+            if copy.mode not in ("RGB", "RGBA"):
+                copy = copy.convert("RGB")
+            out = BytesIO()
+            copy.save(out, "WEBP", quality=quality, method=4)
+            _put_object(variant_key(file_name, suffix), out.getvalue(), "image/webp")
+        except Exception:
+            pass
+
+
 def save_upload_image(file: UploadFile) -> str:
     """Validate an uploaded image and store it under a random name.
     Returns the public /uploads/… URL."""
@@ -244,6 +309,7 @@ def save_upload_image(file: UploadFile) -> str:
     # Cost control: photos display at phone sizes — cap the long edge at
     # 1600 px and re-encode, cutting storage and bandwidth several-fold.
     # (GIFs skipped: resizing would drop their animation frames.)
+    decoded = None
     if kind in ("jpg", "png", "webp"):
         try:
             from io import BytesIO
@@ -260,22 +326,16 @@ def save_upload_image(file: UploadFile) -> str:
                          **({"optimize": True} if fmt == "PNG"
                             else {"quality": 85}))
                 data = out.getvalue()
+            decoded = img      # reused for the derivatives, decoded only once
         except Exception:
             pass  # unreadable pixels: keep the original (already validated)
 
     file_name = f"{uuid.uuid4()}.{kind}"
-    if _USE_R2:
-        _r2_client().put_object(
-            Bucket=R2_BUCKET,
-            Key=file_name,
-            Body=data,
-            ContentType=_MIME_BY_KIND.get(kind, "application/octet-stream"),
-            CacheControl="public, max-age=31536000, immutable",
-        )
-    else:
-        os.makedirs("uploads", exist_ok=True)
-        with open(os.path.join("uploads", file_name), "wb") as buffer:
-            buffer.write(data)
+    _put_object(file_name, data,
+                _MIME_BY_KIND.get(kind, "application/octet-stream"))
+    # GIFs are deliberately excluded: a resized frame would lose the animation.
+    if decoded is not None:
+        _store_variants(file_name, decoded)
     return f"/uploads/{file_name}"
 
 
@@ -288,18 +348,25 @@ def delete_upload(url: Optional[str]):
     name = os.path.basename(url)
     if not name or name in (".", ".."):
         return
+    # The derivatives are part of the same upload — deleting only the original
+    # would leave _md/_th behind forever, since nothing else knows their keys.
+    names = [name] + [variant_key(name, s) for s in IMAGE_VARIANTS]
     if _USE_R2:
-        try:
-            _r2_client().delete_object(Bucket=R2_BUCKET, Key=name)
-        except Exception:
-            pass  # already gone / transient — orphan cleanup, never fatal
+        for n in names:
+            try:
+                _r2_client().delete_object(Bucket=R2_BUCKET, Key=n)
+            except Exception:
+                pass  # already gone / transient — orphan cleanup, never fatal
         return
-    try:
-        path = os.path.join("uploads", name)
-        if os.path.isfile(path):
-            os.remove(path)
-    except OSError:
-        pass
+    for n in names:
+        # Per file, like the R2 branch above: one undeletable sibling (locked,
+        # already gone) must not stop the others from being cleaned up.
+        try:
+            path = os.path.join("uploads", n)
+            if os.path.isfile(path):
+                os.remove(path)
+        except OSError:
+            pass
 
 class OwnershipGuardMiddleware(BaseHTTPMiddleware):
     """A request that names WHO IS ACTING must prove it with a session token.
@@ -1170,7 +1237,13 @@ if _USE_R2:
     # r2.dev URL to a custom domain later needs no data change.
     @app.get("/uploads/{key:path}")
     def serve_upload(key: str):
-        return RedirectResponse(url=f"{R2_PUBLIC_BASE}/{key}", status_code=302)
+        # Cache the REDIRECT too, not just the object it points at. Without
+        # this every image cost a round trip to this server before the CDN was
+        # ever reached, on every load, forever — the keys are UUIDs and the
+        # object is immutable, so the hop can be remembered as long as the file.
+        return RedirectResponse(
+            url=f"{R2_PUBLIC_BASE}/{key}", status_code=302,
+            headers={"Cache-Control": "public, max-age=31536000, immutable"})
 else:
     if not os.path.exists("uploads"):
         os.makedirs("uploads")
@@ -2824,6 +2897,13 @@ def update_config(config: ConfigUpdateSchema, db: Session = Depends(get_db)):
     return {"status": "success"}
 
 # User App Home Endpoint
+# Caps on what the home feed hands back. Both lists are rendered by widgets
+# that build every item up front, so each extra row is another image fetched
+# during cold start — the point where bandwidth is scarcest.
+HOME_HIGHLIGHTS_LIMIT = 10
+HOME_DESTINATIONS_LIMIT = 20
+
+
 @app.get("/api/app/home")
 def get_app_home(
     lat: Optional[float] = None,
@@ -2834,7 +2914,10 @@ def get_app_home(
     """Everything the app home page shows. `lat`/`lon` (live location) or
     `email` (profile address fallback) let the automatic Top Destinations
     mode pick the top-rated spots in the traveller's own country."""
-    highlights = db.query(Highlight).filter(Highlight.active == True).all()
+    # Bounded: the carousel pre-builds every item it is given, so an unbounded
+    # list turns straight into that many simultaneous image fetches at launch.
+    highlights = (db.query(Highlight).filter(Highlight.active == True)
+                  .limit(HOME_HIGHLIGHTS_LIMIT).all())
 
     title = db.query(AppConfig).filter(AppConfig.key == 'hero_title').first()
     subtitle = db.query(AppConfig).filter(AppConfig.key == 'hero_subtitle').first()
@@ -2880,7 +2963,7 @@ def get_app_home(
     if dest_source == "manual":
         destinations = [
             {"id": d.id, "title": d.title, "price": d.price, "image_url": d.image_url}
-            for d in db.query(Destination).all()
+            for d in db.query(Destination).limit(HOME_DESTINATIONS_LIMIT).all()
         ]
 
     return {

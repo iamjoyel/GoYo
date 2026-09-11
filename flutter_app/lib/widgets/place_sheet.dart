@@ -13,6 +13,7 @@ import '../services/app_sync.dart';
 import '../services/offline_visit_queue.dart';
 import '../services/secure_http.dart' as http;
 import 'celebration_overlay.dart';
+import 'place_image.dart';
 import 'slide_to_complete.dart';
 
 /// Everything the shared place sheet needs from its host page.
@@ -354,33 +355,12 @@ void showPlaceSheet(
                           fit: StackFit.expand,
                           children: [
                             place.imageUrl != null && place.imageUrl!.isNotEmpty
-                                ? Image.network(
-                                    '${ApiConfig.baseUrl}${place.imageUrl}',
-                                    fit: BoxFit.cover,
-                                    loadingBuilder: (context, child, progress) {
-                                      if (progress == null) return child;
-                                      return Container(
-                                        color: GoYo.bg,
-                                        child: Center(
-                                          child: CircularProgressIndicator(
-                                            strokeWidth: 2,
-                                            color: GoYo.accent,
-                                          ),
-                                        ),
-                                      );
-                                    },
-                                    errorBuilder: (ctx, err, stack) =>
-                                        Container(
-                                          color: GoYo.bg,
-                                          child: Center(
-                                            child: Icon(
-                                              Icons
-                                                  .image_not_supported_outlined,
-                                              size: 44,
-                                              color: GoYo.textMuted,
-                                            ),
-                                          ),
-                                        ),
+                                // The one place worth the full-size file, and
+                                // it paints the thumbnail first while that
+                                // arrives rather than sitting on a spinner.
+                                ? PlaceImage(
+                                    path: place.imageUrl,
+                                    size: ImageVariant.full,
                                   )
                                 : Container(
                                     color: GoYo.bg,
@@ -965,23 +945,12 @@ void showPlaceSheet(
                       scrollDirection: Axis.horizontal,
                       itemCount: photos.length,
                       separatorBuilder: (_, _) => const SizedBox(width: 8),
-                      itemBuilder: (_, i) => ClipRRect(
+                      itemBuilder: (_, i) => PlaceImage(
+                        path: photos[i]['image_url'],
+                        size: ImageVariant.thumb,
+                        width: 86,
+                        height: 86,
                         borderRadius: BorderRadius.circular(GoYoRadius.chip),
-                        child: Image.network(
-                          '${ApiConfig.baseUrl}${photos[i]['image_url']}',
-                          width: 86,
-                          height: 86,
-                          fit: BoxFit.cover,
-                          errorBuilder: (_, _, _) => Container(
-                            width: 86,
-                            color: GoYo.bg,
-                            child: Icon(
-                              Icons.broken_image_outlined,
-                              color: GoYo.textMuted,
-                              size: 22,
-                            ),
-                          ),
-                        ),
                       ),
                     ),
                   ),
