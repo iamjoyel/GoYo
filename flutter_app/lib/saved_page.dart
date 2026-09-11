@@ -4,6 +4,7 @@ import 'services/secure_http.dart' as http;  // pinned client (SSL pinning + san
 import 'package:shared_preferences/shared_preferences.dart';
 import 'api_config.dart';
 import 'app_theme.dart';
+import 'widgets/place_image.dart';
 import 'models/place_model.dart';
 import 'models/itinerary_state.dart';
 import 'services/travel_prefs.dart';
@@ -1706,14 +1707,9 @@ class _SavedPageState extends State<SavedPage> {
                 fit: StackFit.expand,
                 children: [
                   place.imageUrl != null && place.imageUrl!.isNotEmpty
-                      ? Image.network(
-                          '${ApiConfig.baseUrl}${place.imageUrl}',
-                          fit: BoxFit.cover,
-                          errorBuilder: (_, _, _) => Container(
-                            color: GoYo.bg,
-                            child: Icon(Icons.landscape_rounded,
-                                color: GoYo.textMuted, size: 34),
-                          ),
+                      ? PlaceImage(
+                          path: place.imageUrl,
+                          size: ImageVariant.medium,
                         )
                       : Container(
                           color: GoYo.bg,
@@ -3175,18 +3171,11 @@ class _SavedPageState extends State<SavedPage> {
           ClipRRect(
             borderRadius: BorderRadius.circular(GoYoRadius.control),
             child: imageUrl != null && imageUrl.isNotEmpty
-                ? Image.network(
-                    ApiConfig.mediaUrl(imageUrl)!,
+                ? PlaceImage(
+                    path: imageUrl,
+                    size: ImageVariant.thumb,
                     width: 78,
                     height: 78,
-                    fit: BoxFit.cover,
-                    errorBuilder: (_, _, _) => Container(
-                      width: 78,
-                      height: 78,
-                      color: GoYo.bg,
-                      child: Icon(Icons.landscape_rounded,
-                          color: GoYo.textMuted, size: 26),
-                    ),
                   )
                 : Container(
                     width: 78,

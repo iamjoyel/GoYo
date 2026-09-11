@@ -117,10 +117,10 @@ class _ProfilePageState extends State<ProfilePage> {
           .get(Uri.parse('${ApiConfig.baseUrl}/api/app/user/$email'));
       if (response.statusCode == 200 && mounted) {
         final data = jsonDecode(response.body);
+        // Through the resolver, so an upload becomes a CDN URL rather than a
+        // redirect through our own API, and a provider avatar is left alone.
         var imageUrl = (data['profile_image_url'] ?? '').toString();
-        if (imageUrl.startsWith('/')) {
-          imageUrl = '${ApiConfig.baseUrl}$imageUrl';
-        }
+        imageUrl = ApiConfig.mediaUrl(imageUrl) ?? imageUrl;
         if (imageUrl.isNotEmpty) {
           await prefs.setString('profile_image_url', imageUrl);
         }

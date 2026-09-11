@@ -50,7 +50,13 @@ void main() async {
       );
     });
 
-    await TelemetryService.instance.init();
+    // Started together, awaited together: both only touch SharedPreferences
+    // and platform channels, and running them back to back put two disk round
+    // trips in series in front of the first frame for no reason. init() starts
+    // the cold-start stopwatch synchronously, so the measurement still covers
+    // everything below.
+    final telemetryReady = TelemetryService.instance.init();
+    final themeReady = ThemeController.instance.load();
 
     final previousOnError = FlutterError.onError;
     FlutterError.onError = (details) {
@@ -63,7 +69,7 @@ void main() async {
       return false; // not handled — let the default behaviour continue
     };
 
-    await ThemeController.instance.load();
+    await Future.wait([telemetryReady, themeReady]);
     // Store-and-forward worker: syncs offline spot completions the moment
     // connectivity returns (and retries on a slow fallback tick).
     OfflineVisitQueue.instance.init();
@@ -185,6 +191,16 @@ class _MainScreenState extends State<MainScreen> {
   /// Connect's slot in the tab stack. Named because two places open it and a
   /// bare 2 in both is how they drift apart.
   static const int _connectTab = 2;
+
+  /// Tabs opened at least once this session.
+  ///
+  /// IndexedStack builds every child up front, so Explore and Connect ran
+  /// their initState at launch even though only Home was on screen — together
+  /// roughly eight API calls and a WebSocket, racing the photos Home was
+  /// already fetching over the same connection. A tab nobody has opened now
+  /// renders as an empty box; the moment it is opened it builds and STAYS
+  /// built, so switching back to it is still instant and keeps its state.
+  final Set<int> _builtTabs = {0};
   bool _isAuthenticated = false;
   bool _isLoadingAuth = true;
   // Logged-in profile photo shown as the Profile tab icon in the nav bar
@@ -250,6 +266,12 @@ class _MainScreenState extends State<MainScreen> {
       _selectedIndex = 0;
       _showSavedSpots = false;
       _showItinerary = false;
+      // A new session starts at Home with nothing else built, exactly like a
+      // cold start — otherwise the next account eagerly mounts the tabs the
+      // previous one happened to open.
+      _builtTabs
+        ..clear()
+        ..add(0);
       // Back to the spinner until _checkAuth answers. Without this the tabs
       // build once against the PREVIOUS account: IndexedStack builds every
       // child, so a sign-out mounts a fresh ProfilePage that fires
@@ -362,6 +384,9 @@ class _MainScreenState extends State<MainScreen> {
   }
 
   Widget _buildTabs() {
+    // Whatever is on screen counts as opened. Done here rather than at the
+    // five places that assign _selectedIndex, so a new one can't forget.
+    _builtTabs.add(_selectedIndex);
     return IndexedStack(
       // Re-keyed on every auth change so the next account never inherits the
       // last one's tab state — see [_onAuthChanged].
@@ -381,23 +406,34 @@ class _MainScreenState extends State<MainScreen> {
           onOpenProfile: () => setState(() => _selectedIndex = 3),
         ),
         // Non-const so theme toggles rebuild the tab with the new palette.
-        ExplorePage(),
+        _lazyTab(1, () => ExplorePage()),
         // Connect: swipe-to-match traveller discovery + chat. Needs an
         // account; guests get an invite plus a shortcut to trip planning
         // (itinerary lives on as an overlay — see _showItinerary).
-        ConnectPage(
-          onOpenTrips: () => setState(() => _showItinerary = true),
-        ),
-        !_isAuthenticated
-            ? LoginPage()
-            : ProfilePage(
-                onOpenSaved: () => setState(() => _showSavedSpots = true),
-                onOpenItinerary: () => setState(() => _showItinerary = true),
-                onLogout: () => _logOut(context),
-              ),
+        _lazyTab(
+            _connectTab,
+            () => ConnectPage(
+                  onOpenTrips: () => setState(() => _showItinerary = true),
+                )),
+        _lazyTab(
+            3,
+            () => !_isAuthenticated
+                ? LoginPage()
+                : ProfilePage(
+                    onOpenSaved: () => setState(() => _showSavedSpots = true),
+                    onOpenItinerary: () => setState(() => _showItinerary = true),
+                    onLogout: () => _logOut(context),
+                  )),
       ],
     );
   }
+
+  /// A tab's real content once it has been opened, an empty box before that.
+  ///
+  /// IndexedStack keeps every child alive, so this only ever defers the FIRST
+  /// build — nothing is torn down or refetched by switching away and back.
+  Widget _lazyTab(int index, Widget Function() build) =>
+      _builtTabs.contains(index) ? build() : const SizedBox.shrink();
 
   /// Sign out, but keep this device's passkey.
   ///

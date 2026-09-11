@@ -28,6 +28,16 @@ for _suffix in ("", "-wal", "-shm"):
 os.environ.setdefault("GOYO_DATABASE_URL", f"sqlite:///{_SCRATCH_DB}")
 os.environ.setdefault("GOYO_SEED_SAMPLE", "0")
 
+# Force LOCAL disk storage. These tests upload images, and main.py calls
+# load_dotenv() — on a developer machine backend/.env holds real R2 keys, so
+# without this every local run wrote its test PNGs into the PRODUCTION bucket
+# (it did: 12 had to be deleted by hand). CI has no .env, so it was only ever
+# visible locally. load_dotenv() never overrides an already-set variable.
+for _r2 in ("GOYO_R2_ENDPOINT", "GOYO_R2_ACCESS_KEY_ID",
+            "GOYO_R2_SECRET_ACCESS_KEY", "GOYO_R2_BUCKET",
+            "GOYO_R2_PUBLIC_BASE"):
+    os.environ[_r2] = ""
+
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import main  # noqa: E402
 from fastapi.testclient import TestClient  # noqa: E402

@@ -21,11 +21,68 @@ class ApiConfig {
   /// always route image paths through here instead.
   ///
   /// Returns null for a missing/empty path so callers can show a placeholder.
-  static String? mediaUrl(dynamic path) {
+  ///
+  /// [variant] picks a stored size — see [ImageVariant]. Ask for the smallest
+  /// one the widget actually displays: a 38 px map pin fetching the full image
+  /// is most of why a busy Explore screen used to take minutes to paint.
+  static String? mediaUrl(dynamic path, {ImageVariant variant = ImageVariant.full}) {
     if (path is! String) return null;
     final p = path.trim();
     if (p.isEmpty) return null;
+    // Someone else's URL (OAuth avatar, the picsum fallback): not ours to
+    // rewrite, and it has no variants.
     if (p.startsWith('http://') || p.startsWith('https://')) return p;
-    return '$baseUrl${p.startsWith('/') ? '' : '/'}$p';
+
+    // Accept both "/uploads/abc.jpg" and "uploads/abc.jpg" — the server always
+    // stores the leading slash, but callers have historically passed either.
+    final norm = p.startsWith('/') ? p.substring(1) : p;
+    if (norm.startsWith('uploads/') && !norm.contains('..')) {
+      final key = norm.substring('uploads/'.length);
+      if (key.isEmpty) return null;
+      // Straight to the CDN. Going via the API meant every image cost a round
+      // trip to our own server for a 302 before the bytes were even requested.
+      return '$mediaBase/${_withVariant(key, variant)}';
+    }
+    return '$baseUrl/$norm';
   }
+
+  /// `abc.jpg` + thumb -> `abc_th.webp`. Mirrors `variant_key()` in main.py;
+  /// the keys are derived, never stored, so the two must agree exactly.
+  static String _withVariant(String key, ImageVariant variant) {
+    final suffix = variant.suffix;
+    if (suffix == null) return key;
+    final dot = key.lastIndexOf('.');
+    final stem = dot > 0 ? key.substring(0, dot) : key;
+    return '${stem}_$suffix.webp';
+  }
+
+  /// Public CDN in front of the media bucket. Overridable for local work,
+  /// where uploads are served by the dev server itself rather than R2.
+  static const String _mediaOverride = String.fromEnvironment('GOYO_MEDIA_BASE');
+
+  static String get mediaBase {
+    if (_mediaOverride.isNotEmpty) return _mediaOverride;
+    // A local/overridden API has no CDN beside it — its own /uploads mount is
+    // the only place the bytes exist.
+    if (_override.isNotEmpty) return '$_override/uploads';
+    return 'https://media.goyonders.com';
+  }
+}
+
+/// The stored sizes. The backend writes all three on upload
+/// (`IMAGE_VARIANTS` in main.py); asking for one that is missing would 404,
+/// which is why every pre-existing image was back-filled.
+enum ImageVariant {
+  /// ~320 px WebP — map pins, avatars, grid thumbs, and the blurred preview
+  /// shown while a larger one loads.
+  thumb('th'),
+
+  /// ~800 px WebP — list and grid cards.
+  medium('md'),
+
+  /// The original, long edge <= 1600 px. Full-screen heroes only.
+  full(null);
+
+  const ImageVariant(this.suffix);
+  final String? suffix;
 }

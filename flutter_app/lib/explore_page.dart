@@ -10,6 +10,7 @@ import 'package:shared_preferences/shared_preferences.dart';
 import 'package:url_launcher/url_launcher.dart';
 import 'api_config.dart';
 import 'app_theme.dart';
+import 'widgets/place_image.dart';
 import 'models/place_model.dart';
 import 'offline_maps_page.dart';
 import 'services/api_cache.dart';
@@ -154,8 +155,14 @@ class _ExplorePageState extends State<ExplorePage>
   // Top-Places list pagination: build cards in pages of [_listPageSize]
   // instead of all at once — big lists stay smooth. Resets on any filter
   // change; "Show more" reveals the next page.
-  static const int _listPageSize = 20;
-  int _listVisible = 20;
+  //
+  // These children are spread into a ListView(children:), which builds every
+  // one immediately — and a card that is built starts fetching its photo, even
+  // while it is still far below the fold. A page of 20 therefore meant 20
+  // photos racing each other the moment Explore opened. Eight is about one
+  // screenful, so the rest are fetched only once someone asks for them.
+  static const int _listPageSize = 8;
+  int _listVisible = 8;
   void _resetListWindow() => _listVisible = _listPageSize;
 
   bool _matchesFilters(PlaceModel place) {
@@ -926,8 +933,10 @@ class _ExplorePageState extends State<ExplorePage>
                       border: Border.all(color: GoYo.line),
                       image: imageUrl != null
                           ? DecorationImage(
-                              image: NetworkImage(
-                                  '${ApiConfig.baseUrl}$imageUrl'),
+                              image: NetworkImage(ApiConfig.mediaUrl(
+                                      imageUrl,
+                                      variant: ImageVariant.medium) ??
+                                  ''),
                               fit: BoxFit.cover)
                           : null,
                     ),
@@ -1381,9 +1390,11 @@ class _ExplorePageState extends State<ExplorePage>
                 markers: _places.map((place) {
                   final isMatch = _matchesFilters(place);
                   final isSaved = _savedPlaceIds.contains(place.id);
+                  // Pass the stored path through untouched: the pin resolves
+                  // it to the small variant itself (see PlaceImage).
                   final imageUrl =
                       place.imageUrl != null && place.imageUrl!.isNotEmpty
-                          ? '${ApiConfig.baseUrl}${place.imageUrl}'
+                          ? place.imageUrl
                           : null;
                   return Marker(
                     point: LatLng(place.latitude, place.longitude),
@@ -2095,17 +2106,11 @@ class _ExplorePageState extends State<ExplorePage>
             ClipRRect(
               borderRadius: BorderRadius.circular(GoYoRadius.card),
               child: place.imageUrl != null && place.imageUrl!.isNotEmpty
-                  ? Image.network(
-                      '${ApiConfig.baseUrl}${place.imageUrl}',
+                  ? PlaceImage(
+                      path: place.imageUrl,
+                      size: ImageVariant.medium,
                       height: 190,
                       width: double.infinity,
-                      fit: BoxFit.cover,
-                      errorBuilder: (_, _, _) => Container(
-                        height: 190,
-                        color: GoYo.bg,
-                        child: Icon(Icons.landscape_rounded,
-                            size: 44, color: GoYo.textMuted),
-                      ),
                     )
                   : Container(
                       height: 190,
@@ -2346,16 +2351,12 @@ class _MapPin extends StatelessWidget {
       );
     } else if (imageUrl != null) {
       head = ClipOval(
-        child: Image.network(
-          imageUrl!,
+        // A 38 px pin used to download the full 1600 px photo, once per pin.
+        child: PlaceImage(
+          path: imageUrl,
+          size: ImageVariant.thumb,
           width: 38,
           height: 38,
-          fit: BoxFit.cover,
-          errorBuilder: (_, _, _) => const Icon(
-            Icons.place_rounded,
-            color: GoYo.verdigris,
-            size: 18,
-          ),
         ),
       );
     } else {
