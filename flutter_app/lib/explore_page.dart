@@ -12,11 +12,9 @@ import 'api_config.dart';
 import 'app_theme.dart';
 import 'widgets/place_image.dart';
 import 'models/place_model.dart';
-import 'offline_maps_page.dart';
 import 'services/api_cache.dart';
 import 'services/app_sync.dart';
 import 'services/guest_store.dart';
-import 'services/offline_store.dart';
 import 'services/offline_visit_queue.dart';
 import 'services/tile_cache.dart';
 import 'widgets/place_sheet.dart';
@@ -444,23 +442,11 @@ class _ExplorePageState extends State<ExplorePage>
     } catch (e) {
       debugPrint("Error fetching places: $e");
     }
-    // Offline fallback: if the network gave us nothing, show spots from any
-    // area the traveller downloaded for offline use.
-    if (mounted && _places.isEmpty) {
-      await _loadOfflinePlaces();
-    }
-  }
-
-  Future<void> _loadOfflinePlaces() async {
-    try {
-      final rows = await OfflineStore.instance.allPlacesJson();
-      if (rows.isNotEmpty && mounted) {
-        setState(() {
-          _places = rows.map((j) => PlaceModel.fromJson(j)).toList();
-        });
-        _consumeExploreFocus();
-      }
-    } catch (_) {}
+    // No second offline fallback is needed here: ApiCache.get already returns
+    // its persisted copy when the network fails (`fresh ?? entry?.body`), so
+    // the last good place list paints with no signal. The downloaded-area
+    // store this used to read only ever helped a cold install that was also
+    // offline, and it is gone with the area downloader.
   }
 
   @override
@@ -1485,18 +1471,6 @@ class _ExplorePageState extends State<ExplorePage>
                 _mapButton(Icons.add_rounded, 'Zoom in', () => _zoom(1)),
                 const SizedBox(height: 10),
                 _mapButton(Icons.remove_rounded, 'Zoom out', () => _zoom(-1)),
-                const SizedBox(height: 10),
-                _mapButton(Icons.download_for_offline_rounded, 'Offline maps',
-                    () async {
-                  await Navigator.push(
-                    context,
-                    // Not const: a const page is never rebuilt, so it keeps
-                    // the palette it was built with (see
-                    // test/route_rebuild_test.dart).
-                    MaterialPageRoute(builder: (_) => OfflineMapsPage()),
-                  );
-                  if (mounted) _fetchPlaces();
-                }),
               ],
             ),
           ),

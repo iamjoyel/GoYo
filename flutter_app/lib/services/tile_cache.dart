@@ -1,6 +1,5 @@
 import 'dart:async';
 import 'dart:io';
-import 'dart:math';
 import 'dart:ui' as ui;
 
 import 'package:flutter/foundation.dart';
@@ -11,9 +10,13 @@ import 'package:path/path.dart' as p;
 import 'package:path_provider/path_provider.dart';
 
 /// On-disk map-tile cache. Tiles are fetched from the network the first time
-/// they're shown (and while downloading an area) and written to the app's
-/// support directory, so the same tiles render with no connection afterwards.
-/// A single flat cache is shared across areas (overlapping regions reuse tiles).
+/// they're shown and written to the app's support directory, so anywhere the
+/// traveller has already looked still renders with no connection.
+///
+/// It used to back an "offline areas" downloader as well, which bulk-fetched
+/// thousands of tiles from OpenStreetMap's volunteer servers -- against their
+/// tile usage policy, and the reason an app gets blocked. That feature is gone;
+/// this is a view cache and nothing else.
 class TileCache {
   TileCache._();
   static final TileCache instance = TileCache._();
@@ -78,83 +81,6 @@ class TileCache {
       b.length > 8 &&
       b[0] == 0x89 && b[1] == 0x50 && b[2] == 0x4E && b[3] == 0x47;
 
-  // ── Slippy-map tile maths ─────────────────────────────────────────────────
-  int _lonToX(double lon, int z) =>
-      ((lon + 180.0) / 360.0 * (1 << z)).floor().clamp(0, (1 << z) - 1);
-  int _latToY(double lat, int z) {
-    final r = lat * pi / 180.0;
-    return ((1 - log(tan(r) + 1 / cos(r)) / pi) / 2 * (1 << z))
-        .floor()
-        .clamp(0, (1 << z) - 1);
-  }
-
-  /// How many tiles a region would need — shown before a download so the user
-  /// knows the rough size (each tile ≈ 15–25 KB).
-  int estimateTiles(double south, double north, double west, double east,
-      int minZoom, int maxZoom) {
-    var total = 0;
-    for (var z = minZoom; z <= maxZoom; z++) {
-      final xs = (_lonToX(east, z) - _lonToX(west, z)).abs() + 1;
-      final ys = (_latToY(south, z) - _latToY(north, z)).abs() + 1;
-      total += xs * ys;
-    }
-    return total;
-  }
-
-  /// Download every tile covering [south..north] × [west..east] for each zoom
-  /// in [minZoom..maxZoom]. Returns (tilesSaved, bytesSaved).
-  Future<({int tiles, int bytes})> downloadRegion({
-    required String urlTemplate,
-    required double south,
-    required double north,
-    required double west,
-    required double east,
-    required int minZoom,
-    required int maxZoom,
-    void Function(int done, int total)? onProgress,
-    bool Function()? isCancelled,
-  }) async {
-    final dir = await _cacheDir;
-    final coords = <List<int>>[];
-    for (var z = minZoom; z <= maxZoom; z++) {
-      final xa = _lonToX(west, z), xb = _lonToX(east, z);
-      final ya = _latToY(north, z), yb = _latToY(south, z);
-      for (var x = min(xa, xb); x <= max(xa, xb); x++) {
-        for (var y = min(ya, yb); y <= max(ya, yb); y++) {
-          coords.add([z, x, y]);
-        }
-      }
-    }
-    final total = coords.length;
-    var done = 0, bytes = 0;
-    for (final c in coords) {
-      if (isCancelled?.call() ?? false) break;
-      final z = c[0], x = c[1], y = c[2];
-      final f = _fileFor(dir, z, x, y);
-      if (await f.exists()) {
-        bytes += await f.length();
-      } else {
-        final url = urlTemplate
-            .replaceAll('{z}', '$z')
-            .replaceAll('{x}', '$x')
-            .replaceAll('{y}', '$y');
-        try {
-          final res = await http.get(Uri.parse(url),
-              headers: {'User-Agent': 'GoYoApp/1.0 (offline maps)'});
-          if (res.statusCode == 200) {
-            await f.writeAsBytes(res.bodyBytes, flush: false);
-            bytes += res.bodyBytes.length;
-          }
-        } catch (_) {/* skip a failed tile; the rest still cache */}
-      }
-      done++;
-      if (onProgress != null && (done % 4 == 0 || done == total)) {
-        onProgress(done, total);
-      }
-    }
-    return (tiles: total, bytes: bytes);
-  }
-
   Future<int> cacheSizeBytes() async {
     final dir = await _cacheDir;
     var total = 0;
@@ -174,8 +100,8 @@ class TileCache {
 }
 
 /// A flutter_map tile provider that serves tiles from [TileCache] (disk-first,
-/// network-fallback). Use it as the map's `tileProvider` so panning a
-/// downloaded area works with no signal.
+/// network-fallback). Use it as the map's `tileProvider` so panning back over
+/// somewhere already viewed works with no signal.
 class DiskCacheTileProvider extends TileProvider {
   DiskCacheTileProvider({super.headers});
 

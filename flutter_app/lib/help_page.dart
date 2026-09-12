@@ -46,10 +46,11 @@ const List<_Faq> _faqs = [
   ),
   _Faq(
     'Can I use GoYo without signal?',
-    'Yes. Download an area first from the map controls and the map, the '
-        'spots and route-finding all keep working offline. Check-ins you make '
-        'out of range are saved on your phone and sent the moment you are '
-        'back online — you do not have to do anything.',
+    'Partly. Map areas you have already looked at, and the spots you last '
+        'loaded, keep showing with no connection. Check-ins you make out of '
+        'range are saved on your phone and sent the moment you are back '
+        'online — you do not have to do anything. Route-finding does need a '
+        'connection.',
   ),
   _Faq(
     'What are XP, levels and GoYo Coins?',
