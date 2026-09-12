@@ -8,6 +8,7 @@ import 'services/secure_http.dart'
 import 'services/settings_service.dart';
 import 'dart:convert';
 import 'api_config.dart';
+import 'services/field_limits.dart';
 
 class PersonalInfoPage extends StatefulWidget {
   const PersonalInfoPage({super.key});
@@ -313,7 +314,10 @@ class _PersonalInfoPageState extends State<PersonalInfoPage> {
             controller: _firstNameController,
             inputFormatters: [
               NoMarkupInputFormatter(),
-              LengthLimitingTextInputFormatter(50),
+              // Was 50 with no character filter, so it disagreed with the
+              // server's 40 and accepted "J0hn!!!".
+              nameCharacters,
+              LengthLimitingTextInputFormatter(FieldLimits.name),
             ],
             decoration: const InputDecoration(
               labelText: 'First name',
@@ -325,7 +329,8 @@ class _PersonalInfoPageState extends State<PersonalInfoPage> {
             controller: _lastNameController,
             inputFormatters: [
               NoMarkupInputFormatter(),
-              LengthLimitingTextInputFormatter(50),
+              nameCharacters,
+              LengthLimitingTextInputFormatter(FieldLimits.name),
             ],
             decoration: const InputDecoration(
               labelText: 'Last name',
@@ -474,6 +479,15 @@ class _PersonalInfoPageState extends State<PersonalInfoPage> {
                 child: TextField(
                   controller: _phoneController,
                   keyboardType: TextInputType.phone,
+                  // Same gap as the traveller card: the phone keyboard is a
+                  // hint, not a filter, and a paste ignores it entirely.
+                  inputFormatters: [digitsOnly],
+                  maxLength: FieldLimits.phoneDigitsMax,
+                  buildCounter: (context,
+                          {required currentLength,
+                          required isFocused,
+                          required maxLength}) =>
+                      null,
                   style: TextStyle(color: GoYo.ink, fontSize: 15),
                   decoration: const InputDecoration(
                     labelText: 'Phone number',
@@ -503,6 +517,13 @@ class _PersonalInfoPageState extends State<PersonalInfoPage> {
                 onPressed: _savingField
                     ? null
                     : () async {
+                        final phoneError =
+                            validatePhoneDigits(_phoneController.text);
+                        if (phoneError != null) {
+                          ScaffoldMessenger.of(context).showSnackBar(
+                              SnackBar(content: Text(phoneError)));
+                          return;
+                        }
                         final newPhone = _phoneController.text.trim().isEmpty
                             ? ''
                             : '$_selectedCountryCode${_phoneController.text.trim()}';

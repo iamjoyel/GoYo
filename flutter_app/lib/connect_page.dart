@@ -23,6 +23,7 @@ import 'widgets/message_bubble.dart';
 import 'services/connect_service.dart';
 import 'widgets/user_avatar.dart';
 import 'services/location_access.dart';
+import 'services/field_limits.dart';
 import 'services/load_state.dart';
 
 /// Ethnicity options — shared by the profile editor and the discovery filter,
@@ -927,11 +928,23 @@ class _ProfileSetupFormState extends State<_ProfileSetupForm> {
       _snack('Tap "Use my location" so travellers nearby can find you.');
       return;
     }
-    // The last name was trimmed and never checked, so it could be saved blank
-    // while the first name was guarded.
-    if (_lastName.text.trim().isEmpty) {
-      _snack('Add your last name so other travellers know who they are '
-          'talking to.');
+    // Field-by-field checks, in the order they appear on the card, so the
+    // message points at the thing the traveller has to change.
+    //
+    // Only "first name is non-empty" was checked before. The last name was
+    // trimmed and never looked at, so it could be saved blank; the phone
+    // number reached the database with no check on either side, because the
+    // route never called validate_phone either.
+    final nameError =
+        validateName(_firstName.text, label: 'First name') ??
+            validateName(_lastName.text, label: 'Last name');
+    if (nameError != null) {
+      _snack(nameError);
+      return;
+    }
+    final phoneError = validatePhoneDigits(_phone.text);
+    if (phoneError != null) {
+      _snack(phoneError);
       return;
     }
     setState(() => _saving = true);
@@ -1324,6 +1337,13 @@ class _ProfileSetupFormState extends State<_ProfileSetupForm> {
                   _label('First name'),
                   TextField(
                       controller: _firstName,
+                      inputFormatters: [nameCharacters],
+                      maxLength: FieldLimits.name,
+                      buildCounter: (context,
+                              {required currentLength,
+                              required isFocused,
+                              required maxLength}) =>
+                          null,
                       style: GoYoType.body,
                       decoration: _dec('Required')),
                 ],
@@ -1337,6 +1357,13 @@ class _ProfileSetupFormState extends State<_ProfileSetupForm> {
                   _label('Last name'),
                   TextField(
                       controller: _lastName,
+                      inputFormatters: [nameCharacters],
+                      maxLength: FieldLimits.name,
+                      buildCounter: (context,
+                              {required currentLength,
+                              required isFocused,
+                              required maxLength}) =>
+                          null,
                       style: GoYoType.body,
                       decoration: _dec('Optional')),
                 ],
@@ -1381,6 +1408,18 @@ class _ProfileSetupFormState extends State<_ProfileSetupForm> {
               child: TextField(
                 controller: _phone,
                 keyboardType: TextInputType.phone,
+                // TextInputType.phone is a hint about which keys to show, not
+                // a restriction: it offers * # + - , ; of its own accord, and
+                // a paste skips the keyboard entirely. This field had only the
+                // hint, so "12345678901234567890" and lines of punctuation
+                // were both accepted and stored.
+                inputFormatters: [digitsOnly],
+                maxLength: FieldLimits.phoneDigitsMax,
+                buildCounter: (context,
+                        {required currentLength,
+                        required isFocused,
+                        required maxLength}) =>
+                    null,
                 style: GoYoType.body,
                 decoration: _dec('Optional'),
               ),
@@ -1597,6 +1636,12 @@ class _ProfileSetupFormState extends State<_ProfileSetupForm> {
         _label('Job Title'),
         TextField(
           controller: _jobTitle,
+          maxLength: FieldLimits.shortText,
+          buildCounter: (context,
+                  {required currentLength,
+                  required isFocused,
+                  required maxLength}) =>
+              null,
           style: GoYoType.body,
           decoration: _dec('e.g. Engineer'),
         ),
@@ -1607,6 +1652,12 @@ class _ProfileSetupFormState extends State<_ProfileSetupForm> {
         _label('Company / Work'),
         TextField(
           controller: _work,
+          maxLength: FieldLimits.shortText,
+          buildCounter: (context,
+                  {required currentLength,
+                  required isFocused,
+                  required maxLength}) =>
+              null,
           style: GoYoType.body,
           decoration: _dec('e.g. Google'),
         ),

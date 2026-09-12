@@ -43,6 +43,22 @@ class TileCache {
   static const int _sweepEveryWrites = 200;
   int _writesSinceSweep = 0;
 
+  /// The HTTP client, swappable for tests.
+  ///
+  /// Without a seam here the two rules that matter most in this file -- which
+  /// User-Agent is really sent, and that a blocked response is refused rather
+  /// than cached -- can only be checked by reading the code, which is exactly
+  /// how the blocked string survived in it.
+  @visibleForTesting
+  http.Client client = http.Client();
+
+  /// Reset in-memory state between tests.
+  @visibleForTesting
+  void resetForTest({Directory? dir}) {
+    _dir = dir;
+    _writesSinceSweep = 0;
+  }
+
   Directory? _dir;
   Future<Directory> get _cacheDir async {
     if (_dir != null) return _dir!;
@@ -112,7 +128,7 @@ class TileCache {
       // used to leave a truncated tile that every later load happily returned,
       // so one bad moment blanked that tile for good. Anything that does not
       // look like a PNG is thrown away and re-fetched.
-      if (_looksLikePng(cached)) return cached;
+      if (looksLikePng(cached)) return cached;
       try {
         await f.delete();
       } catch (_) {}
@@ -127,11 +143,11 @@ class TileCache {
     // That accident is the only reason Explore kept working while the string
     // this file used to hardcode sat on OpenStreetMap's blocklist. Now both
     // are the same identifying string, so neither depends on the other.
-    final res = await http
+    final res = await client
         .get(Uri.parse(url),
             headers: {'User-Agent': ApiConfig.userAgent, ...headers})
         .timeout(const Duration(seconds: 12));
-    if (_isBlocked(res)) {
+    if (isBlocked(res)) {
       // A block is a 200 carrying a valid PNG that says "403 Access blocked",
       // so status and magic bytes are no defence -- the only honest signal is
       // the header the tile server sets. Fail the tile rather than cache the
@@ -139,7 +155,7 @@ class TileCache {
       // the map.
       throw Exception('tile $z/$x/$y refused by the tile server');
     }
-    if (res.statusCode == 200 && _looksLikePng(res.bodyBytes)) {
+    if (res.statusCode == 200 && looksLikePng(res.bodyBytes)) {
       // Written via a temp file and renamed, so a kill mid-write leaves the
       // partial file rather than a half-written tile under the real name.
       // Rename is atomic on the platforms this runs on.
@@ -164,13 +180,15 @@ class TileCache {
   /// OpenStreetMap sets `x-blocked` and still answers 200 with a PNG. Keep
   /// this a header test: the image itself is a normal, valid tile as far as
   /// every other check is concerned.
-  static bool _isBlocked(http.Response res) =>
+  @visibleForTesting
+  static bool isBlocked(http.Response res) =>
       res.headers.containsKey('x-blocked') ||
       res.headers.containsKey('x-tile-blocked');
 
   /// PNG magic bytes. Tile servers answer errors with HTML often enough that
   /// checking is worth the eight bytes it costs.
-  static bool _looksLikePng(Uint8List b) =>
+  @visibleForTesting
+  static bool looksLikePng(Uint8List b) =>
       b.length > 8 &&
       b[0] == 0x89 && b[1] == 0x50 && b[2] == 0x4E && b[3] == 0x47;
 

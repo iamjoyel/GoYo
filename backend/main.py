@@ -153,10 +153,34 @@ def validate_email_format(email: str) -> str:
         raise HTTPException(status_code=400, detail="Invalid email address format")
     return email
 
+# ITU E.164: a full international number is at most 15 digits, country code
+# included. Seven is the shortest in real use.
+PHONE_DIGITS_MAX = 15
+PHONE_DIGITS_MIN = 7
+
 def validate_phone(phone: str) -> str:
+    """Shape AND digit count.
+
+    PHONE_RE alone was not enough. It allows an optional +, one digit, then
+    5-19 more characters of digits, spaces, hyphens and brackets -- so it
+    counts CHARACTERS, and the formatting it deliberately permits inflates the
+    count. "12345678901234567890", twenty digits and longer than any real
+    number, matched it and was stored. Found by hand on a traveller card.
+    """
     phone = (phone or "").strip()
-    if phone and not PHONE_RE.fullmatch(phone):
+    if not phone:
+        return phone
+    if not PHONE_RE.fullmatch(phone):
         raise HTTPException(status_code=400, detail="Invalid phone number format")
+    digits = sum(c.isdigit() for c in phone)
+    if digits > PHONE_DIGITS_MAX:
+        raise HTTPException(
+            status_code=400,
+            detail=f"Phone number has too many digits ({PHONE_DIGITS_MAX} max)")
+    if digits < PHONE_DIGITS_MIN:
+        raise HTTPException(
+            status_code=400,
+            detail=f"Phone number is too short ({PHONE_DIGITS_MIN} digits min)")
     return phone
 
 def validate_date_str(value: str, label: str = "Date") -> str:
@@ -7252,6 +7276,15 @@ class ConnectProfileSchema(BaseModel):
     show_drugs: bool = True
 
 MAX_INTERESTS = 8
+MAX_LANGUAGES = 8
+
+# Field caps for the traveller card, mirrored in flutter_app/lib/services/
+# field_limits.dart. The client stops the typing; this is what actually holds,
+# because a client is a suggestion.
+CONNECT_NAME_MAX = 40          # a long real name, not a paragraph
+CONNECT_SHORT_TEXT_MAX = 60    # job title, employer, education, ethnicity, diet
+CONNECT_BIO_MAX = 300          # unchanged; already enforced client-side
+CONNECT_LOCATION_MAX = 120
 
 @app.get("/api/connect/profile/{email}")
 def get_connect_profile(email: str, request: Request,
@@ -7298,6 +7331,58 @@ def upsert_connect_profile(email: str, data: ConnectProfileSchema,
     first_name = data.first_name.strip()
     if not first_name:
         raise HTTPException(status_code=400, detail="First name is required")
+
+    # Length caps on every free-text field.
+    #
+    # There were none. A traveller card accepted a name, a job title or an
+    # ethnicity of any length at all -- the only bound was the database
+    # column, which on Postgres VARCHAR with no size is unbounded. The bio and
+    # the interest list were capped and nothing else was, so the caps read as
+    # deliberate when they were just the two fields anyone had thought about.
+    for _label, _value, _cap in (
+        ("First name", first_name, CONNECT_NAME_MAX),
+        ("Last name", data.last_name, CONNECT_NAME_MAX),
+        ("Bio", data.bio, CONNECT_BIO_MAX),
+        ("Job title", data.job_title, CONNECT_SHORT_TEXT_MAX),
+        ("Work", data.work, CONNECT_SHORT_TEXT_MAX),
+        ("Education", data.education, CONNECT_SHORT_TEXT_MAX),
+        ("Ethnicity", data.ethnicity, CONNECT_SHORT_TEXT_MAX),
+        ("Diet", data.diet, CONNECT_SHORT_TEXT_MAX),
+        ("Location name", data.location_name, CONNECT_LOCATION_MAX),
+    ):
+        if _value and len(_value.strip()) > _cap:
+            raise HTTPException(
+                status_code=400,
+                detail=f"{_label} is too long ({_cap} characters max)")
+
+    # The phone number.
+    #
+    # This field reached the database unchecked: the route never called
+    # validate_phone, which every other phone entry point does, so a traveller
+    # card accepted "12345678901234567890" or a line of letters and stored it.
+    # PHONE_RE allows an optional +, then 6-20 characters of digits, spaces,
+    # hyphens and brackets.
+    phone = validate_phone(data.phone or "")
+
+    # Languages: same treatment the interest list already had.
+    languages = []
+    for _raw in data.languages:
+        _lang = _raw.strip()
+        if not _lang or _lang.lower() in {x.lower() for x in languages}:
+            continue
+        if len(_lang) > CONNECT_SHORT_TEXT_MAX:
+            raise HTTPException(
+                status_code=400,
+                detail=f"Language '{_lang[:24]}…' is too long")
+        if contains_banned_words(_lang):
+            raise HTTPException(
+                status_code=400,
+                detail=f"Language '{_lang}' contains inappropriate language")
+        languages.append(_lang)
+    if len(languages) > MAX_LANGUAGES:
+        raise HTTPException(
+            status_code=400,
+            detail=f"Up to {MAX_LANGUAGES} languages allowed")
 
     # Language moderation on every free-text field.
     for label, value in (
@@ -7350,7 +7435,7 @@ def upsert_connect_profile(email: str, data: ConnectProfileSchema,
     p.job_title = data.job_title.strip() if data.job_title else ""
     p.work = data.work.strip() if data.work else ""
     p.education = data.education.strip() if data.education else ""
-    p.languages = ",".join(data.languages) if data.languages else ""
+    p.languages = ",".join(languages)
     p.ethnicity = data.ethnicity.strip() if data.ethnicity else ""
     p.diet = data.diet.strip() if data.diet else ""
     p.dob = data.dob.strip() if data.dob else ""
@@ -7374,7 +7459,9 @@ def upsert_connect_profile(email: str, data: ConnectProfileSchema,
         user.first_name = first_name
         user.last_name = data.last_name.strip()
         if data.phone is not None:
-            user.phone_no = data.phone.strip()
+            # The validated value, not the raw one -- this is the traveller's
+            # account phone number, shared with the personal-info screen.
+            user.phone_no = phone
         user.dob = data.dob.strip() if data.dob else ""
         user.gender = data.gender
 
