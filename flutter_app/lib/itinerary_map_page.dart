@@ -14,6 +14,7 @@ import 'app_theme.dart';
 import 'models/place_model.dart';
 import 'services/app_sync.dart';
 import 'services/secure_http.dart' as http;
+import 'services/tile_cache.dart';
 import 'widgets/action_popover.dart';
 import 'widgets/place_sheet.dart';
 
@@ -47,7 +48,17 @@ class _DayRoute {
   final List<_MealStop> meals;
   List<LatLng> geometry;   // road-following polyline (straight line fallback)
   double distanceKm;
-  int durationMin;
+  /// Minutes of travel, or null when no router could say.
+  ///
+  /// This was seeded at 0 and only overwritten if routing succeeded, so a day
+  /// whose routing failed rendered "0 min" beside a real-looking distance --
+  /// "127.4 km · 0 min" -- with nothing marking either number as a guess. A
+  /// duration nobody measured is not a duration of zero.
+  int? durationMin;
+  /// False while [distanceKm] is still the straight-line seed, so the UI can
+  /// avoid presenting a crow-flies figure as a driving distance. Set once a
+  /// router actually answers.
+  bool routed = false;
   _DayRoute(this.dayIndex, this.stops, this.meals, this.geometry,
       this.distanceKm, this.durationMin);
 }
@@ -152,7 +163,7 @@ class _ItineraryMapPageState extends State<ItineraryMapPage> {
       // Seed with a straight line so something shows instantly.
       _routes[day.dayIndex] = _DayRoute(
         day.dayIndex, stops, _mealsForDay(day),
-        [for (final s in stops) s.point], _straightKm(stops), 0);
+        [for (final s in stops) s.point], _straightKm(stops), null);
     }
     if (mounted) setState(() {});
     // Upgrade each day to a real road route (best effort).
@@ -165,6 +176,7 @@ class _ItineraryMapPageState extends State<ItineraryMapPage> {
           route.geometry = result.$1;
           route.distanceKm = result.$2;
           route.durationMin = result.$3;
+          route.routed = true;
         });
       }
     }
@@ -404,6 +416,10 @@ class _ItineraryMapPageState extends State<ItineraryMapPage> {
     return m == 0 ? '$h hr' : '$h hr $m min';
   }
 
+  /// An em dash, not "0 min". The traveller can see we do not know.
+  String _fmtDurationOrUnknown(int? minutes) =>
+      minutes == null ? '—' : _fmtDuration(minutes);
+
   @override
   Widget build(BuildContext context) {
     final visible = _visibleRoutes;
@@ -423,14 +439,24 @@ class _ItineraryMapPageState extends State<ItineraryMapPage> {
     }
 
     final totalKm = visible.fold<double>(0, (a, r) => a + r.distanceKm);
-    final totalMin = visible.fold<int>(0, (a, r) => a + r.durationMin);
+    // Summing a null as zero would rebuild the same lie one level up, so a
+    // total is only offered when every day in it was actually routed.
+    final allRouted = visible.every((r) => r.routed);
+    final int? totalMin = visible.any((r) => r.durationMin == null)
+        ? null
+        : visible.fold<int>(0, (a, r) => a + r.durationMin!);
     final spotCount = stops.where((s) => !s.isStay).length;
     final doneCount = stops.where(_isCompleted).length;
     final initialBounds = _bounds(stops);
 
+    // Same provider as Explore on purpose: one tile path means one
+    // User-Agent, one block check and one shared cache, so a day already
+    // viewed on the map costs OpenStreetMap nothing to draw here.
     final tiles = TileLayer(
       urlTemplate: 'https://tile.openstreetmap.org/{z}/{x}/{y}.png',
       userAgentPackageName: 'com.goyonders.goyo',
+      tileProvider: DiskCacheTileProvider(),
+      evictErrorTileStrategy: EvictErrorTileStrategy.notVisible,
     );
 
     // The one screen whose ground does not follow the theme. Its tiles are
@@ -499,7 +525,8 @@ class _ItineraryMapPageState extends State<ItineraryMapPage> {
             ),
             _backButton(),
             _dayChips(),
-            _summaryCard(spotCount, totalKm, totalMin, doneCount, stops),
+            _summaryCard(spotCount, totalKm, totalMin, allRouted, doneCount,
+                stops),
           ],
         ),
 
@@ -634,8 +661,8 @@ class _ItineraryMapPageState extends State<ItineraryMapPage> {
     );
   }
 
-  Widget _summaryCard(int spotCount, double km, int minutes, int done,
-      List<_RouteStop> stops) {
+  Widget _summaryCard(int spotCount, double km, int? minutes, bool routed,
+      int done, List<_RouteStop> stops) {
     return Positioned(
       left: 16,
       right: 16,
@@ -654,10 +681,15 @@ class _ItineraryMapPageState extends State<ItineraryMapPage> {
             Row(
               children: [
                 _stat(Icons.place_rounded, '$spotCount stops'),
+                // "~" while this is still the crow-flies seed. The figure is
+                // real, it just is not the driving distance it looks like, and
+                // an unmarked straight line reads as a measured road.
                 _stat(Icons.route_rounded,
-                    _routing ? '…' : '${km.toStringAsFixed(1)} km'),
+                    _routing
+                        ? '…'
+                        : '${routed ? '' : '~'}${km.toStringAsFixed(1)} km'),
                 _stat(Icons.schedule_rounded,
-                    _routing ? '…' : _fmtDuration(minutes)),
+                    _routing ? '…' : _fmtDurationOrUnknown(minutes)),
                 _stat(Icons.check_circle_rounded, '$done done',
                     color: _routeGreen),
               ],

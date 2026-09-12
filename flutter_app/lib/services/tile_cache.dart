@@ -8,6 +8,9 @@ import 'package:flutter_map/flutter_map.dart';
 import 'package:http/http.dart' as http;
 import 'package:path/path.dart' as p;
 import 'package:path_provider/path_provider.dart';
+import 'package:shared_preferences/shared_preferences.dart';
+
+import '../api_config.dart';
 
 /// On-disk map-tile cache. Tiles are fetched from the network the first time
 /// they're shown and written to the app's support directory, so anywhere the
@@ -21,6 +24,25 @@ class TileCache {
   TileCache._();
   static final TileCache instance = TileCache._();
 
+  /// Bump to discard every cached tile once, on the next launch.
+  ///
+  /// Needed because a poisoned tile is indistinguishable from a good one after
+  /// the fact: OpenStreetMap answers a blocked request with HTTP 200 and a
+  /// valid PNG (see [ApiConfig.userAgent]), so "403 Access blocked" images
+  /// were written under real tile filenames and passed every check on the way
+  /// back out. Matching them by bytes would be guesswork; throwing the cache
+  /// away once is not. The cost is re-fetching the tiles the traveller
+  /// actually looks at.
+  static const int _cacheGeneration = 2;
+  static const String _generationKey = 'map_tile_cache_generation';
+
+  /// Disk budget. Tiles are 15-25 KB, so this is roughly 8-13k of them —
+  /// plenty for the places one traveller revisits. There was no cap at all
+  /// before, and nothing to clear it with once the offline screen was gone.
+  static const int _maxCacheBytes = 200 * 1024 * 1024;
+  static const int _sweepEveryWrites = 200;
+  int _writesSinceSweep = 0;
+
   Directory? _dir;
   Future<Directory> get _cacheDir async {
     if (_dir != null) return _dir!;
@@ -28,7 +50,51 @@ class TileCache {
     final d = Directory(p.join(base.path, 'map_tiles'));
     if (!await d.exists()) await d.create(recursive: true);
     _dir = d;
+    await _purgeIfStaleGeneration(d);
     return d;
+  }
+
+  Future<void> _purgeIfStaleGeneration(Directory dir) async {
+    try {
+      final prefs = await SharedPreferences.getInstance();
+      if ((prefs.getInt(_generationKey) ?? 0) >= _cacheGeneration) return;
+      await for (final e in dir.list()) {
+        if (e is File) await e.delete();
+      }
+      await prefs.setInt(_generationKey, _cacheGeneration);
+    } catch (_) {
+      // A purge that cannot run is not a reason to fail every tile; the worst
+      // case is the old behaviour, and the next launch tries again.
+    }
+  }
+
+  /// Evict oldest-first until the cache is back under [_maxCacheBytes].
+  /// Modified time doubles as last-fetched here, because a tile is only ever
+  /// written when it is fetched.
+  Future<void> _sweepIfOversized(Directory dir) async {
+    try {
+      final files = <File>[];
+      var total = 0;
+      await for (final e in dir.list()) {
+        if (e is File) {
+          files.add(e);
+          total += await e.length();
+        }
+      }
+      if (total <= _maxCacheBytes) return;
+      final stats = <File, DateTime>{};
+      for (final f in files) {
+        stats[f] = await f.lastModified();
+      }
+      files.sort((a, b) => stats[a]!.compareTo(stats[b]!));
+      for (final f in files) {
+        if (total <= _maxCacheBytes) break;
+        total -= await f.length();
+        await f.delete();
+      }
+    } catch (_) {
+      // Same reasoning as above: housekeeping must never break the map.
+    }
   }
 
   File _fileFor(Directory dir, int z, int x, int y) =>
@@ -55,10 +121,24 @@ class TileCache {
     // A timeout matters more than it looks: without one, a request stalled by
     // a network handover never completes, and the tile stays blank for as long
     // as the map is open.
+    //
+    // The User-Agent is spread FIRST so a caller-supplied one wins -- and
+    // flutter_map supplies one, derived from TileLayer.userAgentPackageName.
+    // That accident is the only reason Explore kept working while the string
+    // this file used to hardcode sat on OpenStreetMap's blocklist. Now both
+    // are the same identifying string, so neither depends on the other.
     final res = await http
         .get(Uri.parse(url),
-            headers: {'User-Agent': 'GoYoApp/1.0 (offline maps)', ...headers})
+            headers: {'User-Agent': ApiConfig.userAgent, ...headers})
         .timeout(const Duration(seconds: 12));
+    if (_isBlocked(res)) {
+      // A block is a 200 carrying a valid PNG that says "403 Access blocked",
+      // so status and magic bytes are no defence -- the only honest signal is
+      // the header the tile server sets. Fail the tile rather than cache the
+      // notice, which is what turned a temporary block into permanent holes in
+      // the map.
+      throw Exception('tile $z/$x/$y refused by the tile server');
+    }
     if (res.statusCode == 200 && _looksLikePng(res.bodyBytes)) {
       // Written via a temp file and renamed, so a kill mid-write leaves the
       // partial file rather than a half-written tile under the real name.
@@ -67,6 +147,10 @@ class TileCache {
         final tmp = File('${f.path}.part');
         await tmp.writeAsBytes(res.bodyBytes, flush: true);
         await tmp.rename(f.path);
+        if (++_writesSinceSweep >= _sweepEveryWrites) {
+          _writesSinceSweep = 0;
+          unawaited(_sweepIfOversized(dir));
+        }
       } catch (_) {
         // A cache that will not write is not a reason to fail the tile.
       }
@@ -74,6 +158,15 @@ class TileCache {
     }
     throw Exception('tile $z/$x/$y unavailable (${res.statusCode})');
   }
+
+  /// Was this response a refusal dressed as a tile?
+  ///
+  /// OpenStreetMap sets `x-blocked` and still answers 200 with a PNG. Keep
+  /// this a header test: the image itself is a normal, valid tile as far as
+  /// every other check is concerned.
+  static bool _isBlocked(http.Response res) =>
+      res.headers.containsKey('x-blocked') ||
+      res.headers.containsKey('x-tile-blocked');
 
   /// PNG magic bytes. Tile servers answer errors with HTML often enough that
   /// checking is worth the eight bytes it costs.

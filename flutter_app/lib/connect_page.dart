@@ -3,7 +3,6 @@ import 'dart:convert';
 import 'dart:ui';
 
 import 'package:flutter/material.dart';
-import 'package:geolocator/geolocator.dart';
 import 'services/secure_http.dart' as http;  // pinned client (SSL pinning + sanitizers)
 import 'package:image_picker/image_picker.dart';
 import 'package:shared_preferences/shared_preferences.dart';
@@ -23,6 +22,7 @@ import 'services/voice_note_service.dart';
 import 'widgets/message_bubble.dart';
 import 'services/connect_service.dart';
 import 'widgets/user_avatar.dart';
+import 'services/location_access.dart';
 
 /// Ethnicity options — shared by the profile editor and the discovery filter,
 /// so a selected filter reliably matches what profiles store.
@@ -779,22 +779,14 @@ class _ProfileSetupFormState extends State<_ProfileSetupForm> {
   Future<void> _useMyLocation() async {
     setState(() => _locating = true);
     try {
-      if (!await Geolocator.isLocationServiceEnabled()) {
-        _snack('Turn on location services to use your live location.');
+      // Had no timeLimit: indoors on a weak fix this could spin without
+      // bound, and the pinned client sets no connection timeout either.
+      final located = await getLocation();
+      if (!located.ok) {
+        _snack(located.message);
         return;
       }
-      var permission = await Geolocator.checkPermission();
-      if (permission == LocationPermission.denied) {
-        permission = await Geolocator.requestPermission();
-      }
-      if (permission == LocationPermission.denied ||
-          permission == LocationPermission.deniedForever) {
-        _snack('Location permission is needed to find travellers near you.');
-        return;
-      }
-      final pos = await Geolocator.getCurrentPosition(
-          locationSettings:
-              const LocationSettings(accuracy: LocationAccuracy.high));
+      final pos = located.position!;
       _lat = pos.latitude;
       _lon = pos.longitude;
       String name =
@@ -808,8 +800,9 @@ class _ProfileSetupFormState extends State<_ProfileSetupForm> {
         final url = Uri.parse(
             'https://nominatim.openstreetmap.org/reverse?lat=${pos.latitude}'
             '&lon=${pos.longitude}&format=json&zoom=10&addressdetails=1');
-        final res =
-            await http.get(url, headers: {'User-Agent': 'com.goyonders.goyo'});
+        final res = await http
+            .get(url, headers: {'User-Agent': ApiConfig.userAgent})
+            .timeout(const Duration(seconds: 10));
         if (res.statusCode == 200) {
           final data = jsonDecode(res.body);
           final addr = (data['address'] as Map<String, dynamic>?) ?? {};
@@ -2381,22 +2374,13 @@ class _DiscoverViewState extends State<_DiscoverView> {
   Future<void> _openNearby() async {
     double lat, lon;
     try {
-      if (!await Geolocator.isLocationServiceEnabled()) {
-        _showSnack('Turn on location services to find people near you');
+      final located = await getLocation();
+      if (!located.ok) {
+        _showSnack(located.message);
         return;
       }
-      var perm = await Geolocator.checkPermission();
-      if (perm == LocationPermission.denied) {
-        perm = await Geolocator.requestPermission();
-      }
-      if (perm == LocationPermission.denied ||
-          perm == LocationPermission.deniedForever) {
-        _showSnack('Location permission is needed to find nearby travellers');
-        return;
-      }
-      final pos = await Geolocator.getCurrentPosition();
-      lat = pos.latitude;
-      lon = pos.longitude;
+      lat = located.position!.latitude;
+      lon = located.position!.longitude;
     } catch (_) {
       _showSnack('Could not get your location');
       return;
@@ -2686,20 +2670,12 @@ class _DiscoverViewState extends State<_DiscoverView> {
 
           Future<void> useLiveLocation() async {
             try {
-              if (!await Geolocator.isLocationServiceEnabled()) {
-                _showSnack('Turn on location services first');
+              final located = await getLocation();
+              if (!located.ok) {
+                _showSnack(located.message);
                 return;
               }
-              var perm = await Geolocator.checkPermission();
-              if (perm == LocationPermission.denied) {
-                perm = await Geolocator.requestPermission();
-              }
-              if (perm == LocationPermission.denied ||
-                  perm == LocationPermission.deniedForever) {
-                _showSnack('Location permission is needed for this');
-                return;
-              }
-              final pos = await Geolocator.getCurrentPosition();
+              final pos = located.position!;
               setSheet(() {
                 fromLat = pos.latitude;
                 fromLon = pos.longitude;

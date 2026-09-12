@@ -16,6 +16,7 @@ import 'services/api_cache.dart';
 import 'services/app_sync.dart';
 import 'services/guest_store.dart';
 import 'services/offline_visit_queue.dart';
+import 'services/location_access.dart';
 import 'services/tile_cache.dart';
 import 'widgets/place_sheet.dart';
 import 'widgets/safe_map_camera.dart';
@@ -72,10 +73,21 @@ class NearbySearchResult {
       places: results
           .map((r) => PlaceModel.fromJson(r as Map<String, dynamic>))
           .toList(),
+      // Only results that actually carry a distance get an entry. Coercing a
+      // missing one to 0 rendered a "0.0 mi" pill on the card -- telling the
+      // traveller they are standing on a place the server never measured. No
+      // entry means the pill is simply not drawn.
+      //
+      // The id is read defensively for the same reason: it used to be a hard
+      // `as int` cast, and a string id threw a type error that the outer catch
+      // reported to the user as "Location search failed. Check your
+      // connection." when the connection was fine.
       distances: {
         for (final r in results)
-          (r['id'] as int):
-              ((r['distance']?['value'] ?? 0) as num).toDouble(),
+          if ((r['id'] as num?) != null &&
+              (r['distance']?['value'] as num?) != null)
+            (r['id'] as num).toInt():
+                (r['distance']['value'] as num).toDouble(),
       },
     );
   }
@@ -298,8 +310,12 @@ class _ExplorePageState extends State<ExplorePage>
           _selectedCategory = null;
           _clearNearby();
         });
-        _mapController.moveSafe(LatLng(place.latitude, place.longitude), 15,
-            context: 'place-focus');
+        // A deep link to a spot with an unreadable coordinate would fly the
+        // camera to Null Island; show the sheet without moving instead.
+        if (place.hasValidLocation) {
+          _mapController.moveSafe(LatLng(place.latitude, place.longitude), 15,
+              context: 'place-focus');
+        }
         WidgetsBinding.instance.addPostFrameCallback((_) {
           if (mounted) _showPlaceSheet(place);
         });
@@ -449,6 +465,58 @@ class _ExplorePageState extends State<ExplorePage>
     // offline, and it is gone with the area downloader.
   }
 
+  /// Where the camera is, so the marker layer can draw only what is on
+  /// screen. Updated from onPositionChanged, and only when it has moved enough
+  /// to change what is visible -- that callback fires per frame during a drag.
+  LatLngBounds? _cameraBounds;
+  double _cameraZoom = 6.0;
+
+  /// Below this, pins are drawn as plain markers with no photograph.
+  ///
+  /// Each photo pin decodes a ~320 px bitmap into PaintingBinding's ImageCache
+  /// -- the same cache the map tiles use. Zoomed out to a whole country every
+  /// pin decoded at once and evicted tiles as fast as they arrived, which is
+  /// most of why the map looked broken at low zoom. At this distance a 38 px
+  /// photograph is unreadable anyway.
+  static const double _photoPinMinZoom = 9.0;
+
+  void _onCameraChanged(MapCamera camera) {
+    final bounds = camera.visibleBounds;
+    final old = _cameraBounds;
+    final moved = old == null ||
+        (old.north - bounds.north).abs() > 0.01 ||
+        (old.south - bounds.south).abs() > 0.01 ||
+        (old.east - bounds.east).abs() > 0.01 ||
+        (old.west - bounds.west).abs() > 0.01;
+    final zoomed = (camera.zoom - _cameraZoom).abs() > 0.2;
+    if (!moved && !zoomed) return;
+    setState(() {
+      _cameraBounds = bounds;
+      _cameraZoom = camera.zoom;
+    });
+  }
+
+  /// The spots worth building a marker for: on screen, and mappable.
+  ///
+  /// Every place used to get a Marker at every zoom, with no culling and no
+  /// clustering -- non-matching ones were only dimmed, so they still built and
+  /// still decoded their photograph.
+  List<PlaceModel> get _visiblePlaces {
+    final bounds = _cameraBounds;
+    final mappable = _places.where((p) => p.hasValidLocation);
+    if (bounds == null) return mappable.toList();
+    // A margin so a pin just off-screen is ready before it scrolls in.
+    final latPad = (bounds.north - bounds.south) * 0.25;
+    final lonPad = (bounds.east - bounds.west) * 0.25;
+    return mappable
+        .where((p) =>
+            p.latitude >= bounds.south - latPad &&
+            p.latitude <= bounds.north + latPad &&
+            p.longitude >= bounds.west - lonPad &&
+            p.longitude <= bounds.east + lonPad)
+        .toList();
+  }
+
   @override
   void didChangeAppLifecycleState(AppLifecycleState state) {
     if (state == AppLifecycleState.resumed) {
@@ -457,8 +525,17 @@ class _ExplorePageState extends State<ExplorePage>
     }
   }
 
+  /// Places change when an admin approves one, which is not a thing that
+  /// happens twice a minute.
+  ///
+  /// This was every 30 seconds, and _applyPlaces replaces the whole list --
+  /// so every marker was rebuilt and every pin image re-resolved, forever,
+  /// while Explore was open. Those pin bitmaps share `PaintingBinding`'s
+  /// ImageCache with the map tiles, so the churn evicted tiles as fast as they
+  /// arrived. Five minutes, plus the refresh on resume, keeps the map current
+  /// without competing with it.
   void _startAutoRefresh() {
-    _refreshTimer = Timer.periodic(const Duration(seconds: 30), (_) {
+    _refreshTimer = Timer.periodic(const Duration(minutes: 5), (_) {
       if (mounted) {
         _fetchPlaces();
       }
@@ -485,28 +562,13 @@ class _ExplorePageState extends State<ExplorePage>
     if (_locating) return;
     setState(() => _locating = true);
     try {
-      if (!await Geolocator.isLocationServiceEnabled()) {
-        _showSnack('Turn on location services to see where you are');
+      // Showing a pin is happy with an approximate fix, so requireFine is off.
+      final result = await getLocation();
+      if (!result.ok) {
+        _showLocationDenial(result);
         return;
       }
-      var permission = await Geolocator.checkPermission();
-      if (permission == LocationPermission.denied) {
-        permission = await Geolocator.requestPermission();
-      }
-      if (permission == LocationPermission.denied) {
-        _showSnack('Location permission is needed to show your position');
-        return;
-      }
-      if (permission == LocationPermission.deniedForever) {
-        _showSnack('Location is blocked for GoYo — enable it in Settings');
-        return;
-      }
-      final pos = await Geolocator.getCurrentPosition(
-        locationSettings: const LocationSettings(
-          accuracy: LocationAccuracy.high,
-          timeLimit: Duration(seconds: 15),
-        ),
-      );
+      final pos = result.position!;
       if (!mounted) return;
       final here = LatLng(pos.latitude, pos.longitude);
       setState(() {
@@ -526,6 +588,24 @@ class _ExplorePageState extends State<ExplorePage>
     }
   }
 
+  /// Say what is actually wrong, and open Settings when that is the only way
+  /// out. A snack reading "Location permission is needed" in front of a
+  /// permanently denied permission is a dead end: the prompt it implies will
+  /// never appear again.
+  void _showLocationDenial(LocationResult result) {
+    if (!mounted) return;
+    ScaffoldMessenger.of(context).showSnackBar(SnackBar(
+      content: Text(result.message),
+      duration: const Duration(seconds: 5),
+      action: result.needsSettings
+          ? SnackBarAction(
+              label: 'Settings',
+              onPressed: () => Geolocator.openAppSettings(),
+            )
+          : null,
+    ));
+  }
+
   /// The old recenter behaviour — fit every matching spot in view. Still
   /// reachable by long-pressing the recenter button.
   void _fitAllSpots() {
@@ -535,7 +615,10 @@ class _ExplorePageState extends State<ExplorePage>
     // check below cannot catch it because every comparison against NaN is
     // false. Drop such spots rather than let them decide the camera.
     final usable = (matches.isNotEmpty ? matches : _places)
-        .where((p) => p.latitude.isFinite && p.longitude.isFinite)
+        // hasValidLocation, not isFinite: 0.0 is finite, and it is a real
+        // point in the Gulf of Guinea that one unreadable row used to drag
+        // this whole box to.
+        .where((p) => p.hasValidLocation)
         .toList();
     final targets = usable;
     if (targets.isEmpty) {
@@ -591,8 +674,8 @@ class _ExplorePageState extends State<ExplorePage>
       );
       final response = await http.get(
         url,
-        headers: {'User-Agent': 'GoYoApp/1.0'},
-      );
+        headers: {'User-Agent': ApiConfig.userAgent},
+      ).timeout(const Duration(seconds: 10));
       if (response.statusCode == 200) {
         final data = json.decode(response.body);
         if (data['display_name'] != null) {
@@ -600,6 +683,11 @@ class _ExplorePageState extends State<ExplorePage>
         }
       }
     } catch (e) {
+      // Nothing to tell the traveller: the dialog opens either way, with
+      // "Unknown Location" they can edit. What mattered was the timeout above
+      // -- without one this await never returned on a stalled connection, so
+      // the "Fetching location details…" snack stayed up and the dialog never
+      // opened at all.
       debugPrint("Reverse geocoding error: $e");
     }
 
@@ -1150,31 +1238,17 @@ class _ExplorePageState extends State<ExplorePage>
       _showSnack('Sign in to complete spots');
       return null;
     }
-    Position pos;
-    try {
-      if (!await Geolocator.isLocationServiceEnabled()) {
-        _showSnack('Turn on location services to complete spots');
-        return null;
-      }
-      var permission = await Geolocator.checkPermission();
-      if (permission == LocationPermission.denied) {
-        permission = await Geolocator.requestPermission();
-      }
-      if (permission == LocationPermission.denied ||
-          permission == LocationPermission.deniedForever) {
-        _showSnack('Location permission is needed to verify your visit');
-        return null;
-      }
-      pos = await Geolocator.getCurrentPosition(
-        locationSettings: const LocationSettings(
-          accuracy: LocationAccuracy.high,
-          timeLimit: Duration(seconds: 12),
-        ),
-      );
-    } catch (e) {
-      _showSnack('Could not get a GPS fix — try again outdoors');
+    // requireFine: completing a spot is checked against a 150 m geofence, and
+    // an Approximate grant reports 1-3 km. Without this the fix came back
+    // "fine", failed the geofence, and the traveller was told to move to open
+    // sky about a problem that lives in Settings.
+    final located = await getLocation(
+        timeLimit: const Duration(seconds: 12), requireFine: true);
+    if (!located.ok) {
+      _showLocationDenial(located);
       return null;
     }
+    final pos = located.position!;
 
     try {
       final response = await http.post(
@@ -1335,8 +1409,19 @@ class _ExplorePageState extends State<ExplorePage>
               initialZoom: 6.0,
               minZoom: 4.0,
               maxZoom: 18.0,
+              // Nothing stopped the camera leaving the world. Panning past the
+              // poles or the antimeridian put the map into grey that no amount
+              // of dragging came back from, because there are no tiles there
+              // to come back to.
+              cameraConstraint: CameraConstraint.contain(
+                bounds: LatLngBounds(
+                  const LatLng(-85.05, -180),
+                  const LatLng(85.05, 180),
+                ),
+              ),
               onLongPress: _handleMapLongPress,
               onPositionChanged: (position, hasGesture) {
+                _onCameraChanged(position);
                 if (hasGesture && _sheetController.isAttached) {
                   // Panning the map tucks the sheet down to its peek — never
                   // fully behind the nav bar — so it stays grabbable.
@@ -1357,9 +1442,15 @@ class _ExplorePageState extends State<ExplorePage>
               TileLayer(
                 urlTemplate: 'https://tile.openstreetmap.org/{z}/{x}/{y}.png',
                 userAgentPackageName: 'com.goyonders.goyo',
-                // Disk-cache tiles as they're viewed and serve downloaded
-                // areas offline.
+                // Disk-cache tiles as they're viewed, so anywhere already
+                // looked at still paints with no signal.
                 tileProvider: DiskCacheTileProvider(),
+                // Without this a tile that fails once stays a transparent hole
+                // for the rest of the session: Flutter's ImageCache remembers
+                // the failure against the provider's key. Evicting it when the
+                // tile leaves the viewport is what lets the next pan or zoom
+                // try again.
+                evictErrorTileStrategy: EvictErrorTileStrategy.notVisible,
               ),
               RichAttributionWidget(
                 alignment: AttributionAlignment.bottomLeft,
@@ -1373,15 +1464,16 @@ class _ExplorePageState extends State<ExplorePage>
                 ],
               ),
               MarkerLayer(
-                markers: _places.map((place) {
+                markers: _visiblePlaces.map((place) {
                   final isMatch = _matchesFilters(place);
                   final isSaved = _savedPlaceIds.contains(place.id);
                   // Pass the stored path through untouched: the pin resolves
                   // it to the small variant itself (see PlaceImage).
-                  final imageUrl =
-                      place.imageUrl != null && place.imageUrl!.isNotEmpty
-                          ? place.imageUrl
-                          : null;
+                  final imageUrl = _cameraZoom >= _photoPinMinZoom &&
+                          place.imageUrl != null &&
+                          place.imageUrl!.isNotEmpty
+                      ? place.imageUrl
+                      : null;
                   return Marker(
                     point: LatLng(place.latitude, place.longitude),
                     width: 46,

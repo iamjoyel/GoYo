@@ -2,7 +2,6 @@ import 'dart:convert';
 
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
-import 'package:geolocator/geolocator.dart';
 import 'package:image_picker/image_picker.dart';
 import '../services/maps_launcher.dart';
 
@@ -15,6 +14,7 @@ import '../services/secure_http.dart' as http;
 import 'celebration_overlay.dart';
 import 'place_image.dart';
 import 'slide_to_complete.dart';
+import '../services/location_access.dart';
 
 /// Everything the shared place sheet needs from its host page.
 ///
@@ -142,31 +142,16 @@ class PlaceSheetDeps {
           snack('Sign in to complete spots');
           return null;
         }
-        Position pos;
-        try {
-          if (!await Geolocator.isLocationServiceEnabled()) {
-            snack('Turn on location services to complete spots');
-            return null;
-          }
-          var permission = await Geolocator.checkPermission();
-          if (permission == LocationPermission.denied) {
-            permission = await Geolocator.requestPermission();
-          }
-          if (permission == LocationPermission.denied ||
-              permission == LocationPermission.deniedForever) {
-            snack('Location permission is needed to verify your visit');
-            return null;
-          }
-          pos = await Geolocator.getCurrentPosition(
-            locationSettings: const LocationSettings(
-              accuracy: LocationAccuracy.high,
-              timeLimit: Duration(seconds: 12),
-            ),
-          );
-        } catch (_) {
-          snack('Could not get a GPS fix — try again outdoors');
+        // requireFine, for the reason spelled out in LocationDenial: an
+        // Approximate grant passes every permission check and then fails the
+        // 150 m geofence, and the traveller was told to move to open sky.
+        final located = await getLocation(
+            timeLimit: const Duration(seconds: 12), requireFine: true);
+        if (!located.ok) {
+          snack(located.message);
           return null;
         }
+        final pos = located.position!;
         try {
           final res = await http.post(
             Uri.parse('${ApiConfig.baseUrl}/api/app/places/${place.id}/visit'),
