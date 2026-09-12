@@ -11,6 +11,7 @@ import 'services/auth_service.dart';
 import 'models/itinerary_state.dart';
 import 'services/app_sync.dart';
 import 'services/passkey_store.dart';
+import 'services/load_state.dart';
 
 class LoginSecurityPage extends StatefulWidget {
   const LoginSecurityPage({super.key});
@@ -29,6 +30,8 @@ class _LoginSecurityPageState extends State<LoginSecurityPage> {
   // Read-only device history.
   List<Map<String, dynamic>> _devices = [];
   bool _loadingDevices = true;
+  /// In-flight guard for the deletion request.
+  bool _deleting = false;
 
   @override
   void initState() {
@@ -505,8 +508,10 @@ class _LoginSecurityPageState extends State<LoginSecurityPage> {
   }
 
   Future<void> _submitDeletionRequest(String reason) async {
-    if (_userEmail.isEmpty) return;
-
+    if (_userEmail.isEmpty || _deleting) return;
+    // There was no progress indicator and no disabled state, so during a slow
+    // post the screen looked inert and invited a second tap.
+    setState(() => _deleting = true);
     try {
       final response = await http.post(
         Uri.parse('${ApiConfig.baseUrl}/api/app/deletion-requests'),
@@ -547,14 +552,24 @@ class _LoginSecurityPageState extends State<LoginSecurityPage> {
         navigator.popUntil((route) => route.isFirst);
         AuthSync.instance.bump();
       } else {
-        throw Exception('Failed to submit request');
+        // "Error: Exception: Failed to submit request" is what this used to
+        // render, on the account-deletion screen Play reviews specifically.
+        if (mounted) {
+          ScaffoldMessenger.of(context).showSnackBar(SnackBar(
+            content:
+                Text(LoadOutcome.failed(classifyStatus(response.statusCode))
+                    .message),
+          ));
+        }
       }
     } catch (e) {
       if (mounted) {
         ScaffoldMessenger.of(context).showSnackBar(
-          SnackBar(content: Text('Error: $e')),
+          SnackBar(content: Text(LoadOutcome.failed(classifyError(e)).message)),
         );
       }
+    } finally {
+      if (mounted) setState(() => _deleting = false);
     }
   }
 

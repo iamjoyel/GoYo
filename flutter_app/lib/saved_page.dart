@@ -21,6 +21,7 @@ import 'widgets/time_window.dart';
 import 'widgets/trip_notes_popover.dart';
 import 'widgets/place_sheet.dart';
 import 'services/maps_launcher.dart';
+import 'services/load_state.dart';
 
 /// How the page is presented:
 /// - [itinerary]: the trip planner, shown in the bottom-nav Itinerary tab.
@@ -395,6 +396,9 @@ class _SavedPageState extends State<SavedPage> {
         Uri.parse('${ApiConfig.baseUrl}/api/app/itinerary/plan'),
         headers: {'Content-Type': 'application/json'},
         body: jsonEncode(payload),
+        // Trip planning talks to OSRM, Overpass and Nominatim before it
+        // answers, so it gets the longer deadline -- but it gets one.
+        timeout: http.kSlowRequestTimeout,
       );
       if (!mounted) return;
       if (res.statusCode == 200) {
@@ -443,7 +447,8 @@ class _SavedPageState extends State<SavedPage> {
     } catch (e) {
       if (mounted) {
         ScaffoldMessenger.of(context)
-            .showSnackBar(SnackBar(content: Text('Network error: $e')));
+            .showSnackBar(SnackBar(
+                content: Text(LoadOutcome.failed(classifyError(e)).message)));
       }
     } finally {
       if (mounted) setState(() => _isBuildingItinerary = false);
@@ -1208,7 +1213,8 @@ class _SavedPageState extends State<SavedPage> {
       } catch (e) {
         if (mounted) {
           ScaffoldMessenger.of(context)
-              .showSnackBar(SnackBar(content: Text('Network error: $e')));
+              .showSnackBar(SnackBar(
+                content: Text(LoadOutcome.failed(classifyError(e)).message)));
         }
         return;
       }
@@ -2443,6 +2449,9 @@ class _SavedPageState extends State<SavedPage> {
         Uri.parse('${ApiConfig.baseUrl}/api/app/itinerary/plan'),
         headers: {'Content-Type': 'application/json'},
         body: jsonEncode(payload),
+        // Trip planning talks to OSRM, Overpass and Nominatim before it
+        // answers, so it gets the longer deadline -- but it gets one.
+        timeout: http.kSlowRequestTimeout,
       );
       if (!mounted) return;
       if (res.statusCode == 200) {
@@ -2660,7 +2669,9 @@ class _SavedPageState extends State<SavedPage> {
         return decoded['detail'].toString();
       }
     } catch (_) {}
-    return res.body;
+    // NOT res.body. A Caddy 502 answers with a full HTML page, and returning
+    // it put "<html><head><title>502 Bad Gateway</title>…" in a snackbar.
+    return LoadOutcome.failed(classifyStatus(res.statusCode)).message;
   }
 
   /// The places the traveller explicitly pinned that the planner could not

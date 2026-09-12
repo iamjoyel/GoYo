@@ -4,7 +4,14 @@
 /// that did `import 'package:http/http.dart' as http;` now imports this
 /// instead, so `http.get`, `http.post`, `http.Response`,
 /// `http.MultipartRequest`, etc. keep working — but every request goes
-/// through a single client with **SSL certificate pinning**.
+/// through a single client that attaches the session token, enforces TLS
+/// validation, records latency, and gives every call a deadline.
+///
+/// It used to say "with SSL certificate pinning" here. The machinery is
+/// present and correct, but `_pinnedSha256` is deliberately empty (see the
+/// long note below it), so pinning enforces nothing today. A reviewer reading
+/// only this paragraph would have been told the opposite of the truth, and
+/// release notes must not claim it either.
 ///
 /// It also exposes [InputSanitizer] / [UsernameInputFormatter] so form
 /// fields validate and clean input before it ever leaves the device.
@@ -66,8 +73,18 @@ final http.Client pinnedClient = _buildPinnedClient();
 http.Client _buildPinnedClient() {
   // withTrustedRoots stays on so ordinary TLS validation (expiry, chain,
   // hostname) still runs; the pin is an *additional* check on top.
-  final inner = HttpClient()
-    ..badCertificateCallback = (cert, host, port) => false; // never accept invalid certs
+  // Neither timeout was set, and neither is the same as the per-request
+  // deadline in kRequestTimeout: these cover the TCP/TLS handshake and an idle
+  // keep-alive socket. A network handover mid-handshake left a request that
+  // never resolved and never threw.
+  //
+  // The cascade cannot continue past badCertificateCallback -- the `=> false`
+  // lambda body would swallow it -- so these are set as plain statements.
+  final inner = HttpClient();
+  inner.badCertificateCallback =
+      (cert, host, port) => false; // never accept invalid certs
+  inner.connectionTimeout = const Duration(seconds: 15);
+  inner.idleTimeout = const Duration(seconds: 30);
 
   final client = IOClient(inner);
   return _PinningClient(client);
@@ -174,24 +191,62 @@ class CertificatePinException implements Exception {
 
 // ── Pinned request verbs (mirror package:http top-level functions) ───────────
 
-Future<http.Response> get(Uri url, {Map<String, String>? headers}) =>
-    pinnedClient.get(url, headers: headers);
+/// How long any single request may take before it is abandoned.
+///
+/// Nothing here had a deadline: 76 of the app's 90 request sites relied on the
+/// socket eventually giving up, which on a stalled connection it may never do.
+/// The damage was not slowness, it was the state left behind -- trip
+/// generation kept `_generating` true forever, so "Rebuilding your trip…" span
+/// with Generate, Next and Back all disabled and the wizard unusable until the
+/// app was force-killed. Deleting an account showed nothing at all.
+///
+/// Generous, because these are real mobile connections and a trip build is a
+/// genuinely slow request; the point is that it ENDS.
+const Duration kRequestTimeout = Duration(seconds: 30);
+
+/// Trip planning talks to three unmetered public services (OSRM, Overpass,
+/// Nominatim) before it answers, and a cold build legitimately takes ~10s.
+const Duration kSlowRequestTimeout = Duration(seconds: 60);
+
+Future<http.Response> get(Uri url,
+        {Map<String, String>? headers, Duration? timeout}) =>
+    pinnedClient.get(url, headers: headers).timeout(timeout ?? kRequestTimeout);
 
 Future<http.Response> post(Uri url,
-        {Map<String, String>? headers, Object? body, Encoding? encoding}) =>
-    pinnedClient.post(url, headers: headers, body: body, encoding: encoding);
+        {Map<String, String>? headers,
+        Object? body,
+        Encoding? encoding,
+        Duration? timeout}) =>
+    pinnedClient
+        .post(url, headers: headers, body: body, encoding: encoding)
+        .timeout(timeout ?? kRequestTimeout);
 
 Future<http.Response> put(Uri url,
-        {Map<String, String>? headers, Object? body, Encoding? encoding}) =>
-    pinnedClient.put(url, headers: headers, body: body, encoding: encoding);
+        {Map<String, String>? headers,
+        Object? body,
+        Encoding? encoding,
+        Duration? timeout}) =>
+    pinnedClient
+        .put(url, headers: headers, body: body, encoding: encoding)
+        .timeout(timeout ?? kRequestTimeout);
 
 Future<http.Response> delete(Uri url,
-        {Map<String, String>? headers, Object? body, Encoding? encoding}) =>
-    pinnedClient.delete(url, headers: headers, body: body, encoding: encoding);
+        {Map<String, String>? headers,
+        Object? body,
+        Encoding? encoding,
+        Duration? timeout}) =>
+    pinnedClient
+        .delete(url, headers: headers, body: body, encoding: encoding)
+        .timeout(timeout ?? kRequestTimeout);
 
 Future<http.Response> patch(Uri url,
-        {Map<String, String>? headers, Object? body, Encoding? encoding}) =>
-    pinnedClient.patch(url, headers: headers, body: body, encoding: encoding);
+        {Map<String, String>? headers,
+        Object? body,
+        Encoding? encoding,
+        Duration? timeout}) =>
+    pinnedClient
+        .patch(url, headers: headers, body: body, encoding: encoding)
+        .timeout(timeout ?? kRequestTimeout);
 
 // ── Client-side input sanitization / validation ─────────────────────────────
 

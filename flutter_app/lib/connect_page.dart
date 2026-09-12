@@ -23,6 +23,7 @@ import 'widgets/message_bubble.dart';
 import 'services/connect_service.dart';
 import 'widgets/user_avatar.dart';
 import 'services/location_access.dart';
+import 'services/load_state.dart';
 
 /// Ethnicity options — shared by the profile editor and the discovery filter,
 /// so a selected filter reliably matches what profiles store.
@@ -882,7 +883,7 @@ class _ProfileSetupFormState extends State<_ProfileSetupForm> {
       } catch (_) {}
       if (mounted) setState(() => _locationName = name);
     } catch (e) {
-      _snack('Could not read your location: $e');
+      _snack(LoadOutcome.failed(classifyError(e)).message);
     } finally {
       if (mounted) setState(() => _locating = false);
     }
@@ -1007,7 +1008,7 @@ class _ProfileSetupFormState extends State<_ProfileSetupForm> {
         _snack(detail);
       }
     } catch (e) {
-      _snack('Network error: $e');
+      _snack(LoadOutcome.failed(classifyError(e)).message);
     } finally {
       if (mounted) setState(() => _saving = false);
     }
@@ -1055,7 +1056,7 @@ class _ProfileSetupFormState extends State<_ProfileSetupForm> {
         _snack(detail);
       }
     } catch (e) {
-      _snack('Upload error: $e');
+      _snack(LoadOutcome.failed(classifyError(e)).message);
     } finally {
       if (mounted) setState(() => _uploadingMain = false);
     }
@@ -2219,7 +2220,7 @@ class _DiscoverViewState extends State<_DiscoverView> {
                                 setSheet(() => sending = false);
                                 ScaffoldMessenger.of(ctx).showSnackBar(
                                     SnackBar(
-                                        content: Text('Send failed: $e')));
+                                        content: Text(LoadOutcome.failed(classifyError(e)).message)));
                               }
                             }
                           },
@@ -5020,7 +5021,8 @@ class _ChatScreenState extends State<_ChatScreen> {
     } catch (e) {
       if (mounted) {
         ScaffoldMessenger.of(context)
-            .showSnackBar(SnackBar(content: Text('Edit failed: $e')));
+            .showSnackBar(SnackBar(
+                content: Text(LoadOutcome.failed(classifyError(e)).message)));
       }
     }
   }
@@ -5070,7 +5072,8 @@ class _ChatScreenState extends State<_ChatScreen> {
     } catch (e) {
       if (mounted) {
         ScaffoldMessenger.of(context)
-            .showSnackBar(SnackBar(content: Text('Delete failed: $e')));
+            .showSnackBar(SnackBar(
+                content: Text(LoadOutcome.failed(classifyError(e)).message)));
       }
     }
   }
@@ -5242,7 +5245,7 @@ class _ChatScreenState extends State<_ChatScreen> {
     } catch (e) {
       if (mounted) {
         ScaffoldMessenger.of(context)
-            .showSnackBar(SnackBar(content: Text('Send failed: $e')));
+            .showSnackBar(SnackBar(content: Text(LoadOutcome.failed(classifyError(e)).message)));
       }
     } finally {
       if (mounted) setState(() => _sending = false);
@@ -5464,7 +5467,7 @@ class _ChatScreenState extends State<_ChatScreen> {
     } catch (e) {
       if (mounted) {
         ScaffoldMessenger.of(context)
-            .showSnackBar(SnackBar(content: Text('Send failed: $e')));
+            .showSnackBar(SnackBar(content: Text(LoadOutcome.failed(classifyError(e)).message)));
       }
     } finally {
       if (mounted) setState(() => _sending = false);

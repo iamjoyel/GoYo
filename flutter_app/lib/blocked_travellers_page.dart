@@ -26,6 +26,9 @@ class BlockedTravellersPage extends StatefulWidget {
 class _BlockedTravellersPageState extends State<BlockedTravellersPage> {
   List<Map<String, dynamic>> _blocked = [];
   bool _loading = true;
+  /// The list being empty and the list being unknown look identical on
+  /// screen unless something separates them. This does.
+  bool _loadFailed = false;
   String _email = '';
   final Set<String> _busy = {};
 
@@ -50,10 +53,19 @@ class _BlockedTravellersPageState extends State<BlockedTravellersPage> {
         final list = (data['blocked'] as List? ?? [])
             .map((e) => Map<String, dynamic>.from(e as Map))
             .toList();
-        if (mounted) setState(() => _blocked = list);
+        if (mounted) setState(() {
+          _blocked = list;
+          _loadFailed = false;
+        });
+      } else if (mounted) {
+        setState(() => _loadFailed = true);
       }
     } catch (_) {
-      // Offline: leave the list empty rather than inventing state.
+      // The comment here used to say "leave the list empty rather than
+      // inventing state" -- but an empty list IS invented state on this
+      // screen. It renders "You haven't blocked anyone", which is a false
+      // all-clear about the people a traveller blocked for their own safety.
+      if (mounted) setState(() => _loadFailed = true);
     }
     if (mounted) setState(() => _loading = false);
   }
@@ -131,7 +143,7 @@ class _BlockedTravellersPageState extends State<BlockedTravellersPage> {
       body: _loading
           ? Center(child: CircularProgressIndicator(color: GoYo.accent))
           : _blocked.isEmpty
-              ? _empty()
+              ? (_loadFailed ? _failed() : _empty())
               : ListView.separated(
                   padding: const EdgeInsets.fromLTRB(20, 12, 20, 24),
                   itemCount: _blocked.length,
@@ -140,6 +152,39 @@ class _BlockedTravellersPageState extends State<BlockedTravellersPage> {
                 ),
     );
   }
+
+  /// Never an empty state: on a safety screen, "you blocked nobody" has to be
+  /// something the server said, not something we failed to ask.
+  Widget _failed() => Center(
+        child: Padding(
+          padding: const EdgeInsets.symmetric(horizontal: 40),
+          child: Column(
+            mainAxisAlignment: MainAxisAlignment.center,
+            children: [
+              Icon(Icons.cloud_off_rounded, size: 44, color: GoYo.textMuted),
+              const SizedBox(height: 14),
+              Text("Couldn't load your block list", style: GoYoType.strong),
+              const SizedBox(height: 6),
+              Text(
+                'This is not a sign that it is empty — GoYo simply could not '
+                'reach the server. Check your connection and try again.',
+                textAlign: TextAlign.center,
+                style: GoYoType.subtle,
+              ),
+              const SizedBox(height: 18),
+              FilledButton(
+                style: FilledButton.styleFrom(
+                    backgroundColor: GoYo.ctaFill, foregroundColor: GoYo.onCta),
+                onPressed: () {
+                  setState(() => _loading = true);
+                  _load();
+                },
+                child: const Text('Try again'),
+              ),
+            ],
+          ),
+        ),
+      );
 
   Widget _empty() => Center(
         child: Padding(

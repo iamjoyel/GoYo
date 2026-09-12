@@ -15,6 +15,7 @@ import 'saved_page.dart';
 import 'connect_page.dart';
 import 'models/itinerary_state.dart';
 import 'services/app_sync.dart';
+import 'services/connectivity_status.dart';
 import 'services/connect_crypto.dart';
 import 'services/voice_note_service.dart';
 import 'services/connect_service.dart';
@@ -221,6 +222,7 @@ class _MainScreenState extends State<MainScreen> {
   void initState() {
     super.initState();
     AuthSync.instance.addListener(_onAuthChanged);
+    unawaited(ConnectivityStatus.instance.start());
     _checkAuth();
   }
 
@@ -342,7 +344,18 @@ class _MainScreenState extends State<MainScreen> {
       },
       child: Scaffold(
         extendBody: true,
-        body: _buildBody(),
+        body: Stack(
+          children: [
+            _buildBody(),
+            // One banner for the whole app. Thirty screens used to answer a
+            // failed load with their own empty state -- "No places match your
+            // search", "No matches yet", and on a safety screen, "You haven't
+            // blocked anyone" -- each of them a claim about the world made
+            // from a question that was never asked. This says the thing they
+            // all have in common, once.
+            const _OfflineBanner(),
+          ],
+        ),
         bottomNavigationBar: _LiquidGlassNavBar(
           items: _navItems,
           selectedIndex: _selectedIndex,
@@ -860,3 +873,63 @@ class _GlowCapsule extends StatelessWidget {
   }
 }
 
+
+
+/// A thin strip that appears only while the device has no network.
+///
+/// Deliberately not a snackbar or a dialog: this is a standing condition, not
+/// an event, and it must not steal a tap or cover the nav bar. It sits above
+/// the tab layer and below nothing.
+class _OfflineBanner extends StatelessWidget {
+  const _OfflineBanner();
+
+  @override
+  Widget build(BuildContext context) {
+    return ValueListenableBuilder<bool>(
+      valueListenable: ConnectivityStatus.instance.offline,
+      builder: (context, offline, _) {
+        if (!offline) return const SizedBox.shrink();
+        return Positioned(
+          left: 0,
+          right: 0,
+          top: 0,
+          child: Material(
+            color: Colors.transparent,
+            child: SafeArea(
+              bottom: false,
+              child: IgnorePointer(
+                child: Container(
+                  margin: const EdgeInsets.fromLTRB(12, 6, 12, 0),
+                  padding:
+                      const EdgeInsets.symmetric(horizontal: 14, vertical: 8),
+                  decoration: BoxDecoration(
+                    color: GoYo.inverseSurface,
+                    borderRadius: BorderRadius.circular(GoYoRadius.pill),
+                    boxShadow: GoYo.softShadow,
+                  ),
+                  child: Row(
+                    mainAxisSize: MainAxisSize.min,
+                    mainAxisAlignment: MainAxisAlignment.center,
+                    children: [
+                      Icon(Icons.cloud_off_rounded,
+                          size: 16, color: GoYo.onInverseSurface),
+                      const SizedBox(width: 8),
+                      Flexible(
+                        child: Text(
+                          "You're offline — showing what GoYo saved",
+                          style: GoYoType.caption
+                              .copyWith(color: GoYo.onInverseSurface),
+                          overflow: TextOverflow.ellipsis,
+                        ),
+                      ),
+                    ],
+                  ),
+                ),
+              ),
+            ),
+          ),
+        );
+      },
+    );
+  }
+}

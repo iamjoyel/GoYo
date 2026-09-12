@@ -197,7 +197,10 @@ class _ExplorePageState extends State<ExplorePage>
   Future<void> _searchNearby(String query) async {
     final trimmed = query.trim();
     if (trimmed.isEmpty) return;
-    setState(() => _nearbyLoading = true);
+    setState(() {
+      _nearbyLoading = true;
+      _searchFailed = false;
+    });
     try {
       final response = await http.get(Uri.parse(
         '${ApiConfig.baseUrl}/api/app/places/search'
@@ -242,10 +245,12 @@ class _ExplorePageState extends State<ExplorePage>
       } else if (response.statusCode == 404) {
         _showSnack("Couldn't find \"$trimmed\" — try a city or address.");
       } else {
+        if (mounted) setState(() => _searchFailed = true);
         _showSnack('Location search failed. Please try again.');
       }
     } catch (e) {
       debugPrint('Nearby search error: $e');
+      if (mounted) setState(() => _searchFailed = true);
       _showSnack('Location search failed. Check your connection.');
     } finally {
       if (mounted) setState(() => _nearbyLoading = false);
@@ -254,6 +259,7 @@ class _ExplorePageState extends State<ExplorePage>
 
   void _clearNearby() {
     setState(() {
+      _searchFailed = false;
       _nearbyActive = false;
       _nearbyLabel = '';
       _nearbyPlaces = [];
@@ -453,11 +459,17 @@ class _ExplorePageState extends State<ExplorePage>
       );
       if (body != null && mounted) {
         _applyPlaces(body);
+        _placesLoadFailed = false;
         // A home-page deep link may have arrived before places loaded.
         _consumeExploreFocus();
+      } else if (mounted) {
+        // Null means the fetch failed AND there was nothing cached; the cache
+        // knows which kind of failure it was.
+        setState(() => _placesLoadFailed = true);
       }
     } catch (e) {
       debugPrint("Error fetching places: $e");
+      if (mounted) setState(() => _placesLoadFailed = true);
     }
     // No second offline fallback is needed here: ApiCache.get already returns
     // its persisted copy when the network fails (`fresh ?? entry?.body`), so
@@ -469,6 +481,18 @@ class _ExplorePageState extends State<ExplorePage>
   /// Where the camera is, so the marker layer can draw only what is on
   /// screen. Updated from onPositionChanged, and only when it has moved enough
   /// to change what is visible -- that callback fires per frame during a drag.
+  /// Set when the last area search could not be completed at all.
+  ///
+  /// Without it the panel fell back to filtering the cached list and
+  /// reported "No places match your search" -- true of the local list,
+  /// and a flat contradiction of the snack that had just said the search
+  /// failed. Offline, searching Paris said GoYo had nothing there.
+  bool _searchFailed = false;
+
+  /// Set when the place list could not be loaded and nothing was cached,
+  /// so the panel says that instead of "No places on the map yet".
+  bool _placesLoadFailed = false;
+
   LatLngBounds? _cameraBounds;
   double _cameraZoom = 6.0;
 
@@ -1736,11 +1760,18 @@ class _ExplorePageState extends State<ExplorePage>
                                     size: 44, color: GoYo.textMuted),
                                 const SizedBox(height: 12),
                                 Text(
-                                  _nearbyActive
-                                      ? 'No spots in $_nearbyLabel yet.'
-                                      : (_places.isEmpty
-                                          ? 'No places on the map yet.'
-                                          : 'No places match your search.'),
+                                  _searchFailed
+                                      ? "Couldn't search just now — check "
+                                          'your connection and try again.'
+                                      : _nearbyActive
+                                          ? 'No spots in $_nearbyLabel yet.'
+                                          : (_places.isEmpty
+                                              ? (_placesLoadFailed
+                                                  ? "Couldn't load spots — "
+                                                      'check your connection.'
+                                                  : 'No places on the map yet.')
+                                              : 'No places match your search.'),
+                                  textAlign: TextAlign.center,
                                   style:
                                       TextStyle(color: GoYo.textMuted),
                                 ),

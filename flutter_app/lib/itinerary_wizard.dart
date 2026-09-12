@@ -15,6 +15,7 @@ import 'models/itinerary_state.dart';
 import 'models/place_model.dart';
 import 'widgets/action_popover.dart';
 import 'services/tile_cache.dart';
+import 'services/load_state.dart';
 
 /// Normal itinerary creation: a guided, multi-page questionnaire that walks
 /// the traveller through ten preference questions (where, when, who, pace,
@@ -451,6 +452,9 @@ class _ItineraryWizardPageState extends State<ItineraryWizardPage> {
         Uri.parse('${ApiConfig.baseUrl}/api/app/itinerary/plan'),
         headers: {'Content-Type': 'application/json'},
         body: jsonEncode(payload),
+        // Trip planning talks to OSRM, Overpass and Nominatim before it
+        // answers, so it gets the longer deadline -- but it gets one.
+        timeout: http.kSlowRequestTimeout,
       );
       if (!mounted) return;
       if (res.statusCode == 200) {
@@ -473,7 +477,7 @@ class _ItineraryWizardPageState extends State<ItineraryWizardPage> {
         _snack('Could not build itinerary: $detail');
       }
     } catch (e) {
-      if (mounted) _snack('Network error: $e');
+      if (mounted) _snack(LoadOutcome.failed(classifyError(e)).message);
     } finally {
       if (mounted) setState(() => _generating = false);
     }
