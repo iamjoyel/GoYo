@@ -53,10 +53,12 @@ class _BlockedTravellersPageState extends State<BlockedTravellersPage> {
         final list = (data['blocked'] as List? ?? [])
             .map((e) => Map<String, dynamic>.from(e as Map))
             .toList();
-        if (mounted) setState(() {
-          _blocked = list;
-          _loadFailed = false;
-        });
+        if (mounted) {
+          setState(() {
+            _blocked = list;
+            _loadFailed = false;
+          });
+        }
       } else if (mounted) {
         setState(() => _loadFailed = true);
       }
