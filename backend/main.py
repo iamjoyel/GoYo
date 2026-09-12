@@ -1081,11 +1081,28 @@ with engine.connect() as _conn:
                 # Postgres has IF NOT EXISTS, so this is idempotent on its own.
                 _conn.execute(text(
                     f"ALTER TABLE {_table} ADD COLUMN IF NOT EXISTS {_col} {_pg_type}"))
+            # Commit each column on its own. A deploy that recreates the
+            # container while the old one is still up runs this block twice at
+            # once, and the two race for the same ALTER: on 2026-09-12 one side
+            # took a Postgres deadlock on the FIRST column, which aborted its
+            # transaction, and every column after it failed with "current
+            # transaction is aborted, commands ignored". The other process
+            # happened to win and add them all, so it was invisible -- but had
+            # the loser been the only writer, the API would have come up
+            # missing columns and 502d on the first query, which is exactly the
+            # failure this whole block exists to prevent. One column per
+            # transaction means a loss costs that column, not the rest of the
+            # list.
+            _conn.commit()
         except Exception as _exc:  # noqa: BLE001
             # A column that cannot be added is worth shouting about, but not
             # worth refusing to boot over -- the API failing to start is a
             # worse outcome than one feature being unavailable.
             print(f"[schema] could not add {_table}.{_col}: {_exc}")
+            try:
+                _conn.rollback()   # clear the aborted transaction for the next
+            except Exception:      # noqa: BLE001
+                pass
 
     # In-place column migrations for pre-existing SQLite databases only
     # (Postgres schemas come fully-formed from create_all / Alembic).
