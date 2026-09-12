@@ -113,6 +113,7 @@ class _SignupFlowPageState extends State<SignupFlowPage> {
       await _submit();
       return;
     }
+    if (!mounted) return;
     setState(() => _step++);
     // Entering the verification step mails the code.
     if (_step == _stepCount - 1 && !_codeSent) await _sendCode();

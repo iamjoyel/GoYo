@@ -178,6 +178,11 @@ class _ConnectPageState extends State<ConnectPage> {
     } catch (_) {}
   }
 
+  /// True when the last profile fetch failed, as opposed to the server
+  /// telling us there is no profile. The difference is what stands
+  /// between a retry and a blank onboarding form.
+  bool _profileLoadFailed = false;
+
   Future<void> _fetchMyProfile() async {
     try {
       // Owner view (coordinates, phone, hidden fields) — the server requires
@@ -187,16 +192,26 @@ class _ConnectPageState extends State<ConnectPage> {
           headers: await AuthService.authHeaders());
       if (res.statusCode == 200) {
         _profile = Map<String, dynamic>.from(jsonDecode(res.body));
+        _profileLoadFailed = false;
         // Make sure the key others encrypt to is the one this device holds.
         // Done on every open rather than once: a reinstall generates a new
         // identity, and a stale key on the server would mean messages arriving
         // that this phone cannot open.
         unawaited(_ensureKeys());
-      } else {
+      } else if (res.statusCode == 404) {
+        // The one answer that genuinely means "you have no traveller card".
         _profile = null;
+        _profileLoadFailed = false;
+      } else {
+        _profileLoadFailed = true;
       }
     } catch (_) {
-      _profile = null;
+      // A 500, a 401 or being offline is not the same as having no profile.
+      // Setting _profile = null here put a traveller with a complete card in
+      // front of the blank "create your traveller card" form -- no error, no
+      // retry, and no way back to Discover or Chats. It read as though the
+      // account had lost its profile.
+      _profileLoadFailed = true;
     }
   }
 
@@ -315,6 +330,44 @@ class _ConnectPageState extends State<ConnectPage> {
           child: CircularProgressIndicator(color: GoYo.accent));
     }
     if (_email == null) return _guestInvite();
+    if (_profile == null && _profileLoadFailed) {
+      return SafeArea(
+        child: Center(
+          child: Padding(
+            padding: const EdgeInsets.all(32),
+            child: Column(
+              mainAxisSize: MainAxisSize.min,
+              children: [
+                Icon(Icons.cloud_off_rounded, size: 40, color: GoYo.textMuted),
+                const SizedBox(height: 14),
+                Text(
+                  "Couldn't load your traveller card",
+                  style: GoYoType.heading,
+                  textAlign: TextAlign.center,
+                ),
+                const SizedBox(height: 6),
+                Text(
+                  'Check your connection and try again. Nothing has been lost.',
+                  style: GoYoType.subtle,
+                  textAlign: TextAlign.center,
+                ),
+                const SizedBox(height: 18),
+                FilledButton(
+                  style: FilledButton.styleFrom(
+                      backgroundColor: GoYo.ctaFill,
+                      foregroundColor: GoYo.onCta),
+                  onPressed: () {
+                    setState(() => _loading = true);
+                    _init();
+                  },
+                  child: const Text('Try again'),
+                ),
+              ],
+            ),
+          ),
+        ),
+      );
+    }
     if (_profile == null) {
       return SafeArea(
         child: _ProfileSetupForm(
@@ -1845,6 +1898,9 @@ class _DiscoverViewState extends State<_DiscoverView> {
   int _fling = 0; // -1 flying left, 1 flying right
   String _flingAction = ''; // pass | like | star (drives the stamp)
   bool _resolving = false;
+  /// Undo is a network round trip; a second tap during it used to pop a
+  /// second profile off the history that nobody had asked to restore.
+  bool _undoing = false;
 
   /// Profiles passed this session, newest last — fuels the Undo button.
   final List<Map<String, dynamic>> _passedHistory = [];
@@ -1948,6 +2004,7 @@ class _DiscoverViewState extends State<_DiscoverView> {
     });
 
     Map<String, dynamic>? swipeResult;
+    var recorded = false;
     try {
       final res = await http.post(
         Uri.parse('${ApiConfig.baseUrl}/api/connect/swipe'),
@@ -1961,9 +2018,28 @@ class _DiscoverViewState extends State<_DiscoverView> {
         }),
       );
       if (res.statusCode == 200) {
+        recorded = true;
         swipeResult = Map<String, dynamic>.from(jsonDecode(res.body));
       }
-    } catch (_) {}
+    } catch (_) {
+      // Swallowed, and the deck advanced anyway -- so offline a traveller
+      // could swipe through every profile they had and none of it was
+      // recorded, with nothing said. The card now stays put instead.
+    }
+
+    if (!recorded) {
+      if (!mounted) return;
+      setState(() {
+        _drag = Offset.zero;
+        _fling = 0;
+        _flingAction = '';
+      });
+      _resolving = false;
+      ScaffoldMessenger.of(context).showSnackBar(const SnackBar(
+        content: Text("Couldn't save that — check your connection."),
+      ));
+      return;
+    }
 
     await Future.delayed(const Duration(milliseconds: 230));
     if (!mounted) return;
@@ -1990,7 +2066,14 @@ class _DiscoverViewState extends State<_DiscoverView> {
           content: Text('Nothing to undo — you haven\'t passed anyone yet.')));
       return;
     }
-    final last = _passedHistory.removeLast();
+    // Peeked, not popped. Removing before the request meant a non-200 -- which
+    // had no `else` at all -- left the profile neither restored to the deck nor
+    // in the undo history: the traveller tapped Undo, nothing came back, and it
+    // could never be recovered. It only leaves the history once the server has
+    // actually undone it.
+    if (_undoing) return;
+    final last = _passedHistory.last;
+    setState(() => _undoing = true);
     try {
       final res = await http.post(
         Uri.parse('${ApiConfig.baseUrl}/api/connect/swipe/undo'),
@@ -2003,18 +2086,24 @@ class _DiscoverViewState extends State<_DiscoverView> {
       if (!mounted) return;
       if (res.statusCode == 200) {
         setState(() {
+          _passedHistory.removeLast();
           _profiles.insert(_index.clamp(0, _profiles.length), last);
           _drag = Offset.zero;
         });
         ScaffoldMessenger.of(context).showSnackBar(SnackBar(
             content:
                 Text('${last['first_name'] ?? 'Profile'} is back in your deck.')));
+      } else {
+        ScaffoldMessenger.of(context).showSnackBar(const SnackBar(
+            content: Text("Couldn't undo that — try again in a moment.")));
       }
-    } catch (e) {
+    } catch (_) {
       if (mounted) {
-        ScaffoldMessenger.of(context)
-            .showSnackBar(SnackBar(content: Text('Undo failed: $e')));
+        ScaffoldMessenger.of(context).showSnackBar(const SnackBar(
+            content: Text("Couldn't undo that — check your connection.")));
       }
+    } finally {
+      if (mounted) setState(() => _undoing = false);
     }
   }
 
@@ -3742,14 +3831,23 @@ class _ChatsViewState extends State<_ChatsView> {
                 .map((e) => Map<String, dynamic>.from(e))
                 .toList()
             : _likedYou;
+        // ConnectCrypto.decrypt above is awaited per message, so the earlier
+        // `mounted` check is stale by the time we get here.
+        if (!mounted) return;
         setState(() {
           _matches = matchList;
           _intros = intros;
           _likedYou = likedYou;
-          _loading = false;
         });
       }
     } catch (_) {
+      // Nothing to add here; the finally clears the spinner either way.
+    } finally {
+      // Only the 200 branch and the catch used to clear this, so a 401 from an
+      // expired session, a 404 or a 500 left _loading true and the Chats tab
+      // showed a CircularProgressIndicator that never stopped. The chat screen
+      // had this same bug fixed, with a comment naming it; this copy was
+      // missed.
       if (mounted) setState(() => _loading = false);
     }
   }

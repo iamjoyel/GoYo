@@ -27,7 +27,6 @@ class _PersonalInfoPageState extends State<PersonalInfoPage> {
   String _phoneNumber = '';
   String _email = 'user@example.com';
   String _address = '';
-  String _emergencyContact = '';
   String _dob = '';
   String _gender = '';
   static const List<String> _countryCodes = [
@@ -72,13 +71,18 @@ class _PersonalInfoPageState extends State<PersonalInfoPage> {
     final email = prefs.getString('user_email') ?? '';
     if (email.isEmpty) return;
 
+    // This page is pushed from Account settings, so Back can dispose it while
+    // any of these awaits is still in flight.
+    if (!mounted) return;
     setState(() {
       _email = email;
     });
 
     try {
-      final response = await http.get(Uri.parse('${ApiConfig.baseUrl}/api/app/user/$email'));
-      if (response.statusCode == 200) {
+      final response = await http
+          .get(Uri.parse('${ApiConfig.baseUrl}/api/app/user/$email'))
+          .timeout(const Duration(seconds: 20));
+      if (response.statusCode == 200 && mounted) {
         final data = jsonDecode(response.body);
         setState(() {
           _firstName = data['first_name'] ?? _firstName;
@@ -104,26 +108,48 @@ class _PersonalInfoPageState extends State<PersonalInfoPage> {
     }
   }
 
-  Future<void> _saveUserData(Map<String, dynamic> data) async {
-    if (_email.isEmpty) return;
+  /// True when the server accepted the change.
+  ///
+  /// This used to discard the response and swallow every exception, and all
+  /// five callers then setState the new value unconditionally. Offline or on a
+  /// 500 the traveller's legal name, phone, date of birth, gender and address
+  /// all appeared saved, with a green-path UI and no message, and silently
+  /// reverted the next time the page was opened.
+  Future<bool> _saveUserData(Map<String, dynamic> data) async {
+    if (_email.isEmpty) return false;
     try {
-      await http.put(
-        Uri.parse('${ApiConfig.baseUrl}/api/app/user/$_email'),
-        headers: {'Content-Type': 'application/json'},
-        body: jsonEncode(data),
-      );
-    } catch (e) {
-      // ignore
+      final res = await http
+          .put(
+            Uri.parse('${ApiConfig.baseUrl}/api/app/user/$_email'),
+            headers: {'Content-Type': 'application/json'},
+            body: jsonEncode(data),
+          )
+          .timeout(const Duration(seconds: 20));
+      return res.statusCode == 200;
+    } catch (_) {
+      return false;
     }
+  }
+
+  /// Keep the editor open and say so, rather than closing on a change that
+  /// was never stored.
+  void _saveFailed() {
+    if (!mounted) return;
+    ScaffoldMessenger.of(context).showSnackBar(const SnackBar(
+      content: Text("Couldn't save that — check your connection and try again"),
+    ));
   }
 
   // Editing State
   bool _isEditingName = false;
   bool _isEditingUserName = false;
   bool _savingUserName = false;
+  /// One in-flight guard for the five profile editors. Each Save button
+  /// had none, on a PUT with no timeout -- so a slow save invited the
+  /// second tap that sent it twice.
+  bool _savingField = false;
   bool _isEditingPhone = false;
   bool _isEditingAddress = false;
-  bool _isEditingEmergency = false;
   bool _isEditingDob = false;
   bool _isEditingGender = false;
 
@@ -132,7 +158,6 @@ class _PersonalInfoPageState extends State<PersonalInfoPage> {
     _isEditingUserName = false;
     _isEditingPhone = false;
     _isEditingAddress = false;
-    _isEditingEmergency = false;
     _isEditingDob = false;
     _isEditingGender = false;
   }
@@ -145,7 +170,6 @@ class _PersonalInfoPageState extends State<PersonalInfoPage> {
   final TextEditingController _lastNameController = TextEditingController();
   final TextEditingController _userNameController = TextEditingController();
   final TextEditingController _phoneController = TextEditingController();
-  final TextEditingController _emergencyController = TextEditingController();
 
   final TextEditingController _addressFlatController = TextEditingController();
   final TextEditingController _addressStreetController =
@@ -258,28 +282,16 @@ class _PersonalInfoPageState extends State<PersonalInfoPage> {
             _buildAddressSection(),
             Divider(color: GoYo.line, thickness: 1, height: 30),
 
-            // Emergency Contact (Optional)
-            _buildSection(
-              title: 'Emergency contact',
-              isMandatory: false,
-              currentValue: _emergencyContact,
-              isEditing: _isEditingEmergency,
-              controller: _emergencyController,
-              onEditStart: () {
-                _emergencyController.text = _emergencyContact;
-                setState(() {
-                  _closeAllEditors();
-                  _isEditingEmergency = true;
-                });
-              },
-              onCancel: () => setState(() => _isEditingEmergency = false),
-              onSave: () {
-                setState(() {
-                  _emergencyContact = _emergencyController.text.trim();
-                  _isEditingEmergency = false;
-                });
-              },
-            ),
+            // "Emergency contact" used to sit here. Its Save button only
+            // called setState: there was no _saveUserData call, _loadUserData
+            // read no such field, and the backend has no column for one -- so
+            // a traveller typed a next-of-kin number, watched it confirm on
+            // screen, and lost it the moment they left the page.
+            //
+            // Removed rather than wired up, deliberately. It would be new
+            // collection of a THIRD PARTY's personal data, which needs a line
+            // in the privacy policy and the Play Data safety form before a
+            // single field appears in the UI, not after.
             const SizedBox(height: 20),
           ],
         ),
@@ -337,19 +349,25 @@ class _PersonalInfoPageState extends State<PersonalInfoPage> {
                   backgroundColor: GoYo.ctaFill,
                   foregroundColor: GoYo.onCta,
                 ),
-                onPressed: () async {
-                  final newFirst = _firstNameController.text.trim();
-                  final newLast = _lastNameController.text.trim();
-                  await _saveUserData({
-                    'first_name': newFirst,
-                    'last_name': newLast,
-                  });
-                  setState(() {
-                    _firstName = newFirst;
-                    _lastName = newLast;
-                    _isEditingName = false;
-                  });
-                },
+                onPressed: _savingField
+                    ? null
+                    : () async {
+                        final newFirst = _firstNameController.text.trim();
+                        final newLast = _lastNameController.text.trim();
+                        setState(() => _savingField = true);
+                        final ok = await _saveUserData({
+                          'first_name': newFirst,
+                          'last_name': newLast,
+                        });
+                        if (!mounted) return;
+                        setState(() => _savingField = false);
+                        if (!ok) return _saveFailed();
+                        setState(() {
+                          _firstName = newFirst;
+                          _lastName = newLast;
+                          _isEditingName = false;
+                        });
+                      },
                 child: const Text('Save'),
               ),
             ],
@@ -471,16 +489,22 @@ class _PersonalInfoPageState extends State<PersonalInfoPage> {
                   backgroundColor: GoYo.ctaFill,
                   foregroundColor: GoYo.onCta,
                 ),
-                onPressed: () async {
-                  final newPhone = _phoneController.text.trim().isEmpty
-                      ? ''
-                      : '$_selectedCountryCode${_phoneController.text.trim()}';
-                  await _saveUserData({'phone_no': newPhone});
-                  setState(() {
-                    _phoneNumber = newPhone;
-                    _isEditingPhone = false;
-                  });
-                },
+                onPressed: _savingField
+                    ? null
+                    : () async {
+                        final newPhone = _phoneController.text.trim().isEmpty
+                            ? ''
+                            : '$_selectedCountryCode${_phoneController.text.trim()}';
+                        setState(() => _savingField = true);
+                        final ok = await _saveUserData({'phone_no': newPhone});
+                        if (!mounted) return;
+                        setState(() => _savingField = false);
+                        if (!ok) return _saveFailed();
+                        setState(() {
+                          _phoneNumber = newPhone;
+                          _isEditingPhone = false;
+                        });
+                      },
                 child: const Text('Save'),
               ),
             ],
@@ -596,12 +620,18 @@ class _PersonalInfoPageState extends State<PersonalInfoPage> {
                   backgroundColor: GoYo.ctaFill,
                   foregroundColor: GoYo.onCta,
                 ),
-                onPressed: () async {
-                  await _saveUserData({'dob': _dob});
-                  setState(() {
-                    _isEditingDob = false;
-                  });
-                },
+                onPressed: _savingField
+                    ? null
+                    : () async {
+                        setState(() => _savingField = true);
+                        final ok = await _saveUserData({'dob': _dob});
+                        if (!mounted) return;
+                        setState(() => _savingField = false);
+                        if (!ok) return _saveFailed();
+                        setState(() {
+                          _isEditingDob = false;
+                        });
+                      },
                 child: const Text('Save'),
               ),
             ],
@@ -697,12 +727,18 @@ class _PersonalInfoPageState extends State<PersonalInfoPage> {
                   backgroundColor: GoYo.ctaFill,
                   foregroundColor: GoYo.onCta,
                 ),
-                onPressed: () async {
-                  await _saveUserData({'gender': _gender});
-                  setState(() {
-                    _isEditingGender = false;
-                  });
-                },
+                onPressed: _savingField
+                    ? null
+                    : () async {
+                        setState(() => _savingField = true);
+                        final ok = await _saveUserData({'gender': _gender});
+                        if (!mounted) return;
+                        setState(() => _savingField = false);
+                        if (!ok) return _saveFailed();
+                        setState(() {
+                          _isEditingGender = false;
+                        });
+                      },
                 child: const Text('Save'),
               ),
             ],
@@ -848,24 +884,28 @@ class _PersonalInfoPageState extends State<PersonalInfoPage> {
                   backgroundColor: GoYo.ctaFill,
                   foregroundColor: GoYo.onCta,
                 ),
-                onPressed: () async {
-                  final parts = [
-                    _addressFlatController.text,
-                    _addressStreetController.text,
-                    _addressDistrictController.text,
-                    _addressCityController.text,
-                    _addressStateController.text,
-                    _addressPostCodeController.text,
-                    _addressCountry,
-                  ].where((s) => s.trim().isNotEmpty).join(', ');
-                  
-                  await _saveUserData({'address': parts});
-                  
-                  setState(() {
-                    _address = parts;
-                    _isEditingAddress = false;
-                  });
-                },
+                onPressed: _savingField
+                    ? null
+                    : () async {
+                        final parts = [
+                          _addressFlatController.text,
+                          _addressStreetController.text,
+                          _addressDistrictController.text,
+                          _addressCityController.text,
+                          _addressStateController.text,
+                          _addressPostCodeController.text,
+                          _addressCountry,
+                        ].where((s) => s.trim().isNotEmpty).join(', ');
+                        setState(() => _savingField = true);
+                        final ok = await _saveUserData({'address': parts});
+                        if (!mounted) return;
+                        setState(() => _savingField = false);
+                        if (!ok) return _saveFailed();
+                        setState(() {
+                          _address = parts;
+                          _isEditingAddress = false;
+                        });
+                      },
                 child: const Text('Save'),
               ),
             ],
@@ -1060,99 +1100,6 @@ class _PersonalInfoPageState extends State<PersonalInfoPage> {
     );
   }
 
-  Widget _buildSection({
-    required String title,
-    required bool isMandatory,
-    required String currentValue,
-    String? displayValue,
-    required bool isEditing,
-    required TextEditingController controller,
-    required VoidCallback onEditStart,
-    required VoidCallback onCancel,
-    required VoidCallback onSave,
-    TextInputType keyboardType = TextInputType.text,
-  }) {
-    if (isEditing) {
-      return Column(
-        crossAxisAlignment: CrossAxisAlignment.start,
-        children: [
-          Text(
-            title,
-            style: TextStyle(fontSize: 16, color: GoYo.ink),
-          ),
-          const SizedBox(height: 15),
-          TextField(
-            controller: controller,
-            keyboardType: keyboardType,
-            decoration: InputDecoration(
-              labelText: title,
-              border: const OutlineInputBorder(),
-            ),
-          ),
-          const SizedBox(height: 15),
-          Row(
-            mainAxisAlignment: MainAxisAlignment.end,
-            children: [
-              TextButton(
-                onPressed: onCancel,
-                child: Text(
-                  'Cancel',
-                  style: TextStyle(color: GoYo.textMuted),
-                ),
-              ),
-              const SizedBox(width: 10),
-              ElevatedButton(
-                style: ElevatedButton.styleFrom(
-                  backgroundColor: GoYo.ctaFill,
-                  foregroundColor: GoYo.onCta,
-                ),
-                onPressed: onSave,
-                child: const Text('Save'),
-              ),
-            ],
-          ),
-        ],
-      );
-    }
-
-    String display =
-        displayValue ?? (currentValue.isEmpty ? 'Not provided' : currentValue);
-
-    return Row(
-      mainAxisAlignment: MainAxisAlignment.spaceBetween,
-      crossAxisAlignment: CrossAxisAlignment.start,
-      children: [
-        Expanded(
-          child: Column(
-            crossAxisAlignment: CrossAxisAlignment.start,
-            children: [
-              Text(
-                title,
-                style: TextStyle(fontSize: 16, color: GoYo.ink),
-              ),
-              const SizedBox(height: 5),
-              Text(
-                display,
-                style: TextStyle(fontSize: 14, color: GoYo.textMuted),
-              ),
-            ],
-          ),
-        ),
-        GestureDetector(
-          onTap: onEditStart,
-          child: Text(
-            currentValue.isEmpty ? 'Add' : 'Edit',
-            style: const TextStyle(
-              fontSize: 14,
-              fontWeight: FontWeight.bold,
-              decoration: TextDecoration.underline,
-            ),
-          ),
-        ),
-      ],
-    );
-  }
-
   @override
   void dispose() {
     _firstNameController.dispose();
@@ -1165,7 +1112,6 @@ class _PersonalInfoPageState extends State<PersonalInfoPage> {
     _addressCityController.dispose();
     _addressStateController.dispose();
     _addressPostCodeController.dispose();
-    _emergencyController.dispose();
     super.dispose();
   }
 }

@@ -181,6 +181,7 @@ class _BiometricAuthSheetState extends State<BiometricAuthSheet>
       return;
     }
 
+    if (!mounted) return;
     setState(() {
       _phase = _Phase.failed;
       _statusText = failure;

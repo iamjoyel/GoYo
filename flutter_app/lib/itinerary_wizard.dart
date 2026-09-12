@@ -1044,6 +1044,7 @@ class _ItineraryWizardPageState extends State<ItineraryWizardPage> {
       // reply then repopulated the list and their own choice reappeared
       // underneath its confirmation card as something still to pick.
       if (isStaleAreaResponse(term, _areaSearchCtrl.text)) return;
+      if (!mounted) return;
       if (res.statusCode == 200) {
         final data = jsonDecode(res.body) as Map<String, dynamic>;
         final list = (data['areas'] as List).cast<Map<String, dynamic>>();
@@ -1542,7 +1543,7 @@ class _ItineraryWizardPageState extends State<ItineraryWizardPage> {
                 child: child ?? const SizedBox.shrink(),
               ),
             );
-            if (picked != null) {
+            if (picked != null && mounted) {
               setState(() {
                 s.startDate = picked.start;
                 s.endDate = picked.end;
@@ -1654,7 +1655,7 @@ class _ItineraryWizardPageState extends State<ItineraryWizardPage> {
     return GestureDetector(
       onTap: () async {
         final picked = await pickGoYoTime(context, t);
-        if (picked != null) {
+        if (picked != null && mounted) {
           setState(() {
             if (isStart) {
               s.dayStartTimes[i] = picked;

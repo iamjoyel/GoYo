@@ -161,6 +161,9 @@ class _SavedPageState extends State<SavedPage> {
       },
     );
     if (picked != null) {
+      // showDateRangePicker is an await like any other; the page can be gone
+      // by the time it returns.
+      if (!mounted) return;
       setState(() {
         _startDate = picked.start;
         _endDate = picked.end;
@@ -1516,7 +1519,7 @@ class _SavedPageState extends State<SavedPage> {
       } else {
         final savedRes = await http.get(Uri.parse('${ApiConfig.baseUrl}/api/app/users/$email/saved-places'));
         if (savedRes.statusCode != 200) {
-          setState(() => _isLoading = false);
+          if (mounted) setState(() => _isLoading = false);
           return;
         }
         savedIds = (jsonDecode(savedRes.body) as List).cast<int>().toSet();
@@ -1544,6 +1547,7 @@ class _SavedPageState extends State<SavedPage> {
 
         final allPlaces = placesData.map((e) => PlaceModel.fromJson(e)).toList();
 
+        if (!mounted) return;
         setState(() {
           _savedPlaces = allPlaces.where((p) => savedIds.contains(p.id)).toList();
           _placesById
@@ -1558,7 +1562,13 @@ class _SavedPageState extends State<SavedPage> {
     } catch (e) {
       debugPrint('Error fetching saved places: $e');
     } finally {
-      setState(() => _isLoading = false);
+      // `finally` runs on the way out of an early return too, and this method
+      // starts from initState while three un-timed GETs are in flight. SavedPage
+      // is built and thrown away by the overlay stack in main.dart, so pressing
+      // Back inside that window called setState on a defunct State -- a red
+      // screen in debug, and in release a null check on a null value inside
+      // State.setState, which is a crash.
+      if (mounted) setState(() => _isLoading = false);
     }
   }
 
@@ -1567,6 +1577,7 @@ class _SavedPageState extends State<SavedPage> {
     final email = prefs.getString('user_email');
     if (email == null) {
       await GuestStore.clearSavedPlaces();
+      if (!mounted) return;
       setState(() {
         _savedPlaces.clear();
       });
@@ -1599,6 +1610,7 @@ class _SavedPageState extends State<SavedPage> {
     final email = prefs.getString('user_email');
     if (email == null) {
       await GuestStore.removeSavedPlace(placeId);
+      if (!mounted) return;
       setState(() {
         _savedPlaces.removeWhere((p) => p.id == placeId);
       });
@@ -2418,6 +2430,10 @@ class _SavedPageState extends State<SavedPage> {
   /// for this call's own response to reflect the change.
   Future<void> _rebuildTripItinerary({int? excludeSpotId}) async {
     if (_builtPlan == null || _startDate == null || _endDate == null) return;
+    // Swiping two spots off the timeline quickly used to fire two concurrent
+    // plan requests built from different snapshots of state, and whichever
+    // landed last won -- so the first deleted spot could reappear.
+    if (_isBuildingItinerary) return;
     setState(() => _isBuildingItinerary = true);
 
     final payload = _buildV2RebuildPayload(excludeSpotId: excludeSpotId);
@@ -2428,6 +2444,7 @@ class _SavedPageState extends State<SavedPage> {
         headers: {'Content-Type': 'application/json'},
         body: jsonEncode(payload),
       );
+      if (!mounted) return;
       if (res.statusCode == 200) {
         final plan = ItineraryPlan.fromJson(jsonDecode(res.body));
         setState(() {

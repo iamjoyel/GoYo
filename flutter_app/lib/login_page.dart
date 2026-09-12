@@ -128,6 +128,7 @@ class _LoginPageState extends State<LoginPage> {
       ),
     );
     if (result != null) {
+      if (!mounted) return;
       setState(() => _isLoading = true);
       await _completeOAuthSignIn(result);
     }

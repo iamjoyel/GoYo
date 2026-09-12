@@ -39,7 +39,7 @@ class _ReferFriendPageState extends State<ReferFriendPage> {
       final prefs = await SharedPreferences.getInstance();
       final email = prefs.getString('user_email') ?? '';
       if (email.isEmpty) {
-        setState(() => _loading = false);
+        if (mounted) setState(() => _loading = false);
         return;
       }
       final res = await http.get(Uri.parse(

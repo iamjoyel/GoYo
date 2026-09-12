@@ -14,6 +14,7 @@ import '../services/secure_http.dart' as http;
 import 'celebration_overlay.dart';
 import 'place_image.dart';
 import 'slide_to_complete.dart';
+import '../services/json_body.dart';
 import '../services/location_access.dart';
 
 /// Everything the shared place sheet needs from its host page.
@@ -163,13 +164,22 @@ class PlaceSheetDeps {
               'accuracy_m': pos.accuracy,
             }),
           );
-          final data = json.decode(res.body);
+          // Status first, then decode, and decode defensively. Decoding an
+          // HTML 500 page threw a FormatException that the catch below read as
+          // "no network", so the spot was queued offline and ticked -- then
+          // un-ticked on the next sync when the server repeated its rejection.
+          // See _decodeOrNull in explore_page.dart for the same fix there.
           if (res.statusCode == 200) {
+            final data = decodeJsonMap(res.body);
+            if (data == null) {
+              snack('Could not complete this spot');
+              return null;
+            }
             ProgressSync.instance.apply(data);
             onChanged?.call();
             return data;
           }
-          final detail = (data['detail'] ?? '') as String;
+          final detail = detailFrom(res.body);
           if (detail.contains('get within')) {
             // Too far from the spot: popup instead of a snack, so the
             // "stand within 150 meters" rule is unmissable.

@@ -16,6 +16,7 @@ import 'services/api_cache.dart';
 import 'services/app_sync.dart';
 import 'services/guest_store.dart';
 import 'services/offline_visit_queue.dart';
+import 'services/json_body.dart';
 import 'services/location_access.dart';
 import 'services/tile_cache.dart';
 import 'widgets/place_sheet.dart';
@@ -1261,18 +1262,33 @@ class _ExplorePageState extends State<ExplorePage>
           'accuracy_m': pos.accuracy,
         }),
       );
-      final data = json.decode(response.body);
+      // Decode AFTER the status check, and defensively.
+      //
+      // This used to decode first. A 500 answers with an HTML error page, so
+      // json.decode threw a FormatException, which the catch below -- whose
+      // comment says "No network (hill top, dead zone)" -- read as the phone
+      // being offline. The claim was queued, the spot was ticked locally, and
+      // the next sync got the server's rejection and quietly un-ticked it. The
+      // traveller watched a green tick appear at the summit and vanish minutes
+      // later with no explanation. A server that answers is not a dead zone.
       if (response.statusCode == 200) {
-        setState(() {
-          _completedPlaceIds.add(place.id);
-          _userLevel = data['level'] ?? _userLevel;
-        });
-        // The claim response carries the new totals — push them app-wide
-        // immediately so the profile XP bar rises without any refetch.
-        ProgressSync.instance.apply(data);
-        return data;
+        final data = decodeJsonMap(response.body);
+        if (data != null) {
+          if (mounted) {
+            setState(() {
+              _completedPlaceIds.add(place.id);
+              _userLevel = data['level'] ?? _userLevel;
+            });
+          }
+          // The claim response carries the new totals — push them app-wide
+          // immediately so the profile XP bar rises without any refetch.
+          ProgressSync.instance.apply(data);
+          return data;
+        }
+        _showSnack('Could not complete this spot');
+        return null;
       }
-      final detail = (data['detail'] ?? '') as String;
+      final detail = detailFrom(response.body);
       if (detail.contains('get within')) {
         // Too far from the spot: popup instead of a snack, so the
         // "stand within 150 meters" rule is unmissable.
@@ -1283,6 +1299,7 @@ class _ExplorePageState extends State<ExplorePage>
       } else {
         _showSnack(detail.isNotEmpty ? detail : 'Could not complete this spot');
       }
+      return null;
     } catch (e) {
       // No network (hill top, dead zone): store-and-forward. The GPS fix
       // came from satellites; evaluate the cached geofence locally, queue

@@ -175,7 +175,7 @@ class _ProfilePageState extends State<ProfilePage> {
   Future<void> _uploadImage(XFile file) async {
     final prefs = await SharedPreferences.getInstance();
     final email = prefs.getString('user_email');
-    if (email == null) return;
+    if (email == null || !mounted) return;
 
     setState(() => _isUploading = true);
 
