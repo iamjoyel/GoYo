@@ -927,6 +927,13 @@ class _ProfileSetupFormState extends State<_ProfileSetupForm> {
       _snack('Tap "Use my location" so travellers nearby can find you.');
       return;
     }
+    // The last name was trimmed and never checked, so it could be saved blank
+    // while the first name was guarded.
+    if (_lastName.text.trim().isEmpty) {
+      _snack('Add your last name so other travellers know who they are '
+          'talking to.');
+      return;
+    }
     setState(() => _saving = true);
 
     try {
@@ -3244,7 +3251,10 @@ class _DiscoverViewState extends State<_DiscoverView> {
                       tooltip: 'Priority star'),
                   _glassAction(Icons.favorite_rounded,
                       const Color(0xFFFF4E5B), () => _resolve('like'),
-                      big: true, tooltip: 'Connect',
+                      // Not just 'Connect': a screen reader already says that
+                      // for the tab and the page title, so three different
+                      // things answered to the same word.
+                      big: true, tooltip: 'Connect with this traveller',
                       highlight: likeIntensity),
                   _glassAction(Icons.send_rounded, const Color(0xFF7EC8F8),
                       _showIntroSheet,
@@ -5611,6 +5621,22 @@ class _ChatScreenState extends State<_ChatScreen> {
                       style: GoYoType.body,
                       minLines: 1,
                       maxLines: 4,
+                      // The server caps a message at 2000 characters, and this
+                      // had no cap at all -- so a pasted 100k-character blob
+                      // was accepted, run through message_filter's O(tokens x
+                      // 23) scan on the UI thread, and posted to be rejected.
+                      // counterText is blanked so the counter only appears as
+                      // the limit approaches rather than sitting under every
+                      // message.
+                      maxLength: 2000,
+                      buildCounter: (context,
+                              {required currentLength,
+                              required isFocused,
+                              required maxLength}) =>
+                          currentLength > 1800
+                              ? Text('$currentLength / $maxLength',
+                                  style: GoYoType.caption)
+                              : null,
                       decoration: InputDecoration(
                         hintText: 'Message…',
                         hintStyle:

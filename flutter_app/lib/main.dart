@@ -42,6 +42,20 @@ void main() async {
     // url" — and it made first paint depend on the network. With this false,
     // a weight we forgot to bundle falls back visibly instead of silently
     // downloading.
+    // Portrait only.
+    //
+    // Nothing declared an orientation, in the manifest or here, so the app
+    // rotated freely into a layout nobody designed: in landscape the Connect
+    // card had its name clipped at the top, the five action buttons sitting on
+    // top of the photograph, and the "1 nearby" pill over a truncated location
+    // chip. Every screen, every store screenshot and the whole spot sheet are
+    // built for a tall window. Locking is the honest fix until there is a
+    // landscape design to ship.
+    await SystemChrome.setPreferredOrientations(const [
+      DeviceOrientation.portraitUp,
+      DeviceOrientation.portraitDown,
+    ]);
+
     GoogleFonts.config.allowRuntimeFetching = false;
     LicenseRegistry.addLicense(() async* {
       // The OFL requires the licence to travel with the fonts.
@@ -564,7 +578,12 @@ class _LiquidGlassNavBarState extends State<_LiquidGlassNavBar> {
   /// Circular avatar for the Profile slot: the logged-in photo, or a grey
   /// placeholder head when no photo has been uploaded.
   Widget _profileAvatar(double size) {
-    final url = widget.profileImageUrl;
+    // Through mediaUrl, not raw: a stored path is relative for an in-app
+    // upload and absolute for a social sign-in, and this had the raw value.
+    // The thumb variant is the right size for a ~30 px circle.
+    final url = ApiConfig.mediaUrl(widget.profileImageUrl,
+            variant: ImageVariant.thumb) ??
+        '';
     return Container(
       width: size,
       height: size,

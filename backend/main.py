@@ -2138,12 +2138,32 @@ def request_login_code(data: RequestCodeSchema, request: Request,
             pass
 
     code = f"{secrets.randbelow(1_000_000):06d}"
+    # Carry the wrong-guess count across a resend.
+    #
+    # A resend deleted the row and created a fresh one with attempts = 0, so
+    # the 5-attempt burn restarted every 60 seconds and the real ceiling was
+    # about 5 guesses a minute, forever. Against a 6-digit space that is
+    # impractical rather than safe, and this is the ADMIN sign-in path.
+    _prior_attempts = 0
+    _existing = (db.query(LoginCode)
+                 .filter(LoginCode.email == email,
+                         LoginCode.purpose == "admin")
+                 .order_by(LoginCode.id.desc()).first())
+    if _existing is not None:
+        _prior_attempts = int(_existing.attempts or 0)
+    if _prior_attempts >= LOGIN_CODE_MAX_ATTEMPTS * 4:
+        # Too many wrong guesses across too many codes: stop issuing, and say
+        # nothing different about it.
+        _audit(email, "admin_code_throttled",
+               ip=request.client.host if request.client else None,
+               severity="warning")
+        return generic
     (db.query(LoginCode)
        .filter(LoginCode.email == email, LoginCode.purpose == "admin").delete())
     db.add(LoginCode(
         email=email, code_hash=get_password_hash(code),
         expires_at=(now + timedelta(minutes=LOGIN_CODE_TTL_MIN)).isoformat(),
-        attempts=0, created_at=now.isoformat(), purpose="admin"))
+        attempts=_prior_attempts, created_at=now.isoformat(), purpose="admin"))
     db.commit()
 
     html = (

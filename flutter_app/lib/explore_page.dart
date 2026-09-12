@@ -1,5 +1,6 @@
 import 'dart:async';
 import 'package:flutter/material.dart';
+import 'package:flutter/services.dart';
 import 'package:flutter_map/flutter_map.dart';
 import 'package:geolocator/geolocator.dart';
 import 'package:image_picker/image_picker.dart';
@@ -1439,7 +1440,21 @@ class _ExplorePageState extends State<ExplorePage>
 
   @override
   Widget build(BuildContext context) {
-    return Scaffold(
+    // Dark status-bar icons in BOTH themes, like the route map.
+    //
+    // The app-wide style tracks the theme, which is right everywhere else and
+    // wrong here: OpenStreetMap tiles are full-colour in both modes, so in
+    // dark mode a white clock, white battery text and white icons sat on a
+    // pale map with place labels bleeding through them. Measured on the
+    // handset and unreadable. itinerary_map_page already solved exactly this,
+    // for exactly this reason -- Explore never got the same treatment.
+    return AnnotatedRegion<SystemUiOverlayStyle>(
+      value: const SystemUiOverlayStyle(
+        statusBarColor: Colors.transparent,
+        statusBarIconBrightness: Brightness.dark,
+        statusBarBrightness: Brightness.light,
+      ),
+      child: Scaffold(
       body: Stack(
         children: [
           // 1. Map (classic style tiles)
@@ -1813,6 +1828,7 @@ class _ExplorePageState extends State<ExplorePage>
             ),
           ),
         ],
+      ),
       ),
     );
   }

@@ -354,6 +354,17 @@ class _PersonalInfoPageState extends State<PersonalInfoPage> {
                     : () async {
                         final newFirst = _firstNameController.text.trim();
                         final newLast = _lastNameController.text.trim();
+                        // An empty trimmed name was accepted and PUT as "",
+                        // so a traveller could blank out their own legal name
+                        // and the app would confirm it.
+                        if (newFirst.isEmpty) {
+                          ScaffoldMessenger.of(context).showSnackBar(
+                            const SnackBar(
+                                content: Text('Your first name cannot be '
+                                    'empty')),
+                          );
+                          return;
+                        }
                         setState(() => _savingField = true);
                         final ok = await _saveUserData({
                           'first_name': newFirst,
