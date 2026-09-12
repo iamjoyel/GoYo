@@ -255,8 +255,13 @@ export const api = {
     axios.post<AdminUser>(`${API_ORIGIN}/api/auth/login`, { email, password }).then(res => res.data),
   register: (user_name: string, email: string, password: string) =>
     axios.post<AdminUser>(`${API_ORIGIN}/api/auth/register`, { user_name, email, password }).then(res => res.data),
-  resetPassword: (email: string, new_password: string) =>
-    axios.post(`${API_ORIGIN}/api/auth/reset-password`, { email, new_password }).then(res => res.data),
+  // Changing your own password. current_password is proof the session holder
+  // knows the password being replaced -- the backend verifies it there rather
+  // than here, so a stolen admin tab cannot rotate the password on its own.
+  resetPassword: (email: string, current_password: string, new_password: string) =>
+    axios
+      .post(`${API_ORIGIN}/api/auth/reset-password`, { email, current_password, new_password })
+      .then(res => res.data),
   // Email-code sign-in
   requestCode: (email: string) =>
     axios.post<{ status: string; message: string }>(`${API_ORIGIN}/api/auth/request-code`, { email }).then(res => res.data),

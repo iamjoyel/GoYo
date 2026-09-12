@@ -551,6 +551,10 @@ class User(Base):
     # each build, never a cage: the wizard's chips stay editable per trip.
     pref_interests = Column(String, nullable=True)
     pref_dietary = Column(String, nullable=True)
+    # Bumped to invalidate every session token this account has ever issued.
+    # NULL on rows that predate the column and is read as 0, so adding this did
+    # not sign anyone out. See _bump_token_version.
+    token_version = Column(Integer, default=0)
     # Refer-a-friend code (generated on first visit to the referral page).
     referral_code = Column(String, unique=True, nullable=True)
     connect_profile = relationship("ConnectProfile", back_populates="user", uselist=False)
@@ -1056,6 +1060,7 @@ with engine.connect() as _conn:
     _ADDITIVE_COLUMNS = [
         # (table, column, sqlite type, postgres type)
         ("users", "pref_interests", "VARCHAR", "VARCHAR"),
+        ("users", "token_version", "INTEGER", "INTEGER"),
         ("users", "pref_dietary", "VARCHAR", "VARCHAR"),
         ("places", "popularity_score", "FLOAT", "DOUBLE PRECISION"),
         ("places", "hidden_gem_score", "FLOAT", "DOUBLE PRECISION"),
@@ -1409,9 +1414,60 @@ if JWT_SECRET_KEY == _JWT_DEV_DEFAULT:
           "before exposing this server publicly.")
 JWT_ALGORITHM = "HS256"
 
-def create_session_token(email: str) -> str:
+# ── Token revocation ────────────────────────────────────────────────────────
+# A session token used to carry only `sub` and `exp`, and decoding never
+# touched the database -- so nothing could ever take one back. Logging out only
+# cleared the phone's copy (there was no logout route at all), deleting the
+# account left the token working for the rest of its 30 days, a password change
+# did not lock out whoever had stolen it, and a Suspended user kept full
+# /api/app and /api/connect access because only login_user checked `status`.
+#
+# Each token now carries the account's token_version, and decoding compares it.
+# Bumping the column invalidates every token that account has ever issued.
+#
+# The comparison is cached for _TV_TTL_S so this costs at most one small query
+# per account per window rather than one per request. That is the whole safety
+# trade: a revocation can take up to that long to be seen by a worker that has
+# a warm entry. Seconds, against the thirty days it used to be.
+_TV_TTL_S = 30.0
+_TOKEN_VERSIONS: dict = {}      # email -> (version, cached_at)
+
+def _current_token_version(email: str) -> int:
+    now = time.time()
+    hit = _TOKEN_VERSIONS.get(email)
+    if hit and now - hit[1] < _TV_TTL_S:
+        return hit[0]
+    version = 0
+    try:
+        db = SessionLocal()
+        try:
+            row = db.query(User.token_version).filter(
+                User.email == email).first()
+            # No row is version 0 too: the token then fails on its own, in the
+            # route that looks the user up.
+            version = int((row[0] if row else 0) or 0)
+        finally:
+            db.close()
+    except Exception:
+        # A database blip must not sign the whole userbase out; fall back to
+        # accepting the token, exactly as before this existed.
+        if hit:
+            return hit[0]
+        return -1
+    if len(_TOKEN_VERSIONS) > 10000:      # cap memory under abuse
+        _TOKEN_VERSIONS.clear()
+    _TOKEN_VERSIONS[email] = (version, now)
+    return version
+
+def _bump_token_version(db: Session, user: "User") -> None:
+    """Invalidate every session token this account holds. Caller commits."""
+    user.token_version = int(user.token_version or 0) + 1
+    _TOKEN_VERSIONS.pop(user.email, None)
+
+def create_session_token(email: str, token_version: int = 0) -> str:
     payload = {
         "sub": email,
+        "tv": int(token_version or 0),
         "exp": datetime.utcnow() + timedelta(days=30)
     }
     return jwt.encode(payload, JWT_SECRET_KEY, algorithm=JWT_ALGORITHM)
@@ -1422,7 +1478,16 @@ def decode_session_token(token: str) -> Optional[str]:
         payload = jwt.decode(token, JWT_SECRET_KEY, algorithms=[JWT_ALGORITHM])
         if payload.get("typ") == "signup":
             return None          # a half-finished signup is not a session
-        return payload.get("sub")
+        email = payload.get("sub")
+        if not email:
+            return None
+        # Tokens minted before this claim existed carry no "tv" and read as 0,
+        # which matches the NULL the migration leaves on existing rows -- so
+        # shipping revocation did not invalidate anybody's live session.
+        current = _current_token_version(email)
+        if current >= 0 and int(payload.get("tv", 0) or 0) != current:
+            return None
+        return email
     except jwt.PyJWTError:
         return None
 
@@ -1628,6 +1693,11 @@ class RegisterSchema(BaseModel):
 class PasswordResetSchema(BaseModel):
     email: str
     new_password: str
+    # Proof you know the password you are replacing. Defaulted rather than
+    # required so a request that omits it fails the password check (401) like
+    # any wrong password, instead of a 422 that tells an attacker the shape of
+    # the route. See reset_password for why this needs proving at all.
+    current_password: str = ""
 
 class UserDataUpdateSchema(BaseModel):
     first_name: Optional[str] = None
@@ -1731,8 +1801,14 @@ class PlaceSchema(BaseModel):
     rating: Optional[float] = 0.0
     num_ratings: Optional[int] = 0
     status: Optional[str] = "approved"
-    created_by: Optional[str] = None
-    rejection_reason: Optional[str] = None
+    # created_by and rejection_reason are deliberately NOT here. This schema is
+    # the response model for /api/app/places and /places/in-bounds, both of
+    # which serve guests with no token -- so the contributor's raw email was a
+    # complete, anonymous harvest of active users' addresses, one GET away.
+    # The rest of the codebase already redacts this (get_visit_photos blanks
+    # other people's emails, _discovery_profile pops email, places/search omits
+    # it); these two routes were the hole. Admin reads them via
+    # AdminPlaceSchema below, behind AccessGuardMiddleware.
     is_paid: Optional[bool] = False
     opening_time: Optional[str] = None
     closing_time: Optional[str] = None
@@ -1743,6 +1819,14 @@ class PlaceSchema(BaseModel):
     categories: List[CategorySchema] = []
     class Config:
         from_attributes = True
+
+class AdminPlaceSchema(PlaceSchema):
+    """PlaceSchema plus the two fields only an admin may see.
+
+    Used by /api/admin/places*, which AccessGuardMiddleware puts behind an
+    Active Admin bearer token."""
+    created_by: Optional[str] = None
+    rejection_reason: Optional[str] = None
 
 class PlaceCreateSchema(BaseModel):
     latitude: float
@@ -2000,7 +2084,7 @@ def login_user(credentials: LoginSchema, request: Request,
     if user.role == "Admin":
         _audit(user.email, "admin_login", ip=ip, severity="info")
     out = UserSchema.from_orm(user).dict()
-    out["token"] = create_session_token(user.email)
+    out["token"] = create_session_token(user.email, user.token_version)
     return out
 
 class RequestCodeSchema(BaseModel):
@@ -2054,9 +2138,15 @@ def request_login_code(data: RequestCodeSchema, request: Request,
         "If you didn't request this, you can ignore this email.</p></div>"
     )
     if not send_email(email, "Your GoYo admin sign-in code", html):
-        # No provider configured (or send failed): log the code so the flow is
-        # still testable in dev. Never exposed over HTTP.
-        print(f"[login-code] {email} -> {code}  (email not sent; dev fallback)")
+        # send_email returns False on three paths: no key, a Resend non-2xx, and
+        # any exception. Printing on all three meant a transient mail failure in
+        # production wrote a live ADMIN sign-in code to container stdout, where
+        # `docker logs` or any log shipper hands it to whoever can read them.
+        # The dev fallback is only a fallback when there is no provider at all.
+        if not RESEND_API_KEY:
+            print(f"[login-code] {email} -> {code}  (no mail provider; dev fallback)")
+        else:
+            print(f"[login-code] send failed for {email}; code withheld from logs")
     ip = request.client.host if request.client else None
     _audit(email, "admin_code_requested", ip=ip, severity="info")
     return generic
@@ -2099,17 +2189,77 @@ def verify_login_code(data: VerifyCodeSchema, request: Request,
     _reactivate_on_signin(db, user)
     _audit(email, "admin_login", ip=ip, severity="info")
     out = UserSchema.from_orm(user).dict()
-    out["token"] = create_session_token(user.email)
+    out["token"] = create_session_token(user.email, user.token_version)
     return out
 
 @app.post("/api/auth/reset-password")
-def reset_password(data: PasswordResetSchema, db: Session = Depends(get_db)):
-    user = db.query(User).filter(User.email == data.email).first()
-    if not user:
-        raise HTTPException(status_code=404, detail="User with this email does not exist")
-    user.password = get_password_hash(data.new_password)
+def reset_password(request: Request, data: PasswordResetSchema,
+                   db: Session = Depends(get_db)):
+    """Change your own password. Needs the session token for that address AND
+    the current password.
+
+    This route used to take an email and a new password and write the hash --
+    no token, no emailed code, no old password. AccessGuardMiddleware only
+    rate-limits /api/auth/*, and its admin branch is an `elif` on /api/admin,
+    so nothing stood in front of this at all: two requests (reset, then login)
+    took over any account, the admin's included, and OAuth-only accounts were
+    no safer because the unusable random hash _create_oauth_user stores is
+    overwritable too. It was live in production.
+
+    Both proofs are now mandatory. The response also no longer distinguishes a
+    missing account from a wrong password -- the old 404-vs-200 split was an
+    account-existence oracle available to anyone who could reach the API.
+    """
+    email = require_self(request, (data.email or "").strip().lower())
+    ip = request.client.host if request.client else None
+    new_password = data.new_password or ""
+    # Same floor register() enforces; a reset must not be the way around it.
+    if len(new_password) < 6:
+        raise HTTPException(status_code=400,
+                            detail="Password must be at least 6 characters")
+    user = db.query(User).filter(User.email == email).first()
+    if not user or not verify_password(data.current_password or "",
+                                       user.password):
+        _audit(email, "password_change_denied", ip=ip, severity="warning")
+        raise HTTPException(status_code=401,
+                            detail="Current password is incorrect")
+    user.password = get_password_hash(new_password)
+    # Changing the password is how you lock out whoever had the old one, so it
+    # has to take their token with it. Ours is re-issued at the new version so
+    # the tab that made the change stays signed in.
+    _bump_token_version(db, user)
     db.commit()
-    return {"status": "success", "message": "Password reset successful"}
+    _audit(email, "password_changed", ip=ip, severity="info")
+    return {"status": "success", "message": "Password updated",
+            "token": create_session_token(user.email, user.token_version)}
+
+@app.post("/api/auth/logout")
+def logout(request: Request, db: Session = Depends(get_db)):
+    """Revoke the caller's session server-side.
+
+    There was no logout route at all: signing out cleared SharedPreferences on
+    the phone and left the token itself valid for the rest of its 30 days, so
+    anyone who had lifted it off a shared or lost device kept full access.
+
+    Because a token carries no device identity, this signs the account out
+    everywhere rather than on this handset alone. That is the honest reading of
+    "log me out" when the credential cannot be told apart per device, and it is
+    the behaviour someone signing out of a borrowed phone actually wants.
+
+    Always 200, even with no or an already-dead token -- a client that cannot
+    log out is a client that shows a signed-in screen it cannot leave.
+    """
+    email = (bearer_email(request) or "").strip().lower()
+    if not email:
+        return {"status": "ok"}
+    user = db.query(User).filter(User.email == email).first()
+    if user:
+        _bump_token_version(db, user)
+        db.commit()
+        _audit(email, "logout",
+               ip=request.client.host if request.client else None,
+               severity="info")
+    return {"status": "ok"}
 
 class AdminEmailSchema(BaseModel):
     new_email: str
@@ -2134,7 +2284,7 @@ def change_admin_login_email(data: AdminEmailSchema,
     db.commit()
     _audit(new_email, "admin_login_email_changed", severity="info")
     return {"status": "ok", "email": new_email,
-            "token": create_session_token(new_email)}
+            "token": create_session_token(new_email, user.token_version)}
 
 def _oauth_result(db: Session, provider: str, email: Optional[str],
                   name: Optional[str], picture: Optional[str]) -> AuthResponse:
@@ -2144,7 +2294,8 @@ def _oauth_result(db: Session, provider: str, email: Optional[str],
     user = _find_oauth_user(db, email, picture)
     if user:
         return AuthResponse(status="ok",
-                            session_token=create_session_token(user.email),
+                            session_token=create_session_token(
+                                user.email, user.token_version),
                             user=UserSchema.from_orm(user))
     parts = sanitize_text(name or "").split()
     return AuthResponse(
@@ -2235,9 +2386,11 @@ def _issue_signup_code(db: Session, email: str) -> None:
 
     if not send_email(email, "Your GoYo confirmation code",
                       _signup_code_email_html(code), sender=SIGNUP_FROM):
-        # No provider configured (or send failed): log the code so the flow is
-        # still testable in dev. Never exposed over HTTP.
-        print(f"[signup-code] {email} -> {code}  (email not sent; dev fallback)")
+        # See the admin path above: only a missing provider is a dev fallback.
+        if not RESEND_API_KEY:
+            print(f"[signup-code] {email} -> {code}  (no mail provider; dev fallback)")
+        else:
+            print(f"[signup-code] send failed for {email}; code withheld from logs")
 
 @app.post("/api/auth/signup/send-code")
 def signup_send_code(req: SignupCodeRequest, db: Session = Depends(get_db)):
@@ -2270,7 +2423,8 @@ def signup_complete(req: SignupCompleteRequest, request: Request,
             raise HTTPException(status_code=403, detail="Account is suspended")
         _reactivate_on_signin(db, existing)
         return AuthResponse(status="ok",
-                            session_token=create_session_token(existing.email),
+                            session_token=create_session_token(
+                                existing.email, existing.token_version),
                             user=UserSchema.from_orm(existing))
 
     # Details first, so a valid code is never burned on a bad form.
@@ -2324,7 +2478,8 @@ def signup_complete(req: SignupCompleteRequest, request: Request,
     _audit(email, "signup_completed", detail=claims.get("provider"),
            ip=ip, severity="info")
     return AuthResponse(status="ok",
-                        session_token=create_session_token(user.email),
+                        session_token=create_session_token(
+                            user.email, user.token_version),
                         user=UserSchema.from_orm(user))
 
 # Admin Upload Endpoint
@@ -2732,6 +2887,11 @@ def update_user_status(user_id: int, data: UserStatusSchema,
         raise HTTPException(status_code=400, detail="Admin accounts cannot be suspended")
     old = user.status
     user.status = data.status
+    if data.status != "Active":
+        # decode_session_token does not load the user row, so it never sees
+        # `status` -- without this a suspended account kept full /api/app and
+        # /api/connect access until its token expired.
+        _bump_token_version(db, user)
     db.commit()
     db.refresh(user)
     _audit(actor, "user_status_change", target=user.email,
@@ -4776,6 +4936,10 @@ def _soft_delete_account(db: Session, user: "User"):
         restored=False,
     ))
     user.status = "Deleted"
+    # The phone only cleared its own copy of the token; the token itself stayed
+    # valid for the rest of its 30 days, so a "deleted" account could still
+    # read and write its own data. Deleting has to revoke it.
+    _bump_token_version(db, user)
     db.commit()
     _vault_deposit(db, wallet)
 
@@ -5772,11 +5936,11 @@ def delete_category(category_id: int, actor: str = Depends(admin_actor),
            detail=f"unlinked from {used_by} place(s)", severity="warning")
     return {"status": "success", "unlinked_places": used_by}
 
-@app.get("/api/admin/places", response_model=List[PlaceSchema])
+@app.get("/api/admin/places", response_model=List[AdminPlaceSchema])
 def get_admin_places(db: Session = Depends(get_db)):
     return db.query(Place).all()
 
-@app.post("/api/admin/places", response_model=PlaceSchema)
+@app.post("/api/admin/places", response_model=AdminPlaceSchema)
 def create_admin_place(place: PlaceCreateSchema, db: Session = Depends(get_db)):
     place.latitude = round(place.latitude, 4)
     place.longitude = round(place.longitude, 4)
@@ -5797,7 +5961,7 @@ def create_admin_place(place: PlaceCreateSchema, db: Session = Depends(get_db)):
     _invalidate_places_cache()
     return db_place
 
-@app.put("/api/admin/places/{place_id}", response_model=PlaceSchema)
+@app.put("/api/admin/places/{place_id}", response_model=AdminPlaceSchema)
 def update_admin_place(place_id: int, place: PlaceCreateSchema, db: Session = Depends(get_db)):
     db_place = db.query(Place).filter(Place.id == place_id).first()
     if not db_place:
@@ -5844,7 +6008,7 @@ class PlaceReviewSchema(BaseModel):
     status: str  # approved | rejected | pending
     rejection_reason: Optional[str] = None
 
-@app.put("/api/admin/places/{place_id}/status", response_model=PlaceSchema)
+@app.put("/api/admin/places/{place_id}/status", response_model=AdminPlaceSchema)
 async def review_admin_place(place_id: int, data: PlaceReviewSchema,
                              actor: str = Depends(admin_actor),
                              db: Session = Depends(get_db)):
@@ -6030,7 +6194,10 @@ def _fetch_route_info(lat1, lon1, lat2, lon2, mode="driving"):
     osrm_profile = "driving"
     if mode in ["walking", "cycling"]:
         osrm_profile = mode
-    url = f"http://router.project-osrm.org/route/v1/{osrm_profile}/{lon1},{lat1};{lon2},{lat2}?overview=false"
+    # https, not http: this carries a traveller's origin and destination, and
+    # was the only cleartext request in the system. The app already uses TLS
+    # for the same host (itinerary_map_page.dart).
+    url = f"https://router.project-osrm.org/route/v1/{osrm_profile}/{lon1},{lat1};{lon2},{lat2}?overview=false"
     try:
         req = urllib.request.Request(url, headers={'User-Agent': 'GoYo-ItineraryBuilder/1.0'})
         with urllib.request.urlopen(req, timeout=1.5) as response:
@@ -6986,6 +7153,10 @@ def _discovery_profile(db: Session, p: "ConnectProfile") -> dict:
     """
     entry = _public_profile(db, p, for_discover=True)
     entry.pop("email", None)
+    # Exact date of birth too. `age` is already here, which is the whole of
+    # what Discover needs, and there is no show_dob toggle beside the nine
+    # other show_* flags -- so nobody ever chose to publish this.
+    entry.pop("dob", None)
     # Their public key, so this device can encrypt to them without a round
     # trip. Public by design — it is useless without the private half.
     return entry
@@ -7993,7 +8164,14 @@ async def connect_send_intro(data: IntroSendSchema, request: Request,
     if not sender.shadowbanned:
         db.add(ConnectNotification(
             user_email=target_email, type="intro",
-            payload=pyjson.dumps({"sender": data.sender_email, "text": text[:120]}),
+            # The opaque profile, never the address. An intro is a cold message
+            # from a stranger with no match, so storing sender_email here handed
+            # the recipient that stranger's real email -- and the sender the
+            # recipient's, on the way back. The match notification already does
+            # it this way; these two were the exceptions the handle design was
+            # built to prevent.
+            payload=pyjson.dumps({"other": _discovery_profile(db, sender),
+                                  "text": text[:120]}),
             created_at=_now_str(),
         ))
         db.commit()
@@ -8597,7 +8775,9 @@ async def connect_chat_send(match_id: int, data: ChatSendSchema,
     db.add(ConnectNotification(
         user_email=other_email, type="message",
         payload=pyjson.dumps({
-            "match_id": match_id, "sender": data.sender_email,
+            # match_id is what the client opens the chat from; the sender's
+            # address was never read and only sat here waiting to leak.
+            "match_id": match_id,
             # An encrypted message has no preview we could honestly show.
             "text": ("Voice message" if audio_url
                      else "New message" if data.encrypted else text[:120]),
@@ -8710,6 +8890,50 @@ def connect_blocks(email: str, request: Request,
         })
     return {"blocked": out}
 
+# Reports are cheap to file and expensive to receive, so two things bound them:
+# a per-reporter window, and the rule that only a report from someone you have
+# actually met moves the automated trust score.
+_REPORT_LIMIT = 5            # reports per reporter per window
+_REPORT_WINDOW_S = 3600.0
+_report_hits: dict = {}      # reporter email -> [timestamps]
+
+def _report_rate_ok(reporter: str) -> bool:
+    now = time.time()
+    hits = [t for t in _report_hits.get(reporter, [])
+            if now - t < _REPORT_WINDOW_S]
+    if len(hits) >= _REPORT_LIMIT:
+        return False
+    hits.append(now)
+    if len(_report_hits) > 10000:
+        _report_hits.clear()
+    _report_hits[reporter] = hits
+    return True
+
+def _has_interacted(db: Session, a: str, b: str) -> bool:
+    """Did these two actually meet? A match, an intro either way, or a swipe.
+
+    Without this the trust score was a weapon anyone could pick up: a report
+    needed only a session and a resolvable handle -- no match, no message, no
+    contact of any kind. At -15 a report from a start of 100 and a shadowban
+    threshold of 50, four throwaway accounts removed any traveller from
+    Discover, Nearby and search, and stopped their likes ever matching, with
+    nothing shown to them. Reports from strangers are still recorded for a
+    human to read; they just no longer move the score on their own.
+    """
+    lo, hi = sorted([a, b])
+    if db.query(ConnectMatch.id).filter(ConnectMatch.user_a == lo,
+                                        ConnectMatch.user_b == hi).first():
+        return True
+    if db.query(IntroMessage.id).filter(
+            ((IntroMessage.sender_email == a) & (IntroMessage.target_email == b)) |
+            ((IntroMessage.sender_email == b) & (IntroMessage.target_email == a))
+    ).first():
+        return True
+    if db.query(SwipeAction.id).filter(SwipeAction.swiper_email == a,
+                                       SwipeAction.target_email == b).first():
+        return True
+    return False
+
 @app.post("/api/connect/report")
 def connect_report(data: ReportSchema, request: Request,
                    db: Session = Depends(get_db)):
@@ -8729,11 +8953,17 @@ def connect_report(data: ReportSchema, request: Request,
     if existing:
         return {"status": "received"}  # idempotent; no double penalty
 
+    if not _report_rate_ok(data.reporter_email):
+        # Same opaque answer as every other outcome here: telling a griefer
+        # they have been throttled is telling them what to wait for.
+        return {"status": "received"}
+
     db.add(ConnectReport(reporter_email=data.reporter_email,
                          reported_email=reported_email,
                          reason=data.reason.strip()[:500], created_at=_now_str()))
     db.commit()
-    _apply_trust_penalty(db, reported, TRUST_REPORT_PENALTY)
+    if _has_interacted(db, data.reporter_email, reported_email):
+        _apply_trust_penalty(db, reported, TRUST_REPORT_PENALTY)
     # Deliberately opaque: moderation outcomes are never revealed.
     return {"status": "received"}
 

@@ -57,9 +57,10 @@ export function Settings() {
     }
     setSaving(true);
     try {
-      // Verify the current password before resetting it
-      await api.login(session.email, current);
-      await api.resetPassword(session.email, password);
+      // The backend verifies `current` against the stored hash and 401s if it
+      // is wrong. Verifying by calling login() first, as this used to, spent an
+      // attempt from the 8-per-5-minutes failure budget on every typo.
+      await api.resetPassword(session.email, current, password);
       toast.success('Password updated successfully');
       setCurrent('');
       setPassword('');

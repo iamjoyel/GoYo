@@ -38,7 +38,10 @@ def seed_admin():
             joined="2026",
         ))
         db.commit()
-        print(f"[seed_admin] created {ADMIN_EMAIL} / {ADMIN_PW}  — CHANGE before launch")
+        # The password is deliberately not printed. This runs against
+        # production databases, and stdout ends up in container logs.
+        print(f"[seed_admin] created {ADMIN_EMAIL} — set GOYO_ADMIN_PASSWORD "
+              f"and CHANGE it before launch")
     finally:
         db.close()
 

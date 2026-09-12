@@ -42,4 +42,15 @@ EXPOSE 8000
 #
 # exec form via sh so ${WEB_CONCURRENCY} expands; exec so uvicorn keeps PID 1
 # and still receives Docker's stop signal.
-CMD ["sh", "-c", "exec uvicorn main:app --host 0.0.0.0 --port 8000 --workers ${WEB_CONCURRENCY:-1}"]
+#
+# --proxy-headers / --forwarded-allow-ips is not optional here. Uvicorn trusts
+# X-Forwarded-For only from 127.0.0.1 by default, and Caddy reaches us over a
+# docker bridge from some other address -- so request.client.host was Caddy's
+# container IP for every request on earth. That made the per-IP auth limiter
+# (AccessGuardMiddleware, 15/min) a single global bucket: one client sending 15
+# requests a minute locked every user out of login, signup and code
+# verification. It also wrote that one constant into login_events.ip_address
+# and every audit row, so "Login & security" device history showed a value that
+# meant nothing. Allowing * is safe precisely because Caddy is the sole public
+# entrypoint -- nothing else can reach this port to forge the header.
+CMD ["sh", "-c", "exec uvicorn main:app --host 0.0.0.0 --port 8000 --proxy-headers --forwarded-allow-ips='*' --workers ${WEB_CONCURRENCY:-1}"]
