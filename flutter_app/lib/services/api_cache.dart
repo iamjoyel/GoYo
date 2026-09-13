@@ -2,7 +2,8 @@ import 'dart:async';
 
 import 'package:shared_preferences/shared_preferences.dart';
 
-import 'secure_http.dart' as http; // pinned client (SSL pinning + sanitizers)
+import 'load_state.dart';
+import 'secure_http.dart' as http; // pinned client + per-request deadline
 
 /// Client-side GET cache: TTL + stale-while-revalidate.
 ///
@@ -19,6 +20,19 @@ class ApiCache {
   static const _prefsPrefix = 'api_cache:';
   final Map<String, _Entry> _mem = {};
   final Set<String> _refreshing = {};
+
+  /// Why the most recent fetch for a URL failed, if it did.
+  ///
+  /// [get] returns a nullable String, and null meant three different things --
+  /// the server said 500, the phone is offline, or nothing was ever cached.
+  /// Callers could not tell them apart, so they either skipped the update and
+  /// left hours-old data on screen with no staleness marker, or rendered an
+  /// empty state that claimed there was no content. This is the missing
+  /// third outcome; read it with [failureFor] after a get that came back null
+  /// or stale.
+  final Map<String, LoadFailure> _failures = {};
+
+  LoadFailure? failureFor(Uri uri) => _failures[uri.toString()];
 
   /// Cached GET. [persist] survives app restarts; [force] skips the cache
   /// (pull-to-refresh). Returns null only when nothing cached AND the
@@ -75,6 +89,7 @@ class ApiCache {
       final res = await http.get(uri);
       if (res.statusCode == 200) {
         _mem[key] = _Entry(DateTime.now(), res.body);
+        _failures.remove(key);
         if (persist) {
           final prefs = await SharedPreferences.getInstance();
           await prefs.setString('$_prefsPrefix$key',
@@ -82,7 +97,10 @@ class ApiCache {
         }
         return res.body;
       }
-    } catch (_) {}
+      _failures[key] = classifyStatus(res.statusCode);
+    } catch (e) {
+      _failures[key] = classifyError(e);
+    }
     return null;
   }
 

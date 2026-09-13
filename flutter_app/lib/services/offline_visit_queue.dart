@@ -169,10 +169,19 @@ class OfflineVisitQueue {
             // Server verdict carries the real XP/level/coins totals.
             ProgressSync.instance.apply(jsonDecode(res.body));
             debugPrint('OfflineVisitQueue: synced place $placeId');
+          } else if (res.statusCode >= 500 || res.statusCode == 429) {
+            // NOT a rejection. A 502 during a deploy or a 429 under load says
+            // nothing about whether this claim is valid, and dropping it threw
+            // away XP the traveller earned at the summit -- silently, and for
+            // good. Stop here and try again on the next connectivity event,
+            // exactly as a transport failure does.
+            debugPrint('OfflineVisitQueue: place $placeId deferred '
+                '(${res.statusCode})');
+            break;
           } else {
-            // Permanent rejection (already completed, too far by server
-            // math, impossible travel…): drop it. Un-mark locally unless
-            // the server says it was already completed anyway.
+            // A real verdict from the server (already completed, too far by
+            // its own maths, impossible travel…): drop it. Un-mark locally
+            // unless the server says it was already completed anyway.
             String detail = '';
             try {
               detail = (jsonDecode(res.body)['detail'] ?? '') as String;

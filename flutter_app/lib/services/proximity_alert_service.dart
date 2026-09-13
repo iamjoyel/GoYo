@@ -21,12 +21,54 @@ class ProximityAlertService {
   static final ProximityAlertService instance = ProximityAlertService._();
 
   static const String prefKey = 'goyo_proximity_alerts';
-  static const double alertRadiusMeters = 100;
+  static const String _alertedKey = 'goyo_proximity_alerted';
+
+  /// The ring has to be wider than the error on the fix that tests it.
+  ///
+  /// This was 100 m, read against a LocationAccuracy.medium stream whose own
+  /// error is about that -- so the buzz fired from the wrong side of the
+  /// street, or never fired at all, and nothing gated on accuracy the way the
+  /// completion geofence does. 200 m with a gate is honest about what a
+  /// battery-cheap fix can actually tell us.
+  static const double alertRadiusMeters = 200;
+
+  /// A fix looser than this cannot say whether you are inside the ring, so it
+  /// is ignored rather than guessed with.
+  static const double _maxUsableAccuracyM = 150;
 
   StreamSubscription<Position>? _subscription;
 
   /// `yyyy-MM-dd:placeId` entries — one alert per spot per day.
+  ///
+  /// Persisted, because it never was: the doc above has always promised one
+  /// alert per day, and this set lived only in memory, so killing and
+  /// reopening the app beside a scheduled spot buzzed the traveller again,
+  /// every time.
   final Set<String> _alerted = {};
+  bool _alertedLoaded = false;
+
+  Future<void> _loadAlerted() async {
+    if (_alertedLoaded) return;
+    _alertedLoaded = true;
+    try {
+      final prefs = await SharedPreferences.getInstance();
+      _alerted.addAll(prefs.getStringList(_alertedKey) ?? const []);
+    } catch (_) {
+      // Worst case we buzz once more than promised.
+    }
+  }
+
+  Future<void> _rememberAlerted(String today) async {
+    try {
+      final prefs = await SharedPreferences.getInstance();
+      // Only today's keys are worth keeping; yesterday's can never match again.
+      final keep = _alerted.where((k) => k.startsWith('$today:')).toList();
+      _alerted
+        ..clear()
+        ..addAll(keep);
+      await prefs.setStringList(_alertedKey, keep);
+    } catch (_) {}
+  }
 
   Future<bool> isEnabled() async {
     final prefs = await SharedPreferences.getInstance();
@@ -53,6 +95,7 @@ class ProximityAlertService {
     }
     if (_subscription != null) return; // already watching
     if (!await _ensurePermission()) return;
+    await _loadAlerted();
 
     // Battery-efficient tracking: medium accuracy (cell/wifi assisted) with a
     // coarse distance filter is plenty for 150-200 m completion rings, and
@@ -89,6 +132,9 @@ class ProximityAlertService {
   void _onPosition(Position pos) {
     final plan = ItineraryGlobalState.instance.builtPlan;
     if (plan == null) return;
+    // An Approximate-location grant reports kilometres. Buzzing on that would
+    // be inventing a proximity nobody measured.
+    if (pos.accuracy > _maxUsableAccuracyM) return;
 
     final now = DateTime.now();
     final today = '${now.year.toString().padLeft(4, '0')}-'
@@ -109,6 +155,7 @@ class ProximityAlertService {
             pos.latitude, pos.longitude, leg.latitude!, leg.longitude!);
         if (distance <= alertRadiusMeters) {
           _alerted.add(key);
+          unawaited(_rememberAlerted(today));
           _vibrateThreeTimes();
         }
       }

@@ -14,6 +14,8 @@ import 'widgets/time_window.dart';
 import 'models/itinerary_state.dart';
 import 'models/place_model.dart';
 import 'widgets/action_popover.dart';
+import 'services/tile_cache.dart';
+import 'services/load_state.dart';
 
 /// Normal itinerary creation: a guided, multi-page questionnaire that walks
 /// the traveller through ten preference questions (where, when, who, pace,
@@ -225,8 +227,9 @@ class _ItineraryWizardPageState extends State<ItineraryWizardPage> {
     try {
       final url = Uri.parse(
           'https://nominatim.openstreetmap.org/search?q=${Uri.encodeComponent(q)}&format=json&limit=1');
-      final res =
-          await http.get(url, headers: {'User-Agent': 'com.goyonders.goyo'});
+      final res = await http
+          .get(url, headers: {'User-Agent': ApiConfig.userAgent})
+          .timeout(const Duration(seconds: 10));
       if (res.statusCode == 200) {
         final List data = jsonDecode(res.body);
         if (data.isNotEmpty) {
@@ -299,6 +302,9 @@ class _ItineraryWizardPageState extends State<ItineraryWizardPage> {
                               urlTemplate:
                                   'https://tile.openstreetmap.org/{z}/{x}/{y}.png',
                               userAgentPackageName: 'com.goyonders.goyo',
+                              tileProvider: DiskCacheTileProvider(),
+                              evictErrorTileStrategy:
+                                  EvictErrorTileStrategy.notVisible,
                             ),
                           )
                         else
@@ -306,6 +312,9 @@ class _ItineraryWizardPageState extends State<ItineraryWizardPage> {
                             urlTemplate:
                                 'https://tile.openstreetmap.org/{z}/{x}/{y}.png',
                             userAgentPackageName: 'com.goyonders.goyo',
+                            tileProvider: DiskCacheTileProvider(),
+                            evictErrorTileStrategy:
+                                EvictErrorTileStrategy.notVisible,
                           ),
                         // OSM attribution (required by the tile-usage policy).
                         RichAttributionWidget(
@@ -358,8 +367,9 @@ class _ItineraryWizardPageState extends State<ItineraryWizardPage> {
     try {
       final url = Uri.parse(
           'https://nominatim.openstreetmap.org/reverse?lat=$lat&lon=$lon&format=json');
-      final res =
-          await http.get(url, headers: {'User-Agent': 'com.goyonders.goyo'});
+      final res = await http
+          .get(url, headers: {'User-Agent': ApiConfig.userAgent})
+          .timeout(const Duration(seconds: 10));
       if (res.statusCode == 200) {
         final data = jsonDecode(res.body);
         if (data['display_name'] != null) {
@@ -442,6 +452,9 @@ class _ItineraryWizardPageState extends State<ItineraryWizardPage> {
         Uri.parse('${ApiConfig.baseUrl}/api/app/itinerary/plan'),
         headers: {'Content-Type': 'application/json'},
         body: jsonEncode(payload),
+        // Trip planning talks to OSRM, Overpass and Nominatim before it
+        // answers, so it gets the longer deadline -- but it gets one.
+        timeout: http.kSlowRequestTimeout,
       );
       if (!mounted) return;
       if (res.statusCode == 200) {
@@ -464,7 +477,7 @@ class _ItineraryWizardPageState extends State<ItineraryWizardPage> {
         _snack('Could not build itinerary: $detail');
       }
     } catch (e) {
-      if (mounted) _snack('Network error: $e');
+      if (mounted) _snack(LoadOutcome.failed(classifyError(e)).message);
     } finally {
       if (mounted) setState(() => _generating = false);
     }
@@ -1035,6 +1048,7 @@ class _ItineraryWizardPageState extends State<ItineraryWizardPage> {
       // reply then repopulated the list and their own choice reappeared
       // underneath its confirmation card as something still to pick.
       if (isStaleAreaResponse(term, _areaSearchCtrl.text)) return;
+      if (!mounted) return;
       if (res.statusCode == 200) {
         final data = jsonDecode(res.body) as Map<String, dynamic>;
         final list = (data['areas'] as List).cast<Map<String, dynamic>>();
@@ -1533,7 +1547,7 @@ class _ItineraryWizardPageState extends State<ItineraryWizardPage> {
                 child: child ?? const SizedBox.shrink(),
               ),
             );
-            if (picked != null) {
+            if (picked != null && mounted) {
               setState(() {
                 s.startDate = picked.start;
                 s.endDate = picked.end;
@@ -1645,7 +1659,7 @@ class _ItineraryWizardPageState extends State<ItineraryWizardPage> {
     return GestureDetector(
       onTap: () async {
         final picked = await pickGoYoTime(context, t);
-        if (picked != null) {
+        if (picked != null && mounted) {
           setState(() {
             if (isStart) {
               s.dayStartTimes[i] = picked;

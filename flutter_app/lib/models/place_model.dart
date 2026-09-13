@@ -34,19 +34,39 @@ class CategoryModel {
   }
 }
 
-/// Coordinate coercion for anything arriving from JSON or the offline store.
+/// Coordinate coercion for anything arriving from JSON.
 ///
-/// `double.parse('NaN')` succeeds, and a bad server payload or a corrupted
-/// sqflite row can hand over infinity, so the model layer is where that stops.
-double _finite(Object? value) {
-  final d = value is num ? value.toDouble() : 0.0;
-  return d.isFinite ? d : 0.0;
+/// `double.parse('NaN')` succeeds and a bad server payload can hand over
+/// infinity, so the model layer is where that stops.
+///
+/// It used to substitute 0.0, which is a real place -- Null Island, in the
+/// Gulf of Guinea. `isFinite` then passed it, so one bad row pinned a spot in
+/// the Atlantic and dragged fit-all-spots bounds a thousand miles off. A
+/// coordinate we could not read is absent, not zero, so callers can skip it.
+double? _finite(Object? value) {
+  final d = value is num ? value.toDouble() : null;
+  return (d != null && d.isFinite) ? d : null;
 }
+
+/// Is this a coordinate we can put on a map?
+///
+/// Latitude and longitude stay non-null on the model -- 46 call sites read
+/// them -- so an unreadable one still lands as 0.0. That is a real place,
+/// Null Island in the Gulf of Guinea, and `isFinite` waves it through, which
+/// is how one bad row used to pin a spot in the Atlantic and drag the
+/// fit-all-spots bounds a thousand miles with it. Map code asks this instead.
+bool _validCoords(double? lat, double? lon) =>
+    lat != null && lon != null && lat.abs() <= 90 && lon.abs() <= 180 &&
+    !(lat == 0.0 && lon == 0.0);
 
 class PlaceModel {
   final int id;
   final double latitude;
   final double longitude;
+  /// Whether [latitude]/[longitude] are a real point rather than the 0.0
+  /// fallback an unreadable payload leaves behind. Map code must check this
+  /// before pinning, fitting bounds or moving the camera -- see _validCoords.
+  final bool hasValidLocation;
   final String placeName;
   final String? imageUrl;
   final String? description;
@@ -72,6 +92,7 @@ class PlaceModel {
     required this.id,
     required this.latitude,
     required this.longitude,
+    this.hasValidLocation = true,
     required this.placeName,
     this.imageUrl,
     this.description,
@@ -107,8 +128,10 @@ class PlaceModel {
       // "is this degenerate?" guard downstream compares with NaN — which is
       // always false — so the bad value passes every check and poisons the map
       // camera, which then throws on every frame.
-      latitude: _finite(json['latitude']),
-      longitude: _finite(json['longitude']),
+      latitude: _finite(json['latitude']) ?? 0.0,
+      longitude: _finite(json['longitude']) ?? 0.0,
+      hasValidLocation:
+          _validCoords(_finite(json['latitude']), _finite(json['longitude'])),
       placeName: json['place_name'] ?? 'Unknown Place',
       imageUrl: json['image_url'],
       description: json['description'],

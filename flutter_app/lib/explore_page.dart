@@ -1,5 +1,6 @@
 import 'dart:async';
 import 'package:flutter/material.dart';
+import 'package:flutter/services.dart';
 import 'package:flutter_map/flutter_map.dart';
 import 'package:geolocator/geolocator.dart';
 import 'package:image_picker/image_picker.dart';
@@ -12,12 +13,12 @@ import 'api_config.dart';
 import 'app_theme.dart';
 import 'widgets/place_image.dart';
 import 'models/place_model.dart';
-import 'offline_maps_page.dart';
 import 'services/api_cache.dart';
 import 'services/app_sync.dart';
 import 'services/guest_store.dart';
-import 'services/offline_store.dart';
 import 'services/offline_visit_queue.dart';
+import 'services/json_body.dart';
+import 'services/location_access.dart';
 import 'services/tile_cache.dart';
 import 'widgets/place_sheet.dart';
 import 'widgets/safe_map_camera.dart';
@@ -74,10 +75,21 @@ class NearbySearchResult {
       places: results
           .map((r) => PlaceModel.fromJson(r as Map<String, dynamic>))
           .toList(),
+      // Only results that actually carry a distance get an entry. Coercing a
+      // missing one to 0 rendered a "0.0 mi" pill on the card -- telling the
+      // traveller they are standing on a place the server never measured. No
+      // entry means the pill is simply not drawn.
+      //
+      // The id is read defensively for the same reason: it used to be a hard
+      // `as int` cast, and a string id threw a type error that the outer catch
+      // reported to the user as "Location search failed. Check your
+      // connection." when the connection was fine.
       distances: {
         for (final r in results)
-          (r['id'] as int):
-              ((r['distance']?['value'] ?? 0) as num).toDouble(),
+          if ((r['id'] as num?) != null &&
+              (r['distance']?['value'] as num?) != null)
+            (r['id'] as num).toInt():
+                (r['distance']['value'] as num).toDouble(),
       },
     );
   }
@@ -186,7 +198,10 @@ class _ExplorePageState extends State<ExplorePage>
   Future<void> _searchNearby(String query) async {
     final trimmed = query.trim();
     if (trimmed.isEmpty) return;
-    setState(() => _nearbyLoading = true);
+    setState(() {
+      _nearbyLoading = true;
+      _searchFailed = false;
+    });
     try {
       final response = await http.get(Uri.parse(
         '${ApiConfig.baseUrl}/api/app/places/search'
@@ -231,10 +246,12 @@ class _ExplorePageState extends State<ExplorePage>
       } else if (response.statusCode == 404) {
         _showSnack("Couldn't find \"$trimmed\" — try a city or address.");
       } else {
+        if (mounted) setState(() => _searchFailed = true);
         _showSnack('Location search failed. Please try again.');
       }
     } catch (e) {
       debugPrint('Nearby search error: $e');
+      if (mounted) setState(() => _searchFailed = true);
       _showSnack('Location search failed. Check your connection.');
     } finally {
       if (mounted) setState(() => _nearbyLoading = false);
@@ -243,6 +260,7 @@ class _ExplorePageState extends State<ExplorePage>
 
   void _clearNearby() {
     setState(() {
+      _searchFailed = false;
       _nearbyActive = false;
       _nearbyLabel = '';
       _nearbyPlaces = [];
@@ -300,8 +318,12 @@ class _ExplorePageState extends State<ExplorePage>
           _selectedCategory = null;
           _clearNearby();
         });
-        _mapController.moveSafe(LatLng(place.latitude, place.longitude), 15,
-            context: 'place-focus');
+        // A deep link to a spot with an unreadable coordinate would fly the
+        // camera to Null Island; show the sheet without moving instead.
+        if (place.hasValidLocation) {
+          _mapController.moveSafe(LatLng(place.latitude, place.longitude), 15,
+              context: 'place-focus');
+        }
         WidgetsBinding.instance.addPostFrameCallback((_) {
           if (mounted) _showPlaceSheet(place);
         });
@@ -438,29 +460,87 @@ class _ExplorePageState extends State<ExplorePage>
       );
       if (body != null && mounted) {
         _applyPlaces(body);
+        _placesLoadFailed = false;
         // A home-page deep link may have arrived before places loaded.
         _consumeExploreFocus();
+      } else if (mounted) {
+        // Null means the fetch failed AND there was nothing cached; the cache
+        // knows which kind of failure it was.
+        setState(() => _placesLoadFailed = true);
       }
     } catch (e) {
       debugPrint("Error fetching places: $e");
+      if (mounted) setState(() => _placesLoadFailed = true);
     }
-    // Offline fallback: if the network gave us nothing, show spots from any
-    // area the traveller downloaded for offline use.
-    if (mounted && _places.isEmpty) {
-      await _loadOfflinePlaces();
-    }
+    // No second offline fallback is needed here: ApiCache.get already returns
+    // its persisted copy when the network fails (`fresh ?? entry?.body`), so
+    // the last good place list paints with no signal. The downloaded-area
+    // store this used to read only ever helped a cold install that was also
+    // offline, and it is gone with the area downloader.
   }
 
-  Future<void> _loadOfflinePlaces() async {
-    try {
-      final rows = await OfflineStore.instance.allPlacesJson();
-      if (rows.isNotEmpty && mounted) {
-        setState(() {
-          _places = rows.map((j) => PlaceModel.fromJson(j)).toList();
-        });
-        _consumeExploreFocus();
-      }
-    } catch (_) {}
+  /// Where the camera is, so the marker layer can draw only what is on
+  /// screen. Updated from onPositionChanged, and only when it has moved enough
+  /// to change what is visible -- that callback fires per frame during a drag.
+  /// Set when the last area search could not be completed at all.
+  ///
+  /// Without it the panel fell back to filtering the cached list and
+  /// reported "No places match your search" -- true of the local list,
+  /// and a flat contradiction of the snack that had just said the search
+  /// failed. Offline, searching Paris said GoYo had nothing there.
+  bool _searchFailed = false;
+
+  /// Set when the place list could not be loaded and nothing was cached,
+  /// so the panel says that instead of "No places on the map yet".
+  bool _placesLoadFailed = false;
+
+  LatLngBounds? _cameraBounds;
+  double _cameraZoom = 6.0;
+
+  /// Below this, pins are drawn as plain markers with no photograph.
+  ///
+  /// Each photo pin decodes a ~320 px bitmap into PaintingBinding's ImageCache
+  /// -- the same cache the map tiles use. Zoomed out to a whole country every
+  /// pin decoded at once and evicted tiles as fast as they arrived, which is
+  /// most of why the map looked broken at low zoom. At this distance a 38 px
+  /// photograph is unreadable anyway.
+  static const double _photoPinMinZoom = 9.0;
+
+  void _onCameraChanged(MapCamera camera) {
+    final bounds = camera.visibleBounds;
+    final old = _cameraBounds;
+    final moved = old == null ||
+        (old.north - bounds.north).abs() > 0.01 ||
+        (old.south - bounds.south).abs() > 0.01 ||
+        (old.east - bounds.east).abs() > 0.01 ||
+        (old.west - bounds.west).abs() > 0.01;
+    final zoomed = (camera.zoom - _cameraZoom).abs() > 0.2;
+    if (!moved && !zoomed) return;
+    setState(() {
+      _cameraBounds = bounds;
+      _cameraZoom = camera.zoom;
+    });
+  }
+
+  /// The spots worth building a marker for: on screen, and mappable.
+  ///
+  /// Every place used to get a Marker at every zoom, with no culling and no
+  /// clustering -- non-matching ones were only dimmed, so they still built and
+  /// still decoded their photograph.
+  List<PlaceModel> get _visiblePlaces {
+    final bounds = _cameraBounds;
+    final mappable = _places.where((p) => p.hasValidLocation);
+    if (bounds == null) return mappable.toList();
+    // A margin so a pin just off-screen is ready before it scrolls in.
+    final latPad = (bounds.north - bounds.south) * 0.25;
+    final lonPad = (bounds.east - bounds.west) * 0.25;
+    return mappable
+        .where((p) =>
+            p.latitude >= bounds.south - latPad &&
+            p.latitude <= bounds.north + latPad &&
+            p.longitude >= bounds.west - lonPad &&
+            p.longitude <= bounds.east + lonPad)
+        .toList();
   }
 
   @override
@@ -471,8 +551,17 @@ class _ExplorePageState extends State<ExplorePage>
     }
   }
 
+  /// Places change when an admin approves one, which is not a thing that
+  /// happens twice a minute.
+  ///
+  /// This was every 30 seconds, and _applyPlaces replaces the whole list --
+  /// so every marker was rebuilt and every pin image re-resolved, forever,
+  /// while Explore was open. Those pin bitmaps share `PaintingBinding`'s
+  /// ImageCache with the map tiles, so the churn evicted tiles as fast as they
+  /// arrived. Five minutes, plus the refresh on resume, keeps the map current
+  /// without competing with it.
   void _startAutoRefresh() {
-    _refreshTimer = Timer.periodic(const Duration(seconds: 30), (_) {
+    _refreshTimer = Timer.periodic(const Duration(minutes: 5), (_) {
       if (mounted) {
         _fetchPlaces();
       }
@@ -499,28 +588,13 @@ class _ExplorePageState extends State<ExplorePage>
     if (_locating) return;
     setState(() => _locating = true);
     try {
-      if (!await Geolocator.isLocationServiceEnabled()) {
-        _showSnack('Turn on location services to see where you are');
+      // Showing a pin is happy with an approximate fix, so requireFine is off.
+      final result = await getLocation();
+      if (!result.ok) {
+        _showLocationDenial(result);
         return;
       }
-      var permission = await Geolocator.checkPermission();
-      if (permission == LocationPermission.denied) {
-        permission = await Geolocator.requestPermission();
-      }
-      if (permission == LocationPermission.denied) {
-        _showSnack('Location permission is needed to show your position');
-        return;
-      }
-      if (permission == LocationPermission.deniedForever) {
-        _showSnack('Location is blocked for GoYo — enable it in Settings');
-        return;
-      }
-      final pos = await Geolocator.getCurrentPosition(
-        locationSettings: const LocationSettings(
-          accuracy: LocationAccuracy.high,
-          timeLimit: Duration(seconds: 15),
-        ),
-      );
+      final pos = result.position!;
       if (!mounted) return;
       final here = LatLng(pos.latitude, pos.longitude);
       setState(() {
@@ -540,6 +614,24 @@ class _ExplorePageState extends State<ExplorePage>
     }
   }
 
+  /// Say what is actually wrong, and open Settings when that is the only way
+  /// out. A snack reading "Location permission is needed" in front of a
+  /// permanently denied permission is a dead end: the prompt it implies will
+  /// never appear again.
+  void _showLocationDenial(LocationResult result) {
+    if (!mounted) return;
+    ScaffoldMessenger.of(context).showSnackBar(SnackBar(
+      content: Text(result.message),
+      duration: const Duration(seconds: 5),
+      action: result.needsSettings
+          ? SnackBarAction(
+              label: 'Settings',
+              onPressed: () => Geolocator.openAppSettings(),
+            )
+          : null,
+    ));
+  }
+
   /// The old recenter behaviour — fit every matching spot in view. Still
   /// reachable by long-pressing the recenter button.
   void _fitAllSpots() {
@@ -549,7 +641,10 @@ class _ExplorePageState extends State<ExplorePage>
     // check below cannot catch it because every comparison against NaN is
     // false. Drop such spots rather than let them decide the camera.
     final usable = (matches.isNotEmpty ? matches : _places)
-        .where((p) => p.latitude.isFinite && p.longitude.isFinite)
+        // hasValidLocation, not isFinite: 0.0 is finite, and it is a real
+        // point in the Gulf of Guinea that one unreadable row used to drag
+        // this whole box to.
+        .where((p) => p.hasValidLocation)
         .toList();
     final targets = usable;
     if (targets.isEmpty) {
@@ -605,8 +700,8 @@ class _ExplorePageState extends State<ExplorePage>
       );
       final response = await http.get(
         url,
-        headers: {'User-Agent': 'GoYoApp/1.0'},
-      );
+        headers: {'User-Agent': ApiConfig.userAgent},
+      ).timeout(const Duration(seconds: 10));
       if (response.statusCode == 200) {
         final data = json.decode(response.body);
         if (data['display_name'] != null) {
@@ -614,6 +709,11 @@ class _ExplorePageState extends State<ExplorePage>
         }
       }
     } catch (e) {
+      // Nothing to tell the traveller: the dialog opens either way, with
+      // "Unknown Location" they can edit. What mattered was the timeout above
+      // -- without one this await never returned on a stalled connection, so
+      // the "Fetching location details…" snack stayed up and the dialog never
+      // opened at all.
       debugPrint("Reverse geocoding error: $e");
     }
 
@@ -1164,31 +1264,17 @@ class _ExplorePageState extends State<ExplorePage>
       _showSnack('Sign in to complete spots');
       return null;
     }
-    Position pos;
-    try {
-      if (!await Geolocator.isLocationServiceEnabled()) {
-        _showSnack('Turn on location services to complete spots');
-        return null;
-      }
-      var permission = await Geolocator.checkPermission();
-      if (permission == LocationPermission.denied) {
-        permission = await Geolocator.requestPermission();
-      }
-      if (permission == LocationPermission.denied ||
-          permission == LocationPermission.deniedForever) {
-        _showSnack('Location permission is needed to verify your visit');
-        return null;
-      }
-      pos = await Geolocator.getCurrentPosition(
-        locationSettings: const LocationSettings(
-          accuracy: LocationAccuracy.high,
-          timeLimit: Duration(seconds: 12),
-        ),
-      );
-    } catch (e) {
-      _showSnack('Could not get a GPS fix — try again outdoors');
+    // requireFine: completing a spot is checked against a 150 m geofence, and
+    // an Approximate grant reports 1-3 km. Without this the fix came back
+    // "fine", failed the geofence, and the traveller was told to move to open
+    // sky about a problem that lives in Settings.
+    final located = await getLocation(
+        timeLimit: const Duration(seconds: 12), requireFine: true);
+    if (!located.ok) {
+      _showLocationDenial(located);
       return null;
     }
+    final pos = located.position!;
 
     try {
       final response = await http.post(
@@ -1201,18 +1287,33 @@ class _ExplorePageState extends State<ExplorePage>
           'accuracy_m': pos.accuracy,
         }),
       );
-      final data = json.decode(response.body);
+      // Decode AFTER the status check, and defensively.
+      //
+      // This used to decode first. A 500 answers with an HTML error page, so
+      // json.decode threw a FormatException, which the catch below -- whose
+      // comment says "No network (hill top, dead zone)" -- read as the phone
+      // being offline. The claim was queued, the spot was ticked locally, and
+      // the next sync got the server's rejection and quietly un-ticked it. The
+      // traveller watched a green tick appear at the summit and vanish minutes
+      // later with no explanation. A server that answers is not a dead zone.
       if (response.statusCode == 200) {
-        setState(() {
-          _completedPlaceIds.add(place.id);
-          _userLevel = data['level'] ?? _userLevel;
-        });
-        // The claim response carries the new totals — push them app-wide
-        // immediately so the profile XP bar rises without any refetch.
-        ProgressSync.instance.apply(data);
-        return data;
+        final data = decodeJsonMap(response.body);
+        if (data != null) {
+          if (mounted) {
+            setState(() {
+              _completedPlaceIds.add(place.id);
+              _userLevel = data['level'] ?? _userLevel;
+            });
+          }
+          // The claim response carries the new totals — push them app-wide
+          // immediately so the profile XP bar rises without any refetch.
+          ProgressSync.instance.apply(data);
+          return data;
+        }
+        _showSnack('Could not complete this spot');
+        return null;
       }
-      final detail = (data['detail'] ?? '') as String;
+      final detail = detailFrom(response.body);
       if (detail.contains('get within')) {
         // Too far from the spot: popup instead of a snack, so the
         // "stand within 150 meters" rule is unmissable.
@@ -1223,6 +1324,7 @@ class _ExplorePageState extends State<ExplorePage>
       } else {
         _showSnack(detail.isNotEmpty ? detail : 'Could not complete this spot');
       }
+      return null;
     } catch (e) {
       // No network (hill top, dead zone): store-and-forward. The GPS fix
       // came from satellites; evaluate the cached geofence locally, queue
@@ -1338,7 +1440,21 @@ class _ExplorePageState extends State<ExplorePage>
 
   @override
   Widget build(BuildContext context) {
-    return Scaffold(
+    // Dark status-bar icons in BOTH themes, like the route map.
+    //
+    // The app-wide style tracks the theme, which is right everywhere else and
+    // wrong here: OpenStreetMap tiles are full-colour in both modes, so in
+    // dark mode a white clock, white battery text and white icons sat on a
+    // pale map with place labels bleeding through them. Measured on the
+    // handset and unreadable. itinerary_map_page already solved exactly this,
+    // for exactly this reason -- Explore never got the same treatment.
+    return AnnotatedRegion<SystemUiOverlayStyle>(
+      value: const SystemUiOverlayStyle(
+        statusBarColor: Colors.transparent,
+        statusBarIconBrightness: Brightness.dark,
+        statusBarBrightness: Brightness.light,
+      ),
+      child: Scaffold(
       body: Stack(
         children: [
           // 1. Map (classic style tiles)
@@ -1349,8 +1465,19 @@ class _ExplorePageState extends State<ExplorePage>
               initialZoom: 6.0,
               minZoom: 4.0,
               maxZoom: 18.0,
+              // Nothing stopped the camera leaving the world. Panning past the
+              // poles or the antimeridian put the map into grey that no amount
+              // of dragging came back from, because there are no tiles there
+              // to come back to.
+              cameraConstraint: CameraConstraint.contain(
+                bounds: LatLngBounds(
+                  const LatLng(-85.05, -180),
+                  const LatLng(85.05, 180),
+                ),
+              ),
               onLongPress: _handleMapLongPress,
               onPositionChanged: (position, hasGesture) {
+                _onCameraChanged(position);
                 if (hasGesture && _sheetController.isAttached) {
                   // Panning the map tucks the sheet down to its peek — never
                   // fully behind the nav bar — so it stays grabbable.
@@ -1371,9 +1498,15 @@ class _ExplorePageState extends State<ExplorePage>
               TileLayer(
                 urlTemplate: 'https://tile.openstreetmap.org/{z}/{x}/{y}.png',
                 userAgentPackageName: 'com.goyonders.goyo',
-                // Disk-cache tiles as they're viewed and serve downloaded
-                // areas offline.
+                // Disk-cache tiles as they're viewed, so anywhere already
+                // looked at still paints with no signal.
                 tileProvider: DiskCacheTileProvider(),
+                // Without this a tile that fails once stays a transparent hole
+                // for the rest of the session: Flutter's ImageCache remembers
+                // the failure against the provider's key. Evicting it when the
+                // tile leaves the viewport is what lets the next pan or zoom
+                // try again.
+                evictErrorTileStrategy: EvictErrorTileStrategy.notVisible,
               ),
               RichAttributionWidget(
                 alignment: AttributionAlignment.bottomLeft,
@@ -1387,15 +1520,16 @@ class _ExplorePageState extends State<ExplorePage>
                 ],
               ),
               MarkerLayer(
-                markers: _places.map((place) {
+                markers: _visiblePlaces.map((place) {
                   final isMatch = _matchesFilters(place);
                   final isSaved = _savedPlaceIds.contains(place.id);
                   // Pass the stored path through untouched: the pin resolves
                   // it to the small variant itself (see PlaceImage).
-                  final imageUrl =
-                      place.imageUrl != null && place.imageUrl!.isNotEmpty
-                          ? place.imageUrl
-                          : null;
+                  final imageUrl = _cameraZoom >= _photoPinMinZoom &&
+                          place.imageUrl != null &&
+                          place.imageUrl!.isNotEmpty
+                      ? place.imageUrl
+                      : null;
                   return Marker(
                     point: LatLng(place.latitude, place.longitude),
                     width: 46,
@@ -1485,18 +1619,6 @@ class _ExplorePageState extends State<ExplorePage>
                 _mapButton(Icons.add_rounded, 'Zoom in', () => _zoom(1)),
                 const SizedBox(height: 10),
                 _mapButton(Icons.remove_rounded, 'Zoom out', () => _zoom(-1)),
-                const SizedBox(height: 10),
-                _mapButton(Icons.download_for_offline_rounded, 'Offline maps',
-                    () async {
-                  await Navigator.push(
-                    context,
-                    // Not const: a const page is never rebuilt, so it keeps
-                    // the palette it was built with (see
-                    // test/route_rebuild_test.dart).
-                    MaterialPageRoute(builder: (_) => OfflineMapsPage()),
-                  );
-                  if (mounted) _fetchPlaces();
-                }),
               ],
             ),
           ),
@@ -1653,11 +1775,18 @@ class _ExplorePageState extends State<ExplorePage>
                                     size: 44, color: GoYo.textMuted),
                                 const SizedBox(height: 12),
                                 Text(
-                                  _nearbyActive
-                                      ? 'No spots in $_nearbyLabel yet.'
-                                      : (_places.isEmpty
-                                          ? 'No places on the map yet.'
-                                          : 'No places match your search.'),
+                                  _searchFailed
+                                      ? "Couldn't search just now — check "
+                                          'your connection and try again.'
+                                      : _nearbyActive
+                                          ? 'No spots in $_nearbyLabel yet.'
+                                          : (_places.isEmpty
+                                              ? (_placesLoadFailed
+                                                  ? "Couldn't load spots — "
+                                                      'check your connection.'
+                                                  : 'No places on the map yet.')
+                                              : 'No places match your search.'),
+                                  textAlign: TextAlign.center,
                                   style:
                                       TextStyle(color: GoYo.textMuted),
                                 ),
@@ -1699,6 +1828,7 @@ class _ExplorePageState extends State<ExplorePage>
             ),
           ),
         ],
+      ),
       ),
     );
   }

@@ -11,6 +11,23 @@ class ApiConfig {
   static String get baseUrl =>
       _override.isNotEmpty ? _override : 'https://api.goyonders.com';
 
+  /// How GoYo identifies itself to the free mapping services it depends on:
+  /// OpenStreetMap tiles, Nominatim geocoding, OSRM routing. All three have
+  /// usage policies that require a User-Agent naming the app with a way to
+  /// contact its operator, and all three enforce it.
+  ///
+  /// This is not decoration. On 2026-09-12 the string the tile cache had been
+  /// sending, `GoYoApp/1.0 (offline maps)`, was on OpenStreetMap's blocklist,
+  /// and a blocked request does NOT come back as an error: it returns HTTP 200
+  /// carrying a valid 256x256 PNG that reads "403 Access blocked". Status code
+  /// and magic bytes both pass, so the denial image was filed into the tile
+  /// cache as if it were map data, permanently. Tested from a handset against
+  /// one tile in the same second: the old string returned 6987 bytes, this one
+  /// returned a real 21851-byte tile.
+  ///
+  /// Change it only to something that still names the app and a contact URL.
+  static const String userAgent = 'GoYo/1.0 (+https://goyonders.com)';
+
   /// Resolve a stored media path into a loadable URL.
   ///
   /// Image fields are mixed-format: in-app uploads are stored relative

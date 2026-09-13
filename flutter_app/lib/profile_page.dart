@@ -36,8 +36,25 @@ class _ProfilePageState extends State<ProfilePage> {
   String _userEmail = '';
   String _userInitial = 'T';
   String _profileImageUrl = '';
+
+  /// The avatar as a loadable URL, or null when there is nothing to show.
+  String? get _avatarUrl => _profileImageUrl.isEmpty
+      ? null
+      : ApiConfig.mediaUrl(_profileImageUrl,
+          // A 88 px circle at 3x needs ~264 px; the thumb variant is
+          // ~320 px, so it is the right one to ask for.
+          variant: ImageVariant.thumb);
   int _savedCount = 0;
   bool _isUploading = false;
+
+  /// False until the progress endpoint has actually answered.
+  ///
+  /// Level, XP and the saved count all start at 0 and render as facts
+  /// while three sequential requests are still in flight -- so every
+  /// cold open of this tab told the traveller they were Level 0 with 0
+  /// XP and 0 spots completed, whatever was true. Zero is a real score;
+  /// not having asked yet is not.
+  bool _progressLoaded = false;
 
   // Explorer progression (XP earned by completing spots)
   int _totalXp = 0;
@@ -61,6 +78,9 @@ class _ProfilePageState extends State<ProfilePage> {
     if (!mounted) return;
     final p = ProgressSync.instance;
     setState(() {
+      // A push from ProgressSync is a real answer too -- it carries the
+      // server's totals from a completion response.
+      _progressLoaded = true;
       _totalXp = p.totalXp;
       _level = p.level;
       _xpIntoLevel = p.xpIntoLevel;
@@ -155,6 +175,7 @@ class _ProfilePageState extends State<ProfilePage> {
           _level = data['level'] ?? 0;
           _xpIntoLevel = data['xp_into_level'] ?? 0;
           _xpForNext = data['xp_for_next_level'] ?? 10;
+          _progressLoaded = true;
           _levelProgress = (data['level_progress'] ?? 0).toDouble();
           _completedCount = data['completed_count'] ?? 0;
         });
@@ -175,7 +196,7 @@ class _ProfilePageState extends State<ProfilePage> {
   Future<void> _uploadImage(XFile file) async {
     final prefs = await SharedPreferences.getInstance();
     final email = prefs.getString('user_email');
-    if (email == null) return;
+    if (email == null || !mounted) return;
 
     setState(() => _isUploading = true);
 
@@ -291,9 +312,28 @@ class _ProfilePageState extends State<ProfilePage> {
                               child: CircleAvatar(
                                 radius: 44,
                                 backgroundColor: const Color(0xFF25355F),
-                                backgroundImage: _profileImageUrl.isNotEmpty
-                                    ? NetworkImage(_profileImageUrl)
-                                    : null,
+                                // Through mediaUrl, never raw. Stored paths
+                                // are mixed-format: an in-app upload is
+                                // relative ("/uploads/x.jpg") and a social
+                                // sign-in stores the provider's absolute URL.
+                                // A raw NetworkImage on a relative path
+                                // resolves to nothing and leaves an empty
+                                // circle, because backgroundImage has no error
+                                // path -- the `child` placeholder only renders
+                                // when no image is set at all.
+                                backgroundImage: _avatarUrl == null
+                                    ? null
+                                    : NetworkImage(_avatarUrl!),
+                                onBackgroundImageError: _avatarUrl == null
+                                    ? null
+                                    : (_, _) {
+                                        // Fall back to the initial rather than
+                                        // an empty disc.
+                                        if (mounted) {
+                                          setState(
+                                              () => _profileImageUrl = '');
+                                        }
+                                      },
                                 child: _isUploading
                                     ? const CircularProgressIndicator(
                                         color: GoYo.verdigris, strokeWidth: 2.5)
@@ -354,11 +394,13 @@ class _ProfilePageState extends State<ProfilePage> {
                               mainAxisAlignment: MainAxisAlignment.spaceBetween,
                               children: [
                                 Text(
-                                  'Explorer progress · Level $_level',
+                                  _progressLoaded
+                                      ? 'Explorer progress · Level $_level'
+                                      : 'Explorer progress',
                                   style: GoYoType.strongSmall.copyWith(letterSpacing: 0.2),
                                 ),
                                 Text(
-                                  '$_totalXp XP',
+                                  _progressLoaded ? '$_totalXp XP' : '—',
                                   style: GoYoType.strongSmall.copyWith(color: GoYo.success),
                                 ),
                               ],
@@ -382,7 +424,9 @@ class _ProfilePageState extends State<ProfilePage> {
                             ),
                             const SizedBox(height: 6),
                             Text(
-                              '$_xpIntoLevel / $_xpForNext XP to level ${_level + 1} · $_completedCount spot${_completedCount == 1 ? '' : 's'} completed',
+                              _progressLoaded
+                                  ? '$_xpIntoLevel / $_xpForNext XP to level ${_level + 1} · $_completedCount spot${_completedCount == 1 ? '' : 's'} completed'
+                                  : 'Loading your progress…',
                               style: TextStyle(
                                 fontSize: 11.5,
                                 fontWeight: FontWeight.w600,

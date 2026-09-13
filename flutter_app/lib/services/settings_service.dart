@@ -7,6 +7,8 @@ import 'package:shared_preferences/shared_preferences.dart';
 
 import '../api_config.dart';
 import 'secure_http.dart' as http;
+import 'json_body.dart';
+import 'load_state.dart';
 
 /// Backing service for Account Settings: username change (1/month),
 /// notification preferences, and the read-only device/login history.
@@ -46,15 +48,23 @@ class SettingsService {
         headers: {'Content-Type': 'application/json'},
         body: jsonEncode({'user_name': newName}),
       );
-      final body = jsonDecode(res.body);
+      // Status first. Decoding an HTML 500 page threw a FormatException that
+      // the catch below reported as "Network error" -- misdiagnosing a server
+      // fault as a connection fault, on a screen whose whole job is to tell
+      // the traveller why their change did not stick.
       if (res.statusCode == 200) {
         final prefs = await SharedPreferences.getInstance();
-        await prefs.setString('user_name', body['user_name'] ?? newName);
+        final body = decodeJsonMap(res.body);
+        await prefs.setString('user_name', body?['user_name'] ?? newName);
         return (true, 'Username updated');
       }
-      return (false, (body['detail'] ?? 'Could not update username').toString());
+      final detail = detailFrom(res.body);
+      return (
+        false,
+        detail.isNotEmpty ? detail : 'Could not update username',
+      );
     } catch (e) {
-      return (false, 'Network error');
+      return (false, LoadOutcome.failed(classifyError(e)).message);
     }
   }
 
@@ -96,9 +106,27 @@ class SettingsService {
 
   Future<bool> setNotificationPref(String key, bool value) async {
     final prefs = await SharedPreferences.getInstance();
+    final previous = prefs.getBool(_prefKeys[key]!);
     await prefs.setBool(_prefKeys[key]!, value); // optimistic local cache
     final email = await _email();
     if (email == null) return true;
+
+    // Put the local copy back when the server refuses it.
+    //
+    // It never was. notification_settings_page flips the Switch back and says
+    // "Could not save", but the stored value stayed at the new setting -- and
+    // isEnabledCached, which is what proximity_alert_service actually reads,
+    // reads the stored value. So the app told the traveller their change had
+    // failed and then behaved as though it had worked: nearby-spot alerts went
+    // silently dead while the screen said they were on.
+    Future<void> rollBack() async {
+      if (previous == null) {
+        await prefs.remove(_prefKeys[key]!);
+      } else {
+        await prefs.setBool(_prefKeys[key]!, previous);
+      }
+    }
+
     try {
       final res = await http.put(
         Uri.parse(
@@ -106,8 +134,11 @@ class SettingsService {
         headers: {'Content-Type': 'application/json'},
         body: jsonEncode({key: value}),
       );
-      return res.statusCode == 200;
+      if (res.statusCode == 200) return true;
+      await rollBack();
+      return false;
     } catch (_) {
+      await rollBack();
       return false;
     }
   }

@@ -153,10 +153,34 @@ def validate_email_format(email: str) -> str:
         raise HTTPException(status_code=400, detail="Invalid email address format")
     return email
 
+# ITU E.164: a full international number is at most 15 digits, country code
+# included. Seven is the shortest in real use.
+PHONE_DIGITS_MAX = 15
+PHONE_DIGITS_MIN = 7
+
 def validate_phone(phone: str) -> str:
+    """Shape AND digit count.
+
+    PHONE_RE alone was not enough. It allows an optional +, one digit, then
+    5-19 more characters of digits, spaces, hyphens and brackets -- so it
+    counts CHARACTERS, and the formatting it deliberately permits inflates the
+    count. "12345678901234567890", twenty digits and longer than any real
+    number, matched it and was stored. Found by hand on a traveller card.
+    """
     phone = (phone or "").strip()
-    if phone and not PHONE_RE.fullmatch(phone):
+    if not phone:
+        return phone
+    if not PHONE_RE.fullmatch(phone):
         raise HTTPException(status_code=400, detail="Invalid phone number format")
+    digits = sum(c.isdigit() for c in phone)
+    if digits > PHONE_DIGITS_MAX:
+        raise HTTPException(
+            status_code=400,
+            detail=f"Phone number has too many digits ({PHONE_DIGITS_MAX} max)")
+    if digits < PHONE_DIGITS_MIN:
+        raise HTTPException(
+            status_code=400,
+            detail=f"Phone number is too short ({PHONE_DIGITS_MIN} digits min)")
     return phone
 
 def validate_date_str(value: str, label: str = "Date") -> str:
@@ -2138,12 +2162,32 @@ def request_login_code(data: RequestCodeSchema, request: Request,
             pass
 
     code = f"{secrets.randbelow(1_000_000):06d}"
+    # Carry the wrong-guess count across a resend.
+    #
+    # A resend deleted the row and created a fresh one with attempts = 0, so
+    # the 5-attempt burn restarted every 60 seconds and the real ceiling was
+    # about 5 guesses a minute, forever. Against a 6-digit space that is
+    # impractical rather than safe, and this is the ADMIN sign-in path.
+    _prior_attempts = 0
+    _existing = (db.query(LoginCode)
+                 .filter(LoginCode.email == email,
+                         LoginCode.purpose == "admin")
+                 .order_by(LoginCode.id.desc()).first())
+    if _existing is not None:
+        _prior_attempts = int(_existing.attempts or 0)
+    if _prior_attempts >= LOGIN_CODE_MAX_ATTEMPTS * 4:
+        # Too many wrong guesses across too many codes: stop issuing, and say
+        # nothing different about it.
+        _audit(email, "admin_code_throttled",
+               ip=request.client.host if request.client else None,
+               severity="warning")
+        return generic
     (db.query(LoginCode)
        .filter(LoginCode.email == email, LoginCode.purpose == "admin").delete())
     db.add(LoginCode(
         email=email, code_hash=get_password_hash(code),
         expires_at=(now + timedelta(minutes=LOGIN_CODE_TTL_MIN)).isoformat(),
-        attempts=0, created_at=now.isoformat(), purpose="admin"))
+        attempts=_prior_attempts, created_at=now.isoformat(), purpose="admin"))
     db.commit()
 
     html = (
@@ -3943,129 +3987,6 @@ def places_in_bounds(south: float, north: float, west: float, east: float,
         .all()
     )
     return rows
-
-# ── Offline road graph (for on-device routing when there's no network) ────────
-# Public Overpass instances are fair-use and sometimes 504; try a few in turn.
-OVERPASS_URLS = [
-    "https://overpass-api.de/api/interpreter",
-    "https://overpass.kumi.systems/api/interpreter",
-    "https://maps.mail.ru/osm/tools/overpass/api/interpreter",
-]
-# Routable highway classes (skip footway/cycleway/etc. — keep it a road network).
-_ROAD_HIGHWAYS = (
-    "motorway|trunk|primary|secondary|tertiary|unclassified|residential|"
-    "living_street|service|road|motorway_link|trunk_link|primary_link|"
-    "secondary_link|tertiary_link"
-)
-_MAX_GRAPH_AREA_DEG2 = 0.15  # ~a large city; bigger strains Overpass fair-use
-_road_graph_cache: dict = {}
-
-
-@app.get("/api/app/road-graph")
-def road_graph(south: float, north: float, west: float, east: float):
-    """A compact routable road graph for a bounding box, built from
-    OpenStreetMap via Overpass — the app stores it to route offline. Nodes are
-    intersections and dead-ends; chains of degree-2 shape points collapse into a
-    single polyline edge, keeping the graph small. Cached per rounded bbox."""
-    if north <= south or east <= west:
-        raise HTTPException(status_code=400, detail="Invalid bounding box")
-    if (north - south) * (east - west) > _MAX_GRAPH_AREA_DEG2:
-        raise HTTPException(
-            status_code=400,
-            detail="Area too large for offline routing — zoom in and try again",
-        )
-    key = f"{south:.3f},{north:.3f},{west:.3f},{east:.3f}"
-    if key in _road_graph_cache:
-        return _road_graph_cache[key]
-    try:
-        graph = _build_road_graph(south, north, west, east)
-    except Exception:
-        raise HTTPException(
-            status_code=503, detail="Road data is unavailable right now")
-    _road_graph_cache[key] = graph
-    return graph
-
-
-def _overpass_ways(south, north, west, east):
-    q = (
-        "[out:json][timeout:25];"
-        f'way["highway"~"^({_ROAD_HIGHWAYS})$"]'
-        f"({south},{west},{north},{east});"
-        "out geom;"
-    )
-    data = urllib.parse.urlencode({"data": q}).encode("utf-8")
-    last_err = None
-    for url in OVERPASS_URLS:
-        try:
-            req = urllib.request.Request(
-                url, data=data, headers={"User-Agent": "GoYo-App/1.0"})
-            with urllib.request.urlopen(req, timeout=30) as resp:
-                return pyjson.loads(
-                    resp.read().decode("utf-8")).get("elements", [])
-        except Exception as ex:  # 504 / rate-limit — try the next mirror
-            last_err = ex
-    raise last_err if last_err else RuntimeError("no Overpass endpoint")
-
-
-def _build_road_graph(south, north, west, east):
-    """Turn raw Overpass ways into {nodes:[[id,lat,lon]], edges:[[from,to,
-    length_m,oneway,poly]]}. Ids are compact (remapped from OSM node ids)."""
-    ways = _overpass_ways(south, north, west, east)
-
-    # How many ways touch each OSM node — a count > 1 marks an intersection.
-    usage: dict = {}
-    parsed = []
-    for w in ways:
-        node_ids = w.get("nodes") or []
-        geom = w.get("geometry") or []
-        if len(node_ids) < 2 or len(node_ids) != len(geom):
-            continue
-        tags = w.get("tags") or {}
-        ow = (tags.get("oneway") or "").lower()
-        oneway = ow in ("yes", "true", "1", "-1")
-        pts = [(node_ids[i], geom[i]["lat"], geom[i]["lon"])
-               for i in range(len(node_ids))]
-        if ow == "-1":  # digitised against travel direction — flip it
-            pts = list(reversed(pts))
-        parsed.append((pts, oneway))
-        for nid in node_ids:
-            usage[nid] = usage.get(nid, 0) + 1
-
-    id_map: dict = {}  # osm node id → compact index
-
-    def kept_id(osm_id, lat, lon):
-        entry = id_map.get(osm_id)
-        if entry is None:
-            entry = (len(id_map), round(lat, 6), round(lon, 6))
-            id_map[osm_id] = entry
-        return entry[0]
-
-    edges = []
-    for pts, oneway in parsed:
-        n = len(pts)
-        start = 0
-        for i in range(1, n):
-            nid = pts[i][0]
-            # Split at intersections (shared nodes) and at the way's end.
-            if i == n - 1 or usage.get(nid, 0) > 1:
-                seg = pts[start:i + 1]
-                if len(seg) >= 2:
-                    fid = kept_id(seg[0][0], seg[0][1], seg[0][2])
-                    tid = kept_id(seg[-1][0], seg[-1][1], seg[-1][2])
-                    if fid != tid:
-                        poly = [[round(p[1], 6), round(p[2], 6)] for p in seg]
-                        length = sum(
-                            calculate_haversine_km(
-                                seg[k][1], seg[k][2], seg[k + 1][1], seg[k + 1][2])
-                            * 1000.0
-                            for k in range(len(seg) - 1))
-                        edges.append(
-                            [fid, tid, round(length, 1), 1 if oneway else 0, poly])
-                start = i
-
-    nodes = [[idx, lat, lon] for (idx, lat, lon) in id_map.values()]
-    return {"nodes": nodes, "edges": edges}
-
 
 @app.post("/api/app/places", response_model=PlaceSchema)
 def save_app_place(place: PlaceCreateSchema, request: Request,
@@ -7355,6 +7276,15 @@ class ConnectProfileSchema(BaseModel):
     show_drugs: bool = True
 
 MAX_INTERESTS = 8
+MAX_LANGUAGES = 8
+
+# Field caps for the traveller card, mirrored in flutter_app/lib/services/
+# field_limits.dart. The client stops the typing; this is what actually holds,
+# because a client is a suggestion.
+CONNECT_NAME_MAX = 40          # a long real name, not a paragraph
+CONNECT_SHORT_TEXT_MAX = 60    # job title, employer, education, ethnicity, diet
+CONNECT_BIO_MAX = 300          # unchanged; already enforced client-side
+CONNECT_LOCATION_MAX = 120
 
 @app.get("/api/connect/profile/{email}")
 def get_connect_profile(email: str, request: Request,
@@ -7401,6 +7331,58 @@ def upsert_connect_profile(email: str, data: ConnectProfileSchema,
     first_name = data.first_name.strip()
     if not first_name:
         raise HTTPException(status_code=400, detail="First name is required")
+
+    # Length caps on every free-text field.
+    #
+    # There were none. A traveller card accepted a name, a job title or an
+    # ethnicity of any length at all -- the only bound was the database
+    # column, which on Postgres VARCHAR with no size is unbounded. The bio and
+    # the interest list were capped and nothing else was, so the caps read as
+    # deliberate when they were just the two fields anyone had thought about.
+    for _label, _value, _cap in (
+        ("First name", first_name, CONNECT_NAME_MAX),
+        ("Last name", data.last_name, CONNECT_NAME_MAX),
+        ("Bio", data.bio, CONNECT_BIO_MAX),
+        ("Job title", data.job_title, CONNECT_SHORT_TEXT_MAX),
+        ("Work", data.work, CONNECT_SHORT_TEXT_MAX),
+        ("Education", data.education, CONNECT_SHORT_TEXT_MAX),
+        ("Ethnicity", data.ethnicity, CONNECT_SHORT_TEXT_MAX),
+        ("Diet", data.diet, CONNECT_SHORT_TEXT_MAX),
+        ("Location name", data.location_name, CONNECT_LOCATION_MAX),
+    ):
+        if _value and len(_value.strip()) > _cap:
+            raise HTTPException(
+                status_code=400,
+                detail=f"{_label} is too long ({_cap} characters max)")
+
+    # The phone number.
+    #
+    # This field reached the database unchecked: the route never called
+    # validate_phone, which every other phone entry point does, so a traveller
+    # card accepted "12345678901234567890" or a line of letters and stored it.
+    # PHONE_RE allows an optional +, then 6-20 characters of digits, spaces,
+    # hyphens and brackets.
+    phone = validate_phone(data.phone or "")
+
+    # Languages: same treatment the interest list already had.
+    languages = []
+    for _raw in data.languages:
+        _lang = _raw.strip()
+        if not _lang or _lang.lower() in {x.lower() for x in languages}:
+            continue
+        if len(_lang) > CONNECT_SHORT_TEXT_MAX:
+            raise HTTPException(
+                status_code=400,
+                detail=f"Language '{_lang[:24]}…' is too long")
+        if contains_banned_words(_lang):
+            raise HTTPException(
+                status_code=400,
+                detail=f"Language '{_lang}' contains inappropriate language")
+        languages.append(_lang)
+    if len(languages) > MAX_LANGUAGES:
+        raise HTTPException(
+            status_code=400,
+            detail=f"Up to {MAX_LANGUAGES} languages allowed")
 
     # Language moderation on every free-text field.
     for label, value in (
@@ -7453,7 +7435,7 @@ def upsert_connect_profile(email: str, data: ConnectProfileSchema,
     p.job_title = data.job_title.strip() if data.job_title else ""
     p.work = data.work.strip() if data.work else ""
     p.education = data.education.strip() if data.education else ""
-    p.languages = ",".join(data.languages) if data.languages else ""
+    p.languages = ",".join(languages)
     p.ethnicity = data.ethnicity.strip() if data.ethnicity else ""
     p.diet = data.diet.strip() if data.diet else ""
     p.dob = data.dob.strip() if data.dob else ""
@@ -7477,7 +7459,9 @@ def upsert_connect_profile(email: str, data: ConnectProfileSchema,
         user.first_name = first_name
         user.last_name = data.last_name.strip()
         if data.phone is not None:
-            user.phone_no = data.phone.strip()
+            # The validated value, not the raw one -- this is the traveller's
+            # account phone number, shared with the personal-info screen.
+            user.phone_no = phone
         user.dob = data.dob.strip() if data.dob else ""
         user.gender = data.gender
 

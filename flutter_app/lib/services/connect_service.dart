@@ -104,6 +104,7 @@ class ConnectService {
       // frame added first is dropped — the server then times out the auth
       // handshake and closes, which showed up as a 5-second reconnect loop.
       await channel.ready;
+      _reconnectAttempts = 0;   // a real connection resets the backoff
       // The server accepts the handshake but delivers nothing until this
       // frame proves the session — otherwise anyone could subscribe to this
       // channel and read the messages as they arrive. Sent as a frame rather
@@ -130,11 +131,22 @@ class ConnectService {
     }
   }
 
+  /// How many times in a row the socket has failed to come up.
+  int _reconnectAttempts = 0;
+
+  /// Exponential backoff, capped.
+  ///
+  /// This was a flat five seconds with no backoff and no ceiling, so an hour
+  /// with no signal meant roughly 720 connection attempts -- each one a wakeup,
+  /// a DNS lookup and a TLS handshake that could not succeed. The first retry
+  /// is still quick, because the common case is a blip.
   void _scheduleReconnect() {
     _channel = null;
     if (_email == null) return;
     _reconnectTimer?.cancel();
-    _reconnectTimer = Timer(const Duration(seconds: 5), _open);
+    final seconds = (5 * (1 << _reconnectAttempts.clamp(0, 5))).clamp(5, 300);
+    _reconnectAttempts++;
+    _reconnectTimer = Timer(Duration(seconds: seconds), _open);
   }
 
   void disconnect() {

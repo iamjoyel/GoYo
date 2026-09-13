@@ -1,6 +1,5 @@
 import 'dart:async';
 import 'dart:io';
-import 'dart:math';
 import 'dart:ui' as ui;
 
 import 'package:flutter/foundation.dart';
@@ -9,14 +8,56 @@ import 'package:flutter_map/flutter_map.dart';
 import 'package:http/http.dart' as http;
 import 'package:path/path.dart' as p;
 import 'package:path_provider/path_provider.dart';
+import 'package:shared_preferences/shared_preferences.dart';
+
+import '../api_config.dart';
 
 /// On-disk map-tile cache. Tiles are fetched from the network the first time
-/// they're shown (and while downloading an area) and written to the app's
-/// support directory, so the same tiles render with no connection afterwards.
-/// A single flat cache is shared across areas (overlapping regions reuse tiles).
+/// they're shown and written to the app's support directory, so anywhere the
+/// traveller has already looked still renders with no connection.
+///
+/// It used to back an "offline areas" downloader as well, which bulk-fetched
+/// thousands of tiles from OpenStreetMap's volunteer servers -- against their
+/// tile usage policy, and the reason an app gets blocked. That feature is gone;
+/// this is a view cache and nothing else.
 class TileCache {
   TileCache._();
   static final TileCache instance = TileCache._();
+
+  /// Bump to discard every cached tile once, on the next launch.
+  ///
+  /// Needed because a poisoned tile is indistinguishable from a good one after
+  /// the fact: OpenStreetMap answers a blocked request with HTTP 200 and a
+  /// valid PNG (see [ApiConfig.userAgent]), so "403 Access blocked" images
+  /// were written under real tile filenames and passed every check on the way
+  /// back out. Matching them by bytes would be guesswork; throwing the cache
+  /// away once is not. The cost is re-fetching the tiles the traveller
+  /// actually looks at.
+  static const int _cacheGeneration = 2;
+  static const String _generationKey = 'map_tile_cache_generation';
+
+  /// Disk budget. Tiles are 15-25 KB, so this is roughly 8-13k of them —
+  /// plenty for the places one traveller revisits. There was no cap at all
+  /// before, and nothing to clear it with once the offline screen was gone.
+  static const int _maxCacheBytes = 200 * 1024 * 1024;
+  static const int _sweepEveryWrites = 200;
+  int _writesSinceSweep = 0;
+
+  /// The HTTP client, swappable for tests.
+  ///
+  /// Without a seam here the two rules that matter most in this file -- which
+  /// User-Agent is really sent, and that a blocked response is refused rather
+  /// than cached -- can only be checked by reading the code, which is exactly
+  /// how the blocked string survived in it.
+  @visibleForTesting
+  http.Client client = http.Client();
+
+  /// Reset in-memory state between tests.
+  @visibleForTesting
+  void resetForTest({Directory? dir}) {
+    _dir = dir;
+    _writesSinceSweep = 0;
+  }
 
   Directory? _dir;
   Future<Directory> get _cacheDir async {
@@ -25,7 +66,51 @@ class TileCache {
     final d = Directory(p.join(base.path, 'map_tiles'));
     if (!await d.exists()) await d.create(recursive: true);
     _dir = d;
+    await _purgeIfStaleGeneration(d);
     return d;
+  }
+
+  Future<void> _purgeIfStaleGeneration(Directory dir) async {
+    try {
+      final prefs = await SharedPreferences.getInstance();
+      if ((prefs.getInt(_generationKey) ?? 0) >= _cacheGeneration) return;
+      await for (final e in dir.list()) {
+        if (e is File) await e.delete();
+      }
+      await prefs.setInt(_generationKey, _cacheGeneration);
+    } catch (_) {
+      // A purge that cannot run is not a reason to fail every tile; the worst
+      // case is the old behaviour, and the next launch tries again.
+    }
+  }
+
+  /// Evict oldest-first until the cache is back under [_maxCacheBytes].
+  /// Modified time doubles as last-fetched here, because a tile is only ever
+  /// written when it is fetched.
+  Future<void> _sweepIfOversized(Directory dir) async {
+    try {
+      final files = <File>[];
+      var total = 0;
+      await for (final e in dir.list()) {
+        if (e is File) {
+          files.add(e);
+          total += await e.length();
+        }
+      }
+      if (total <= _maxCacheBytes) return;
+      final stats = <File, DateTime>{};
+      for (final f in files) {
+        stats[f] = await f.lastModified();
+      }
+      files.sort((a, b) => stats[a]!.compareTo(stats[b]!));
+      for (final f in files) {
+        if (total <= _maxCacheBytes) break;
+        total -= await f.length();
+        await f.delete();
+      }
+    } catch (_) {
+      // Same reasoning as above: housekeeping must never break the map.
+    }
   }
 
   File _fileFor(Directory dir, int z, int x, int y) =>
@@ -43,7 +128,7 @@ class TileCache {
       // used to leave a truncated tile that every later load happily returned,
       // so one bad moment blanked that tile for good. Anything that does not
       // look like a PNG is thrown away and re-fetched.
-      if (_looksLikePng(cached)) return cached;
+      if (looksLikePng(cached)) return cached;
       try {
         await f.delete();
       } catch (_) {}
@@ -52,11 +137,25 @@ class TileCache {
     // A timeout matters more than it looks: without one, a request stalled by
     // a network handover never completes, and the tile stays blank for as long
     // as the map is open.
-    final res = await http
+    //
+    // The User-Agent is spread FIRST so a caller-supplied one wins -- and
+    // flutter_map supplies one, derived from TileLayer.userAgentPackageName.
+    // That accident is the only reason Explore kept working while the string
+    // this file used to hardcode sat on OpenStreetMap's blocklist. Now both
+    // are the same identifying string, so neither depends on the other.
+    final res = await client
         .get(Uri.parse(url),
-            headers: {'User-Agent': 'GoYoApp/1.0 (offline maps)', ...headers})
+            headers: {'User-Agent': ApiConfig.userAgent, ...headers})
         .timeout(const Duration(seconds: 12));
-    if (res.statusCode == 200 && _looksLikePng(res.bodyBytes)) {
+    if (isBlocked(res)) {
+      // A block is a 200 carrying a valid PNG that says "403 Access blocked",
+      // so status and magic bytes are no defence -- the only honest signal is
+      // the header the tile server sets. Fail the tile rather than cache the
+      // notice, which is what turned a temporary block into permanent holes in
+      // the map.
+      throw Exception('tile $z/$x/$y refused by the tile server');
+    }
+    if (res.statusCode == 200 && looksLikePng(res.bodyBytes)) {
       // Written via a temp file and renamed, so a kill mid-write leaves the
       // partial file rather than a half-written tile under the real name.
       // Rename is atomic on the platforms this runs on.
@@ -64,6 +163,10 @@ class TileCache {
         final tmp = File('${f.path}.part');
         await tmp.writeAsBytes(res.bodyBytes, flush: true);
         await tmp.rename(f.path);
+        if (++_writesSinceSweep >= _sweepEveryWrites) {
+          _writesSinceSweep = 0;
+          unawaited(_sweepIfOversized(dir));
+        }
       } catch (_) {
         // A cache that will not write is not a reason to fail the tile.
       }
@@ -72,88 +175,22 @@ class TileCache {
     throw Exception('tile $z/$x/$y unavailable (${res.statusCode})');
   }
 
+  /// Was this response a refusal dressed as a tile?
+  ///
+  /// OpenStreetMap sets `x-blocked` and still answers 200 with a PNG. Keep
+  /// this a header test: the image itself is a normal, valid tile as far as
+  /// every other check is concerned.
+  @visibleForTesting
+  static bool isBlocked(http.Response res) =>
+      res.headers.containsKey('x-blocked') ||
+      res.headers.containsKey('x-tile-blocked');
+
   /// PNG magic bytes. Tile servers answer errors with HTML often enough that
   /// checking is worth the eight bytes it costs.
-  static bool _looksLikePng(Uint8List b) =>
+  @visibleForTesting
+  static bool looksLikePng(Uint8List b) =>
       b.length > 8 &&
       b[0] == 0x89 && b[1] == 0x50 && b[2] == 0x4E && b[3] == 0x47;
-
-  // ── Slippy-map tile maths ─────────────────────────────────────────────────
-  int _lonToX(double lon, int z) =>
-      ((lon + 180.0) / 360.0 * (1 << z)).floor().clamp(0, (1 << z) - 1);
-  int _latToY(double lat, int z) {
-    final r = lat * pi / 180.0;
-    return ((1 - log(tan(r) + 1 / cos(r)) / pi) / 2 * (1 << z))
-        .floor()
-        .clamp(0, (1 << z) - 1);
-  }
-
-  /// How many tiles a region would need — shown before a download so the user
-  /// knows the rough size (each tile ≈ 15–25 KB).
-  int estimateTiles(double south, double north, double west, double east,
-      int minZoom, int maxZoom) {
-    var total = 0;
-    for (var z = minZoom; z <= maxZoom; z++) {
-      final xs = (_lonToX(east, z) - _lonToX(west, z)).abs() + 1;
-      final ys = (_latToY(south, z) - _latToY(north, z)).abs() + 1;
-      total += xs * ys;
-    }
-    return total;
-  }
-
-  /// Download every tile covering [south..north] × [west..east] for each zoom
-  /// in [minZoom..maxZoom]. Returns (tilesSaved, bytesSaved).
-  Future<({int tiles, int bytes})> downloadRegion({
-    required String urlTemplate,
-    required double south,
-    required double north,
-    required double west,
-    required double east,
-    required int minZoom,
-    required int maxZoom,
-    void Function(int done, int total)? onProgress,
-    bool Function()? isCancelled,
-  }) async {
-    final dir = await _cacheDir;
-    final coords = <List<int>>[];
-    for (var z = minZoom; z <= maxZoom; z++) {
-      final xa = _lonToX(west, z), xb = _lonToX(east, z);
-      final ya = _latToY(north, z), yb = _latToY(south, z);
-      for (var x = min(xa, xb); x <= max(xa, xb); x++) {
-        for (var y = min(ya, yb); y <= max(ya, yb); y++) {
-          coords.add([z, x, y]);
-        }
-      }
-    }
-    final total = coords.length;
-    var done = 0, bytes = 0;
-    for (final c in coords) {
-      if (isCancelled?.call() ?? false) break;
-      final z = c[0], x = c[1], y = c[2];
-      final f = _fileFor(dir, z, x, y);
-      if (await f.exists()) {
-        bytes += await f.length();
-      } else {
-        final url = urlTemplate
-            .replaceAll('{z}', '$z')
-            .replaceAll('{x}', '$x')
-            .replaceAll('{y}', '$y');
-        try {
-          final res = await http.get(Uri.parse(url),
-              headers: {'User-Agent': 'GoYoApp/1.0 (offline maps)'});
-          if (res.statusCode == 200) {
-            await f.writeAsBytes(res.bodyBytes, flush: false);
-            bytes += res.bodyBytes.length;
-          }
-        } catch (_) {/* skip a failed tile; the rest still cache */}
-      }
-      done++;
-      if (onProgress != null && (done % 4 == 0 || done == total)) {
-        onProgress(done, total);
-      }
-    }
-    return (tiles: total, bytes: bytes);
-  }
 
   Future<int> cacheSizeBytes() async {
     final dir = await _cacheDir;
@@ -174,8 +211,8 @@ class TileCache {
 }
 
 /// A flutter_map tile provider that serves tiles from [TileCache] (disk-first,
-/// network-fallback). Use it as the map's `tileProvider` so panning a
-/// downloaded area works with no signal.
+/// network-fallback). Use it as the map's `tileProvider` so panning back over
+/// somewhere already viewed works with no signal.
 class DiskCacheTileProvider extends TileProvider {
   DiskCacheTileProvider({super.headers});
 

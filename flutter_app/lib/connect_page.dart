@@ -3,7 +3,6 @@ import 'dart:convert';
 import 'dart:ui';
 
 import 'package:flutter/material.dart';
-import 'package:geolocator/geolocator.dart';
 import 'services/secure_http.dart' as http;  // pinned client (SSL pinning + sanitizers)
 import 'package:image_picker/image_picker.dart';
 import 'package:shared_preferences/shared_preferences.dart';
@@ -23,6 +22,9 @@ import 'services/voice_note_service.dart';
 import 'widgets/message_bubble.dart';
 import 'services/connect_service.dart';
 import 'widgets/user_avatar.dart';
+import 'services/location_access.dart';
+import 'services/field_limits.dart';
+import 'services/load_state.dart';
 
 /// Ethnicity options — shared by the profile editor and the discovery filter,
 /// so a selected filter reliably matches what profiles store.
@@ -178,6 +180,11 @@ class _ConnectPageState extends State<ConnectPage> {
     } catch (_) {}
   }
 
+  /// True when the last profile fetch failed, as opposed to the server
+  /// telling us there is no profile. The difference is what stands
+  /// between a retry and a blank onboarding form.
+  bool _profileLoadFailed = false;
+
   Future<void> _fetchMyProfile() async {
     try {
       // Owner view (coordinates, phone, hidden fields) — the server requires
@@ -187,16 +194,26 @@ class _ConnectPageState extends State<ConnectPage> {
           headers: await AuthService.authHeaders());
       if (res.statusCode == 200) {
         _profile = Map<String, dynamic>.from(jsonDecode(res.body));
+        _profileLoadFailed = false;
         // Make sure the key others encrypt to is the one this device holds.
         // Done on every open rather than once: a reinstall generates a new
         // identity, and a stale key on the server would mean messages arriving
         // that this phone cannot open.
         unawaited(_ensureKeys());
-      } else {
+      } else if (res.statusCode == 404) {
+        // The one answer that genuinely means "you have no traveller card".
         _profile = null;
+        _profileLoadFailed = false;
+      } else {
+        _profileLoadFailed = true;
       }
     } catch (_) {
-      _profile = null;
+      // A 500, a 401 or being offline is not the same as having no profile.
+      // Setting _profile = null here put a traveller with a complete card in
+      // front of the blank "create your traveller card" form -- no error, no
+      // retry, and no way back to Discover or Chats. It read as though the
+      // account had lost its profile.
+      _profileLoadFailed = true;
     }
   }
 
@@ -315,6 +332,44 @@ class _ConnectPageState extends State<ConnectPage> {
           child: CircularProgressIndicator(color: GoYo.accent));
     }
     if (_email == null) return _guestInvite();
+    if (_profile == null && _profileLoadFailed) {
+      return SafeArea(
+        child: Center(
+          child: Padding(
+            padding: const EdgeInsets.all(32),
+            child: Column(
+              mainAxisSize: MainAxisSize.min,
+              children: [
+                Icon(Icons.cloud_off_rounded, size: 40, color: GoYo.textMuted),
+                const SizedBox(height: 14),
+                Text(
+                  "Couldn't load your traveller card",
+                  style: GoYoType.heading,
+                  textAlign: TextAlign.center,
+                ),
+                const SizedBox(height: 6),
+                Text(
+                  'Check your connection and try again. Nothing has been lost.',
+                  style: GoYoType.subtle,
+                  textAlign: TextAlign.center,
+                ),
+                const SizedBox(height: 18),
+                FilledButton(
+                  style: FilledButton.styleFrom(
+                      backgroundColor: GoYo.ctaFill,
+                      foregroundColor: GoYo.onCta),
+                  onPressed: () {
+                    setState(() => _loading = true);
+                    _init();
+                  },
+                  child: const Text('Try again'),
+                ),
+              ],
+            ),
+          ),
+        ),
+      );
+    }
     if (_profile == null) {
       return SafeArea(
         child: _ProfileSetupForm(
@@ -779,22 +834,14 @@ class _ProfileSetupFormState extends State<_ProfileSetupForm> {
   Future<void> _useMyLocation() async {
     setState(() => _locating = true);
     try {
-      if (!await Geolocator.isLocationServiceEnabled()) {
-        _snack('Turn on location services to use your live location.');
+      // Had no timeLimit: indoors on a weak fix this could spin without
+      // bound, and the pinned client sets no connection timeout either.
+      final located = await getLocation();
+      if (!located.ok) {
+        _snack(located.message);
         return;
       }
-      var permission = await Geolocator.checkPermission();
-      if (permission == LocationPermission.denied) {
-        permission = await Geolocator.requestPermission();
-      }
-      if (permission == LocationPermission.denied ||
-          permission == LocationPermission.deniedForever) {
-        _snack('Location permission is needed to find travellers near you.');
-        return;
-      }
-      final pos = await Geolocator.getCurrentPosition(
-          locationSettings:
-              const LocationSettings(accuracy: LocationAccuracy.high));
+      final pos = located.position!;
       _lat = pos.latitude;
       _lon = pos.longitude;
       String name =
@@ -808,8 +855,9 @@ class _ProfileSetupFormState extends State<_ProfileSetupForm> {
         final url = Uri.parse(
             'https://nominatim.openstreetmap.org/reverse?lat=${pos.latitude}'
             '&lon=${pos.longitude}&format=json&zoom=10&addressdetails=1');
-        final res =
-            await http.get(url, headers: {'User-Agent': 'com.goyonders.goyo'});
+        final res = await http
+            .get(url, headers: {'User-Agent': ApiConfig.userAgent})
+            .timeout(const Duration(seconds: 10));
         if (res.statusCode == 200) {
           final data = jsonDecode(res.body);
           final addr = (data['address'] as Map<String, dynamic>?) ?? {};
@@ -836,7 +884,7 @@ class _ProfileSetupFormState extends State<_ProfileSetupForm> {
       } catch (_) {}
       if (mounted) setState(() => _locationName = name);
     } catch (e) {
-      _snack('Could not read your location: $e');
+      _snack(LoadOutcome.failed(classifyError(e)).message);
     } finally {
       if (mounted) setState(() => _locating = false);
     }
@@ -878,6 +926,25 @@ class _ProfileSetupFormState extends State<_ProfileSetupForm> {
     }
     if (_lat == null || _lon == null) {
       _snack('Tap "Use my location" so travellers nearby can find you.');
+      return;
+    }
+    // Field-by-field checks, in the order they appear on the card, so the
+    // message points at the thing the traveller has to change.
+    //
+    // Only "first name is non-empty" was checked before. The last name was
+    // trimmed and never looked at, so it could be saved blank; the phone
+    // number reached the database with no check on either side, because the
+    // route never called validate_phone either.
+    final nameError =
+        validateName(_firstName.text, label: 'First name') ??
+            validateName(_lastName.text, label: 'Last name');
+    if (nameError != null) {
+      _snack(nameError);
+      return;
+    }
+    final phoneError = validatePhoneDigits(_phone.text);
+    if (phoneError != null) {
+      _snack(phoneError);
       return;
     }
     setState(() => _saving = true);
@@ -961,7 +1028,7 @@ class _ProfileSetupFormState extends State<_ProfileSetupForm> {
         _snack(detail);
       }
     } catch (e) {
-      _snack('Network error: $e');
+      _snack(LoadOutcome.failed(classifyError(e)).message);
     } finally {
       if (mounted) setState(() => _saving = false);
     }
@@ -1009,7 +1076,7 @@ class _ProfileSetupFormState extends State<_ProfileSetupForm> {
         _snack(detail);
       }
     } catch (e) {
-      _snack('Upload error: $e');
+      _snack(LoadOutcome.failed(classifyError(e)).message);
     } finally {
       if (mounted) setState(() => _uploadingMain = false);
     }
@@ -1270,6 +1337,13 @@ class _ProfileSetupFormState extends State<_ProfileSetupForm> {
                   _label('First name'),
                   TextField(
                       controller: _firstName,
+                      inputFormatters: [nameCharacters],
+                      maxLength: FieldLimits.name,
+                      buildCounter: (context,
+                              {required currentLength,
+                              required isFocused,
+                              required maxLength}) =>
+                          null,
                       style: GoYoType.body,
                       decoration: _dec('Required')),
                 ],
@@ -1283,6 +1357,13 @@ class _ProfileSetupFormState extends State<_ProfileSetupForm> {
                   _label('Last name'),
                   TextField(
                       controller: _lastName,
+                      inputFormatters: [nameCharacters],
+                      maxLength: FieldLimits.name,
+                      buildCounter: (context,
+                              {required currentLength,
+                              required isFocused,
+                              required maxLength}) =>
+                          null,
                       style: GoYoType.body,
                       decoration: _dec('Optional')),
                 ],
@@ -1327,6 +1408,18 @@ class _ProfileSetupFormState extends State<_ProfileSetupForm> {
               child: TextField(
                 controller: _phone,
                 keyboardType: TextInputType.phone,
+                // TextInputType.phone is a hint about which keys to show, not
+                // a restriction: it offers * # + - , ; of its own accord, and
+                // a paste skips the keyboard entirely. This field had only the
+                // hint, so "12345678901234567890" and lines of punctuation
+                // were both accepted and stored.
+                inputFormatters: [digitsOnly],
+                maxLength: FieldLimits.phoneDigitsMax,
+                buildCounter: (context,
+                        {required currentLength,
+                        required isFocused,
+                        required maxLength}) =>
+                    null,
                 style: GoYoType.body,
                 decoration: _dec('Optional'),
               ),
@@ -1543,6 +1636,12 @@ class _ProfileSetupFormState extends State<_ProfileSetupForm> {
         _label('Job Title'),
         TextField(
           controller: _jobTitle,
+          maxLength: FieldLimits.shortText,
+          buildCounter: (context,
+                  {required currentLength,
+                  required isFocused,
+                  required maxLength}) =>
+              null,
           style: GoYoType.body,
           decoration: _dec('e.g. Engineer'),
         ),
@@ -1553,6 +1652,12 @@ class _ProfileSetupFormState extends State<_ProfileSetupForm> {
         _label('Company / Work'),
         TextField(
           controller: _work,
+          maxLength: FieldLimits.shortText,
+          buildCounter: (context,
+                  {required currentLength,
+                  required isFocused,
+                  required maxLength}) =>
+              null,
           style: GoYoType.body,
           decoration: _dec('e.g. Google'),
         ),
@@ -1852,6 +1957,9 @@ class _DiscoverViewState extends State<_DiscoverView> {
   int _fling = 0; // -1 flying left, 1 flying right
   String _flingAction = ''; // pass | like | star (drives the stamp)
   bool _resolving = false;
+  /// Undo is a network round trip; a second tap during it used to pop a
+  /// second profile off the history that nobody had asked to restore.
+  bool _undoing = false;
 
   /// Profiles passed this session, newest last — fuels the Undo button.
   final List<Map<String, dynamic>> _passedHistory = [];
@@ -1955,6 +2063,7 @@ class _DiscoverViewState extends State<_DiscoverView> {
     });
 
     Map<String, dynamic>? swipeResult;
+    var recorded = false;
     try {
       final res = await http.post(
         Uri.parse('${ApiConfig.baseUrl}/api/connect/swipe'),
@@ -1968,9 +2077,28 @@ class _DiscoverViewState extends State<_DiscoverView> {
         }),
       );
       if (res.statusCode == 200) {
+        recorded = true;
         swipeResult = Map<String, dynamic>.from(jsonDecode(res.body));
       }
-    } catch (_) {}
+    } catch (_) {
+      // Swallowed, and the deck advanced anyway -- so offline a traveller
+      // could swipe through every profile they had and none of it was
+      // recorded, with nothing said. The card now stays put instead.
+    }
+
+    if (!recorded) {
+      if (!mounted) return;
+      setState(() {
+        _drag = Offset.zero;
+        _fling = 0;
+        _flingAction = '';
+      });
+      _resolving = false;
+      ScaffoldMessenger.of(context).showSnackBar(const SnackBar(
+        content: Text("Couldn't save that — check your connection."),
+      ));
+      return;
+    }
 
     await Future.delayed(const Duration(milliseconds: 230));
     if (!mounted) return;
@@ -1997,7 +2125,14 @@ class _DiscoverViewState extends State<_DiscoverView> {
           content: Text('Nothing to undo — you haven\'t passed anyone yet.')));
       return;
     }
-    final last = _passedHistory.removeLast();
+    // Peeked, not popped. Removing before the request meant a non-200 -- which
+    // had no `else` at all -- left the profile neither restored to the deck nor
+    // in the undo history: the traveller tapped Undo, nothing came back, and it
+    // could never be recovered. It only leaves the history once the server has
+    // actually undone it.
+    if (_undoing) return;
+    final last = _passedHistory.last;
+    setState(() => _undoing = true);
     try {
       final res = await http.post(
         Uri.parse('${ApiConfig.baseUrl}/api/connect/swipe/undo'),
@@ -2010,18 +2145,24 @@ class _DiscoverViewState extends State<_DiscoverView> {
       if (!mounted) return;
       if (res.statusCode == 200) {
         setState(() {
+          _passedHistory.removeLast();
           _profiles.insert(_index.clamp(0, _profiles.length), last);
           _drag = Offset.zero;
         });
         ScaffoldMessenger.of(context).showSnackBar(SnackBar(
             content:
                 Text('${last['first_name'] ?? 'Profile'} is back in your deck.')));
+      } else {
+        ScaffoldMessenger.of(context).showSnackBar(const SnackBar(
+            content: Text("Couldn't undo that — try again in a moment.")));
       }
-    } catch (e) {
+    } catch (_) {
       if (mounted) {
-        ScaffoldMessenger.of(context)
-            .showSnackBar(SnackBar(content: Text('Undo failed: $e')));
+        ScaffoldMessenger.of(context).showSnackBar(const SnackBar(
+            content: Text("Couldn't undo that — check your connection.")));
       }
+    } finally {
+      if (mounted) setState(() => _undoing = false);
     }
   }
 
@@ -2137,7 +2278,7 @@ class _DiscoverViewState extends State<_DiscoverView> {
                                 setSheet(() => sending = false);
                                 ScaffoldMessenger.of(ctx).showSnackBar(
                                     SnackBar(
-                                        content: Text('Send failed: $e')));
+                                        content: Text(LoadOutcome.failed(classifyError(e)).message)));
                               }
                             }
                           },
@@ -2381,22 +2522,13 @@ class _DiscoverViewState extends State<_DiscoverView> {
   Future<void> _openNearby() async {
     double lat, lon;
     try {
-      if (!await Geolocator.isLocationServiceEnabled()) {
-        _showSnack('Turn on location services to find people near you');
+      final located = await getLocation();
+      if (!located.ok) {
+        _showSnack(located.message);
         return;
       }
-      var perm = await Geolocator.checkPermission();
-      if (perm == LocationPermission.denied) {
-        perm = await Geolocator.requestPermission();
-      }
-      if (perm == LocationPermission.denied ||
-          perm == LocationPermission.deniedForever) {
-        _showSnack('Location permission is needed to find nearby travellers');
-        return;
-      }
-      final pos = await Geolocator.getCurrentPosition();
-      lat = pos.latitude;
-      lon = pos.longitude;
+      lat = located.position!.latitude;
+      lon = located.position!.longitude;
     } catch (_) {
       _showSnack('Could not get your location');
       return;
@@ -2686,20 +2818,12 @@ class _DiscoverViewState extends State<_DiscoverView> {
 
           Future<void> useLiveLocation() async {
             try {
-              if (!await Geolocator.isLocationServiceEnabled()) {
-                _showSnack('Turn on location services first');
+              final located = await getLocation();
+              if (!located.ok) {
+                _showSnack(located.message);
                 return;
               }
-              var perm = await Geolocator.checkPermission();
-              if (perm == LocationPermission.denied) {
-                perm = await Geolocator.requestPermission();
-              }
-              if (perm == LocationPermission.denied ||
-                  perm == LocationPermission.deniedForever) {
-                _showSnack('Location permission is needed for this');
-                return;
-              }
-              final pos = await Geolocator.getCurrentPosition();
+              final pos = located.position!;
               setSheet(() {
                 fromLat = pos.latitude;
                 fromLon = pos.longitude;
@@ -3178,7 +3302,10 @@ class _DiscoverViewState extends State<_DiscoverView> {
                       tooltip: 'Priority star'),
                   _glassAction(Icons.favorite_rounded,
                       const Color(0xFFFF4E5B), () => _resolve('like'),
-                      big: true, tooltip: 'Connect',
+                      // Not just 'Connect': a screen reader already says that
+                      // for the tab and the page title, so three different
+                      // things answered to the same word.
+                      big: true, tooltip: 'Connect with this traveller',
                       highlight: likeIntensity),
                   _glassAction(Icons.send_rounded, const Color(0xFF7EC8F8),
                       _showIntroSheet,
@@ -3766,14 +3893,23 @@ class _ChatsViewState extends State<_ChatsView> {
                 .map((e) => Map<String, dynamic>.from(e))
                 .toList()
             : _likedYou;
+        // ConnectCrypto.decrypt above is awaited per message, so the earlier
+        // `mounted` check is stale by the time we get here.
+        if (!mounted) return;
         setState(() {
           _matches = matchList;
           _intros = intros;
           _likedYou = likedYou;
-          _loading = false;
         });
       }
     } catch (_) {
+      // Nothing to add here; the finally clears the spinner either way.
+    } finally {
+      // Only the 200 branch and the catch used to clear this, so a 401 from an
+      // expired session, a 404 or a 500 left _loading true and the Chats tab
+      // showed a CircularProgressIndicator that never stopped. The chat screen
+      // had this same bug fixed, with a comment naming it; this copy was
+      // missed.
       if (mounted) setState(() => _loading = false);
     }
   }
@@ -4946,7 +5082,8 @@ class _ChatScreenState extends State<_ChatScreen> {
     } catch (e) {
       if (mounted) {
         ScaffoldMessenger.of(context)
-            .showSnackBar(SnackBar(content: Text('Edit failed: $e')));
+            .showSnackBar(SnackBar(
+                content: Text(LoadOutcome.failed(classifyError(e)).message)));
       }
     }
   }
@@ -4996,7 +5133,8 @@ class _ChatScreenState extends State<_ChatScreen> {
     } catch (e) {
       if (mounted) {
         ScaffoldMessenger.of(context)
-            .showSnackBar(SnackBar(content: Text('Delete failed: $e')));
+            .showSnackBar(SnackBar(
+                content: Text(LoadOutcome.failed(classifyError(e)).message)));
       }
     }
   }
@@ -5168,7 +5306,7 @@ class _ChatScreenState extends State<_ChatScreen> {
     } catch (e) {
       if (mounted) {
         ScaffoldMessenger.of(context)
-            .showSnackBar(SnackBar(content: Text('Send failed: $e')));
+            .showSnackBar(SnackBar(content: Text(LoadOutcome.failed(classifyError(e)).message)));
       }
     } finally {
       if (mounted) setState(() => _sending = false);
@@ -5390,7 +5528,7 @@ class _ChatScreenState extends State<_ChatScreen> {
     } catch (e) {
       if (mounted) {
         ScaffoldMessenger.of(context)
-            .showSnackBar(SnackBar(content: Text('Send failed: $e')));
+            .showSnackBar(SnackBar(content: Text(LoadOutcome.failed(classifyError(e)).message)));
       }
     } finally {
       if (mounted) setState(() => _sending = false);
@@ -5534,6 +5672,22 @@ class _ChatScreenState extends State<_ChatScreen> {
                       style: GoYoType.body,
                       minLines: 1,
                       maxLines: 4,
+                      // The server caps a message at 2000 characters, and this
+                      // had no cap at all -- so a pasted 100k-character blob
+                      // was accepted, run through message_filter's O(tokens x
+                      // 23) scan on the UI thread, and posted to be rejected.
+                      // counterText is blanked so the counter only appears as
+                      // the limit approaches rather than sitting under every
+                      // message.
+                      maxLength: 2000,
+                      buildCounter: (context,
+                              {required currentLength,
+                              required isFocused,
+                              required maxLength}) =>
+                          currentLength > 1800
+                              ? Text('$currentLength / $maxLength',
+                                  style: GoYoType.caption)
+                              : null,
                       decoration: InputDecoration(
                         hintText: 'Message…',
                         hintStyle:

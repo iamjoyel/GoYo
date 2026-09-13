@@ -24,8 +24,11 @@ Overpass endpoint list is intentionally duplicated from main.py rather than
 imported: this module may not import main.py (itinerary/ must stay
 importable, and therefore testable, without booting FastAPI/SQLAlchemy), so
 the only way to reuse "the same list of fallback mirrors" is to redeclare
-it here. Keep it in sync with main.py's OVERPASS_URLS by hand if that list
-changes.
+it here.
+
+It used to be kept in sync by hand with a second copy in main.py, which the
+offline road-graph endpoint used. That endpoint went with the offline-area
+downloader, so this is now the only Overpass list in the codebase.
 """
 
 from __future__ import annotations
@@ -35,10 +38,7 @@ import time
 import urllib.parse
 import urllib.request
 
-# Public Overpass instances are fair-use and sometimes 504; try a few in
-# turn, same politeness pattern main.py's road-graph lookup uses (see
-# OVERPASS_URLS near line 3097 in main.py). Duplicated here on purpose --
-# see the module docstring above for why.
+# Public Overpass instances are fair-use and sometimes 504; try a few in turn.
 OVERPASS_URLS = [
     "https://overpass-api.de/api/interpreter",
     "https://overpass.kumi.systems/api/interpreter",

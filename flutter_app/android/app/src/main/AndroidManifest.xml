@@ -1,4 +1,12 @@
 <manifest xmlns:android="http://schemas.android.com/apk/res/android">
+    <!-- Declared explicitly, not inherited.
+         This manifest never declared INTERNET; only the debug and profile
+         overlays did, and release builds got it transitively from a plugin.
+         The entire app's network access therefore rested on a dependency
+         nobody intends as its source, and removing the wrong package would
+         have shipped a build with no connectivity at all. -->
+    <uses-permission android:name="android.permission.INTERNET" />
+    <uses-permission android:name="android.permission.ACCESS_NETWORK_STATE" />
     <!-- Location: nearby-spot proximity alerts (vibrate near an itinerary spot) -->
     <uses-permission android:name="android.permission.ACCESS_COARSE_LOCATION" />
     <uses-permission android:name="android.permission.ACCESS_FINE_LOCATION" />
