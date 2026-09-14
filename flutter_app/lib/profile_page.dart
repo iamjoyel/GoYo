@@ -13,6 +13,7 @@ import 'refer_friend_page.dart';
 import 'help_page.dart';
 import 'legal_pages.dart';
 import 'widgets/action_popover.dart';
+import 'dev/soft_gallery_page.dart';
 
 class ProfilePage extends StatefulWidget {
   final VoidCallback onLogout;
@@ -529,6 +530,17 @@ class _ProfilePageState extends State<ProfilePage> {
                     MaterialPageRoute(builder: (_) => HelpPage()),
                   ),
                 ),
+                // Review builds only; compiled out of every Play build.
+                if (kSoftGallery)
+                  _menuItem(
+                    Icons.palette_rounded,
+                    'Design gallery',
+                    'Soft depth components and states',
+                    () => Navigator.push(
+                      context,
+                      MaterialPageRoute(builder: (_) => SoftGalleryPage()),
+                    ),
+                  ),
               ]),
               const SizedBox(height: 20),
 
