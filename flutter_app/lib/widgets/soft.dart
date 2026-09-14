@@ -254,8 +254,13 @@ class SoftSurface extends StatelessWidget {
           fill = color!;
         } else if (floating) {
           fill = GoYo.floatSurface;
-        } else {
+        } else if (insetT > 0) {
           fill = Color.lerp(base, GoYo.surfaceInset, insetT)!;
+        } else {
+          // Dark mode's lighter face, scaled by depth so a press darkens the
+          // surface back toward the ground as it sinks.
+          final lift = GoYo.raisedLift;
+          fill = Color.alphaBlend(lift.withValues(alpha: lift.a * raisedT), base);
         }
 
         final List<BoxShadow> shadows;

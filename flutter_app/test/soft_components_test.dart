@@ -88,15 +88,19 @@ void main() {
           .firstWhere((d) => d.color != null)
           .color!;
 
+      // A raised face is the ground, lifted by raisedLift (nothing in light
+      // mode, a lighter face in dark).
+      Color raisedFace() => Color.alphaBlend(GoYo.raisedLift, GoYo.ground);
+
       const surface = SizedBox(width: 80, height: 40, child: SoftSurface());
       await tester.pumpWidget(host(surface));
-      expect(fill(), GoYo.ground);
+      expect(fill(), raisedFace());
       final light = fill();
 
       await tester.pumpWidget(host(surface, dark: true));
       await tester.pumpAndSettle();
       expect(fill(), isNot(light));
-      expect(fill(), GoYo.ground);
+      expect(fill(), raisedFace());
     });
 
     testWidgets('inside a sheet, a raised card is made of the sheet',
@@ -116,7 +120,7 @@ void main() {
           .whereType<BoxDecoration>()
           .firstWhere((d) => d.color != null)
           .color;
-      expect(colour, GoYo.floatSurface);
+      expect(colour, Color.alphaBlend(GoYo.raisedLift, GoYo.floatSurface));
     });
   });
 

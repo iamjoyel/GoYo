@@ -317,14 +317,29 @@ class GoYo {
 
   /// The lit edge, top left.
   static Color get depthLight => dark
-      ? Colors.white.withValues(alpha: 0.055)
+      ? Colors.white.withValues(alpha: 0.07)
       : Colors.white.withValues(alpha: 0.85);
 
   /// The shaded edge, bottom right. Warm in light mode — a neutral grey
   /// shadow on a cream page reads as dirt rather than depth.
+  ///
+  /// Tuned on the rendered gallery: at 0.45 a raised card in light mode was
+  /// hard to tell from a flat one at arm's length.
   static Color get depthShade => dark
-      ? Colors.black.withValues(alpha: 0.6)
-      : const Color(0xFFA89F92).withValues(alpha: 0.45);
+      ? Colors.black.withValues(alpha: 0.7)
+      : const Color(0xFFA89F92).withValues(alpha: 0.55);
+
+  /// How much lighter a raised surface is than what it rises from.
+  ///
+  /// Nothing in light mode, where the highlight and shade do the work. Dark
+  /// mode cannot work that way: the ground is already near black, so a shadow
+  /// has almost nothing to darken, and in the first rendered gallery a raised
+  /// card and a flat one were the same dark rectangle. Dark themes show
+  /// height with a lighter face — the surface nearer the light — and this is
+  /// that face, composited over whatever the surface rises from.
+  static Color get raisedLift => dark
+      ? Colors.white.withValues(alpha: 0.045)
+      : Colors.transparent;
 
   /// The edge of a control whose boundary IS the affordance: a field, a
   /// track, a segmented control. Neumorphic shadows alone sit far below the

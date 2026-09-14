@@ -28,6 +28,9 @@ void main() {
         'ground': GoYo.ground,
         'surfaceInset': GoYo.surfaceInset,
         'floatSurface': GoYo.floatSurface,
+        // A raised face is lifted in dark mode, so it is a ground of its own.
+        'raised on ground': over(GoYo.raisedLift, GoYo.ground),
+        'raised on a sheet': over(GoYo.raisedLift, GoYo.floatSurface),
       };
       final text = <String, Color>{
         'ink': GoYo.ink,
