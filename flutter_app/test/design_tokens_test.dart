@@ -138,6 +138,12 @@ void main() {
     'action_popover.dart',
     'coming_soon_page.dart',
     'placeholder_page.dart',
+    'profile_page.dart',
+    'celebration_overlay.dart',
+    'refer_friend_page.dart',
+    'help_page.dart',
+    'legal_pages.dart',
+    'travel_preferences_page.dart',
   };
 
   test('a soft page takes its depth and icon sizes from the system', () {

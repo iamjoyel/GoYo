@@ -1,5 +1,6 @@
 import 'package:flutter/material.dart';
 import 'app_theme.dart';
+import 'widgets/soft.dart';
 
 /// Which legal document to render.
 enum LegalDoc { terms, privacy }
@@ -97,7 +98,7 @@ class LegalDocumentPage extends StatelessWidget {
     final content = doc == LegalDoc.terms ? _termsContent : _privacyContent;
 
     return Scaffold(
-      backgroundColor: GoYo.bg,
+      backgroundColor: GoYo.ground,
       body: SafeArea(
         child: Column(
           crossAxisAlignment: CrossAxisAlignment.start,
@@ -105,31 +106,7 @@ class LegalDocumentPage extends StatelessWidget {
             // Header
             Padding(
               padding: const EdgeInsets.fromLTRB(20, 16, 20, 12),
-              child: Row(
-                children: [
-                  GestureDetector(
-                    onTap: () => Navigator.pop(context),
-                    child: Container(
-                      width: 42,
-                      height: 42,
-                      decoration: BoxDecoration(
-                        color: GoYo.card,
-                        borderRadius: BorderRadius.circular(GoYoRadius.control),
-                        border: Border.all(color: GoYo.line),
-                      ),
-                      child: Icon(Icons.arrow_back_rounded,
-                          color: GoYo.ink, size: 20),
-                    ),
-                  ),
-                  const SizedBox(width: 14),
-                  Expanded(
-                    child: Text(
-                      content.title,
-                      style: GoYoType.title,
-                    ),
-                  ),
-                ],
-              ),
+              child: SoftPageHeader(title: content.title),
             ),
             // Body
             Expanded(
@@ -137,39 +114,28 @@ class LegalDocumentPage extends StatelessWidget {
                 padding: const EdgeInsets.fromLTRB(20, 4, 20, 40),
                 children: [
                   // Effective-date pill
-                  Container(
-                    padding: const EdgeInsets.symmetric(
-                        horizontal: 12, vertical: 7),
-                    decoration: BoxDecoration(
-                      color: GoYo.verdigris.withValues(alpha: 0.13),
-                      borderRadius: BorderRadius.circular(GoYoRadius.chip),
-                    ),
-                    child: Text(
-                      "Effective $_kEffectiveDate  ·  Last updated $_kLastUpdated",
-                      style: TextStyle(
-                        fontSize: 11.5,
-                        fontWeight: FontWeight.w700,
-                        color: GoYo.accent,
-                      ),
+                  Align(
+                    alignment: Alignment.centerLeft,
+                    child: SoftPill(
+                      label:
+                          "Effective $_kEffectiveDate  ·  Last updated $_kLastUpdated",
+                      tone: SoftTone.accent,
                     ),
                   ),
                   const SizedBox(height: 14),
                   Text(
                     content.subtitle,
-                    style: TextStyle(
-                      fontSize: 13.5,
-                      height: 1.55,
-                      color: GoYo.textMuted,
-                    ),
+                    style: GoYoType.subtle.copyWith(height: 1.55),
                   ),
                   const SizedBox(height: 8),
                   ...content.blocks.map(_renderBlock),
                   const SizedBox(height: 24),
-                  Container(height: 1, color: GoYo.line),
+                  Container(
+                      height: 1, color: GoYo.lineStrong.withValues(alpha: 0.22)),
                   const SizedBox(height: 14),
                   Text(
                     "GoYo · Version 1.0.0",
-                    style: TextStyle(fontSize: 12, color: GoYo.textMuted),
+                    style: GoYoType.caption,
                   ),
                 ],
               ),
@@ -192,7 +158,7 @@ class LegalDocumentPage extends StatelessWidget {
               width: 4,
               height: 18,
               decoration: BoxDecoration(
-                color: GoYo.verdigris,
+                color: GoYo.accent,
                 borderRadius: BorderRadius.circular(2),
               ),
             ),
@@ -212,11 +178,7 @@ class LegalDocumentPage extends StatelessWidget {
         padding: const EdgeInsets.only(top: 14, bottom: 6),
         child: Text(
           b.text,
-          style: TextStyle(
-            fontSize: 14,
-            fontWeight: FontWeight.w800,
-            color: GoYo.ink,
-          ),
+          style: GoYoType.strong,
         ),
       );
     }
@@ -225,8 +187,8 @@ class LegalDocumentPage extends StatelessWidget {
         padding: const EdgeInsets.only(bottom: 10),
         child: Text(
           b.text,
-          style: TextStyle(
-            fontSize: 13.5,
+          // Body size for body text: a legal document is read, not scanned.
+          style: GoYoType.body.copyWith(
             height: 1.6,
             color: GoYo.ink.withValues(alpha: 0.86),
           ),
@@ -256,8 +218,7 @@ class LegalDocumentPage extends StatelessWidget {
                         Expanded(
                           child: Text(
                             item,
-                            style: TextStyle(
-                              fontSize: 13.5,
+                            style: GoYoType.body.copyWith(
                               height: 1.55,
                               color: GoYo.ink.withValues(alpha: 0.86),
                             ),

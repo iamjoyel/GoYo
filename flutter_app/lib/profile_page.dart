@@ -1,4 +1,3 @@
-import 'dart:ui' show ImageFilter;
 import 'package:flutter/material.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 import 'package:image_picker/image_picker.dart';
@@ -14,6 +13,7 @@ import 'help_page.dart';
 import 'legal_pages.dart';
 import 'widgets/action_popover.dart';
 import 'dev/soft_gallery_page.dart';
+import 'widgets/soft.dart';
 
 class ProfilePage extends StatefulWidget {
   final VoidCallback onLogout;
@@ -259,7 +259,7 @@ class _ProfilePageState extends State<ProfilePage> {
   @override
   Widget build(BuildContext context) {
     return Container(
-      color: GoYo.bg,
+      color: GoYo.ground,
       child: SafeArea(
         bottom: false,
         child: RefreshIndicator(
@@ -267,7 +267,8 @@ class _ProfilePageState extends State<ProfilePage> {
           onRefresh: _loadUserData,
           child: ListView(
             physics: const AlwaysScrollableScrollPhysics(),
-            padding: const EdgeInsets.fromLTRB(20, 16, 20, 120),
+            padding: const EdgeInsets.fromLTRB(
+                GoYoSpace.xl, GoYoSpace.lg, GoYoSpace.xl, 120),
             children: [
               Row(
                 mainAxisAlignment: MainAxisAlignment.spaceBetween,
@@ -280,26 +281,15 @@ class _ProfilePageState extends State<ProfilePage> {
                   const _ThemeToggleButton(),
                 ],
               ),
-              const SizedBox(height: 18),
+              const SizedBox(height: GoYoSpace.lg),
 
-              // ── Profile hero card: liquid glass ──
-              // A frosted, translucent panel (matching the nav bar's glass
-              // language) holding the identity, XP progress and shortcuts.
-              ClipRRect(
-                borderRadius: BorderRadius.circular(GoYoRadius.sheet),
-                child: BackdropFilter(
-                  filter: ImageFilter.blur(sigmaX: 18, sigmaY: 18),
-                  child: Container(
+              // ── Profile hero card ──
+              // A raised panel holding the identity, XP progress and
+              // shortcuts. It was frosted glass over the page, which blurred
+              // nothing: there is no imagery behind it, only the ground.
+              SoftSurface(
+                    radius: GoYoRadius.sheet,
                     padding: const EdgeInsets.fromLTRB(20, 24, 20, 20),
-                    decoration: BoxDecoration(
-                      color: GoYo.card.withValues(alpha: 0.55),
-                      borderRadius: BorderRadius.circular(GoYoRadius.sheet),
-                      border: Border.all(
-                        color: Colors.white.withValues(alpha: GoYo.dark ? 0.14 : 0.75),
-                        width: 1.2,
-                      ),
-                      boxShadow: GoYo.glassShadow,
-                    ),
                     child: Column(
                       children: [
                         Stack(
@@ -308,11 +298,12 @@ class _ProfilePageState extends State<ProfilePage> {
                               padding: const EdgeInsets.all(3),
                               decoration: BoxDecoration(
                                 shape: BoxShape.circle,
-                                border: Border.all(color: GoYo.verdigris, width: 2.5),
+                                border: Border.all(color: GoYo.accent, width: 2.5),
                               ),
                               child: CircleAvatar(
                                 radius: 44,
-                                backgroundColor: const Color(0xFF25355F),
+                                // Was an off-palette navy (#25355F).
+                                backgroundColor: GoYo.surfaceInset,
                                 // Through mediaUrl, never raw. Stored paths
                                 // are mixed-format: an in-app upload is
                                 // relative ("/uploads/x.jpg") and a social
@@ -336,40 +327,32 @@ class _ProfilePageState extends State<ProfilePage> {
                                         }
                                       },
                                 child: _isUploading
-                                    ? const CircularProgressIndicator(
-                                        color: GoYo.verdigris, strokeWidth: 2.5)
+                                    ? CircularProgressIndicator(
+                                        color: GoYo.accent, strokeWidth: 2.5)
                                     : (_profileImageUrl.isEmpty
                                         ? Text(
                                             _userInitial,
-                                            style: const TextStyle(
+                                            style: TextStyle(
                                               fontSize: 34,
                                               fontWeight: FontWeight.w800,
-                                              color: GoYo.verdigris,
+                                              color: GoYo.accent,
                                             ),
                                           )
                                         : null),
                               ),
                             ),
                             Positioned(
-                              bottom: 2,
-                              right: 2,
-                              child: GestureDetector(
+                              bottom: 0,
+                              right: 0,
+                              // The photo menu anchors to this key.
+                              child: SoftIconButton(
                                 key: _photoKey,
-                                onTap: _showPhotoSheet,
-                                child: Container(
-                                  padding: const EdgeInsets.all(7),
-                                  decoration: BoxDecoration(
-                                    color: GoYo.verdigris,
-                                    shape: BoxShape.circle,
-                                    border:
-                                        Border.all(color: GoYo.card, width: 2),
-                                  ),
-                                  child: Icon(
-                                    Icons.photo_camera_rounded,
-                                    size: 14,
-                                    color: GoYo.abyss,
-                                  ),
-                                ),
+                                icon: Icons.photo_camera_rounded,
+                                tooltip: 'Change profile photo',
+                                filled: true,
+                                circle: true,
+                                size: 36,
+                                onPressed: _showPhotoSheet,
                               ),
                             ),
                           ],
@@ -386,9 +369,30 @@ class _ProfilePageState extends State<ProfilePage> {
                             style: GoYoType.subtle,
                           ),
                         ],
-                        const SizedBox(height: 18),
-                        // ── Explorer progress: green XP bar ──
-                        Column(
+                        const SizedBox(height: GoYoSpace.lg),
+                        // ── Explorer progress: level medallion + XP bar ──
+                        // Brass marks the level — the palette's colour for
+                        // something earned; the bar is progress, in accent.
+                        Row(
+                          children: [
+                            SizedBox(
+                              width: 48,
+                              height: 48,
+                              child: SoftSurface(
+                                color: GoYo.brass,
+                                radius: GoYoRadius.pill,
+                                child: Center(
+                                  child: Text(
+                                    _progressLoaded ? '$_level' : '—',
+                                    style: GoYoType.heading
+                                        .copyWith(color: GoYo.onBrass),
+                                  ),
+                                ),
+                              ),
+                            ),
+                            const SizedBox(width: GoYoSpace.md),
+                            Expanded(
+                        child: Column(
                           crossAxisAlignment: CrossAxisAlignment.start,
                           children: [
                             Row(
@@ -402,41 +406,29 @@ class _ProfilePageState extends State<ProfilePage> {
                                 ),
                                 Text(
                                   _progressLoaded ? '$_totalXp XP' : '—',
-                                  style: GoYoType.strongSmall.copyWith(color: GoYo.success),
+                                  style: GoYoType.strongSmall.copyWith(color: GoYo.brassInk),
                                 ),
                               ],
                             ),
-                            const SizedBox(height: 8),
-                            ClipRRect(
-                              borderRadius: BorderRadius.circular(GoYoRadius.chip),
-                              child: TweenAnimationBuilder<double>(
-                                tween: Tween(begin: 0, end: _levelProgress),
-                                duration: const Duration(milliseconds: 700),
-                                curve: Curves.easeOutCubic,
-                                builder: (_, value, _) => LinearProgressIndicator(
-                                  value: value,
-                                  minHeight: 10,
-                                  backgroundColor:
-                                      GoYo.line.withValues(alpha: 0.45),
-                                  valueColor: AlwaysStoppedAnimation<Color>(
-                                      GoYo.success),
-                                ),
-                              ),
+                            const SizedBox(height: GoYoSpace.sm),
+                            SoftProgressBar(
+                              value: _levelProgress,
+                              semanticLabel: 'Progress to level ${_level + 1}',
                             ),
                             const SizedBox(height: 6),
                             Text(
                               _progressLoaded
                                   ? '$_xpIntoLevel / $_xpForNext XP to level ${_level + 1} · $_completedCount spot${_completedCount == 1 ? '' : 's'} completed'
                                   : 'Loading your progress…',
-                              style: TextStyle(
-                                fontSize: 11.5,
-                                fontWeight: FontWeight.w600,
-                                color: GoYo.textMuted,
-                              ),
+                              style: GoYoType.caption
+                                  .copyWith(fontWeight: FontWeight.w600),
                             ),
                           ],
                         ),
-                        const SizedBox(height: 16),
+                            ),
+                          ],
+                        ),
+                        const SizedBox(height: GoYoSpace.lg),
                         // ── Shortcuts: saved spots + itinerary creation ──
                         Row(
                           children: [
@@ -448,7 +440,7 @@ class _ProfilePageState extends State<ProfilePage> {
                                 widget.onOpenSaved,
                               ),
                             ),
-                            const SizedBox(width: 10),
+                            const SizedBox(width: GoYoSpace.sm),
                             Expanded(
                               child: _glassAction(
                                 Icons.route_rounded,
@@ -461,14 +453,12 @@ class _ProfilePageState extends State<ProfilePage> {
                         ),
                       ],
                     ),
-                  ),
-                ),
               ),
-              const SizedBox(height: 24),
+              const SizedBox(height: GoYoSpace.xxl),
 
               // ── Account ──
               _sectionLabel('Account'),
-              const SizedBox(height: 10),
+              const SizedBox(height: GoYoSpace.md),
               _menuCard([
                 _menuItem(
                   Icons.settings_rounded,
@@ -564,28 +554,18 @@ class _ProfilePageState extends State<ProfilePage> {
               const SizedBox(height: 24),
 
               // ── Log out ──
-              GestureDetector(
+              // The confirmation popover anchors to this key.
+              SoftGroup(
                 key: _logoutKey,
-                onTap: () => _showLogoutSheet(context),
-                child: Container(
-                  padding: const EdgeInsets.symmetric(vertical: 15),
-                  decoration: BoxDecoration(
-                    color: GoYo.dangerTint,
-                    borderRadius: BorderRadius.circular(GoYoRadius.control),
+                children: [
+                  SoftListRow(
+                    icon: Icons.logout_rounded,
+                    title: 'Log out',
+                    destructive: true,
+                    chevron: false,
+                    onTap: () => _showLogoutSheet(context),
                   ),
-                  child: Row(
-                    mainAxisAlignment: MainAxisAlignment.center,
-                    children: [
-                      Icon(Icons.logout_rounded,
-                          size: 19, color: GoYo.danger),
-                      SizedBox(width: 8),
-                      Text(
-                        'Log out',
-                        style: GoYoType.strong.copyWith(color: GoYo.danger),
-                      ),
-                    ],
-                  ),
-                ),
+                ],
               ),
               const SizedBox(height: 16),
               Center(
@@ -601,27 +581,22 @@ class _ProfilePageState extends State<ProfilePage> {
     );
   }
 
-  /// A translucent glass tile used for the hero shortcuts (saved spots,
-  /// itinerary creation).
+  /// A raised shortcut tile inside the hero (saved spots, itinerary creation).
   Widget _glassAction(
       IconData icon, String title, String subtitle, VoidCallback? onTap) {
-    return GestureDetector(
+    return SoftPressable(
       onTap: onTap,
-      behavior: HitTestBehavior.opaque,
-      child: Container(
+      builder: (context, s) => SoftSurface(
+        radius: GoYoRadius.control,
+        pressed: s.pressed,
+        enabled: s.enabled,
+        ring: s.focused ? GoYo.accent : null,
+        ringWidth: 2,
         padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 12),
-        decoration: BoxDecoration(
-          color: GoYo.verdigris.withValues(alpha: GoYo.dark ? 0.12 : 0.16),
-          borderRadius: BorderRadius.circular(GoYoRadius.control),
-          border: Border.all(
-            color: GoYo.verdigris.withValues(alpha: 0.35),
-            width: 1,
-          ),
-        ),
         child: Row(
           children: [
-            Icon(icon, size: 19, color: GoYo.accent),
-            const SizedBox(width: 9),
+            Icon(icon, size: GoYoIconSize.regular, color: GoYo.accent),
+            const SizedBox(width: GoYoSpace.sm),
             Expanded(
               child: Column(
                 crossAxisAlignment: CrossAxisAlignment.start,
@@ -652,88 +627,17 @@ class _ProfilePageState extends State<ProfilePage> {
     );
   }
 
-  Widget _sectionLabel(String title) {
-    return Row(
-      children: [
-        Container(
-          width: 4,
-          height: 16,
-          decoration: BoxDecoration(
-            color: GoYo.verdigris,
-            borderRadius: BorderRadius.circular(2),
-          ),
-        ),
-        const SizedBox(width: 10),
-        Text(
-          title,
-          style: GoYoType.strong,
-        ),
-      ],
-    );
-  }
+  Widget _sectionLabel(String title) => SoftSectionHeader(title: title);
 
-  Widget _menuCard(List<Widget> children) {
-    final rows = <Widget>[];
-    for (var i = 0; i < children.length; i++) {
-      rows.add(children[i]);
-      if (i != children.length - 1) {
-        rows.add(Padding(
-          padding: const EdgeInsets.only(left: 62),
-          child: Container(height: 1, color: GoYo.line),
-        ));
-      }
-    }
-    return Container(
-      decoration: BoxDecoration(
-        color: GoYo.card,
-        borderRadius: BorderRadius.circular(GoYoRadius.card),
-        border: Border.all(color: GoYo.line),
-        boxShadow: GoYo.softShadow,
-      ),
-      child: Column(children: rows),
-    );
-  }
+  Widget _menuCard(List<Widget> children) => SoftGroup(children: children);
 
   Widget _menuItem(
       IconData icon, String title, String subtitle, VoidCallback onTap) {
-    return InkWell(
+    return SoftListRow(
+      icon: icon,
+      title: title,
+      subtitle: subtitle,
       onTap: onTap,
-      borderRadius: BorderRadius.circular(GoYoRadius.card),
-      child: Padding(
-        padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 12),
-        child: Row(
-          children: [
-            Container(
-              width: 38,
-              height: 38,
-              decoration: BoxDecoration(
-                color: GoYo.verdigris.withValues(alpha: 0.13),
-                borderRadius: BorderRadius.circular(GoYoRadius.chip),
-              ),
-              child: Icon(icon, size: 19, color: GoYo.accent),
-            ),
-            const SizedBox(width: 12),
-            Expanded(
-              child: Column(
-                crossAxisAlignment: CrossAxisAlignment.start,
-                children: [
-                  Text(
-                    title,
-                    style: GoYoType.strong,
-                  ),
-                  const SizedBox(height: 1),
-                  Text(
-                    subtitle,
-                    style: GoYoType.caption,
-                  ),
-                ],
-              ),
-            ),
-            Icon(Icons.chevron_right_rounded,
-                size: 20, color: GoYo.textMuted),
-          ],
-        ),
-      ),
     );
   }
 
@@ -790,27 +694,17 @@ class _ThemeToggleButton extends StatelessWidget {
     return ValueListenableBuilder<bool>(
       valueListenable: ThemeController.instance,
       builder: (context, dark, _) {
-        return Semantics(
-          label: dark ? 'Switch to light mode' : 'Switch to dark mode',
-          button: true,
-          child: GestureDetector(
-            onTap: () => ThemeController.instance.toggle(),
-            child: AnimatedContainer(
-              duration: GoYoMotion.settle,
+        return SoftPressable(
+          semanticLabel: dark ? 'Switch to light mode' : 'Switch to dark mode',
+          onTap: () => ThemeController.instance.toggle(),
+          builder: (context, s) => SizedBox(
               width: 44,
               height: 44,
-              decoration: BoxDecoration(
-                color: GoYo.card,
-                shape: BoxShape.circle,
-                border: Border.all(color: GoYo.line, width: 1.2),
-                boxShadow: [
-                  BoxShadow(
-                    color: (dark ? GoYo.verdigris : GoYo.brass)
-                        .withValues(alpha: 0.25),
-                    blurRadius: 12,
-                  ),
-                ],
-              ),
+              child: SoftSurface(
+                radius: GoYoRadius.pill,
+                pressed: s.pressed,
+                ring: s.focused ? GoYo.accent : null,
+                ringWidth: 2,
               child: AnimatedSwitcher(
                 duration: GoYoMotion.momentum,
                 switchInCurve: Curves.easeOutBack,
@@ -825,8 +719,10 @@ class _ThemeToggleButton extends StatelessWidget {
                 child: Icon(
                   dark ? Icons.dark_mode_rounded : Icons.light_mode_rounded,
                   key: ValueKey<bool>(dark),
-                  size: 22,
-                  color: dark ? GoYo.verdigris : GoYo.brass,
+                  size: GoYoIconSize.regular,
+                  // brassInk, not the metallic: a 20px glyph on the light
+                  // ground needs 3:1, and brass reaches 2.6.
+                  color: dark ? GoYo.accent : GoYo.brassInk,
                 ),
               ),
             ),
