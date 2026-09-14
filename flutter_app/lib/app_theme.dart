@@ -1,6 +1,7 @@
 import 'dart:ui' show PlatformDispatcher;
 
 import 'package:flutter/material.dart';
+import 'package:flutter/services.dart' show SystemUiOverlayStyle;
 import 'package:google_fonts/google_fonts.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 
@@ -594,6 +595,226 @@ ThemeData goYoPickerTheme(BuildContext context) {
       // than a fill, because these days are context, not the choice itself.
       secondaryContainer: GoYo.verdigris.withValues(alpha: 0.22),
       onSecondaryContainer: GoYo.ink,
+    ),
+  );
+}
+
+/// The app's one `ThemeData`, rebuilt by `main.dart` on every light/dark flip.
+///
+/// Until the soft-depth redesign there was no component theme at all, so every
+/// stock control drew Material's defaults unless its call site restyled it by
+/// hand. This fills that gap — and is deliberately NARROW, because a component
+/// theme reaches every call site at once, including the ones nobody meant to
+/// touch:
+///
+/// * No border and no fill in [InputDecorationTheme]. A theme's
+///   `enabledBorder`/`focusedBorder` beat a call site's plain `border:`, and a
+///   theme fill lands wherever a site left `filled` null — about 45 existing
+///   fields, several of them borderless text inside a decorated pill, would
+///   have grown a grey box and a focus outline. Soft fields get their look
+///   from `SoftField`, which states every variant itself.
+/// * No minimum size on buttons. The compact CTAs inside cards and the saved
+///   grid were laid out around Material's 40px, and 48 would overflow them.
+/// * No `width` or `behavior` on snackbars: a theme width silently discards
+///   the three call sites' own `margin`, and floating would move eighty
+///   snackbars that were laid out full-width.
+/// * Never `iconTheme`, `typography` or `fontFamily`. The frozen nav bar's
+///   icons and its Inter label inherit exactly those.
+///
+/// Every text style is merged INTO the Inter text theme rather than assigned:
+/// buttons, chips, dialogs and tooltips replace the inherited style with the
+/// theme's outright, and a bare [GoYoType] style carries no font family, so
+/// assigning one would quietly draw that control in Roboto.
+ThemeData buildGoYoTheme({
+  required bool dark,
+  required SystemUiOverlayStyle systemBars,
+}) {
+  final brightness = dark ? Brightness.dark : Brightness.light;
+  final seeded = ColorScheme.fromSeed(
+    seedColor: GoYo.verdigris,
+    brightness: brightness,
+  );
+  // The whole surface family, not just `surface`: M3 paints dialogs, sheets,
+  // menus and pickers with the `surfaceContainer*` steps, and a seeded scheme
+  // tints each of those teal — a cool panel next to a warm page. They float
+  // above the page, so they take the floating surface.
+  final float = GoYo.floatSurface;
+  final scheme = seeded.copyWith(
+    primary: GoYo.accent,
+    onPrimary: GoYo.onCta,
+    error: GoYo.danger,
+    onError: GoYo.onDanger,
+    surface: float,
+    onSurface: GoYo.ink,
+    onSurfaceVariant: GoYo.textMuted,
+    surfaceContainerLowest: float,
+    surfaceContainerLow: float,
+    surfaceContainer: float,
+    surfaceContainerHigh: float,
+    surfaceContainerHighest: float,
+    surfaceTint: Colors.transparent,
+    outline: GoYo.lineStrong,
+    outlineVariant: GoYo.line,
+    inverseSurface: GoYo.inverseSurface,
+    onInverseSurface: GoYo.onInverseSurface,
+  );
+
+  final base = ThemeData(
+    useMaterial3: true,
+    brightness: brightness,
+    colorScheme: scheme,
+  );
+  final text = GoogleFonts.interTextTheme(base.textTheme);
+  TextStyle label(TextStyle step) => text.labelLarge!.merge(step.inheritsColour);
+
+  final control = RoundedRectangleBorder(
+    borderRadius: BorderRadius.circular(GoYoRadius.control),
+  );
+
+  // Filled and elevated buttons are both used as the primary action (personal
+  // info uses Elevated, everything else Filled), so they share one recipe.
+  // Disabled keeps the app's existing "line" fill, so a disabled CTA looks as
+  // it did before.
+  final primaryStyle = ButtonStyle(
+    backgroundColor: WidgetStateProperty.resolveWith((s) =>
+        s.contains(WidgetState.disabled) ? GoYo.line : GoYo.ctaFill),
+    foregroundColor: WidgetStateProperty.resolveWith((s) =>
+        s.contains(WidgetState.disabled) ? GoYo.textMuted : GoYo.onCta),
+    overlayColor: WidgetStateProperty.resolveWith((s) =>
+        s.contains(WidgetState.pressed)
+            ? GoYo.onCta.withValues(alpha: 0.10)
+            : null),
+    elevation: const WidgetStatePropertyAll(0),
+    shape: WidgetStatePropertyAll(control),
+    textStyle: WidgetStatePropertyAll(label(GoYoType.strong)),
+  );
+
+  return base.copyWith(
+    textTheme: text,
+    scaffoldBackgroundColor: GoYo.bg,
+    // An AppBar overrides the system bar style with one it guesses from its
+    // own background, and the pickers are the only screens in the app that
+    // still use one. State it here so their guess cannot differ from the
+    // theme the rest of the app is drawn in.
+    appBarTheme: AppBarTheme(systemOverlayStyle: systemBars),
+    filledButtonTheme: FilledButtonThemeData(style: primaryStyle),
+    elevatedButtonTheme: ElevatedButtonThemeData(style: primaryStyle),
+    outlinedButtonTheme: OutlinedButtonThemeData(
+      style: ButtonStyle(
+        foregroundColor: WidgetStateProperty.resolveWith((s) =>
+            s.contains(WidgetState.disabled)
+                ? GoYo.textMuted.withValues(alpha: 0.6)
+                : GoYo.ink),
+        side: WidgetStateProperty.resolveWith((s) => BorderSide(
+              color: s.contains(WidgetState.disabled)
+                  ? GoYo.line
+                  : GoYo.lineStrong,
+            )),
+        shape: WidgetStatePropertyAll(control),
+        textStyle: WidgetStatePropertyAll(label(GoYoType.strong)),
+      ),
+    ),
+    // No fill: a text button is the quiet action beside a filled one.
+    textButtonTheme: TextButtonThemeData(
+      style: ButtonStyle(
+        foregroundColor: WidgetStateProperty.resolveWith((s) =>
+            s.contains(WidgetState.disabled)
+                ? GoYo.textMuted.withValues(alpha: 0.6)
+                : GoYo.accent),
+        shape: WidgetStatePropertyAll(control),
+        textStyle: WidgetStatePropertyAll(label(GoYoType.strongSmall)),
+      ),
+    ),
+    inputDecorationTheme: InputDecorationTheme(
+      // Colour only: a hint at a different size from the text that replaces
+      // it makes the field jump as the first letter is typed.
+      hintStyle: text.bodyLarge!.copyWith(color: GoYo.textMuted),
+      labelStyle: text.bodyLarge!.copyWith(color: GoYo.textMuted),
+      floatingLabelStyle: text.bodyLarge!.copyWith(color: GoYo.accent),
+      errorStyle: text.bodySmall!.copyWith(color: GoYo.danger),
+      prefixIconColor: GoYo.textMuted,
+      suffixIconColor: GoYo.textMuted,
+    ),
+    textSelectionTheme: TextSelectionThemeData(
+      cursorColor: GoYo.accent,
+      selectionColor: GoYo.accent.withValues(alpha: 0.28),
+      selectionHandleColor: GoYo.accent,
+    ),
+    snackBarTheme: SnackBarThemeData(
+      backgroundColor: GoYo.inverseSurface,
+      contentTextStyle:
+          text.bodyMedium!.copyWith(color: GoYo.onInverseSurface),
+      // The accent on the inverse surface: the deep weight on the pale dark-
+      // mode notice, the bright weight on the near-black light-mode one.
+      actionTextColor: dark ? GoYo.verdigrisDeep : GoYo.verdigris,
+    ),
+    bottomSheetTheme: BottomSheetThemeData(
+      backgroundColor: float,
+      modalBackgroundColor: float,
+      surfaceTintColor: Colors.transparent,
+      dragHandleColor: GoYo.lineStrong,
+    ),
+    dialogTheme: DialogThemeData(
+      backgroundColor: float,
+      surfaceTintColor: Colors.transparent,
+      shape: RoundedRectangleBorder(
+        borderRadius: BorderRadius.circular(GoYoRadius.card),
+      ),
+      titleTextStyle: text.titleLarge!.merge(GoYoType.heading),
+      contentTextStyle: text.bodyMedium!.merge(GoYoType.body),
+    ),
+    switchTheme: SwitchThemeData(
+      thumbColor: WidgetStateProperty.resolveWith((s) =>
+          s.contains(WidgetState.selected) ? GoYo.onCta : GoYo.lineStrong),
+      trackColor: WidgetStateProperty.resolveWith((s) =>
+          s.contains(WidgetState.selected) ? GoYo.accent : GoYo.surfaceInset),
+      trackOutlineColor: WidgetStateProperty.resolveWith((s) =>
+          s.contains(WidgetState.selected)
+              ? Colors.transparent
+              : GoYo.lineStrong),
+    ),
+    checkboxTheme: CheckboxThemeData(
+      fillColor: WidgetStateProperty.resolveWith((s) =>
+          s.contains(WidgetState.selected) ? GoYo.accent : Colors.transparent),
+      checkColor: WidgetStatePropertyAll(GoYo.onCta),
+      side: BorderSide(color: GoYo.lineStrong, width: 1.5),
+      // Proportional to an 18px box; the chip radius would make it a circle.
+      shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(4)),
+    ),
+    sliderTheme: SliderThemeData(
+      activeTrackColor: GoYo.accent,
+      inactiveTrackColor: GoYo.surfaceInset,
+      thumbColor: GoYo.accent,
+      overlayColor: GoYo.accent.withValues(alpha: 0.12),
+    ),
+    progressIndicatorTheme: ProgressIndicatorThemeData(
+      color: GoYo.accent,
+      linearTrackColor: GoYo.surfaceInset,
+      circularTrackColor: Colors.transparent,
+    ),
+    chipTheme: ChipThemeData(
+      side: BorderSide(color: GoYo.line),
+      shape: RoundedRectangleBorder(
+        borderRadius: BorderRadius.circular(GoYoRadius.chip),
+      ),
+      labelStyle: label(GoYoType.strongSmall).copyWith(color: GoYo.ink),
+      checkmarkColor: GoYo.accent,
+      selectedColor:
+          Color.alphaBlend(GoYo.accent.withValues(alpha: 0.16), float),
+    ),
+    dividerTheme: DividerThemeData(color: GoYo.line),
+    popupMenuTheme: PopupMenuThemeData(
+      color: float,
+      surfaceTintColor: Colors.transparent,
+      shape: control,
+      textStyle: text.bodyLarge!.merge(GoYoType.body),
+    ),
+    tooltipTheme: TooltipThemeData(
+      decoration: BoxDecoration(
+        color: GoYo.inverseSurface,
+        borderRadius: BorderRadius.circular(GoYoRadius.chip),
+      ),
+      textStyle: text.bodySmall!.copyWith(color: GoYo.onInverseSurface),
     ),
   );
 }

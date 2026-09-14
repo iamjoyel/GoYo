@@ -1,6 +1,8 @@
 import 'package:flutter/material.dart';
+import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:flutter_app/app_theme.dart';
+import 'package:google_fonts/google_fonts.dart';
 
 import 'support/contrast.dart';
 
@@ -238,20 +240,23 @@ void main() {
       final theme = dark ? 'dark' : 'light';
       late ColorScheme scheme;
 
+      // The app's real theme: the picker derives from it, so a bare seeded
+      // ThemeData here would measure a scheme the traveller never sees.
+      GoogleFonts.config.allowRuntimeFetching = false;
       await tester.pumpWidget(MaterialApp(
-        theme: ThemeData(
-          useMaterial3: true,
-          brightness: dark ? Brightness.dark : Brightness.light,
-          colorScheme: ColorScheme.fromSeed(
-            seedColor: GoYo.verdigris,
-            brightness: dark ? Brightness.dark : Brightness.light,
-          ),
+        theme: buildGoYoTheme(
+          dark: dark,
+          systemBars:
+              dark ? SystemUiOverlayStyle.light : SystemUiOverlayStyle.dark,
         ),
         home: Builder(builder: (context) {
           scheme = goYoPickerTheme(context).colorScheme;
           return const SizedBox.shrink();
         }),
       ));
+      // MaterialApp animates from the previous iteration's theme. Measured
+      // mid-flight, the sheet is still the light one under dark-mode ink.
+      await tester.pumpAndSettle();
 
       final pairs = <String, List<Color>>{
         'the selected day': [scheme.onPrimary, scheme.primary],
@@ -262,6 +267,11 @@ void main() {
           over(scheme.secondaryContainer, scheme.surface),
         ],
         'an unselected day': [scheme.onSurface, scheme.surface],
+        // M3 draws the date and time pickers on surfaceContainerHigh.
+        'the picker sheet itself': [
+          scheme.onSurface,
+          scheme.surfaceContainerHigh,
+        ],
       };
 
       pairs.forEach((what, pair) {

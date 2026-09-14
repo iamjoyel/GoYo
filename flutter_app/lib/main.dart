@@ -159,27 +159,13 @@ class GoYoApp extends StatelessWidget {
         );
         SystemChrome.setSystemUIOverlayStyle(systemBars);
 
-        final base = ThemeData(
-          useMaterial3: true,
-          brightness: dark ? Brightness.dark : Brightness.light,
-          scaffoldBackgroundColor: GoYo.bg,
-          colorScheme: ColorScheme.fromSeed(
-            seedColor: GoYo.verdigris,
-            brightness: dark ? Brightness.dark : Brightness.light,
-          ),
-          // An AppBar overrides the style above with one it guesses from its
-          // own background, and the pickers are the only screens in the app
-          // that still use one. State it here so their guess cannot differ
-          // from the theme the rest of the app is drawn in.
-          appBarTheme: AppBarTheme(systemOverlayStyle: systemBars),
-        );
         return MaterialApp(
           title: 'GoYo',
           debugShowCheckedModeBanner: false,
           scrollBehavior: const MyCustomScrollBehavior(),
-          theme: base.copyWith(
-            textTheme: GoogleFonts.interTextTheme(base.textTheme),
-          ),
+          // Built in app_theme.dart, which also explains what it leaves out
+          // on purpose.
+          theme: buildGoYoTheme(dark: dark, systemBars: systemBars),
           // Passing `dark` makes this a fresh widget on every toggle so the
           // whole shell re-builds with the new palette (state is preserved).
           home: AnnotatedRegion<SystemUiOverlayStyle>(
