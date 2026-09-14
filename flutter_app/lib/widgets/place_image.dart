@@ -104,6 +104,6 @@ class PlaceImage extends StatelessWidget {
           borderRadius: borderRadius,
         ),
         child: Icon(Icons.image_not_supported_rounded,
-            size: 18, color: GoYo.textMuted),
+            size: GoYoIconSize.small, color: GoYo.textMuted),
       );
 }

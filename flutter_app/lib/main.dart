@@ -153,7 +153,7 @@ class GoYoApp extends StatelessWidget {
           // each.
           statusBarIconBrightness: dark ? Brightness.light : Brightness.dark,
           statusBarBrightness: dark ? Brightness.dark : Brightness.light,
-          systemNavigationBarColor: GoYo.bg,
+          systemNavigationBarColor: GoYo.ground,
           systemNavigationBarIconBrightness:
               dark ? Brightness.light : Brightness.dark,
         );
@@ -910,14 +910,14 @@ class _OfflineBanner extends StatelessWidget {
                   decoration: BoxDecoration(
                     color: GoYo.inverseSurface,
                     borderRadius: BorderRadius.circular(GoYoRadius.pill),
-                    boxShadow: GoYo.softShadow,
+                    boxShadow: GoYo.floatShadow,
                   ),
                   child: Row(
                     mainAxisSize: MainAxisSize.min,
                     mainAxisAlignment: MainAxisAlignment.center,
                     children: [
                       Icon(Icons.cloud_off_rounded,
-                          size: 16, color: GoYo.onInverseSurface),
+                          size: GoYoIconSize.small, color: GoYo.onInverseSurface),
                       const SizedBox(width: 8),
                       Flexible(
                         child: Text(

@@ -745,17 +745,10 @@ class _ExplorePageState extends State<ExplorePage>
     String fmtTime(TimeOfDay t) =>
         '${t.hour.toString().padLeft(2, '0')}:${t.minute.toString().padLeft(2, '0')}';
 
-    InputDecoration dec(String hint) => InputDecoration(
-          hintText: hint,
-          hintStyle: GoYoType.subtle,
-          filled: true,
-          fillColor: GoYo.bg,
-          border: OutlineInputBorder(
-            borderRadius: BorderRadius.circular(GoYoRadius.chip),
-            borderSide: BorderSide.none,
-          ),
+    InputDecoration dec(String hint) => softInputDecoration(
+          hint: hint,
           contentPadding:
-              const EdgeInsets.symmetric(horizontal: 12, vertical: 11),
+              const EdgeInsets.symmetric(horizontal: 12, vertical: 12),
         );
 
     Widget label(String text) => Padding(
@@ -919,7 +912,7 @@ class _ExplorePageState extends State<ExplorePage>
                   Row(
                     children: [
                       Expanded(
-                        child: GestureDetector(
+                        child: SoftPressable(
                           onTap: () async {
                             final picked = await showTimePicker(
                                 context: ctx, initialTime: TimeOfDay.now());
@@ -927,13 +920,15 @@ class _ExplorePageState extends State<ExplorePage>
                               setSheet(() => openTime = fmtTime(picked));
                             }
                           },
-                          child: Container(
+                          // A recessed well, like the text fields around it.
+                          builder: (context, s) => SoftSurface(
+                            depth: GoYoDepth.inset,
+                            edge: true,
+                            ring: s.focused ? GoYo.accent : null,
+                            ringWidth: 2,
+                            radius: GoYoRadius.control,
                             padding: const EdgeInsets.symmetric(
                                 horizontal: 12, vertical: 13),
-                            decoration: BoxDecoration(
-                              color: GoYo.bg,
-                              borderRadius: BorderRadius.circular(GoYoRadius.chip),
-                            ),
                             child: Row(
                               children: [
                                 Icon(Icons.schedule_rounded,
@@ -952,7 +947,7 @@ class _ExplorePageState extends State<ExplorePage>
                       ),
                       const SizedBox(width: 10),
                       Expanded(
-                        child: GestureDetector(
+                        child: SoftPressable(
                           onTap: () async {
                             final picked = await showTimePicker(
                                 context: ctx, initialTime: TimeOfDay.now());
@@ -960,13 +955,15 @@ class _ExplorePageState extends State<ExplorePage>
                               setSheet(() => closeTime = fmtTime(picked));
                             }
                           },
-                          child: Container(
+                          // A recessed well, like the text fields around it.
+                          builder: (context, s) => SoftSurface(
+                            depth: GoYoDepth.inset,
+                            edge: true,
+                            ring: s.focused ? GoYo.accent : null,
+                            ringWidth: 2,
+                            radius: GoYoRadius.control,
                             padding: const EdgeInsets.symmetric(
                                 horizontal: 12, vertical: 13),
-                            decoration: BoxDecoration(
-                              color: GoYo.bg,
-                              borderRadius: BorderRadius.circular(GoYoRadius.chip),
-                            ),
                             child: Row(
                               children: [
                                 Icon(Icons.schedule_rounded,
@@ -1028,9 +1025,9 @@ class _ExplorePageState extends State<ExplorePage>
                     height: 90,
                     width: double.infinity,
                     decoration: BoxDecoration(
-                      color: GoYo.bg,
-                      borderRadius: BorderRadius.circular(GoYoRadius.chip),
-                      border: Border.all(color: GoYo.line),
+                      color: GoYo.surfaceInset,
+                      borderRadius: BorderRadius.circular(GoYoRadius.control),
+                      border: Border.all(color: GoYo.lineStrong),
                       image: imageUrl != null
                           ? DecorationImage(
                               image: NetworkImage(ApiConfig.mediaUrl(

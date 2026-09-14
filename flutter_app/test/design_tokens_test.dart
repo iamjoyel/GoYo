@@ -106,64 +106,24 @@ void main() {
             'here.\n${offenders.join('\n')}');
   });
 
-  /// Pages whose body type has been migrated onto GoYoType. The list is here
-  /// rather than "all of lib" because the migration is going file by file —
-  /// add a page as it is done, and the rule then holds it there.
-  const migratedPages = {
-    'home_page.dart',
-    'explore_page.dart',
-    'saved_page.dart',
-    'profile_page.dart',
-    'connect_page.dart',
-    'soft.dart',
-    'category_illustration.dart',
+  /// The files the soft-depth and type-scale rules below do not hold, and why.
+  ///
+  /// The migration went file by file, with each file joining these rules as it
+  /// was finished. Every screen has now moved, so the list turned inside out:
+  /// all of lib/ is held, and a new screen starts inside the system instead of
+  /// joining it later. A file belongs here only with its reason.
+  const exempt = {
+    // Defines the shadows and the type scale that the rules send everyone to.
+    'app_theme.dart',
+    // Home of the bottom navigation bar, which is locked as it is (see
+    // nav_bar_lock_test.dart) and keeps its own glass shadow and label size.
+    'main.dart',
   };
 
-  /// Files that have moved onto the soft-depth components. Same shape as
-  /// [migratedPages]: a file joins when its migration is finished, and the
-  /// rule below then holds it there.
-  const softPages = {
-    'soft.dart',
-    'category_illustration.dart',
-    'home_page.dart',
-    'explore_page.dart',
-    'place_sheet.dart',
-    'account_settings_page.dart',
-    'notification_settings_page.dart',
-    'blocked_travellers_page.dart',
-    'login_security_page.dart',
-    'personal_info_page.dart',
-    'login_page.dart',
-    'signup_flow_page.dart',
-    'action_popover.dart',
-    'coming_soon_page.dart',
-    'placeholder_page.dart',
-    'profile_page.dart',
-    'celebration_overlay.dart',
-    'refer_friend_page.dart',
-    'help_page.dart',
-    'legal_pages.dart',
-    'travel_preferences_page.dart',
-    'slide_to_complete.dart',
-    'trip_notes_popover.dart',
-    'itinerary_map_page.dart',
-    'itinerary_wizard.dart',
-    'saved_page.dart',
-    'connect_page.dart',
-    'connect_search_page.dart',
-    'message_bubble.dart',
-    'biometric_auth_sheet.dart',
-    'nearby_mesh_page.dart',
-    'nearby_chat_page.dart',
-    'nearby_broadcast_page.dart',
-    'mesh_moderation_sheet.dart',
-    'user_avatar.dart',
-  };
-
-  test('a soft page takes its depth and icon sizes from the system', () {
+  test('depth and icon sizes come from the system', () {
     // Before the redesign there were ~22 hand-written BoxShadows, two named
     // elevations each surface picked between by feel, and twelve different
-    // icon sizes in three files. A migrated file gets depth from
+    // icon sizes in three files. A file gets depth from
     // SoftSurface / GoYo.raised / GoYo.floatShadow and icon sizes from
     // GoYoIconSize, or explains itself.
     //
@@ -179,7 +139,7 @@ void main() {
 
     for (final file in dartFiles()) {
       final name = file.path.split(RegExp(r'[/\\]')).last;
-      if (!softPages.contains(name)) continue;
+      if (exempt.contains(name)) continue;
       final source = file.readAsStringSync();
       final lines = source.split('\n');
       for (final m in banned.allMatches(source)) {
@@ -197,7 +157,7 @@ void main() {
             '${offenders.join('\n')}');
   });
 
-  test('a migrated page picks its body type from the scale', () {
+  test('body type is picked from the scale', () {
     // The hole the other three tests left open. Radii and timings were being
     // watched while ~500 hand-rolled TextStyles accumulated underneath them,
     // in forty-odd combinations of size and weight that each looked
@@ -213,9 +173,10 @@ void main() {
 
     for (final file in dartFiles()) {
       final name = file.path.split(RegExp(r'[/\\]')).last;
-      if (!migratedPages.contains(name)) continue;
+      if (exempt.contains(name)) continue;
       final lines = file.readAsLinesSync();
       for (var i = 0; i < lines.length; i++) {
+        if (lines[i].contains('ignore: type-scale')) continue;
         for (final m in size.allMatches(lines[i])) {
           final value = double.parse(m.group(1)!);
           if (value >= 12 && value < 26) {
@@ -229,7 +190,8 @@ void main() {
         reason: 'Use a GoYoType style — display/title/heading/strong/body/'
             'strongSmall/subtle/caption/label — with .copyWith() for a colour '
             'the token does not already carry. If this really is text sized to '
-            'its container rather than to the scale, say so here.\n'
+            'its container rather than to the scale, append  // ignore: '
+            'type-scale  with what it is sized to.\n'
             '${offenders.join('\n')}');
   });
 

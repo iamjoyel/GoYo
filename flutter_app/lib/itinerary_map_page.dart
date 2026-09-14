@@ -761,7 +761,7 @@ class _ItineraryMapPageState extends State<ItineraryMapPage> {
                   size: GoYoIconSize.regular, color: Colors.white)
               : Text('$number',
                   style: TextStyle(
-                      fontSize: 14,
+                      fontSize: 14, // ignore: type-scale -- sized to the marker it numbers
                       fontWeight: FontWeight.w900,
                       color: GoYo.abyss)),
         ),

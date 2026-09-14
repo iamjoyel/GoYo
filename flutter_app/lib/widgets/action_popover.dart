@@ -357,7 +357,7 @@ class _RowState extends State<_Row> {
                 child: Text(
                   a.label,
                   style: TextStyle(
-                    fontSize: 15,
+                    fontSize: 15, // ignore: type-scale -- body size, without body's leading, so rows keep their height
                     letterSpacing: -0.1,
                     // Stated explicitly rather than inherited: this text sits
                     // in a dialog route, and an inherited decoration is how

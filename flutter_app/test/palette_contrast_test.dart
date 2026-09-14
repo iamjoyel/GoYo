@@ -23,7 +23,6 @@ void main() {
       // The soft-depth surfaces are grounds too: text sits on the page, in a
       // recessed field, and on a surface floating over the map.
       final grounds = {
-        'bg': GoYo.bg,
         'card': GoYo.card,
         'ground': GoYo.ground,
         'surfaceInset': GoYo.surfaceInset,
@@ -122,7 +121,6 @@ void main() {
         'inverseSurface': GoYo.inverseSurface,
       };
       final grounds = <String, Color>{
-        'bg': GoYo.bg,
         'card': GoYo.card,
         'ground': GoYo.ground,
         'surfaceInset': GoYo.surfaceInset,
@@ -221,7 +219,7 @@ void main() {
     // future "simplification" that collapses the two is caught rather than
     // quietly making every brass label unreadable.
     GoYo.dark = false;
-    expect(contrast(GoYo.brass, GoYo.bg), lessThan(4.5),
+    expect(contrast(GoYo.brass, GoYo.ground), lessThan(4.5),
         reason: 'If brass now clears 4.5:1, brassInk may be redundant — check '
             'deliberately rather than letting the two drift together.');
   });

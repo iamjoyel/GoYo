@@ -104,8 +104,8 @@ class GoYo {
   /// The accent, at the weight that reads on a DARK ground.
   static const Color verdigris = Color(0xFF48B3A9);
 
-  /// The same accent at the weight that reads on a LIGHT ground — 5.5:1 on
-  /// [bg], so it is legible as body text, which the lighter one is not.
+  /// The same accent at the weight that reads on a LIGHT ground — 5.0:1 on
+  /// [ground], so it is legible as body text, which the lighter one is not.
   /// The pairing is the same one the old teal/tealDark had, and call sites
   /// pick with `GoYo.dark ? verdigris : verdigrisDeep`.
   static const Color verdigrisDeep = Color(0xFF1F6F69);
@@ -129,10 +129,6 @@ class GoYo {
 
   // ── Semantic, theme-aware tokens ────────────────────────────────────────
 
-  /// Page background. Warm off-white rather than a cool grey: a gallery wall,
-  /// not a spreadsheet.
-  static Color get bg => dark ? const Color(0xFF0A0F14) : const Color(0xFFF7F5F1);
-
   /// Card / sheet / elevated surface.
   static Color get card => dark ? const Color(0xFF141B22) : Colors.white;
 
@@ -148,7 +144,7 @@ class GoYo {
   /// The light value moved from `#5C6B72` for the soft-depth grounds: on
   /// [ground] it measured 4.69:1 and on [surfaceInset] 4.3:1, so a placeholder
   /// inside a recessed field would have been the one unreadable word on the
-  /// page. One step darker clears 5.0:1 on the recess and gains on [bg].
+  /// page. One step darker clears 5.0:1 on the recess and 5.5:1 on [ground].
   static Color get textMuted =>
       dark ? const Color(0xFF93A1AD) : const Color(0xFF52606A);
 
@@ -164,7 +160,7 @@ class GoYo {
   /// `Color(0xFF22C55E)`, which is how a palette acquires a fifth colour
   /// nobody chose.
   /// The light value is darker than it looks like it should be on purpose: at
-  /// the obvious mid-green it only reached 3.1:1 on [bg], and this is text on
+  /// the obvious mid-green it only reached 3.1:1 on the page, and this is text on
   /// a profile at 12px, not a decorative dot. 5.2:1 puts it in line with the
   /// other light-mode tokens rather than making it the one nobody can read.
   /// Nudged again for the soft-depth recess, where `#15754B` fell to 4.4:1.
@@ -288,20 +284,19 @@ class GoYo {
   // ── Soft depth ──────────────────────────────────────────────────────────
   //
   // "Soft depth, clear usability": surfaces are pressed out of, or into, the
-  // ground they sit on, lit from the top left. These tokens are ADDITIVE on
-  // purpose. [bg] and [card] keep their values until every screen has moved:
-  // the frozen nav bar reads [card], and lifting the dark ground in place
-  // would have left the dark card (#141B22) darker than the page it sits on
-  // at 141 call sites, turning every legacy card into a hole. Migrated
-  // screens paint [ground]; the rest keep today's look until they migrate.
+  // ground they sit on, lit from the top left. [ground] replaced the old page
+  // colour once every screen had moved onto it; [card] stays, because the
+  // locked nav bar's glass is made of it.
 
-  /// The page a soft surface is cut from. Raised surfaces use it too — the
-  /// whole effect depends on a card being the same material as the page.
+  /// The page, and the material a soft surface is cut from. Raised surfaces
+  /// use it too — the whole effect depends on a card being the same material
+  /// as the page. Warm rather than a cool grey: a gallery wall, not a
+  /// spreadsheet.
   ///
-  /// Light is a step darker than [bg] so a white highlight can read on it at
-  /// all. Dark lifts off near-black, since no shadow can be darker than
-  /// black, but stays below [card]: the nav bar's glass is [card] at 26% and
-  /// must still lighten the page behind it, as it does today.
+  /// Light is a step darker than the old `#F7F5F1` page so a white highlight
+  /// can read on it at all. Dark lifts off the old near-black `#0A0F14`, since
+  /// no shadow can be darker than black, but stays below [card]: the nav
+  /// bar's glass is [card] at 26% and must still lighten the page behind it.
   static Color get ground =>
       dark ? const Color(0xFF11171D) : const Color(0xFFEFECE7);
 
@@ -709,7 +704,7 @@ ThemeData buildGoYoTheme({
 
   return base.copyWith(
     textTheme: text,
-    scaffoldBackgroundColor: GoYo.bg,
+    scaffoldBackgroundColor: GoYo.ground,
     // An AppBar overrides the system bar style with one it guesses from its
     // own background, and the pickers are the only screens in the app that
     // still use one. State it here so their guess cannot differ from the
