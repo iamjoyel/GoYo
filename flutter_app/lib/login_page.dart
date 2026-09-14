@@ -14,6 +14,7 @@ import 'services/settings_service.dart';
 import 'services/passkey_store.dart';
 import 'signup_flow_page.dart';
 import 'widgets/google_mark.dart';
+import 'widgets/soft.dart';
 import 'legal_pages.dart';
 
 /// Which social sign-in buttons this platform offers.
@@ -294,20 +295,26 @@ class _LoginPageState extends State<LoginPage> {
             top: 0,
             right: 16,
             child: SafeArea(
-              child: Semantics(
-                label: 'Toggle dark theme',
-                button: true,
-                child: GestureDetector(
-                  onTap: () => ThemeController.instance.toggle(),
-                  child: Container(
+              // Built on the brand ground rather than as a SoftIconButton: the
+              // soft surfaces are made of the page, and this page is abyss.
+              // It still presses like every other control.
+              child: SoftPressable(
+                semanticLabel: 'Toggle dark theme',
+                onTap: () => ThemeController.instance.toggle(),
+                builder: (context, s) => AnimatedContainer(
+                    duration: GoYoMotion.press,
                     margin: const EdgeInsets.only(top: 10),
                     width: 44,
                     height: 44,
                     decoration: BoxDecoration(
-                      color: Colors.white.withValues(alpha: 0.08),
+                      color: Colors.white
+                          .withValues(alpha: s.pressed ? 0.16 : 0.08),
                       shape: BoxShape.circle,
                       border: Border.all(
-                        color: Colors.white.withValues(alpha: 0.15),
+                        color: s.focused
+                            ? GoYo.verdigris
+                            : Colors.white.withValues(alpha: 0.15),
+                        width: s.focused ? 2 : 1,
                       ),
                     ),
                     child: Icon(
@@ -315,10 +322,9 @@ class _LoginPageState extends State<LoginPage> {
                           ? Icons.light_mode_rounded
                           : Icons.dark_mode_rounded,
                       color: GoYo.verdigris,
-                      size: 21,
+                      size: GoYoIconSize.regular,
                     ),
                   ),
-                ),
               ),
             ),
           ),
@@ -352,14 +358,15 @@ class _LoginPageState extends State<LoginPage> {
                               ),
                               borderRadius: BorderRadius.circular(GoYoRadius.card),
                               boxShadow: [
-                                BoxShadow(
+                                BoxShadow( // ignore: soft-depth -- brand mark glow
                                   color: GoYo.verdigris.withValues(alpha: 0.35),
                                   blurRadius: 30,
                                   offset: const Offset(0, 10),
                                 ),
                               ],
                             ),
-                            child: const Icon(Icons.travel_explore_rounded,
+                            child: const Icon( // ignore: soft-depth -- brand mark glyph, sized to the 76px mark
+                                Icons.travel_explore_rounded,
                                 color: GoYo.abyss, size: 38),
                           ),
                           const SizedBox(height: 22),
@@ -377,9 +384,8 @@ class _LoginPageState extends State<LoginPage> {
                           Text(
                             'Discover places, save your favourites and\nplan day-by-day trips in seconds.',
                             textAlign: TextAlign.center,
-                            style: TextStyle(
-                              fontSize: 13.5,
-                              color: Colors.white.withValues(alpha: 0.55),
+                            style: GoYoType.subtle.copyWith(
+                              color: Colors.white.withValues(alpha: 0.6),
                               height: 1.45,
                             ),
                           ),
@@ -390,12 +396,17 @@ class _LoginPageState extends State<LoginPage> {
                 ),
 
                 // ── Sign-in panel ──
+                // A floating sheet over the brand ground. Its top radius was
+                // GoYoRadius.pill, which rounded the whole top edge into an arc.
                 Container(
                   padding: const EdgeInsets.fromLTRB(24, 26, 24, 28),
                   decoration: BoxDecoration(
-                    color: GoYo.card,
-                    borderRadius: BorderRadius.vertical(top: Radius.circular(GoYoRadius.pill)),
+                    color: GoYo.floatSurface,
+                    borderRadius: const BorderRadius.vertical(
+                        top: Radius.circular(GoYoRadius.sheet)),
                   ),
+                  child: SoftGround(
+                  floating: true,
                   child: Column(
                     crossAxisAlignment: CrossAxisAlignment.stretch,
                     children: [
@@ -417,8 +428,7 @@ class _LoginPageState extends State<LoginPage> {
                         Text(
                           "New here? We'll walk you through it.",
                           textAlign: TextAlign.center,
-                          style: TextStyle(
-                              fontSize: 12.5, color: GoYo.textMuted),
+                          style: GoYoType.caption,
                         ),
                         const SizedBox(height: 20),
                         // Apple leads on iOS/macOS; Android sees Google only.
@@ -428,7 +438,7 @@ class _LoginPageState extends State<LoginPage> {
                             background: GoYo.dark ? Colors.white : Colors.black,
                             leading: Icon(Icons.apple,
                                 color: GoYo.dark ? Colors.black : Colors.white,
-                                size: 23),
+                                size: GoYoIconSize.large),
                             label: 'Continue with Apple',
                             labelColor:
                                 GoYo.dark ? Colors.black : Colors.white,
@@ -437,27 +447,22 @@ class _LoginPageState extends State<LoginPage> {
                         ],
                         _authButton(
                           onTap: _loginWithGoogle,
+                          // Google's own button is a white face with an edge,
+                          // in both themes.
                           background: Colors.white,
-                          border: GoYo.line,
+                          border: GoYo.lineStrong,
                           leading: _buildGoogleIcon(size: 20),
                           label: 'Continue with Google',
                           labelColor: GoYo.abyss,
                         ),
                         if (_hasPasskey) ...[
-                          const SizedBox(height: 18),
-                          GestureDetector(
-                            onTap: _loginWithPasskey,
-                            child: Row(
-                              mainAxisAlignment: MainAxisAlignment.center,
-                              children: [
-                                Icon(Icons.fingerprint_rounded,
-                                    size: 19, color: GoYo.accent),
-                                const SizedBox(width: 6),
-                                Text(
-                                  'Sign in with passkey',
-                                  style: GoYoType.strongSmall.copyWith(color: GoYo.accent),
-                                ),
-                              ],
+                          const SizedBox(height: GoYoSpace.md),
+                          Center(
+                            child: SoftButton.tertiary(
+                              label: 'Sign in with passkey',
+                              icon: Icons.fingerprint_rounded,
+                              compact: true,
+                              onPressed: _loginWithPasskey,
                             ),
                           ),
                         ],
@@ -489,6 +494,7 @@ class _LoginPageState extends State<LoginPage> {
                         ),
                       ],
                     ],
+                  ),
                   ),
                 ),
               ],
@@ -532,31 +538,28 @@ class _LoginPageState extends State<LoginPage> {
     required String label,
     required Color labelColor,
   }) {
-    return Semantics(
-      button: true,
-      label: label,
-      child: GestureDetector(
-        onTap: onTap,
-        child: Container(
-          padding: const EdgeInsets.symmetric(vertical: 14),
-          decoration: BoxDecoration(
-            color: background,
-            borderRadius: BorderRadius.circular(GoYoRadius.control),
-            border:
-                border != null ? Border.all(color: border, width: 1.5) : null,
-            boxShadow: border == null ? null : GoYo.softShadow,
-          ),
-          child: Row(
-            mainAxisAlignment: MainAxisAlignment.center,
-            children: [
-              leading,
-              const SizedBox(width: 10),
-              Text(
-                label,
-                style: GoYoType.strong.copyWith(color: labelColor),
-              ),
-            ],
-          ),
+    // Raised faces made of the panel, pressing like every other soft control.
+    // The faces keep their provider colours: those are the providers' marks.
+    return SoftPressable(
+      onTap: onTap,
+      semanticLabel: label,
+      builder: (context, s) => SoftSurface(
+        color: background,
+        radius: GoYoRadius.control,
+        pressed: s.pressed,
+        ring: s.focused ? GoYo.accent : border,
+        ringWidth: s.focused ? 2 : 1.5,
+        padding: const EdgeInsets.symmetric(vertical: 14),
+        child: Row(
+          mainAxisAlignment: MainAxisAlignment.center,
+          children: [
+            leading,
+            const SizedBox(width: 10),
+            Text(
+              label,
+              style: GoYoType.strong.copyWith(color: labelColor),
+            ),
+          ],
         ),
       ),
     );

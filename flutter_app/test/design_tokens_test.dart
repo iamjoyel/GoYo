@@ -133,6 +133,11 @@ void main() {
     'blocked_travellers_page.dart',
     'login_security_page.dart',
     'personal_info_page.dart',
+    'login_page.dart',
+    'signup_flow_page.dart',
+    'action_popover.dart',
+    'coming_soon_page.dart',
+    'placeholder_page.dart',
   };
 
   test('a soft page takes its depth and icon sizes from the system', () {

@@ -253,7 +253,15 @@ class _Card extends StatelessWidget {
     final translucent = !MediaQuery.of(context).highContrast;
     return SizedBox(
       width: width,
-      child: ClipRRect(
+      child: DecoratedBox(
+        // The floating shadow sits OUTSIDE the clip. It used to be drawn on
+        // the container inside the ClipRRect, where it was cut away with
+        // everything else and the card never had any lift at all.
+        decoration: BoxDecoration(
+          borderRadius: BorderRadius.circular(GoYoRadius.control),
+          boxShadow: GoYo.floatShadow,
+        ),
+        child: ClipRRect(
         borderRadius: BorderRadius.circular(GoYoRadius.control),
         child: BackdropFilter(
           filter: ImageFilter.blur(sigmaX: 24, sigmaY: 24),
@@ -261,14 +269,13 @@ class _Card extends StatelessWidget {
             decoration: BoxDecoration(
               // Translucent, so the conversation shows faintly through and the
               // card reads as a layer above the chat rather than a new screen.
-              color: GoYo.card.withValues(alpha: translucent ? 0.82 : 1.0),
+              color: GoYo.floatSurface.withValues(alpha: translucent ? 0.9 : 1.0),
               borderRadius: BorderRadius.circular(GoYoRadius.control),
               border: Border.all(
                 // A brighter top edge reads as light catching the material.
                 color: (GoYo.dark ? Colors.white : Colors.black)
                     .withValues(alpha: 0.08),
               ),
-              boxShadow: GoYo.glassShadow,
             ),
             child: Column(
               mainAxisSize: MainAxisSize.min,
@@ -288,6 +295,7 @@ class _Card extends StatelessWidget {
             ),
           ),
         ),
+      ),
       ),
     );
   }
@@ -341,7 +349,9 @@ class _RowState extends State<_Row> {
             children: [
               // Leading icon in its own column so the glyphs line up and the
               // list can be scanned by shape rather than read word by word.
-              SizedBox(width: 26, child: Icon(a.icon, size: 19, color: tint)),
+              SizedBox(
+                  width: 26,
+                  child: Icon(a.icon, size: GoYoIconSize.regular, color: tint)),
               const SizedBox(width: 8),
               Expanded(
                 child: Text(
