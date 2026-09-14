@@ -1,0 +1,346 @@
+﻿import 'package:flutter/gestures.dart';
+import 'package:flutter/material.dart';
+import 'package:flutter/services.dart';
+import 'package:flutter_app/app_theme.dart';
+import 'package:flutter_app/widgets/soft.dart';
+import 'package:flutter_test/flutter_test.dart';
+import 'package:google_fonts/google_fonts.dart';
+
+/// The soft-depth components, under the app's real theme.
+///
+/// What is pinned here is behaviour a traveller feels rather than pixels:
+/// a press shows before the finger lifts, a scroll never leaves a card sunk,
+/// a busy button cannot be sent twice, and a state is never carried by depth
+/// alone.
+void main() {
+  setUpAll(() => GoogleFonts.config.allowRuntimeFetching = false);
+  tearDown(() => GoYo.dark = false);
+
+  Widget host(Widget child, {bool dark = false}) {
+    GoYo.dark = dark;
+    return MaterialApp(
+      theme: buildGoYoTheme(
+        dark: dark,
+        systemBars: dark ? SystemUiOverlayStyle.light : SystemUiOverlayStyle.dark,
+      ),
+      home: Scaffold(body: Center(child: child)),
+    );
+  }
+
+  List<BoxShadow> shadowsOf(WidgetTester tester, Finder surface) {
+    final boxes = tester
+        .widgetList<DecoratedBox>(
+            find.descendant(of: surface, matching: find.byType(DecoratedBox)))
+        .map((b) => b.decoration)
+        .whereType<BoxDecoration>()
+        .where((d) => d.color != null);
+    return boxes.first.boxShadow ?? const [];
+  }
+
+  bool anyPressed(WidgetTester tester) => tester
+      .widgetList<SoftSurface>(find.byType(SoftSurface))
+      .any((s) => s.pressed);
+
+  group('SoftSurface', () {
+    for (final dark in [false, true]) {
+      final mode = dark ? 'dark' : 'light';
+      testWidgets('$mode: every tier paints', (tester) async {
+        await tester.pumpWidget(host(
+          const Column(mainAxisSize: MainAxisSize.min, children: [
+            SizedBox(width: 80, height: 40, child: SoftSurface(depth: GoYoDepth.inset)),
+            SizedBox(width: 80, height: 40, child: SoftSurface(depth: GoYoDepth.inset, lite: true)),
+            SizedBox(width: 80, height: 40, child: SoftSurface(depth: GoYoDepth.flat)),
+            SizedBox(width: 80, height: 40, child: SoftSurface(depth: GoYoDepth.raised)),
+            SizedBox(width: 80, height: 40, child: SoftSurface(depth: GoYoDepth.floating)),
+          ]),
+          dark: dark,
+        ));
+        expect(tester.takeException(), isNull);
+      });
+    }
+
+    testWidgets('flat and disabled surfaces promise nothing', (tester) async {
+      await tester.pumpWidget(host(const Column(
+        mainAxisSize: MainAxisSize.min,
+        children: [
+          SizedBox(key: Key('flat'), width: 80, height: 40,
+              child: SoftSurface(depth: GoYoDepth.flat)),
+          SizedBox(key: Key('off'), width: 80, height: 40,
+              child: SoftSurface(enabled: false)),
+          SizedBox(key: Key('raised'), width: 80, height: 40,
+              child: SoftSurface()),
+          SizedBox(key: Key('float'), width: 80, height: 40,
+              child: SoftSurface(depth: GoYoDepth.floating)),
+        ],
+      )));
+      expect(shadowsOf(tester, find.byKey(const Key('flat'))), isEmpty);
+      expect(shadowsOf(tester, find.byKey(const Key('off'))), isEmpty);
+      expect(shadowsOf(tester, find.byKey(const Key('raised'))), hasLength(2));
+      expect(shadowsOf(tester, find.byKey(const Key('float'))), hasLength(1));
+    });
+
+    testWidgets('a const surface restyles when the theme flips', (tester) async {
+      Color fill() => tester
+          .widgetList<DecoratedBox>(find.descendant(
+              of: find.byType(SoftSurface), matching: find.byType(DecoratedBox)))
+          .map((b) => b.decoration)
+          .whereType<BoxDecoration>()
+          .firstWhere((d) => d.color != null)
+          .color!;
+
+      const surface = SizedBox(width: 80, height: 40, child: SoftSurface());
+      await tester.pumpWidget(host(surface));
+      expect(fill(), GoYo.ground);
+      final light = fill();
+
+      await tester.pumpWidget(host(surface, dark: true));
+      await tester.pumpAndSettle();
+      expect(fill(), isNot(light));
+      expect(fill(), GoYo.ground);
+    });
+
+    testWidgets('inside a sheet, a raised card is made of the sheet',
+        (tester) async {
+      await tester.pumpWidget(host(const SizedBox(
+        height: 200,
+        child: SoftSheet(
+          child: SizedBox(width: 80, height: 40, child: SoftSurface()),
+        ),
+      )));
+      final card = find.descendant(
+          of: find.byType(SoftGround), matching: find.byType(SoftSurface));
+      final colour = tester
+          .widgetList<DecoratedBox>(
+              find.descendant(of: card, matching: find.byType(DecoratedBox)))
+          .map((b) => b.decoration)
+          .whereType<BoxDecoration>()
+          .firstWhere((d) => d.color != null)
+          .color;
+      expect(colour, GoYo.floatSurface);
+    });
+  });
+
+  group('SoftPressable and SoftButton', () {
+    testWidgets('the press shows before the finger lifts', (tester) async {
+      var taps = 0;
+      await tester.pumpWidget(host(
+          SoftButton.primary(label: 'Save', onPressed: () => taps++)));
+      final gesture =
+          await tester.startGesture(tester.getCenter(find.text('Save')));
+      await tester.pump(kPressTimeout + const Duration(milliseconds: 20));
+      expect(anyPressed(tester), isTrue, reason: 'no feedback while held');
+      expect(taps, 0);
+
+      await gesture.up();
+      await tester.pump();
+      expect(taps, 1);
+      await tester.pumpAndSettle();
+      expect(anyPressed(tester), isFalse);
+    });
+
+    testWidgets('a fast tap is still visible', (tester) async {
+      await tester.pumpWidget(
+          host(SoftButton.secondary(label: 'Go', onPressed: () {})));
+      await tester.tap(find.text('Go'));
+      await tester.pump();
+      expect(anyPressed(tester), isTrue,
+          reason: 'a same-frame down and up must still show a press');
+      await tester.pump(GoYoMotion.press + const Duration(milliseconds: 10));
+      await tester.pumpAndSettle();
+      expect(anyPressed(tester), isFalse);
+    });
+
+    testWidgets('scrolling a list never leaves a card pressed', (tester) async {
+      GoYo.dark = false;
+      await tester.pumpWidget(MaterialApp(
+        theme: buildGoYoTheme(dark: false, systemBars: SystemUiOverlayStyle.dark),
+        home: Scaffold(
+          body: ListView(
+            children: [
+              for (var i = 0; i < 20; i++)
+                Padding(
+                  padding: const EdgeInsets.all(GoYoSpace.lg),
+                  child: SoftButton.secondary(label: 'Row $i', onPressed: () {}),
+                ),
+            ],
+          ),
+        ),
+      ));
+      final gesture =
+          await tester.startGesture(tester.getCenter(find.text('Row 2')));
+      for (var i = 0; i < 8; i++) {
+        await gesture.moveBy(const Offset(0, -12));
+        await tester.pump(const Duration(milliseconds: 16));
+      }
+      await tester.pump(kPressTimeout);
+      expect(anyPressed(tester), isFalse);
+      await gesture.up();
+      await tester.pumpAndSettle();
+      expect(anyPressed(tester), isFalse);
+    });
+
+    testWidgets('a busy button keeps its size and cannot be sent twice',
+        (tester) async {
+      var taps = 0;
+      Future<Size> sizeWith({required bool loading}) async {
+        await tester.pumpWidget(host(SoftButton.primary(
+          label: 'Build my trip',
+          loading: loading,
+          onPressed: () => taps++,
+        )));
+        return tester.getSize(find.byType(SoftButton));
+      }
+
+      final idle = await sizeWith(loading: false);
+      final busy = await sizeWith(loading: true);
+      expect(busy, idle);
+      expect(find.byType(CircularProgressIndicator), findsOneWidget);
+      await tester.tap(find.byType(SoftButton));
+      await tester.pump();
+      expect(taps, 0);
+    });
+
+    testWidgets('a disabled button offers no action to a screen reader',
+        (tester) async {
+      final handle = tester.ensureSemantics();
+      await tester.pumpWidget(
+          host(const SoftButton.primary(label: 'Save', onPressed: null)));
+      expect(
+        tester.getSemantics(find.bySemanticsLabel('Save')),
+        isSemantics(
+          isButton: true,
+          hasEnabledState: true,
+          isEnabled: false,
+          hasTapAction: false,
+        ),
+      );
+      handle.dispose();
+    });
+
+    testWidgets('keyboard focus draws a ring', (tester) async {
+      await tester.pumpWidget(
+          host(SoftButton.secondary(label: 'Next', onPressed: () {})));
+      await tester.sendKeyEvent(LogicalKeyboardKey.tab);
+      await tester.pumpAndSettle();
+      final surface = tester.widget<SoftSurface>(find.byType(SoftSurface));
+      expect(surface.ring, GoYo.accent);
+    });
+  });
+
+  group('SoftChip and SoftSegmented', () {
+    testWidgets('a selected chip says so three ways', (tester) async {
+      final handle = tester.ensureSemantics();
+      await tester.pumpWidget(host(
+          SoftChip(label: 'Beach', selected: true, onTap: () {})));
+      expect(
+        tester.getSemantics(find.bySemanticsLabel('Beach')),
+        isSemantics(isButton: true, hasSelectedState: true, isSelected: true),
+      );
+      final surface = tester.widget<SoftSurface>(find.byType(SoftSurface));
+      expect(surface.selected, isTrue, reason: 'the recess and accent ring');
+      final label = tester.widget<Text>(find.text('Beach'));
+      expect(label.style?.color, GoYo.accent);
+      handle.dispose();
+    });
+
+    testWidgets('combined states render', (tester) async {
+      await tester.pumpWidget(host(const Column(
+        mainAxisSize: MainAxisSize.min,
+        children: [
+          SoftChip(label: 'selected, disabled', selected: true, onTap: null),
+          SoftChip(label: 'floating, selected', selected: true, floating: true, onTap: null),
+        ],
+      )));
+      expect(tester.takeException(), isNull);
+    });
+
+    testWidgets('a segment changes on tap', (tester) async {
+      var chosen = 'day';
+      await tester.pumpWidget(host(StatefulBuilder(
+        builder: (context, setState) => SizedBox(
+          width: 300,
+          child: SoftSegmented<String>(
+            segments: const [('day', 'Day 1'), ('two', 'Day 2')],
+            selected: chosen,
+            onChanged: (v) => setState(() => chosen = v),
+          ),
+        ),
+      )));
+      await tester.tap(find.text('Day 2'));
+      await tester.pumpAndSettle();
+      expect(chosen, 'two');
+    });
+  });
+
+  group('SoftField', () {
+    testWidgets('is still a TextField, with its error below and an icon',
+        (tester) async {
+      await tester.pumpWidget(host(const SizedBox(
+        width: 300,
+        child: SoftField(label: 'Email', errorText: 'That address has no @'),
+      )));
+      expect(find.byType(TextField), findsOneWidget);
+      expect(find.text('That address has no @'), findsOneWidget);
+      expect(find.byIcon(Icons.error_outline_rounded), findsOneWidget);
+      expect(
+        tester.getTopLeft(find.text('That address has no @')).dy,
+        greaterThan(tester.getBottomLeft(find.byType(TextField)).dy - 30),
+      );
+    });
+
+    testWidgets('focused with an error shows the danger ring', (tester) async {
+      await tester.pumpWidget(host(const SizedBox(
+        width: 300,
+        child: SoftField(hint: 'Name', errorText: 'Required'),
+      )));
+      await tester.tap(find.byType(TextField));
+      await tester.pumpAndSettle();
+      expect(tester.takeException(), isNull);
+      final decoration = tester.widget<TextField>(find.byType(TextField)).decoration!;
+      final ring = decoration.focusedErrorBorder! as SoftInsetBorder;
+      expect(ring.borderSide.color, GoYo.danger);
+      expect(ring.borderSide.width, 2);
+    });
+
+    testWidgets('the recess animates between states without throwing',
+        (tester) async {
+      await tester.pumpWidget(host(const SizedBox(
+        width: 300,
+        child: SoftField(hint: 'Where to?'),
+      )));
+      await tester.tap(find.byType(TextField));
+      for (var i = 0; i < 12; i++) {
+        await tester.pump(const Duration(milliseconds: 16));
+      }
+      await tester.pumpAndSettle();
+      expect(tester.takeException(), isNull);
+    });
+  });
+
+  testWidgets('status and structure pieces render in both themes',
+      (tester) async {
+    for (final dark in [false, true]) {
+      await tester.pumpWidget(host(
+        SizedBox(
+          width: 320,
+          child: Column(
+            mainAxisSize: MainAxisSize.min,
+            children: [
+              const SoftProgressBar(value: 0.4, semanticLabel: 'XP'),
+              const SoftNotice.error(message: 'No connection'),
+              const SoftNotice.success(message: 'Saved'),
+              const SoftPill(label: 'Upcoming', tone: SoftTone.brass),
+              const SoftIconTile(icon: Icons.route_rounded),
+              const SoftSkeleton(height: 20),
+              SoftSectionHeader(title: 'Highlights', actionLabel: 'See all', onAction: () {}),
+              const SoftIconButton.back(),
+            ],
+          ),
+        ),
+        dark: dark,
+      ));
+      await tester.pumpAndSettle();
+      expect(tester.takeException(), isNull);
+    }
+  });
+}

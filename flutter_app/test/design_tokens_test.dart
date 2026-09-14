@@ -115,7 +115,54 @@ void main() {
     'saved_page.dart',
     'profile_page.dart',
     'connect_page.dart',
+    'soft.dart',
+    'category_illustration.dart',
   };
+
+  /// Files that have moved onto the soft-depth components. Same shape as
+  /// [migratedPages]: a file joins when its migration is finished, and the
+  /// rule below then holds it there.
+  const softPages = {
+    'soft.dart',
+    'category_illustration.dart',
+  };
+
+  test('a soft page takes its depth and icon sizes from the system', () {
+    // Before the redesign there were ~22 hand-written BoxShadows, two named
+    // elevations each surface picked between by feel, and twelve different
+    // icon sizes in three files. A migrated file gets depth from
+    // SoftSurface / GoYo.raised / GoYo.floatShadow and icon sizes from
+    // GoYoIconSize, or explains itself.
+    //
+    // The escape hatch is for art that is not interface: a map pin's drop
+    // shadow, a photo's scrim. Append  // ignore: soft-depth  and say what it
+    // is.
+    final offenders = <String>[];
+    final banned = RegExp(
+        r'\bBoxShadow\(|GoYo\.softShadow\b|GoYo\.glassShadow\b'
+        // An Icon whose size is a bare number. One level of nested parens is
+        // enough for `color: GoYo.x.withValues(alpha: .6)` inside the call.
+        r'|\bIcon\((?:[^()]|\([^()]*\))*?\bsize:\s*[0-9.]+');
+
+    for (final file in dartFiles()) {
+      final name = file.path.split(RegExp(r'[/\\]')).last;
+      if (!softPages.contains(name)) continue;
+      final source = file.readAsStringSync();
+      final lines = source.split('\n');
+      for (final m in banned.allMatches(source)) {
+        final line = '\n'.allMatches(source.substring(0, m.start)).length;
+        final text = lines[line];
+        if (text.contains('ignore: soft-depth')) continue;
+        offenders.add('${file.path}:${line + 1}  ${text.trim()}');
+      }
+    }
+
+    expect(offenders, isEmpty,
+        reason: 'Use SoftSurface (or GoYo.raised / GoYo.floatShadow) for depth '
+            'and GoYoIconSize for icons. If this is art rather than interface, '
+            'append  // ignore: soft-depth  with what it is.\n'
+            '${offenders.join('\n')}');
+  });
 
   test('a migrated page picks its body type from the scale', () {
     // The hole the other three tests left open. Radii and timings were being
@@ -199,7 +246,10 @@ void main() {
     // only the name `backgroundColor`, while ChoiceChip spells the same thing
     // `selectedColor`. Three chip rows and a segmented control were invisible
     // when selected in dark mode the whole time this test was passing.
-    const surface = r'(GoYo\.(card|bg|line)|Colors\.transparent)';
+    // The soft-depth surfaces joined in 2026-09: a ternary between abyss and
+    // the new ground is the same void in dark mode as one with bg.
+    const surface =
+        r'(GoYo\.(card|bg|line|ground|surfaceInset|floatSurface)|Colors\.transparent)';
     final asFill = RegExp(
         r'(backgroundColor|selectedColor|activeColor|fillColor)\s*:\s*'
         r'GoYo\.abyss\b'
@@ -245,5 +295,14 @@ void main() {
 
     final radii = valuesIn('GoYoRadius');
     expect(radii.toSet().length, radii.length, reason: 'duplicate radius step');
+
+    for (final scale in ['GoYoSpace', 'GoYoIconSize']) {
+      final steps = valuesIn(scale);
+      // An empty match would pass the duplicate check without checking
+      // anything, which is what a `4.0` spelling would cause.
+      expect(steps, isNotEmpty, reason: '$scale steps must be whole numbers');
+      expect(steps.toSet().length, steps.length,
+          reason: 'duplicate $scale step');
+    }
   });
 }
