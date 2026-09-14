@@ -17,6 +17,7 @@ import 'services/secure_http.dart' as http;
 import 'services/tile_cache.dart';
 import 'widgets/action_popover.dart';
 import 'widgets/place_sheet.dart';
+import 'widgets/soft.dart';
 
 /// One stop on a day's route.
 class _RouteStop {
@@ -315,7 +316,8 @@ class _ItineraryMapPageState extends State<ItineraryMapPage> {
         children: [
           Row(
             children: [
-              Icon(Icons.restaurant_rounded, size: 18, color: GoYo.brass),
+              Icon(Icons.restaurant_rounded,
+                  size: GoYoIconSize.regular, color: GoYo.brassInk),
               const SizedBox(width: 8),
               Expanded(child: Text(m.name, style: GoYoType.heading)),
             ],
@@ -426,9 +428,9 @@ class _ItineraryMapPageState extends State<ItineraryMapPage> {
     final stops = _visibleStops;
     if (_routes.isEmpty) {
       return Scaffold(
-        backgroundColor: GoYo.bg,
+        backgroundColor: GoYo.ground,
         appBar: AppBar(
-            backgroundColor: GoYo.bg,
+            backgroundColor: GoYo.ground,
             foregroundColor: GoYo.ink,
             title: const Text('Route map')),
         body: Center(
@@ -472,7 +474,7 @@ class _ItineraryMapPageState extends State<ItineraryMapPage> {
         statusBarBrightness: Brightness.light,
       ),
       child: Scaffold(
-        backgroundColor: GoYo.bg,
+        backgroundColor: GoYo.ground,
         body: Stack(
           children: [
             Positioned.fill(
@@ -594,31 +596,22 @@ class _ItineraryMapPageState extends State<ItineraryMapPage> {
   Widget _backButton() => Positioned(
         top: MediaQuery.of(context).padding.top + 10,
         left: 16,
-        child: GestureDetector(
-          onTap: () => Navigator.pop(context),
-          child: Container(
-            width: 42,
-            height: 42,
-            decoration: BoxDecoration(
-              color: GoYo.card,
-              borderRadius: BorderRadius.circular(GoYoRadius.control),
-              border: Border.all(color: GoYo.line),
-              boxShadow: GoYo.softShadow,
-            ),
-            child: Icon(Icons.arrow_back_rounded, color: GoYo.ink, size: 20),
-          ),
-        ),
+        // Over the map: the floating surface.
+        child: const SoftIconButton.back(floating: true),
       );
 
   Widget _dayChips() {
     return Positioned(
-      top: MediaQuery.of(context).padding.top + 12,
+      top: MediaQuery.of(context).padding.top + 12 - GoYoSpace.lg,
       left: 70,
       right: 12,
       child: SizedBox(
-        height: 40,
+        // Chips plus room for their shadows: the list clips to its height.
+        height: SoftChip.height + GoYoSpace.lg * 2,
         child: ListView(
           scrollDirection: Axis.horizontal,
+          clipBehavior: Clip.none,
+          padding: const EdgeInsets.symmetric(vertical: GoYoSpace.lg),
           children: [
             _dayChip('All days', -1),
             // day_index is 0-based on the wire; label it the way a
@@ -634,29 +627,14 @@ class _ItineraryMapPageState extends State<ItineraryMapPage> {
     final selected = _selectedDay == day;
     return Padding(
       padding: const EdgeInsets.only(right: 8),
-      child: GestureDetector(
+      child: SoftChip(
+        label: label,
+        floating: true,
+        selected: selected,
         onTap: () {
           setState(() => _selectedDay = day);
           WidgetsBinding.instance.addPostFrameCallback((_) => _fitVisible());
         },
-        child: Container(
-          alignment: Alignment.center,
-          padding: const EdgeInsets.symmetric(horizontal: 16),
-          decoration: BoxDecoration(
-            color: selected ? GoYo.ctaFill : GoYo.card.withValues(alpha: 0.92),
-            borderRadius: BorderRadius.circular(GoYoRadius.card),
-            border: Border.all(
-                color: selected ? GoYo.ctaFill : GoYo.line),
-          ),
-          child: Text(
-            label,
-            style: TextStyle(
-              fontSize: 13,
-              fontWeight: FontWeight.w800,
-              color: selected ? GoYo.onCta : GoYo.ink,
-            ),
-          ),
-        ),
       ),
     );
   }
@@ -667,14 +645,10 @@ class _ItineraryMapPageState extends State<ItineraryMapPage> {
       left: 16,
       right: 16,
       bottom: MediaQuery.of(context).padding.bottom + 16,
-      child: Container(
-        padding: const EdgeInsets.all(16),
-        decoration: BoxDecoration(
-          color: GoYo.card,
-          borderRadius: BorderRadius.circular(GoYoRadius.card),
-          border: Border.all(color: GoYo.line),
-          boxShadow: GoYo.softShadow,
-        ),
+      child: SoftSurface(
+        depth: GoYoDepth.floating,
+        radius: GoYoRadius.card,
+        padding: const EdgeInsets.all(GoYoSpace.lg),
         child: Column(
           mainAxisSize: MainAxisSize.min,
           children: [
@@ -699,26 +673,16 @@ class _ItineraryMapPageState extends State<ItineraryMapPage> {
               _selectedDay < 0
                   ? 'Whole trip · tap a spot to complete it'
                   : 'Day ${_selectedDay + 1} · tap a spot to complete it',
-              style: TextStyle(fontSize: 11.5, color: GoYo.textMuted),
+              style: GoYoType.caption,
             ),
             const SizedBox(height: 12),
-            SizedBox(
-              width: double.infinity,
-              child: FilledButton.icon(
-                onPressed: stops.length < 2
-                    ? null
-                    : () => _openGoogleMaps(stops),
-                style: FilledButton.styleFrom(
-                  backgroundColor: GoYo.dark ? GoYo.verdigris : GoYo.abyss,
-                  foregroundColor: GoYo.onCta,
-                  padding: const EdgeInsets.symmetric(vertical: 14),
-                  shape: RoundedRectangleBorder(
-                      borderRadius: BorderRadius.circular(GoYoRadius.control)),
-                ),
-                icon: const Icon(Icons.navigation_rounded, size: 18),
-                label: const Text('Open route in Google Maps',
-                    style: TextStyle(fontWeight: FontWeight.w800, fontSize: 14)),
-              ),
+            SoftButton.primary(
+              label: 'Open route in Google Maps',
+              icon: Icons.navigation_rounded,
+              expand: true,
+              onPressed: stops.length < 2
+                  ? null
+                  : () => _openGoogleMaps(stops),
             ),
           ],
         ),
@@ -730,14 +694,14 @@ class _ItineraryMapPageState extends State<ItineraryMapPage> {
     return Expanded(
       child: Column(
         children: [
-          Icon(icon, size: 18, color: color ?? GoYo.accent),
+          Icon(icon, size: GoYoIconSize.regular, color: color ?? GoYo.accent),
           const SizedBox(height: 3),
           Text(
             text,
             maxLines: 1,
             overflow: TextOverflow.ellipsis,
-            style: TextStyle(
-                fontSize: 11.5, fontWeight: FontWeight.w700, color: GoYo.ink),
+            style: GoYoType.caption
+                .copyWith(fontWeight: FontWeight.w700, color: GoYo.ink),
           ),
         ],
       ),
@@ -748,7 +712,8 @@ class _ItineraryMapPageState extends State<ItineraryMapPage> {
   Widget _stayMarker(String label) => Column(
         mainAxisSize: MainAxisSize.min,
         children: [
-          Icon(Icons.location_on_rounded,
+          Icon( // ignore: soft-depth -- map art: the stay pin
+              Icons.location_on_rounded,
               size: 30,
               color: GoYo.abyss,
               shadows: const [
@@ -763,7 +728,7 @@ class _ItineraryMapPageState extends State<ItineraryMapPage> {
               borderRadius: BorderRadius.circular(GoYoRadius.chip),
               border: Border.all(color: Colors.white, width: 1.2),
               boxShadow: const [
-                BoxShadow(
+                BoxShadow( // ignore: soft-depth -- map art: marker label drop
                     color: Colors.black26, blurRadius: 4, offset: Offset(0, 1))
               ],
             ),
@@ -786,12 +751,14 @@ class _ItineraryMapPageState extends State<ItineraryMapPage> {
           border: Border.all(
               color: completed ? Colors.white : _routeGreen, width: 2.5),
           boxShadow: const [
-            BoxShadow(color: Colors.black38, blurRadius: 6, offset: Offset(0, 2))
+            BoxShadow( // ignore: soft-depth -- map art: marker drop
+                color: Colors.black38, blurRadius: 6, offset: Offset(0, 2))
           ],
         ),
         child: Center(
           child: completed
-              ? const Icon(Icons.check_rounded, size: 20, color: Colors.white)
+              ? const Icon(Icons.check_rounded,
+                  size: GoYoIconSize.regular, color: Colors.white)
               : Text('$number',
                   style: TextStyle(
                       fontSize: 14,
@@ -813,9 +780,12 @@ class _ItineraryMapPageState extends State<ItineraryMapPage> {
           borderRadius: BorderRadius.circular(GoYoRadius.chip),
           border: Border.all(color: Colors.white, width: 2),
           boxShadow: const [
-            BoxShadow(color: Colors.black38, blurRadius: 6, offset: Offset(0, 2))
+            BoxShadow( // ignore: soft-depth -- map art: marker drop
+                color: Colors.black38, blurRadius: 6, offset: Offset(0, 2))
           ],
         ),
-        child: const Icon(Icons.restaurant_rounded, size: 17, color: Colors.white),
+        // onBrass: white on the metallic is 3.0:1 whichever theme is showing.
+        child: Icon(Icons.restaurant_rounded,
+            size: GoYoIconSize.small, color: GoYo.onBrass),
       );
 }

@@ -1,6 +1,7 @@
 import 'package:flutter/material.dart';
 
 import '../app_theme.dart';
+import 'soft.dart';
 
 /// Popup shown when a slide-to-complete is rejected because the user is
 /// too far from the spot. [distanceLine] optionally leads with how far
@@ -10,11 +11,10 @@ Future<void> showStandCloserPopup(BuildContext context,
   return showDialog<void>(
     context: context,
     builder: (dCtx) => AlertDialog(
-      backgroundColor: GoYo.card,
-      shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(GoYoRadius.card)),
       title: Row(
         children: [
-          const Icon(Icons.location_off_rounded, color: GoYo.brass, size: 22),
+          Icon(Icons.location_off_rounded,
+              color: GoYo.brassInk, size: GoYoIconSize.large),
           const SizedBox(width: 8),
           Expanded(
             child: Text(
@@ -29,19 +29,13 @@ Future<void> showStandCloserPopup(BuildContext context,
           if (distanceLine != null && distanceLine.isNotEmpty) distanceLine,
           'Stand within 150 meters of the spot to complete it.',
         ].join('\n'),
-        style: TextStyle(fontSize: 13.5, color: GoYo.textMuted, height: 1.5),
+        style: GoYoType.subtle.copyWith(height: 1.5),
       ),
       actions: [
-        FilledButton(
+        SoftButton.primary(
+          label: 'Got it',
+          compact: true,
           onPressed: () => Navigator.pop(dCtx),
-          style: FilledButton.styleFrom(
-            backgroundColor: GoYo.verdigris,
-            foregroundColor: GoYo.abyss,
-            shape:
-                RoundedRectangleBorder(borderRadius: BorderRadius.circular(GoYoRadius.chip)),
-          ),
-          child:
-              const Text('Got it', style: TextStyle(fontWeight: FontWeight.w800)),
         ),
       ],
     ),
@@ -163,17 +157,17 @@ class _SlideToCompleteState extends State<SlideToComplete> {
                             widget.label,
                             maxLines: 1,
                             overflow: TextOverflow.ellipsis,
-                            style: TextStyle(
+                            style: GoYoType.strong.copyWith(
                               color: onTrack,
                               fontWeight: FontWeight.w800,
-                              fontSize: 14.5,
                               letterSpacing: 0.3,
                             ),
                           ),
                         ),
                         const SizedBox(width: 6),
                         Icon(Icons.keyboard_double_arrow_right_rounded,
-                            color: onTrack.withValues(alpha: 0.8), size: 20),
+                            color: onTrack.withValues(alpha: 0.8),
+                            size: GoYoIconSize.regular),
                       ],
                     ),
                   ),
@@ -189,13 +183,9 @@ class _SlideToCompleteState extends State<SlideToComplete> {
                           ? thumb
                           : thumb.withValues(alpha: 0.5),
                       shape: BoxShape.circle,
-                      boxShadow: [
-                        BoxShadow(
-                          color: Colors.black.withValues(alpha: 0.25),
-                          blurRadius: 8,
-                          offset: const Offset(0, 2),
-                        ),
-                      ],
+                      // A raised disc on the track: the one thing here the
+                      // finger is meant to take hold of.
+                      boxShadow: widget.enabled ? GoYo.raised() : null,
                     ),
                     child: busy
                         ? Padding(
@@ -205,7 +195,8 @@ class _SlideToCompleteState extends State<SlideToComplete> {
                               color: onThumb,
                             ),
                           )
-                        : Icon(Icons.flag_rounded, color: onThumb, size: 24),
+                        : Icon(Icons.flag_rounded,
+                            color: onThumb, size: GoYoIconSize.large),
                   ),
                 ),
               ],

@@ -144,6 +144,10 @@ void main() {
     'help_page.dart',
     'legal_pages.dart',
     'travel_preferences_page.dart',
+    'slide_to_complete.dart',
+    'trip_notes_popover.dart',
+    'itinerary_map_page.dart',
+    'itinerary_wizard.dart',
   };
 
   test('a soft page takes its depth and icon sizes from the system', () {

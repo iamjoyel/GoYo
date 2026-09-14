@@ -10,6 +10,7 @@ import 'package:latlong2/latlong.dart';
 
 import 'api_config.dart';
 import 'app_theme.dart';
+import 'widgets/soft.dart';
 import 'widgets/time_window.dart';
 import 'models/itinerary_state.dart';
 import 'models/place_model.dart';
@@ -269,10 +270,7 @@ class _ItineraryWizardPageState extends State<ItineraryWizardPage> {
                   mainAxisAlignment: MainAxisAlignment.spaceBetween,
                   children: [
                     Text(title,
-                        style: TextStyle(
-                            fontSize: 16,
-                            fontWeight: FontWeight.bold,
-                            color: GoYo.ink)),
+                        style: GoYoType.heading.copyWith(color: GoYo.ink)),
                     IconButton(
                         icon: const Icon(Icons.close),
                         onPressed: () => Navigator.pop(ctx)),
@@ -334,8 +332,10 @@ class _ItineraryWizardPageState extends State<ItineraryWizardPage> {
                             point: picked,
                             width: 40,
                             height: 40,
-                            child: Icon(markerIcon,
-                                color: const Color(0xFF2563EB), size: 34),
+                            child: Icon( // ignore: soft-depth -- map art: the picked point
+                                markerIcon,
+                                // Was a Tailwind blue no other screen used.
+                                color: GoYo.accent, size: 34),
                           ),
                         ]),
                       ],
@@ -343,17 +343,11 @@ class _ItineraryWizardPageState extends State<ItineraryWizardPage> {
                   ),
                 ),
                 const SizedBox(height: 12),
-                SizedBox(
-                  width: double.infinity,
-                  child: FilledButton(
-                    style: FilledButton.styleFrom(
-                        backgroundColor: GoYo.verdigris,
-                        foregroundColor: GoYo.abyss),
-                    onPressed: () =>
-                        Navigator.pop(ctx, (picked.latitude, picked.longitude)),
-                    child: const Text('Set location',
-                        style: TextStyle(fontWeight: FontWeight.w800)),
-                  ),
+                SoftButton.primary(
+                  label: 'Set location',
+                  expand: true,
+                  onPressed: () =>
+                      Navigator.pop(ctx, (picked.latitude, picked.longitude)),
                 ),
               ],
             ),
@@ -548,27 +542,28 @@ class _ItineraryWizardPageState extends State<ItineraryWizardPage> {
   @override
   Widget build(BuildContext context) {
     return Scaffold(
-      backgroundColor: GoYo.bg,
+      backgroundColor: GoYo.ground,
       appBar: AppBar(
-        backgroundColor: GoYo.bg,
+        backgroundColor: GoYo.ground,
         elevation: 0,
-        leading: IconButton(
-          icon: Icon(Icons.arrow_back_rounded, color: GoYo.ink),
-          onPressed: _back,
+        scrolledUnderElevation: 0,
+        surfaceTintColor: Colors.transparent,
+        leading: Center(
+          child: SoftIconButton(
+            icon: Icons.arrow_back_rounded,
+            tooltip: 'Back',
+            onPressed: _back,
+          ),
         ),
         title: Text(widget.editMode ? 'Edit trip' : 'Plan my trip',
-            style: TextStyle(
-                fontSize: 16, fontWeight: FontWeight.w800, color: GoYo.ink)),
+            style: GoYoType.heading.copyWith(color: GoYo.ink, fontWeight: FontWeight.w800)),
         actions: [
           if (!_onOverview)
             Padding(
               padding: const EdgeInsets.only(right: 16),
               child: Center(
                 child: Text('${_step + 1}/$_stepCount',
-                    style: TextStyle(
-                        fontSize: 13,
-                        fontWeight: FontWeight.w800,
-                        color: GoYo.textMuted)),
+                    style: GoYoType.strongSmall.copyWith(color: GoYo.textMuted, fontWeight: FontWeight.w800)),
               ),
             ),
         ],
@@ -581,15 +576,10 @@ class _ItineraryWizardPageState extends State<ItineraryWizardPage> {
             // Progress bar
             Padding(
               padding: const EdgeInsets.fromLTRB(20, 4, 20, 0),
-              child: ClipRRect(
-                borderRadius: BorderRadius.circular(4),
-                child: LinearProgressIndicator(
-                  value: (_step + 1) / _stepCount,
-                  minHeight: 5,
-                  backgroundColor: GoYo.line,
-                  valueColor:
-                      const AlwaysStoppedAnimation<Color>(GoYo.verdigris),
-                ),
+              child: SoftProgressBar(
+                value: (_step + 1) / _stepCount,
+                height: 6,
+                semanticLabel: 'Step ${_step + 1} of $_stepCount',
               ),
             ),
             Expanded(
@@ -615,54 +605,30 @@ class _ItineraryWizardPageState extends State<ItineraryWizardPage> {
               child: Row(
                 children: [
                   if (_step > 0)
-                    OutlinedButton(
+                    SoftButton.secondary(
+                      label: 'Back',
                       onPressed: _generating ? null : _back,
-                      style: OutlinedButton.styleFrom(
-                        foregroundColor: GoYo.ink,
-                        side: BorderSide(color: GoYo.line, width: 1.5),
-                        padding: const EdgeInsets.symmetric(
-                            horizontal: 20, vertical: 14),
-                        shape: RoundedRectangleBorder(
-                            borderRadius: BorderRadius.circular(GoYoRadius.control)),
-                      ),
-                      child: const Text('Back',
-                          style: TextStyle(fontWeight: FontWeight.w700)),
                     ),
                   if (_step > 0) const SizedBox(width: 12),
                   Expanded(
-                    child: FilledButton.icon(
-                      onPressed: _generating ? null : _next,
-                      icon: _generating
-                          ? const SizedBox(
-                              width: 16,
-                              height: 16,
-                              child: CircularProgressIndicator(
-                                  strokeWidth: 2, color: GoYo.abyss))
-                          : Icon(
-                              widget.editMode
-                                  ? Icons.check_rounded
-                                  : (_step == _stepCount - 1
-                                      ? Icons.auto_awesome_rounded
-                                      : Icons.arrow_forward_rounded),
-                              size: 18),
-                      style: FilledButton.styleFrom(
-                        backgroundColor: GoYo.verdigris,
-                        foregroundColor: GoYo.abyss,
-                        padding: const EdgeInsets.symmetric(vertical: 14),
-                        shape: RoundedRectangleBorder(
-                            borderRadius: BorderRadius.circular(GoYoRadius.control)),
-                      ),
-                      label: Text(
-                        _generating
-                            ? 'Building your trip…'
-                            : (widget.editMode
-                                ? 'Done'
-                                : (_step == _stepCount - 1
-                                    ? 'Generate itinerary'
-                                    : 'Next')),
-                        style: const TextStyle(
-                            fontWeight: FontWeight.w800, fontSize: 14.5),
-                      ),
+                    // loading keeps the button's width while the trip builds,
+                    // and stops a second tap sending a second request.
+                    child: SoftButton.primary(
+                      label: _generating
+                          ? 'Building your trip…'
+                          : (widget.editMode
+                              ? 'Done'
+                              : (_step == _stepCount - 1
+                                  ? 'Generate itinerary'
+                                  : 'Next')),
+                      icon: widget.editMode
+                          ? Icons.check_rounded
+                          : (_step == _stepCount - 1
+                              ? Icons.auto_awesome_rounded
+                              : Icons.arrow_forward_rounded),
+                      expand: true,
+                      loading: _generating,
+                      onPressed: _next,
                     ),
                   ),
                 ],
@@ -799,87 +765,55 @@ class _ItineraryWizardPageState extends State<ItineraryWizardPage> {
               const SizedBox(height: 4),
               Text(
                 'Tap any answer to change just that part, then regenerate.',
-                style: TextStyle(
-                    fontSize: 12.5, color: GoYo.textMuted, height: 1.35),
+                style: GoYoType.caption.copyWith(color: GoYo.textMuted, height: 1.35),
               ),
               const SizedBox(height: 16),
               for (int i = 0; i < rows.length; i++)
-                GestureDetector(
+                Padding(
+                  padding: const EdgeInsets.only(bottom: GoYoSpace.md),
+                  child: SoftPressable(
                   onTap: () => _jumpToStep(i),
-                  child: Container(
-                    margin: const EdgeInsets.only(bottom: 10),
+                  builder: (context, s) => SoftSurface(
+                    radius: GoYoRadius.control,
+                    pressed: s.pressed,
+                    ring: s.focused ? GoYo.accent : null,
                     padding: const EdgeInsets.all(14),
-                    decoration: BoxDecoration(
-                      color: GoYo.card,
-                      borderRadius: BorderRadius.circular(GoYoRadius.control),
-                      border: Border.all(color: GoYo.line),
-                    ),
                     child: Row(
                       children: [
-                        Container(
-                          width: 36,
-                          height: 36,
-                          decoration: BoxDecoration(
-                            color: GoYo.verdigris.withValues(alpha: 0.13),
-                            borderRadius: BorderRadius.circular(GoYoRadius.chip),
-                          ),
-                          child: Icon(rows[i].$1,
-                              size: 18, color: GoYo.accent),
-                        ),
+                        SoftIconTile(icon: rows[i].$1),
                         const SizedBox(width: 12),
                         Expanded(
                           child: Column(
                             crossAxisAlignment: CrossAxisAlignment.start,
                             children: [
                               Text('${i + 1}. ${rows[i].$2}',
-                                  style: TextStyle(
-                                      fontSize: 13.5,
-                                      fontWeight: FontWeight.w800,
-                                      color: GoYo.ink)),
+                                  style: GoYoType.strongSmall.copyWith(color: GoYo.ink, fontWeight: FontWeight.w800)),
                               const SizedBox(height: 2),
                               Text(rows[i].$3,
                                   maxLines: 2,
                                   overflow: TextOverflow.ellipsis,
-                                  style: TextStyle(
-                                      fontSize: 12, color: GoYo.textMuted)),
+                                  style: GoYoType.caption.copyWith(color: GoYo.textMuted)),
                             ],
                           ),
                         ),
                         Icon(Icons.edit_rounded,
-                            size: 16, color: GoYo.accent),
+                            size: GoYoIconSize.small, color: GoYo.accent),
                       ],
                     ),
                   ),
+                ),
                 ),
             ],
           ),
         ),
         Padding(
           padding: const EdgeInsets.fromLTRB(20, 4, 20, 16),
-          child: SizedBox(
-            width: double.infinity,
-            child: FilledButton.icon(
-              onPressed: _generating ? null : _generate,
-              icon: _generating
-                  ? const SizedBox(
-                      width: 16,
-                      height: 16,
-                      child: CircularProgressIndicator(
-                          strokeWidth: 2, color: GoYo.abyss))
-                  : const Icon(Icons.auto_awesome_rounded, size: 18),
-              style: FilledButton.styleFrom(
-                backgroundColor: GoYo.verdigris,
-                foregroundColor: GoYo.abyss,
-                padding: const EdgeInsets.symmetric(vertical: 14),
-                shape: RoundedRectangleBorder(
-                    borderRadius: BorderRadius.circular(GoYoRadius.control)),
-              ),
-              label: Text(
-                _generating ? 'Rebuilding your trip…' : 'Regenerate itinerary',
-                style: const TextStyle(
-                    fontWeight: FontWeight.w800, fontSize: 14.5),
-              ),
-            ),
+          child: SoftButton.primary(
+            label: _generating ? 'Rebuilding your trip…' : 'Regenerate itinerary',
+            icon: Icons.auto_awesome_rounded,
+            expand: true,
+            loading: _generating,
+            onPressed: _generate,
           ),
         ),
       ],
@@ -897,7 +831,7 @@ class _ItineraryWizardPageState extends State<ItineraryWizardPage> {
         const SizedBox(height: 4),
         Text(subtitle,
             style:
-                TextStyle(fontSize: 13, color: GoYo.textMuted, height: 1.35)),
+                GoYoType.subtle.copyWith(color: GoYo.textMuted, height: 1.35)),
         const SizedBox(height: 18),
         ...children,
       ],
@@ -911,80 +845,49 @@ class _ItineraryWizardPageState extends State<ItineraryWizardPage> {
     String? subtitle,
     required VoidCallback onTap,
   }) {
-    return GestureDetector(
+    // Selected sinks into a recess with the accent ring and accent title.
+    // It was a filled ctaFill card, which read as a button still waiting to
+    // be pressed rather than as an answer already given.
+    return Padding(
+      padding: const EdgeInsets.only(bottom: GoYoSpace.md),
+      child: SoftPressable(
       onTap: onTap,
-      child: AnimatedContainer(
-        duration: GoYoMotion.quick,
-        margin: const EdgeInsets.only(bottom: 10),
+      selected: selected,
+      builder: (context, s) => SoftSurface(
+        radius: GoYoRadius.control,
+        pressed: s.pressed,
+        selected: selected,
+        ring: s.focused ? GoYo.accent : null,
         padding: const EdgeInsets.all(14),
-        decoration: BoxDecoration(
-          color: selected ? GoYo.ctaFill : GoYo.card,
-          borderRadius: BorderRadius.circular(GoYoRadius.control),
-          border: Border.all(color: selected ? GoYo.ctaFill : GoYo.line),
-        ),
         child: Row(
           children: [
-            Icon(icon,
-                size: 22, color: selected ? GoYo.onCta : GoYo.accent),
+            Icon(icon, size: GoYoIconSize.large, color: GoYo.accent),
             const SizedBox(width: 12),
             Expanded(
               child: Column(
                 crossAxisAlignment: CrossAxisAlignment.start,
                 children: [
                   Text(title,
-                      style: TextStyle(
-                          fontSize: 14.5,
-                          fontWeight: FontWeight.w800,
-                          color: selected ? GoYo.onCta : GoYo.ink)),
+                      style: GoYoType.strong.copyWith(color: selected ? GoYo.accent : GoYo.ink, fontWeight: FontWeight.w800)),
                   if (subtitle != null) ...[
                     const SizedBox(height: 2),
-                    Text(subtitle,
-                        style: TextStyle(
-                            fontSize: 12,
-                            color: selected
-                                ? GoYo.onCta.withValues(alpha: 0.75)
-                                : GoYo.textMuted)),
+                    Text(subtitle, style: GoYoType.caption),
                   ],
                 ],
               ),
             ),
             if (selected)
-              Icon(Icons.check_circle_rounded, size: 20, color: GoYo.onCta),
+              Icon(Icons.check_circle_rounded, size: GoYoIconSize.regular, color: GoYo.accent),
           ],
         ),
+      ),
       ),
     );
   }
 
   Widget _chip(String label, bool selected, VoidCallback onTap,
       {IconData? icon}) {
-    return GestureDetector(
-      onTap: onTap,
-      child: AnimatedContainer(
-        duration: GoYoMotion.quick,
-        padding: const EdgeInsets.symmetric(horizontal: 13, vertical: 9),
-        decoration: BoxDecoration(
-          color: selected ? GoYo.ctaFill : GoYo.bg,
-          borderRadius: BorderRadius.circular(GoYoRadius.card),
-          border: Border.all(color: selected ? GoYo.ctaFill : GoYo.line),
-        ),
-        child: Row(
-          mainAxisSize: MainAxisSize.min,
-          children: [
-            if (icon != null) ...[
-              Icon(icon,
-                  size: 14, color: selected ? GoYo.onCta : GoYo.textMuted),
-              const SizedBox(width: 5),
-            ],
-            Text(label,
-                style: TextStyle(
-                    fontSize: 12.5,
-                    fontWeight: FontWeight.w700,
-                    color: selected ? GoYo.onCta : GoYo.textMuted)),
-          ],
-        ),
-      ),
-    );
+    return SoftChip(label: label, icon: icon, selected: selected, onTap: onTap);
   }
 
   Widget _fieldLabel(String text) => Padding(
@@ -993,19 +896,18 @@ class _ItineraryWizardPageState extends State<ItineraryWizardPage> {
             style: GoYoType.strongSmall),
       );
 
+  /// The recessed field look (see SoftField), for the wizard's search and
+  /// note fields, which are built around their own controllers and suffixes.
   InputDecoration _dec(String hint) => InputDecoration(
         hintText: hint,
-        hintStyle: TextStyle(fontSize: 13, color: GoYo.textMuted),
+        hintStyle: GoYoType.subtle.copyWith(color: GoYo.textMuted),
         filled: true,
-        fillColor: GoYo.card,
-        border: OutlineInputBorder(
-          borderRadius: BorderRadius.circular(GoYoRadius.control),
-          borderSide: BorderSide(color: GoYo.line),
-        ),
-        enabledBorder: OutlineInputBorder(
-          borderRadius: BorderRadius.circular(GoYoRadius.control),
-          borderSide: BorderSide(color: GoYo.line),
-        ),
+        fillColor: GoYo.surfaceInset,
+        border: SoftInsetBorder(borderSide: BorderSide(color: GoYo.lineStrong)),
+        enabledBorder:
+            SoftInsetBorder(borderSide: BorderSide(color: GoYo.lineStrong)),
+        focusedBorder: SoftInsetBorder(
+            borderSide: BorderSide(color: GoYo.accent, width: 2)),
         contentPadding:
             const EdgeInsets.symmetric(horizontal: 14, vertical: 12),
       );
@@ -1110,7 +1012,7 @@ class _ItineraryWizardPageState extends State<ItineraryWizardPage> {
         _fieldLabel('Search for an area'),
         TextField(
           controller: _areaSearchCtrl,
-          style: TextStyle(fontSize: 13.5, color: GoYo.ink),
+          style: GoYoType.subtle.copyWith(color: GoYo.ink),
           decoration: _dec('e.g. Edinburgh, Glasgow…').copyWith(
             suffixIcon: _areaSearching
                 ? Padding(
@@ -1135,7 +1037,7 @@ class _ItineraryWizardPageState extends State<ItineraryWizardPage> {
           Padding(
             padding: const EdgeInsets.only(bottom: 10),
             child: Text(_areaMessage!,
-                style: TextStyle(fontSize: 12.5, color: GoYo.textMuted)),
+                style: GoYoType.caption.copyWith(color: GoYo.textMuted)),
           ),
         ..._areaResults.map(_areaResultRow),
       ],
@@ -1146,20 +1048,20 @@ class _ItineraryWizardPageState extends State<ItineraryWizardPage> {
     // Only a COUNTED zero is empty. An unknown count is not a warning.
     final empty = s.areaSpotCount == 0;
     final counted = s.areaSpotCount != null;
-    return Container(
+    return SoftSurface(
+      depth: GoYoDepth.inset,
+      lite: true,
+      radius: GoYoRadius.control,
+      color: Color.alphaBlend(
+          (empty ? GoYo.brass : GoYo.verdigris).withValues(alpha: 0.14),
+          GoYo.ground),
+      ring: empty ? GoYo.brass.withValues(alpha: 0.6) : null,
+      ringWidth: 1,
       padding: const EdgeInsets.all(12),
-      decoration: BoxDecoration(
-        color: empty
-            ? GoYo.brass.withValues(alpha: 0.12)
-            : GoYo.verdigris.withValues(alpha: 0.1),
-        borderRadius: BorderRadius.circular(GoYoRadius.chip),
-        border:
-            empty ? Border.all(color: GoYo.brass.withValues(alpha: 0.4)) : null,
-      ),
       child: Row(
         children: [
           Icon(empty ? Icons.warning_amber_rounded : Icons.check_circle_rounded,
-              size: 18, color: empty ? GoYo.brass : GoYo.accent),
+              size: GoYoIconSize.regular, color: empty ? GoYo.brassInk : GoYo.accent),
           const SizedBox(width: 10),
           Expanded(
             child: Column(
@@ -1168,10 +1070,7 @@ class _ItineraryWizardPageState extends State<ItineraryWizardPage> {
                 Text(s.areaName!,
                     maxLines: 1,
                     overflow: TextOverflow.ellipsis,
-                    style: TextStyle(
-                        fontSize: 13.5,
-                        fontWeight: FontWeight.w800,
-                        color: GoYo.ink)),
+                    style: GoYoType.strongSmall.copyWith(color: GoYo.ink, fontWeight: FontWeight.w800)),
                 const SizedBox(height: 2),
                 if (counted)
                   Text(
@@ -1179,10 +1078,11 @@ class _ItineraryWizardPageState extends State<ItineraryWizardPage> {
                         ? 'No approved spots here yet — this trip may come back empty.'
                         : '${s.areaSpotCount} approved spot'
                             '${s.areaSpotCount == 1 ? '' : 's'} inside this area',
-                    style: TextStyle(
-                        fontSize: 11.5,
+                    // brassInk: the metallic is 2.6:1 as text on the light
+                    // ground, and this is the warning that the trip may be empty.
+                    style: GoYoType.caption.copyWith(
                         fontWeight: FontWeight.w600,
-                        color: empty ? GoYo.brass : GoYo.accent),
+                        color: empty ? GoYo.brassInk : GoYo.accent),
                   ),
               ],
             ),
@@ -1198,62 +1098,38 @@ class _ItineraryWizardPageState extends State<ItineraryWizardPage> {
     final empty = spotCount == 0;
     final selected =
         s.areaName == name && s.areaOsmId == (area['osm_id'] as num?)?.toInt();
-    return GestureDetector(
+    return Padding(
+      padding: const EdgeInsets.only(bottom: GoYoSpace.sm),
+      child: SoftPressable(
       onTap: () => _selectArea(area),
-      child: Container(
-        margin: const EdgeInsets.only(bottom: 8),
+      selected: selected,
+      builder: (context, st) => SoftSurface(
+        radius: GoYoRadius.control,
+        pressed: st.pressed,
+        selected: selected,
+        ring: st.focused ? GoYo.accent : null,
         padding: const EdgeInsets.all(10),
-        decoration: BoxDecoration(
-          color: selected ? GoYo.verdigris.withValues(alpha: 0.1) : GoYo.card,
-          borderRadius: BorderRadius.circular(GoYoRadius.control),
-          border: Border.all(
-              color: selected ? GoYo.accent : GoYo.line,
-              width: selected ? 1.5 : 1),
-        ),
         child: Row(
           children: [
-            Icon(Icons.location_city_rounded, size: 20, color: GoYo.accent),
+            Icon(Icons.location_city_rounded, size: GoYoIconSize.regular, color: GoYo.accent),
             const SizedBox(width: 10),
             Expanded(
               child: Text(name,
                   maxLines: 1,
                   overflow: TextOverflow.ellipsis,
-                  style: TextStyle(
-                      fontSize: 13.5,
-                      fontWeight: FontWeight.w800,
-                      color: GoYo.ink)),
+                  style: GoYoType.strongSmall.copyWith(color: GoYo.ink, fontWeight: FontWeight.w800)),
             ),
             const SizedBox(width: 8),
-            Container(
-              padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 4),
-              decoration: BoxDecoration(
-                color: empty
-                    ? GoYo.brass.withValues(alpha: 0.15)
-                    : GoYo.verdigris.withValues(alpha: 0.12),
-                borderRadius: BorderRadius.circular(GoYoRadius.chip),
-              ),
-              child: Row(
-                mainAxisSize: MainAxisSize.min,
-                children: [
-                  if (empty) ...[
-                    Icon(Icons.warning_amber_rounded,
-                        size: 12, color: GoYo.brass),
-                    const SizedBox(width: 4),
-                  ],
-                  Text(
-                    empty
-                        ? 'No spots yet'
-                        : '$spotCount spot${spotCount == 1 ? '' : 's'}',
-                    style: TextStyle(
-                        fontSize: 11,
-                        fontWeight: FontWeight.w800,
-                        color: empty ? GoYo.brass : GoYo.accent),
-                  ),
-                ],
-              ),
+            SoftPill(
+              label: empty
+                  ? 'No spots yet'
+                  : '$spotCount spot${spotCount == 1 ? '' : 's'}',
+              tone: empty ? SoftTone.brass : SoftTone.accent,
+              icon: empty ? Icons.warning_amber_rounded : null,
             ),
           ],
         ),
+      ),
       ),
     );
   }
@@ -1273,7 +1149,7 @@ class _ItineraryWizardPageState extends State<ItineraryWizardPage> {
             Expanded(
               child: TextField(
                 controller: _startSearch,
-                style: TextStyle(fontSize: 13.5, color: GoYo.ink),
+                style: GoYoType.subtle.copyWith(color: GoYo.ink),
                 decoration: _dec('Search address or city…'),
                 onSubmitted: (q) async {
                   final r = await _geocode(q);
@@ -1326,7 +1202,7 @@ class _ItineraryWizardPageState extends State<ItineraryWizardPage> {
         const SizedBox(height: 18),
         if (n == 0)
           Text('Pick your travel dates first to plan each day.',
-              style: TextStyle(fontSize: 12.5, color: GoYo.textMuted))
+              style: GoYoType.caption.copyWith(color: GoYo.textMuted))
         else ...[
           _fieldLabel('Day by day'),
           for (int i = 0; i < n; i++) _dayLocationCard(i),
@@ -1336,14 +1212,11 @@ class _ItineraryWizardPageState extends State<ItineraryWizardPage> {
   }
 
   Widget _dayLocationCard(int i) {
-    return Container(
-      margin: const EdgeInsets.only(bottom: 10),
+    return Padding(
+      padding: const EdgeInsets.only(bottom: GoYoSpace.md),
+      child: SoftSurface(
+      radius: GoYoRadius.control,
       padding: const EdgeInsets.all(12),
-      decoration: BoxDecoration(
-        color: GoYo.card,
-        borderRadius: BorderRadius.circular(GoYoRadius.control),
-        border: Border.all(color: GoYo.line),
-      ),
       child: Column(
         crossAxisAlignment: CrossAxisAlignment.start,
         children: [
@@ -1355,6 +1228,7 @@ class _ItineraryWizardPageState extends State<ItineraryWizardPage> {
           _dayLocRow(i, isStart: false),
         ],
       ),
+      ),
     );
   }
 
@@ -1364,34 +1238,27 @@ class _ItineraryWizardPageState extends State<ItineraryWizardPage> {
     return Row(
       children: [
         Icon(isStart ? Icons.trip_origin_rounded : Icons.flag_rounded,
-            size: 15, color: isStart ? GoYo.accent : GoYo.brass),
+            size: GoYoIconSize.small, color: isStart ? GoYo.accent : GoYo.brassInk),
         const SizedBox(width: 8),
         SizedBox(
           width: 36,
           child: Text(isStart ? 'Start' : 'End',
-              style: TextStyle(
-                  fontSize: 11.5,
-                  fontWeight: FontWeight.w700,
-                  color: GoYo.textMuted)),
+              style: GoYoType.caption.copyWith(fontWeight: FontWeight.w700)),
         ),
         Expanded(
           child: Text(
             override == null ? 'Base · ${loc['name']}' : '${loc['name']}',
             maxLines: 1,
             overflow: TextOverflow.ellipsis,
-            style: TextStyle(
-                fontSize: 12.5,
-                fontWeight: FontWeight.w600,
-                color: override == null ? GoYo.textMuted : GoYo.ink),
+            style: GoYoType.strongSmall.copyWith(color: override == null ? GoYo.textMuted : GoYo.ink, fontWeight: FontWeight.w600),
           ),
         ),
-        GestureDetector(
-          onTap: () => _editDayLocation(i, isStart: isStart),
-          child: Padding(
-            padding: const EdgeInsets.symmetric(horizontal: 4, vertical: 2),
-            child:
-                Icon(Icons.edit_rounded, size: 16, color: GoYo.accent),
-          ),
+        SoftIconButton(
+          icon: Icons.edit_rounded,
+          tooltip: 'Change day ${i + 1} ${isStart ? 'start' : 'end'}',
+          iconColor: GoYo.accent,
+          size: 36,
+          onPressed: () => _editDayLocation(i, isStart: isStart),
         ),
       ],
     );
@@ -1434,33 +1301,25 @@ class _ItineraryWizardPageState extends State<ItineraryWizardPage> {
       final query = await showDialog<String>(
         context: context,
         builder: (ctx) => AlertDialog(
-          backgroundColor: GoYo.card,
-          shape: RoundedRectangleBorder(
-              borderRadius: BorderRadius.circular(GoYoRadius.card)),
           title: Text(label,
-              style: TextStyle(
-                  fontSize: 16,
-                  fontWeight: FontWeight.w800,
-                  color: GoYo.ink)),
+              style: GoYoType.heading.copyWith(color: GoYo.ink, fontWeight: FontWeight.w800)),
           content: TextField(
             controller: controller,
             autofocus: true,
-            style: TextStyle(fontSize: 14, color: GoYo.ink),
+            style: GoYoType.body.copyWith(color: GoYo.ink),
             decoration: _dec('Address, city or landmark…'),
             onSubmitted: (v) => Navigator.pop(ctx, v),
           ),
           actions: [
-            TextButton(
+            SoftButton.tertiary(
+              label: 'Cancel',
+              compact: true,
               onPressed: () => Navigator.pop(ctx),
-              child:
-                  Text('Cancel', style: TextStyle(color: GoYo.textMuted)),
             ),
-            FilledButton(
+            SoftButton.primary(
+              label: 'Set',
+              compact: true,
               onPressed: () => Navigator.pop(ctx, controller.text),
-              style: FilledButton.styleFrom(
-                  backgroundColor: GoYo.verdigris, foregroundColor: GoYo.abyss),
-              child: const Text('Set',
-                  style: TextStyle(fontWeight: FontWeight.w800)),
             ),
           ],
         ),
@@ -1487,36 +1346,28 @@ class _ItineraryWizardPageState extends State<ItineraryWizardPage> {
     }
   }
 
-  Widget _mapButton(VoidCallback onTap) => GestureDetector(
-        onTap: onTap,
-        child: Container(
-          padding: const EdgeInsets.all(13),
-          decoration: BoxDecoration(
-            color: GoYo.ctaFill,
-            borderRadius: BorderRadius.circular(GoYoRadius.control),
-          ),
-          child: Icon(Icons.pin_drop_rounded, size: 20, color: GoYo.onCta),
-        ),
+  Widget _mapButton(VoidCallback onTap) => SoftIconButton(
+        icon: Icons.pin_drop_rounded,
+        tooltip: 'Pick on the map',
+        filled: true,
+        size: 46,
+        onPressed: onTap,
       );
 
-  Widget _locationSummary(IconData icon, String name) => Container(
+  Widget _locationSummary(IconData icon, String name) => SoftSurface(
+        depth: GoYoDepth.inset,
+        lite: true,
+        radius: GoYoRadius.control,
         padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 10),
-        decoration: BoxDecoration(
-          color: GoYo.verdigris.withValues(alpha: 0.1),
-          borderRadius: BorderRadius.circular(GoYoRadius.chip),
-        ),
         child: Row(
           children: [
-            Icon(icon, size: 16, color: GoYo.accent),
+            Icon(icon, size: GoYoIconSize.small, color: GoYo.accent),
             const SizedBox(width: 8),
             Expanded(
               child: Text(name.isEmpty ? 'Not set' : name,
                   maxLines: 1,
                   overflow: TextOverflow.ellipsis,
-                  style: TextStyle(
-                      fontSize: 12.5,
-                      fontWeight: FontWeight.w700,
-                      color: GoYo.ink)),
+                  style: GoYoType.strongSmall.copyWith(color: GoYo.ink)),
             ),
           ],
         ),
@@ -1555,33 +1406,29 @@ class _ItineraryWizardPageState extends State<ItineraryWizardPage> {
               });
             }
           },
-          child: Container(
+          // A field that opens a picker: recessed, with the field edge.
+          child: SoftSurface(
+            depth: GoYoDepth.inset,
+            edge: true,
+            radius: GoYoRadius.control,
             padding: const EdgeInsets.all(16),
-            decoration: BoxDecoration(
-              color: GoYo.card,
-              borderRadius: BorderRadius.circular(GoYoRadius.control),
-              border: Border.all(color: GoYo.line),
-            ),
             child: Row(
               children: [
                 Icon(Icons.calendar_month_rounded,
-                    size: 20, color: GoYo.accent),
+                    size: GoYoIconSize.regular, color: GoYo.accent),
                 const SizedBox(width: 12),
                 Expanded(
                   child: Text(
                     s.startDate != null && s.endDate != null
                         ? '${_fmtDate(s.startDate!)}  →  ${_fmtDate(s.endDate!)}'
                         : 'Select your dates',
-                    style: TextStyle(
-                        fontSize: 14,
-                        fontWeight: FontWeight.w700,
-                        color: s.startDate != null
+                    style: GoYoType.strong.copyWith(color: s.startDate != null
                             ? GoYo.ink
                             : GoYo.textMuted),
                   ),
                 ),
                 Icon(Icons.edit_calendar_rounded,
-                    size: 17, color: GoYo.textMuted),
+                    size: GoYoIconSize.regular, color: GoYo.textMuted),
               ],
             ),
           ),
@@ -1590,8 +1437,7 @@ class _ItineraryWizardPageState extends State<ItineraryWizardPage> {
           const SizedBox(height: 8),
           Text(
             '$_numDays day trip',
-            style: TextStyle(
-                fontSize: 12, fontWeight: FontWeight.w700, color: GoYo.accent),
+            style: GoYoType.strongSmall.copyWith(color: GoYo.accent),
           ),
           const SizedBox(height: 18),
           Row(
@@ -1599,31 +1445,25 @@ class _ItineraryWizardPageState extends State<ItineraryWizardPage> {
               _fieldLabel('Times for each day'),
               const Spacer(),
               if (_numDays > 1)
-                TextButton(
+                SoftButton.tertiary(
+                  label: 'Apply day 1 to all',
+                  compact: true,
                   onPressed: () => setState(() {
                     for (int i = 1; i < _numDays; i++) {
                       s.dayStartTimes[i] = s.dayStartTimes[0];
                       s.dayEndTimes[i] = s.dayEndTimes[0];
                     }
                   }),
-                  child: Text('Apply day 1 to all',
-                      style: TextStyle(
-                          fontSize: 12,
-                          fontWeight: FontWeight.w800,
-                          color: GoYo.accent)),
                 ),
             ],
           ),
           for (int i = 0; i < _numDays; i++)
-            Container(
-              margin: const EdgeInsets.only(bottom: 8),
+            Padding(
+              padding: const EdgeInsets.only(bottom: GoYoSpace.sm),
+              child: SoftSurface(
+              radius: GoYoRadius.control,
               padding:
                   const EdgeInsets.symmetric(horizontal: 12, vertical: 10),
-              decoration: BoxDecoration(
-                color: GoYo.card,
-                borderRadius: BorderRadius.circular(GoYoRadius.control),
-                border: Border.all(color: GoYo.line),
-              ),
               child: Row(
                 children: [
                   SizedBox(
@@ -1635,16 +1475,17 @@ class _ItineraryWizardPageState extends State<ItineraryWizardPage> {
                   Padding(
                     padding: const EdgeInsets.symmetric(horizontal: 8),
                     child: Icon(Icons.arrow_forward_rounded,
-                        size: 14, color: GoYo.textMuted),
+                        size: GoYoIconSize.small, color: GoYo.textMuted),
                   ),
                   Expanded(child: _dayTimeChip(i, isStart: false)),
                 ],
+              ),
               ),
             ),
         ] else ...[
           const SizedBox(height: 12),
           Text('Pick your dates to set the times for each day.',
-              style: TextStyle(fontSize: 12.5, color: GoYo.textMuted)),
+              style: GoYoType.caption.copyWith(color: GoYo.textMuted)),
         ],
       ],
     );
@@ -1669,17 +1510,15 @@ class _ItineraryWizardPageState extends State<ItineraryWizardPage> {
           });
         }
       },
-      child: Container(
+      child: SoftSurface(
+        depth: GoYoDepth.inset,
+        lite: true,
+        radius: GoYoRadius.chip,
         padding: const EdgeInsets.symmetric(vertical: 8),
-        decoration: BoxDecoration(
-          color: GoYo.bg,
-          borderRadius: BorderRadius.circular(GoYoRadius.chip),
-        ),
         child: Text(
           _timeLabel(t),
           textAlign: TextAlign.center,
-          style: TextStyle(
-              fontSize: 13, fontWeight: FontWeight.w800, color: GoYo.ink),
+          style: GoYoType.strongSmall.copyWith(color: GoYo.ink, fontWeight: FontWeight.w800),
         ),
       ),
     );
@@ -1792,7 +1631,7 @@ class _ItineraryWizardPageState extends State<ItineraryWizardPage> {
         _fieldLabel('Core interests'),
         if (widget.categories.isEmpty)
           Text('Interests will appear once categories load.',
-              style: TextStyle(fontSize: 12.5, color: GoYo.textMuted))
+              style: GoYoType.caption.copyWith(color: GoYo.textMuted))
         else
           Wrap(
             spacing: 8,
@@ -1993,20 +1832,22 @@ class _ItineraryWizardPageState extends State<ItineraryWizardPage> {
   Widget _spotSuggestionRow(PlaceModel p, {bool saved = false}) {
     final mustSee = s.mustSeePlaceIds.contains(p.id);
     final avoided = s.avoidPlaceIds.contains(p.id);
-    final accent = mustSee ? GoYo.brass : (avoided ? GoYo.danger : GoYo.line);
+    // A flagged spot is a chosen state: recessed and tinted, ringed in brass
+    // (must-see) or danger (avoid), and said in words below the name.
+    final ring = mustSee ? GoYo.brass : (avoided ? GoYo.danger : null);
     return GestureDetector(
       onTapUp: (details) => _showSpotOptions(p, details.globalPosition),
-      child: Container(
-        margin: const EdgeInsets.only(bottom: 8),
+      child: Padding(
+        padding: const EdgeInsets.only(bottom: GoYoSpace.sm),
+        child: SoftSurface(
+        depth: ring == null ? GoYoDepth.raised : GoYoDepth.inset,
+        lite: true,
+        radius: GoYoRadius.control,
+        color: ring == null
+            ? null
+            : Color.alphaBlend(ring.withValues(alpha: 0.1), GoYo.surfaceInset),
+        ring: ring,
         padding: const EdgeInsets.all(10),
-        decoration: BoxDecoration(
-          color: mustSee
-              ? GoYo.brass.withValues(alpha: 0.1)
-              : (avoided ? GoYo.danger.withValues(alpha: 0.08) : GoYo.card),
-          borderRadius: BorderRadius.circular(GoYoRadius.control),
-          border:
-              Border.all(color: accent, width: mustSee || avoided ? 1.5 : 1),
-        ),
         child: Row(
           children: [
             Expanded(
@@ -2016,10 +1857,7 @@ class _ItineraryWizardPageState extends State<ItineraryWizardPage> {
                   Text(p.placeName,
                       maxLines: 1,
                       overflow: TextOverflow.ellipsis,
-                      style: TextStyle(
-                          fontSize: 13.5,
-                          fontWeight: FontWeight.w800,
-                          color: avoided ? GoYo.textMuted : GoYo.ink)),
+                      style: GoYoType.strongSmall.copyWith(color: avoided ? GoYo.textMuted : GoYo.ink, fontWeight: FontWeight.w800)),
                   const SizedBox(height: 2),
                   Text(
                     mustSee
@@ -2035,7 +1873,7 @@ class _ItineraryWizardPageState extends State<ItineraryWizardPage> {
                         fontSize: 11,
                         fontWeight: FontWeight.w600,
                         color: mustSee
-                            ? GoYo.brass
+                            ? GoYo.brassInk
                             : (avoided ? GoYo.danger : GoYo.textMuted)),
                   ),
                 ],
@@ -2048,12 +1886,13 @@ class _ItineraryWizardPageState extends State<ItineraryWizardPage> {
                   : (avoided
                       ? Icons.block_rounded
                       : Icons.more_horiz_rounded),
-              size: 20,
+              size: GoYoIconSize.regular,
               color:
-                  mustSee ? GoYo.brass : (avoided ? GoYo.danger : GoYo.textMuted),
+                  mustSee ? GoYo.brassInk : (avoided ? GoYo.danger : GoYo.textMuted),
             ),
           ],
         ),
+      ),
       ),
     );
   }
@@ -2077,31 +1916,11 @@ class _ItineraryWizardPageState extends State<ItineraryWizardPage> {
               "just isn't guaranteed.",
       [
         if (saved.isEmpty && suggestions.isEmpty)
-          Container(
-            padding: const EdgeInsets.all(20),
-            decoration: BoxDecoration(
-              color: GoYo.card,
-              borderRadius: BorderRadius.circular(GoYoRadius.control),
-              border: Border.all(color: GoYo.line),
-            ),
-            child: Column(
-              children: [
-                Icon(Icons.explore_off_rounded,
-                    size: 34, color: GoYo.textMuted),
-                const SizedBox(height: 8),
-                Text('No approved spots here yet',
-                    style: TextStyle(
-                        fontSize: 14,
-                        fontWeight: FontWeight.w800,
-                        color: GoYo.ink)),
-                const SizedBox(height: 4),
-                Text(
-                  "That's fine — GoYo still plans the trip around the area itself.",
-                  textAlign: TextAlign.center,
-                  style: TextStyle(fontSize: 12, color: GoYo.textMuted),
-                ),
-              ],
-            ),
+          const SoftEmptyState(
+            icon: Icons.explore_off_rounded,
+            title: 'No approved spots here yet',
+            message:
+                "That's fine — GoYo still plans the trip around the area itself.",
           ),
         if (saved.isNotEmpty) ...[
           Row(
@@ -2109,7 +1928,9 @@ class _ItineraryWizardPageState extends State<ItineraryWizardPage> {
               Expanded(child: _fieldLabel('Your saved spots')),
               // One tap for the common case. Reversible, and labelled with
               // what it will do rather than with what is currently true.
-              TextButton(
+              SoftButton.tertiary(
+                label: allMustSee ? 'Clear all' : 'Make all must-see',
+                compact: true,
                 onPressed: () => setState(() {
                   if (allMustSee) {
                     s.mustSeePlaceIds
@@ -2121,18 +1942,6 @@ class _ItineraryWizardPageState extends State<ItineraryWizardPage> {
                     }
                   }
                 }),
-                style: TextButton.styleFrom(
-                  padding: const EdgeInsets.symmetric(horizontal: 8),
-                  minimumSize: Size.zero,
-                  tapTargetSize: MaterialTapTargetSize.shrinkWrap,
-                ),
-                child: Text(
-                  allMustSee ? 'Clear all' : 'Make all must-see',
-                  style: TextStyle(
-                      fontSize: 12.5,
-                      fontWeight: FontWeight.w700,
-                      color: GoYo.accent),
-                ),
               ),
             ],
           ),

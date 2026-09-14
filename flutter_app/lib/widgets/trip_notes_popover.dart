@@ -169,21 +169,28 @@ class _Card extends StatelessWidget {
     final translucent = !MediaQuery.of(context).highContrast;
     return SizedBox(
       width: width,
-      child: ClipRRect(
+      child: DecoratedBox(
+        // Outside the clip, where a shadow can be seen; the old glassShadow
+        // sat inside the ClipRRect and was cut away.
+        decoration: BoxDecoration(
+          borderRadius: BorderRadius.circular(GoYoRadius.control),
+          boxShadow: GoYo.floatShadow,
+        ),
+        child: ClipRRect(
         borderRadius: BorderRadius.circular(GoYoRadius.control),
         child: BackdropFilter(
           filter: ImageFilter.blur(sigmaX: 24, sigmaY: 24),
           child: Container(
             constraints: BoxConstraints(maxHeight: maxHeight),
             decoration: BoxDecoration(
-              color: GoYo.card.withValues(alpha: translucent ? 0.82 : 1.0),
+              color:
+                  GoYo.floatSurface.withValues(alpha: translucent ? 0.9 : 1.0),
               borderRadius: BorderRadius.circular(GoYoRadius.control),
               border: Border.all(
                 // A brighter top edge reads as light catching the material.
                 color: (GoYo.dark ? Colors.white : Colors.black)
                     .withValues(alpha: 0.08),
               ),
-              boxShadow: GoYo.glassShadow,
             ),
             child: Column(
               mainAxisSize: MainAxisSize.min,
@@ -195,16 +202,15 @@ class _Card extends StatelessWidget {
                       Expanded(
                         child: Text(
                           'About this trip',
-                          style: TextStyle(
-                            color: GoYo.ink,
+                          style: GoYoType.strong.copyWith(
                             fontWeight: FontWeight.w800,
-                            fontSize: 15,
                             letterSpacing: 0.1,
                           ),
                         ),
                       ),
                       IconButton(
-                        icon: const Icon(Icons.close_rounded, size: 20),
+                        icon: const Icon(Icons.close_rounded,
+                            size: GoYoIconSize.regular),
                         color: GoYo.textMuted,
                         tooltip: 'Close',
                         onPressed: () => Navigator.of(context).maybePop(),
@@ -231,6 +237,7 @@ class _Card extends StatelessWidget {
           ),
         ),
       ),
+      ),
     );
   }
 
@@ -255,16 +262,12 @@ class _Section extends StatelessWidget {
         children: [
           Row(
             children: [
-              Icon(note.icon, size: 15, color: note.tint),
+              Icon(note.icon, size: GoYoIconSize.small, color: note.tint),
               const SizedBox(width: 8),
               Expanded(
                 child: Text(
                   note.title,
-                  style: TextStyle(
-                    color: GoYo.ink,
-                    fontWeight: FontWeight.w700,
-                    fontSize: 13,
-                  ),
+                  style: GoYoType.strongSmall,
                 ),
               ),
             ],
@@ -274,11 +277,7 @@ class _Section extends StatelessWidget {
               padding: const EdgeInsets.only(top: 6),
               child: Text(
                 line,
-                style: TextStyle(
-                  color: GoYo.textMuted,
-                  fontSize: 12.5,
-                  height: 1.35,
-                ),
+                style: GoYoType.caption.copyWith(height: 1.35),
               ),
             ),
         ],
