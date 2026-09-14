@@ -358,7 +358,7 @@ class _ConnectSearchPageState extends State<ConnectSearchPage> {
                 label: done ? 'Sent' : 'Connect',
                 compact: true,
                 loading: busy,
-                onPressed: (busy || done) ? null : () => _connect(p),
+                onPressed: done ? null : () => _connect(p),
               ),
             ],
           ),

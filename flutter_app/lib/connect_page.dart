@@ -1389,7 +1389,7 @@ class _ProfileSetupFormState extends State<_ProfileSetupForm> {
                 icon: Icons.gps_fixed_rounded,
                 compact: true,
                 loading: _locating,
-                onPressed: _locating ? null : _useMyLocation,
+                onPressed: _useMyLocation,
               ),
             ],
           ),
@@ -1733,7 +1733,7 @@ class _ProfileSetupFormState extends State<_ProfileSetupForm> {
           icon: Icons.check_rounded,
           loading: _saving,
           expand: true,
-          onPressed: _saving ? null : _save,
+          onPressed: _save,
         ),
       ],
     );
@@ -2117,7 +2117,9 @@ class _DiscoverViewState extends State<_DiscoverView> {
                   label: 'Send message',
                   icon: Icons.send_rounded,
                   loading: sending,
-                  onPressed: words == 0 || over || sending
+                  // `loading` already refuses taps; nulling this too would
+                  // grey the button out as if it were disabled.
+                  onPressed: words == 0 || over
                       ? null
                       : () async {
                           setSheet(() => sending = true);
