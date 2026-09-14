@@ -862,7 +862,7 @@ class _DescriptionState extends State<_Description> {
 
   @override
   Widget build(BuildContext context) {
-    final style = TextStyle(fontSize: 14, color: GoYo.textMuted, height: 1.5);
+    final style = GoYoType.body.copyWith(color: GoYo.textMuted, height: 1.5);
 
     return LayoutBuilder(
       builder: (context, constraints) {
