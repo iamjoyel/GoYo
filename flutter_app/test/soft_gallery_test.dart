@@ -34,4 +34,39 @@ void main() {
       expect(find.text('Over the map'), findsOneWidget);
     });
   }
+
+  testWidgets('large text and reduced motion: nothing overflows, presses still '
+      'show', (tester) async {
+    // The accessibility settings a traveller actually turns on: bigger text
+    // (1.3x) and animations off. Every component is on the gallery page, so
+    // one render catches a chip or button that clips its own label.
+    tester.view.physicalSize = const Size(392, 9000);
+    tester.view.devicePixelRatio = 1;
+    addTearDown(tester.view.reset);
+
+    await tester.pumpWidget(MaterialApp(
+      theme: buildGoYoTheme(dark: false, systemBars: SystemUiOverlayStyle.dark),
+      home: Builder(
+        builder: (context) => MediaQuery(
+          data: MediaQuery.of(context).copyWith(
+            textScaler: const TextScaler.linear(1.3),
+            disableAnimations: true,
+          ),
+          child: const SoftGalleryPage(),
+        ),
+      ),
+    ));
+    await tester.pump(const Duration(seconds: 1));
+    expect(tester.takeException(), isNull);
+
+    // With animations off a press is still visible — as depth, not scale.
+    final save = find.text('Save');
+    final gesture = await tester.startGesture(tester.getCenter(save));
+    await tester.pump(const Duration(milliseconds: 150));
+    expect(find.byType(AnimatedScale), findsNothing,
+        reason: 'no scale under reduced motion');
+    await gesture.up();
+    await tester.pump(const Duration(seconds: 1));
+    expect(tester.takeException(), isNull);
+  });
 }
