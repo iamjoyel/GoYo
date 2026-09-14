@@ -667,6 +667,7 @@ class SoftIconButton extends StatelessWidget {
     required this.icon,
     required this.tooltip,
     required this.onPressed,
+    this.onLongPress,
     this.floating = false,
     this.filled = false,
     this.active = false,
@@ -683,6 +684,7 @@ class SoftIconButton extends StatelessWidget {
     this.floating = false,
     this.tooltip = 'Back',
   })  : icon = Icons.arrow_back_rounded,
+        onLongPress = null,
         filled = false,
         active = false,
         busy = false,
@@ -693,6 +695,10 @@ class SoftIconButton extends StatelessWidget {
   final IconData icon;
   final String tooltip;
   final VoidCallback? onPressed;
+
+  /// A second action on hold (fit every spot, on the locate button). Name it
+  /// in [tooltip]: a long press nobody is told about does not exist.
+  final VoidCallback? onLongPress;
 
   /// Over the map or an image: the floating surface.
   final bool floating;
@@ -727,6 +733,7 @@ class SoftIconButton extends StatelessWidget {
       message: tooltip,
       child: SoftPressable(
         onTap: tap,
+        onLongPress: busy ? null : onLongPress,
         semanticLabel: tooltip,
         builder: (context, s) => SizedBox(
           width: size,
@@ -1257,6 +1264,7 @@ class SoftSheet extends StatelessWidget {
     this.padding = const EdgeInsets.fromLTRB(
         GoYoSpace.xl, GoYoSpace.sm, GoYoSpace.xl, GoYoSpace.xl),
     this.onGround = false,
+    this.fill = false,
   });
 
   final Widget child;
@@ -1267,20 +1275,36 @@ class SoftSheet extends StatelessWidget {
   /// is really a second page holding soft cards (the Explore places list).
   final bool onGround;
 
+  /// The child fills the sheet and owns its own handle and insets — for a
+  /// `DraggableScrollableSheet`, whose list must be the whole sheet or the
+  /// drag stops at the handle.
+  final bool fill;
+
   @override
   Widget build(BuildContext context) {
     Theme.of(context);
-    return DecoratedBox(
-      decoration: BoxDecoration(
-        color: onGround ? GoYo.ground : GoYo.floatSurface,
-        borderRadius: const BorderRadius.vertical(
-          top: Radius.circular(GoYoRadius.sheet),
-        ),
-        boxShadow: [
-          for (final s in GoYo.floatShadow)
-            s.copyWith(offset: Offset(0, -s.offset.dy)),
-        ],
+    final decoration = BoxDecoration(
+      color: onGround ? GoYo.ground : GoYo.floatSurface,
+      borderRadius: const BorderRadius.vertical(
+        top: Radius.circular(GoYoRadius.sheet),
       ),
+      // The drop points up: a sheet rises over what is below it.
+      boxShadow: [
+        for (final s in GoYo.floatShadow)
+          s.copyWith(offset: Offset(0, -s.offset.dy)),
+      ],
+    );
+    if (fill) {
+      return DecoratedBox(
+        decoration: decoration,
+        child: SoftGround(
+          floating: !onGround,
+          child: Padding(padding: padding, child: child),
+        ),
+      );
+    }
+    return DecoratedBox(
+      decoration: decoration,
       child: SafeArea(
         top: false,
         child: Column(

@@ -126,6 +126,8 @@ void main() {
     'soft.dart',
     'category_illustration.dart',
     'home_page.dart',
+    'explore_page.dart',
+    'place_sheet.dart',
   };
 
   test('a soft page takes its depth and icon sizes from the system', () {

@@ -11,9 +11,11 @@ import '../models/place_model.dart';
 import '../services/app_sync.dart';
 import '../services/offline_visit_queue.dart';
 import '../services/secure_http.dart' as http;
+import 'category_illustration.dart';
 import 'celebration_overlay.dart';
 import 'place_image.dart';
 import 'slide_to_complete.dart';
+import 'soft.dart';
 import '../services/json_body.dart';
 import '../services/location_access.dart';
 
@@ -312,17 +314,12 @@ void showPlaceSheet(
           expand: false,
           snap: true,
           snapSizes: const [0.72],
-          builder: (ctx, sheetScrollController) => Container(
-          decoration: BoxDecoration(
-            color: GoYo.card,
-            borderRadius: const BorderRadius.vertical(top: Radius.circular(GoYoRadius.sheet)),
-            border: Border.all(
-              color: isCompleted
-                  ? GoYo.verdigris.withValues(alpha: 0.6)
-                  : GoYo.line.withValues(alpha: 0.5),
-              width: 1.2,
-            ),
-          ),
+          // The handle lives inside the scroll view, so the whole sheet stays
+          // draggable; SoftSheet only supplies the surface.
+          builder: (ctx, sheetScrollController) => SoftSheet(
+          fill: true,
+          handle: false,
+          padding: EdgeInsets.zero,
           child: SingleChildScrollView(
             controller: sheetScrollController,
             padding: const EdgeInsets.fromLTRB(20, 12, 20, 30),
@@ -335,7 +332,7 @@ void showPlaceSheet(
                     width: 42,
                     height: 4,
                     decoration: BoxDecoration(
-                      color: GoYo.line,
+                      color: GoYo.lineStrong.withValues(alpha: 0.5),
                       borderRadius: BorderRadius.circular(2),
                     ),
                   ),
@@ -360,9 +357,9 @@ void showPlaceSheet(
                                     size: ImageVariant.full,
                                   )
                                 : Container(
-                                    color: GoYo.bg,
+                                    color: GoYo.surfaceInset,
                                     child: Center(
-                                      child: Icon(
+                                      child: Icon( // ignore: soft-depth -- placeholder art filling the photo slot
                                         Icons.landscape_rounded,
                                         size: 44,
                                         color: GoYo.textMuted,
@@ -404,21 +401,23 @@ void showPlaceSheet(
                                         color: GoYo.brass,
                                         borderRadius: BorderRadius.circular(GoYoRadius.chip),
                                       ),
-                                      child: const Row(
+                                      // onBrass, not white: white on the
+                                      // metallic is 3.0:1 in either theme.
+                                      child: Row(
                                         mainAxisSize: MainAxisSize.min,
                                         children: [
-                                          Icon(
+                                          Icon( // ignore: soft-depth -- sized to the 10.5px badge label
                                             Icons.hourglass_top_rounded,
                                             size: 12,
-                                            color: Colors.white,
+                                            color: GoYo.onBrass,
                                           ),
-                                          SizedBox(width: 4),
+                                          const SizedBox(width: 4),
                                           Text(
                                             'Pending admin review',
                                             style: TextStyle(
                                               fontSize: 10.5,
                                               fontWeight: FontWeight.w900,
-                                              color: Colors.white,
+                                              color: GoYo.onBrass,
                                             ),
                                           ),
                                         ],
@@ -440,7 +439,7 @@ void showPlaceSheet(
                                     child: Row(
                                       mainAxisSize: MainAxisSize.min,
                                       children: [
-                                        Icon(
+                                        Icon( // ignore: soft-depth -- sized to the 10.5px badge label
                                           place.isPaid
                                               ? Icons.payments_rounded
                                               : Icons.money_off_rounded,
@@ -482,31 +481,22 @@ void showPlaceSheet(
                         ),
                       ),
                     ),
-                    // XP reward / completed badge
+                    // XP reward / completed badge. Brass, the palette's colour
+                    // for achievement, rather than the purple gradient that no
+                    // other screen in the app had ever used; green once earned.
                     Positioned(
                       top: 12,
                       left: 12,
-                      child: Container(
-                        padding: const EdgeInsets.symmetric(
-                          horizontal: 12,
-                          vertical: 7,
-                        ),
+                      child: DecoratedBox(
                         decoration: BoxDecoration(
-                          gradient: LinearGradient(
-                            colors: isCompleted
-                                ? [GoYo.verdigris, GoYo.accent]
-                                : [
-                                    const Color(0xFF7B5CFF),
-                                    const Color(0xFF5636D6),
-                                  ],
-                          ),
-                          borderRadius: BorderRadius.circular(GoYoRadius.card),
-                          boxShadow: [
-                            BoxShadow(
-                              color: Colors.black.withValues(alpha: 0.3),
-                              blurRadius: 8,
-                            ),
-                          ],
+                          color: isCompleted ? GoYo.success : GoYo.brass,
+                          borderRadius: BorderRadius.circular(GoYoRadius.pill),
+                          boxShadow: GoYo.floatShadow,
+                        ),
+                        child: Padding(
+                        padding: const EdgeInsets.symmetric(
+                          horizontal: GoYoSpace.md,
+                          vertical: GoYoSpace.xs + 2,
                         ),
                         child: Row(
                           mainAxisSize: MainAxisSize.min,
@@ -515,29 +505,38 @@ void showPlaceSheet(
                               isCompleted
                                   ? Icons.check_circle_rounded
                                   : Icons.bolt_rounded,
-                              color: Colors.white,
-                              size: 16,
+                              color: isCompleted ? GoYo.onSuccess : GoYo.onBrass,
+                              size: GoYoIconSize.small,
                             ),
-                            const SizedBox(width: 4),
+                            const SizedBox(width: GoYoSpace.xs),
                             Text(
                               isCompleted ? 'COMPLETED' : '+$placeXp XP',
-                              style: const TextStyle(
-                                color: Colors.white,
-                                fontSize: 12.5,
+                              style: GoYoType.strongSmall.copyWith(
+                                color: isCompleted
+                                    ? GoYo.onSuccess
+                                    : GoYo.onBrass,
                                 fontWeight: FontWeight.w900,
                                 letterSpacing: 0.6,
                               ),
                             ),
                           ],
                         ),
+                        ),
                       ),
                     ),
                     // Save bookmark
                     Positioned(
-                      top: 12,
-                      right: 12,
-                      child: GestureDetector(
-                        onTap: () {
+                      top: GoYoSpace.sm,
+                      right: GoYoSpace.sm,
+                      child: SoftIconButton(
+                        icon: isSaved
+                            ? Icons.bookmark_rounded
+                            : Icons.bookmark_outline_rounded,
+                        tooltip: isSaved ? 'Remove from saved' : 'Save spot',
+                        floating: true,
+                        filled: isSaved,
+                        circle: true,
+                        onPressed: () {
                           final nextSaved = !isSaved;
                           if (nextSaved) {
                             deps.savedPlaceIds.add(place.id);
@@ -548,27 +547,6 @@ void showPlaceSheet(
                           setSheetState(() {});
                           deps.toggleSave(place.id, !nextSaved);
                         },
-                        child: Container(
-                          width: 40,
-                          height: 40,
-                          decoration: BoxDecoration(
-                            color: isSaved ? GoYo.verdigris : GoYo.card,
-                            shape: BoxShape.circle,
-                            boxShadow: [
-                              BoxShadow(
-                                color: Colors.black.withValues(alpha: 0.2),
-                                blurRadius: 8,
-                              ),
-                            ],
-                          ),
-                          child: Icon(
-                            isSaved
-                                ? Icons.bookmark_rounded
-                                : Icons.bookmark_outline_rounded,
-                            color: GoYo.ink,
-                            size: 21,
-                          ),
-                        ),
                       ),
                     ),
                   ],
@@ -582,23 +560,17 @@ void showPlaceSheet(
                         spacing: 8,
                         runSpacing: 8,
                         children: (place.categories ?? []).map((c) {
-                          return Container(
-                            padding: const EdgeInsets.symmetric(
-                              horizontal: 11,
-                              vertical: 5,
-                            ),
-                            decoration: BoxDecoration(
-                              color: GoYo.verdigris.withValues(alpha: 0.13),
-                              borderRadius: BorderRadius.circular(GoYoRadius.card),
-                            ),
-                            child: Text(
-                              c.name,
-                              style: TextStyle(
-                                fontSize: 12,
-                                fontWeight: FontWeight.w700,
-                                color: GoYo.accent,
-                              ),
-                            ),
+                          return SoftPill(
+                            label: c.name,
+                            tone: SoftTone.accent,
+                            leading: CategoryIllustration.has(
+                                    iconName: c.iconName, name: c.name)
+                                ? CategoryIllustration(
+                                    name: c.name,
+                                    iconName: c.iconName,
+                                    size: GoYoIconSize.small,
+                                  )
+                                : null,
                           );
                         }).toList(),
                       ),
@@ -621,39 +593,32 @@ void showPlaceSheet(
                           : avgRating >= starValue - 0.75
                           ? Icons.star_half_rounded
                           : Icons.star_outline_rounded;
-                      return Icon(icon, color: GoYo.brass, size: 22);
+                      return Icon(icon,
+                          color: GoYo.brass, size: GoYoIconSize.large);
                     }),
-                    const SizedBox(width: 8),
+                    const SizedBox(width: GoYoSpace.sm),
                     Text(
                       '($numRatings)',
-                      style: TextStyle(
-                        fontSize: 14,
-                        fontWeight: FontWeight.w600,
-                        color: GoYo.textMuted,
-                      ),
+                      style: GoYoType.subtle.copyWith(fontWeight: FontWeight.w600),
                     ),
                   ],
                 ),
                 // ── Opening hours (hidden when the admin left them blank)
                 if (place.hoursLabel != null) ...[
-                  const SizedBox(height: 12),
+                  const SizedBox(height: GoYoSpace.md),
                   Row(
                     children: [
                       Icon(
                         place.is24Hours
                             ? Icons.access_time_filled_rounded
                             : Icons.schedule_rounded,
-                        size: 17,
+                        size: GoYoIconSize.small,
                         color: GoYo.accent,
                       ),
-                      const SizedBox(width: 7),
+                      const SizedBox(width: GoYoSpace.sm),
                       Text(
                         place.hoursLabel!,
-                        style: TextStyle(
-                          fontSize: 13.5,
-                          fontWeight: FontWeight.w700,
-                          color: GoYo.ink,
-                        ),
+                        style: GoYoType.strongSmall,
                       ),
                     ],
                   ),
@@ -717,94 +682,51 @@ void showPlaceSheet(
                           ),
                         ),
                       ),
-                      const SizedBox(width: 10),
-                      // Small round navigate button
-                      Tooltip(
-                        message: 'Navigate',
-                        child: GestureDetector(
-                          onTap: () => _navigateTo(ctx, deps, place),
-                          child: Container(
-                            width: 58,
-                            height: 58,
-                            decoration: BoxDecoration(
-                              color: GoYo.verdigris,
-                              shape: BoxShape.circle,
-                              boxShadow: [
-                                BoxShadow(
-                                  color: Colors.black.withValues(alpha: 0.22),
-                                  blurRadius: 8,
-                                  offset: const Offset(0, 2),
-                                ),
-                              ],
-                            ),
-                            child: const Icon(
-                              Icons.navigation_rounded,
-                              color: GoYo.abyss,
-                              size: 24,
-                            ),
-                          ),
-                        ),
+                      const SizedBox(width: GoYoSpace.md),
+                      // Round navigate button, filled: next to the slider it
+                      // is the other primary action on the sheet.
+                      SoftIconButton(
+                        icon: Icons.navigation_rounded,
+                        tooltip: 'Navigate',
+                        filled: true,
+                        circle: true,
+                        size: 58,
+                        onPressed: () => _navigateTo(ctx, deps, place),
                       ),
                     ],
                   ),
-                  const SizedBox(height: 8),
+                  const SizedBox(height: GoYoSpace.sm),
                   Center(
                     child: Text(
                       'Get within ${(place.categories ?? []).any((c) => const {'Mountain', 'Beach', 'Waterfall', 'Campsite'}.contains(c.name)) ? 200 : 150} m of this spot to complete it',
-                      style: TextStyle(
-                        fontSize: 11.5,
-                        color: GoYo.textMuted,
-                        fontWeight: FontWeight.w600,
-                      ),
+                      style: GoYoType.caption.copyWith(fontWeight: FontWeight.w600),
                     ),
                   ),
                 ] else ...[
                   // ── Mission complete: rate, add photos, share
-                  Container(
-                    padding: const EdgeInsets.all(14),
-                    decoration: BoxDecoration(
-                      color: GoYo.verdigris.withValues(alpha: 0.1),
-                      borderRadius: BorderRadius.circular(GoYoRadius.control),
-                      border: Border.all(
-                        color: GoYo.verdigris.withValues(alpha: 0.35),
-                      ),
-                    ),
-                    child: Column(
+                  SoftNotice.success(
+                    icon: Icons.emoji_events_rounded,
+                    title: 'Spot completed — nice one!',
+                    message: myRating > 0
+                        ? 'Your rating'
+                        : 'Rate it, and add a photo for the next traveller.',
+                    action: Column(
                       crossAxisAlignment: CrossAxisAlignment.start,
                       children: [
                         Row(
-                          children: [
-                            Icon(
-                              Icons.emoji_events_rounded,
-                              color: GoYo.brass,
-                              size: 20,
-                            ),
-                            SizedBox(width: 6),
-                            Text(
-                              'Spot completed — nice one!',
-                              style: TextStyle(
-                                fontSize: 14,
-                                fontWeight: FontWeight.w800,
-                                color: GoYo.accent,
-                              ),
-                            ),
-                          ],
-                        ),
-                        const SizedBox(height: 10),
-                        Row(
-                          children: [
-                            Text(
-                              myRating > 0 ? 'Your rating:' : 'Rate it:',
-                              style: TextStyle(
-                                fontSize: 13,
-                                fontWeight: FontWeight.w700,
-                                color: GoYo.textMuted,
-                              ),
-                            ),
-                            const SizedBox(width: 8),
-                            ...List.generate(5, (index) {
-                              final starValue = index + 1;
-                              return GestureDetector(
+                          mainAxisSize: MainAxisSize.min,
+                          children: List.generate(5, (index) {
+                            final starValue = index + 1;
+                            // A 40px target per star: a 26px glyph alone
+                            // was easy to miss by one.
+                            return Semantics(
+                              button: true,
+                              selected: starValue <= myRating,
+                              label: 'Rate $starValue '
+                                  'star${starValue == 1 ? '' : 's'}',
+                              child: GestureDetector(
+                                behavior: HitTestBehavior.opaque,
+                                excludeFromSemantics: true,
                                 onTap: () async {
                                   final updated = await deps.ratePlace(
                                     place.id,
@@ -817,22 +739,30 @@ void showPlaceSheet(
                                     });
                                   }
                                 },
-                                child: Icon(
-                                  starValue <= myRating
-                                      ? Icons.star_rounded
-                                      : Icons.star_outline_rounded,
-                                  color: GoYo.brass,
-                                  size: 26,
+                                child: SizedBox(
+                                  width: 40,
+                                  height: 40,
+                                  child: Icon(
+                                    starValue <= myRating
+                                        ? Icons.star_rounded
+                                        : Icons.star_outline_rounded,
+                                    color: GoYo.brass,
+                                    size: GoYoIconSize.large,
+                                  ),
                                 ),
-                              );
-                            }),
-                          ],
+                              ),
+                            );
+                          }),
                         ),
-                        const SizedBox(height: 12),
+                        const SizedBox(height: GoYoSpace.md),
                         Row(
                           children: [
                             Expanded(
-                              child: OutlinedButton.icon(
+                              child: SoftButton.secondary(
+                                label: 'Photo ($myPhotoCount/3)',
+                                icon: Icons.add_a_photo_rounded,
+                                compact: true,
+                                expand: true,
                                 onPressed: myPhotoCount >= 3
                                     ? null
                                     : () async {
@@ -848,71 +778,25 @@ void showPlaceSheet(
                                           }
                                         }
                                       },
-                                style: OutlinedButton.styleFrom(
-                                  foregroundColor: GoYo.accent,
-                                  side: BorderSide(
-                                    color: GoYo.verdigris.withValues(alpha: 0.6),
-                                  ),
-                                  shape: RoundedRectangleBorder(
-                                    borderRadius: BorderRadius.circular(GoYoRadius.chip),
-                                  ),
-                                ),
-                                icon: const Icon(
-                                  Icons.add_a_photo_rounded,
-                                  size: 17,
-                                ),
-                                label: Text(
-                                  'Photo ($myPhotoCount/3)',
-                                  style: const TextStyle(
-                                    fontWeight: FontWeight.w800,
-                                    fontSize: 12.5,
-                                  ),
-                                ),
                               ),
                             ),
-                            const SizedBox(width: 10),
+                            const SizedBox(width: GoYoSpace.sm),
                             Expanded(
-                              child: OutlinedButton.icon(
+                              child: SoftButton.secondary(
+                                label: 'Share',
+                                icon: Icons.share_rounded,
+                                compact: true,
+                                expand: true,
                                 onPressed: () => _sharePlace(deps, place),
-                                style: OutlinedButton.styleFrom(
-                                  foregroundColor: GoYo.accent,
-                                  side: BorderSide(
-                                    color: GoYo.verdigris.withValues(alpha: 0.6),
-                                  ),
-                                  shape: RoundedRectangleBorder(
-                                    borderRadius: BorderRadius.circular(GoYoRadius.chip),
-                                  ),
-                                ),
-                                icon: const Icon(Icons.share_rounded, size: 17),
-                                label: const Text(
-                                  'Share',
-                                  style: TextStyle(
-                                    fontWeight: FontWeight.w800,
-                                    fontSize: 12.5,
-                                  ),
-                                ),
                               ),
                             ),
-                            const SizedBox(width: 10),
-                            // Small round navigate button
-                            Tooltip(
-                              message: 'Navigate',
-                              child: GestureDetector(
-                                onTap: () => _navigateTo(ctx, deps, place),
-                                child: Container(
-                                  width: 40,
-                                  height: 40,
-                                  decoration: const BoxDecoration(
-                                    color: GoYo.verdigris,
-                                    shape: BoxShape.circle,
-                                  ),
-                                  child: const Icon(
-                                    Icons.navigation_rounded,
-                                    color: GoYo.abyss,
-                                    size: 19,
-                                  ),
-                                ),
-                              ),
+                            const SizedBox(width: GoYoSpace.sm),
+                            SoftIconButton(
+                              icon: Icons.navigation_rounded,
+                              tooltip: 'Navigate',
+                              filled: true,
+                              circle: true,
+                              onPressed: () => _navigateTo(ctx, deps, place),
                             ),
                           ],
                         ),
@@ -1022,18 +906,14 @@ class _DescriptionState extends State<_Description> {
                     children: [
                       Text(
                         _expanded ? 'Read less' : 'Read more',
-                        style: TextStyle(
-                          fontSize: 13.5,
-                          fontWeight: FontWeight.w600,
-                          color: GoYo.accent,
-                        ),
+                        style: GoYoType.strongSmall.copyWith(color: GoYo.accent),
                       ),
                       const SizedBox(width: 2),
                       AnimatedRotation(
                         turns: _expanded ? 0.5 : 0,
                         duration: GoYoMotion.quick,
                         child: Icon(Icons.keyboard_arrow_down_rounded,
-                            size: 18, color: GoYo.accent),
+                            size: GoYoIconSize.small, color: GoYo.accent),
                       ),
                     ],
                   ),
