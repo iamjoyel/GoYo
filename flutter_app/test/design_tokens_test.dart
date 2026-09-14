@@ -125,6 +125,7 @@ void main() {
   const softPages = {
     'soft.dart',
     'category_illustration.dart',
+    'home_page.dart',
   };
 
   test('a soft page takes its depth and icon sizes from the system', () {
