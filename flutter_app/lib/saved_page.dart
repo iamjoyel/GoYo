@@ -5,6 +5,7 @@ import 'package:shared_preferences/shared_preferences.dart';
 import 'api_config.dart';
 import 'app_theme.dart';
 import 'widgets/place_image.dart';
+import 'widgets/soft.dart';
 import 'models/place_model.dart';
 import 'models/itinerary_state.dart';
 import 'services/travel_prefs.dart';
@@ -583,48 +584,34 @@ class _SavedPageState extends State<SavedPage> {
     final name = await showDialog<String>(
       context: context,
       builder: (ctx) => AlertDialog(
-        backgroundColor: GoYo.card,
-        shape:
-            RoundedRectangleBorder(borderRadius: BorderRadius.circular(GoYoRadius.card)),
         title: Text('Save itinerary',
             style: GoYoType.heading),
         content: Column(
           mainAxisSize: MainAxisSize.min,
           crossAxisAlignment: CrossAxisAlignment.start,
           children: [
-            TextField(
+            SoftField(
               controller: nameController,
               autofocus: true,
-              style: GoYoType.body,
-              decoration: InputDecoration(
-                hintText: 'Itinerary name',
-                hintStyle: TextStyle(color: GoYo.textMuted),
-                filled: true,
-                fillColor: GoYo.bg,
-                border: OutlineInputBorder(
-                  borderRadius: BorderRadius.circular(GoYoRadius.chip),
-                  borderSide: BorderSide.none,
-                ),
-              ),
+              hint: 'Itinerary name',
             ),
             const SizedBox(height: 8),
             Text(
               'Saved on this device — opens without internet.',
-              style: TextStyle(fontSize: 11.5, color: GoYo.textMuted),
+              style: GoYoType.caption,
             ),
           ],
         ),
         actions: [
-          TextButton(
+          SoftButton.tertiary(
+            label: 'Cancel',
+            compact: true,
             onPressed: () => Navigator.pop(ctx),
-            child: Text('Cancel', style: TextStyle(color: GoYo.textMuted)),
           ),
-          FilledButton(
+          SoftButton.primary(
+            label: 'Save',
+            compact: true,
             onPressed: () => Navigator.pop(ctx, nameController.text.trim()),
-            style: FilledButton.styleFrom(
-                backgroundColor: GoYo.verdigris, foregroundColor: GoYo.abyss),
-            child: const Text('Save',
-                style: TextStyle(fontWeight: FontWeight.w800)),
           ),
         ],
       ),
@@ -667,11 +654,11 @@ class _SavedPageState extends State<SavedPage> {
   void _showQuickBuildSheet() {
     showModalBottomSheet(
       context: context,
-      backgroundColor: GoYo.card,
+      backgroundColor: GoYo.floatSurface,
       isScrollControlled: true,
       shape: const RoundedRectangleBorder(
           borderRadius: BorderRadius.vertical(top: Radius.circular(GoYoRadius.sheet))),
-      builder: (ctx) => StatefulBuilder(
+      builder: (ctx) => SoftGround(floating: true, child: StatefulBuilder(
         builder: (ctx, setSheet) => SafeArea(
           child: Padding(
             padding: EdgeInsets.fromLTRB(
@@ -682,8 +669,8 @@ class _SavedPageState extends State<SavedPage> {
               children: [
                 Row(
                   children: [
-                    const Icon(Icons.bolt_rounded,
-                        size: 20, color: GoYo.brass),
+                    Icon(Icons.bolt_rounded,
+                        size: GoYoIconSize.regular, color: GoYo.brassInk),
                     const SizedBox(width: 8),
                     Text('Quick build',
                         style: GoYoType.heading),
@@ -695,16 +682,15 @@ class _SavedPageState extends State<SavedPage> {
                   style: GoYoType.caption.copyWith(height: 1.35),
                 ),
                 const SizedBox(height: 14),
-                Container(
-                  decoration: BoxDecoration(
-                    color: GoYo.bg,
-                    borderRadius: BorderRadius.circular(GoYoRadius.control),
-                  ),
+                SoftSurface(
+                  depth: GoYoDepth.inset,
+                  edge: true,
+                  radius: GoYoRadius.control,
                   padding: const EdgeInsets.symmetric(horizontal: 12),
                   child: Row(
                     children: [
                       Icon(Icons.travel_explore_rounded,
-                          size: 18, color: GoYo.accent),
+                          size: GoYoIconSize.regular, color: GoYo.accent),
                       const SizedBox(width: 8),
                       Expanded(
                         child: TextField(
@@ -730,16 +716,15 @@ class _SavedPageState extends State<SavedPage> {
                     await _selectDateRange(context);
                     setSheet(() {});
                   },
-                  child: Container(
+                  child: SoftSurface(
+                    depth: GoYoDepth.inset,
+                    edge: true,
+                    radius: GoYoRadius.control,
                     padding: const EdgeInsets.all(13),
-                    decoration: BoxDecoration(
-                      color: GoYo.verdigris.withValues(alpha: 0.12),
-                      borderRadius: BorderRadius.circular(GoYoRadius.control),
-                    ),
                     child: Row(
                       children: [
                         Icon(Icons.calendar_month_rounded,
-                            size: 16, color: GoYo.accent),
+                            size: GoYoIconSize.small, color: GoYo.accent),
                         const SizedBox(width: 8),
                         Text(
                           _startDate != null && _endDate != null
@@ -789,38 +774,26 @@ class _SavedPageState extends State<SavedPage> {
                   ],
                 ),
                 const SizedBox(height: 14),
-                SizedBox(
-                  width: double.infinity,
-                  child: FilledButton.icon(
-                    onPressed: _quickLocationController.text
-                                .trim()
-                                .isNotEmpty &&
-                            _startDate != null &&
-                            _endDate != null
-                        ? () {
-                            Navigator.pop(ctx);
-                            _quickBuildItinerary();
-                          }
-                        : null,
-                    icon: const Icon(Icons.bolt_rounded, size: 18),
-                    style: FilledButton.styleFrom(
-                      backgroundColor: GoYo.ctaFill,
-                      foregroundColor: GoYo.onCta,
-                      disabledBackgroundColor: GoYo.line,
-                      disabledForegroundColor: GoYo.textMuted,
-                      shape: RoundedRectangleBorder(
-                          borderRadius: BorderRadius.circular(GoYoRadius.control)),
-                      padding: const EdgeInsets.symmetric(vertical: 13),
-                    ),
-                    label: Text('Build my trip in one tap',
-                        style: GoYoType.strong.inheritsColour),
-                  ),
+                SoftButton.primary(
+                  label: 'Build my trip in one tap',
+                  icon: Icons.bolt_rounded,
+                  expand: true,
+                  onPressed: _quickLocationController.text
+                              .trim()
+                              .isNotEmpty &&
+                          _startDate != null &&
+                          _endDate != null
+                      ? () {
+                          Navigator.pop(ctx);
+                          _quickBuildItinerary();
+                        }
+                      : null,
                 ),
               ],
             ),
           ),
         ),
-      ),
+      )),
     );
   }
 
@@ -831,11 +804,11 @@ class _SavedPageState extends State<SavedPage> {
 
     showModalBottomSheet(
       context: context,
-      backgroundColor: GoYo.card,
+      backgroundColor: GoYo.floatSurface,
       isScrollControlled: true,
       shape: const RoundedRectangleBorder(
           borderRadius: BorderRadius.vertical(top: Radius.circular(GoYoRadius.sheet))),
-      builder: (ctx) => StatefulBuilder(
+      builder: (ctx) => SoftGround(floating: true, child: StatefulBuilder(
         builder: (ctx, setSheetState) => SafeArea(
           child: Padding(
             padding: const EdgeInsets.fromLTRB(20, 16, 20, 20),
@@ -846,27 +819,19 @@ class _SavedPageState extends State<SavedPage> {
                 Row(
                   children: [
                     Icon(Icons.bookmark_rounded,
-                        size: 20, color: GoYo.accent),
+                        size: GoYoIconSize.regular, color: GoYo.accent),
                     const SizedBox(width: 8),
                     Text('Saved itineraries',
                         style: GoYoType.heading),
                     const SizedBox(width: 8),
-                    Container(
-                      padding: const EdgeInsets.symmetric(
-                          horizontal: 8, vertical: 3),
-                      decoration: BoxDecoration(
-                        color: GoYo.bg,
-                        borderRadius: BorderRadius.circular(GoYoRadius.chip),
-                      ),
-                      child: Text('offline',
-                          style: TextStyle(
-                              fontSize: 10.5,
-                              fontWeight: FontWeight.w800,
-                              color: GoYo.accent)),
-                    ),
+                    const SoftPill(label: 'offline', tone: SoftTone.accent),
                     const Spacer(),
                     if (records.isNotEmpty)
-                      TextButton.icon(
+                      SoftButton.tertiary(
+                        label: 'Clear all',
+                        icon: Icons.delete_sweep_rounded,
+                        danger: true,
+                        compact: true,
                         onPressed: () async {
                           await LocalItineraryStore.clear();
                           setSheetState(() => records.clear());
@@ -874,10 +839,6 @@ class _SavedPageState extends State<SavedPage> {
                             setState(() => _localSaveId = null);
                           }
                         },
-                        icon: Icon(Icons.delete_sweep_rounded,
-                            size: 16, color: GoYo.danger),
-                        label: Text('Clear all',
-                            style: GoYoType.strongSmall.copyWith(color: GoYo.danger)),
                       ),
                   ],
                 ),
@@ -917,32 +878,18 @@ class _SavedPageState extends State<SavedPage> {
                             Navigator.pop(ctx);
                             _loadHistoryItinerary(rec, fromLocal: true);
                           },
-                          child: Container(
+                          // The open itinerary is the selected row: recessed
+                          // and ringed, not only a greener border.
+                          child: SoftSurface(
+                            depth: GoYoDepth.inset,
+                            lite: true,
+                            selected: isActive,
+                            radius: GoYoRadius.control,
                             padding: const EdgeInsets.all(12),
-                            decoration: BoxDecoration(
-                              color: GoYo.bg,
-                              borderRadius: BorderRadius.circular(GoYoRadius.control),
-                              border: Border.all(
-                                  color:
-                                      isActive ? GoYo.verdigris : GoYo.line,
-                                  width: isActive ? 1.5 : 1),
-                            ),
                             child: Row(
                               children: [
-                                Container(
-                                  width: 40,
-                                  height: 40,
-                                  decoration: BoxDecoration(
-                                    color:
-                                        GoYo.verdigris.withValues(alpha: 0.13),
-                                    borderRadius:
-                                        BorderRadius.circular(GoYoRadius.chip),
-                                  ),
-                                  child: Icon(
-                                      Icons.offline_pin_rounded,
-                                      size: 20,
-                                      color: GoYo.accent),
-                                ),
+                                const SoftIconTile(
+                                    icon: Icons.offline_pin_rounded),
                                 const SizedBox(width: 12),
                                 Expanded(
                                   child: Column(
@@ -968,6 +915,7 @@ class _SavedPageState extends State<SavedPage> {
                                   ),
                                 ),
                                 IconButton(
+                                  tooltip: 'Delete saved itinerary',
                                   onPressed: () async {
                                     await LocalItineraryStore.delete(
                                         rec['id']);
@@ -981,7 +929,7 @@ class _SavedPageState extends State<SavedPage> {
                                   },
                                   icon: Icon(
                                       Icons.delete_outline_rounded,
-                                      size: 19,
+                                      size: GoYoIconSize.regular,
                                       color: GoYo.danger),
                                 ),
                               ],
@@ -995,7 +943,7 @@ class _SavedPageState extends State<SavedPage> {
             ),
           ),
         ),
-      ),
+      )),
     );
   }
 
@@ -1008,27 +956,26 @@ class _SavedPageState extends State<SavedPage> {
     required String subtitle,
     required VoidCallback onTap,
   }) {
-    return GestureDetector(
+    return SoftPressable(
       onTap: onTap,
-      child: Container(
+      builder: (context, s) => SoftSurface(
+        radius: GoYoRadius.card,
+        pressed: s.pressed,
+        ring: s.focused ? GoYo.accent : null,
+        ringWidth: 2,
         padding: const EdgeInsets.all(14),
-        decoration: BoxDecoration(
-          color: GoYo.card,
-          borderRadius: BorderRadius.circular(GoYoRadius.card),
-          border: Border.all(color: GoYo.line),
-          boxShadow: GoYo.softShadow,
-        ),
         child: Column(
           crossAxisAlignment: CrossAxisAlignment.start,
           children: [
-            Container(
+            SizedBox(
               width: 36,
               height: 36,
-              decoration: BoxDecoration(
-                color: iconColor.withValues(alpha: 0.13),
-                borderRadius: BorderRadius.circular(GoYoRadius.chip),
+              child: SoftSurface(
+                depth: GoYoDepth.inset,
+                lite: true,
+                radius: GoYoRadius.chip,
+                child: Icon(icon, size: GoYoIconSize.regular, color: iconColor),
               ),
-              child: Icon(icon, size: 19, color: iconColor),
             ),
             const SizedBox(height: 10),
             Text(title,
@@ -1049,19 +996,17 @@ class _SavedPageState extends State<SavedPage> {
     required String label,
     required VoidCallback onTap,
   }) {
-    return GestureDetector(
+    return SoftPressable(
       onTap: onTap,
-      child: Container(
+      builder: (context, s) => SoftSurface(
+        radius: GoYoRadius.control,
+        pressed: s.pressed,
+        ring: s.focused ? GoYo.accent : null,
         padding: const EdgeInsets.symmetric(vertical: 11),
-        decoration: BoxDecoration(
-          color: GoYo.bg,
-          borderRadius: BorderRadius.circular(GoYoRadius.control),
-          border: Border.all(color: GoYo.line),
-        ),
         child: Row(
           mainAxisAlignment: MainAxisAlignment.center,
           children: [
-            Icon(icon, size: 16, color: GoYo.accent),
+            Icon(icon, size: GoYoIconSize.small, color: GoYo.accent),
             const SizedBox(width: 7),
             Text(label,
                 style: GoYoType.strongSmall),
@@ -1089,15 +1034,14 @@ class _SavedPageState extends State<SavedPage> {
         onPicked(picked);
         setSheet(() {});
       },
-      child: Container(
+      child: SoftSurface(
+        depth: GoYoDepth.inset,
+        edge: true,
+        radius: GoYoRadius.control,
         padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 11),
-        decoration: BoxDecoration(
-          color: GoYo.verdigris.withValues(alpha: 0.12),
-          borderRadius: BorderRadius.circular(GoYoRadius.control),
-        ),
         child: Row(
           children: [
-            Icon(Icons.schedule_rounded, size: 16, color: GoYo.accent),
+            Icon(Icons.schedule_rounded, size: GoYoIconSize.small, color: GoYo.accent),
             const SizedBox(width: 8),
             Expanded(
               child: Column(
@@ -1125,23 +1069,21 @@ class _SavedPageState extends State<SavedPage> {
 
   Widget _planAction(IconData icon, String label, VoidCallback onTap,
       {bool highlighted = false, Key? key}) {
-    return GestureDetector(
+    return SoftPressable(
       key: key,
       onTap: onTap,
-      child: Container(
+      selected: highlighted,
+      builder: (context, s) => SoftSurface(
+        radius: GoYoRadius.chip,
+        pressed: s.pressed,
+        selected: highlighted,
+        lite: true,
+        ring: s.focused ? GoYo.accent : null,
         padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 8),
-        decoration: BoxDecoration(
-          color: highlighted
-              ? GoYo.verdigris.withValues(alpha: 0.15)
-              : GoYo.card,
-          borderRadius: BorderRadius.circular(GoYoRadius.chip),
-          border:
-              Border.all(color: highlighted ? GoYo.accent : GoYo.line),
-        ),
         child: Row(
           mainAxisSize: MainAxisSize.min,
           children: [
-            Icon(icon, size: 15, color: GoYo.accent),
+            Icon(icon, size: GoYoIconSize.small, color: GoYo.accent),
             // An empty label makes this icon-only. A fourth action in this
             // row left the title no room and "Your trip" ellipsised to
             // "Your...", so Notes carries its meaning in the icon alone.
@@ -1223,11 +1165,11 @@ class _SavedPageState extends State<SavedPage> {
 
     showModalBottomSheet(
       context: context,
-      backgroundColor: GoYo.card,
+      backgroundColor: GoYo.floatSurface,
       isScrollControlled: true,
       shape: const RoundedRectangleBorder(
           borderRadius: BorderRadius.vertical(top: Radius.circular(GoYoRadius.sheet))),
-      builder: (ctx) => StatefulBuilder(
+      builder: (ctx) => SoftGround(floating: true, child: StatefulBuilder(
         builder: (ctx, setSheetState) {
           Future<void> deleteRecord(int id) async {
             if (id < 0) {
@@ -1280,37 +1222,22 @@ class _SavedPageState extends State<SavedPage> {
                   Row(
                     children: [
                       Icon(Icons.history_rounded,
-                          size: 20, color: GoYo.accent),
+                          size: GoYoIconSize.regular, color: GoYo.accent),
                       const SizedBox(width: 8),
                       Text(
                         'Itinerary history',
                         style: GoYoType.heading,
                       ),
                       const SizedBox(width: 8),
-                      Container(
-                        padding: const EdgeInsets.symmetric(
-                            horizontal: 8, vertical: 3),
-                        decoration: BoxDecoration(
-                          color: GoYo.bg,
-                          borderRadius: BorderRadius.circular(GoYoRadius.chip),
-                        ),
-                        child: Text(
-                          '${records.length}/$maxCount',
-                          style: TextStyle(
-                            fontSize: 11.5,
-                            fontWeight: FontWeight.w800,
-                            color: GoYo.textMuted,
-                          ),
-                        ),
-                      ),
+                      SoftPill(label: '${records.length}/$maxCount'),
                       const Spacer(),
                       if (records.isNotEmpty)
-                        TextButton.icon(
+                        SoftButton.tertiary(
+                          label: 'Clear all',
+                          icon: Icons.delete_sweep_rounded,
+                          danger: true,
+                          compact: true,
                           onPressed: clearAll,
-                          icon: Icon(Icons.delete_sweep_rounded,
-                              size: 16, color: GoYo.danger),
-                          label: Text('Clear all',
-                              style: GoYoType.strongSmall.copyWith(color: GoYo.danger)),
                         ),
                     ],
                   ),
@@ -1355,30 +1282,15 @@ class _SavedPageState extends State<SavedPage> {
                               Navigator.pop(ctx);
                               _loadHistoryItinerary(rec);
                             },
-                            child: Container(
+                            child: SoftSurface(
+                              depth: GoYoDepth.inset,
+                              lite: true,
+                              selected: isActive,
+                              radius: GoYoRadius.control,
                               padding: const EdgeInsets.all(12),
-                              decoration: BoxDecoration(
-                                color: GoYo.bg,
-                                borderRadius: BorderRadius.circular(GoYoRadius.control),
-                                border: Border.all(
-                                    color:
-                                        isActive ? GoYo.verdigris : GoYo.line,
-                                    width: isActive ? 1.5 : 1),
-                              ),
                               child: Row(
                                 children: [
-                                  Container(
-                                    width: 40,
-                                    height: 40,
-                                    decoration: BoxDecoration(
-                                      color:
-                                          GoYo.verdigris.withValues(alpha: 0.13),
-                                      borderRadius:
-                                          BorderRadius.circular(GoYoRadius.chip),
-                                    ),
-                                    child: Icon(Icons.route_rounded,
-                                        size: 20, color: GoYo.accent),
-                                  ),
+                                  const SoftIconTile(icon: Icons.route_rounded),
                                   const SizedBox(width: 12),
                                   Expanded(
                                     child: Column(
@@ -1406,10 +1318,11 @@ class _SavedPageState extends State<SavedPage> {
                                     ),
                                   ),
                                   IconButton(
+                                    tooltip: 'Delete from history',
                                     onPressed: () =>
                                         deleteRecord(rec['id']),
                                     icon: Icon(Icons.delete_outline_rounded,
-                                        size: 19, color: GoYo.danger),
+                                        size: GoYoIconSize.regular, color: GoYo.danger),
                                   ),
                                 ],
                               ),
@@ -1423,7 +1336,7 @@ class _SavedPageState extends State<SavedPage> {
             ),
           );
         },
-      ),
+      )),
     );
   }
 
@@ -1647,46 +1560,16 @@ class _SavedPageState extends State<SavedPage> {
     }
     if (_savedPlaces.isEmpty) {
       return Center(
-        child: Column(
-          mainAxisAlignment: MainAxisAlignment.center,
-          children: [
-            Container(
-              width: 84,
-              height: 84,
-              decoration: BoxDecoration(
-                color: GoYo.verdigris.withValues(alpha: 0.13),
-                shape: BoxShape.circle,
-              ),
-              child: Icon(Icons.bookmark_border_rounded,
-                  size: 38, color: GoYo.accent),
-            ),
-            const SizedBox(height: 18),
-            Text(
-              'No saved spots yet',
-              style: GoYoType.heading,
-            ),
-            const SizedBox(height: 6),
-            Text(
-              'Bookmark places on the map and\nthey will show up here.',
-              textAlign: TextAlign.center,
-              style: GoYoType.subtle.copyWith(height: 1.4),
-            ),
-            const SizedBox(height: 20),
-            FilledButton.icon(
-              onPressed: widget.onBrowseMap,
-              style: FilledButton.styleFrom(
-                backgroundColor: GoYo.ctaFill,
-                foregroundColor: GoYo.onCta,
-                shape: RoundedRectangleBorder(
-                    borderRadius: BorderRadius.circular(GoYoRadius.control)),
-                padding:
-                    const EdgeInsets.symmetric(horizontal: 24, vertical: 13),
-              ),
-              icon: const Icon(Icons.explore_rounded, size: 18),
-              label: Text('Browse the map',
-                  style: GoYoType.strong.inheritsColour),
-            ),
-          ],
+        child: SoftEmptyState(
+          icon: Icons.bookmark_border_rounded,
+          tone: SoftTone.accent,
+          title: 'No saved spots yet',
+          message: 'Bookmark places on the map and\nthey will show up here.',
+          action: SoftButton.primary(
+            label: 'Browse the map',
+            icon: Icons.explore_rounded,
+            onPressed: widget.onBrowseMap,
+          ),
         ),
       );
     }
@@ -1696,16 +1579,9 @@ class _SavedPageState extends State<SavedPage> {
 
     if (visiblePlaces.isEmpty) {
       return Center(
-        child: Column(
-          mainAxisAlignment: MainAxisAlignment.center,
-          children: [
-            Icon(Icons.search_off_rounded, size: 40, color: GoYo.textMuted),
-            const SizedBox(height: 12),
-            Text(
-              'No saved spots match "${_savedSearchQuery.trim()}".',
-              style: GoYoType.subtle,
-            ),
-          ],
+        child: SoftEmptyState(
+          icon: Icons.search_off_rounded,
+          title: 'No saved spots match "${_savedSearchQuery.trim()}".',
         ),
       );
     }
@@ -1716,7 +1592,9 @@ class _SavedPageState extends State<SavedPage> {
         maxCrossAxisExtent: 220,
         crossAxisSpacing: 14,
         mainAxisSpacing: 14,
-        childAspectRatio: 0.68,
+        // A touch taller than 0.68: the Navigate button is now a real 44px
+        // target rather than a 34px strip.
+        childAspectRatio: 0.63,
       ),
       itemCount: visiblePlaces.length,
       itemBuilder: (context, index) {
@@ -1726,16 +1604,15 @@ class _SavedPageState extends State<SavedPage> {
   }
 
   Widget _buildPlaceCardGrid(PlaceModel place) {
-    return GestureDetector(
+    return SoftPressable(
       onTap: () => _openSpotSheet(place),
-      child: Container(
-        decoration: BoxDecoration(
-          color: GoYo.card,
-          borderRadius: BorderRadius.circular(GoYoRadius.card),
-          border: Border.all(color: GoYo.line),
-          boxShadow: GoYo.softShadow,
-        ),
-        clipBehavior: Clip.antiAlias,
+      builder: (context, s) => SoftSurface(
+        radius: GoYoRadius.card,
+        pressed: s.pressed,
+        ring: s.focused ? GoYo.accent : null,
+        ringWidth: 2,
+        // The photo is clipped inside, so the card's shadow still shows.
+        clipChild: true,
         child: Column(
           crossAxisAlignment: CrossAxisAlignment.stretch,
           children: [
@@ -1750,8 +1627,9 @@ class _SavedPageState extends State<SavedPage> {
                           size: ImageVariant.medium,
                         )
                       : Container(
-                          color: GoYo.bg,
-                          child: Icon(Icons.landscape_rounded,
+                          color: GoYo.surfaceInset,
+                          child: Icon( // ignore: soft-depth -- placeholder art in the photo slot
+                              Icons.landscape_rounded,
                               color: GoYo.textMuted, size: 34),
                         ),
                   if (place.rating > 0)
@@ -1762,14 +1640,14 @@ class _SavedPageState extends State<SavedPage> {
                         padding: const EdgeInsets.symmetric(
                             horizontal: 7, vertical: 3),
                         decoration: BoxDecoration(
-                          color: GoYo.card.withValues(alpha: 0.92),
+                          color: GoYo.floatSurface.withValues(alpha: 0.94),
                           borderRadius: BorderRadius.circular(GoYoRadius.card),
                         ),
                         child: Row(
                           mainAxisSize: MainAxisSize.min,
                           children: [
                             const Icon(Icons.star_rounded,
-                                color: GoYo.brass, size: 13),
+                                color: GoYo.brass, size: GoYoIconSize.small),
                             const SizedBox(width: 2),
                             Text(
                               place.rating.toStringAsFixed(1),
@@ -1786,18 +1664,14 @@ class _SavedPageState extends State<SavedPage> {
                   Positioned(
                     top: 6,
                     right: 6,
-                    child: GestureDetector(
-                      onTap: () => _unsavePlace(place.id),
-                      child: Container(
-                        width: 32,
-                        height: 32,
-                        decoration: const BoxDecoration(
-                          color: GoYo.verdigris,
-                          shape: BoxShape.circle,
-                        ),
-                        child: Icon(Icons.bookmark_rounded,
-                            color: GoYo.abyss, size: 16),
-                      ),
+                    child: SoftIconButton(
+                      icon: Icons.bookmark_rounded,
+                      tooltip: 'Remove from saved',
+                      floating: true,
+                      filled: true,
+                      circle: true,
+                      size: 36,
+                      onPressed: () => _unsavePlace(place.id),
                     ),
                   ),
                 ],
@@ -1834,24 +1708,13 @@ class _SavedPageState extends State<SavedPage> {
                         ),
                       ],
                     ),
-                    SizedBox(
-                      width: double.infinity,
-                      child: FilledButton.icon(
-                        onPressed: () =>
-                            _launchNavigation(place.latitude, place.longitude),
-                        style: FilledButton.styleFrom(
-                          backgroundColor: GoYo.verdigris,
-                          foregroundColor: GoYo.abyss,
-                          elevation: 0,
-                          shape: RoundedRectangleBorder(
-                              borderRadius: BorderRadius.circular(GoYoRadius.chip)),
-                          padding: const EdgeInsets.symmetric(vertical: 8),
-                          minimumSize: const Size(0, 34),
-                        ),
-                        icon: const Icon(Icons.navigation_rounded, size: 15),
-                        label: Text('Navigate',
-                            style: GoYoType.strongSmall.inheritsColour),
-                      ),
+                    SoftButton.secondary(
+                      label: 'Navigate',
+                      icon: Icons.navigation_rounded,
+                      compact: true,
+                      expand: true,
+                      onPressed: () =>
+                          _launchNavigation(place.latitude, place.longitude),
                     ),
                   ],
                 ),
@@ -2032,29 +1895,9 @@ class _SavedPageState extends State<SavedPage> {
               ),
             ),
             if (_builtPlan!.warning != null)
-              Container(
-                margin: const EdgeInsets.fromLTRB(20, 0, 20, 10),
-                padding: const EdgeInsets.all(12),
-                decoration: BoxDecoration(
-                  color: GoYo.brass.withValues(alpha: 0.13),
-                  borderRadius: BorderRadius.circular(GoYoRadius.control),
-                  border:
-                      Border.all(color: GoYo.brass.withValues(alpha: 0.5)),
-                ),
-                child: Row(
-                  crossAxisAlignment: CrossAxisAlignment.start,
-                  children: [
-                    const Icon(Icons.warning_amber_rounded,
-                        size: 18, color: GoYo.brass),
-                    const SizedBox(width: 10),
-                    Expanded(
-                      child: Text(
-                        _builtPlan!.warning!,
-                        style: GoYoType.strongSmall.copyWith(height: 1.35),
-                      ),
-                    ),
-                  ],
-                ),
+              Padding(
+                padding: const EdgeInsets.fromLTRB(20, 0, 20, 10),
+                child: SoftNotice.warning(message: _builtPlan!.warning!),
               ),
             // The notes these used to stack here -- repairs, must-sees that
             // would not fit, what the destination could not fill -- now live
@@ -2065,35 +1908,36 @@ class _SavedPageState extends State<SavedPage> {
               _buildTripSummaryCard(_builtPlan!.summary!),
             _buildTimelineDayTabs(),
             if (_isBuildingItinerary)
-              Container(
-                margin: const EdgeInsets.fromLTRB(20, 8, 20, 0),
-                padding:
-                    const EdgeInsets.symmetric(horizontal: 14, vertical: 9),
-                decoration: BoxDecoration(
-                  color: GoYo.verdigris.withValues(alpha: 0.12),
-                  borderRadius: BorderRadius.circular(GoYoRadius.chip),
-                ),
-                child: Row(
-                  children: [
-                    SizedBox(
-                      width: 13,
-                      height: 13,
-                      child: CircularProgressIndicator(
-                          strokeWidth: 2, color: GoYo.accent),
-                    ),
-                    SizedBox(width: 10),
-                    Text(
-                      'Recalculating route times…',
-                      style: GoYoType.strongSmall,
-                    ),
-                  ],
+              Padding(
+                padding: const EdgeInsets.fromLTRB(20, 8, 20, 0),
+                child: SoftSurface(
+                  depth: GoYoDepth.inset,
+                  lite: true,
+                  radius: GoYoRadius.control,
+                  padding:
+                      const EdgeInsets.symmetric(horizontal: 14, vertical: 9),
+                  child: Row(
+                    children: [
+                      SizedBox(
+                        width: 14,
+                        height: 14,
+                        child: CircularProgressIndicator(
+                            strokeWidth: 2, color: GoYo.accent),
+                      ),
+                      const SizedBox(width: 10),
+                      Text(
+                        'Recalculating route times…',
+                        style: GoYoType.strongSmall,
+                      ),
+                    ],
+                  ),
                 ),
               ),
             Padding(
               padding: EdgeInsets.fromLTRB(20, 8, 20, 4),
               child: Text(
                 'Hold & drag to reorder · swipe left to remove · drop on a day tab to move',
-                style: TextStyle(fontSize: 11, color: GoYo.textMuted),
+                style: GoYoType.caption,
               ),
             ),
             if (_builtPlan!.days.isEmpty)
@@ -2101,7 +1945,7 @@ class _SavedPageState extends State<SavedPage> {
                 child: Padding(
                   padding: EdgeInsets.all(40),
                   child: Text('No route legs generated.',
-                      style: TextStyle(color: GoYo.textMuted)),
+                      style: GoYoType.subtle),
                 ),
               )
             else
@@ -2159,7 +2003,7 @@ class _SavedPageState extends State<SavedPage> {
                           child: Row(
                             children: [
                               Icon(Icons.place_rounded,
-                                  size: 15, color: GoYo.verdigris),
+                                  size: GoYoIconSize.small, color: GoYo.verdigris),
                               const SizedBox(width: 5),
                               Expanded(
                                 child: Text(
@@ -2177,27 +2021,24 @@ class _SavedPageState extends State<SavedPage> {
                       // a v1 plan, so nothing renders here for one.
                       Padding(
                         padding: const EdgeInsets.fromLTRB(20, 6, 20, 4),
-                        child: GestureDetector(
+                        child: SoftPressable(
                           onTap: () => _toggleDayComplete(dayNum),
-                          child: Container(
+                          selected: isDayDone,
+                          builder: (context, s) => SoftSurface(
+                            radius: GoYoRadius.control,
+                            pressed: s.pressed,
+                            selected: isDayDone,
+                            ring: s.focused ? GoYo.accent : null,
+                            ringWidth: s.focused ? 2 : 1.5,
                             padding: const EdgeInsets.symmetric(
                                 horizontal: 12, vertical: 10),
-                            decoration: BoxDecoration(
-                              color: isDayDone
-                                  ? GoYo.accent.withValues(alpha: 0.12)
-                                  : GoYo.card,
-                              borderRadius: BorderRadius.circular(GoYoRadius.control),
-                              border: Border.all(
-                                  color:
-                                      isDayDone ? GoYo.accent : GoYo.line),
-                            ),
                             child: Row(
                               children: [
                                 Icon(
                                   isDayDone
                                       ? Icons.check_circle_rounded
                                       : Icons.radio_button_unchecked_rounded,
-                                  size: 18,
+                                  size: GoYoIconSize.regular,
                                   color: isDayDone
                                       ? GoYo.accent
                                       : GoYo.textMuted,
@@ -2216,11 +2057,8 @@ class _SavedPageState extends State<SavedPage> {
                                 if (isDayDone)
                                   Text(
                                     'undo',
-                                    style: TextStyle(
-                                      fontSize: 11,
-                                      fontWeight: FontWeight.w700,
-                                      color: GoYo.textMuted,
-                                    ),
+                                    style: GoYoType.caption
+                                        .copyWith(fontWeight: FontWeight.w700),
                                   ),
                               ],
                             ),
@@ -2241,6 +2079,22 @@ class _SavedPageState extends State<SavedPage> {
                         shrinkWrap: true,
                         physics: const NeverScrollableScrollPhysics(),
                         buildDefaultDragHandles: false,
+                        // The row being dragged stands on the floating
+                        // surface, so its card lifts off the timeline as a
+                        // panel instead of the default grey Material slab.
+                        proxyDecorator: (child, index, animation) =>
+                            ScaleTransition(
+                          scale: Tween<double>(
+                                  begin: 1,
+                                  end: GoYoMotion.calm(context) ? 1 : 1.02)
+                              .animate(CurvedAnimation(
+                                  parent: animation,
+                                  curve: GoYoMotion.settleCurve)),
+                          child: Material(
+                            type: MaterialType.transparency,
+                            child: SoftGround(floating: true, child: child),
+                          ),
+                        ),
                         itemCount: spotLegs.length,
                         onReorder: (oldIdx, newIdx) =>
                             _onReorderSpots(oldIdx, newIdx, spotLegs),
@@ -2286,33 +2140,12 @@ class _SavedPageState extends State<SavedPage> {
                 },
               ),
           ] else ...[
-            Padding(
-              padding: const EdgeInsets.symmetric(vertical: 30),
-              child: Column(
-                children: [
-                  Container(
-                    width: 76,
-                    height: 76,
-                    decoration: BoxDecoration(
-                      color: GoYo.verdigris.withValues(alpha: 0.13),
-                      shape: BoxShape.circle,
-                    ),
-                    child: Icon(Icons.auto_awesome_rounded,
-                        size: 34, color: GoYo.accent),
-                  ),
-                  const SizedBox(height: 14),
-                  Text(
-                    'Ready to plan your trip?',
-                    style: GoYoType.heading,
-                  ),
-                  const SizedBox(height: 4),
-                  Text(
-                    'Quick build gets you a trip in one tap.\nGenerate itinerary asks a few questions and tailors every day to you.',
-                    textAlign: TextAlign.center,
-                    style: GoYoType.caption.copyWith(height: 1.4),
-                  ),
-                ],
-              ),
+            const SoftEmptyState(
+              icon: Icons.auto_awesome_rounded,
+              tone: SoftTone.accent,
+              title: 'Ready to plan your trip?',
+              message:
+                  'Quick build gets you a trip in one tap.\nGenerate itinerary asks a few questions and tailors every day to you.',
             ),
           ],
         ],
@@ -2534,8 +2367,10 @@ class _SavedPageState extends State<SavedPage> {
       return const SizedBox.shrink();
     }
     return SizedBox(
-      height: 58,
+      // Room for the tabs' shadows, which the list no longer clips.
+      height: 64,
       child: ListView.separated(
+        clipBehavior: Clip.none,
         scrollDirection: Axis.horizontal,
         padding: const EdgeInsets.symmetric(horizontal: 20),
         itemCount: _builtPlan!.days.length,
@@ -2559,25 +2394,19 @@ class _SavedPageState extends State<SavedPage> {
             },
             builder: (context, candidateData, rejectedData) {
               final isOver = candidateData.isNotEmpty;
-              return GestureDetector(
+              return SoftPressable(
                 onTap: () => setState(() => _selectedDayIndex = index),
-                child: AnimatedContainer(
-                  duration: GoYoMotion.quick,
+                selected: isSelected,
+                builder: (context, s) => SoftSurface(
+                  radius: GoYoRadius.control,
+                  pressed: s.pressed,
+                  selected: isSelected || isOver,
+                  // A spot held over a tab thickens its ring, so the drop
+                  // target is plain before the finger lets go.
+                  ring: (isOver || s.focused) ? GoYo.accent : null,
+                  ringWidth: (isOver || s.focused) ? 2 : 1.5,
                   padding:
                       const EdgeInsets.symmetric(horizontal: 18, vertical: 8),
-                  decoration: BoxDecoration(
-                    color: isOver
-                        ? GoYo.verdigris.withValues(alpha: 0.3)
-                        : (isSelected ? GoYo.ctaFill : GoYo.card),
-                    borderRadius: BorderRadius.circular(GoYoRadius.control),
-                    border: Border.all(
-                      color: isOver
-                          ? GoYo.accent
-                          : (isSelected ? GoYo.ctaFill : GoYo.line),
-                      width: isOver ? 2.0 : 1.0,
-                    ),
-                    boxShadow: isSelected ? null : GoYo.softShadow,
-                  ),
                   child: Column(
                     mainAxisAlignment: MainAxisAlignment.center,
                     children: [
@@ -2587,8 +2416,8 @@ class _SavedPageState extends State<SavedPage> {
                           if (_completedDays.contains(day.dayIndex)) ...[
                             Icon(
                               Icons.check_circle_rounded,
-                              size: 12,
-                              color: isSelected ? GoYo.onCta : GoYo.accent,
+                              size: GoYoIconSize.small,
+                              color: GoYo.accent,
                             ),
                             const SizedBox(width: 4),
                           ],
@@ -2597,23 +2426,15 @@ class _SavedPageState extends State<SavedPage> {
                             // count from one, and the engine's own repair
                             // notes already say "day 2 (2026-08-26)".
                             'Day ${day.dayIndex + 1}',
-                            style: GoYoType.strongSmall.copyWith(color: isOver
-                                  ? GoYo.ink
-                                  : (isSelected ? GoYo.onCta : GoYo.ink)),
+                            style: GoYoType.strongSmall.copyWith(
+                                color: isSelected ? GoYo.accent : GoYo.ink),
                           ),
                         ],
                       ),
                       Text(
                         _formatDayTabDate(day.date),
-                        style: TextStyle(
-                          color: isOver
-                              ? GoYo.ink
-                              : (isSelected
-                                  ? GoYo.onCta.withValues(alpha: 0.75)
-                                  : GoYo.textMuted),
-                          fontWeight: FontWeight.w600,
-                          fontSize: 10.5,
-                        ),
+                        style: GoYoType.caption
+                            .copyWith(fontWeight: FontWeight.w600),
                       ),
                     ],
                   ),
@@ -2627,28 +2448,7 @@ class _SavedPageState extends State<SavedPage> {
   }
 
   Widget _summaryStatChip(IconData icon, String label) {
-    return Container(
-      padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 6),
-      decoration: BoxDecoration(
-        color: GoYo.bg,
-        borderRadius: BorderRadius.circular(GoYoRadius.chip),
-      ),
-      child: Row(
-        mainAxisSize: MainAxisSize.min,
-        children: [
-          Icon(icon, size: 13, color: GoYo.accent),
-          const SizedBox(width: 5),
-          Text(
-            label,
-            style: TextStyle(
-              fontSize: 11.5,
-              fontWeight: FontWeight.w700,
-              color: GoYo.ink,
-            ),
-          ),
-        ],
-      ),
-    );
+    return SoftPill(label: label, icon: icon);
   }
 
   /// A quiet notice card for a v2-only plan detail -- repair notes, spots
@@ -2762,63 +2562,60 @@ class _SavedPageState extends State<SavedPage> {
     final leftOut =
         summary['spots_unscheduled'] as int? ?? _builtPlan?.unscheduled.length ?? 0;
 
-    return Container(
-      margin: const EdgeInsets.fromLTRB(20, 0, 20, 10),
-      padding: const EdgeInsets.all(14),
-      decoration: BoxDecoration(
-        color: GoYo.card,
-        borderRadius: BorderRadius.circular(GoYoRadius.control),
-        border: Border.all(color: GoYo.line),
-      ),
-      child: Column(
-        crossAxisAlignment: CrossAxisAlignment.start,
-        children: [
-          Row(
-            children: [
-              Icon(Icons.insights_rounded,
-                  size: 16, color: GoYo.accent),
-              const SizedBox(width: 6),
-              Text(
-                'Trip summary',
-                style: GoYoType.strongSmall,
-              ),
-              const Spacer(),
-              if (cost != null)
+    return Padding(
+      padding: const EdgeInsets.fromLTRB(20, 0, 20, 10),
+      child: SoftSurface(
+        padding: const EdgeInsets.all(14),
+        child: Column(
+          crossAxisAlignment: CrossAxisAlignment.start,
+          children: [
+            Row(
+              children: [
+                Icon(Icons.insights_rounded,
+                    size: GoYoIconSize.small, color: GoYo.accent),
+                const SizedBox(width: 6),
                 Text(
-                  'est £${(cost['total'] as num? ?? 0).toStringAsFixed(0)} pp',
-                  style: GoYoType.strongSmall.copyWith(color: GoYo.accent),
+                  'Trip summary',
+                  style: GoYoType.strongSmall,
                 ),
-            ],
-          ),
-          const SizedBox(height: 10),
-          Wrap(
-            spacing: 8,
-            runSpacing: 8,
-            children: [
-              _summaryStatChip(Icons.place_rounded,
-                  countLabel(summary['spots_scheduled'] as int? ?? 0, 'spot')),
-              _summaryStatChip(Icons.route_rounded,
-                  '${summary['total_distance_km'] ?? 0} km'),
-              _summaryStatChip(
-                  Icons.schedule_rounded, '${_formatDuration(travelMins)} travel'),
-              _summaryStatChip(Icons.hourglass_bottom_rounded,
-                  '${_formatDuration(visitMins)} visiting'),
-              if (mealCount > 0)
-                _summaryStatChip(
-                    Icons.restaurant_rounded, countLabel(mealCount, 'meal')),
-              if (leftOut > 0)
-                _summaryStatChip(
-                    Icons.error_outline_rounded, '$leftOut left out'),
-            ],
-          ),
-          if (cost != null) ...[
-            const SizedBox(height: 8),
-            Text(
-              'Est. food £${(cost['food'] as num? ?? 0).toStringAsFixed(0)} · attractions £${(cost['attractions'] as num? ?? 0).toStringAsFixed(0)} · transport £${(cost['transport'] as num? ?? 0).toStringAsFixed(0)} — per person, rough guide.',
-              style: TextStyle(fontSize: 10.5, color: GoYo.textMuted),
+                const Spacer(),
+                if (cost != null)
+                  Text(
+                    'est £${(cost['total'] as num? ?? 0).toStringAsFixed(0)} pp',
+                    style: GoYoType.strongSmall.copyWith(color: GoYo.accent),
+                  ),
+              ],
             ),
+            const SizedBox(height: 10),
+            Wrap(
+              spacing: 8,
+              runSpacing: 8,
+              children: [
+                _summaryStatChip(Icons.place_rounded,
+                    countLabel(summary['spots_scheduled'] as int? ?? 0, 'spot')),
+                _summaryStatChip(Icons.route_rounded,
+                    '${summary['total_distance_km'] ?? 0} km'),
+                _summaryStatChip(
+                    Icons.schedule_rounded, '${_formatDuration(travelMins)} travel'),
+                _summaryStatChip(Icons.hourglass_bottom_rounded,
+                    '${_formatDuration(visitMins)} visiting'),
+                if (mealCount > 0)
+                  _summaryStatChip(
+                      Icons.restaurant_rounded, countLabel(mealCount, 'meal')),
+                if (leftOut > 0)
+                  _summaryStatChip(
+                      Icons.error_outline_rounded, '$leftOut left out'),
+              ],
+            ),
+            if (cost != null) ...[
+              const SizedBox(height: 8),
+              Text(
+                'Est. food £${(cost['food'] as num? ?? 0).toStringAsFixed(0)} · attractions £${(cost['attractions'] as num? ?? 0).toStringAsFixed(0)} · transport £${(cost['transport'] as num? ?? 0).toStringAsFixed(0)} — per person, rough guide.',
+                style: GoYoType.caption,
+              ),
+            ],
           ],
-        ],
+        ),
       ),
     );
   }
@@ -2834,33 +2631,27 @@ class _SavedPageState extends State<SavedPage> {
           SizedBox(
             width: 20,
             height: 32,
-            child: Center(child: Container(width: 2, color: GoYo.line)),
+            child: Center(child: Container(width: 2, color: _railColour)),
           ),
           const SizedBox(width: 14),
           Flexible(
-            child: Container(
+            child: SoftSurface(
+              depth: GoYoDepth.inset,
+              lite: true,
+              color: _badgeTint(GoYo.verdigris),
+              radius: GoYoRadius.pill,
               padding:
                   const EdgeInsets.symmetric(horizontal: 12, vertical: 6),
-              decoration: BoxDecoration(
-                color: GoYo.accent.withValues(alpha: 0.1),
-                borderRadius: BorderRadius.circular(GoYoRadius.card),
-                border: Border.all(
-                    color: GoYo.accent.withValues(alpha: 0.35)),
-              ),
               child: Row(
                 mainAxisSize: MainAxisSize.min,
                 children: [
-                  Icon(Icons.explore_rounded, size: 14, color: GoYo.accent),
+                  Icon(Icons.explore_rounded, size: GoYoIconSize.small, color: GoYo.accent),
                   const SizedBox(width: 6),
                   Flexible(
                     child: Text(
                       freeTimeLabel(timeStr, mins),
                       overflow: TextOverflow.ellipsis,
-                      style: TextStyle(
-                        fontSize: 11.5,
-                        fontWeight: FontWeight.w700,
-                        color: GoYo.ink,
-                      ),
+                      style: _badgeText,
                     ),
                   ),
                 ],
@@ -2896,21 +2687,20 @@ class _SavedPageState extends State<SavedPage> {
           SizedBox(
             width: 20,
             height: 32,
-            child: Center(child: Container(width: 2, color: GoYo.line)),
+            child: Center(child: Container(width: 2, color: _railColour)),
           ),
           const SizedBox(width: 14),
           Flexible(
-            child: Container(
+            child: SoftSurface(
+              depth: GoYoDepth.inset,
+              lite: true,
+              radius: GoYoRadius.pill,
               padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 6),
-              decoration: BoxDecoration(
-                color: GoYo.accent.withValues(alpha: 0.10),
-                borderRadius: BorderRadius.circular(GoYoRadius.card),
-              ),
               child: Row(
                 mainAxisSize: MainAxisSize.min,
                 children: [
                   Icon(Icons.local_cafe_rounded,
-                      size: 14, color: GoYo.accent),
+                      size: GoYoIconSize.small, color: GoYo.accent),
                   const SizedBox(width: 6),
                   Flexible(
                     child: Text(
@@ -2923,11 +2713,7 @@ class _SavedPageState extends State<SavedPage> {
                       'Break · $timeStr · '
                       '${breakLeg.durationMinutes ?? 0} min',
                       overflow: TextOverflow.ellipsis,
-                      style: TextStyle(
-                        fontSize: 11.5,
-                        fontWeight: FontWeight.w700,
-                        color: GoYo.ink,
-                      ),
+                      style: _badgeText,
                     ),
                   ),
                 ],
@@ -2948,18 +2734,18 @@ class _SavedPageState extends State<SavedPage> {
           SizedBox(
             width: 20,
             height: 32,
-            child: Center(child: Container(width: 2, color: GoYo.line)),
+            child: Center(child: Container(width: 2, color: _railColour)),
           ),
           const SizedBox(width: 14),
           // Flexible bounds the pill to the leftover row width so a long meal
           // name ellipsizes instead of overflowing the timeline row.
           Flexible(
-            child: Container(
+            child: SoftSurface(
+              depth: GoYoDepth.inset,
+              lite: true,
+              color: _badgeTint(GoYo.brass),
+              radius: GoYoRadius.pill,
               padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 6),
-              decoration: BoxDecoration(
-                color: GoYo.brass.withValues(alpha: 0.14),
-                borderRadius: BorderRadius.circular(GoYoRadius.card),
-              ),
               child: Row(
                 mainAxisSize: MainAxisSize.min,
                 children: [
@@ -2967,19 +2753,15 @@ class _SavedPageState extends State<SavedPage> {
                     mealLeg.meal == 'dinner'
                         ? Icons.dinner_dining_rounded
                         : Icons.lunch_dining_rounded,
-                    size: 14,
-                    color: GoYo.brass,
+                    size: GoYoIconSize.small,
+                    color: GoYo.brassInk,
                   ),
                   const SizedBox(width: 6),
                   Flexible(
                     child: Text(
                       '${mealLeg.name ?? 'Meal'} · $timeStr · ${mealLeg.durationMinutes ?? 60} min',
                       overflow: TextOverflow.ellipsis,
-                      style: TextStyle(
-                        fontSize: 11.5,
-                        fontWeight: FontWeight.w700,
-                        color: GoYo.ink,
-                      ),
+                      style: _badgeText,
                     ),
                   ),
                 ],
@@ -3010,49 +2792,33 @@ class _SavedPageState extends State<SavedPage> {
           SizedBox(
             width: 20,
             height: 32,
-            child: Center(child: Container(width: 2, color: GoYo.line)),
+            child: Center(child: Container(width: 2, color: _railColour)),
           ),
           const SizedBox(width: 14),
           Flexible(
-            child: Container(
+            child: SoftSurface(
+            depth: GoYoDepth.inset,
+            lite: true,
+            radius: GoYoRadius.pill,
             padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 6),
-            decoration: BoxDecoration(
-              color: GoYo.verdigris.withValues(alpha: 0.1),
-              borderRadius: BorderRadius.circular(GoYoRadius.card),
-            ),
             child: Row(
               mainAxisSize: MainAxisSize.min,
               children: [
-                Icon(icon, size: 14, color: GoYo.accent),
+                Icon(icon, size: GoYoIconSize.small, color: GoYo.accent),
                 const SizedBox(width: 6),
                 Flexible(
                   child: Text(
                     badgeText,
                     overflow: TextOverflow.ellipsis,
-                    style: TextStyle(
-                      fontSize: 11.5,
-                      fontWeight: FontWeight.w700,
-                      color: GoYo.ink,
-                    ),
+                    style: _badgeText,
                   ),
                 ),
                 if (walkable) ...[
                   const SizedBox(width: 6),
-                  Container(
-                    padding: const EdgeInsets.symmetric(
-                        horizontal: 6, vertical: 2),
-                    decoration: BoxDecoration(
-                      color: GoYo.accent.withValues(alpha: 0.14),
-                      borderRadius: BorderRadius.circular(GoYoRadius.chip),
-                    ),
-                    child: Text(
-                      'walkable',
-                      style: TextStyle(
-                        fontSize: 9.5,
-                        fontWeight: FontWeight.w800,
-                        color: GoYo.accent,
-                      ),
-                    ),
+                  Text(
+                    'walkable',
+                    style: GoYoType.caption.copyWith(
+                        fontWeight: FontWeight.w800, color: GoYo.accent),
                   ),
                 ],
               ],
@@ -3105,89 +2871,67 @@ class _SavedPageState extends State<SavedPage> {
             ? 'Full day · ${hrs}h ${mins.toString().padLeft(2, '0')}m'
             : null;
 
-    return Container(
-      margin: const EdgeInsets.symmetric(vertical: 6, horizontal: 20),
-      padding: const EdgeInsets.all(14),
-      decoration: BoxDecoration(
-        gradient: const LinearGradient(
-          begin: Alignment.topLeft,
-          end: Alignment.bottomRight,
-          colors: [GoYo.abyss, Color(0xFF1D2E5C)],
-        ),
-        borderRadius: BorderRadius.circular(GoYoRadius.card),
-      ),
-      child: Row(
-        children: [
-          Container(
-            width: 42,
-            height: 42,
-            decoration: BoxDecoration(
-              color: GoYo.verdigris.withValues(alpha: 0.18),
-              borderRadius: BorderRadius.circular(GoYoRadius.control),
+    // The day's bookends cannot be tapped, so they stay flat: on this screen
+    // depth means "press me", and every stop between them is raised. The
+    // accent wash marks the ends of the day; the navy gradient it replaces
+    // sank into the dark theme's ground.
+    return Padding(
+      padding: const EdgeInsets.symmetric(vertical: 6, horizontal: 20),
+      child: SoftSurface(
+        depth: GoYoDepth.flat,
+        color: Color.alphaBlend(
+            GoYo.verdigris.withValues(alpha: 0.12), GoYo.ground),
+        radius: GoYoRadius.card,
+        padding: const EdgeInsets.all(14),
+        child: Row(
+          children: [
+            SoftIconTile(
+              icon: isStart ? Icons.flag_rounded : Icons.night_shelter_rounded,
+              size: 42,
             ),
-            child: Icon(
-              isStart ? Icons.flag_rounded : Icons.night_shelter_rounded,
-              color: GoYo.verdigris,
-              size: 21,
-            ),
-          ),
-          const SizedBox(width: 12),
-          Expanded(
-            child: Column(
-              crossAxisAlignment: CrossAxisAlignment.start,
-              children: [
-                Text(
-                  isStart ? 'START FROM' : 'RETURN TO',
-                  style: TextStyle(
-                    fontSize: 9.5,
-                    fontWeight: FontWeight.w800,
-                    letterSpacing: 1,
-                    color: Colors.white.withValues(alpha: 0.55),
+            const SizedBox(width: 12),
+            Expanded(
+              child: Column(
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [
+                  Text(
+                    isStart ? 'START FROM' : 'RETURN TO',
+                    style: GoYoType.label,
                   ),
-                ),
-                const SizedBox(height: 2),
-                Text(
-                  titleStr,
-                  style: GoYoType.strong.copyWith(color: Colors.white),
-                  maxLines: 1,
-                  overflow: TextOverflow.ellipsis,
-                ),
-              ],
-            ),
-          ),
-          Column(
-            crossAxisAlignment: CrossAxisAlignment.end,
-            children: [
-              Container(
-                padding:
-                    const EdgeInsets.symmetric(horizontal: 9, vertical: 4),
-                decoration: BoxDecoration(
-                  color: GoYo.verdigris,
-                  borderRadius: BorderRadius.circular(GoYoRadius.card),
-                ),
-                child: Text(
-                  timeStr,
-                  style: TextStyle(
-                    fontSize: 11.5,
-                    fontWeight: FontWeight.w800,
-                    color: GoYo.abyss,
+                  const SizedBox(height: 2),
+                  Text(
+                    titleStr,
+                    style: GoYoType.strong,
+                    maxLines: 1,
+                    overflow: TextOverflow.ellipsis,
                   ),
-                ),
+                ],
               ),
-              if (dayTotalStr != null) ...[
-                const SizedBox(height: 4),
-                Text(
-                  dayTotalStr,
-                  style: TextStyle(
-                    fontSize: 10,
-                    fontWeight: FontWeight.w600,
-                    color: Colors.white.withValues(alpha: 0.6),
+            ),
+            Column(
+              crossAxisAlignment: CrossAxisAlignment.end,
+              children: [
+                Container(
+                  padding:
+                      const EdgeInsets.symmetric(horizontal: 9, vertical: 4),
+                  decoration: BoxDecoration(
+                    color: GoYo.ctaFill,
+                    borderRadius: BorderRadius.circular(GoYoRadius.pill),
+                  ),
+                  child: Text(
+                    timeStr,
+                    style: GoYoType.caption.copyWith(
+                        fontWeight: FontWeight.w800, color: GoYo.onCta),
                   ),
                 ),
+                if (dayTotalStr != null) ...[
+                  const SizedBox(height: 4),
+                  Text(dayTotalStr, style: GoYoType.caption),
+                ],
               ],
-            ],
-          ),
-        ],
+            ),
+          ],
+        ),
       ),
     );
   }
@@ -3206,14 +2950,12 @@ class _SavedPageState extends State<SavedPage> {
     final arrival = _formatTime12Hour(spotLeg.arrivalTime);
     final done = _isSpotDone(day.dayIndex, spotLeg);
 
-    final cardContent = Container(
+    Widget cardContent(SoftPressState s) => SoftSurface(
+      radius: GoYoRadius.card,
+      pressed: s.pressed,
+      ring: s.focused ? GoYo.accent : null,
+      ringWidth: 2,
       padding: const EdgeInsets.all(10),
-      decoration: BoxDecoration(
-        color: GoYo.card,
-        borderRadius: BorderRadius.circular(GoYoRadius.card),
-        border: Border.all(color: GoYo.line),
-        boxShadow: GoYo.softShadow,
-      ),
       child: Row(
         children: [
           ClipRRect(
@@ -3228,9 +2970,9 @@ class _SavedPageState extends State<SavedPage> {
                 : Container(
                     width: 78,
                     height: 78,
-                    color: GoYo.bg,
+                    color: GoYo.surfaceInset,
                     child: Icon(Icons.landscape_rounded,
-                        color: GoYo.textMuted, size: 26),
+                        color: GoYo.textMuted, size: GoYoIconSize.large),
                   ),
           ),
           const SizedBox(width: 12),
@@ -3240,33 +2982,15 @@ class _SavedPageState extends State<SavedPage> {
               children: [
                 Row(
                   children: [
-                    Container(
-                      padding: const EdgeInsets.symmetric(
-                          horizontal: 7, vertical: 2),
-                      decoration: BoxDecoration(
-                        color: GoYo.verdigris.withValues(alpha: 0.13),
-                        borderRadius: BorderRadius.circular(GoYoRadius.chip),
-                      ),
-                      child: Text(
-                        arrival,
-                        style: TextStyle(
-                          fontSize: 10.5,
-                          fontWeight: FontWeight.w800,
-                          color: GoYo.accent,
-                        ),
-                      ),
-                    ),
+                    SoftPill(label: arrival, tone: SoftTone.accent),
                     const SizedBox(width: 6),
                     Flexible(
                       child: Text(
                         durationStr,
                         maxLines: 1,
                         overflow: TextOverflow.ellipsis,
-                        style: TextStyle(
-                          fontSize: 10.5,
-                          fontWeight: FontWeight.w600,
-                          color: GoYo.textMuted,
-                        ),
+                        style: GoYoType.caption
+                            .copyWith(fontWeight: FontWeight.w600),
                       ),
                     ),
                     // v2-only: the schedule padding folded into this stop's
@@ -3301,11 +3025,8 @@ class _SavedPageState extends State<SavedPage> {
                     categories.map((c) => c.name).join(' · '),
                     maxLines: 1,
                     overflow: TextOverflow.ellipsis,
-                    style: TextStyle(
-                      fontSize: 11,
-                      fontWeight: FontWeight.w600,
-                      color: GoYo.textMuted,
-                    ),
+                    style: GoYoType.caption
+                        .copyWith(fontWeight: FontWeight.w600),
                   ),
                 ],
                 // v2-only: why the scorer picked this stop. Quiet and
@@ -3316,18 +3037,14 @@ class _SavedPageState extends State<SavedPage> {
                   Row(
                     children: [
                       Icon(Icons.tips_and_updates_rounded,
-                          size: 11, color: GoYo.textMuted),
+                          size: GoYoIconSize.small, color: GoYo.textMuted),
                       const SizedBox(width: 4),
                       Expanded(
                         child: Text(
                           spotLeg.reasons.join(' · '),
                           maxLines: 1,
                           overflow: TextOverflow.ellipsis,
-                          style: TextStyle(
-                            fontSize: 10.5,
-                            fontWeight: FontWeight.w500,
-                            color: GoYo.textMuted,
-                          ),
+                          style: GoYoType.caption,
                         ),
                       ),
                     ],
@@ -3337,11 +3054,12 @@ class _SavedPageState extends State<SavedPage> {
             ),
           ),
           if (done) ...[
-            Icon(Icons.check_circle_rounded, size: 18, color: GoYo.accent),
+            Icon(Icons.check_circle_rounded, size: GoYoIconSize.regular, color: GoYo.accent),
             const SizedBox(width: 4),
           ],
+          // The drag handle is an affordance, so it needs 3:1 to be seen.
           Icon(Icons.drag_indicator_rounded,
-              size: 18, color: GoYo.line),
+              size: GoYoIconSize.regular, color: GoYo.lineStrong),
         ],
       ),
     );
@@ -3356,7 +3074,7 @@ class _SavedPageState extends State<SavedPage> {
           color: GoYo.danger,
           borderRadius: BorderRadius.circular(GoYoRadius.card),
         ),
-        child: Icon(Icons.delete_rounded, color: GoYo.onDanger, size: 24),
+        child: Icon(Icons.delete_rounded, color: GoYo.onDanger, size: GoYoIconSize.large),
       ),
       onDismissed: (direction) {
         setState(() {
@@ -3370,13 +3088,14 @@ class _SavedPageState extends State<SavedPage> {
         // and its own response is what actually removes the leg.
         _rebuildTripItinerary(excludeSpotId: spotLeg.placeId);
       },
-      child: GestureDetector(
+      child: SoftPressable(
         onTap: () {
           final place = _findPlace(spotLeg.placeId) ?? _placeFromLeg(spotLeg);
           if (place == null) return;
           _openSpotSheet(place, day: day, leg: spotLeg);
         },
-        child: Opacity(opacity: done ? 0.62 : 1, child: cardContent),
+        builder: (context, s) =>
+            Opacity(opacity: done ? 0.62 : 1, child: cardContent(s)),
       ),
     );
 
@@ -3393,7 +3112,7 @@ class _SavedPageState extends State<SavedPage> {
                 children: [
                   Align(
                     alignment: Alignment.center,
-                    child: Container(width: 2, color: GoYo.line),
+                    child: Container(width: 2, color: _railColour),
                   ),
                   Padding(
                     padding: const EdgeInsets.only(top: 32.0),
@@ -3406,12 +3125,12 @@ class _SavedPageState extends State<SavedPage> {
                         // The ring punches the dot out of the rail behind it,
                         // so it is the PAGE colour -- this row sits straight
                         // on the scaffold, not on a card.
-                        border: Border.all(color: GoYo.bg, width: 2),
+                        border: Border.all(color: GoYo.ground, width: 2),
                       ),
                       child: Center(
                         child: done
                             ? Icon(Icons.check_rounded,
-                                size: 12, color: GoYo.onCta)
+                                size: GoYoIconSize.small, color: GoYo.onCta)
                             : Text(
                                 '$spotNumber',
                                 style: TextStyle(
@@ -3440,7 +3159,7 @@ class _SavedPageState extends State<SavedPage> {
       return _buildSavedSpotsScaffold(context);
     }
     return Scaffold(
-      backgroundColor: GoYo.bg,
+      backgroundColor: GoYo.ground,
       body: SafeArea(
         bottom: false,
         child: Column(
@@ -3451,25 +3170,14 @@ class _SavedPageState extends State<SavedPage> {
               child: Row(
                 children: [
                   Icon(Icons.route_rounded,
-                      color: GoYo.accent, size: 24),
+                      color: GoYo.accent, size: GoYoIconSize.large),
                   const SizedBox(width: 10),
                   Text(
                     'Itinerary',
                     style: GoYoType.title.copyWith(letterSpacing: -0.5),
                   ),
                   const Spacer(),
-                  Container(
-                    padding: const EdgeInsets.symmetric(
-                        horizontal: 10, vertical: 4),
-                    decoration: BoxDecoration(
-                      color: GoYo.bg,
-                      borderRadius: BorderRadius.circular(GoYoRadius.card),
-                    ),
-                    child: Text(
-                      '${_savedPlaces.length} saved spots',
-                      style: GoYoType.strongSmall.copyWith(color: GoYo.textMuted),
-                    ),
-                  ),
+                  SoftPill(label: '${_savedPlaces.length} saved spots'),
                 ],
               ),
             ),
@@ -3484,7 +3192,7 @@ class _SavedPageState extends State<SavedPage> {
   /// (the bottom navigation stays visible underneath).
   Widget _buildSavedSpotsScaffold(BuildContext context) {
     return Container(
-      color: GoYo.bg,
+      color: GoYo.ground,
       child: SafeArea(
         bottom: false,
         child: Column(
@@ -3494,54 +3202,23 @@ class _SavedPageState extends State<SavedPage> {
               padding: const EdgeInsets.fromLTRB(20, 16, 20, 14),
               child: Row(
                 children: [
-                  GestureDetector(
-                    onTap: widget.onBack ?? () => Navigator.pop(context),
-                    child: Container(
-                      width: 42,
-                      height: 42,
-                      decoration: BoxDecoration(
-                        color: GoYo.card,
-                        borderRadius: BorderRadius.circular(GoYoRadius.control),
-                        border: Border.all(color: GoYo.line),
-                        boxShadow: GoYo.softShadow,
-                      ),
-                      child: Icon(Icons.arrow_back_rounded,
-                          color: GoYo.ink, size: 20),
-                    ),
-                  ),
+                  SoftIconButton.back(onPressed: widget.onBack),
                   const SizedBox(width: 14),
                   Text(
                     'Saved spots',
                     style: GoYoType.title,
                   ),
                   const SizedBox(width: 10),
-                  Container(
-                    padding:
-                        const EdgeInsets.symmetric(horizontal: 10, vertical: 3),
-                    decoration: BoxDecoration(
-                      color: GoYo.verdigris.withValues(alpha: 0.15),
-                      borderRadius: BorderRadius.circular(GoYoRadius.card),
-                    ),
-                    child: Text(
-                      '${_savedPlaces.length}',
-                      style: GoYoType.strongSmall.copyWith(color: GoYo.accent),
-                    ),
-                  ),
+                  SoftPill(
+                      label: '${_savedPlaces.length}', tone: SoftTone.accent),
                   const Spacer(),
                   if (_savedPlaces.isNotEmpty)
-                    GestureDetector(
+                    SoftIconButton(
                       key: _clearAllKey,
-                      onTap: () => _confirmClearAll(context),
-                      child: Container(
-                        width: 42,
-                        height: 42,
-                        decoration: BoxDecoration(
-                          color: GoYo.dangerTint,
-                          borderRadius: BorderRadius.circular(GoYoRadius.control),
-                        ),
-                        child: Icon(Icons.delete_sweep_rounded,
-                            color: GoYo.danger, size: 20),
-                      ),
+                      icon: Icons.delete_sweep_rounded,
+                      tooltip: 'Clear all saved spots',
+                      iconColor: GoYo.danger,
+                      onPressed: () => _confirmClearAll(context),
                     ),
                 ],
               ),
@@ -3549,86 +3226,44 @@ class _SavedPageState extends State<SavedPage> {
             if (_savedPlaces.isNotEmpty)
               Padding(
                 padding: const EdgeInsets.fromLTRB(20, 0, 20, 12),
-                child: Container(
-                  padding: const EdgeInsets.symmetric(horizontal: 14),
-                  decoration: BoxDecoration(
-                    color: GoYo.card,
-                    borderRadius: BorderRadius.circular(GoYoRadius.control),
-                    border: Border.all(color: GoYo.line),
-                    boxShadow: GoYo.softShadow,
-                  ),
-                  child: Row(
-                    children: [
-                      Icon(Icons.search_rounded,
-                          size: 18, color: GoYo.accent),
-                      const SizedBox(width: 8),
-                      Expanded(
-                        child: TextField(
-                          controller: _savedSearchController,
-                          onChanged: (value) =>
-                              setState(() => _savedSearchQuery = value),
-                          style: GoYoType.strong,
-                          decoration: InputDecoration(
-                            hintText: 'Search your saved spots…',
-                            hintStyle: GoYoType.subtle,
-                            border: InputBorder.none,
-                            isCollapsed: true,
-                            contentPadding:
-                                const EdgeInsets.symmetric(vertical: 13),
-                          ),
-                        ),
-                      ),
-                      if (_savedSearchQuery.isNotEmpty)
-                        GestureDetector(
-                          onTap: () {
+                child: SoftField(
+                  controller: _savedSearchController,
+                  hint: 'Search your saved spots…',
+                  prefixIcon: Icons.search_rounded,
+                  textInputAction: TextInputAction.search,
+                  onChanged: (value) =>
+                      setState(() => _savedSearchQuery = value),
+                  suffix: _savedSearchQuery.isEmpty
+                      ? null
+                      : IconButton(
+                          tooltip: 'Clear search',
+                          onPressed: () {
                             _savedSearchController.clear();
                             setState(() => _savedSearchQuery = '');
                           },
-                          child: Container(
-                            width: 24,
-                            height: 24,
-                            decoration: BoxDecoration(
-                              color: GoYo.bg,
-                              shape: BoxShape.circle,
-                            ),
-                            child: Icon(Icons.close_rounded,
-                                size: 15, color: GoYo.ink),
-                          ),
+                          icon: Icon(Icons.close_rounded,
+                              size: GoYoIconSize.regular,
+                              color: GoYo.textMuted),
                         ),
-                    ],
-                  ),
                 ),
               ),
             if (_savedPlaces.isNotEmpty)
               Padding(
                 padding: const EdgeInsets.fromLTRB(20, 0, 20, 14),
-                child: SizedBox(
-                  width: double.infinity,
-                  child: FilledButton.icon(
-                    onPressed: () {
-                      // "With these spots": pre-select everything saved so
-                      // the planner starts ready to generate.
-                      setState(() {
-                        _selectedItineraryPlaceIds
-                          ..clear()
-                          ..addAll(_savedPlaces.map((p) => p.id));
-                      });
-                      widget.onPlanTrip?.call();
-                    },
-                    style: FilledButton.styleFrom(
-                      backgroundColor: GoYo.verdigris,
-                      foregroundColor: GoYo.abyss,
-                      padding: const EdgeInsets.symmetric(vertical: 14),
-                      shape: RoundedRectangleBorder(
-                          borderRadius: BorderRadius.circular(GoYoRadius.control)),
-                    ),
-                    icon: const Icon(Icons.route_rounded, size: 19),
-                    label: Text(
-                      'Plan a trip with these spots',
-                      style:
-                          GoYoType.strong.inheritsColour,
-                    ),
-                  ),
+                child: SoftButton.primary(
+                  label: 'Plan a trip with these spots',
+                  icon: Icons.route_rounded,
+                  expand: true,
+                  onPressed: () {
+                    // "With these spots": pre-select everything saved so
+                    // the planner starts ready to generate.
+                    setState(() {
+                      _selectedItineraryPlaceIds
+                        ..clear()
+                        ..addAll(_savedPlaces.map((p) => p.id));
+                    });
+                    widget.onPlanTrip?.call();
+                  },
                 ),
               ),
             Expanded(child: _buildSavedGrid()),
@@ -3748,9 +3383,9 @@ class _BufferChipState extends State<_BufferChip> {
     final total = widget.buffers.values.fold<int>(0, (a, b) => a + b);
     if (total <= 0) return const SizedBox.shrink();
 
-    return GestureDetector(
+    return SoftPressable(
       key: _key,
-      behavior: HitTestBehavior.opaque,
+      semanticLabel: '$total extra minutes in this arrival time',
       onTap: () => ActionPopover.show(
         context: context,
         anchorKey: _key,
@@ -3773,25 +3408,21 @@ class _BufferChipState extends State<_BufferChip> {
           ],
         ),
       ),
-      child: Container(
+      builder: (context, s) => SoftSurface(
+        depth: GoYoDepth.inset,
+        lite: true,
+        radius: GoYoRadius.pill,
+        ring: s.focused ? GoYo.accent : null,
+        ringWidth: 2,
         padding: const EdgeInsets.symmetric(horizontal: 7, vertical: 2),
-        decoration: BoxDecoration(
-          color: GoYo.bg,
-          borderRadius: BorderRadius.circular(GoYoRadius.chip),
-          border: Border.all(color: GoYo.line),
-        ),
         child: Row(
           mainAxisSize: MainAxisSize.min,
           children: [
-            Icon(Icons.more_time_rounded, size: 11, color: GoYo.textMuted),
+            Icon(Icons.more_time_rounded, size: GoYoIconSize.small, color: GoYo.textMuted),
             const SizedBox(width: 3),
             Text(
               '+${total}m',
-              style: TextStyle(
-                fontSize: 10,
-                fontWeight: FontWeight.w700,
-                color: GoYo.textMuted,
-              ),
+              style: GoYoType.caption.copyWith(fontWeight: FontWeight.w700),
             ),
           ],
         ),
@@ -3799,6 +3430,19 @@ class _BufferChipState extends State<_BufferChip> {
     );
   }
 }
+
+/// The timeline's rail. [GoYo.line] all but vanished on the soft ground, and
+/// the rail is what says the cards along it are one day, in order.
+Color get _railColour => GoYo.lineStrong.withValues(alpha: 0.4);
+
+/// A timeline badge's fill: the recess, washed with [tint]. Opaque, so the
+/// words on it are measured against one colour wherever the badge sits.
+Color _badgeTint(Color tint) =>
+    Color.alphaBlend(tint.withValues(alpha: 0.14), GoYo.surfaceInset);
+
+/// The words on a timeline badge.
+TextStyle get _badgeText =>
+    GoYoType.caption.copyWith(fontWeight: FontWeight.w700, color: GoYo.ink);
 
 /// The line on an open-time block: "1:32 pm * 2h 24m free to explore".
 ///

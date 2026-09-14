@@ -148,6 +148,7 @@ void main() {
     'trip_notes_popover.dart',
     'itinerary_map_page.dart',
     'itinerary_wizard.dart',
+    'saved_page.dart',
   };
 
   test('a soft page takes its depth and icon sizes from the system', () {
