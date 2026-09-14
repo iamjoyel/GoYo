@@ -12,6 +12,7 @@ import 'models/itinerary_state.dart';
 import 'services/app_sync.dart';
 import 'services/passkey_store.dart';
 import 'services/load_state.dart';
+import 'widgets/soft.dart';
 
 class LoginSecurityPage extends StatefulWidget {
   const LoginSecurityPage({super.key});
@@ -87,39 +88,20 @@ class _LoginSecurityPageState extends State<LoginSecurityPage> {
   @override
   Widget build(BuildContext context) {
     return Scaffold(
-      backgroundColor: GoYo.bg,
+      backgroundColor: GoYo.ground,
       body: SafeArea(
         child: ListView(
-          padding: const EdgeInsets.all(20.0),
+          padding: const EdgeInsets.all(GoYoSpace.xl),
           children: [
-            // Header
-            Row(
-              children: [
-                Container(
-                  decoration: BoxDecoration(
-                    shape: BoxShape.circle,
-                    color: GoYo.card,
-                  ),
-                  child: IconButton(
-                    icon: Icon(Icons.arrow_back, color: GoYo.ink),
-                    onPressed: () => Navigator.pop(context),
-                  ),
-                ),
-                const SizedBox(width: 15),
-                Text(
-                  'Login and security',
-                  style: GoYoType.display,
-                ),
-              ],
-            ),
-            const SizedBox(height: 30),
+            const SoftPageHeader(title: 'Login and security'),
+            const SizedBox(height: GoYoSpace.xxl),
 
             _buildPasskeySection(),
-            Divider(color: GoYo.line, thickness: 1, height: 30),
+            const SizedBox(height: GoYoSpace.section),
             _buildDeviceHistorySection(),
-            Divider(color: GoYo.line, thickness: 1, height: 30),
+            const SizedBox(height: GoYoSpace.section),
             _buildDeleteAccountSection(),
-            const SizedBox(height: 30),
+            const SizedBox(height: GoYoSpace.section),
           ],
         ),
       ),
@@ -128,47 +110,33 @@ class _LoginSecurityPageState extends State<LoginSecurityPage> {
 
   Widget _buildDeviceHistorySection() {
     return Column(
-      crossAxisAlignment: CrossAxisAlignment.start,
+      crossAxisAlignment: CrossAxisAlignment.stretch,
       children: [
-        Row(
-          children: [
-            Icon(Icons.devices_rounded, size: 20, color: GoYo.ink),
-            const SizedBox(width: 8),
-            Text(
-              'Device history',
-              style: GoYoType.heading,
-            ),
-          ],
-        ),
-        const SizedBox(height: 4),
+        const SoftSectionHeader(title: 'Device history'),
+        const SizedBox(height: GoYoSpace.xs),
         Text(
           'Where your account has been signed in and used.',
-          style: TextStyle(fontSize: 13, color: GoYo.textMuted),
+          style: GoYoType.subtle,
         ),
-        const SizedBox(height: 14),
+        const SizedBox(height: GoYoSpace.lg),
         if (_loadingDevices)
           Center(
             child: Padding(
-              padding: EdgeInsets.all(16),
+              padding: const EdgeInsets.all(GoYoSpace.lg),
               child: CircularProgressIndicator(color: GoYo.accent),
             ),
           )
         else if (_devices.isEmpty)
-          Container(
-            width: double.infinity,
-            padding: const EdgeInsets.all(16),
-            decoration: BoxDecoration(
-              color: GoYo.card,
-              borderRadius: BorderRadius.circular(GoYoRadius.control),
-              border: Border.all(color: GoYo.line),
-            ),
-            child: Text(
-              'No sign-in activity recorded yet.',
-              style: TextStyle(fontSize: 13, color: GoYo.textMuted),
-            ),
+          const SoftNotice.info(
+            icon: Icons.devices_rounded,
+            message: 'No sign-in activity recorded yet.',
           )
         else
-          ..._devices.map((e) => _deviceTile(e, e['_current'] == true)),
+          SoftGroup(
+            children: [
+              for (final e in _devices) _deviceTile(e, e['_current'] == true),
+            ],
+          ),
       ],
     );
   }
@@ -178,90 +146,13 @@ class _LoginSecurityPageState extends State<LoginSecurityPage> {
     final location = (e['location'] ?? 'Unknown location').toString();
     final (date, time) = _formatDateTime(e['created_at']?.toString());
 
-    return Container(
-      margin: const EdgeInsets.only(bottom: 10),
-      padding: const EdgeInsets.all(14),
-      decoration: BoxDecoration(
-        color: GoYo.card,
-        borderRadius: BorderRadius.circular(GoYoRadius.control),
-        border: Border.all(color: GoYo.line),
-      ),
-      child: Row(
-        children: [
-          Container(
-            width: 40,
-            height: 40,
-            decoration: BoxDecoration(
-              color: GoYo.verdigris.withValues(alpha: 0.13),
-              borderRadius: BorderRadius.circular(GoYoRadius.chip),
-            ),
-            child: Icon(Icons.smartphone_rounded, size: 20, color: GoYo.accent),
-          ),
-          const SizedBox(width: 12),
-          Expanded(
-            child: Column(
-              crossAxisAlignment: CrossAxisAlignment.start,
-              children: [
-                Row(
-                  children: [
-                    Flexible(
-                      child: Text(
-                        device,
-                        maxLines: 1,
-                        overflow: TextOverflow.ellipsis,
-                        style: TextStyle(
-                          fontSize: 14.5,
-                          fontWeight: FontWeight.w700,
-                          color: GoYo.ink,
-                        ),
-                      ),
-                    ),
-                    if (isCurrent) ...[
-                      const SizedBox(width: 6),
-                      Container(
-                        padding: const EdgeInsets.symmetric(
-                            horizontal: 7, vertical: 2),
-                        decoration: BoxDecoration(
-                          color: GoYo.verdigris.withValues(alpha: 0.18),
-                          borderRadius: BorderRadius.circular(GoYoRadius.card),
-                        ),
-                        child: Text(
-                          'This device',
-                          style: TextStyle(
-                              fontSize: 10,
-                              fontWeight: FontWeight.w800,
-                              color: GoYo.accent),
-                        ),
-                      ),
-                    ],
-                  ],
-                ),
-                const SizedBox(height: 3),
-                Row(
-                  children: [
-                    Icon(Icons.location_on_rounded,
-                        size: 13, color: GoYo.textMuted),
-                    const SizedBox(width: 3),
-                    Expanded(
-                      child: Text(
-                        location,
-                        maxLines: 1,
-                        overflow: TextOverflow.ellipsis,
-                        style: TextStyle(fontSize: 12.5, color: GoYo.textMuted),
-                      ),
-                    ),
-                  ],
-                ),
-                const SizedBox(height: 2),
-                Text(
-                  '$date · $time',
-                  style: TextStyle(fontSize: 12, color: GoYo.textMuted),
-                ),
-              ],
-            ),
-          ),
-        ],
-      ),
+    return SoftListRow(
+      icon: Icons.smartphone_rounded,
+      title: device,
+      subtitle: '$location\n$date · $time',
+      trailing: isCurrent
+          ? const SoftPill(label: 'This device', tone: SoftTone.success)
+          : null,
     );
   }
 
@@ -287,39 +178,18 @@ class _LoginSecurityPageState extends State<LoginSecurityPage> {
 
   Widget _buildPasskeySection() {
     return Column(
-      crossAxisAlignment: CrossAxisAlignment.start,
+      crossAxisAlignment: CrossAxisAlignment.stretch,
       children: [
-        Row(
-          mainAxisAlignment: MainAxisAlignment.spaceBetween,
+        SoftGroup(
           children: [
-            Expanded(
-              child: Column(
-                crossAxisAlignment: CrossAxisAlignment.start,
-                children: [
-                  Text(
-                    'Device Passkey',
-                    style: GoYoType.heading,
-                  ),
-                  const SizedBox(height: 4),
-                  Text(
-                    _passkeyEnabled
-                        ? 'Enabled for $_userEmail'
-                        : _passkeyBlockedByDevice
-                            ? 'Unavailable — this device has no fingerprint, '
-                                'face unlock or screen lock set up.'
-                            : 'Sign back in with your fingerprint, face or '
-                                'screen lock instead of Google.',
-                    style: GoYoType.subtle.copyWith(color: _passkeyBlockedByDevice
-                          ? GoYo.danger
-                          : GoYo.textMuted),
-                  ),
-                ],
-              ),
-            ),
-            Switch.adaptive(
+            SoftListRow.toggle(
+              icon: Icons.fingerprint_rounded,
+              title: 'Device passkey',
+              subtitle: _passkeyEnabled
+                  ? 'Enabled for $_userEmail'
+                  : 'Sign back in with your fingerprint, face or screen lock '
+                      'instead of Google.',
               value: _passkeyEnabled,
-              activeThumbColor: GoYo.verdigris,
-              activeTrackColor: GoYo.verdigris.withValues(alpha: 0.5),
               onChanged: (value) {
                 if (value) {
                   _enablePasskey();
@@ -330,6 +200,15 @@ class _LoginSecurityPageState extends State<LoginSecurityPage> {
             ),
           ],
         ),
+        // The one state that is a problem, not a preference: said as a
+        // warning with an icon rather than as a subtitle turned red.
+        if (_passkeyBlockedByDevice) ...[
+          const SizedBox(height: GoYoSpace.md),
+          const SoftNotice.warning(
+            message: 'Unavailable — this device has no fingerprint, face '
+                'unlock or screen lock set up.',
+          ),
+        ],
       ],
     );
   }
@@ -418,13 +297,16 @@ class _LoginSecurityPageState extends State<LoginSecurityPage> {
             'Remove the passkey from this device? You’ll sign in with Google '
             'next time instead.'),
         actions: [
-          TextButton(
+          SoftButton.tertiary(
+            label: 'Cancel',
+            compact: true,
             onPressed: () => Navigator.pop(ctx, false),
-            child: const Text('Cancel'),
           ),
-          TextButton(
+          SoftButton.tertiary(
+            label: 'Remove',
+            danger: true,
+            compact: true,
             onPressed: () => Navigator.pop(ctx, true),
-            child: Text('Remove', style: TextStyle(color: GoYo.danger)),
           ),
         ],
       ),
@@ -445,21 +327,24 @@ class _LoginSecurityPageState extends State<LoginSecurityPage> {
 
   Widget _buildDeleteAccountSection() {
     return Column(
-      crossAxisAlignment: CrossAxisAlignment.start,
+      crossAxisAlignment: CrossAxisAlignment.stretch,
       children: [
-        Text(
-          'Account management',
-          style: GoYoType.heading,
-        ),
-        const SizedBox(height: 10),
-        ListTile(
-          contentPadding: EdgeInsets.zero,
-          title: Text('Delete account',
-              style: TextStyle(color: GoYo.danger, fontWeight: FontWeight.w600)),
-          subtitle: Text('Restorable for 30 days. Your data is kept for up to 5 years.',
-              style: TextStyle(color: GoYo.textMuted)),
-          trailing: Icon(Icons.chevron_right, color: GoYo.danger),
-          onTap: _showDeleteAccountDialog,
+        const SoftSectionHeader(title: 'Account management'),
+        const SizedBox(height: GoYoSpace.md),
+        SoftGroup(
+          children: [
+            SoftListRow(
+              icon: Icons.delete_forever_rounded,
+              title: 'Delete account',
+              subtitle:
+                  'Restorable for 30 days. Your data is kept for up to 5 years.',
+              destructive: true,
+              // The request is already in flight; the row says so by dimming
+              // instead of inviting a second tap.
+              enabled: !_deleting,
+              onTap: _showDeleteAccountDialog,
+            ),
+          ],
         ),
       ],
     );
@@ -478,25 +363,25 @@ class _LoginSecurityPageState extends State<LoginSecurityPage> {
                 'Your account will be deleted, but you can restore it by '
                 'signing back in within 30 days. After that it can\'t be '
                 'restored, though your data is kept for up to 5 years.'),
-            const SizedBox(height: 15),
-            TextField(
+            const SizedBox(height: GoYoSpace.lg),
+            SoftField(
               controller: reasonController,
-              decoration: const InputDecoration(
-                labelText: 'Reason (optional)',
-                border: OutlineInputBorder(),
-              ),
+              label: 'Reason (optional)',
               maxLines: 2,
             ),
           ],
         ),
         actions: [
-          TextButton(
+          SoftButton.tertiary(
+            label: 'Cancel',
+            compact: true,
             onPressed: () => Navigator.pop(ctx, false),
-            child: const Text('Cancel'),
           ),
-          TextButton(
+          SoftButton.tertiary(
+            label: 'Request deletion',
+            danger: true,
+            compact: true,
             onPressed: () => Navigator.pop(ctx, true),
-            child: Text('Request Deletion', style: TextStyle(color: GoYo.danger)),
           ),
         ],
       ),

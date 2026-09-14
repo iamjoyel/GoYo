@@ -9,6 +9,7 @@ import 'services/settings_service.dart';
 import 'dart:convert';
 import 'api_config.dart';
 import 'services/field_limits.dart';
+import 'widgets/soft.dart';
 
 class PersonalInfoPage extends StatefulWidget {
   const PersonalInfoPage({super.key});
@@ -204,47 +205,25 @@ class _PersonalInfoPageState extends State<PersonalInfoPage> {
   @override
   Widget build(BuildContext context) {
     return Scaffold(
-      backgroundColor: GoYo.bg,
+      backgroundColor: GoYo.ground,
       body: SafeArea(
         child: ListView(
-          padding: const EdgeInsets.all(20.0),
+          padding: const EdgeInsets.all(GoYoSpace.xl),
           children: [
-            // Header
-            Row(
-              children: [
-                Container(
-                  decoration: BoxDecoration(
-                    shape: BoxShape.circle,
-                    color: GoYo.card,
-                  ),
-                  child: IconButton(
-                    icon: Icon(Icons.arrow_back, color: GoYo.ink),
-                    onPressed: () => Navigator.pop(context),
-                  ),
-                ),
-                const SizedBox(width: 15),
-                Text(
-                  'Personal info',
-                  style: GoYoType.display,
-                ),
-              ],
-            ),
-            const SizedBox(height: 30),
+            const SoftPageHeader(title: 'Personal info'),
+            const SizedBox(height: GoYoSpace.xxl),
 
             // Name (Mandatory)
-            _buildNameSection(),
-            Divider(color: GoYo.line, thickness: 1, height: 30),
+            _card(_buildNameSection()),
 
             // Username (changeable once a month)
-            _buildUsernameSection(),
-            Divider(color: GoYo.line, thickness: 1, height: 30),
+            _card(_buildUsernameSection()),
 
             // Phone Number (Optional)
-            _buildPhoneSection(),
-            Divider(color: GoYo.line, thickness: 1, height: 30),
+            _card(_buildPhoneSection()),
 
             // Email (Mandatory, no edit button as per request)
-            Row(
+            _card(Row(
               mainAxisAlignment: MainAxisAlignment.spaceBetween,
               crossAxisAlignment: CrossAxisAlignment.start,
               children: [
@@ -254,34 +233,27 @@ class _PersonalInfoPageState extends State<PersonalInfoPage> {
                     children: [
                       Text(
                         'Email address',
-                        style: TextStyle(fontSize: 16, color: GoYo.ink),
+                        style: GoYoType.strong,
                       ),
                       const SizedBox(height: 5),
                       Text(
                         _maskEmail(_email),
-                        style: TextStyle(
-                          fontSize: 14,
-                          color: GoYo.textMuted,
-                        ),
+                        style: GoYoType.subtle,
                       ),
                     ],
                   ),
                 ),
               ],
-            ),
-            Divider(color: GoYo.line, thickness: 1, height: 30),
+            )),
 
             // Date of Birth
-            _buildDobSection(),
-            Divider(color: GoYo.line, thickness: 1, height: 30),
+            _card(_buildDobSection()),
 
             // Gender
-            _buildGenderSection(),
-            Divider(color: GoYo.line, thickness: 1, height: 30),
+            _card(_buildGenderSection()),
 
             // Address (Mandatory)
-            _buildAddressSection(),
-            Divider(color: GoYo.line, thickness: 1, height: 30),
+            _card(_buildAddressSection()),
 
             // "Emergency contact" used to sit here. Its Save button only
             // called setState: there was no _saveUserData call, _loadUserData
@@ -293,10 +265,49 @@ class _PersonalInfoPageState extends State<PersonalInfoPage> {
             // collection of a THIRD PARTY's personal data, which needs a line
             // in the privacy policy and the Play Data safety form before a
             // single field appears in the UI, not after.
-            const SizedBox(height: 20),
+            const SizedBox(height: GoYoSpace.xl),
           ],
         ),
       ),
+    );
+  }
+
+  /// One raised card per detail. The page used to be a column of hairline
+  /// dividers, so an open editor and the rows around it had no edge between
+  /// them.
+  Widget _card(Widget child) => Padding(
+        padding: const EdgeInsets.only(bottom: GoYoSpace.md),
+        child: SoftSurface(
+          padding: const EdgeInsets.all(GoYoSpace.lg),
+          child: child,
+        ),
+      );
+
+  /// SoftField's recessed look, for the fields here that need what SoftField
+  /// does not pass through: a prefix, a hidden counter, a dropdown form field.
+  InputDecoration _softDecoration({
+    String? labelText,
+    String? hintText,
+    String? prefixText,
+  }) {
+    final edge =
+        SoftInsetBorder(borderSide: BorderSide(color: GoYo.lineStrong));
+    return InputDecoration(
+      labelText: labelText,
+      hintText: hintText,
+      prefixText: prefixText,
+      filled: true,
+      fillColor: GoYo.surfaceInset,
+      border: edge,
+      enabledBorder: edge,
+      disabledBorder: SoftInsetBorder(
+          borderSide: BorderSide(color: GoYo.line), depth: 0.4),
+      focusedBorder: SoftInsetBorder(
+          borderSide: BorderSide(color: GoYo.accent, width: 2)),
+      errorBorder: SoftInsetBorder(
+          borderSide: BorderSide(color: GoYo.danger, width: 1.5)),
+      focusedErrorBorder: SoftInsetBorder(
+          borderSide: BorderSide(color: GoYo.danger, width: 2)),
     );
   }
 
@@ -307,7 +318,7 @@ class _PersonalInfoPageState extends State<PersonalInfoPage> {
         children: [
           Text(
             'Legal name',
-            style: TextStyle(fontSize: 16, color: GoYo.ink),
+            style: GoYoType.strong,
           ),
           const SizedBox(height: 15),
           TextField(
@@ -319,9 +330,8 @@ class _PersonalInfoPageState extends State<PersonalInfoPage> {
               nameCharacters,
               LengthLimitingTextInputFormatter(FieldLimits.name),
             ],
-            decoration: const InputDecoration(
+            decoration: _softDecoration(
               labelText: 'First name',
-              border: OutlineInputBorder(),
             ),
           ),
           const SizedBox(height: 15),
@@ -332,9 +342,8 @@ class _PersonalInfoPageState extends State<PersonalInfoPage> {
               nameCharacters,
               LengthLimitingTextInputFormatter(FieldLimits.name),
             ],
-            decoration: const InputDecoration(
+            decoration: _softDecoration(
               labelText: 'Last name',
-              border: OutlineInputBorder(),
             ),
           ),
           const SizedBox(height: 15),
@@ -350,10 +359,6 @@ class _PersonalInfoPageState extends State<PersonalInfoPage> {
               ),
               const SizedBox(width: 10),
               ElevatedButton(
-                style: ElevatedButton.styleFrom(
-                  backgroundColor: GoYo.ctaFill,
-                  foregroundColor: GoYo.onCta,
-                ),
                 onPressed: _savingField
                     ? null
                     : () async {
@@ -405,18 +410,20 @@ class _PersonalInfoPageState extends State<PersonalInfoPage> {
             children: [
               Text(
                 'Legal name',
-                style: TextStyle(fontSize: 16, color: GoYo.ink),
+                style: GoYoType.strong,
               ),
               const SizedBox(height: 5),
               Text(
                 fullName,
-                style: TextStyle(fontSize: 14, color: GoYo.textMuted),
+                style: GoYoType.subtle,
               ),
             ],
           ),
         ),
-        GestureDetector(
-          onTap: () {
+        SoftButton.tertiary(
+          compact: true,
+          label: fullName == 'Not provided' ? 'Add' : 'Edit',
+          onPressed: () {
             _firstNameController.text = _firstName;
             _lastNameController.text = _lastName;
             setState(() {
@@ -424,14 +431,6 @@ class _PersonalInfoPageState extends State<PersonalInfoPage> {
               _isEditingName = true;
             });
           },
-          child: Text(
-            fullName == 'Not provided' ? 'Add' : 'Edit',
-            style: const TextStyle(
-              fontSize: 14,
-              fontWeight: FontWeight.bold,
-              decoration: TextDecoration.underline,
-            ),
-          ),
         ),
       ],
     );
@@ -444,7 +443,7 @@ class _PersonalInfoPageState extends State<PersonalInfoPage> {
         children: [
           Text(
             'Phone number',
-            style: TextStyle(fontSize: 16, color: GoYo.ink),
+            style: GoYoType.strong,
           ),
           const SizedBox(height: 15),
           Row(
@@ -453,15 +452,16 @@ class _PersonalInfoPageState extends State<PersonalInfoPage> {
               Container(
                 width: 90,
                 decoration: BoxDecoration(
-                  border: Border.all(color: GoYo.line),
+                  color: GoYo.surfaceInset,
+                  border: Border.all(color: GoYo.lineStrong),
                   borderRadius: BorderRadius.circular(GoYoRadius.control),
                 ),
                 padding: const EdgeInsets.symmetric(horizontal: 8),
                 child: DropdownButtonHideUnderline(
                   child: DropdownButton<String>(
                     value: _selectedCountryCode,
-                    dropdownColor: GoYo.card,
-                    style: TextStyle(color: GoYo.ink, fontSize: 15),
+                    dropdownColor: GoYo.floatSurface,
+                    style: GoYoType.body,
                     onChanged: (v) {
                       if (v != null) {
                         setState(() => _selectedCountryCode = v);
@@ -488,10 +488,9 @@ class _PersonalInfoPageState extends State<PersonalInfoPage> {
                           required isFocused,
                           required maxLength}) =>
                       null,
-                  style: TextStyle(color: GoYo.ink, fontSize: 15),
-                  decoration: const InputDecoration(
+                  style: GoYoType.body,
+                  decoration: _softDecoration(
                     labelText: 'Phone number',
-                    border: OutlineInputBorder(),
                   ),
                 ),
               ),
@@ -510,10 +509,6 @@ class _PersonalInfoPageState extends State<PersonalInfoPage> {
               ),
               const SizedBox(width: 10),
               ElevatedButton(
-                style: ElevatedButton.styleFrom(
-                  backgroundColor: GoYo.ctaFill,
-                  foregroundColor: GoYo.onCta,
-                ),
                 onPressed: _savingField
                     ? null
                     : () async {
@@ -555,32 +550,26 @@ class _PersonalInfoPageState extends State<PersonalInfoPage> {
             children: [
               Text(
                 'Phone number',
-                style: TextStyle(fontSize: 16, color: GoYo.ink),
+                style: GoYoType.strong,
               ),
               const SizedBox(height: 5),
               Text(
                 _phoneNumber.isEmpty ? 'Not provided' : _maskPhone(_phoneNumber),
-                style: TextStyle(fontSize: 14, color: GoYo.textMuted),
+                style: GoYoType.subtle,
               ),
             ],
           ),
         ),
-        GestureDetector(
-          onTap: () {
+        SoftButton.tertiary(
+          compact: true,
+          label: _phoneNumber.isEmpty ? 'Add' : 'Edit',
+          onPressed: () {
             _parsePhone(_phoneNumber);
             setState(() {
               _closeAllEditors();
               _isEditingPhone = true;
             });
           },
-          child: Text(
-            _phoneNumber.isEmpty ? 'Add' : 'Edit',
-            style: const TextStyle(
-              fontSize: 14,
-              fontWeight: FontWeight.bold,
-              decoration: TextDecoration.underline,
-            ),
-          ),
         ),
       ],
     );
@@ -593,7 +582,7 @@ class _PersonalInfoPageState extends State<PersonalInfoPage> {
         children: [
           Text(
             'Date of Birth',
-            style: TextStyle(fontSize: 16, color: GoYo.ink),
+            style: GoYoType.strong,
           ),
           const SizedBox(height: 15),
           GestureDetector(
@@ -617,7 +606,8 @@ class _PersonalInfoPageState extends State<PersonalInfoPage> {
             child: Container(
               padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 15),
               decoration: BoxDecoration(
-                border: Border.all(color: GoYo.line),
+                color: GoYo.surfaceInset,
+                border: Border.all(color: GoYo.lineStrong),
                 borderRadius: BorderRadius.circular(GoYoRadius.control),
               ),
               child: Row(
@@ -625,12 +615,11 @@ class _PersonalInfoPageState extends State<PersonalInfoPage> {
                 children: [
                   Text(
                     _dob.isNotEmpty ? _dob : 'Select Date of Birth',
-                    style: TextStyle(
+                    style: GoYoType.body.copyWith(
                       color: _dob.isNotEmpty ? GoYo.ink : GoYo.textMuted,
-                      fontSize: 15,
-                    ),
+                      ),
                   ),
-                  Icon(Icons.calendar_today_rounded, size: 18, color: GoYo.textMuted),
+                  Icon(Icons.calendar_today_rounded, size: GoYoIconSize.regular, color: GoYo.textMuted),
                 ],
               ),
             ),
@@ -648,10 +637,6 @@ class _PersonalInfoPageState extends State<PersonalInfoPage> {
               ),
               const SizedBox(width: 10),
               ElevatedButton(
-                style: ElevatedButton.styleFrom(
-                  backgroundColor: GoYo.ctaFill,
-                  foregroundColor: GoYo.onCta,
-                ),
                 onPressed: _savingField
                     ? null
                     : () async {
@@ -682,31 +667,25 @@ class _PersonalInfoPageState extends State<PersonalInfoPage> {
             children: [
               Text(
                 'Date of Birth',
-                style: TextStyle(fontSize: 16, color: GoYo.ink),
+                style: GoYoType.strong,
               ),
               const SizedBox(height: 5),
               Text(
                 _dob.isEmpty ? 'Not provided' : _dob,
-                style: TextStyle(fontSize: 14, color: GoYo.textMuted),
+                style: GoYoType.subtle,
               ),
             ],
           ),
         ),
-        GestureDetector(
-          onTap: () {
+        SoftButton.tertiary(
+          compact: true,
+          label: _dob.isEmpty ? 'Add' : 'Edit',
+          onPressed: () {
             setState(() {
               _closeAllEditors();
               _isEditingDob = true;
             });
           },
-          child: Text(
-            _dob.isEmpty ? 'Add' : 'Edit',
-            style: const TextStyle(
-              fontSize: 14,
-              fontWeight: FontWeight.bold,
-              decoration: TextDecoration.underline,
-            ),
-          ),
         ),
       ],
     );
@@ -719,17 +698,16 @@ class _PersonalInfoPageState extends State<PersonalInfoPage> {
         children: [
           Text(
             'Gender',
-            style: TextStyle(fontSize: 16, color: GoYo.ink),
+            style: GoYoType.strong,
           ),
           const SizedBox(height: 15),
           DropdownButtonFormField<String>(
             initialValue: _gender.isEmpty ? null : _gender,
-            dropdownColor: GoYo.card,
-            decoration: const InputDecoration(
+            dropdownColor: GoYo.floatSurface,
+            decoration: _softDecoration(
               hintText: 'Select gender',
-              border: OutlineInputBorder(),
             ),
-            style: TextStyle(color: GoYo.ink, fontSize: 15),
+            style: GoYoType.body,
             onChanged: (v) {
               if (v != null) {
                 setState(() => _gender = v);
@@ -755,10 +733,6 @@ class _PersonalInfoPageState extends State<PersonalInfoPage> {
               ),
               const SizedBox(width: 10),
               ElevatedButton(
-                style: ElevatedButton.styleFrom(
-                  backgroundColor: GoYo.ctaFill,
-                  foregroundColor: GoYo.onCta,
-                ),
                 onPressed: _savingField
                     ? null
                     : () async {
@@ -794,31 +768,25 @@ class _PersonalInfoPageState extends State<PersonalInfoPage> {
             children: [
               Text(
                 'Gender',
-                style: TextStyle(fontSize: 16, color: GoYo.ink),
+                style: GoYoType.strong,
               ),
               const SizedBox(height: 5),
               Text(
                 displayGender,
-                style: TextStyle(fontSize: 14, color: GoYo.textMuted),
+                style: GoYoType.subtle,
               ),
             ],
           ),
         ),
-        GestureDetector(
-          onTap: () {
+        SoftButton.tertiary(
+          compact: true,
+          label: _gender.isEmpty ? 'Add' : 'Edit',
+          onPressed: () {
             setState(() {
               _closeAllEditors();
               _isEditingGender = true;
             });
           },
-          child: Text(
-            _gender.isEmpty ? 'Add' : 'Edit',
-            style: const TextStyle(
-              fontSize: 14,
-              fontWeight: FontWeight.bold,
-              decoration: TextDecoration.underline,
-            ),
-          ),
         ),
       ],
     );
@@ -831,14 +799,13 @@ class _PersonalInfoPageState extends State<PersonalInfoPage> {
         children: [
           Text(
             'Address',
-            style: TextStyle(fontSize: 16, color: GoYo.ink),
+            style: GoYoType.strong,
           ),
           const SizedBox(height: 15),
           DropdownButtonFormField<String>(
             initialValue: _addressCountry,
-            decoration: const InputDecoration(
+            decoration: _softDecoration(
               hintText: 'Country/region',
-              border: OutlineInputBorder(),
             ),
             items: const [
               DropdownMenuItem(value: 'India', child: Text('India')),
@@ -854,49 +821,43 @@ class _PersonalInfoPageState extends State<PersonalInfoPage> {
           const SizedBox(height: 15),
           TextField(
             controller: _addressFlatController,
-            decoration: const InputDecoration(
+            decoration: _softDecoration(
               hintText: 'Flat, house',
-              border: OutlineInputBorder(),
             ),
           ),
           const SizedBox(height: 15),
           TextField(
             controller: _addressStreetController,
-            decoration: const InputDecoration(
+            decoration: _softDecoration(
               hintText: 'Street address',
-              border: OutlineInputBorder(),
             ),
           ),
           const SizedBox(height: 15),
           TextField(
             controller: _addressDistrictController,
-            decoration: const InputDecoration(
+            decoration: _softDecoration(
               hintText: 'District if applicable',
-              border: OutlineInputBorder(),
             ),
           ),
           const SizedBox(height: 15),
           TextField(
             controller: _addressCityController,
-            decoration: const InputDecoration(
+            decoration: _softDecoration(
               hintText: 'City/town',
-              border: OutlineInputBorder(),
             ),
           ),
           const SizedBox(height: 15),
           TextField(
             controller: _addressStateController,
-            decoration: const InputDecoration(
+            decoration: _softDecoration(
               hintText: 'State/union territory',
-              border: OutlineInputBorder(),
             ),
           ),
           const SizedBox(height: 15),
           TextField(
             controller: _addressPostCodeController,
-            decoration: const InputDecoration(
+            decoration: _softDecoration(
               hintText: 'Post code',
-              border: OutlineInputBorder(),
             ),
           ),
           const SizedBox(height: 15),
@@ -912,10 +873,6 @@ class _PersonalInfoPageState extends State<PersonalInfoPage> {
               ),
               const SizedBox(width: 10),
               ElevatedButton(
-                style: ElevatedButton.styleFrom(
-                  backgroundColor: GoYo.ctaFill,
-                  foregroundColor: GoYo.onCta,
-                ),
                 onPressed: _savingField
                     ? null
                     : () async {
@@ -956,31 +913,25 @@ class _PersonalInfoPageState extends State<PersonalInfoPage> {
             children: [
               Text(
                 'Address',
-                style: TextStyle(fontSize: 16, color: GoYo.ink),
+                style: GoYoType.strong,
               ),
               const SizedBox(height: 5),
               Text(
                 _address.isEmpty ? 'Not provided' : _address,
-                style: TextStyle(fontSize: 14, color: GoYo.textMuted),
+                style: GoYoType.subtle,
               ),
             ],
           ),
         ),
-        GestureDetector(
-          onTap: () {
+        SoftButton.tertiary(
+          compact: true,
+          label: _address.isEmpty ? 'Add' : 'Edit',
+          onPressed: () {
             setState(() {
               _closeAllEditors();
               _isEditingAddress = true;
             });
           },
-          child: Text(
-            _address.isEmpty ? 'Add' : 'Edit',
-            style: const TextStyle(
-              fontSize: 14,
-              fontWeight: FontWeight.bold,
-              decoration: TextDecoration.underline,
-            ),
-          ),
         ),
       ],
     );
@@ -1028,11 +979,11 @@ class _PersonalInfoPageState extends State<PersonalInfoPage> {
       return Column(
         crossAxisAlignment: CrossAxisAlignment.start,
         children: [
-          Text('Username', style: TextStyle(fontSize: 16, color: GoYo.ink)),
+          Text('Username', style: GoYoType.strong),
           const SizedBox(height: 6),
           Text(
             'Letters, numbers and _ only. You can change this once a month.',
-            style: TextStyle(fontSize: 12.5, color: GoYo.textMuted),
+            style: GoYoType.caption,
           ),
           const SizedBox(height: 12),
           TextField(
@@ -1041,10 +992,9 @@ class _PersonalInfoPageState extends State<PersonalInfoPage> {
               UsernameInputFormatter(),
               LengthLimitingTextInputFormatter(30),
             ],
-            decoration: const InputDecoration(
+            decoration: _softDecoration(
               labelText: 'Username',
               prefixText: '@',
-              border: OutlineInputBorder(),
             ),
           ),
           const SizedBox(height: 15),
@@ -1059,10 +1009,6 @@ class _PersonalInfoPageState extends State<PersonalInfoPage> {
               ),
               const SizedBox(width: 10),
               ElevatedButton(
-                style: ElevatedButton.styleFrom(
-                  backgroundColor: GoYo.ctaFill,
-                  foregroundColor: GoYo.onCta,
-                ),
                 onPressed: _savingUserName ? null : _saveUsername,
                 child: _savingUserName
                     ? SizedBox(
@@ -1086,48 +1032,38 @@ class _PersonalInfoPageState extends State<PersonalInfoPage> {
           child: Column(
             crossAxisAlignment: CrossAxisAlignment.start,
             children: [
-              Text('Username', style: TextStyle(fontSize: 16, color: GoYo.ink)),
+              Text('Username', style: GoYoType.strong),
               const SizedBox(height: 5),
               Text(
                 _userName.isEmpty ? 'Not set' : '@$_userName',
-                style: TextStyle(
-                    fontSize: 14,
-                    fontWeight: FontWeight.w600,
-                    color: GoYo.textMuted),
+                style: GoYoType.subtle.copyWith(fontWeight: FontWeight.w600),
               ),
               const SizedBox(height: 3),
               Text(
                 _canChangeUsername
                     ? 'Can be changed once a month'
                     : 'Next change available ${_usernameNextChange ?? 'in ~30 days'}',
-                style: TextStyle(
-                  fontSize: 11.5,
+                style: GoYoType.caption.copyWith(
                   color: _canChangeUsername ? GoYo.accent : GoYo.textMuted,
-                ),
+                  ),
               ),
             ],
           ),
         ),
         if (_canChangeUsername)
-          GestureDetector(
-            onTap: () {
+          SoftButton.tertiary(
+            compact: true,
+            label: 'Edit',
+            onPressed: () {
               _userNameController.text = _userName;
               setState(() {
                 _closeAllEditors();
                 _isEditingUserName = true;
               });
             },
-            child: const Text(
-              'Edit',
-              style: TextStyle(
-                fontSize: 14,
-                fontWeight: FontWeight.bold,
-                decoration: TextDecoration.underline,
-              ),
-            ),
           )
         else
-          Icon(Icons.lock_clock_rounded, size: 18, color: GoYo.textMuted),
+          Icon(Icons.lock_clock_rounded, size: GoYoIconSize.regular, color: GoYo.textMuted),
       ],
     );
   }

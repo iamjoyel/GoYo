@@ -977,8 +977,12 @@ class SoftInsetBorder extends InputBorder {
   /// Recess strength, 0..1. Disabled fields are shallower.
   final double depth;
 
+  /// Filled-style, not outline-style: a floating label then rests INSIDE the
+  /// recess. As an outline the decorator lifts the label onto the edge line
+  /// and cuts a gap in it, which this border does not draw — the label sat on
+  /// top of the stroke.
   @override
-  bool get isOutline => true;
+  bool get isOutline => false;
 
   @override
   SoftInsetBorder copyWith({BorderSide? borderSide, double? radius, double? depth}) =>

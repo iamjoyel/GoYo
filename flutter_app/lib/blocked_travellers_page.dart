@@ -6,6 +6,7 @@ import 'package:shared_preferences/shared_preferences.dart';
 import 'api_config.dart';
 import 'app_theme.dart';
 import 'services/secure_http.dart' as http;
+import 'widgets/soft.dart';
 
 /// The people this traveller has blocked, with a way to undo it.
 ///
@@ -81,24 +82,23 @@ class _BlockedTravellersPageState extends State<BlockedTravellersPage> {
     final ok = await showDialog<bool>(
       context: context,
       builder: (ctx) => AlertDialog(
-        backgroundColor: GoYo.card,
         title: Text('Unblock $name?',
             style: GoYoType.heading),
         content: Text(
           'You may start seeing each other in Discover again. Your old '
           'conversation is not restored.',
-          style: TextStyle(fontSize: 13.5, color: GoYo.textMuted, height: 1.45),
+          style: GoYoType.subtle,
         ),
         actions: [
-          TextButton(
+          SoftButton.tertiary(
+            label: 'Cancel',
+            compact: true,
             onPressed: () => Navigator.pop(ctx, false),
-            child: Text('Cancel', style: TextStyle(color: GoYo.textMuted)),
           ),
-          TextButton(
+          SoftButton.tertiary(
+            label: 'Unblock',
+            compact: true,
             onPressed: () => Navigator.pop(ctx, true),
-            child: Text('Unblock',
-                style: TextStyle(
-                    color: GoYo.accent, fontWeight: FontWeight.w800)),
           ),
         ],
       ),
@@ -134,24 +134,34 @@ class _BlockedTravellersPageState extends State<BlockedTravellersPage> {
   @override
   Widget build(BuildContext context) {
     return Scaffold(
-      backgroundColor: GoYo.bg,
-      appBar: AppBar(
-        backgroundColor: GoYo.bg,
-        elevation: 0,
-        iconTheme: IconThemeData(color: GoYo.ink),
-        title: Text('Blocked travellers',
-            style: GoYoType.heading),
+      backgroundColor: GoYo.ground,
+      body: SafeArea(
+        child: Column(
+          crossAxisAlignment: CrossAxisAlignment.stretch,
+          children: [
+            const Padding(
+              padding: EdgeInsets.fromLTRB(
+                  GoYoSpace.xl, GoYoSpace.md, GoYoSpace.xl, GoYoSpace.sm),
+              child: SoftPageHeader(title: 'Blocked travellers'),
+            ),
+            Expanded(
+              child: _loading
+                  ? Center(child: CircularProgressIndicator(color: GoYo.accent))
+                  : _blocked.isEmpty
+                      ? (_loadFailed ? _failed() : _empty())
+                      : ListView(
+                          padding: const EdgeInsets.fromLTRB(
+                              GoYoSpace.xl, GoYoSpace.md, GoYoSpace.xl, GoYoSpace.xxl),
+                          children: [
+                            SoftGroup(
+                              children: [for (final p in _blocked) _row(p)],
+                            ),
+                          ],
+                        ),
+            ),
+          ],
+        ),
       ),
-      body: _loading
-          ? Center(child: CircularProgressIndicator(color: GoYo.accent))
-          : _blocked.isEmpty
-              ? (_loadFailed ? _failed() : _empty())
-              : ListView.separated(
-                  padding: const EdgeInsets.fromLTRB(20, 12, 20, 24),
-                  itemCount: _blocked.length,
-                  separatorBuilder: (_, _) => const SizedBox(height: 10),
-                  itemBuilder: (_, i) => _row(_blocked[i]),
-                ),
     );
   }
 
@@ -159,55 +169,30 @@ class _BlockedTravellersPageState extends State<BlockedTravellersPage> {
   /// something the server said, not something we failed to ask.
   Widget _failed() => Center(
         child: Padding(
-          padding: const EdgeInsets.symmetric(horizontal: 40),
-          child: Column(
-            mainAxisAlignment: MainAxisAlignment.center,
-            children: [
-              Icon(Icons.cloud_off_rounded, size: 44, color: GoYo.textMuted),
-              const SizedBox(height: 14),
-              Text("Couldn't load your block list", style: GoYoType.strong),
-              const SizedBox(height: 6),
-              Text(
-                'This is not a sign that it is empty — GoYo simply could not '
-                'reach the server. Check your connection and try again.',
-                textAlign: TextAlign.center,
-                style: GoYoType.subtle,
-              ),
-              const SizedBox(height: 18),
-              FilledButton(
-                style: FilledButton.styleFrom(
-                    backgroundColor: GoYo.ctaFill, foregroundColor: GoYo.onCta),
-                onPressed: () {
-                  setState(() => _loading = true);
-                  _load();
-                },
-                child: const Text('Try again'),
-              ),
-            ],
+          padding: const EdgeInsets.symmetric(horizontal: GoYoSpace.xl),
+          child: SoftNotice.error(
+            icon: Icons.cloud_off_rounded,
+            title: "Couldn't load your block list",
+            message: 'This is not a sign that it is empty — GoYo simply could '
+                'not reach the server. Check your connection and try again.',
+            action: SoftButton.primary(
+              label: 'Try again',
+              compact: true,
+              onPressed: () {
+                setState(() => _loading = true);
+                _load();
+              },
+            ),
           ),
         ),
       );
 
-  Widget _empty() => Center(
-        child: Padding(
-          padding: const EdgeInsets.symmetric(horizontal: 40),
-          child: Column(
-            mainAxisAlignment: MainAxisAlignment.center,
-            children: [
-              Icon(Icons.block_rounded, size: 44, color: GoYo.line),
-              const SizedBox(height: 14),
-              Text("You haven't blocked anyone",
-                  style: GoYoType.strong),
-              const SizedBox(height: 6),
-              Text(
-                'Blocking someone in Connect removes them from your Discover '
-                'deck and your chats, for both of you.',
-                textAlign: TextAlign.center,
-                style: TextStyle(
-                    fontSize: 13, color: GoYo.textMuted, height: 1.45),
-              ),
-            ],
-          ),
+  Widget _empty() => const Center(
+        child: SoftEmptyState(
+          icon: Icons.block_rounded,
+          title: "You haven't blocked anyone",
+          message: 'Blocking someone in Connect removes them from your Discover '
+              'deck and your chats, for both of you.',
         ),
       );
 
@@ -216,46 +201,25 @@ class _BlockedTravellersPageState extends State<BlockedTravellersPage> {
     final name = (p['display_name'] ?? id).toString();
     final img = (p['image'] ?? '').toString();
     final busy = _busy.contains(id);
-    return Container(
-      padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 12),
-      decoration: BoxDecoration(
-        color: GoYo.card,
-        borderRadius: BorderRadius.circular(GoYoRadius.control),
-        border: Border.all(color: GoYo.line),
-        boxShadow: GoYo.softShadow,
+    return SoftListRow(
+      title: name,
+      leading: CircleAvatar(
+        radius: 20,
+        backgroundColor: GoYo.surfaceInset,
+        backgroundImage: img.isNotEmpty
+            ? NetworkImage(
+                img.startsWith('http') ? img : '${ApiConfig.baseUrl}$img')
+            : null,
+        child: img.isEmpty
+            ? Icon(Icons.person_rounded,
+                size: GoYoIconSize.regular, color: GoYo.textMuted)
+            : null,
       ),
-      child: Row(
-        children: [
-          CircleAvatar(
-            radius: 21,
-            backgroundColor: GoYo.bg,
-            backgroundImage: img.isNotEmpty
-                ? NetworkImage(
-                    img.startsWith('http') ? img : '${ApiConfig.baseUrl}$img')
-                : null,
-            child: img.isEmpty
-                ? Icon(Icons.person_rounded, size: 20, color: GoYo.textMuted)
-                : null,
-          ),
-          const SizedBox(width: 12),
-          Expanded(
-            child: Text(name,
-                maxLines: 1,
-                overflow: TextOverflow.ellipsis,
-                style: GoYoType.strong),
-          ),
-          busy
-              ? SizedBox(
-                  width: 18,
-                  height: 18,
-                  child: CircularProgressIndicator(
-                      strokeWidth: 2, color: GoYo.accent))
-              : TextButton(
-                  onPressed: () => _unblock(p),
-                  child: Text('Unblock',
-                      style: GoYoType.strongSmall.copyWith(color: GoYo.accent)),
-                ),
-        ],
+      trailing: SoftButton.secondary(
+        label: 'Unblock',
+        compact: true,
+        loading: busy,
+        onPressed: () => _unblock(p),
       ),
     );
   }

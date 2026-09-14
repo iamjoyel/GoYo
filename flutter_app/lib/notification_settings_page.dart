@@ -1,6 +1,7 @@
 import 'package:flutter/material.dart';
 import 'app_theme.dart';
 import 'services/settings_service.dart';
+import 'widgets/soft.dart';
 
 /// The four notification channels a traveller can toggle. Each persists to
 /// the backend (and a local cache); in-app + device toggles gate real
@@ -52,89 +53,51 @@ class _NotificationSettingsPageState extends State<NotificationSettingsPage> {
   @override
   Widget build(BuildContext context) {
     return Scaffold(
-      backgroundColor: GoYo.bg,
+      backgroundColor: GoYo.ground,
       body: SafeArea(
         child: ListView(
-          padding: const EdgeInsets.all(20.0),
+          padding: const EdgeInsets.all(GoYoSpace.xl),
           children: [
-            Row(
-              children: [
-                GestureDetector(
-                  onTap: () => Navigator.pop(context),
-                  child: Container(
-                    width: 42,
-                    height: 42,
-                    decoration: BoxDecoration(
-                      color: GoYo.card,
-                      borderRadius: BorderRadius.circular(GoYoRadius.control),
-                      border: Border.all(color: GoYo.line),
-                    ),
-                    child: Icon(Icons.arrow_back_rounded,
-                        color: GoYo.ink, size: 20),
-                  ),
-                ),
-                const SizedBox(width: 14),
-                Text(
-                  'Notifications',
-                  style: GoYoType.title,
-                ),
-              ],
+            const SoftPageHeader(
+              title: 'Notifications',
+              subtitle: 'Choose how GoYo can reach you.',
             ),
-            const SizedBox(height: 8),
-            Padding(
-              padding: const EdgeInsets.only(left: 4),
-              child: Text(
-                'Choose how GoYo can reach you.',
-                style: TextStyle(fontSize: 13, color: GoYo.textMuted),
-              ),
-            ),
-            const SizedBox(height: 20),
+            const SizedBox(height: GoYoSpace.xxl),
             if (_loading)
               Center(
                 child: Padding(
-                  padding: EdgeInsets.all(30),
+                  padding: const EdgeInsets.all(30),
                   child: CircularProgressIndicator(color: GoYo.accent),
                 ),
               )
             else
-              Container(
-                decoration: BoxDecoration(
-                  color: GoYo.card,
-                  borderRadius: BorderRadius.circular(GoYoRadius.card),
-                  border: Border.all(color: GoYo.line),
-                  boxShadow: GoYo.softShadow,
-                ),
-                child: Column(
-                  children: [
-                    _tile(
-                      Icons.notifications_active_rounded,
-                      'In-app notifications',
-                      'Connection, message and place updates inside the app',
-                      'in_app',
-                    ),
-                    _divider(),
-                    _tile(
-                      Icons.phone_iphone_rounded,
-                      'Device notifications',
-                      'Alerts on your phone, including nearby-spot buzzes',
-                      'device',
-                    ),
-                    _divider(),
-                    _tile(
-                      Icons.email_rounded,
-                      'Email notifications',
-                      'Account and trip emails',
-                      'email',
-                    ),
-                    _divider(),
-                    _tile(
-                      Icons.local_offer_rounded,
-                      'Offers and updates',
-                      'Deals, new features and travel inspiration',
-                      'offers',
-                    ),
-                  ],
-                ),
+              SoftGroup(
+                children: [
+                  _tile(
+                    Icons.notifications_active_rounded,
+                    'In-app notifications',
+                    'Connection, message and place updates inside the app',
+                    'in_app',
+                  ),
+                  _tile(
+                    Icons.phone_iphone_rounded,
+                    'Device notifications',
+                    'Alerts on your phone, including nearby-spot buzzes',
+                    'device',
+                  ),
+                  _tile(
+                    Icons.email_rounded,
+                    'Email notifications',
+                    'Account and trip emails',
+                    'email',
+                  ),
+                  _tile(
+                    Icons.local_offer_rounded,
+                    'Offers and updates',
+                    'Deals, new features and travel inspiration',
+                    'offers',
+                  ),
+                ],
               ),
           ],
         ),
@@ -142,55 +105,13 @@ class _NotificationSettingsPageState extends State<NotificationSettingsPage> {
     );
   }
 
-  Widget _divider() => Padding(
-        padding: const EdgeInsets.only(left: 62),
-        child: Container(height: 1, color: GoYo.line),
-      );
-
   Widget _tile(IconData icon, String title, String subtitle, String key) {
-    return Padding(
-      padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 12),
-      child: Row(
-        children: [
-          Container(
-            width: 38,
-            height: 38,
-            decoration: BoxDecoration(
-              color: GoYo.verdigris.withValues(alpha: 0.13),
-              borderRadius: BorderRadius.circular(GoYoRadius.chip),
-            ),
-            child: Icon(icon, size: 19, color: GoYo.accent),
-          ),
-          const SizedBox(width: 12),
-          Expanded(
-            child: Column(
-              crossAxisAlignment: CrossAxisAlignment.start,
-              children: [
-                Text(
-                  title,
-                  style: TextStyle(
-                    fontSize: 14.5,
-                    fontWeight: FontWeight.w700,
-                    color: GoYo.ink,
-                  ),
-                ),
-                const SizedBox(height: 1),
-                Text(
-                  subtitle,
-                  style: TextStyle(fontSize: 12, color: GoYo.textMuted),
-                ),
-              ],
-            ),
-          ),
-          const SizedBox(width: 8),
-          Switch(
-            value: _prefs[key] ?? true,
-            onChanged: (v) => _toggle(key, v),
-            activeTrackColor: GoYo.accent,
-            activeThumbColor: GoYo.onCta,
-          ),
-        ],
-      ),
+    return SoftListRow.toggle(
+      icon: icon,
+      title: title,
+      subtitle: subtitle,
+      value: _prefs[key] ?? true,
+      onChanged: (v) => _toggle(key, v),
     );
   }
 }

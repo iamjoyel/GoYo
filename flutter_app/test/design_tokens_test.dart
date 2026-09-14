@@ -128,6 +128,11 @@ void main() {
     'home_page.dart',
     'explore_page.dart',
     'place_sheet.dart',
+    'account_settings_page.dart',
+    'notification_settings_page.dart',
+    'blocked_travellers_page.dart',
+    'login_security_page.dart',
+    'personal_info_page.dart',
   };
 
   test('a soft page takes its depth and icon sizes from the system', () {
