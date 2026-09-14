@@ -3,6 +3,7 @@ import 'package:flutter/material.dart';
 import 'app_theme.dart';
 import 'services/mesh_service.dart';
 import 'widgets/mesh_moderation_sheet.dart';
+import 'widgets/soft.dart';
 
 /// Nearby Broadcast (Phase 2): a message here floods the whole nearby mesh —
 /// relayed phone-to-phone beyond direct Bluetooth range, no internet.
@@ -46,27 +47,34 @@ class _NearbyBroadcastPageState extends State<NearbyBroadcastPage> {
   @override
   Widget build(BuildContext context) {
     return Scaffold(
-      backgroundColor: GoYo.bg,
+      backgroundColor: GoYo.ground,
       appBar: AppBar(
-        backgroundColor: GoYo.card,
-        title: const Text('Nearby Broadcast'),
+        backgroundColor: GoYo.ground,
+        surfaceTintColor: Colors.transparent,
+        scrolledUnderElevation: 0,
+        leadingWidth: 60,
+        leading: const Padding(
+          padding: EdgeInsets.only(left: GoYoSpace.lg),
+          child: Center(child: SoftIconButton.back()),
+        ),
+        title: Text('Nearby Broadcast', style: GoYoType.heading),
       ),
       body: Column(
         children: [
           Container(
             width: double.infinity,
             padding: const EdgeInsets.all(12),
-            color: GoYo.verdigris.withValues(alpha: 0.08),
+            color: GoYo.surfaceInset,
             child: Row(
               children: [
-                Icon(Icons.campaign_rounded, size: 18, color: GoYo.accent),
+                Icon(Icons.campaign_rounded, size: GoYoIconSize.regular, color: GoYo.accent),
                 const SizedBox(width: 8),
                 Expanded(
                   child: Text(
                     'Reaches everyone nearby, relayed phone-to-phone beyond '
                     'direct range — no internet. Long-press a message to '
                     'report or block the sender.',
-                    style: TextStyle(fontSize: 12, color: GoYo.textMuted),
+                    style: GoYoType.caption.copyWith(color: GoYo.textMuted),
                   ),
                 ),
               ],
@@ -77,22 +85,11 @@ class _NearbyBroadcastPageState extends State<NearbyBroadcastPage> {
               valueListenable: _mesh.broadcasts,
               builder: (_, msgs, _) {
                 if (msgs.isEmpty) {
-                  return Center(
-                    child: Padding(
-                      padding: const EdgeInsets.all(28),
-                      child: Column(
-                        mainAxisSize: MainAxisSize.min,
-                        children: [
-                          Icon(Icons.campaign_outlined,
-                              size: 40, color: GoYo.textMuted),
-                          const SizedBox(height: 10),
-                          Text('No broadcasts yet — say something to everyone nearby.',
-                              textAlign: TextAlign.center,
-                              style: TextStyle(
-                                  color: GoYo.textMuted,
-                                  fontWeight: FontWeight.w600)),
-                        ],
-                      ),
+                  return const Center(
+                    child: SoftEmptyState(
+                      icon: Icons.campaign_outlined,
+                      title: 'No broadcasts yet',
+                      message: 'Say something to everyone nearby.',
                     ),
                   );
                 }
@@ -123,7 +120,10 @@ class _NearbyBroadcastPageState extends State<NearbyBroadcastPage> {
                               maxWidth:
                                   MediaQuery.of(context).size.width * 0.75),
                           decoration: BoxDecoration(
-                            color: m.mine ? GoYo.verdigris : GoYo.card,
+                            // Flat, like every conversation: sent in the call
+                            // to action's colours, received on the floating
+                            // surface so it parts from the page in both themes.
+                            color: m.mine ? GoYo.ctaFill : GoYo.floatSurface,
                             borderRadius: BorderRadius.circular(GoYoRadius.control),
                             border: m.mine ? null : Border.all(color: GoYo.line),
                           ),
@@ -134,15 +134,12 @@ class _NearbyBroadcastPageState extends State<NearbyBroadcastPage> {
                                 Padding(
                                   padding: const EdgeInsets.only(bottom: 2),
                                   child: Text(m.from,
-                                      style: TextStyle(
-                                          fontSize: 11.5,
+                                      style: GoYoType.caption.copyWith(
                                           fontWeight: FontWeight.w800,
                                           color: GoYo.accent)),
                                 ),
                               Text(m.text,
-                                  style: TextStyle(
-                                      color: m.mine ? GoYo.abyss : GoYo.ink,
-                                      fontSize: 14)),
+                                  style: GoYoType.body.copyWith(color: m.mine ? GoYo.onCta : GoYo.ink)),
                             ],
                           ),
                         ),
@@ -162,36 +159,27 @@ class _NearbyBroadcastPageState extends State<NearbyBroadcastPage> {
                   Expanded(
                     child: TextField(
                       controller: _input,
-                      style: TextStyle(color: GoYo.ink),
+                      style: GoYoType.body,
+                      cursorColor: GoYo.accent,
                       minLines: 1,
                       maxLines: 4,
                       textInputAction: TextInputAction.send,
                       onSubmitted: (_) => _send(),
-                      decoration: InputDecoration(
-                        hintText: 'Broadcast to everyone nearby…',
-                        hintStyle: TextStyle(color: GoYo.textMuted),
-                        filled: true,
-                        fillColor: GoYo.card,
-                        border: OutlineInputBorder(
-                          borderRadius: BorderRadius.circular(GoYoRadius.card),
-                          borderSide: BorderSide.none,
-                        ),
+                      decoration: softInputDecoration(
+                        hint: 'Broadcast to everyone nearby…',
+                        radius: GoYoRadius.card,
                         contentPadding: const EdgeInsets.symmetric(
-                            horizontal: 16, vertical: 10),
+                            horizontal: 16, vertical: 12),
                       ),
                     ),
                   ),
                   const SizedBox(width: 8),
-                  GestureDetector(
-                    onTap: _send,
-                    child: Container(
-                      width: 46,
-                      height: 46,
-                      decoration: const BoxDecoration(
-                          color: GoYo.verdigris, shape: BoxShape.circle),
-                      child: const Icon(Icons.campaign_rounded,
-                          color: GoYo.abyss, size: 22),
-                    ),
+                  SoftIconButton(
+                    icon: Icons.campaign_rounded,
+                    tooltip: 'Broadcast',
+                    filled: true,
+                    circle: true,
+                    onPressed: _send,
                   ),
                 ],
               ),

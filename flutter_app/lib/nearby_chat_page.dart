@@ -4,6 +4,7 @@ import 'app_theme.dart';
 import 'services/mesh_service.dart';
 import 'widgets/action_popover.dart';
 import 'widgets/mesh_moderation_sheet.dart';
+import 'widgets/soft.dart';
 
 /// A 1:1 offline nearby chat (end-to-end encrypted) — works for both a direct
 /// Bluetooth link and a routed, multi-hop conversation.
@@ -85,16 +86,23 @@ class _NearbyChatPageState extends State<NearbyChatPage> {
   @override
   Widget build(BuildContext context) {
     return Scaffold(
-      backgroundColor: GoYo.bg,
+      backgroundColor: GoYo.ground,
       appBar: AppBar(
-        backgroundColor: GoYo.card,
+        backgroundColor: GoYo.ground,
+        surfaceTintColor: Colors.transparent,
+        scrolledUnderElevation: 0,
+        leadingWidth: 60,
+        leading: const Padding(
+          padding: EdgeInsets.only(left: GoYoSpace.lg),
+          child: Center(child: SoftIconButton.back()),
+        ),
         title: Column(
           crossAxisAlignment: CrossAxisAlignment.start,
           children: [
-            Text(chat.name, style: const TextStyle(fontSize: 16)),
+            Text(chat.name, style: GoYoType.heading),
             Row(
               children: [
-                Icon(Icons.lock_rounded, size: 11, color: GoYo.accent),
+                Icon(Icons.lock_rounded, size: GoYoIconSize.small, color: GoYo.accent),
                 const SizedBox(width: 3),
                 Text(
                     chat.routed
@@ -141,21 +149,10 @@ class _NearbyChatPageState extends State<NearbyChatPage> {
               builder: (_, msgs, _) {
                 if (msgs.isEmpty) {
                   return Center(
-                    child: Padding(
-                      padding: const EdgeInsets.all(28),
-                      child: Column(
-                        mainAxisSize: MainAxisSize.min,
-                        children: [
-                          Icon(Icons.bluetooth_connected_rounded,
-                              size: 40, color: GoYo.textMuted),
-                          const SizedBox(height: 10),
-                          Text('Say hi to ${chat.name} — over Bluetooth, no signal needed.',
-                              textAlign: TextAlign.center,
-                              style: TextStyle(
-                                  color: GoYo.textMuted,
-                                  fontWeight: FontWeight.w600)),
-                        ],
-                      ),
+                    child: SoftEmptyState(
+                      icon: Icons.bluetooth_connected_rounded,
+                      title: 'Say hi to ${chat.name}',
+                      message: 'Over Bluetooth — no signal needed.',
                     ),
                   );
                 }
@@ -183,15 +180,16 @@ class _NearbyChatPageState extends State<NearbyChatPage> {
                               maxWidth:
                                   MediaQuery.of(context).size.width * 0.72),
                           decoration: BoxDecoration(
-                            color: m.mine ? GoYo.verdigris : GoYo.card,
+                            // Flat, like every conversation: sent in the call
+                            // to action's colours, received on the floating
+                            // surface so it parts from the page in both themes.
+                            color: m.mine ? GoYo.ctaFill : GoYo.floatSurface,
                             borderRadius: BorderRadius.circular(GoYoRadius.control),
                             border: m.mine ? null : Border.all(color: GoYo.line),
                           ),
                           child: Text(
                             m.text,
-                            style: TextStyle(
-                                color: m.mine ? GoYo.abyss : GoYo.ink,
-                                fontSize: 14),
+                            style: GoYoType.body.copyWith(color: m.mine ? GoYo.onCta : GoYo.ink),
                           ),
                         ),
                       ),
@@ -210,36 +208,27 @@ class _NearbyChatPageState extends State<NearbyChatPage> {
                   Expanded(
                     child: TextField(
                       controller: _input,
-                      style: TextStyle(color: GoYo.ink),
+                      style: GoYoType.body,
+                      cursorColor: GoYo.accent,
                       minLines: 1,
                       maxLines: 4,
                       textInputAction: TextInputAction.send,
                       onSubmitted: (_) => _send(),
-                      decoration: InputDecoration(
-                        hintText: 'Message…',
-                        hintStyle: TextStyle(color: GoYo.textMuted),
-                        filled: true,
-                        fillColor: GoYo.card,
-                        border: OutlineInputBorder(
-                          borderRadius: BorderRadius.circular(GoYoRadius.card),
-                          borderSide: BorderSide.none,
-                        ),
+                      decoration: softInputDecoration(
+                        hint: 'Message…',
+                        radius: GoYoRadius.card,
                         contentPadding: const EdgeInsets.symmetric(
-                            horizontal: 16, vertical: 10),
+                            horizontal: 16, vertical: 12),
                       ),
                     ),
                   ),
                   const SizedBox(width: 8),
-                  GestureDetector(
-                    onTap: _send,
-                    child: Container(
-                      width: 46,
-                      height: 46,
-                      decoration: const BoxDecoration(
-                          color: GoYo.verdigris, shape: BoxShape.circle),
-                      child: const Icon(Icons.send_rounded,
-                          color: GoYo.abyss, size: 20),
-                    ),
+                  SoftIconButton(
+                    icon: Icons.send_rounded,
+                    tooltip: 'Send',
+                    filled: true,
+                    circle: true,
+                    onPressed: _send,
                   ),
                 ],
               ),

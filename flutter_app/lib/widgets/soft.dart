@@ -1077,6 +1077,55 @@ class SoftInsetBorder extends InputBorder {
   int get hashCode => Object.hash(borderSide, radius, depth);
 }
 
+/// [SoftField]'s recess as a bare [InputDecoration], for a field that has to
+/// stay a raw `TextField` or a dropdown: a composer that grows, a counter
+/// that is hidden, a `DropdownButtonFormField`. Same fill, and every border
+/// variant stated so no theme can reach in.
+InputDecoration softInputDecoration({
+  String? hint,
+  String? helperText,
+  String? errorText,
+  bool enabled = true,
+  Widget? prefixIcon,
+  Widget? suffixIcon,
+  EdgeInsetsGeometry? contentPadding,
+  double radius = GoYoRadius.control,
+}) {
+  SoftInsetBorder border(Color colour, {double width = 1, double depth = 1}) =>
+      SoftInsetBorder(
+        borderSide: BorderSide(color: colour, width: width),
+        radius: radius,
+        depth: depth,
+      );
+  return InputDecoration(
+    hintText: hint,
+    hintStyle: GoYoType.body.copyWith(color: GoYo.textMuted),
+    helperText: helperText,
+    helperStyle: GoYoType.caption,
+    errorText: errorText,
+    errorStyle: GoYoType.caption.copyWith(color: GoYo.danger),
+    errorMaxLines: 3,
+    filled: true,
+    fillColor: enabled
+        ? GoYo.surfaceInset
+        : Color.lerp(GoYo.surfaceInset, GoYo.ground, 0.5),
+    isDense: true,
+    contentPadding: contentPadding ??
+        const EdgeInsets.symmetric(
+          horizontal: GoYoSpace.lg,
+          vertical: GoYoSpace.md + 2,
+        ),
+    prefixIcon: prefixIcon,
+    suffixIcon: suffixIcon,
+    border: border(GoYo.lineStrong),
+    enabledBorder: border(GoYo.lineStrong),
+    disabledBorder: border(GoYo.line, depth: 0.4),
+    focusedBorder: border(GoYo.accent, width: 2),
+    errorBorder: border(GoYo.danger, width: 1.5),
+    focusedErrorBorder: border(GoYo.danger, width: 2),
+  );
+}
+
 /// A text field in the soft system: a visible label above a recessed well.
 ///
 /// The label sits ABOVE the field rather than floating inside it, so it is
@@ -1161,41 +1210,15 @@ class SoftField extends StatelessWidget {
       style: GoYoType.body.copyWith(
           color: enabled ? GoYo.ink : GoYo.textMuted),
       cursorColor: GoYo.accent,
-      decoration: InputDecoration(
-        hintText: hint,
-        hintStyle: GoYoType.body.copyWith(color: GoYo.textMuted),
+      decoration: softInputDecoration(
+        hint: hint,
         helperText: helperText,
-        helperStyle: GoYoType.caption,
         errorText: errorText,
-        errorStyle: GoYoType.caption.copyWith(color: GoYo.danger),
-        errorMaxLines: 3,
-        filled: true,
-        fillColor: enabled
-            ? GoYo.surfaceInset
-            : Color.lerp(GoYo.surfaceInset, GoYo.ground, 0.5),
-        isDense: true,
-        contentPadding: const EdgeInsets.symmetric(
-          horizontal: GoYoSpace.lg,
-          vertical: GoYoSpace.md + 2,
-        ),
+        enabled: enabled,
         prefixIcon: prefixIcon == null
             ? null
             : Icon(prefixIcon, size: GoYoIconSize.regular, color: GoYo.textMuted),
         suffixIcon: trailing,
-        // Every variant stated, so no theme can reach in.
-        border: SoftInsetBorder(borderSide: BorderSide(color: GoYo.lineStrong)),
-        enabledBorder:
-            SoftInsetBorder(borderSide: BorderSide(color: GoYo.lineStrong)),
-        disabledBorder: SoftInsetBorder(
-          borderSide: BorderSide(color: GoYo.line),
-          depth: 0.4,
-        ),
-        focusedBorder: SoftInsetBorder(
-            borderSide: BorderSide(color: GoYo.accent, width: 2)),
-        errorBorder: SoftInsetBorder(
-            borderSide: BorderSide(color: GoYo.danger, width: 1.5)),
-        focusedErrorBorder: SoftInsetBorder(
-            borderSide: BorderSide(color: GoYo.danger, width: 2)),
       ),
     );
 

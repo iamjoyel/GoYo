@@ -5,6 +5,7 @@ import '../app_theme.dart';
 import '../services/mesh_report_queue.dart';
 import '../services/mesh_service.dart';
 import 'action_popover.dart';
+import 'soft.dart';
 
 /// The one Report / Block sheet for Offline Nearby, shared by the people list,
 /// the 1:1 chat and the broadcast feed — so the action is in reach wherever a
@@ -87,7 +88,7 @@ Future<void> showMeshModerationSheet(
   final alsoBlock = await showDialog<bool>(
     context: context,
     builder: (ctx) => AlertDialog(
-      backgroundColor: GoYo.card,
+      backgroundColor: GoYo.floatSurface,
       title: Text('Report filed', style: TextStyle(color: GoYo.ink)),
       content: Text(
         'Thanks — this has been sent to moderation. Would you also like to '
@@ -95,12 +96,15 @@ Future<void> showMeshModerationSheet(
         style: TextStyle(color: GoYo.textMuted),
       ),
       actions: [
-        TextButton(
-            onPressed: () => Navigator.pop(ctx, false),
-            child: const Text('Not now')),
-        TextButton(
+        SoftButton.tertiary(
+          label: 'Not now',
+          compact: true,
+          onPressed: () => Navigator.pop(ctx, false),
+        ),
+        SoftButton.destructive(
+          label: 'Block',
+          compact: true,
           onPressed: () => Navigator.pop(ctx, true),
-          child: Text('Block', style: TextStyle(color: GoYo.danger)),
         ),
       ],
     ),
@@ -121,7 +125,7 @@ Future<bool> _blockWithConfirm(BuildContext context,
   final ok = await showDialog<bool>(
     context: context,
     builder: (ctx) => AlertDialog(
-      backgroundColor: GoYo.card,
+      backgroundColor: GoYo.floatSurface,
       title: Text('Block $name?', style: TextStyle(color: GoYo.ink)),
       content: Text(
         "They'll disappear from Offline Nearby, their broadcasts stop showing, "
@@ -130,14 +134,15 @@ Future<bool> _blockWithConfirm(BuildContext context,
         style: TextStyle(color: GoYo.textMuted),
       ),
       actions: [
-        TextButton(
-            onPressed: () => Navigator.pop(ctx, false),
-            child: const Text('Cancel')),
-        TextButton(
+        SoftButton.tertiary(
+          label: 'Cancel',
+          compact: true,
+          onPressed: () => Navigator.pop(ctx, false),
+        ),
+        SoftButton.destructive(
+          label: 'Block',
+          compact: true,
           onPressed: () => Navigator.pop(ctx, true),
-          child: Text('Block',
-              style: TextStyle(
-                  color: GoYo.danger, fontWeight: FontWeight.w700)),
         ),
       ],
     ),

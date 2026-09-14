@@ -149,6 +149,15 @@ void main() {
     'itinerary_map_page.dart',
     'itinerary_wizard.dart',
     'saved_page.dart',
+    'connect_page.dart',
+    'connect_search_page.dart',
+    'message_bubble.dart',
+    'biometric_auth_sheet.dart',
+    'nearby_mesh_page.dart',
+    'nearby_chat_page.dart',
+    'nearby_broadcast_page.dart',
+    'mesh_moderation_sheet.dart',
+    'user_avatar.dart',
   };
 
   test('a soft page takes its depth and icon sizes from the system', () {

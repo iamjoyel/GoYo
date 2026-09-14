@@ -170,7 +170,10 @@ class _VoiceBubbleState extends State<VoiceBubble> {
         children: [
           GestureDetector(
             onTap: _toggle,
-            child: Container(
+            child: Semantics(
+              button: true,
+              label: _playing ? 'Pause voice note' : 'Play voice note',
+              child: Container(
               width: 32,
               height: 32,
               decoration: BoxDecoration(
@@ -190,8 +193,9 @@ class _VoiceBubbleState extends State<VoiceBubble> {
                           : _playing
                               ? Icons.pause_rounded
                               : Icons.play_arrow_rounded,
-                      size: 19,
+                      size: GoYoIconSize.regular,
                       color: fg),
+              ),
             ),
           ),
           const SizedBox(width: 9),
@@ -366,7 +370,7 @@ class _MessageBubbleState extends State<MessageBubble>
             child: Opacity(
               opacity: (_dragX.abs() / _replyThreshold).clamp(0.0, 1.0),
               child: Icon(Icons.reply_rounded,
-                  size: 18,
+                  size: GoYoIconSize.regular,
                   color: _passedThreshold ? GoYo.accent : GoYo.textMuted),
             ),
           ),
@@ -404,7 +408,10 @@ class _MessageBubbleState extends State<MessageBubble>
       constraints:
           BoxConstraints(maxWidth: MediaQuery.of(context).size.width * 0.72),
       decoration: BoxDecoration(
-        color: mine ? GoYo.ctaFill : GoYo.card,
+        // Bubbles stay flat: a conversation of raised cards reads as a pile
+        // of buttons. A received one takes the floating surface so it still
+        // parts from the page in the dark theme, where card nearly matched it.
+        color: mine ? GoYo.ctaFill : GoYo.floatSurface,
         borderRadius: BorderRadius.only(
           topLeft: const Radius.circular(16),
           topRight: const Radius.circular(16),
@@ -430,13 +437,12 @@ class _MessageBubbleState extends State<MessageBubble>
               mainAxisSize: MainAxisSize.min,
               children: [
                 Icon(Icons.block_rounded,
-                    size: 13,
+                    size: GoYoIconSize.small,
                     color: fg.withValues(
                         alpha: mine ? GoYo.dimOnCta(0.55) : 0.55)),
                 const SizedBox(width: 5),
                 Text(mine ? 'You deleted this' : 'Message deleted',
-                    style: TextStyle(
-                        fontSize: 13,
+                    style: GoYoType.subtle.copyWith(
                         fontStyle: FontStyle.italic,
                         color: fg.withValues(
                             alpha: mine ? GoYo.dimOnCta(0.6) : 0.6))),
@@ -449,9 +455,9 @@ class _MessageBubbleState extends State<MessageBubble>
             // which is how a phrase gets copied instead of a whole message.
             selectable
                 ? SelectableText((m['text'] ?? '').toString(),
-                    style: TextStyle(fontSize: 13.5, height: 1.3, color: fg))
+                    style: GoYoType.subtle.copyWith(color: fg, height: 1.3))
                 : Text((m['text'] ?? '').toString(),
-                    style: TextStyle(fontSize: 13.5, height: 1.3, color: fg)),
+                    style: GoYoType.subtle.copyWith(color: fg, height: 1.3)),
           const SizedBox(height: 2),
           Row(
             mainAxisSize: MainAxisSize.min,
@@ -462,7 +468,7 @@ class _MessageBubbleState extends State<MessageBubble>
                       CurvedAnimation(
                           parent: _heart, curve: Curves.elasticOut)),
                   child: Icon(Icons.favorite_rounded,
-                      size: 11.5, color: GoYo.danger),
+                      size: GoYoIconSize.small, color: GoYo.danger),
                 ),
                 if (likes > 1)
                   Padding(
@@ -532,7 +538,7 @@ class _MessageBubbleState extends State<MessageBubble>
                 Padding(
                   padding: const EdgeInsets.only(right: 4),
                   child: Icon(Icons.mic_rounded,
-                      size: 11,
+                      size: GoYoIconSize.small,
                       color: fg.withValues(
                           alpha: mine ? GoYo.dimOnCta(0.7) : 0.7)),
                 ),

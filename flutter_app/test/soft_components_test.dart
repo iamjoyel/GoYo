@@ -221,6 +221,38 @@ void main() {
       handle.dispose();
     });
 
+    testWidgets('a button sits in a bare Row and in a narrow box',
+        (tester) async {
+      // A Row gives its children unbounded width. The label inside the button
+      // is Flexible, which only survives that because the button's own row is
+      // min-sized with a loose fit — make either tight and every button beside
+      // a title or a Spacer throws.
+      await tester.pumpWidget(host(Row(
+        mainAxisSize: MainAxisSize.min,
+        children: [
+          SoftButton.tertiary(label: 'Reset all', onPressed: () {}),
+          SoftButton.secondary(
+              label: 'Live location', icon: Icons.my_location_rounded, onPressed: () {}),
+        ],
+      )));
+      expect(tester.takeException(), isNull);
+      expect(find.text('Reset all'), findsOneWidget);
+      expect(find.text('Live location'), findsOneWidget);
+
+      // And where the room is short, a long label shortens instead of
+      // overflowing the button.
+      await tester.pumpWidget(host(SizedBox(
+        width: 120,
+        child: SoftButton.primary(
+          label: 'Plan a trip with every one of these spots',
+          icon: Icons.route_rounded,
+          expand: true,
+          onPressed: () {},
+        ),
+      )));
+      expect(tester.takeException(), isNull);
+    });
+
     testWidgets('keyboard focus draws a ring', (tester) async {
       await tester.pumpWidget(
           host(SoftButton.secondary(label: 'Next', onPressed: () {})));
