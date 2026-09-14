@@ -143,13 +143,19 @@ class GoYo {
   static Color get ink => dark ? const Color(0xFFE9EDF0) : abyss;
 
   /// Secondary text.
+  ///
+  /// The light value moved from `#5C6B72` for the soft-depth grounds: on
+  /// [ground] it measured 4.69:1 and on [surfaceInset] 4.3:1, so a placeholder
+  /// inside a recessed field would have been the one unreadable word on the
+  /// page. One step darker clears 5.0:1 on the recess and gains on [bg].
   static Color get textMuted =>
-      dark ? const Color(0xFF93A1AD) : const Color(0xFF5C6B72);
+      dark ? const Color(0xFF93A1AD) : const Color(0xFF52606A);
 
-  /// Brass at a weight that can be read — 6:1 on [bg]. The metallic itself is
-  /// too light to carry text on a pale ground.
+  /// Brass at a weight that can be read. The metallic itself is too light to
+  /// carry text on a pale ground. Light moved from `#8A5F20` (4.3:1 on
+  /// [surfaceInset]) to 4.7:1 there and 5.2:1 on [ground].
   static Color get brassInk =>
-      dark ? const Color(0xFFD9A85C) : const Color(0xFF8A5F20);
+      dark ? const Color(0xFFD9A85C) : const Color(0xFF835A1D);
 
   /// Confirmation — a visit claimed, a spot verified, a route walkable.
   ///
@@ -160,8 +166,9 @@ class GoYo {
   /// the obvious mid-green it only reached 3.1:1 on [bg], and this is text on
   /// a profile at 12px, not a decorative dot. 5.2:1 puts it in line with the
   /// other light-mode tokens rather than making it the one nobody can read.
+  /// Nudged again for the soft-depth recess, where `#15754B` fell to 4.4:1.
   static Color get success =>
-      dark ? const Color(0xFF3FBF8A) : const Color(0xFF15754B);
+      dark ? const Color(0xFF3FBF8A) : const Color(0xFF13704A);
 
   /// Soft background behind a confirmation.
   static Color get successTint =>
@@ -169,8 +176,10 @@ class GoYo {
 
   /// Destructive actions (delete, log out, clear). Warmer than the old red —
   /// a delete confirmation should read as serious, not as an alarm.
+  /// Light moved from `#C1453C`, which measured 4.26:1 on [ground] and 4.0:1
+  /// on [surfaceInset] — an error message under a field has to be read.
   static Color get danger =>
-      dark ? const Color(0xFFF08A82) : const Color(0xFFC1453C);
+      dark ? const Color(0xFFF08A82) : const Color(0xFFB23A31);
 
   /// Soft background behind destructive actions.
   static Color get dangerTint =>
@@ -274,6 +283,146 @@ class GoYo {
           offset: const Offset(0, 10),
         ),
       ];
+
+  // ── Soft depth ──────────────────────────────────────────────────────────
+  //
+  // "Soft depth, clear usability": surfaces are pressed out of, or into, the
+  // ground they sit on, lit from the top left. These tokens are ADDITIVE on
+  // purpose. [bg] and [card] keep their values until every screen has moved:
+  // the frozen nav bar reads [card], and lifting the dark ground in place
+  // would have left the dark card (#141B22) darker than the page it sits on
+  // at 141 call sites, turning every legacy card into a hole. Migrated
+  // screens paint [ground]; the rest keep today's look until they migrate.
+
+  /// The page a soft surface is cut from. Raised surfaces use it too — the
+  /// whole effect depends on a card being the same material as the page.
+  ///
+  /// Light is a step darker than [bg] so a white highlight can read on it at
+  /// all. Dark lifts off near-black, since no shadow can be darker than
+  /// black, but stays below [card]: the nav bar's glass is [card] at 26% and
+  /// must still lighten the page behind it, as it does today.
+  static Color get ground =>
+      dark ? const Color(0xFF11171D) : const Color(0xFFEFECE7);
+
+  /// The floor of a recess: fields, tracks, a selected chip.
+  static Color get surfaceInset =>
+      dark ? const Color(0xFF0C1115) : const Color(0xFFE6E2DC);
+
+  /// A surface floating over imagery — the map above all. It cannot be
+  /// [ground]: OpenStreetMap's land colour is #F2EFE9, which [ground] meets at
+  /// 1.03:1, so a ground-coloured search bar vanishes into the tiles.
+  static Color get floatSurface =>
+      dark ? const Color(0xFF1B232B) : Colors.white;
+
+  /// The lit edge, top left.
+  static Color get depthLight => dark
+      ? Colors.white.withValues(alpha: 0.055)
+      : Colors.white.withValues(alpha: 0.85);
+
+  /// The shaded edge, bottom right. Warm in light mode — a neutral grey
+  /// shadow on a cream page reads as dirt rather than depth.
+  static Color get depthShade => dark
+      ? Colors.black.withValues(alpha: 0.6)
+      : const Color(0xFFA89F92).withValues(alpha: 0.45);
+
+  /// The edge of a control whose boundary IS the affordance: a field, a
+  /// track, a segmented control. Neumorphic shadows alone sit far below the
+  /// 3:1 WCAG asks of a boundary, and Android never reports
+  /// `MediaQuery.highContrast`, so a "high contrast only" edge would never be
+  /// drawn on the handset that needs it. 3.1:1 on [surfaceInset] in light,
+  /// 3.3:1 or better on every soft surface in dark.
+  static Color get lineStrong =>
+      dark ? const Color(0xFF657380) : const Color(0xFF857E76);
+
+  /// Offset and blur of a fully raised surface. Their sum is the shadow's
+  /// reach, and it is held to [GoYoSpace.lg]: the pilot rows put a chip's
+  /// shadow 16px from a scroll view's clip edge, and anything that reaches
+  /// further is cut off flat.
+  static const double depthOffset = 4;
+  static const double depthBlur = 12;
+
+  /// A raised surface at depth [t], 0 (flat) to 1 (fully raised). Depth
+  /// animates by scaling alpha and offset only; the blur stays constant so a
+  /// press sinks the surface rather than sharpening its shadow.
+  static List<BoxShadow> raised([double t = 1]) {
+    final k = t.clamp(0.0, 1.0);
+    if (k == 0) return const [];
+    final light = depthLight, shade = depthShade;
+    return [
+      BoxShadow(
+        color: light.withValues(alpha: light.a * k),
+        blurRadius: depthBlur,
+        offset: Offset(-depthOffset * k, -depthOffset * k),
+      ),
+      BoxShadow(
+        color: shade.withValues(alpha: shade.a * k),
+        blurRadius: depthBlur,
+        offset: Offset(depthOffset * k, depthOffset * k),
+      ),
+    ];
+  }
+
+  /// One soft drop for a surface over imagery. A highlight edge is invisible
+  /// against map tiles, so floating surfaces get only the shadow. Same reach
+  /// as [raised].
+  static List<BoxShadow> get floatShadow => [
+        BoxShadow(
+          color: dark
+              ? Colors.black.withValues(alpha: 0.5)
+              : abyss.withValues(alpha: 0.14),
+          blurRadius: depthBlur,
+          offset: const Offset(0, depthOffset),
+        ),
+      ];
+}
+
+/// Where a surface sits relative to the ground it is cut from.
+///
+/// Neumorphism is one of these, not all of them. Primary actions are filled
+/// rather than extruded, text regions and chat stay flat, and anything over
+/// imagery floats — depth is spent where it builds hierarchy.
+enum GoYoDepth {
+  /// Recessed: fields, tracks, a selected chip.
+  inset,
+
+  /// On the ground: rows inside a card, disabled controls.
+  flat,
+
+  /// Pressed out of the ground: cards, secondary buttons, unselected chips.
+  raised,
+
+  /// Over imagery or above the page: map controls, sheets, a dragged row.
+  floating,
+}
+
+/// The spacing scale.
+///
+/// The app had no spacing tokens, and a page built from 7, 9, 10, 11 and 14
+/// has no rhythm even when each gap was chosen with care. Whole numbers on
+/// purpose: `design_tokens_test` checks for duplicate steps with an integer
+/// pattern, and `4.0` would slip past it.
+abstract final class GoYoSpace {
+  static const double xs = 4;
+  static const double sm = 8;
+  static const double md = 12;
+  static const double lg = 16;
+  static const double xl = 20;
+  static const double xxl = 24;
+
+  /// Between sections of a page.
+  static const double section = 32;
+}
+
+/// Icon sizes. The three pilot files alone used twelve between 12 and 24.
+abstract final class GoYoIconSize {
+  /// Inside a chip, a badge or a caption row.
+  static const double small = 16;
+
+  /// The default: buttons, list rows, map controls.
+  static const double regular = 20;
+
+  /// Headers and empty states.
+  static const double large = 24;
 }
 
 // ═══════════════════════════════════════════════════════════════════════════
@@ -477,6 +626,10 @@ abstract final class GoYoMotion {
 
   /// Reduced motion is a gentler equivalent, not the absence of feedback:
   /// callers swap movement for a cross-fade and keep the duration.
+  ///
+  /// Reads only the one field: `MediaQuery.of` made every caller depend on
+  /// the whole MediaQuery, so each pressable rebuilt on every frame of the
+  /// keyboard sliding up over a list.
   static bool calm(BuildContext context) =>
-      MediaQuery.of(context).disableAnimations;
+      MediaQuery.disableAnimationsOf(context);
 }
