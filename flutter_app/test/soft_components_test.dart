@@ -321,6 +321,101 @@ void main() {
     });
   });
 
+  group('page structure', () {
+    testWidgets('a toggle row flips from anywhere on the row, and says so',
+        (tester) async {
+      final handle = tester.ensureSemantics();
+      var on = false;
+      await tester.pumpWidget(host(StatefulBuilder(
+        builder: (context, setState) => SizedBox(
+          width: 360,
+          child: SoftGroup(children: [
+            SoftListRow.toggle(
+              icon: Icons.vibration_rounded,
+              title: 'Nearby spot alerts',
+              subtitle: 'Vibrate near today\'s spots',
+              value: on,
+              onChanged: (v) => setState(() => on = v),
+            ),
+          ]),
+        ),
+      )));
+      await tester.tap(find.text('Nearby spot alerts'));
+      await tester.pumpAndSettle();
+      expect(on, isTrue, reason: 'tapping the title flips the switch');
+      expect(
+        tester.getSemantics(find.byType(Switch)),
+        isSemantics(hasToggledState: true, isToggled: true),
+      );
+      handle.dispose();
+    });
+
+    testWidgets('rows: a link has a chevron, information has none, a disabled '
+        'row takes no taps', (tester) async {
+      var opened = 0;
+      await tester.pumpWidget(host(SizedBox(
+        width: 360,
+        child: SoftGroup(children: [
+          SoftListRow(
+            icon: Icons.person_rounded,
+            title: 'Personal information',
+            onTap: () => opened++,
+          ),
+          const SoftListRow(icon: Icons.info_rounded, title: 'Version 1.0.0'),
+          SoftListRow(
+            icon: Icons.layers_clear_rounded,
+            title: 'Map cache',
+            enabled: false,
+            chevron: false,
+            onTap: () => opened++,
+          ),
+        ]),
+      )));
+      expect(find.byIcon(Icons.chevron_right_rounded), findsOneWidget);
+      // Three rows, two hairlines between them.
+      await tester.tap(find.text('Map cache'));
+      await tester.pump();
+      expect(opened, 0);
+      await tester.tap(find.text('Personal information'));
+      await tester.pump();
+      expect(opened, 1);
+    });
+
+    testWidgets('the header\'s back control leaves the page', (tester) async {
+      GoYo.dark = false;
+      await tester.pumpWidget(MaterialApp(
+        theme: buildGoYoTheme(dark: false, systemBars: SystemUiOverlayStyle.dark),
+        home: Builder(
+          builder: (context) => Scaffold(
+            body: TextButton(
+              onPressed: () => Navigator.push(
+                context,
+                MaterialPageRoute(
+                  builder: (_) => const Scaffold(
+                    body: SoftPageHeader(title: 'Account settings'),
+                  ),
+                ),
+              ),
+              child: const Text('open'),
+            ),
+          ),
+        ),
+      ));
+      await tester.tap(find.text('open'));
+      await tester.pumpAndSettle();
+      expect(find.text('Account settings'), findsOneWidget);
+      await tester.tap(find.byTooltip('Back'));
+      await tester.pumpAndSettle();
+      expect(find.text('Account settings'), findsNothing);
+    });
+
+    testWidgets('a quiet destructive button is red', (tester) async {
+      await tester.pumpWidget(host(
+          SoftButton.tertiary(label: 'Delete', danger: true, onPressed: () {})));
+      expect(tester.widget<Text>(find.text('Delete')).style?.color, GoYo.danger);
+    });
+  });
+
   testWidgets('status and structure pieces render in both themes',
       (tester) async {
     for (final dark in [false, true]) {
@@ -338,6 +433,11 @@ void main() {
               const SoftSkeleton(height: 20),
               SoftSectionHeader(title: 'Highlights', actionLabel: 'See all', onAction: () {}),
               const SoftIconButton.back(),
+              const SoftEmptyState(
+                icon: Icons.bookmark_border_rounded,
+                title: 'No saved spots yet',
+                message: 'Tap the bookmark on any spot to keep it here.',
+              ),
             ],
           ),
         ),

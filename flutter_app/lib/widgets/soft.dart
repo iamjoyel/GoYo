@@ -504,7 +504,8 @@ class SoftButton extends StatelessWidget {
     this.loading = false,
     this.compact = false,
     this.expand = false,
-  }) : _kind = _SoftButtonKind.primary;
+  })  : _kind = _SoftButtonKind.primary,
+        danger = false;
 
   const SoftButton.secondary({
     super.key,
@@ -514,7 +515,8 @@ class SoftButton extends StatelessWidget {
     this.loading = false,
     this.compact = false,
     this.expand = false,
-  }) : _kind = _SoftButtonKind.secondary;
+  })  : _kind = _SoftButtonKind.secondary,
+        danger = false;
 
   const SoftButton.tertiary({
     super.key,
@@ -524,6 +526,7 @@ class SoftButton extends StatelessWidget {
     this.loading = false,
     this.compact = false,
     this.expand = false,
+    this.danger = false,
   }) : _kind = _SoftButtonKind.tertiary;
 
   const SoftButton.destructive({
@@ -534,12 +537,18 @@ class SoftButton extends StatelessWidget {
     this.loading = false,
     this.compact = false,
     this.expand = false,
-  }) : _kind = _SoftButtonKind.destructive;
+  })  : _kind = _SoftButtonKind.destructive,
+        danger = true;
 
   final String label;
   final VoidCallback? onPressed;
   final IconData? icon;
   final bool loading;
+
+  /// A quiet destructive action: a tertiary button in [GoYo.danger] — the
+  /// "Delete" beside "Cancel" in a dialog, where a filled red button would
+  /// shout over the question being asked.
+  final bool danger;
 
   /// 44px instead of 52, for an action inside a card.
   final bool compact;
@@ -579,7 +588,9 @@ class SoftButton extends StatelessWidget {
             ),
           _SoftButtonKind.tertiary => (
               null,
-              looksEnabled ? GoYo.accent : GoYo.textMuted.withValues(alpha: 0.6),
+              looksEnabled
+                  ? (danger ? GoYo.danger : GoYo.accent)
+                  : GoYo.textMuted.withValues(alpha: 0.6),
               GoYoDepth.flat,
             ),
         };
@@ -1419,11 +1430,13 @@ class SoftIconTile extends StatelessWidget {
     required this.icon,
     this.tone = SoftTone.accent,
     this.size = 40,
+    this.iconSize = GoYoIconSize.regular,
   });
 
   final IconData icon;
   final SoftTone tone;
   final double size;
+  final double iconSize;
 
   @override
   Widget build(BuildContext context) {
@@ -1436,8 +1449,306 @@ class SoftIconTile extends StatelessWidget {
         lite: true,
         radius: GoYoRadius.control,
         child: Center(
-          child: Icon(icon, size: GoYoIconSize.regular, color: _toneColour(tone)),
+          child: Icon(icon, size: iconSize, color: _toneColour(tone)),
         ),
+      ),
+    );
+  }
+}
+
+/// A page's title row: the back control, the title, and any actions.
+///
+/// Thirteen screens drew their own back button — some a 42px bordered box,
+/// some an IconButton, one a bare circle — so the way out of a screen looked
+/// different on every screen. One header means one way out.
+class SoftPageHeader extends StatelessWidget {
+  const SoftPageHeader({
+    super.key,
+    required this.title,
+    this.subtitle,
+    this.onBack,
+    this.showBack = true,
+    this.actions = const [],
+  });
+
+  final String title;
+  final String? subtitle;
+
+  /// Defaults to popping the route.
+  final VoidCallback? onBack;
+  final bool showBack;
+  final List<Widget> actions;
+
+  @override
+  Widget build(BuildContext context) {
+    Theme.of(context);
+    return Row(
+      children: [
+        if (showBack) ...[
+          SoftIconButton.back(onPressed: onBack),
+          const SizedBox(width: GoYoSpace.md),
+        ],
+        Expanded(
+          child: Semantics(
+            header: true,
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              mainAxisSize: MainAxisSize.min,
+              children: [
+                Text(title,
+                    style: GoYoType.title,
+                    maxLines: 1,
+                    overflow: TextOverflow.ellipsis),
+                if (subtitle != null)
+                  Text(subtitle!,
+                      style: GoYoType.caption,
+                      maxLines: 1,
+                      overflow: TextOverflow.ellipsis),
+              ],
+            ),
+          ),
+        ),
+        for (final action in actions) ...[
+          const SizedBox(width: GoYoSpace.sm),
+          action,
+        ],
+      ],
+    );
+  }
+}
+
+/// A raised card that holds a list of rows, divided by hairlines that start
+/// after the rows' icons.
+///
+/// The settings pattern: the group is the one raised surface and the rows
+/// inside it are flat, rather than every row lifting itself — which reads as
+/// a pile of buttons and costs a blurred shadow per row.
+class SoftGroup extends StatelessWidget {
+  const SoftGroup({
+    super.key,
+    required this.children,
+    this.dividerIndent = 68,
+  });
+
+  final List<Widget> children;
+
+  /// Where the hairline starts: past a row's 40px icon tile and its gap.
+  final double dividerIndent;
+
+  @override
+  Widget build(BuildContext context) {
+    Theme.of(context);
+    final rows = <Widget>[];
+    for (var i = 0; i < children.length; i++) {
+      if (i > 0) {
+        rows.add(Padding(
+          padding: EdgeInsets.only(left: dividerIndent, right: GoYoSpace.lg),
+          // GoYo.line alone is 1.05:1 on the soft ground; a divider should be
+          // quiet, not absent.
+          child: Container(
+              height: 1, color: GoYo.lineStrong.withValues(alpha: 0.22)),
+        ));
+      }
+      rows.add(children[i]);
+    }
+    return SoftSurface(
+      radius: GoYoRadius.card,
+      // Row press tints are clipped to the card's corners.
+      clipChild: true,
+      padding: const EdgeInsets.symmetric(vertical: GoYoSpace.xs),
+      child: Column(mainAxisSize: MainAxisSize.min, children: rows),
+    );
+  }
+}
+
+/// One row of a [SoftGroup]: an icon, a title and subtitle, and a trailing
+/// chevron, control or value.
+///
+/// * With [onTap], it is a button; a chevron shows when [chevron] is true,
+///   which is right for a row that GOES somewhere and wrong for one that
+///   DOES something.
+/// * [SoftListRow.toggle] holds a switch, and the whole row flips it.
+/// * With neither, it is plain information.
+class SoftListRow extends StatelessWidget {
+  const SoftListRow({
+    super.key,
+    required this.title,
+    this.subtitle,
+    this.icon,
+    this.tone = SoftTone.accent,
+    this.leading,
+    this.trailing,
+    this.onTap,
+    this.chevron = true,
+    this.destructive = false,
+    this.enabled = true,
+    this.semanticLabel,
+  })  : _toggleValue = null,
+        _onToggle = null;
+
+  const SoftListRow.toggle({
+    super.key,
+    required this.title,
+    this.subtitle,
+    this.icon,
+    this.tone = SoftTone.accent,
+    this.leading,
+    required bool value,
+    required ValueChanged<bool>? onChanged,
+    this.enabled = true,
+  })  : _toggleValue = value,
+        _onToggle = onChanged,
+        trailing = null,
+        onTap = null,
+        chevron = false,
+        destructive = false,
+        semanticLabel = null;
+
+  final String title;
+  final String? subtitle;
+  final IconData? icon;
+  final SoftTone tone;
+
+  /// Replaces the icon tile — an avatar, an illustration.
+  final Widget? leading;
+  final Widget? trailing;
+  final VoidCallback? onTap;
+  final bool chevron;
+
+  /// Red title and tile: "Delete account", "Log out".
+  final bool destructive;
+
+  /// A disabled row stays visible at half strength and takes no taps — for
+  /// work already in flight, where hiding the row would lose the context.
+  final bool enabled;
+  final String? semanticLabel;
+  final bool? _toggleValue;
+  final ValueChanged<bool>? _onToggle;
+
+  bool get _isToggle => _toggleValue != null;
+
+  @override
+  Widget build(BuildContext context) {
+    Theme.of(context);
+    final fg = destructive ? GoYo.danger : GoYo.ink;
+    Widget content(bool pressed) => AnimatedContainer(
+          duration: GoYoMotion.press,
+          color: pressed
+              ? GoYo.ink.withValues(alpha: 0.05)
+              : Colors.transparent,
+          padding: const EdgeInsets.symmetric(
+              horizontal: GoYoSpace.lg, vertical: GoYoSpace.md),
+          child: Opacity(
+            opacity: enabled ? 1 : 0.5,
+            child: Row(
+              children: [
+                if (leading != null) ...[
+                  leading!,
+                  const SizedBox(width: GoYoSpace.md),
+                ] else if (icon != null) ...[
+                  SoftIconTile(
+                    icon: icon!,
+                    tone: destructive ? SoftTone.danger : tone,
+                  ),
+                  const SizedBox(width: GoYoSpace.md),
+                ],
+                Expanded(
+                  child: Column(
+                    crossAxisAlignment: CrossAxisAlignment.start,
+                    mainAxisSize: MainAxisSize.min,
+                    children: [
+                      Text(title, style: GoYoType.strong.copyWith(color: fg)),
+                      if (subtitle != null) ...[
+                        const SizedBox(height: 2),
+                        Text(subtitle!, style: GoYoType.caption),
+                      ],
+                    ],
+                  ),
+                ),
+                if (_isToggle) ...[
+                  const SizedBox(width: GoYoSpace.sm),
+                  Switch(
+                    value: _toggleValue!,
+                    onChanged: enabled ? _onToggle : null,
+                  ),
+                ] else if (trailing != null) ...[
+                  const SizedBox(width: GoYoSpace.sm),
+                  trailing!,
+                ] else if (chevron && onTap != null)
+                  Icon(Icons.chevron_right_rounded,
+                      size: GoYoIconSize.regular, color: GoYo.textMuted),
+              ],
+            ),
+          ),
+        );
+
+    if (_isToggle) {
+      // One announcement for the row and its switch, and the whole row is
+      // the target — a 40px switch at the edge of a wide row is easy to miss.
+      return MergeSemantics(
+        child: GestureDetector(
+          behavior: HitTestBehavior.opaque,
+          onTap: enabled && _onToggle != null
+              ? () => _onToggle(!_toggleValue!)
+              : null,
+          child: content(false),
+        ),
+      );
+    }
+    if (onTap == null) return content(false);
+    return SoftPressable(
+      onTap: enabled ? onTap : null,
+      scale: false,
+      semanticLabel: semanticLabel,
+      builder: (context, s) => content(s.pressed),
+    );
+  }
+}
+
+/// Nothing to show yet: an icon, what is missing, and what to do about it.
+class SoftEmptyState extends StatelessWidget {
+  const SoftEmptyState({
+    super.key,
+    required this.icon,
+    required this.title,
+    this.message,
+    this.action,
+    this.tone = SoftTone.neutral,
+  });
+
+  final IconData icon;
+  final String title;
+  final String? message;
+  final Widget? action;
+  final SoftTone tone;
+
+  @override
+  Widget build(BuildContext context) {
+    Theme.of(context);
+    return Padding(
+      padding: const EdgeInsets.symmetric(
+          horizontal: GoYoSpace.xl, vertical: GoYoSpace.xxl),
+      child: Column(
+        mainAxisSize: MainAxisSize.min,
+        children: [
+          SoftIconTile(
+            icon: icon,
+            tone: tone,
+            size: 64,
+            iconSize: GoYoIconSize.display,
+          ),
+          const SizedBox(height: GoYoSpace.lg),
+          Text(title, style: GoYoType.heading, textAlign: TextAlign.center),
+          if (message != null) ...[
+            const SizedBox(height: GoYoSpace.xs),
+            Text(message!,
+                style: GoYoType.subtle, textAlign: TextAlign.center),
+          ],
+          if (action != null) ...[
+            const SizedBox(height: GoYoSpace.lg),
+            action!,
+          ],
+        ],
       ),
     );
   }

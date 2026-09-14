@@ -437,8 +437,11 @@ abstract final class GoYoIconSize {
   /// The default: buttons, list rows, map controls.
   static const double regular = 20;
 
-  /// Headers and empty states.
+  /// Headers.
   static const double large = 24;
+
+  /// The one icon in an empty state, where it stands in for the content.
+  static const double display = 32;
 }
 
 // ═══════════════════════════════════════════════════════════════════════════
