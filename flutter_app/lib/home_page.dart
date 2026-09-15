@@ -59,9 +59,6 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
   Object? _tripImageFor;
   Timer? _refreshTimer;
 
-  /// The traveller's first name for the greeting; null when signed out.
-  String? _firstName;
-
   // Notification centre: connections, new messages, app updates.
   String? _userEmail;
   List<Map<String, dynamic>> _notifications = [];
@@ -82,13 +79,6 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
     fetchData();
     _startAutoRefresh();
     _fetchNotifications();
-    _loadFirstName();
-  }
-
-  Future<void> _loadFirstName() async {
-    final prefs = await SharedPreferences.getInstance();
-    final name = prefs.getString('first_name');
-    if (mounted) setState(() => _firstName = name);
   }
 
   /// Home's locate button: open Explore on the traveller's own position.
@@ -558,10 +548,9 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
     );
   }
 
-  /// The top of Home, on its soft map: the wordmark and tagline with the
-  /// bell, the greeting, and search with a locate button.
+  /// The top of Home, on its soft map: the wordmark with the bell, the
+  /// strapline, and search with a locate button.
   Widget _buildTop(BuildContext context) {
-    final greeting = homeGreeting(DateTime.now(), _firstName);
     return Stack(
       children: [
         const Positioned.fill(child: HomeMapBackdrop()),
@@ -576,27 +565,7 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
             crossAxisAlignment: CrossAxisAlignment.stretch,
             children: [
               _buildHeader(),
-              const SizedBox(height: GoYoSpace.xl),
-              Semantics(
-                header: true,
-                child: Row(
-                  children: [
-                    Flexible(
-                      child: Text(
-                        greeting.text,
-                        maxLines: 1,
-                        overflow: TextOverflow.ellipsis,
-                        style: GoYoType.title,
-                      ),
-                    ),
-                    const SizedBox(width: GoYoSpace.sm),
-                    ExcludeSemantics(
-                      child: Text(greeting.emoji, style: GoYoType.title),
-                    ),
-                  ],
-                ),
-              ),
-              const SizedBox(height: GoYoSpace.xs),
+              const SizedBox(height: GoYoSpace.lg),
               Text(
                 'New places. New stories. Same you.',
                 style: GoYoType.body.copyWith(color: GoYo.textMuted),
@@ -628,24 +597,17 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
       crossAxisAlignment: CrossAxisAlignment.start,
       children: [
         Expanded(
-          child: Column(
-            crossAxisAlignment: CrossAxisAlignment.start,
-            children: [
-              // The wordmark is a transparent mask, tinted to the brand teal.
-              Image.asset(
-                'assets/brand/goyo_wordmark.png',
-                height: 44,
-                color: GoYo.verdigris,
-                colorBlendMode: BlendMode.srcIn,
-                filterQuality: FilterQuality.medium,
-                semanticLabel: 'GoYo',
-              ),
-              const SizedBox(height: GoYoSpace.sm),
-              Text(
-                'Explore  •  Plan  •  Earn  •  Connect',
-                style: GoYoType.subtle.copyWith(fontWeight: FontWeight.w500),
-              ),
-            ],
+          child: Align(
+            alignment: Alignment.centerLeft,
+            // The wordmark is a transparent mask, tinted to the brand teal.
+            child: Image.asset(
+              'assets/brand/goyo_wordmark.png',
+              height: 44,
+              color: GoYo.verdigris,
+              colorBlendMode: BlendMode.srcIn,
+              filterQuality: FilterQuality.medium,
+              semanticLabel: 'GoYo',
+            ),
           ),
         ),
         // Notification bell: connections, new messages, app updates.
@@ -1252,52 +1214,203 @@ class _HeroBanner extends StatelessWidget {
   }
 }
 
-class _CategoryChips extends StatelessWidget {
+class _CategoryChips extends StatefulWidget {
   final List<String> categories;
 
   /// Called with the tapped category name — the home page pre-selects it
-  /// as the Explore map filter.
+  /// as the Explore map filter. "All" opens Explore with no filter.
   final ValueChanged<String>? onTap;
 
   const _CategoryChips({required this.categories, this.onTap});
 
   @override
+  State<_CategoryChips> createState() => _CategoryChipsState();
+}
+
+class _CategoryChipsState extends State<_CategoryChips> {
+  final _scroll = ScrollController();
+
+  static const double _arrow = 44;
+
+  @override
+  void dispose() {
+    _scroll.dispose();
+    super.dispose();
+  }
+
+  /// The row's › button: along by most of a screen, and back to the start
+  /// once the end has been reached.
+  void _next() {
+    if (!_scroll.hasClients) return;
+    final pos = _scroll.position;
+    final target = pos.pixels >= pos.maxScrollExtent - 1
+        ? 0.0
+        : (pos.pixels + pos.viewportDimension * 0.6)
+            .clamp(0.0, pos.maxScrollExtent);
+    _scroll.animateTo(target,
+        duration: GoYoMotion.calm(context) ? Duration.zero : GoYoMotion.settle,
+        curve: GoYoMotion.settleCurve);
+  }
+
+  @override
   Widget build(BuildContext context) {
-    // The row is the chips plus room for their shadows above and below: a
-    // horizontal list clips to its own height, and a 44px row had been
-    // cutting every chip's shadow off flat. The chip grows with the text
-    // size, so the row does too, or large text would clip the chip itself.
+    // The row is the chips plus room for their shadows above and below. The
+    // chip grows with the text size, so the row does too.
     final scale =
         MediaQuery.textScalerOf(context).scale(GoYoSpace.lg) / GoYoSpace.lg;
+    final chipHeight = SoftChip.height * scale;
     return SizedBox(
-      height: SoftChip.height * scale + GoYoSpace.lg * 2,
-      child: ListView.separated(
-        scrollDirection: Axis.horizontal,
+      height: chipHeight + GoYoSpace.lg * 2,
+      child: Stack(
         clipBehavior: Clip.none,
-        padding: const EdgeInsets.symmetric(
-            horizontal: GoYoSpace.xl, vertical: GoYoSpace.lg),
-        itemCount: categories.length,
-        separatorBuilder: (_, _) => const SizedBox(width: GoYoSpace.sm),
-        itemBuilder: (context, index) {
-          final cat = categories[index];
-          // The Explore map's floating pills. Shortcuts, not a filter, so
-          // none of them is ever shown pressed in.
-          return SoftChip(
-            label: cat,
-            pressedIn: true,
-            semanticLabel: 'Explore $cat',
-            illustration: CategoryIllustration.has(name: cat)
-                ? CategoryIllustration(name: cat)
-                : null,
-            onTap: () => onTap?.call(cat),
-          );
-        },
+        alignment: Alignment.centerRight,
+        children: [
+          ListView.separated(
+            controller: _scroll,
+            scrollDirection: Axis.horizontal,
+            clipBehavior: Clip.none,
+            // Room at the end so the last chip can scroll clear of the ›.
+            padding: const EdgeInsets.fromLTRB(GoYoSpace.xl, GoYoSpace.lg,
+                GoYoSpace.xl + _arrow + GoYoSpace.sm, GoYoSpace.lg),
+            itemCount: widget.categories.length + 1,
+            separatorBuilder: (_, _) => const SizedBox(width: GoYoSpace.md),
+            itemBuilder: (context, index) {
+              if (index == 0) {
+                // "All", shown chosen: the reference's mint pill with a globe.
+                return _HomeCategoryChip(
+                  label: 'All',
+                  selected: true,
+                  semanticLabel: 'All categories on Explore',
+                  leading: Icon(Icons.language_rounded,
+                      size: GoYoIconSize.large, color: GoYo.accent),
+                  onTap: () => widget.onTap?.call('All'),
+                );
+              }
+              final cat = widget.categories[index - 1];
+              return _HomeCategoryChip(
+                label: cat,
+                semanticLabel: 'Explore $cat',
+                leading: CategoryIllustration.has(name: cat)
+                    ? CategoryIllustration(name: cat)
+                    : null,
+                onTap: () => widget.onTap?.call(cat),
+              );
+            },
+          ),
+          // The chips fade out under the › rather than being cut by it.
+          Positioned(
+            top: 0,
+            bottom: 0,
+            right: 0,
+            width: GoYoSpace.xl + _arrow + GoYoSpace.xl,
+            child: IgnorePointer(
+              child: DecoratedBox(
+                decoration: BoxDecoration(
+                  gradient: LinearGradient(
+                    colors: [
+                      GoYo.ground.withValues(alpha: 0),
+                      GoYo.ground.withValues(alpha: 0.92),
+                    ],
+                    stops: const [0.0, 0.55],
+                  ),
+                ),
+              ),
+            ),
+          ),
+          Positioned(
+            right: GoYoSpace.xl,
+            child: SoftIconButton(
+              icon: Icons.chevron_right_rounded,
+              tooltip: 'More categories',
+              floating: true,
+              circle: true,
+              size: _arrow,
+              iconColor: GoYo.accent,
+              onPressed: _next,
+            ),
+          ),
+        ],
       ),
     );
   }
 }
 
-class _HighlightsCarousel extends StatefulWidget {
+/// One chip in Home's category row, drawn to the reference: a floating
+/// white pill with the category's picture and a quiet label, or — for the
+/// chosen one — a mint pill.
+class _HomeCategoryChip extends StatelessWidget {
+  final String label;
+  final String semanticLabel;
+  final Widget? leading;
+  final bool selected;
+  final VoidCallback onTap;
+
+  const _HomeCategoryChip({
+    required this.label,
+    required this.semanticLabel,
+    required this.onTap,
+    this.leading,
+    this.selected = false,
+  });
+
+  @override
+  Widget build(BuildContext context) {
+    return SoftPressable(
+      onTap: onTap,
+      selected: selected,
+      semanticLabel: semanticLabel,
+      builder: (context, s) {
+        final content = Row(
+          mainAxisSize: MainAxisSize.min,
+          children: [
+            if (leading != null) ...[
+              leading!,
+              const SizedBox(width: GoYoSpace.sm),
+            ],
+            Text(
+              label,
+              maxLines: 1,
+              style: GoYoType.subtle.copyWith(
+                color: GoYo.ink,
+                fontWeight: selected ? FontWeight.w600 : FontWeight.w500,
+              ),
+            ),
+          ],
+        );
+        final padding = EdgeInsets.fromLTRB(
+            leading != null ? GoYoSpace.md : GoYoSpace.lg,
+            GoYoSpace.xs,
+            GoYoSpace.lg,
+            GoYoSpace.xs);
+        return ConstrainedBox(
+          constraints: const BoxConstraints(minHeight: SoftChip.height),
+          child: selected
+              ? SoftSurface(
+                  depth: GoYoDepth.floating,
+                  color: Color.alphaBlend(
+                      GoYo.verdigris.withValues(alpha: 0.24),
+                      GoYo.floatSurface),
+                  radius: GoYoRadius.pill,
+                  pressed: s.pressed,
+                  ring: s.focused ? GoYo.accent : null,
+                  ringWidth: 2,
+                  padding: padding,
+                  child: content,
+                )
+              : SoftMapPill(
+                  pressedIn: false,
+                  pressed: s.pressed,
+                  focused: s.focused,
+                  padding: padding,
+                  child: content,
+                ),
+        );
+      },
+    );
+  }
+}
+
+class _HighlightsCarousel extends StatelessWidget {
   final List<dynamic> highlights;
   final String Function(String?, {String fallbackSeed}) resolveImage;
 
@@ -1310,23 +1423,11 @@ class _HighlightsCarousel extends StatefulWidget {
     this.onTap,
   });
 
-  @override
-  State<_HighlightsCarousel> createState() => _HighlightsCarouselState();
-}
-
-class _HighlightsCarouselState extends State<_HighlightsCarousel> {
-  int _current = 0;
-  final _controller = CarouselSliderController();
-
   static const double _viewport = 0.64;
 
   @override
   Widget build(BuildContext context) {
-    // Landscape cards, as in the reference: the centre card's height follows
-    // its width rather than a fixed number that turned them near-square.
-    final height = (MediaQuery.sizeOf(context).width * _viewport / 1.5)
-        .clamp(150.0, 280.0);
-    if (widget.highlights.isEmpty) {
+    if (highlights.isEmpty) {
       return const Padding(
         padding: EdgeInsets.symmetric(horizontal: GoYoSpace.xl),
         child: SoftNotice.info(
@@ -1336,91 +1437,38 @@ class _HighlightsCarouselState extends State<_HighlightsCarousel> {
       );
     }
 
-    final many = widget.highlights.length > 1;
-    return Column(
-      children: [
-        SizedBox(
-          // Room above and below for the centre card's shadow.
-          height: height + GoYoSpace.md * 2,
-          child: Stack(
-            clipBehavior: Clip.none,
-            alignment: Alignment.center,
-            children: [
-              CarouselSlider(
-                carouselController: _controller,
-                options: CarouselOptions(
-                  height: height,
-                  autoPlay: many && !GoYoMotion.calm(context),
-                  autoPlayInterval: const Duration(seconds: 5),
-                  // The centre card full size, its neighbours smaller and
-                  // peeking in at either side.
-                  enlargeCenterPage: true,
-                  enlargeFactor: 0.22,
-                  viewportFraction: _viewport,
-                  // The PageView clips hard by default, which cut each
-                  // slide's shadow off at its edge.
-                  clipBehavior: Clip.none,
-                  onPageChanged: (index, _) => setState(() => _current = index),
-                ),
-                items: [
-                  for (final hl in widget.highlights)
-                    _HighlightCard(
-                      highlight: Map<String, dynamic>.from(hl as Map),
-                      imageUrl: widget.resolveImage(hl['image_url'],
-                          fallbackSeed: 'highlight'),
-                      onTap: () => widget.onTap
-                          ?.call(Map<String, dynamic>.from(hl)),
-                    ),
-                ],
-              ),
-              if (many) ...[
-                Positioned(
-                  left: GoYoSpace.md,
-                  child: SoftIconButton(
-                    icon: Icons.chevron_left_rounded,
-                    tooltip: 'Previous highlight',
-                    floating: true,
-                    circle: true,
-                    size: 40,
-                    onPressed: () => _controller.previousPage(),
-                  ),
-                ),
-                Positioned(
-                  right: GoYoSpace.md,
-                  child: SoftIconButton(
-                    icon: Icons.chevron_right_rounded,
-                    tooltip: 'Next highlight',
-                    floating: true,
-                    circle: true,
-                    size: 40,
-                    onPressed: () => _controller.nextPage(),
-                  ),
-                ),
-              ],
-            ],
-          ),
+    // Landscape cards, as in the reference: the centre card's height follows
+    // its width rather than a fixed number that turned them near-square.
+    final height = (MediaQuery.sizeOf(context).width * _viewport / 1.5)
+        .clamp(150.0, 280.0);
+    final many = highlights.length > 1;
+    return SizedBox(
+      // Room above and below for the centre card's shadow.
+      height: height + GoYoSpace.md * 2,
+      child: CarouselSlider(
+        options: CarouselOptions(
+          height: height,
+          autoPlay: many && !GoYoMotion.calm(context),
+          autoPlayInterval: const Duration(seconds: 5),
+          // The centre card full size, its neighbours smaller and peeking in
+          // at either side.
+          enlargeCenterPage: true,
+          enlargeFactor: 0.22,
+          viewportFraction: _viewport,
+          // The PageView clips hard by default, which cut each slide's
+          // shadow off at its edge.
+          clipBehavior: Clip.none,
         ),
-        if (many)
-          Row(
-            mainAxisAlignment: MainAxisAlignment.center,
-            children: [
-              for (var index = 0; index < widget.highlights.length; index++)
-                AnimatedContainer(
-                  duration: GoYoMotion.quick,
-                  margin: const EdgeInsets.symmetric(horizontal: 3),
-                  width: 7,
-                  height: 7,
-                  decoration: BoxDecoration(
-                    shape: BoxShape.circle,
-                    // GoYo.line all but vanished on the soft ground (1.05:1).
-                    color: index == _current
-                        ? GoYo.accent
-                        : GoYo.lineStrong.withValues(alpha: 0.45),
-                  ),
-                ),
-            ],
-          ),
-      ],
+        items: [
+          for (final hl in highlights)
+            _HighlightCard(
+              highlight: Map<String, dynamic>.from(hl as Map),
+              imageUrl:
+                  resolveImage(hl['image_url'], fallbackSeed: 'highlight'),
+              onTap: () => onTap?.call(Map<String, dynamic>.from(hl)),
+            ),
+        ],
+      ),
     );
   }
 }
@@ -1942,24 +1990,6 @@ class _DestinationCard extends StatelessWidget {
 
 // ── Pure helpers (tested in test/home_layout_test.dart) ────────────────────
 
-/// The Home greeting: "Good morning, Joyel" by the hour, with the first name
-/// only (and none when signed out), and a sun by day or a moon by night.
-({String text, String emoji}) homeGreeting(DateTime now, String? name) {
-  final hour = now.hour;
-  final part = hour < 12
-      ? 'Good morning'
-      : hour < 17
-          ? 'Good afternoon'
-          : 'Good evening';
-  final word = (name ?? '').trim().split(RegExp(r'\s+')).first;
-  // Names are sometimes saved in lower case; a greeting should not be.
-  final first =
-      word.isEmpty ? '' : word[0].toUpperCase() + word.substring(1);
-  return (
-    text: first.isEmpty ? part : '$part, $first',
-    emoji: hour < 17 ? '☀️' : '🌙',
-  );
-}
 
 /// What the upcoming-trip card's pill says: whole days until [start], or
 /// that the trip is already under way. Hours never count: a trip starting

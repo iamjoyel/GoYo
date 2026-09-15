@@ -14,34 +14,6 @@ void main() {
   setUpAll(() => GoogleFonts.config.allowRuntimeFetching = false);
   tearDown(() => GoYo.dark = false);
 
-  group('homeGreeting', () {
-    test('follows the time of day', () {
-      expect(homeGreeting(DateTime(2026, 9, 15, 7), 'Joyel').text,
-          'Good morning, Joyel');
-      expect(homeGreeting(DateTime(2026, 9, 15, 13), 'Joyel').text,
-          'Good afternoon, Joyel');
-      expect(homeGreeting(DateTime(2026, 9, 15, 21), 'Joyel').text,
-          'Good evening, Joyel');
-    });
-
-    test('uses the first name only, and none when signed out', () {
-      expect(homeGreeting(DateTime(2026, 9, 15, 7), 'Joyel Sunny').text,
-          'Good morning, Joyel');
-      expect(homeGreeting(DateTime(2026, 9, 15, 7), null).text, 'Good morning');
-      expect(homeGreeting(DateTime(2026, 9, 15, 7), '  ').text, 'Good morning');
-    });
-
-    test('a name saved in lower case still reads as a name', () {
-      expect(homeGreeting(DateTime(2026, 9, 15, 7), 'joyel').text,
-          'Good morning, Joyel');
-    });
-
-    test('a sun by day and a moon by night', () {
-      expect(homeGreeting(DateTime(2026, 9, 15, 7), null).emoji, '☀️');
-      expect(homeGreeting(DateTime(2026, 9, 15, 21), null).emoji, '🌙');
-    });
-  });
-
   group('ExploreFocus.locateMe', () {
     test('asks Explore to show the traveller once, then is spent', () {
       final focus = ExploreFocus.instance;
