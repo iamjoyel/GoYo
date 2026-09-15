@@ -47,6 +47,22 @@ class ExploreFocus extends ChangeNotifier {
   int? pendingPlaceId;
   String? pendingCategory;
 
+  /// Home's locate button: show the traveller on the map. Explore asks for
+  /// location itself, the way its own button does.
+  bool pendingLocate = false;
+
+  void locateMe() {
+    pendingLocate = true;
+    notifyListeners();
+  }
+
+  /// Consume the pending locate request; true if there was one.
+  bool takeLocate() {
+    final pending = pendingLocate;
+    pendingLocate = false;
+    return pending;
+  }
+
   /// Open a specific spot (map + detail sheet) on Explore.
   void openPlace(int placeId) {
     pendingPlaceId = placeId;

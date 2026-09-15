@@ -1,10 +1,81 @@
+import 'package:flutter/material.dart';
+import 'package:flutter/services.dart';
+import 'package:flutter_app/app_theme.dart';
 import 'package:flutter_app/home_page.dart';
 import 'package:flutter_app/models/place_model.dart';
+import 'package:flutter_app/services/app_sync.dart';
+import 'package:flutter_app/widgets/home_map_backdrop.dart';
 import 'package:flutter_test/flutter_test.dart';
+import 'package:google_fonts/google_fonts.dart';
 
 /// The pure pieces behind the reworked Home: what the trip card says, which
 /// photo it shows, and how wide a destination card is on this screen.
 void main() {
+  setUpAll(() => GoogleFonts.config.allowRuntimeFetching = false);
+  tearDown(() => GoYo.dark = false);
+
+  group('homeGreeting', () {
+    test('follows the time of day', () {
+      expect(homeGreeting(DateTime(2026, 9, 15, 7), 'Joyel').text,
+          'Good morning, Joyel');
+      expect(homeGreeting(DateTime(2026, 9, 15, 13), 'Joyel').text,
+          'Good afternoon, Joyel');
+      expect(homeGreeting(DateTime(2026, 9, 15, 21), 'Joyel').text,
+          'Good evening, Joyel');
+    });
+
+    test('uses the first name only, and none when signed out', () {
+      expect(homeGreeting(DateTime(2026, 9, 15, 7), 'Joyel Sunny').text,
+          'Good morning, Joyel');
+      expect(homeGreeting(DateTime(2026, 9, 15, 7), null).text, 'Good morning');
+      expect(homeGreeting(DateTime(2026, 9, 15, 7), '  ').text, 'Good morning');
+    });
+
+    test('a name saved in lower case still reads as a name', () {
+      expect(homeGreeting(DateTime(2026, 9, 15, 7), 'joyel').text,
+          'Good morning, Joyel');
+    });
+
+    test('a sun by day and a moon by night', () {
+      expect(homeGreeting(DateTime(2026, 9, 15, 7), null).emoji, '☀️');
+      expect(homeGreeting(DateTime(2026, 9, 15, 21), null).emoji, '🌙');
+    });
+  });
+
+  group('ExploreFocus.locateMe', () {
+    test('asks Explore to show the traveller once, then is spent', () {
+      final focus = ExploreFocus.instance;
+      focus.locateMe();
+      expect(focus.pendingLocate, isTrue);
+      expect(focus.takeLocate(), isTrue);
+      expect(focus.pendingLocate, isFalse);
+      expect(focus.takeLocate(), isFalse);
+    });
+  });
+
+  for (final dark in [false, true]) {
+    testWidgets('${dark ? 'dark' : 'light'}: the map backdrop paints',
+        (tester) async {
+      GoYo.dark = dark;
+      await tester.pumpWidget(MaterialApp(
+        theme: buildGoYoTheme(
+          dark: dark,
+          systemBars:
+              dark ? SystemUiOverlayStyle.light : SystemUiOverlayStyle.dark,
+        ),
+        home: const Scaffold(
+          body: SizedBox(
+            width: 412,
+            height: 320,
+            child: HomeMapBackdrop(),
+          ),
+        ),
+      ));
+      expect(tester.takeException(), isNull);
+      expect(find.byType(CustomPaint), findsWidgets);
+    });
+  }
+
   group('tripCountdownLabel', () {
     final now = DateTime(2026, 9, 15, 20, 30);
 

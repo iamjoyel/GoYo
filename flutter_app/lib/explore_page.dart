@@ -307,6 +307,13 @@ class _ExplorePageState extends State<ExplorePage>
     if (!mounted) return;
     final focus = ExploreFocus.instance;
 
+    if (focus.takeLocate()) {
+      // After this frame, so the map is laid out before the camera moves.
+      WidgetsBinding.instance.addPostFrameCallback((_) {
+        if (mounted) _goToMyLocation();
+      });
+    }
+
     if (focus.pendingPlaceId != null && _places.isNotEmpty) {
       final id = focus.pendingPlaceId!;
       final match = _places.where((p) => p.id == id).toList();

@@ -11,6 +11,7 @@ import 'services/server_time.dart';
 import 'app_theme.dart';
 import 'widgets/place_image.dart';
 import 'widgets/category_illustration.dart';
+import 'widgets/home_map_backdrop.dart';
 import 'widgets/soft.dart';
 import 'coming_soon_page.dart';
 import 'models/itinerary_state.dart';
@@ -58,6 +59,9 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
   Object? _tripImageFor;
   Timer? _refreshTimer;
 
+  /// The traveller's first name for the greeting; null when signed out.
+  String? _firstName;
+
   // Notification centre: connections, new messages, app updates.
   String? _userEmail;
   List<Map<String, dynamic>> _notifications = [];
@@ -78,6 +82,19 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
     fetchData();
     _startAutoRefresh();
     _fetchNotifications();
+    _loadFirstName();
+  }
+
+  Future<void> _loadFirstName() async {
+    final prefs = await SharedPreferences.getInstance();
+    final name = prefs.getString('first_name');
+    if (mounted) setState(() => _firstName = name);
+  }
+
+  /// Home's locate button: open Explore on the traveller's own position.
+  void _openMyLocation() {
+    ExploreFocus.instance.locateMe();
+    widget.onExploreTap?.call();
   }
 
   Future<void> _fetchNotifications() async {
@@ -444,26 +461,20 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
 
     return Container(
       color: GoYo.ground,
+      // Not top: the header's map runs up behind the status bar.
       child: SafeArea(
+        top: false,
         child: RefreshIndicator(
           color: GoYo.accent,
           onRefresh: fetchData,
           child: SingleChildScrollView(
             physics: const AlwaysScrollableScrollPhysics(),
-            padding: const EdgeInsets.only(top: GoYoSpace.lg, bottom: 110),
+            padding: const EdgeInsets.only(bottom: 110),
             child: Column(
               crossAxisAlignment: CrossAxisAlignment.stretch,
               children: [
-                Padding(
-                  padding: const EdgeInsets.symmetric(horizontal: GoYoSpace.xl),
-                  child: _buildHeader(),
-                ),
+                _buildTop(context),
                 const SizedBox(height: GoYoSpace.xl),
-                Padding(
-                  padding: const EdgeInsets.symmetric(horizontal: GoYoSpace.xl),
-                  child: _buildSearchBar(),
-                ),
-                const SizedBox(height: GoYoSpace.xxl),
                 if (heroImage.isNotEmpty) ...[
                   Padding(
                     padding: const EdgeInsets.symmetric(horizontal: GoYoSpace.xl),
@@ -547,10 +558,96 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
     );
   }
 
+  /// The top of Home, on its soft map: the wordmark and tagline with the
+  /// bell, the greeting, and search with a locate button.
+  Widget _buildTop(BuildContext context) {
+    final greeting = homeGreeting(DateTime.now(), _firstName);
+    return Stack(
+      children: [
+        const Positioned.fill(child: HomeMapBackdrop()),
+        Padding(
+          padding: EdgeInsets.fromLTRB(
+            GoYoSpace.xl,
+            MediaQuery.paddingOf(context).top + GoYoSpace.lg,
+            GoYoSpace.xl,
+            GoYoSpace.lg,
+          ),
+          child: Column(
+            crossAxisAlignment: CrossAxisAlignment.stretch,
+            children: [
+              _buildHeader(),
+              const SizedBox(height: GoYoSpace.xl),
+              Semantics(
+                header: true,
+                child: Row(
+                  children: [
+                    Flexible(
+                      child: Text(
+                        greeting.text,
+                        maxLines: 1,
+                        overflow: TextOverflow.ellipsis,
+                        style: GoYoType.title,
+                      ),
+                    ),
+                    const SizedBox(width: GoYoSpace.sm),
+                    ExcludeSemantics(
+                      child: Text(greeting.emoji, style: GoYoType.title),
+                    ),
+                  ],
+                ),
+              ),
+              const SizedBox(height: GoYoSpace.xs),
+              Text(
+                'New places. New stories. Same you.',
+                style: GoYoType.body.copyWith(color: GoYo.textMuted),
+              ),
+              const SizedBox(height: GoYoSpace.xl),
+              Row(
+                children: [
+                  Expanded(child: _buildSearchBar()),
+                  const SizedBox(width: GoYoSpace.md),
+                  SoftIconButton(
+                    icon: Icons.my_location_rounded,
+                    tooltip: 'Show my location on the map',
+                    floating: true,
+                    circle: true,
+                    size: 52,
+                    onPressed: _openMyLocation,
+                  ),
+                ],
+              ),
+            ],
+          ),
+        ),
+      ],
+    );
+  }
+
   Widget _buildHeader() {
     return Row(
+      crossAxisAlignment: CrossAxisAlignment.start,
       children: [
-        const Spacer(),
+        Expanded(
+          child: Column(
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: [
+              // The wordmark is a transparent mask, tinted to the brand teal.
+              Image.asset(
+                'assets/brand/goyo_wordmark.png',
+                height: 44,
+                color: GoYo.verdigris,
+                colorBlendMode: BlendMode.srcIn,
+                filterQuality: FilterQuality.medium,
+                semanticLabel: 'GoYo',
+              ),
+              const SizedBox(height: GoYoSpace.sm),
+              Text(
+                'Explore  •  Plan  •  Earn  •  Connect',
+                style: GoYoType.subtle.copyWith(fontWeight: FontWeight.w500),
+              ),
+            ],
+          ),
+        ),
         // Notification bell: connections, new messages, app updates.
         Stack(
           clipBehavior: Clip.none,
@@ -564,7 +661,9 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
               tooltip: _notifCount > 0
                   ? 'Notifications, $_notifCount new'
                   : 'Notifications',
+              floating: true,
               circle: true,
+              size: 52,
               active: _notifCount > 0,
               onPressed: _showNotificationsSheet,
             ),
@@ -996,12 +1095,12 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
             const SizedBox(width: GoYoSpace.md),
             Expanded(
               child: Text(
-                'Where do you want to go?',
-                style: GoYoType.body.copyWith(color: GoYo.textMuted),
+                'Search places, cities, or countries…',
+                maxLines: 1,
+                overflow: TextOverflow.ellipsis,
+                style: GoYoType.subtle,
               ),
             ),
-            Icon(Icons.tune_rounded,
-                color: GoYo.ink, size: GoYoIconSize.regular),
           ],
         ),
       ),
@@ -1842,6 +1941,25 @@ class _DestinationCard extends StatelessWidget {
 }
 
 // ── Pure helpers (tested in test/home_layout_test.dart) ────────────────────
+
+/// The Home greeting: "Good morning, Joyel" by the hour, with the first name
+/// only (and none when signed out), and a sun by day or a moon by night.
+({String text, String emoji}) homeGreeting(DateTime now, String? name) {
+  final hour = now.hour;
+  final part = hour < 12
+      ? 'Good morning'
+      : hour < 17
+          ? 'Good afternoon'
+          : 'Good evening';
+  final word = (name ?? '').trim().split(RegExp(r'\s+')).first;
+  // Names are sometimes saved in lower case; a greeting should not be.
+  final first =
+      word.isEmpty ? '' : word[0].toUpperCase() + word.substring(1);
+  return (
+    text: first.isEmpty ? part : '$part, $first',
+    emoji: hour < 17 ? '☀️' : '🌙',
+  );
+}
 
 /// What the upcoming-trip card's pill says: whole days until [start], or
 /// that the trip is already under way. Hours never count: a trip starting
