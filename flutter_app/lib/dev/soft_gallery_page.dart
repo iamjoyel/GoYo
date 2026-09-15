@@ -4,10 +4,6 @@ import '../app_theme.dart';
 import '../widgets/category_illustration.dart';
 import '../widgets/soft.dart';
 
-/// Whether this build carries the design gallery. Off in every Play build;
-/// switch on with `--dart-define=GOYO_GALLERY=true` for a review sideload.
-const bool kSoftGallery = bool.fromEnvironment('GOYO_GALLERY');
-
 /// Every soft-depth component in every state, in one scrolling page, plus
 /// mock-ups of the pieces the Home/Explore pilot does not reach yet.
 ///
@@ -366,10 +362,10 @@ class _SoftGalleryPageState extends State<SoftGalleryPage> {
                     Positioned(
                       left: GoYoSpace.md, top: 76,
                       child: Row(children: [
-                        SoftChip(label: 'Beach', floating: true, selected: true,
+                        SoftChip(label: 'Beach', floating: true, selected: true, pressedIn: true,
                             illustration: const CategoryIllustration(name: 'Beach'), onTap: () {}),
                         const SizedBox(width: GoYoSpace.sm),
-                        SoftChip(label: 'Lake', floating: true,
+                        SoftChip(label: 'Lake', floating: true, pressedIn: true,
                             illustration: const CategoryIllustration(name: 'Lake'), onTap: () {}),
                       ]),
                     ),

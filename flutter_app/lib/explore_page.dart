@@ -2115,9 +2115,11 @@ class _ExplorePageState extends State<ExplorePage>
           return SoftChip(
             label: isAll ? 'All' : cat!.name,
             semanticLabel: isAll ? 'All categories' : 'Filter: ${cat!.name}',
-            // Over the map: the floating surface, since a recess cannot be
-            // seen against tiles. Selected drops the shadow and shows the ring.
+            // Over the map on the floating surface. The selected category is
+            // pressed into it — a soft recess shaded lower right and lit upper
+            // left — while the others stay raised.
             floating: true,
+            pressedIn: true,
             selected: selected,
             illustration: !hasArt
                 ? null

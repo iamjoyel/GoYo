@@ -279,6 +279,56 @@ void main() {
       handle.dispose();
     });
 
+    testWidgets('a pressed-in chip sinks into the surface, with no ring',
+        (tester) async {
+      final handle = tester.ensureSemantics();
+      Widget chip({required bool selected}) => SoftChip(
+            label: 'Beach',
+            floating: true,
+            pressedIn: true,
+            selected: selected,
+            onTap: () {},
+          );
+
+      await tester.pumpWidget(host(chip(selected: false)));
+      await tester.pumpAndSettle();
+      final restingSize = tester.getSize(find.byType(SoftChip));
+      expect(tester.widget<SoftSurface>(find.byType(SoftSurface)).selected,
+          isFalse);
+
+      await tester.pumpWidget(host(chip(selected: true)));
+      await tester.pumpAndSettle();
+
+      // Still a selected button to a screen reader, and still accent-labelled,
+      // so the state never rests on depth alone.
+      expect(
+        tester.getSemantics(find.bySemanticsLabel('Beach')),
+        isSemantics(isButton: true, hasSelectedState: true, isSelected: true),
+      );
+      expect(tester.widget<Text>(find.text('Beach')).style?.color, GoYo.accent);
+
+      final surface = tester.widget<SoftSurface>(find.byType(SoftSurface));
+      expect(surface.selected, isTrue);
+      expect(surface.recess, SoftRecess.pressed,
+          reason: 'shade on the lower right, light on the upper left');
+      expect(surface.lite, isFalse,
+          reason: 'a soft blurred recess, not the 1px edge');
+
+      // No border: neither the accent ring nor the floating hairline.
+      final borders = tester
+          .widgetList<DecoratedBox>(find.descendant(
+              of: find.byType(SoftSurface), matching: find.byType(DecoratedBox)))
+          .map((b) => b.decoration)
+          .whereType<BoxDecoration>()
+          .map((d) => d.border)
+          .whereType<Border>();
+      expect(borders.every((b) => b.top.color.a == 0), isTrue);
+
+      // Pressed in, not resized: same shape and dimensions as its neighbours.
+      expect(tester.getSize(find.byType(SoftChip)), restingSize);
+      handle.dispose();
+    });
+
     testWidgets('combined states render', (tester) async {
       await tester.pumpWidget(host(const Column(
         mainAxisSize: MainAxisSize.min,

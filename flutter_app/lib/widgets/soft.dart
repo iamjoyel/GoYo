@@ -13,8 +13,8 @@ import '../app_theme.dart';
 // four rules that are easy to break one call site at a time:
 //
 // 1. Depth builds hierarchy; it is never the only signal. A selected chip
-//    also carries an accent ring, an accent label and `Semantics.selected`; a
-//    field carries a real edge. Neumorphic shadows sit far below the 3:1 a
+//    also carries an accent label and `Semantics.selected`, plus an accent
+//    ring unless it is pressed in; a field carries a real edge. Neumorphic shadows sit far below the 3:1 a
 //    boundary needs, so they cannot be what tells a traveller a state exists.
 // 2. The main action is FILLED. A same-colour bump is a secondary action.
 // 3. Colours are read at build and paint time, never tweened or cached in
@@ -30,8 +30,20 @@ import '../app_theme.dart';
 
 // ── Painting ───────────────────────────────────────────────────────────────
 
-/// Paints an inner shadow inside [rrect]: shade on the top-left inner edge,
-/// light on the bottom-right, as if the surface were pressed into the page.
+/// Which inner edges of a recess fall in shade.
+enum SoftRecess {
+  /// Shade on the top-left inner edge, light on the bottom-right: a well cut
+  /// into the page and lit from the top left. Fields, tracks, a segment.
+  well,
+
+  /// Shade on the bottom-right inner edge, light on the top-left: a button
+  /// pushed down into the surface around it, its centre sitting just below
+  /// the rim. The selected category on the Explore map.
+  pressed,
+}
+
+/// Paints an inner shadow inside [rrect], as if the surface were pressed into
+/// the page. [recess] picks which inner edges take the shade.
 ///
 /// Flutter's `BoxShadow` has no inset, so this draws the shape's inverse — a
 /// large rect with the rounded rect punched out, offset — blurred and clipped
@@ -41,9 +53,13 @@ import '../app_theme.dart';
 /// Blurred paths are a general Gaussian blur, far dearer than a `BoxShadow`,
 /// so this is for fields, tracks and selected controls, not for every small
 /// pill in a scrolling list — those use [_InsetEdgePainter].
-void _paintInset(Canvas canvas, RRect rrect, double t) {
+void _paintInset(Canvas canvas, RRect rrect, double t,
+    [SoftRecess recess = SoftRecess.well]) {
   if (t <= 0) return;
-  final offset = GoYo.depthOffset * 0.75 * t;
+  // The shade's hole is shifted down-right to leave shade on the top-left
+  // edges of a well; a pressed button shifts it the other way.
+  final sign = recess == SoftRecess.well ? 1.0 : -1.0;
+  final offset = GoYo.depthOffset * 0.75 * t * sign;
   final blur = GoYo.depthBlur * 0.6;
   final sigma = Shadow.convertRadiusToSigma(blur);
   final reach = sigma * 3 + offset + 1;
@@ -75,10 +91,12 @@ class _InsetPainter extends CustomPainter {
     required this.radius,
     required this.shade,
     required this.light,
+    this.recess = SoftRecess.well,
   });
 
   final double t;
   final double radius;
+  final SoftRecess recess;
   // Colours are fields only so shouldRepaint can see a theme flip; they are
   // read from GoYo at paint time either way.
   final Color shade;
@@ -90,13 +108,14 @@ class _InsetPainter extends CustomPainter {
       Offset.zero & size,
       Radius.circular(radius.clamp(0, size.shortestSide / 2)),
     );
-    _paintInset(canvas, rrect, t);
+    _paintInset(canvas, rrect, t, recess);
   }
 
   @override
   bool shouldRepaint(_InsetPainter old) =>
       old.t != t ||
       old.radius != radius ||
+      old.recess != recess ||
       old.shade != shade ||
       old.light != light;
 }
@@ -187,6 +206,7 @@ class SoftSurface extends StatelessWidget {
     this.ring,
     this.ringWidth = 1.5,
     this.lite = false,
+    this.recess = SoftRecess.well,
     this.clipChild = false,
     this.duration,
     this.child,
@@ -215,6 +235,11 @@ class SoftSurface extends StatelessWidget {
   /// For an inset surface: the cheap 1px edge instead of a blurred recess.
   /// Use it below 48px and in anything that repeats down a list.
   final bool lite;
+
+  /// Which inner edges take the shade once the surface sinks in. A
+  /// [SoftRecess.pressed] surface also sinks its fill toward
+  /// [GoYo.surfaceInset] when floating, where a well keeps the floating face.
+  final SoftRecess recess;
   final bool clipChild;
   final Duration? duration;
   final Widget? child;
@@ -252,6 +277,10 @@ class SoftSurface extends StatelessWidget {
         final Color fill;
         if (color != null) {
           fill = color!;
+        } else if (floating && recess == SoftRecess.pressed && insetT > 0) {
+          // Pushed into the map: the face darkens a step as it goes down,
+          // in time with the shading, rather than jumping when it lands.
+          fill = Color.lerp(GoYo.floatSurface, GoYo.surfaceInset, insetT * 0.8)!;
         } else if (floating) {
           fill = GoYo.floatSurface;
         } else if (insetT > 0) {
@@ -320,6 +349,7 @@ class SoftSurface extends StatelessWidget {
                             radius: radius,
                             shade: GoYo.depthShade,
                             light: GoYo.depthLight,
+                            recess: recess,
                           ),
                     child: content,
                   ),
@@ -805,12 +835,20 @@ class SoftChip extends StatelessWidget {
     this.illustration,
     this.icon,
     this.semanticLabel,
+    this.pressedIn = false,
   });
 
   final String label;
   final VoidCallback? onTap;
   final bool selected;
   final bool floating;
+
+  /// Selected reads as a button physically pushed into the surface: a soft,
+  /// shallow blurred recess — shade on the lower right, light on the upper
+  /// left — with no ring and no hairline. Unselected chips stay raised. The
+  /// accent label and `Semantics.selected` still carry the state, so it never
+  /// rests on depth alone.
+  final bool pressedIn;
 
   /// A category illustration, drawn at its own colours.
   final Widget? illustration;
@@ -835,6 +873,7 @@ class SoftChip extends StatelessWidget {
             : selected
                 ? GoYo.accent
                 : GoYo.ink;
+        final sunk = pressedIn && selected;
         return ConstrainedBox(
           constraints: const BoxConstraints(minHeight: height),
           child: SoftSurface(
@@ -844,8 +883,15 @@ class SoftChip extends StatelessWidget {
             selected: selected,
             enabled: s.enabled,
             // Recessed chips repeat along a scrolling row: the cheap edge.
-            lite: true,
-            ring: s.focused ? GoYo.accent : null,
+            // Only one chip in a row is ever selected, so a pressed-in chip
+            // can afford the real blurred recess.
+            lite: !sunk,
+            recess: sunk ? SoftRecess.pressed : SoftRecess.well,
+            // A transparent ring suppresses both the selected ring and the
+            // floating hairline; keyboard focus still draws its ring.
+            ring: s.focused
+                ? GoYo.accent
+                : (sunk ? Colors.transparent : null),
             ringWidth: s.focused ? 2 : 1.5,
             padding: EdgeInsets.fromLTRB(
               illustration != null || icon != null ? GoYoSpace.sm : GoYoSpace.lg,
