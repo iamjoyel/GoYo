@@ -344,15 +344,19 @@ void main() {
       for (final dark in [false, true]) {
         GoYo.dark = dark;
         final mode = dark ? 'dark' : 'light';
-        // Semi-opaque in both states, so the map stays visible; the pressed
-        // face a step darker than its neighbours.
-        for (final face in [GoYo.mapChipSurface, GoYo.mapChipSurfacePressed]) {
-          expect(face.a, lessThan(1), reason: mode);
-          expect(face.a, greaterThanOrEqualTo(0.7), reason: mode);
-        }
-        expect(GoYo.mapChipSurfacePressed.computeLuminance(),
+        // The resting face stays semi-opaque so the map shows through.
+        expect(GoYo.mapChipSurface.a, lessThan(1), reason: mode);
+        expect(GoYo.mapChipSurface.a, greaterThanOrEqualTo(0.7), reason: mode);
+
+        // Pressed: a rim round a well. The well is the darker of the two and
+        // darker than a resting face, so the button reads as gone in.
+        expect(GoYo.mapChipWell.computeLuminance(),
+            lessThan(GoYo.mapChipSurfacePressed.computeLuminance()),
+            reason: '$mode: the well sits below its rim');
+        expect(GoYo.mapChipWell.computeLuminance(),
             lessThan(GoYo.mapChipSurface.computeLuminance()),
-            reason: mode);
+            reason: '$mode: the pressed face is darker than a resting one');
+        expect(GoYo.mapChipRimWidth, inInclusiveRange(2, 4), reason: mode);
 
         // Floating: a shade thrown to the lower right, a highlight to the
         // upper left.
@@ -374,25 +378,24 @@ void main() {
               reason: mode);
         }
 
-        // The recess, read as CSS inset: a positive offset leaves its colour
-        // along the upper-left inner edge, a negative one along the lower
-        // right.
+        // The well, read as CSS inset: the rim above casts a shade along its
+        // top edge (a downward offset), and its bottom edge catches light.
         final inner = GoYo.mapChipInnerShadows;
         expect(inner, hasLength(2));
-        expect(inner[0].color.computeLuminance(), greaterThan(0.9), reason: mode);
-        expect(inner[0].offset.dx > 0 && inner[0].offset.dy > 0, isTrue,
-            reason: '$mode: lighter on the upper left');
-        expect(inner[1].color.computeLuminance(), lessThan(0.05), reason: mode);
-        expect(inner[1].offset.dx < 0 && inner[1].offset.dy < 0, isTrue,
-            reason: '$mode: darker on the lower right');
+        expect(inner[0].color.computeLuminance(), lessThan(0.05), reason: mode);
+        expect(inner[0].offset.dy, greaterThan(0),
+            reason: '$mode: shaded along the top of the well');
+        expect(inner[1].color.computeLuminance(), greaterThan(0.9), reason: mode);
+        expect(inner[1].offset.dy, lessThan(0),
+            reason: '$mode: lit along the bottom of the well');
       }
       GoYo.dark = false;
     });
 
-    testWidgets('a pressed map chip is lit upper-left and shaded lower-right',
+    testWidgets('a pressed map chip is a raised rim round a well shaded at the top',
         (tester) async {
-      // The direction of this shading has been flipped twice by hand, so it is
-      // measured here in pixels rather than trusted to the token values.
+      // Measured in pixels rather than trusted to the token values: the look
+      // of this button has been reworked several times by hand.
       const pad = 24, w = 160, h = 40;
       final key = GlobalKey();
       await tester.pumpWidget(host(RepaintBoundary(
@@ -422,17 +425,18 @@ void main() {
             0.0722 * bytes.getUint8(i + 2);
       }
 
-      final centre = lum(w ~/ 2, h ~/ 2);
-      // Just inside each end of the pill, halfway down, and just inside its
-      // top and bottom edges near either end.
-      expect(lum(3, h ~/ 2), greaterThan(centre + 2),
-          reason: 'the left end should be lit');
-      expect(lum(w - 4, h ~/ 2), lessThan(centre - 2),
-          reason: 'the right end should be shaded');
-      expect(lum(w ~/ 3, 2), greaterThan(centre + 2),
-          reason: 'the top edge should be lit');
-      expect(lum(2 * w ~/ 3, h - 3), lessThan(centre - 2),
-          reason: 'the bottom edge should be shaded');
+      final rim = GoYo.mapChipRimWidth.round();
+      final x = w ~/ 2;
+      final rimTop = lum(x, rim - 1);
+      final wellTop = lum(x, rim + 1);
+      final wellCentre = lum(x, h ~/ 2);
+      final wellBottom = lum(x, h - rim - 2);
+      expect(rimTop, greaterThan(wellTop + 3),
+          reason: 'the rim should stand out from the well as a border');
+      expect(wellTop, lessThan(wellCentre - 2),
+          reason: 'the rim should cast a shade along the top of the well');
+      expect(wellBottom, greaterThan(wellTop + 2),
+          reason: 'the bottom of the well should be lighter than its top');
     });
 
     testWidgets('combined states render', (tester) async {

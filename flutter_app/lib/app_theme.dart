@@ -339,13 +339,13 @@ class GoYo {
   // ── Map chips ────────────────────────────────────────────────────────────
   //
   // The category row on Explore floats over live map tiles and follows its
-  // own reference rather than the page recess. One light, from the upper
-  // left: a resting pill is a semi-opaque face with a soft shade thrown to
-  // its lower right and a highlight glowing at its upper left; the selected
-  // pill is pressed down into its own surface, its face a step greyer, its
-  // outside reduced to a soft halo, and two inner shadows — light along the
-  // upper-left inner edge, dark along the lower right. Blur values are CSS
-  // blur radii (sigma = blur / 2), and inner shadows read as CSS `inset`.
+  // own reference rather than the page recess. A resting pill is a
+  // semi-opaque face with a soft shade thrown to its lower right and a
+  // highlight glowing at its upper left. The selected pill has gone in: a
+  // raised rim is left standing round its edge, with a fine border, and
+  // inside it the face sits sunk in a greyer well, shaded along its top where
+  // the rim overhangs it. Blur values are CSS blur radii (sigma = blur / 2),
+  // and inner shadows read as CSS `inset`.
 
   /// A resting map chip's face: light and semi-opaque, so the map still
   /// shows through. Dark keeps more body, because its light label sits over
@@ -355,11 +355,26 @@ class GoYo {
       ? const Color(0xFF1B232B).withValues(alpha: 0.88)
       : Colors.white.withValues(alpha: 0.92);
 
-  /// A pressed map chip's face: the same surface a step greyer and cooler,
-  /// the way the reference's selected pill reads beside its neighbours.
+  /// A pressed map chip's rim: the raised border left standing round the
+  /// button once its face has gone in. Lighter than the well it holds.
   static Color get mapChipSurfacePressed => dark
-      ? const Color(0xFF12181E).withValues(alpha: 0.92)
-      : const Color(0xFFE9ECEF).withValues(alpha: 0.9);
+      ? const Color(0xFF242D35).withValues(alpha: 0.95)
+      : const Color(0xFFF5F5F6).withValues(alpha: 0.97);
+
+  /// A pressed map chip's well: the face, sunk below its rim and a step
+  /// greyer. The label sits here, and clears 4.5:1 over every standard tile.
+  static Color get mapChipWell => dark
+      ? const Color(0xFF10151A).withValues(alpha: 0.96)
+      : const Color(0xFFE5E6E8).withValues(alpha: 0.97);
+
+  /// How wide the rim stands round a pressed chip's well, in dp.
+  static const double mapChipRimWidth = 3;
+
+  /// The fine line round a pressed chip's rim, so the border holds its shape
+  /// against a pale tile.
+  static Color get mapChipRimEdge => dark
+      ? Colors.white.withValues(alpha: 0.08)
+      : Colors.black.withValues(alpha: 0.07);
 
   /// A resting map chip's outer shadows: the shade it throws to the lower
   /// right, and the highlight at its upper left. Painted outside the pill
@@ -377,35 +392,35 @@ class GoYo {
         ),
       ];
 
-  /// The same two once the chip is pressed in: the shade almost gone, the
-  /// highlight softened into an even halo round the pill.
+  /// The same two once the chip is pressed in: a small soft shadow all round
+  /// the rim, and the highlight reduced to a faint even halo.
   static List<BoxShadow> get mapChipShadowPressed => [
         BoxShadow(
-          color: Colors.black.withValues(alpha: dark ? 0.15 : 0.04),
-          offset: const Offset(1, 1),
-          blurRadius: 3,
-        ),
-        BoxShadow(
-          color: Colors.white.withValues(alpha: dark ? 0.05 : 0.7),
-          offset: Offset.zero,
-          blurRadius: dark ? 5 : 6,
-        ),
-      ];
-
-  /// A pressed map chip's two inner shadows, read as CSS `inset`: a light
-  /// along the upper-left inner edge (`inset 3px 3px 6px`) and a shade along
-  /// the lower right (`inset -3px -3px 7px`), so its centre sits just below
-  /// its rim.
-  static List<BoxShadow> get mapChipInnerShadows => [
-        BoxShadow(
-          color: Colors.white.withValues(alpha: dark ? 0.07 : 0.85),
-          offset: const Offset(3, 3),
+          color: Colors.black.withValues(alpha: dark ? 0.35 : 0.1),
+          offset: const Offset(0, 2),
           blurRadius: 6,
         ),
         BoxShadow(
-          color: Colors.black.withValues(alpha: dark ? 0.5 : 0.12),
-          offset: const Offset(-3, -3),
-          blurRadius: 7,
+          color: Colors.white.withValues(alpha: dark ? 0.04 : 0.5),
+          offset: Offset.zero,
+          blurRadius: 4,
+        ),
+      ];
+
+  /// A pressed chip's well shading, read as CSS `inset`: the rim above casts
+  /// a deep soft shade along the top of the well and down its ends
+  /// (`inset 0 4px 10px`), and the bottom of the well catches a little light
+  /// (`inset 0 -2px 5px`).
+  static List<BoxShadow> get mapChipInnerShadows => [
+        BoxShadow(
+          color: Colors.black.withValues(alpha: dark ? 0.65 : 0.22),
+          offset: const Offset(0, 4),
+          blurRadius: 10,
+        ),
+        BoxShadow(
+          color: Colors.white.withValues(alpha: dark ? 0.07 : 0.8),
+          offset: const Offset(0, -2),
+          blurRadius: 5,
         ),
       ];
 

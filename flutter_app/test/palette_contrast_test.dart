@@ -221,7 +221,8 @@ void main() {
       GoYo.dark = dark;
       final faces = {
         'resting': GoYo.mapChipSurface,
-        'pressed': GoYo.mapChipSurfacePressed,
+        // A pressed chip's label sits in its well.
+        'pressed': GoYo.mapChipWell,
       };
       faces.forEach((state, face) {
         tiles.forEach((name, tile) {

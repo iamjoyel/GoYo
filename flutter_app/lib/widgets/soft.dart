@@ -906,12 +906,14 @@ class SoftChip extends StatelessWidget {
 ///
 /// At rest: a semi-opaque face ([GoYo.mapChipSurface]) with a soft shade
 /// thrown to its lower right and a highlight at its upper left, both kept
-/// outside the pill. [pressedIn]: the face a step greyer
-/// ([GoYo.mapChipSurfacePressed]), its outside softened to a halo
-/// ([GoYo.mapChipShadowPressed]), and two inner shadows
-/// ([GoYo.mapChipInnerShadows]) — lighter on the upper left, darker on the
-/// lower right — so it reads as pushed into its own surface. Shape and size
-/// never change; only the painting does, so the row does not shift.
+/// outside the pill. [pressedIn]: the button has gone in. A raised rim
+/// ([GoYo.mapChipSurfacePressed], [GoYo.mapChipRimWidth] wide, with a fine
+/// [GoYo.mapChipRimEdge] border) stands round a sunken well
+/// ([GoYo.mapChipWell]) that the rim shades along its top
+/// ([GoYo.mapChipInnerShadows]); outside, only a small soft shadow is left
+/// ([GoYo.mapChipShadowPressed]). The rim grows in as the button goes down.
+/// Shape and size never change; only the painting does, so the row does not
+/// shift.
 class SoftMapPill extends StatelessWidget {
   const SoftMapPill({
     super.key,
@@ -950,6 +952,8 @@ class SoftMapPill extends StatelessWidget {
           painter: _MapPillPainter(
             t: t,
             face: enabled ? face : face.withValues(alpha: face.a * 0.6),
+            well: GoYo.mapChipWell,
+            rimEdge: GoYo.mapChipRimEdge,
             outer: BoxShadow.lerpList(
                 GoYo.mapChipShadow, GoYo.mapChipShadowPressed, t)!,
             inner: GoYo.mapChipInnerShadows,
@@ -970,11 +974,14 @@ class SoftMapPill extends StatelessWidget {
 }
 
 /// Paints [SoftMapPill]: outer shadows clipped to the outside of the pill,
-/// the face, then the inner shadows clipped to the inside, faded in by [t].
+/// the face (the rim, once pressed), then — faded in by [t] — the border, the
+/// sunken well and the well's shading clipped inside it.
 class _MapPillPainter extends CustomPainter {
   _MapPillPainter({
     required this.t,
     required this.face,
+    required this.well,
+    required this.rimEdge,
     required this.outer,
     required this.inner,
   });
@@ -982,6 +989,8 @@ class _MapPillPainter extends CustomPainter {
   /// 0 at rest, 1 pressed in.
   final double t;
   final Color face;
+  final Color well;
+  final Color rimEdge;
   final List<BoxShadow> outer;
   final List<BoxShadow> inner;
 
@@ -1020,16 +1029,30 @@ class _MapPillPainter extends CustomPainter {
     canvas.drawRRect(rrect, Paint()..color = face);
 
     if (t <= 0) return;
-    // CSS `inset`: the shape's inverse, moved by the offset, blurred and kept
-    // inside. A downward offset leaves colour along the top edge.
+
+    // The border: a fine line round the rim's outer edge.
+    canvas.drawRRect(
+      rrect.deflate(0.5),
+      Paint()
+        ..style = PaintingStyle.stroke
+        ..strokeWidth = 1
+        ..color = rimEdge.withValues(alpha: rimEdge.a * t),
+    );
+
+    // The well: the face gone in, the rim growing round it as it sinks.
+    final wellRect = rrect.deflate(GoYo.mapChipRimWidth * t);
+    canvas.drawRRect(wellRect, Paint()..color = Color.lerp(face, well, t)!);
+
+    // CSS `inset`: the well's inverse, moved by the offset, blurred and kept
+    // inside it. A downward offset leaves colour along the top edge.
     canvas.save();
-    canvas.clipRRect(rrect);
+    canvas.clipRRect(wellRect);
     for (final s in inner) {
       canvas.drawPath(
         Path()
           ..fillType = PathFillType.evenOdd
           ..addRect(bounds)
-          ..addRRect(rrect.shift(s.offset)),
+          ..addRRect(wellRect.shift(s.offset)),
         Paint()
           ..color = s.color.withValues(alpha: s.color.a * t)
           ..maskFilter = MaskFilter.blur(BlurStyle.normal, _sigma(s.blurRadius)),
@@ -1042,6 +1065,8 @@ class _MapPillPainter extends CustomPainter {
   bool shouldRepaint(_MapPillPainter old) =>
       old.t != t ||
       old.face != face ||
+      old.well != well ||
+      old.rimEdge != rimEdge ||
       !listEquals(old.outer, outer) ||
       !listEquals(old.inner, inner);
 }

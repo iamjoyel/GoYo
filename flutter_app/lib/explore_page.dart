@@ -2119,7 +2119,7 @@ class _ExplorePageState extends State<ExplorePage>
             label: isAll ? 'All' : cat!.name,
             semanticLabel: isAll ? 'All categories' : 'Filter: ${cat!.name}',
             // Floating pills over the map, drawn to the map-chip reference: the
-            // selected one pressed into its own surface, the rest raised.
+            // selected one gone in behind a raised rim, the rest raised.
             floating: true,
             pressedIn: true,
             selected: selected,
