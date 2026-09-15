@@ -490,7 +490,6 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
                 _sectionHeader(
                   'Highlights',
                   icon: Icons.auto_awesome_rounded,
-                  onSeeAll: widget.onExploreTap,
                 ),
                 _HighlightsCarousel(
                   highlights: highlights,
@@ -1695,7 +1694,6 @@ class _DestinationsRow extends StatelessWidget {
           final dest = destinations[index];
           final placeId = dest['place_id'];
           return _DestinationCard(
-            rank: index + 1,
             width: width,
             height: height,
             title: (dest['title'] ?? '').toString(),
@@ -1712,11 +1710,9 @@ class _DestinationsRow extends StatelessWidget {
   }
 }
 
-/// A ranked destination: the photo edge to edge, its rank in a glass pill,
-/// and its name with a rating (or, for an admin-listed destination, its
-/// price line) along the bottom.
+/// A top destination: the photo edge to edge, and its name with a rating
+/// (or, for an admin-listed destination, its price line) along the bottom.
 class _DestinationCard extends StatelessWidget {
-  final int rank;
   final double width;
   final double height;
   final String title;
@@ -1731,7 +1727,6 @@ class _DestinationCard extends StatelessWidget {
   final VoidCallback? onTap;
 
   const _DestinationCard({
-    required this.rank,
     required this.width,
     required this.height,
     required this.title,
@@ -1759,7 +1754,7 @@ class _DestinationCard extends StatelessWidget {
     return SoftPressable(
       onTap: open,
       semanticLabel: [
-        '$rank. $title',
+        title,
         if (rated) 'rated $detail' else if (detail.isNotEmpty) detail,
       ].join(', '),
       builder: (context, s) => SizedBox(
@@ -1788,11 +1783,6 @@ class _DestinationCard extends StatelessWidget {
                     ),
                   ),
                 ),
-              ),
-              Positioned(
-                top: GoYoSpace.sm,
-                left: GoYoSpace.sm,
-                child: SoftGlassPill(label: '$rank', round: true),
               ),
               Positioned(
                 left: GoYoSpace.sm + 2,

@@ -2192,7 +2192,7 @@ class SoftSectionHeader extends StatelessWidget {
   }
 }
 
-/// A small dark translucent label laid over a photo: a rating, a rank. Dark
+/// A small dark translucent label laid over a photo, such as a rating. Dark
 /// in both themes, because it is read against the picture, not the page.
 class SoftGlassPill extends StatelessWidget {
   const SoftGlassPill({
@@ -2200,7 +2200,6 @@ class SoftGlassPill extends StatelessWidget {
     required this.label,
     this.icon,
     this.iconColor,
-    this.round = false,
   });
 
   final String label;
@@ -2209,8 +2208,6 @@ class SoftGlassPill extends StatelessWidget {
   /// The glyph's colour; brass by default, the colour of a star.
   final Color? iconColor;
 
-  /// A circle sized to its label, for a single figure like a rank number.
-  final bool round;
 
   @override
   Widget build(BuildContext context) {
@@ -2221,19 +2218,13 @@ class SoftGlassPill extends StatelessWidget {
           .copyWith(color: Colors.white, fontWeight: FontWeight.w700),
     );
     return Container(
-      constraints: round
-          ? const BoxConstraints(minWidth: 26, minHeight: 26)
-          : null,
-      padding: round
-          ? const EdgeInsets.all(GoYoSpace.xs)
-          : const EdgeInsets.symmetric(
-              horizontal: GoYoSpace.sm, vertical: GoYoSpace.xs),
+      padding: const EdgeInsets.symmetric(
+          horizontal: GoYoSpace.sm, vertical: GoYoSpace.xs),
       decoration: BoxDecoration(
         color: GoYo.abyss.withValues(alpha: 0.55),
         borderRadius: BorderRadius.circular(GoYoRadius.pill),
         border: Border.all(color: Colors.white.withValues(alpha: 0.18)),
       ),
-      alignment: round ? Alignment.center : null,
       child: icon == null
           ? text
           : Row(
