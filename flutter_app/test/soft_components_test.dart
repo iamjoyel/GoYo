@@ -279,8 +279,7 @@ void main() {
       handle.dispose();
     });
 
-    testWidgets('a pressed-in chip sinks into the surface, with no ring',
-        (tester) async {
+    testWidgets('a map chip presses into the map when selected', (tester) async {
       final handle = tester.ensureSemantics();
       Widget chip({required bool selected}) => SoftChip(
             label: 'Beach',
@@ -293,75 +292,80 @@ void main() {
       await tester.pumpWidget(host(chip(selected: false)));
       await tester.pumpAndSettle();
       final restingSize = tester.getSize(find.byType(SoftChip));
-      expect(tester.widget<SoftSurface>(find.byType(SoftSurface)).selected,
+      expect(tester.widget<SoftMapPill>(find.byType(SoftMapPill)).pressedIn,
           isFalse);
 
       await tester.pumpWidget(host(chip(selected: true)));
       await tester.pumpAndSettle();
 
-      // Still a selected button to a screen reader, and still accent-labelled,
-      // so the state never rests on depth alone.
+      final pill = tester.widget<SoftMapPill>(find.byType(SoftMapPill));
+      expect(pill.pressedIn, isTrue);
+      // The reference keeps every label in ink; the pressed look carries the
+      // choice on screen, and a screen reader is told outright.
+      expect(tester.widget<Text>(find.text('Beach')).style?.color, GoYo.ink);
       expect(
         tester.getSemantics(find.bySemanticsLabel('Beach')),
         isSemantics(isButton: true, hasSelectedState: true, isSelected: true),
       );
-      expect(tester.widget<Text>(find.text('Beach')).style?.color, GoYo.accent);
-
-      final surface = tester.widget<SoftSurface>(find.byType(SoftSurface));
-      expect(surface.selected, isTrue);
-      expect(surface.recess, SoftRecess.pressed,
-          reason: 'shade on the lower right, light on the upper left');
-      expect(surface.lite, isFalse,
-          reason: 'a soft blurred recess, not the 1px edge');
-
-      // No border: neither the accent ring nor the floating hairline.
-      final borders = tester
-          .widgetList<DecoratedBox>(find.descendant(
-              of: find.byType(SoftSurface), matching: find.byType(DecoratedBox)))
-          .map((b) => b.decoration)
-          .whereType<BoxDecoration>()
-          .map((d) => d.border)
-          .whereType<Border>();
-      expect(borders.every((b) => b.top.color.a == 0), isTrue);
-
-      // Pressed in, not resized: same shape and dimensions as its neighbours.
+      // Its own surface, not the page's recess, and no ring or hairline.
+      expect(find.byType(SoftSurface), findsNothing);
+      // Pressed in, not resized.
       expect(tester.getSize(find.byType(SoftChip)), restingSize);
       handle.dispose();
     });
 
     for (final dark in [false, true]) {
-      testWidgets(
-          '${dark ? 'dark' : 'light'}: a pressed-in chip lets the map show '
-          'through, and casts nothing onto it', (tester) async {
+      testWidgets('${dark ? 'dark' : 'light'}: map chips render at rest, '
+          'held and pressed in', (tester) async {
         await tester.pumpWidget(host(
-          SoftChip(
-            label: 'Beach',
-            floating: true,
-            pressedIn: true,
-            selected: true,
-            onTap: () {},
-          ),
+          const Row(mainAxisSize: MainAxisSize.min, children: [
+            SoftMapPill(pressedIn: false, child: SizedBox(width: 80, height: 40)),
+            SoftMapPill(
+                pressedIn: false,
+                pressed: true,
+                child: SizedBox(width: 80, height: 40)),
+            SoftMapPill(pressedIn: true, child: SizedBox(width: 80, height: 40)),
+            SoftMapPill(
+                pressedIn: true,
+                enabled: false,
+                child: SizedBox(width: 80, height: 40)),
+          ]),
           dark: dark,
         ));
         await tester.pumpAndSettle();
-
-        final face = tester
-            .widgetList<DecoratedBox>(find.descendant(
-                of: find.byType(SoftSurface),
-                matching: find.byType(DecoratedBox)))
-            .map((b) => b.decoration)
-            .whereType<BoxDecoration>()
-            .firstWhere((d) => d.color != null);
-        // Semi-opaque: the tiles stay visible under the recess. Not so thin
-        // that the accent label loses its contrast over a busy tile — dark
-        // needs more body, because its face sits over a pale map.
-        expect(face.color!.a, lessThan(0.95));
-        expect(face.color!.a, greaterThanOrEqualTo(dark ? 0.85 : 0.65));
-        // No drop shadow once it is down: a translucent face would show a
-        // shadow painted beneath it as a grey smear on the map.
-        expect(face.boxShadow ?? const [], isEmpty);
+        expect(tester.takeException(), isNull);
       });
     }
+
+    test('the map chip is drawn to the reference values', () {
+      GoYo.dark = false;
+      // Semi-opaque in both states, so the map stays visible; the pressed
+      // face a step greyer than its white neighbours.
+      for (final face in [GoYo.mapChipSurface, GoYo.mapChipSurfacePressed]) {
+        expect(face.a, lessThan(1));
+        expect(face.a, greaterThanOrEqualTo(0.7));
+      }
+      expect(GoYo.mapChipSurfacePressed.computeLuminance(),
+          lessThan(GoYo.mapChipSurface.computeLuminance()));
+      final inner = GoYo.mapChipInnerShadows;
+      expect(inner, hasLength(2));
+      // Inner light, top: inset 0 2px 4px rgba(255,255,255,0.6).
+      expect(inner[0].color, Colors.white.withValues(alpha: 0.6));
+      expect(inner[0].offset, const Offset(0, 2));
+      expect(inner[0].blurRadius, 4);
+      // Inner shadow, bottom: inset 0 -2px 6px rgba(0,0,0,0.15).
+      expect(inner[1].color, Colors.black.withValues(alpha: 0.15));
+      expect(inner[1].offset, const Offset(0, -2));
+      expect(inner[1].blurRadius, 6);
+      // Pressed in, the outer shadow softens: shorter, tighter and fainter.
+      final rest = GoYo.mapChipShadow, down = GoYo.mapChipShadowPressed;
+      expect(down, hasLength(rest.length));
+      for (var i = 0; i < rest.length; i++) {
+        expect(down[i].blurRadius, lessThan(rest[i].blurRadius));
+        expect(down[i].color.a, lessThan(rest[i].color.a));
+        expect(down[i].offset.distance, lessThanOrEqualTo(rest[i].offset.distance));
+      }
+    });
 
     testWidgets('combined states render', (tester) async {
       await tester.pumpWidget(host(const Column(

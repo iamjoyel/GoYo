@@ -1,5 +1,7 @@
 import 'dart:async';
+import 'dart:math' as math;
 
+import 'package:flutter/foundation.dart' show listEquals;
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 
@@ -13,8 +15,9 @@ import '../app_theme.dart';
 // four rules that are easy to break one call site at a time:
 //
 // 1. Depth builds hierarchy; it is never the only signal. A selected chip
-//    also carries an accent label and `Semantics.selected`, plus an accent
-//    ring unless it is pressed in; a field carries a real edge. Neumorphic shadows sit far below the 3:1 a
+//    also carries an accent ring, an accent label and `Semantics.selected`
+//    (the Explore map row follows its own reference: pressed in, ink label,
+//    still `Semantics.selected`); a field carries a real edge. Neumorphic shadows sit far below the 3:1 a
 //    boundary needs, so they cannot be what tells a traveller a state exists.
 // 2. The main action is FILLED. A same-colour bump is a secondary action.
 // 3. Colours are read at build and paint time, never tweened or cached in
@@ -30,20 +33,8 @@ import '../app_theme.dart';
 
 // ── Painting ───────────────────────────────────────────────────────────────
 
-/// Which inner edges of a recess fall in shade.
-enum SoftRecess {
-  /// Shade on the top-left inner edge, light on the bottom-right: a well cut
-  /// into the page and lit from the top left. Fields, tracks, a segment.
-  well,
-
-  /// Shade on the bottom-right inner edge, light on the top-left: a button
-  /// pushed down into the surface around it, its centre sitting just below
-  /// the rim. The selected category on the Explore map.
-  pressed,
-}
-
-/// Paints an inner shadow inside [rrect], as if the surface were pressed into
-/// the page. [recess] picks which inner edges take the shade.
+/// Paints an inner shadow inside [rrect]: shade on the top-left inner edge,
+/// light on the bottom-right, as if the surface were pressed into the page.
 ///
 /// Flutter's `BoxShadow` has no inset, so this draws the shape's inverse — a
 /// large rect with the rounded rect punched out, offset — blurred and clipped
@@ -53,40 +44,24 @@ enum SoftRecess {
 /// Blurred paths are a general Gaussian blur, far dearer than a `BoxShadow`,
 /// so this is for fields, tracks and selected controls, not for every small
 /// pill in a scrolling list — those use [_InsetEdgePainter].
-void _paintInset(Canvas canvas, RRect rrect, double t,
-    [SoftRecess recess = SoftRecess.well]) {
+void _paintInset(Canvas canvas, RRect rrect, double t) {
   if (t <= 0) return;
-  // Each layer is (colour, where its hole moves, blur radius). Shifting the
-  // punched-out hole down-right leaves colour along the top-left edges.
-  final List<(Color, Offset, double)> layers;
-  if (recess == SoftRecess.well) {
-    final d = GoYo.depthOffset * 0.75 * t;
-    final blur = GoYo.depthBlur * 0.6;
-    layers = [
-      (GoYo.depthShade, Offset(d, d), blur),
-      (GoYo.depthLight, Offset(-d, -d), blur),
-    ];
-  } else {
-    // A button pushed down: shallower, and lit the other way — a faint shade
-    // along the lower right, a light along the upper left, the shade a little
-    // wider than the light (`inset 0 -2px 6px` over `inset 0 2px 4px`).
-    const d = Offset(1.5, 2);
-    layers = [
-      (GoYo.pressedShade, -d * t, 6.0),
-      (GoYo.pressedLight, d * t, 4.0),
-    ];
-    _paintRim(canvas, rrect, t);
-  }
+  final offset = GoYo.depthOffset * 0.75 * t;
+  final blur = GoYo.depthBlur * 0.6;
+  final sigma = Shadow.convertRadiusToSigma(blur);
+  final reach = sigma * 3 + offset + 1;
+  final outer = rrect.outerRect.inflate(reach);
 
   canvas.save();
   canvas.clipRRect(rrect);
-  for (final (colour, shift, blur) in layers) {
-    final sigma = Shadow.convertRadiusToSigma(blur);
-    final outer = rrect.outerRect.inflate(sigma * 3 + shift.distance + 1);
+  for (final (colour, dx) in [
+    (GoYo.depthShade, offset),
+    (GoYo.depthLight, -offset),
+  ]) {
     final path = Path()
       ..fillType = PathFillType.evenOdd
       ..addRect(outer)
-      ..addRRect(rrect.shift(shift));
+      ..addRRect(rrect.shift(Offset(dx, dx)));
     canvas.drawPath(
       path,
       Paint()
@@ -97,37 +72,16 @@ void _paintInset(Canvas canvas, RRect rrect, double t,
   canvas.restore();
 }
 
-/// The soft light lip just outside a pressed button's edge. Clipped to the
-/// outside of the shape, so it never lightens the map showing through the
-/// face — only the few pixels around it.
-void _paintRim(Canvas canvas, RRect rrect, double t) {
-  final sigma = Shadow.convertRadiusToSigma(3);
-  canvas.save();
-  canvas.clipPath(Path()
-    ..fillType = PathFillType.evenOdd
-    ..addRect(rrect.outerRect.inflate(sigma * 3 + 1))
-    ..addRRect(rrect));
-  canvas.drawRRect(
-    rrect,
-    Paint()
-      ..color = GoYo.pressedRim.withValues(alpha: GoYo.pressedRim.a * t)
-      ..maskFilter = MaskFilter.blur(BlurStyle.normal, sigma),
-  );
-  canvas.restore();
-}
-
 class _InsetPainter extends CustomPainter {
   _InsetPainter({
     required this.t,
     required this.radius,
     required this.shade,
     required this.light,
-    this.recess = SoftRecess.well,
   });
 
   final double t;
   final double radius;
-  final SoftRecess recess;
   // Colours are fields only so shouldRepaint can see a theme flip; they are
   // read from GoYo at paint time either way.
   final Color shade;
@@ -139,14 +93,13 @@ class _InsetPainter extends CustomPainter {
       Offset.zero & size,
       Radius.circular(radius.clamp(0, size.shortestSide / 2)),
     );
-    _paintInset(canvas, rrect, t, recess);
+    _paintInset(canvas, rrect, t);
   }
 
   @override
   bool shouldRepaint(_InsetPainter old) =>
       old.t != t ||
       old.radius != radius ||
-      old.recess != recess ||
       old.shade != shade ||
       old.light != light;
 }
@@ -237,7 +190,6 @@ class SoftSurface extends StatelessWidget {
     this.ring,
     this.ringWidth = 1.5,
     this.lite = false,
-    this.recess = SoftRecess.well,
     this.clipChild = false,
     this.duration,
     this.child,
@@ -266,11 +218,6 @@ class SoftSurface extends StatelessWidget {
   /// For an inset surface: the cheap 1px edge instead of a blurred recess.
   /// Use it below 48px and in anything that repeats down a list.
   final bool lite;
-
-  /// Which inner edges take the shade once the surface sinks in. A
-  /// [SoftRecess.pressed] surface also sinks its fill toward
-  /// [GoYo.surfaceInset] when floating, where a well keeps the floating face.
-  final SoftRecess recess;
   final bool clipChild;
   final Duration? duration;
   final Widget? child;
@@ -308,14 +255,6 @@ class SoftSurface extends StatelessWidget {
         final Color fill;
         if (color != null) {
           fill = color!;
-        } else if (floating && recess == SoftRecess.pressed && insetT > 0) {
-          // Pushed into the map: the same floating face, thinning as it goes
-          // down so the tiles show through the recess — never a blur or a
-          // tint over the map itself. A selected surface rests at 0.85 deep.
-          final sink = (insetT / 0.85).clamp(0.0, 1.0);
-          final face = GoYo.floatSurface;
-          fill = face.withValues(
-              alpha: face.a * (1 - (1 - GoYo.pressedFaceOpacity) * sink));
         } else if (floating) {
           fill = GoYo.floatSurface;
         } else if (insetT > 0) {
@@ -384,7 +323,6 @@ class SoftSurface extends StatelessWidget {
                             radius: radius,
                             shade: GoYo.depthShade,
                             light: GoYo.depthLight,
-                            recess: recess,
                           ),
                     child: content,
                   ),
@@ -878,13 +816,10 @@ class SoftChip extends StatelessWidget {
   final bool selected;
   final bool floating;
 
-  /// Selected reads as a button physically pushed into the surface: a soft,
-  /// shallow blurred recess — shade on the lower right, light on the upper
-  /// left, a faint light lip outside — with no ring and no hairline. Floating
-  /// over the map, its face turns semi-opaque so the tiles show through,
-  /// while the map itself is never blurred or darkened. Unselected chips stay
-  /// raised. The accent label and `Semantics.selected` still carry the state,
-  /// so it never rests on depth alone.
+  /// The Explore map row's style, drawn by [SoftMapPill]: semi-opaque pills
+  /// with a soft shadow, and the selected one pressed down into the map. Every
+  /// label stays in ink, as in the reference; `Semantics.selected` still tells
+  /// a screen reader which one is chosen.
   final bool pressedIn;
 
   /// A category illustration, drawn at its own colours.
@@ -907,10 +842,45 @@ class SoftChip extends StatelessWidget {
       builder: (context, s) {
         final fg = !s.enabled
             ? GoYo.textMuted.withValues(alpha: 0.6)
-            : selected
+            : selected && !pressedIn
                 ? GoYo.accent
                 : GoYo.ink;
-        final sunk = pressedIn && selected;
+        final padding = EdgeInsets.fromLTRB(
+          illustration != null || icon != null ? GoYoSpace.sm : GoYoSpace.lg,
+          GoYoSpace.xs,
+          GoYoSpace.lg,
+          GoYoSpace.xs,
+        );
+        final content = Row(
+          mainAxisSize: MainAxisSize.min,
+          children: [
+            if (illustration != null) ...[
+              illustration!,
+              const SizedBox(width: GoYoSpace.sm),
+            ] else if (icon != null) ...[
+              Icon(icon, size: GoYoIconSize.small, color: fg),
+              const SizedBox(width: GoYoSpace.sm),
+            ],
+            Text(
+              label,
+              style: GoYoType.strongSmall.copyWith(color: fg),
+              maxLines: 1,
+            ),
+          ],
+        );
+        if (pressedIn) {
+          return ConstrainedBox(
+            constraints: const BoxConstraints(minHeight: height),
+            child: SoftMapPill(
+              pressedIn: selected,
+              pressed: s.pressed,
+              focused: s.focused,
+              enabled: s.enabled,
+              padding: padding,
+              child: content,
+            ),
+          );
+        }
         return ConstrainedBox(
           constraints: const BoxConstraints(minHeight: height),
           child: SoftSurface(
@@ -920,44 +890,160 @@ class SoftChip extends StatelessWidget {
             selected: selected,
             enabled: s.enabled,
             // Recessed chips repeat along a scrolling row: the cheap edge.
-            // Only one chip in a row is ever selected, so a pressed-in chip
-            // can afford the real blurred recess.
-            lite: !sunk,
-            recess: sunk ? SoftRecess.pressed : SoftRecess.well,
-            // A transparent ring suppresses both the selected ring and the
-            // floating hairline; keyboard focus still draws its ring.
-            ring: s.focused
-                ? GoYo.accent
-                : (sunk ? Colors.transparent : null),
+            lite: true,
+            ring: s.focused ? GoYo.accent : null,
             ringWidth: s.focused ? 2 : 1.5,
-            padding: EdgeInsets.fromLTRB(
-              illustration != null || icon != null ? GoYoSpace.sm : GoYoSpace.lg,
-              GoYoSpace.xs,
-              GoYoSpace.lg,
-              GoYoSpace.xs,
-            ),
-            child: Row(
-              mainAxisSize: MainAxisSize.min,
-              children: [
-                if (illustration != null) ...[
-                  illustration!,
-                  const SizedBox(width: GoYoSpace.sm),
-                ] else if (icon != null) ...[
-                  Icon(icon, size: GoYoIconSize.small, color: fg),
-                  const SizedBox(width: GoYoSpace.sm),
-                ],
-                Text(
-                  label,
-                  style: GoYoType.strongSmall.copyWith(color: fg),
-                  maxLines: 1,
-                ),
-              ],
-            ),
+            padding: padding,
+            child: content,
           ),
         );
       },
     );
   }
+}
+
+/// A category pill over the Explore map, drawn to its reference.
+///
+/// At rest: a semi-opaque face ([GoYo.mapChipSurface]) so the tiles stay
+/// visible, with a soft drop shadow and a light lip kept outside the pill.
+/// [pressedIn]: the face a step greyer ([GoYo.mapChipSurfacePressed]), its
+/// outer shadows softened ([GoYo.mapChipShadowPressed]) and two faint inner
+/// shadows
+/// ([GoYo.mapChipInnerShadows]) — a light along the top, a shade along the
+/// bottom — so it reads as pushed down into the map. Shape and size never
+/// change; only the painting does, so the row does not shift.
+class SoftMapPill extends StatelessWidget {
+  const SoftMapPill({
+    super.key,
+    required this.pressedIn,
+    this.pressed = false,
+    this.focused = false,
+    this.enabled = true,
+    this.padding = EdgeInsets.zero,
+    this.child,
+  });
+
+  /// Selected: all the way down, and it stays there.
+  final bool pressedIn;
+
+  /// A finger is on it: most of the way down, released on lift.
+  final bool pressed;
+
+  /// Keyboard or switch focus: a 2px accent ring, the only border it draws.
+  final bool focused;
+  final bool enabled;
+  final EdgeInsetsGeometry padding;
+  final Widget? child;
+
+  @override
+  Widget build(BuildContext context) {
+    Theme.of(context);
+    final target = pressedIn ? 1.0 : (pressed ? 0.6 : 0.0);
+    return TweenAnimationBuilder<double>(
+      tween: Tween(end: target),
+      duration: pressed && !pressedIn ? GoYoMotion.press : GoYoMotion.quick,
+      curve: GoYoMotion.settleCurve,
+      builder: (context, t, content) {
+        final face =
+            Color.lerp(GoYo.mapChipSurface, GoYo.mapChipSurfacePressed, t)!;
+        return CustomPaint(
+          painter: _MapPillPainter(
+            t: t,
+            face: enabled ? face : face.withValues(alpha: face.a * 0.6),
+            outer: BoxShadow.lerpList(
+                GoYo.mapChipShadow, GoYo.mapChipShadowPressed, t)!,
+            inner: GoYo.mapChipInnerShadows,
+          ),
+          child: content,
+        );
+      },
+      child: DecoratedBox(
+        position: DecorationPosition.foreground,
+        decoration: BoxDecoration(
+          borderRadius: BorderRadius.circular(GoYoRadius.pill),
+          border: focused ? Border.all(color: GoYo.accent, width: 2) : null,
+        ),
+        child: Padding(padding: padding, child: child),
+      ),
+    );
+  }
+}
+
+/// Paints [SoftMapPill]: outer shadows clipped to the outside of the pill,
+/// the face, then the inner shadows clipped to the inside, faded in by [t].
+class _MapPillPainter extends CustomPainter {
+  _MapPillPainter({
+    required this.t,
+    required this.face,
+    required this.outer,
+    required this.inner,
+  });
+
+  /// 0 at rest, 1 pressed in.
+  final double t;
+  final Color face;
+  final List<BoxShadow> outer;
+  final List<BoxShadow> inner;
+
+  // The reference gives CSS blur radii; CSS draws them at sigma = blur / 2.
+  static double _sigma(double blur) => blur / 2;
+
+  @override
+  void paint(Canvas canvas, Size size) {
+    final rrect = RRect.fromRectAndRadius(
+      Offset.zero & size,
+      Radius.circular(math.min(GoYoRadius.pill, size.shortestSide / 2)),
+    );
+    var reach = 0.0;
+    for (final s in [...outer, ...inner]) {
+      reach = math.max(reach, s.blurRadius * 1.5 + s.offset.distance);
+    }
+    final bounds = rrect.outerRect.inflate(reach + 2);
+
+    // Outside only: a translucent face must not show its shadow through it.
+    canvas.save();
+    canvas.clipPath(Path()
+      ..fillType = PathFillType.evenOdd
+      ..addRect(bounds)
+      ..addRRect(rrect));
+    for (final s in outer) {
+      if (s.color.a == 0) continue;
+      canvas.drawRRect(
+        rrect.shift(s.offset),
+        Paint()
+          ..color = s.color
+          ..maskFilter = MaskFilter.blur(BlurStyle.normal, _sigma(s.blurRadius)),
+      );
+    }
+    canvas.restore();
+
+    canvas.drawRRect(rrect, Paint()..color = face);
+
+    if (t <= 0) return;
+    // CSS `inset`: the shape's inverse, moved by the offset, blurred and kept
+    // inside. A downward offset leaves colour along the top edge.
+    canvas.save();
+    canvas.clipRRect(rrect);
+    for (final s in inner) {
+      canvas.drawPath(
+        Path()
+          ..fillType = PathFillType.evenOdd
+          ..addRect(bounds)
+          ..addRRect(rrect.shift(s.offset)),
+        Paint()
+          ..color = s.color.withValues(alpha: s.color.a * t)
+          ..maskFilter = MaskFilter.blur(BlurStyle.normal, _sigma(s.blurRadius)),
+      );
+    }
+    canvas.restore();
+  }
+
+  @override
+  bool shouldRepaint(_MapPillPainter old) =>
+      old.t != t ||
+      old.face != face ||
+      !listEquals(old.outer, outer) ||
+      !listEquals(old.inner, inner);
 }
 
 /// A segmented control: a recessed track with a raised thumb that slides to

@@ -336,33 +336,79 @@ class GoYo {
       ? Colors.white.withValues(alpha: 0.045)
       : Colors.transparent;
 
-  // A button pushed into the map — the selected category on Explore. It has
-  // its own, gentler values: the page recess above is cut into an opaque
-  // ground, but this face is semi-opaque over live tiles, where the page's
-  // warm shade read as a smudge on the water.
+  // ── Map chips ────────────────────────────────────────────────────────────
+  //
+  // The category row on Explore sits over live map tiles and follows its own
+  // reference rather than the page recess: a semi-opaque face so the map
+  // stays visible, a soft shadow kept outside the pill, and — for the
+  // selected category — that shadow softened and two faint inner shadows
+  // pressing it down into the map. Blur values are CSS blur radii
+  // (sigma = blur / 2), because that is how the reference was specified.
 
-  /// How much of the floating face a pressed button keeps, so the map shows
-  /// through it. Dark keeps more because its face sits over a pale map: at
-  /// 0.9 the accent label still clears 4.7:1 over the palest land tile, and
-  /// light's 0.7 clears 4.7:1 over a motorway.
-  static double get pressedFaceOpacity => dark ? 0.9 : 0.7;
+  /// A resting map chip's face: white, semi-opaque, so the map is still
+  /// there behind it. The reference's `rgba(255,255,255,0.7)` was drawn over
+  /// a pale map; over OpenStreetMap's water and labels that let street names
+  /// read straight through the word, so the face keeps more body. Dark keeps
+  /// more still, because its light label sits over a pale map.
+  static Color get mapChipSurface => dark
+      ? const Color(0xFF1B232B).withValues(alpha: 0.9)
+      : Colors.white.withValues(alpha: 0.9);
 
-  /// The inner shade along a pressed button's lower right edges. Neutral and
-  /// faint — `inset 0 -2px 6px rgba(0,0,0,.15)` in light.
-  static Color get pressedShade => dark
-      ? Colors.black.withValues(alpha: 0.45)
-      : Colors.black.withValues(alpha: 0.15);
+  /// A pressed map chip's face: the same semi-opaque surface a step greyer,
+  /// the way the reference's pressed button reads beside its white
+  /// neighbours. Both faces clear 4.5:1 for their label over every standard
+  /// tile colour (see palette_contrast_test.dart).
+  static Color get mapChipSurfacePressed => dark
+      ? const Color(0xFF12181E).withValues(alpha: 0.92)
+      : const Color(0xFFEBEBED).withValues(alpha: 0.88);
 
-  /// The inner highlight along its upper left edges.
-  static Color get pressedLight => dark
-      ? Colors.white.withValues(alpha: 0.08)
-      : Colors.white.withValues(alpha: 0.6);
+  /// A resting map chip's outer shadows: a soft drop below and a light lip
+  /// above. Painted outside the pill only, so the translucent face never
+  /// shows its own shadow through it, and kept inside the row's 16px gutter.
+  static List<BoxShadow> get mapChipShadow => [
+        BoxShadow(
+          color: Colors.black.withValues(alpha: dark ? 0.4 : 0.16),
+          offset: const Offset(0, 3),
+          blurRadius: 8,
+        ),
+        BoxShadow(
+          color: Colors.white.withValues(alpha: dark ? 0.06 : 0.7),
+          offset: const Offset(0, -1),
+          blurRadius: 2,
+        ),
+      ];
 
-  /// The soft light lip just outside its edge: what is left of a raised
-  /// button's outer highlight once it has gone down.
-  static Color get pressedRim => dark
-      ? Colors.white.withValues(alpha: 0.06)
-      : Colors.white.withValues(alpha: 0.5);
+  /// The same two once the chip is pressed in: softer, tighter and fainter,
+  /// as if it had gone down into the surface.
+  static List<BoxShadow> get mapChipShadowPressed => [
+        BoxShadow(
+          color: Colors.black.withValues(alpha: dark ? 0.15 : 0.05),
+          offset: const Offset(0, 1),
+          blurRadius: 3,
+        ),
+        BoxShadow(
+          color: Colors.white.withValues(alpha: dark ? 0.04 : 0.45),
+          offset: const Offset(0, -1),
+          blurRadius: 1.5,
+        ),
+      ];
+
+  /// A pressed map chip's two inner shadows, read as CSS `inset`: a light
+  /// along the top (`inset 0 2px 4px rgba(255,255,255,0.6)`) and a shade
+  /// along the bottom (`inset 0 -2px 6px rgba(0,0,0,0.15)`). Dark swaps in
+  /// values that can be seen on a dark face.
+  static List<BoxShadow> get mapChipInnerShadows => [
+        BoxShadow(
+          color: Colors.white.withValues(alpha: dark ? 0.08 : 0.6),
+          offset: const Offset(0, 2),
+          blurRadius: 4,
+        ),
+        BoxShadow(
+          color: Colors.black.withValues(alpha: dark ? 0.45 : 0.15),
+          offset: const Offset(0, -2),
+          blurRadius: 6,
+        ),
+      ];
 
   /// The edge of a control whose boundary IS the affordance: a field, a
   /// track, a segmented control. Neumorphic shadows alone sit far below the

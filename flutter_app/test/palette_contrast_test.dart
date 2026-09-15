@@ -202,10 +202,9 @@ void main() {
     }
   });
 
-  test('a pressed map button keeps its label readable over any tile', () {
-    // The selected category on Explore is semi-opaque so the map shows
-    // through it, which means its accent label is read against the face
-    // blended with whatever tile happens to be underneath. These are
+  test('a map chip keeps its label readable over any tile', () {
+    // The category row on Explore is semi-opaque, so its ink label is read
+    // against the face blended with whatever tile is underneath. These are
     // OpenStreetMap's standard colours, from the palest land to a motorway.
     const tiles = {
       'land': Color(0xFFF2EFE9),
@@ -220,16 +219,20 @@ void main() {
     };
     for (final dark in [false, true]) {
       GoYo.dark = dark;
-      final face =
-          GoYo.floatSurface.withValues(alpha: GoYo.pressedFaceOpacity);
-      tiles.forEach((name, tile) {
-        final ratio = contrast(GoYo.accent, over(face, tile));
-        expect(ratio, greaterThanOrEqualTo(4.5),
-            reason: 'The selected category label is '
-                '${ratio.toStringAsFixed(2)}:1 over $name in '
-                '${dark ? 'dark' : 'light'} mode. Raise pressedFaceOpacity '
-                'rather than letting the map show through at the cost of '
-                'the word.');
+      final faces = {
+        'resting': GoYo.mapChipSurface,
+        'pressed': GoYo.mapChipSurfacePressed,
+      };
+      faces.forEach((state, face) {
+        tiles.forEach((name, tile) {
+          final ratio = contrast(GoYo.ink, over(face, tile));
+          expect(ratio, greaterThanOrEqualTo(4.5),
+              reason: 'A $state map chip label is '
+                  '${ratio.toStringAsFixed(2)}:1 over $name in '
+                  '${dark ? 'dark' : 'light'} mode. Give the face more body '
+                  'rather than letting the map show through at the cost of '
+                  'the word.');
+        });
       });
     }
     GoYo.dark = false;

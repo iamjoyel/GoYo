@@ -2115,10 +2115,8 @@ class _ExplorePageState extends State<ExplorePage>
           return SoftChip(
             label: isAll ? 'All' : cat!.name,
             semanticLabel: isAll ? 'All categories' : 'Filter: ${cat!.name}',
-            // Over the map on the floating surface. The selected category is
-            // pressed into it — a soft recess shaded lower right and lit upper
-            // left, its face semi-opaque so the map shows through — while the
-            // others stay raised.
+            // Over the map, drawn to the map-chip reference: semi-opaque pills
+            // with a soft shadow, the selected one pressed down into the map.
             floating: true,
             pressedIn: true,
             selected: selected,
