@@ -20,7 +20,7 @@ from itinerary import weather as itinerary_weather
 from sqlalchemy import create_engine, Column, Integer, String, Boolean, Float, UniqueConstraint, ForeignKey, Table, Text, text, func, or_
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.declarative import declarative_base
-from sqlalchemy.orm import sessionmaker, Session, relationship
+from sqlalchemy.orm import sessionmaker, Session, relationship, selectinload
 from typing import List, Optional
 import asyncio
 import base64
@@ -3189,8 +3189,40 @@ def get_app_home(
     mode pick the top-rated spots in the traveller's own country."""
     # Bounded: the carousel pre-builds every item it is given, so an unbounded
     # list turns straight into that many simultaneous image fetches at launch.
-    highlights = (db.query(Highlight).filter(Highlight.active == True)
-                  .limit(HOME_HIGHLIGHTS_LIMIT).all())
+    highlight_rows = (db.query(Highlight).filter(Highlight.active == True)
+                      .limit(HOME_HIGHLIGHTS_LIMIT).all())
+    # The Home carousel shows a rating and a short line under each title. A
+    # highlight stores neither, so both come from the spot it points at, in
+    # one query: the rating only once someone has rated it (no stars for an
+    # unrated spot), the subtitle from the admin subcategory or else the
+    # spot's first category. A highlight with no spot gets neither.
+    linked_ids = {h.place_id for h in highlight_rows if h.place_id}
+    linked = {
+        p.id: p
+        for p in (db.query(Place).options(selectinload(Place.categories))
+                  .filter(Place.id.in_(linked_ids)).all()
+                  if linked_ids else [])
+    }
+
+    def _home_highlight(h):
+        place = linked.get(h.place_id)
+        subtitle = None
+        if place is not None:
+            subtitle = (place.subcategory or "").strip() or (
+                place.categories[0].name if place.categories else None)
+        return {
+            "id": h.id,
+            "title": h.title,
+            "active": h.active,
+            "image_url": h.image_url,
+            "place_id": h.place_id,
+            "rating": (round(place.rating, 1)
+                       if place is not None and (place.num_ratings or 0) > 0
+                       else None),
+            "subtitle": subtitle,
+        }
+
+    highlights = [_home_highlight(h) for h in highlight_rows]
 
     title = db.query(AppConfig).filter(AppConfig.key == 'hero_title').first()
     subtitle = db.query(AppConfig).filter(AppConfig.key == 'hero_subtitle').first()
