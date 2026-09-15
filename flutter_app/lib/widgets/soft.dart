@@ -902,16 +902,16 @@ class SoftChip extends StatelessWidget {
   }
 }
 
-/// A category pill over the Explore map, drawn to its reference.
+/// A category pill floating over the Explore map, drawn to its reference.
 ///
-/// At rest: a semi-opaque face ([GoYo.mapChipSurface]) so the tiles stay
-/// visible, with a soft drop shadow and a light lip kept outside the pill.
-/// [pressedIn]: the face a step greyer ([GoYo.mapChipSurfacePressed]), its
-/// outer shadows softened ([GoYo.mapChipShadowPressed]) and two faint inner
-/// shadows
-/// ([GoYo.mapChipInnerShadows]) — a light along the top, a shade along the
-/// bottom — so it reads as pushed down into the map. Shape and size never
-/// change; only the painting does, so the row does not shift.
+/// At rest: a semi-opaque face ([GoYo.mapChipSurface]) with a soft shade
+/// thrown to its lower right and a highlight at its upper left, both kept
+/// outside the pill. [pressedIn]: the face a step greyer
+/// ([GoYo.mapChipSurfacePressed]), its outside softened to a halo
+/// ([GoYo.mapChipShadowPressed]), and two inner shadows
+/// ([GoYo.mapChipInnerShadows]) — lighter on the upper left, darker on the
+/// lower right — so it reads as pushed into its own surface. Shape and size
+/// never change; only the painting does, so the row does not shift.
 class SoftMapPill extends StatelessWidget {
   const SoftMapPill({
     super.key,

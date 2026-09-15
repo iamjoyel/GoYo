@@ -2101,6 +2101,9 @@ class _ExplorePageState extends State<ExplorePage>
       height: _chipRowHeight(context),
       child: ListView.separated(
         scrollDirection: Axis.horizontal,
+        // The pills' shade falls further than the row's gutter; unclipped it
+        // fades out over the map instead of ending in a straight line.
+        clipBehavior: Clip.none,
         padding: const EdgeInsets.symmetric(
             horizontal: GoYoSpace.xl, vertical: GoYoSpace.lg),
         itemCount: _categories.length + 1,
@@ -2115,8 +2118,8 @@ class _ExplorePageState extends State<ExplorePage>
           return SoftChip(
             label: isAll ? 'All' : cat!.name,
             semanticLabel: isAll ? 'All categories' : 'Filter: ${cat!.name}',
-            // Over the map, drawn to the map-chip reference: semi-opaque pills
-            // with a soft shadow, the selected one pressed down into the map.
+            // Floating pills over the map, drawn to the map-chip reference: the
+            // selected one pressed into its own surface, the rest raised.
             floating: true,
             pressedIn: true,
             selected: selected,

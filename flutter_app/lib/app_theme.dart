@@ -338,75 +338,74 @@ class GoYo {
 
   // ── Map chips ────────────────────────────────────────────────────────────
   //
-  // The category row on Explore sits over live map tiles and follows its own
-  // reference rather than the page recess: a semi-opaque face so the map
-  // stays visible, a soft shadow kept outside the pill, and — for the
-  // selected category — that shadow softened and two faint inner shadows
-  // pressing it down into the map. Blur values are CSS blur radii
-  // (sigma = blur / 2), because that is how the reference was specified.
+  // The category row on Explore floats over live map tiles and follows its
+  // own reference rather than the page recess. One light, from the upper
+  // left: a resting pill is a semi-opaque face with a soft shade thrown to
+  // its lower right and a highlight glowing at its upper left; the selected
+  // pill is pressed down into its own surface, its face a step greyer, its
+  // outside reduced to a soft halo, and two inner shadows — light along the
+  // upper-left inner edge, dark along the lower right. Blur values are CSS
+  // blur radii (sigma = blur / 2), and inner shadows read as CSS `inset`.
 
-  /// A resting map chip's face: white, semi-opaque, so the map is still
-  /// there behind it. The reference's `rgba(255,255,255,0.7)` was drawn over
-  /// a pale map; over OpenStreetMap's water and labels that let street names
-  /// read straight through the word, so the face keeps more body. Dark keeps
-  /// more still, because its light label sits over a pale map.
+  /// A resting map chip's face: light and semi-opaque, so the map still
+  /// shows through. Dark keeps more body, because its light label sits over
+  /// a pale map. Both clear 4.5:1 for their label over every standard tile
+  /// colour (see palette_contrast_test.dart).
   static Color get mapChipSurface => dark
-      ? const Color(0xFF1B232B).withValues(alpha: 0.9)
-      : Colors.white.withValues(alpha: 0.9);
+      ? const Color(0xFF1B232B).withValues(alpha: 0.88)
+      : Colors.white.withValues(alpha: 0.92);
 
-  /// A pressed map chip's face: the same semi-opaque surface a step greyer,
-  /// the way the reference's pressed button reads beside its white
-  /// neighbours. Both faces clear 4.5:1 for their label over every standard
-  /// tile colour (see palette_contrast_test.dart).
+  /// A pressed map chip's face: the same surface a step greyer and cooler,
+  /// the way the reference's selected pill reads beside its neighbours.
   static Color get mapChipSurfacePressed => dark
       ? const Color(0xFF12181E).withValues(alpha: 0.92)
-      : const Color(0xFFEBEBED).withValues(alpha: 0.88);
+      : const Color(0xFFE9ECEF).withValues(alpha: 0.9);
 
-  /// A resting map chip's outer shadows: a soft drop below and a light lip
-  /// above. Painted outside the pill only, so the translucent face never
-  /// shows its own shadow through it, and kept inside the row's 16px gutter.
+  /// A resting map chip's outer shadows: the shade it throws to the lower
+  /// right, and the highlight at its upper left. Painted outside the pill
+  /// only, so the translucent face never shows its own shadow through it.
   static List<BoxShadow> get mapChipShadow => [
         BoxShadow(
-          color: Colors.black.withValues(alpha: dark ? 0.4 : 0.16),
-          offset: const Offset(0, 3),
-          blurRadius: 8,
+          color: Colors.black.withValues(alpha: dark ? 0.45 : 0.18),
+          offset: Offset(3, dark ? 4 : 5),
+          blurRadius: dark ? 10 : 12,
         ),
         BoxShadow(
-          color: Colors.white.withValues(alpha: dark ? 0.06 : 0.7),
-          offset: const Offset(0, -1),
-          blurRadius: 2,
+          color: Colors.white.withValues(alpha: dark ? 0.06 : 0.75),
+          offset: Offset(dark ? -2 : -3, dark ? -2 : -3),
+          blurRadius: dark ? 6 : 8,
         ),
       ];
 
-  /// The same two once the chip is pressed in: softer, tighter and fainter,
-  /// as if it had gone down into the surface.
+  /// The same two once the chip is pressed in: the shade almost gone, the
+  /// highlight softened into an even halo round the pill.
   static List<BoxShadow> get mapChipShadowPressed => [
         BoxShadow(
-          color: Colors.black.withValues(alpha: dark ? 0.15 : 0.05),
-          offset: const Offset(0, 1),
+          color: Colors.black.withValues(alpha: dark ? 0.15 : 0.04),
+          offset: const Offset(1, 1),
           blurRadius: 3,
         ),
         BoxShadow(
-          color: Colors.white.withValues(alpha: dark ? 0.04 : 0.45),
-          offset: const Offset(0, -1),
-          blurRadius: 1.5,
+          color: Colors.white.withValues(alpha: dark ? 0.05 : 0.7),
+          offset: Offset.zero,
+          blurRadius: dark ? 5 : 6,
         ),
       ];
 
   /// A pressed map chip's two inner shadows, read as CSS `inset`: a light
-  /// along the top (`inset 0 2px 4px rgba(255,255,255,0.6)`) and a shade
-  /// along the bottom (`inset 0 -2px 6px rgba(0,0,0,0.15)`). Dark swaps in
-  /// values that can be seen on a dark face.
+  /// along the upper-left inner edge (`inset 3px 3px 6px`) and a shade along
+  /// the lower right (`inset -3px -3px 7px`), so its centre sits just below
+  /// its rim.
   static List<BoxShadow> get mapChipInnerShadows => [
         BoxShadow(
-          color: Colors.white.withValues(alpha: dark ? 0.08 : 0.6),
-          offset: const Offset(0, 2),
-          blurRadius: 4,
+          color: Colors.white.withValues(alpha: dark ? 0.07 : 0.85),
+          offset: const Offset(3, 3),
+          blurRadius: 6,
         ),
         BoxShadow(
-          color: Colors.black.withValues(alpha: dark ? 0.45 : 0.15),
-          offset: const Offset(0, -2),
-          blurRadius: 6,
+          color: Colors.black.withValues(alpha: dark ? 0.5 : 0.12),
+          offset: const Offset(-3, -3),
+          blurRadius: 7,
         ),
       ];
 

@@ -1,5 +1,8 @@
+import 'dart:ui' as ui;
+
 import 'package:flutter/gestures.dart';
 import 'package:flutter/material.dart';
+import 'package:flutter/rendering.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_app/app_theme.dart';
 import 'package:flutter_app/widgets/soft.dart';
@@ -338,33 +341,98 @@ void main() {
     }
 
     test('the map chip is drawn to the reference values', () {
+      for (final dark in [false, true]) {
+        GoYo.dark = dark;
+        final mode = dark ? 'dark' : 'light';
+        // Semi-opaque in both states, so the map stays visible; the pressed
+        // face a step darker than its neighbours.
+        for (final face in [GoYo.mapChipSurface, GoYo.mapChipSurfacePressed]) {
+          expect(face.a, lessThan(1), reason: mode);
+          expect(face.a, greaterThanOrEqualTo(0.7), reason: mode);
+        }
+        expect(GoYo.mapChipSurfacePressed.computeLuminance(),
+            lessThan(GoYo.mapChipSurface.computeLuminance()),
+            reason: mode);
+
+        // Floating: a shade thrown to the lower right, a highlight to the
+        // upper left.
+        final rest = GoYo.mapChipShadow, down = GoYo.mapChipShadowPressed;
+        expect(rest, hasLength(2));
+        expect(rest[0].color.computeLuminance(), lessThan(0.05), reason: mode);
+        expect(rest[0].offset.dx > 0 && rest[0].offset.dy > 0, isTrue,
+            reason: '$mode: the drop falls to the lower right');
+        expect(rest[1].color.computeLuminance(), greaterThan(0.9), reason: mode);
+        expect(rest[1].offset.dx < 0 && rest[1].offset.dy < 0, isTrue,
+            reason: '$mode: the highlight sits on the upper left');
+
+        // Pressed in, both soften: tighter, fainter, closer.
+        expect(down, hasLength(rest.length));
+        for (var i = 0; i < rest.length; i++) {
+          expect(down[i].blurRadius, lessThan(rest[i].blurRadius), reason: mode);
+          expect(down[i].color.a, lessThan(rest[i].color.a), reason: mode);
+          expect(down[i].offset.distance, lessThan(rest[i].offset.distance),
+              reason: mode);
+        }
+
+        // The recess, read as CSS inset: a positive offset leaves its colour
+        // along the upper-left inner edge, a negative one along the lower
+        // right.
+        final inner = GoYo.mapChipInnerShadows;
+        expect(inner, hasLength(2));
+        expect(inner[0].color.computeLuminance(), greaterThan(0.9), reason: mode);
+        expect(inner[0].offset.dx > 0 && inner[0].offset.dy > 0, isTrue,
+            reason: '$mode: lighter on the upper left');
+        expect(inner[1].color.computeLuminance(), lessThan(0.05), reason: mode);
+        expect(inner[1].offset.dx < 0 && inner[1].offset.dy < 0, isTrue,
+            reason: '$mode: darker on the lower right');
+      }
       GoYo.dark = false;
-      // Semi-opaque in both states, so the map stays visible; the pressed
-      // face a step greyer than its white neighbours.
-      for (final face in [GoYo.mapChipSurface, GoYo.mapChipSurfacePressed]) {
-        expect(face.a, lessThan(1));
-        expect(face.a, greaterThanOrEqualTo(0.7));
+    });
+
+    testWidgets('a pressed map chip is lit upper-left and shaded lower-right',
+        (tester) async {
+      // The direction of this shading has been flipped twice by hand, so it is
+      // measured here in pixels rather than trusted to the token values.
+      const pad = 24, w = 160, h = 40;
+      final key = GlobalKey();
+      await tester.pumpWidget(host(RepaintBoundary(
+        key: key,
+        child: Container(
+          color: const Color(0xFF7F7F7F),
+          padding: const EdgeInsets.all(pad * 1.0),
+          child: const SoftMapPill(
+            pressedIn: true,
+            child: SizedBox(width: w * 1.0, height: h * 1.0),
+          ),
+        ),
+      )));
+      await tester.pumpAndSettle();
+
+      final boundary =
+          key.currentContext!.findRenderObject()! as RenderRepaintBoundary;
+      final width = boundary.size.width.round();
+      final bytes = (await tester.runAsync(() async {
+        final image = await boundary.toImage();
+        return image.toByteData(format: ui.ImageByteFormat.rawRgba);
+      }))!;
+      double lum(int x, int y) {
+        final i = ((pad + y) * width + (pad + x)) * 4;
+        return 0.2126 * bytes.getUint8(i) +
+            0.7152 * bytes.getUint8(i + 1) +
+            0.0722 * bytes.getUint8(i + 2);
       }
-      expect(GoYo.mapChipSurfacePressed.computeLuminance(),
-          lessThan(GoYo.mapChipSurface.computeLuminance()));
-      final inner = GoYo.mapChipInnerShadows;
-      expect(inner, hasLength(2));
-      // Inner light, top: inset 0 2px 4px rgba(255,255,255,0.6).
-      expect(inner[0].color, Colors.white.withValues(alpha: 0.6));
-      expect(inner[0].offset, const Offset(0, 2));
-      expect(inner[0].blurRadius, 4);
-      // Inner shadow, bottom: inset 0 -2px 6px rgba(0,0,0,0.15).
-      expect(inner[1].color, Colors.black.withValues(alpha: 0.15));
-      expect(inner[1].offset, const Offset(0, -2));
-      expect(inner[1].blurRadius, 6);
-      // Pressed in, the outer shadow softens: shorter, tighter and fainter.
-      final rest = GoYo.mapChipShadow, down = GoYo.mapChipShadowPressed;
-      expect(down, hasLength(rest.length));
-      for (var i = 0; i < rest.length; i++) {
-        expect(down[i].blurRadius, lessThan(rest[i].blurRadius));
-        expect(down[i].color.a, lessThan(rest[i].color.a));
-        expect(down[i].offset.distance, lessThanOrEqualTo(rest[i].offset.distance));
-      }
+
+      final centre = lum(w ~/ 2, h ~/ 2);
+      // Just inside each end of the pill, halfway down, and just inside its
+      // top and bottom edges near either end.
+      expect(lum(3, h ~/ 2), greaterThan(centre + 2),
+          reason: 'the left end should be lit');
+      expect(lum(w - 4, h ~/ 2), lessThan(centre - 2),
+          reason: 'the right end should be shaded');
+      expect(lum(w ~/ 3, 2), greaterThan(centre + 2),
+          reason: 'the top edge should be lit');
+      expect(lum(2 * w ~/ 3, h - 3), lessThan(centre - 2),
+          reason: 'the bottom edge should be shaded');
     });
 
     testWidgets('combined states render', (tester) async {
