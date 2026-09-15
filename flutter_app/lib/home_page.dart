@@ -1214,43 +1214,14 @@ class _HeroBanner extends StatelessWidget {
   }
 }
 
-class _CategoryChips extends StatefulWidget {
+class _CategoryChips extends StatelessWidget {
   final List<String> categories;
 
   /// Called with the tapped category name — the home page pre-selects it
-  /// as the Explore map filter. "All" opens Explore with no filter.
+  /// as the Explore map filter.
   final ValueChanged<String>? onTap;
 
   const _CategoryChips({required this.categories, this.onTap});
-
-  @override
-  State<_CategoryChips> createState() => _CategoryChipsState();
-}
-
-class _CategoryChipsState extends State<_CategoryChips> {
-  final _scroll = ScrollController();
-
-  static const double _arrow = 44;
-
-  @override
-  void dispose() {
-    _scroll.dispose();
-    super.dispose();
-  }
-
-  /// The row's › button: along by most of a screen, and back to the start
-  /// once the end has been reached.
-  void _next() {
-    if (!_scroll.hasClients) return;
-    final pos = _scroll.position;
-    final target = pos.pixels >= pos.maxScrollExtent - 1
-        ? 0.0
-        : (pos.pixels + pos.viewportDimension * 0.6)
-            .clamp(0.0, pos.maxScrollExtent);
-    _scroll.animateTo(target,
-        duration: GoYoMotion.calm(context) ? Duration.zero : GoYoMotion.settle,
-        curve: GoYoMotion.settleCurve);
-  }
 
   @override
   Widget build(BuildContext context) {
@@ -1258,91 +1229,37 @@ class _CategoryChipsState extends State<_CategoryChips> {
     // chip grows with the text size, so the row does too.
     final scale =
         MediaQuery.textScalerOf(context).scale(GoYoSpace.lg) / GoYoSpace.lg;
-    final chipHeight = SoftChip.height * scale;
     return SizedBox(
-      height: chipHeight + GoYoSpace.lg * 2,
-      child: Stack(
+      height: SoftChip.height * scale + GoYoSpace.lg * 2,
+      child: ListView.separated(
+        scrollDirection: Axis.horizontal,
         clipBehavior: Clip.none,
-        alignment: Alignment.centerRight,
-        children: [
-          ListView.separated(
-            controller: _scroll,
-            scrollDirection: Axis.horizontal,
-            clipBehavior: Clip.none,
-            // Room at the end so the last chip can scroll clear of the ›.
-            padding: const EdgeInsets.fromLTRB(GoYoSpace.xl, GoYoSpace.lg,
-                GoYoSpace.xl + _arrow + GoYoSpace.sm, GoYoSpace.lg),
-            itemCount: widget.categories.length + 1,
-            separatorBuilder: (_, _) => const SizedBox(width: GoYoSpace.md),
-            itemBuilder: (context, index) {
-              if (index == 0) {
-                // "All", shown chosen: the reference's mint pill with a globe.
-                return _HomeCategoryChip(
-                  label: 'All',
-                  selected: true,
-                  semanticLabel: 'All categories on Explore',
-                  leading: Icon(Icons.language_rounded,
-                      size: GoYoIconSize.large, color: GoYo.accent),
-                  onTap: () => widget.onTap?.call('All'),
-                );
-              }
-              final cat = widget.categories[index - 1];
-              return _HomeCategoryChip(
-                label: cat,
-                semanticLabel: 'Explore $cat',
-                leading: CategoryIllustration.has(name: cat)
-                    ? CategoryIllustration(name: cat)
-                    : null,
-                onTap: () => widget.onTap?.call(cat),
-              );
-            },
-          ),
-          // The chips fade out under the › rather than being cut by it.
-          Positioned(
-            top: 0,
-            bottom: 0,
-            right: 0,
-            width: GoYoSpace.xl + _arrow + GoYoSpace.xl,
-            child: IgnorePointer(
-              child: DecoratedBox(
-                decoration: BoxDecoration(
-                  gradient: LinearGradient(
-                    colors: [
-                      GoYo.ground.withValues(alpha: 0),
-                      GoYo.ground.withValues(alpha: 0.92),
-                    ],
-                    stops: const [0.0, 0.55],
-                  ),
-                ),
-              ),
-            ),
-          ),
-          Positioned(
-            right: GoYoSpace.xl,
-            child: SoftIconButton(
-              icon: Icons.chevron_right_rounded,
-              tooltip: 'More categories',
-              floating: true,
-              circle: true,
-              size: _arrow,
-              iconColor: GoYo.accent,
-              onPressed: _next,
-            ),
-          ),
-        ],
+        padding: const EdgeInsets.symmetric(
+            horizontal: GoYoSpace.xl, vertical: GoYoSpace.lg),
+        itemCount: categories.length,
+        separatorBuilder: (_, _) => const SizedBox(width: GoYoSpace.md),
+        itemBuilder: (context, index) {
+          final cat = categories[index];
+          return _HomeCategoryChip(
+            label: cat,
+            semanticLabel: 'Explore $cat',
+            leading: CategoryIllustration.has(name: cat)
+                ? CategoryIllustration(name: cat)
+                : null,
+            onTap: () => onTap?.call(cat),
+          );
+        },
       ),
     );
   }
 }
 
 /// One chip in Home's category row, drawn to the reference: a floating
-/// white pill with the category's picture and a quiet label, or — for the
-/// chosen one — a mint pill.
+/// white pill with the category's picture and a quiet label.
 class _HomeCategoryChip extends StatelessWidget {
   final String label;
   final String semanticLabel;
   final Widget? leading;
-  final bool selected;
   final VoidCallback onTap;
 
   const _HomeCategoryChip({
@@ -1350,62 +1267,41 @@ class _HomeCategoryChip extends StatelessWidget {
     required this.semanticLabel,
     required this.onTap,
     this.leading,
-    this.selected = false,
   });
 
   @override
   Widget build(BuildContext context) {
     return SoftPressable(
       onTap: onTap,
-      selected: selected,
       semanticLabel: semanticLabel,
-      builder: (context, s) {
-        final content = Row(
-          mainAxisSize: MainAxisSize.min,
-          children: [
-            if (leading != null) ...[
-              leading!,
-              const SizedBox(width: GoYoSpace.sm),
-            ],
-            Text(
-              label,
-              maxLines: 1,
-              style: GoYoType.subtle.copyWith(
-                color: GoYo.ink,
-                fontWeight: selected ? FontWeight.w600 : FontWeight.w500,
+      builder: (context, s) => ConstrainedBox(
+        constraints: const BoxConstraints(minHeight: SoftChip.height),
+        child: SoftMapPill(
+          pressedIn: false,
+          pressed: s.pressed,
+          focused: s.focused,
+          padding: EdgeInsets.fromLTRB(
+              leading != null ? GoYoSpace.md : GoYoSpace.lg,
+              GoYoSpace.xs,
+              GoYoSpace.lg,
+              GoYoSpace.xs),
+          child: Row(
+            mainAxisSize: MainAxisSize.min,
+            children: [
+              if (leading != null) ...[
+                leading!,
+                const SizedBox(width: GoYoSpace.sm),
+              ],
+              Text(
+                label,
+                maxLines: 1,
+                style: GoYoType.subtle
+                    .copyWith(color: GoYo.ink, fontWeight: FontWeight.w500),
               ),
-            ),
-          ],
-        );
-        final padding = EdgeInsets.fromLTRB(
-            leading != null ? GoYoSpace.md : GoYoSpace.lg,
-            GoYoSpace.xs,
-            GoYoSpace.lg,
-            GoYoSpace.xs);
-        return ConstrainedBox(
-          constraints: const BoxConstraints(minHeight: SoftChip.height),
-          child: selected
-              ? SoftSurface(
-                  depth: GoYoDepth.floating,
-                  color: Color.alphaBlend(
-                      GoYo.verdigris.withValues(alpha: 0.24),
-                      GoYo.floatSurface),
-                  radius: GoYoRadius.pill,
-                  pressed: s.pressed,
-                  ring: s.focused ? GoYo.accent : null,
-                  ringWidth: 2,
-                  padding: padding,
-                  child: content,
-                )
-              : SoftMapPill(
-                  pressedIn: false,
-                  pressed: s.pressed,
-                  focused: s.focused,
-                  padding: padding,
-                  child: content,
-                ),
-        );
-      },
+            ],
+          ),
+        ),
+      ),
     );
   }
 }
@@ -1423,7 +1319,7 @@ class _HighlightsCarousel extends StatelessWidget {
     this.onTap,
   });
 
-  static const double _viewport = 0.64;
+  static const double _viewport = 0.76;
 
   @override
   Widget build(BuildContext context) {
@@ -1439,8 +1335,8 @@ class _HighlightsCarousel extends StatelessWidget {
 
     // Landscape cards, as in the reference: the centre card's height follows
     // its width rather than a fixed number that turned them near-square.
-    final height = (MediaQuery.sizeOf(context).width * _viewport / 1.5)
-        .clamp(150.0, 280.0);
+    final height = (MediaQuery.sizeOf(context).width * _viewport / 1.45)
+        .clamp(170.0, 320.0);
     final many = highlights.length > 1;
     return SizedBox(
       // Room above and below for the centre card's shadow.
@@ -1473,7 +1369,7 @@ class _HighlightsCarousel extends StatelessWidget {
   }
 }
 
-/// One highlight: the photo, its rating in a glass pill, and where it is.
+/// One highlight: the photo, and what and where it is.
 class _HighlightCard extends StatelessWidget {
   final Map<String, dynamic> highlight;
   final String imageUrl;
@@ -1489,15 +1385,9 @@ class _HighlightCard extends StatelessWidget {
   Widget build(BuildContext context) {
     final title = (highlight['title'] ?? '').toString();
     final subtitle = (highlight['subtitle'] ?? '').toString().trim();
-    // Older servers send no rating; an unrated spot sends null.
-    final rating = (highlight['rating'] as num?)?.toDouble();
     return SoftPressable(
       onTap: onTap,
-      semanticLabel: [
-        title,
-        if (subtitle.isNotEmpty) subtitle,
-        if (rating != null) 'rated ${rating.toStringAsFixed(1)}',
-      ].join(', '),
+      semanticLabel: [title, if (subtitle.isNotEmpty) subtitle].join(', '),
       builder: (context, s) => SoftSurface(
         radius: GoYoRadius.card,
         pressed: s.pressed,
@@ -1522,15 +1412,6 @@ class _HighlightCard extends StatelessWidget {
                 ),
               ),
             ),
-            if (rating != null)
-              Positioned(
-                top: GoYoSpace.md,
-                left: GoYoSpace.md,
-                child: SoftGlassPill(
-                  label: rating.toStringAsFixed(1),
-                  icon: Icons.star_rounded,
-                ),
-              ),
             Positioned(
               left: GoYoSpace.lg,
               right: GoYoSpace.lg,
