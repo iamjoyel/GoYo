@@ -53,8 +53,6 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
   Map<String, dynamic>? _upcomingTrip;
   Timer? _refreshTimer;
 
-  String userName = 'Traveler';
-
   // Notification centre: connections, new messages, app updates.
   String? _userEmail;
   List<Map<String, dynamic>> _notifications = [];
@@ -73,7 +71,6 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
     super.initState();
     WidgetsBinding.instance.addObserver(this);
     fetchData();
-    _loadUserData();
     _startAutoRefresh();
     _fetchNotifications();
   }
@@ -136,20 +133,6 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
         // refetched on the next open, where the server decides what is still
         // within its hour and what is pinned.
         _appUpdate = null;
-      });
-    }
-  }
-
-  Future<void> _loadUserData() async {
-    final prefs = await SharedPreferences.getInstance();
-    final name = prefs.getString('first_name') ?? 'Traveler';
-
-    final parts = name.split(' ');
-    final firstName = parts.isNotEmpty && parts.first.isNotEmpty ? parts.first : 'Traveler';
-
-    if (mounted) {
-      setState(() {
-        userName = firstName;
       });
     }
   }
@@ -324,13 +307,6 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
   void _openSpotOnExplore(int placeId) {
     ExploreFocus.instance.openPlace(placeId);
     widget.onExploreTap?.call();
-  }
-
-  String get _greeting {
-    final hour = DateTime.now().hour;
-    if (hour < 12) return 'Good morning';
-    if (hour < 17) return 'Good afternoon';
-    return 'Good evening';
   }
 
   /// The stored path, or a stock photo when the content has no image.
@@ -514,23 +490,7 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
   Widget _buildHeader() {
     return Row(
       children: [
-        Expanded(
-          child: Column(
-            crossAxisAlignment: CrossAxisAlignment.start,
-            children: [
-              Text(
-                _greeting,
-                style: GoYoType.body.copyWith(color: GoYo.textMuted),
-              ),
-              const SizedBox(height: 3),
-              Text(
-                userName,
-                overflow: TextOverflow.ellipsis,
-                style: GoYoType.display,
-              ),
-            ],
-          ),
-        ),
+        const Spacer(),
         // Notification bell: connections, new messages, app updates.
         Stack(
           clipBehavior: Clip.none,
