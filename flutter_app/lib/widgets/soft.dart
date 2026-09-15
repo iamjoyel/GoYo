@@ -2102,39 +2102,149 @@ class SoftSectionHeader extends StatelessWidget {
     required this.title,
     this.actionLabel,
     this.onAction,
+    this.icon,
   });
 
   final String title;
   final String? actionLabel;
   final VoidCallback? onAction;
 
+  /// A leading accent glyph in place of the accent bar, with a heavier title
+  /// and the action shown as "See all ›" — the Home layout.
+  final IconData? icon;
+
   @override
   Widget build(BuildContext context) {
     Theme.of(context);
+    if (icon == null) {
+      return Row(
+        children: [
+          Container(
+            width: 4,
+            height: 18,
+            decoration: BoxDecoration(
+              color: GoYo.accent,
+              borderRadius: BorderRadius.circular(2),
+            ),
+          ),
+          const SizedBox(width: GoYoSpace.sm + 2),
+          Expanded(
+            child: Semantics(
+              header: true,
+              child: Text(title, style: GoYoType.heading),
+            ),
+          ),
+          if (actionLabel != null)
+            SoftButton.tertiary(
+              label: actionLabel!,
+              onPressed: onAction,
+              compact: true,
+            ),
+        ],
+      );
+    }
     return Row(
       children: [
-        Container(
-          width: 4,
-          height: 18,
-          decoration: BoxDecoration(
-            color: GoYo.accent,
-            borderRadius: BorderRadius.circular(2),
-          ),
-        ),
+        Icon(icon, size: GoYoIconSize.large, color: GoYo.accent),
         const SizedBox(width: GoYoSpace.sm + 2),
         Expanded(
           child: Semantics(
             header: true,
-            child: Text(title, style: GoYoType.heading),
+            child: Text(
+              title,
+              style: GoYoType.heading.copyWith(fontWeight: FontWeight.w800),
+              maxLines: 1,
+              overflow: TextOverflow.ellipsis,
+            ),
           ),
         ),
         if (actionLabel != null)
-          SoftButton.tertiary(
-            label: actionLabel!,
-            onPressed: onAction,
-            compact: true,
+          SoftPressable(
+            onTap: onAction,
+            scale: false,
+            semanticLabel: '$actionLabel, $title',
+            builder: (context, s) => ConstrainedBox(
+              constraints: const BoxConstraints(minHeight: 44),
+              child: Padding(
+                padding: const EdgeInsets.only(left: GoYoSpace.sm),
+                child: Row(
+                  mainAxisSize: MainAxisSize.min,
+                  children: [
+                    Text(
+                      actionLabel!,
+                      style: GoYoType.strongSmall.copyWith(
+                        color: s.pressed
+                            ? GoYo.accent.withValues(alpha: 0.6)
+                            : GoYo.accent,
+                        decoration:
+                            s.focused ? TextDecoration.underline : null,
+                      ),
+                    ),
+                    Icon(Icons.chevron_right_rounded,
+                        size: GoYoIconSize.regular, color: GoYo.accent),
+                  ],
+                ),
+              ),
+            ),
           ),
       ],
+    );
+  }
+}
+
+/// A small dark translucent label laid over a photo: a rating, a rank. Dark
+/// in both themes, because it is read against the picture, not the page.
+class SoftGlassPill extends StatelessWidget {
+  const SoftGlassPill({
+    super.key,
+    required this.label,
+    this.icon,
+    this.iconColor,
+    this.round = false,
+  });
+
+  final String label;
+  final IconData? icon;
+
+  /// The glyph's colour; brass by default, the colour of a star.
+  final Color? iconColor;
+
+  /// A circle sized to its label, for a single figure like a rank number.
+  final bool round;
+
+  @override
+  Widget build(BuildContext context) {
+    Theme.of(context);
+    final text = Text(
+      label,
+      style: GoYoType.caption
+          .copyWith(color: Colors.white, fontWeight: FontWeight.w700),
+    );
+    return Container(
+      constraints: round
+          ? const BoxConstraints(minWidth: 26, minHeight: 26)
+          : null,
+      padding: round
+          ? const EdgeInsets.all(GoYoSpace.xs)
+          : const EdgeInsets.symmetric(
+              horizontal: GoYoSpace.sm, vertical: GoYoSpace.xs),
+      decoration: BoxDecoration(
+        color: GoYo.abyss.withValues(alpha: 0.55),
+        borderRadius: BorderRadius.circular(GoYoRadius.pill),
+        border: Border.all(color: Colors.white.withValues(alpha: 0.18)),
+      ),
+      alignment: round ? Alignment.center : null,
+      child: icon == null
+          ? text
+          : Row(
+              mainAxisSize: MainAxisSize.min,
+              children: [
+                Icon(icon,
+                    size: GoYoIconSize.small, color: iconColor ?? GoYo.brass),
+                const SizedBox(width: 3),
+                text,
+              ],
+            ),
     );
   }
 }

@@ -439,6 +439,46 @@ void main() {
           reason: 'the bottom of the well should be lighter than its top');
     });
 
+    testWidgets('a section header with an icon leads with it and stays a header',
+        (tester) async {
+      final handle = tester.ensureSemantics();
+      var tapped = 0;
+      await tester.pumpWidget(host(SizedBox(
+        width: 360,
+        child: SoftSectionHeader(
+          title: 'Highlights',
+          icon: Icons.auto_awesome_rounded,
+          actionLabel: 'See all',
+          onAction: () => tapped++,
+        ),
+      )));
+      expect(find.byIcon(Icons.auto_awesome_rounded), findsOneWidget);
+      expect(tester.getSemantics(find.bySemanticsLabel('Highlights')),
+          isSemantics(isHeader: true));
+      await tester.tap(find.text('See all'));
+      await tester.pump(GoYoMotion.press);
+      expect(tapped, 1);
+      handle.dispose();
+    });
+
+    for (final dark in [false, true]) {
+      testWidgets('${dark ? 'dark' : 'light'}: a glass pill reads over a photo',
+          (tester) async {
+        await tester.pumpWidget(host(
+          Container(
+            color: const Color(0xFF6A8FA8),
+            padding: const EdgeInsets.all(16),
+            child: const SoftGlassPill(label: '4.8', icon: Icons.star_rounded),
+          ),
+          dark: dark,
+        ));
+        expect(tester.takeException(), isNull);
+        expect(find.text('4.8'), findsOneWidget);
+        expect(find.byIcon(Icons.star_rounded), findsOneWidget);
+        expect(tester.widget<Text>(find.text('4.8')).style?.color, Colors.white);
+      });
+    }
+
     testWidgets('combined states render', (tester) async {
       await tester.pumpWidget(host(const Column(
         mainAxisSize: MainAxisSize.min,

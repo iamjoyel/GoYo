@@ -51,6 +51,11 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
   Map<String, dynamic> destMeta = {};
   // The next itinerary that hasn't finished yet (soonest start date).
   Map<String, dynamic>? _upcomingTrip;
+
+  /// The upcoming trip's photo (its best-rated stop), and which trip it was
+  /// found for, so the 30-second refresh does not look it up again.
+  String? _upcomingTripImage;
+  Object? _tripImageFor;
   Timer? _refreshTimer;
 
   // Notification centre: connections, new messages, app updates.
@@ -272,9 +277,47 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
         }
       }
       if (mounted) setState(() => _upcomingTrip = best);
+      final key = best == null ? null : (best['id'] ?? best['name'] ?? bestStart);
+      if (best != null && key != _tripImageFor) {
+        _tripImageFor = key;
+        _loadTripImage(best);
+      }
     } catch (e) {
       debugPrint('Error loading upcoming trip: $e');
     }
+  }
+
+  /// Finds the photo for the upcoming trip card: the best-rated stop in the
+  /// plan that has one. A v2 plan's stops carry only ids, so their photos
+  /// come from the spot list — the same cached copy Explore reads, under the
+  /// same key, so this is usually free.
+  Future<void> _loadTripImage(Map<String, dynamic> rec) async {
+    final plan = rec['plan'];
+    final days = plan is Map && plan['days'] is List
+        ? plan['days'] as List
+        : const <dynamic>[];
+    var image = topSpotImage(days, const {});
+    try {
+      final prefs = await SharedPreferences.getInstance();
+      final email = prefs.getString('user_email') ?? '';
+      final emailParam =
+          email.isNotEmpty ? '?email=${Uri.encodeComponent(email)}' : '';
+      final body = await ApiCache.instance.get(
+        Uri.parse('${ApiConfig.baseUrl}/api/app/places$emailParam'),
+        ttl: const Duration(minutes: 2),
+        persist: true,
+      );
+      if (body != null) {
+        final places = <int, PlaceModel>{
+          for (final json in (jsonDecode(body) as List))
+            if (json is Map)
+              (json['id'] as int? ?? 0):
+                  PlaceModel.fromJson(Map<String, dynamic>.from(json)),
+        };
+        image = topSpotImage(days, places) ?? image;
+      }
+    } catch (_) {} // offline: a v1 leg's own photo, or the fallback
+    if (mounted) setState(() => _upcomingTripImage = image);
   }
 
   /// Loads the upcoming itinerary into the shared planner state and opens
@@ -336,14 +379,15 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
               child: const Column(
                 crossAxisAlignment: CrossAxisAlignment.start,
                 children: [
-                  SoftSkeleton(width: 120, height: 14),
-                  SizedBox(height: GoYoSpace.sm),
-                  SoftSkeleton(width: 180, height: 28),
+                  Align(
+                    alignment: Alignment.centerRight,
+                    child: SoftSkeleton(width: 44, height: 44, radius: 22),
+                  ),
+                  SizedBox(height: GoYoSpace.lg),
+                  SoftSkeleton(height: 52, radius: GoYoRadius.pill),
                   SizedBox(height: GoYoSpace.xl),
-                  SoftSkeleton(height: 52),
-                  SizedBox(height: GoYoSpace.xxl),
                   SoftSkeleton(height: 180, radius: GoYoRadius.card),
-                  SizedBox(height: GoYoSpace.xxl),
+                  SizedBox(height: GoYoSpace.xl),
                   Row(children: [
                     SoftSkeleton(width: 96, height: 40, radius: GoYoRadius.pill),
                     SizedBox(width: GoYoSpace.sm),
@@ -352,7 +396,11 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
                     SoftSkeleton(width: 88, height: 40, radius: GoYoRadius.pill),
                   ]),
                   SizedBox(height: GoYoSpace.section),
-                  SoftSkeleton(height: 120, radius: GoYoRadius.card),
+                  SoftSkeleton(width: 160, height: 24),
+                  SizedBox(height: GoYoSpace.lg),
+                  SoftSkeleton(height: 200, radius: GoYoRadius.card),
+                  SizedBox(height: GoYoSpace.section),
+                  SoftSkeleton(height: 156, radius: GoYoRadius.card),
                 ],
               ),
             ),
@@ -439,8 +487,11 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
                   ),
                   const SizedBox(height: GoYoSpace.lg),
                 ],
-                _sectionHeader('Highlights'),
-                const SizedBox(height: GoYoSpace.lg),
+                _sectionHeader(
+                  'Highlights',
+                  icon: Icons.auto_awesome_rounded,
+                  onSeeAll: widget.onExploreTap,
+                ),
                 _HighlightsCarousel(
                   highlights: highlights,
                   resolveImage: _resolveImage,
@@ -454,13 +505,21 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
                   },
                 ),
                 const SizedBox(height: GoYoSpace.section),
-                _sectionHeader('Upcoming Trip'),
-                const SizedBox(height: GoYoSpace.lg),
+                _sectionHeader(
+                  'Upcoming Trips',
+                  icon: Icons.calendar_month_rounded,
+                  onSeeAll: widget.onOpenItinerary,
+                ),
+                const SizedBox(height: GoYoSpace.md),
                 Padding(
                   padding: const EdgeInsets.symmetric(horizontal: GoYoSpace.xl),
                   child: _upcomingTrip != null
                       ? _UpcomingTripCard(
                           record: _upcomingTrip!,
+                          imageUrl: _resolveImage(
+                            _upcomingTripImage ?? heroImage,
+                            fallbackSeed: 'trip',
+                          ),
                           onView: _openUpcomingTrip,
                         )
                       : _PlanTripCard(onPlan: widget.onOpenItinerary),
@@ -469,8 +528,10 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
                 _sectionHeader(
                   destMeta['source'] == 'auto' &&
                           (destMeta['country'] ?? '').toString().isNotEmpty
-                      ? 'Top in ${destMeta['country']}'
+                      ? 'Top Places in ${destMeta['country']}'
                       : 'Top Destinations',
+                  icon: Icons.place_rounded,
+                  onSeeAll: widget.onExploreTap,
                 ),
                 // The card row carries its own shadow room.
                 const SizedBox(height: GoYoSpace.xs),
@@ -917,20 +978,18 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
     if (hasAny) await _markNotificationsViewed();
   }
 
-  /// Looks like a field because it is the way into search — recessed, with
-  /// the edge a field carries — but it opens Explore rather than a keyboard.
+  /// The way into search: a floating pill like the map's, since tapping it
+  /// opens Explore rather than a keyboard here.
   Widget _buildSearchBar() {
     return SoftPressable(
       onTap: widget.onExploreTap,
       semanticLabel: 'Search spots on Explore',
-      builder: (context, s) => SoftSurface(
-        depth: GoYoDepth.inset,
-        edge: true,
-        ring: s.focused ? GoYo.accent : null,
-        ringWidth: 2,
-        radius: GoYoRadius.control,
+      builder: (context, s) => SoftMapPill(
+        pressedIn: false,
+        pressed: s.pressed,
+        focused: s.focused,
         padding: const EdgeInsets.symmetric(
-            horizontal: GoYoSpace.lg, vertical: GoYoSpace.lg - 2),
+            horizontal: GoYoSpace.lg, vertical: GoYoSpace.md + 2),
         child: Row(
           children: [
             Icon(Icons.search_rounded,
@@ -950,10 +1009,16 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
     );
   }
 
-  Widget _sectionHeader(String title) {
+  Widget _sectionHeader(String title,
+      {IconData? icon, VoidCallback? onSeeAll}) {
     return Padding(
       padding: const EdgeInsets.symmetric(horizontal: GoYoSpace.xl),
-      child: SoftSectionHeader(title: title),
+      child: SoftSectionHeader(
+        title: title,
+        icon: icon,
+        actionLabel: onSeeAll == null ? null : 'See all',
+        onAction: onSeeAll,
+      ),
     );
   }
 
@@ -1057,10 +1122,13 @@ class _HeroBanner extends StatelessWidget {
                     ),
                   ],
                   const SizedBox(height: 12),
+                  // The whole card is the control; this is its label, drawn
+                  // as the floating pill the rest of Home uses.
                   Container(
-                    padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 8),
+                    padding: const EdgeInsets.symmetric(
+                        horizontal: GoYoSpace.lg, vertical: GoYoSpace.sm),
                     decoration: BoxDecoration(
-                      color: GoYo.verdigris,
+                      color: Colors.white.withValues(alpha: 0.9),
                       borderRadius: BorderRadius.circular(GoYoRadius.pill),
                     ),
                     child: Row(
@@ -1107,14 +1175,18 @@ class _CategoryChips extends StatelessWidget {
       height: SoftChip.height * scale + GoYoSpace.lg * 2,
       child: ListView.separated(
         scrollDirection: Axis.horizontal,
+        clipBehavior: Clip.none,
         padding: const EdgeInsets.symmetric(
             horizontal: GoYoSpace.xl, vertical: GoYoSpace.lg),
         itemCount: categories.length,
         separatorBuilder: (_, _) => const SizedBox(width: GoYoSpace.sm),
         itemBuilder: (context, index) {
           final cat = categories[index];
+          // The Explore map's floating pills. Shortcuts, not a filter, so
+          // none of them is ever shown pressed in.
           return SoftChip(
             label: cat,
+            pressedIn: true,
             semanticLabel: 'Explore $cat',
             illustration: CategoryIllustration.has(name: cat)
                 ? CategoryIllustration(name: cat)
@@ -1146,9 +1218,16 @@ class _HighlightsCarousel extends StatefulWidget {
 
 class _HighlightsCarouselState extends State<_HighlightsCarousel> {
   int _current = 0;
+  final _controller = CarouselSliderController();
+
+  static const double _viewport = 0.64;
 
   @override
   Widget build(BuildContext context) {
+    // Landscape cards, as in the reference: the centre card's height follows
+    // its width rather than a fixed number that turned them near-square.
+    final height = (MediaQuery.sizeOf(context).width * _viewport / 1.5)
+        .clamp(150.0, 280.0);
     if (widget.highlights.isEmpty) {
       return const Padding(
         padding: EdgeInsets.symmetric(horizontal: GoYoSpace.xl),
@@ -1159,230 +1238,190 @@ class _HighlightsCarouselState extends State<_HighlightsCarousel> {
       );
     }
 
+    final many = widget.highlights.length > 1;
     return Column(
       children: [
-        CarouselSlider(
-          options: CarouselOptions(
-            height: 210,
-            autoPlay: widget.highlights.length > 1,
-            autoPlayInterval: const Duration(seconds: 5),
-            enlargeCenterPage: true,
-            enlargeFactor: 0.18,
-            viewportFraction: 0.86,
-            // The PageView clips hard by default, which cut each slide's
-            // shadow off at its edge.
+        SizedBox(
+          // Room above and below for the centre card's shadow.
+          height: height + GoYoSpace.md * 2,
+          child: Stack(
             clipBehavior: Clip.none,
-            onPageChanged: (index, _) => setState(() => _current = index),
-          ),
-          items: widget.highlights.map((hl) {
-            final imageUrl =
-                widget.resolveImage(hl['image_url'], fallbackSeed: 'highlight');
-            return SoftPressable(
-              onTap: () =>
-                  widget.onTap?.call(Map<String, dynamic>.from(hl as Map)),
-              builder: (context, s) => SoftSurface(
-              radius: GoYoRadius.card,
-              pressed: s.pressed,
-              ring: s.focused ? GoYo.accent : null,
-              ringWidth: 2,
-              clipChild: true,
-              child: Stack(
-                fit: StackFit.expand,
-                children: [
-                  PlaceImage(
-                    path: imageUrl,
-                    size: ImageVariant.medium,
-                  ),
-                  Positioned.fill(
-                    child: DecoratedBox(
-                      decoration: BoxDecoration(
-                        gradient: LinearGradient(
-                          begin: Alignment.center,
-                          end: Alignment.bottomCenter,
-                          colors: [
-                            Colors.transparent,
-                            GoYo.abyss.withValues(alpha: 0.8),
-                          ],
-                        ),
-                      ),
+            alignment: Alignment.center,
+            children: [
+              CarouselSlider(
+                carouselController: _controller,
+                options: CarouselOptions(
+                  height: height,
+                  autoPlay: many && !GoYoMotion.calm(context),
+                  autoPlayInterval: const Duration(seconds: 5),
+                  // The centre card full size, its neighbours smaller and
+                  // peeking in at either side.
+                  enlargeCenterPage: true,
+                  enlargeFactor: 0.22,
+                  viewportFraction: _viewport,
+                  // The PageView clips hard by default, which cut each
+                  // slide's shadow off at its edge.
+                  clipBehavior: Clip.none,
+                  onPageChanged: (index, _) => setState(() => _current = index),
+                ),
+                items: [
+                  for (final hl in widget.highlights)
+                    _HighlightCard(
+                      highlight: Map<String, dynamic>.from(hl as Map),
+                      imageUrl: widget.resolveImage(hl['image_url'],
+                          fallbackSeed: 'highlight'),
+                      onTap: () => widget.onTap
+                          ?.call(Map<String, dynamic>.from(hl)),
                     ),
-                  ),
-                  Positioned(
-                    left: 16,
-                    right: 16,
-                    bottom: 14,
-                    child: Row(
-                      children: [
-                        const Icon(Icons.local_fire_department_rounded,
-                            color: GoYo.brass, size: GoYoIconSize.regular),
-                        const SizedBox(width: GoYoSpace.sm),
-                        Expanded(
-                          child: Text(
-                            hl['title'] ?? '',
-                            maxLines: 1,
-                            overflow: TextOverflow.ellipsis,
-                            style: GoYoType.heading.copyWith(color: Colors.white),
-                          ),
-                        ),
-                      ],
-                    ),
-                  ),
                 ],
               ),
-              ),
-            );
-          }).toList(),
+              if (many) ...[
+                Positioned(
+                  left: GoYoSpace.md,
+                  child: SoftIconButton(
+                    icon: Icons.chevron_left_rounded,
+                    tooltip: 'Previous highlight',
+                    floating: true,
+                    circle: true,
+                    size: 40,
+                    onPressed: () => _controller.previousPage(),
+                  ),
+                ),
+                Positioned(
+                  right: GoYoSpace.md,
+                  child: SoftIconButton(
+                    icon: Icons.chevron_right_rounded,
+                    tooltip: 'Next highlight',
+                    floating: true,
+                    circle: true,
+                    size: 40,
+                    onPressed: () => _controller.nextPage(),
+                  ),
+                ),
+              ],
+            ],
+          ),
         ),
-        const SizedBox(height: GoYoSpace.lg),
-        Row(
-          mainAxisAlignment: MainAxisAlignment.center,
-          children: List.generate(widget.highlights.length, (index) {
-            final active = index == _current;
-            return AnimatedContainer(
-              duration: GoYoMotion.quick,
-              margin: const EdgeInsets.symmetric(horizontal: 3),
-              width: active ? 20 : 7,
-              height: 7,
-              decoration: BoxDecoration(
-                // GoYo.line all but vanished on the soft ground (1.05:1).
-                color: active
-                    ? GoYo.accent
-                    : GoYo.lineStrong.withValues(alpha: 0.45),
-                borderRadius: BorderRadius.circular(4),
-              ),
-            );
-          }),
-        ),
+        if (many)
+          Row(
+            mainAxisAlignment: MainAxisAlignment.center,
+            children: [
+              for (var index = 0; index < widget.highlights.length; index++)
+                AnimatedContainer(
+                  duration: GoYoMotion.quick,
+                  margin: const EdgeInsets.symmetric(horizontal: 3),
+                  width: 7,
+                  height: 7,
+                  decoration: BoxDecoration(
+                    shape: BoxShape.circle,
+                    // GoYo.line all but vanished on the soft ground (1.05:1).
+                    color: index == _current
+                        ? GoYo.accent
+                        : GoYo.lineStrong.withValues(alpha: 0.45),
+                  ),
+                ),
+            ],
+          ),
       ],
     );
   }
 }
 
-/// "Upcoming Trip": the next itinerary that hasn't finished yet. Shows the
-/// destination, dates and plan size; tapping it restores the plan into the
-/// planner and opens the itinerary view.
-class _UpcomingTripCard extends StatelessWidget {
-  final Map<String, dynamic> record;
-  final VoidCallback onView;
+/// One highlight: the photo, its rating in a glass pill, and where it is.
+class _HighlightCard extends StatelessWidget {
+  final Map<String, dynamic> highlight;
+  final String imageUrl;
+  final VoidCallback onTap;
 
-  const _UpcomingTripCard({required this.record, required this.onView});
-
-  static const _months = [
-    'Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun',
-    'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec',
-  ];
-
-  String _fmt(DateTime d) => '${d.day} ${_months[d.month - 1]}';
+  const _HighlightCard({
+    required this.highlight,
+    required this.imageUrl,
+    required this.onTap,
+  });
 
   @override
   Widget build(BuildContext context) {
-    final payload = record['payload'] is Map
-        ? Map<String, dynamic>.from(record['payload'])
-        : <String, dynamic>{};
-    final plan = record['plan'] is Map
-        ? Map<String, dynamic>.from(record['plan'])
-        : <String, dynamic>{};
-
-    final name = (record['name'] ?? '').toString();
-    final area = payload['area'];
-    final destination = (payload['location'] ??
-            payload['stay_location']?['name'] ??
-            // v2 records the destination as the chosen area.
-            (area is Map ? area['name'] : null) ??
-            (name.isNotEmpty ? name : 'Your trip'))
-        .toString();
-
-    final trip = Map<String, dynamic>.from(payload);
-    final start = tripDateFromPayload(trip, 'start_datetime', 'start_date');
-    final end = tripDateFromPayload(trip, 'end_datetime', 'end_date');
-    final dates = start == null
-        ? ''
-        : end == null
-            ? _fmt(start)
-            : '${_fmt(start)} — ${_fmt(end)}';
-
-    final days = (plan['days'] as List? ?? []);
-    // Both plan shapes key a day's stops as 'legs'; 'items' never existed, so
-    // this counted zero for every trip there has ever been. A day's legs are
-    // not all sightseeing though -- travel, meals and the base bookends are
-    // legs too, so counting them all called a seven-spot trip "26 spots".
-    // v1 types a leg with `type`, v2 with `kind`; both say 'spot'.
-    final spots = countSpotLegs(days);
-    final today = DateTime.now();
-    final startsToday = start != null &&
-        DateTime(start.year, start.month, start.day) ==
-            DateTime(today.year, today.month, today.day);
-    final started = start != null && start.isBefore(today) && !startsToday;
-
+    final title = (highlight['title'] ?? '').toString();
+    final subtitle = (highlight['subtitle'] ?? '').toString().trim();
+    // Older servers send no rating; an unrated spot sends null.
+    final rating = (highlight['rating'] as num?)?.toDouble();
     return SoftPressable(
-      onTap: onView,
+      onTap: onTap,
+      semanticLabel: [
+        title,
+        if (subtitle.isNotEmpty) subtitle,
+        if (rating != null) 'rated ${rating.toStringAsFixed(1)}',
+      ].join(', '),
       builder: (context, s) => SoftSurface(
         radius: GoYoRadius.card,
         pressed: s.pressed,
         ring: s.focused ? GoYo.accent : null,
         ringWidth: 2,
-        padding: const EdgeInsets.all(GoYoSpace.lg),
-        child: Column(
+        clipChild: true,
+        child: Stack(
+          fit: StackFit.expand,
           children: [
-            Row(
-              children: [
-                const SoftIconTile(icon: Icons.route_rounded, size: 44),
-                const SizedBox(width: GoYoSpace.md),
-                Expanded(
-                  child: Column(
-                    crossAxisAlignment: CrossAxisAlignment.start,
-                    children: [
-                      Text(
-                        destination,
-                        maxLines: 1,
-                        overflow: TextOverflow.ellipsis,
-                        style: GoYoType.heading,
-                      ),
-                      const SizedBox(height: 3),
-                      Text(
-                        [
-                          if (days.isNotEmpty)
-                            '${days.length} day${days.length == 1 ? '' : 's'}',
-                          if (spots > 0) '$spots spots',
-                        ].join(' · '),
-                        style: GoYoType.strongSmall.copyWith(color: GoYo.textMuted),
-                      ),
+            PlaceImage(path: imageUrl, size: ImageVariant.medium),
+            Positioned.fill(
+              child: DecoratedBox(
+                decoration: BoxDecoration(
+                  gradient: LinearGradient(
+                    begin: Alignment.center,
+                    end: Alignment.bottomCenter,
+                    colors: [
+                      Colors.transparent,
+                      GoYo.abyss.withValues(alpha: 0.8),
                     ],
                   ),
                 ),
-                // brassInk, not the metallic: the pill's text has to be read.
-                SoftPill(
-                  label: startsToday
-                      ? 'Today!'
-                      : started
-                          ? 'Ongoing'
-                          : 'Upcoming',
-                  tone: (started || startsToday)
-                      ? SoftTone.brass
-                      : SoftTone.accent,
-                ),
-              ],
+              ),
             ),
-            const SizedBox(height: GoYoSpace.lg),
-            Container(height: 1, color: GoYo.line),
-            const SizedBox(height: GoYoSpace.md),
-            Row(
-              children: [
-                Icon(Icons.calendar_month_rounded,
-                    size: GoYoIconSize.small, color: GoYo.textMuted),
-                const SizedBox(width: GoYoSpace.sm),
-                Expanded(
-                  child: Text(
-                    dates,
-                    style: GoYoType.strongSmall,
+            if (rating != null)
+              Positioned(
+                top: GoYoSpace.md,
+                left: GoYoSpace.md,
+                child: SoftGlassPill(
+                  label: rating.toStringAsFixed(1),
+                  icon: Icons.star_rounded,
+                ),
+              ),
+            Positioned(
+              left: GoYoSpace.lg,
+              right: GoYoSpace.lg,
+              bottom: GoYoSpace.md + 2,
+              child: Column(
+                crossAxisAlignment: CrossAxisAlignment.start,
+                mainAxisSize: MainAxisSize.min,
+                children: [
+                  Row(
+                    children: [
+                      const Icon(Icons.place_rounded,
+                          color: Colors.white, size: GoYoIconSize.small),
+                      const SizedBox(width: GoYoSpace.xs),
+                      Expanded(
+                        child: Text(
+                          title,
+                          maxLines: 1,
+                          overflow: TextOverflow.ellipsis,
+                          style: GoYoType.strong.copyWith(color: Colors.white),
+                        ),
+                      ),
+                    ],
                   ),
-                ),
-                SoftButton.primary(
-                  label: 'View itinerary',
-                  compact: true,
-                  onPressed: onView,
-                ),
-              ],
+                  if (subtitle.isNotEmpty)
+                    Padding(
+                      padding: const EdgeInsets.only(
+                          left: GoYoIconSize.small + GoYoSpace.xs, top: 2),
+                      child: Text(
+                        subtitle,
+                        maxLines: 1,
+                        overflow: TextOverflow.ellipsis,
+                        style: GoYoType.caption.copyWith(
+                            color: Colors.white.withValues(alpha: 0.88)),
+                      ),
+                    ),
+                ],
+              ),
             ),
           ],
         ),
@@ -1391,8 +1430,157 @@ class _UpcomingTripCard extends StatelessWidget {
   }
 }
 
-/// Shown in the Upcoming Trip slot when no itinerary is coming up —
-/// one tap opens the trip planner.
+/// "Upcoming Trips": the next itinerary that hasn't finished yet — its best
+/// stop's photo, a countdown, its name, route and dates. Tapping the card or
+/// "View Trip" restores the plan and opens the itinerary.
+class _UpcomingTripCard extends StatelessWidget {
+  final Map<String, dynamic> record;
+  final String imageUrl;
+  final VoidCallback onView;
+
+  const _UpcomingTripCard({
+    required this.record,
+    required this.imageUrl,
+    required this.onView,
+  });
+
+  static const _months = [
+    'Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun',
+    'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec',
+  ];
+
+  static const double _imageHeight = 132;
+
+  String _fmt(DateTime d) => '${d.day} ${_months[d.month - 1]}';
+
+  @override
+  Widget build(BuildContext context) {
+    final payload = record['payload'] is Map
+        ? Map<String, dynamic>.from(record['payload'])
+        : <String, dynamic>{};
+
+    final name = (record['name'] ?? '').toString().trim();
+    final area = payload['area'];
+    final destination = (payload['location'] ??
+            payload['stay_location']?['name'] ??
+            // v2 records the destination as the chosen area.
+            (area is Map ? area['name'] : null) ??
+            (name.isNotEmpty ? name : 'Your trip'))
+        .toString();
+
+    final start = tripDateFromPayload(payload, 'start_datetime', 'start_date');
+    final end = tripDateFromPayload(payload, 'end_datetime', 'end_date');
+    final dates = start == null
+        ? ''
+        : end == null || end == start
+            ? '${_fmt(start)} ${start.year}'
+            : '${_fmt(start)} – ${_fmt(end)} ${end.year}';
+    final countdown = start == null
+        ? 'Upcoming'
+        : tripCountdownLabel(start, end, DateTime.now());
+    final soon = countdown == 'Today' || countdown == 'Ongoing';
+    final route = tripRouteLabel(payload, destination);
+
+    return SoftPressable(
+      onTap: onView,
+      builder: (context, s) => SoftSurface(
+        radius: GoYoRadius.card,
+        pressed: s.pressed,
+        ring: s.focused ? GoYo.accent : null,
+        ringWidth: 2,
+        padding: const EdgeInsets.all(GoYoSpace.md),
+        child: Row(
+          crossAxisAlignment: CrossAxisAlignment.start,
+          children: [
+            Expanded(
+              flex: 5,
+              child: ClipRRect(
+                borderRadius: BorderRadius.circular(GoYoRadius.control),
+                child: PlaceImage(
+                  path: imageUrl,
+                  size: ImageVariant.medium,
+                  height: _imageHeight,
+                  width: double.infinity,
+                ),
+              ),
+            ),
+            const SizedBox(width: GoYoSpace.md),
+            Expanded(
+              flex: 7,
+              child: ConstrainedBox(
+                constraints: const BoxConstraints(minHeight: _imageHeight),
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: [
+                    // brassInk, not the metallic: the pill's text is read.
+                    SoftPill(
+                      label: countdown,
+                      tone: soon ? SoftTone.brass : SoftTone.accent,
+                    ),
+                    const SizedBox(height: GoYoSpace.sm),
+                    Text(
+                      name.isNotEmpty ? name : destination,
+                      maxLines: 2,
+                      overflow: TextOverflow.ellipsis,
+                      style: GoYoType.heading,
+                    ),
+                    const SizedBox(height: GoYoSpace.xs),
+                    _TripDetail(icon: Icons.place_outlined, text: route),
+                    if (dates.isNotEmpty)
+                      _TripDetail(
+                          icon: Icons.calendar_today_outlined, text: dates),
+                    const SizedBox(height: GoYoSpace.sm),
+                    Align(
+                      alignment: Alignment.centerRight,
+                      child: SoftButton.secondary(
+                        label: 'View Trip',
+                        icon: Icons.map_outlined,
+                        compact: true,
+                        onPressed: onView,
+                      ),
+                    ),
+                  ],
+                ),
+              ),
+            ),
+          ],
+        ),
+      ),
+    );
+  }
+}
+
+/// One muted line on the trip card: an icon and its text.
+class _TripDetail extends StatelessWidget {
+  final IconData icon;
+  final String text;
+
+  const _TripDetail({required this.icon, required this.text});
+
+  @override
+  Widget build(BuildContext context) {
+    return Padding(
+      padding: const EdgeInsets.only(top: 2),
+      child: Row(
+        children: [
+          Icon(icon, size: GoYoIconSize.small, color: GoYo.textMuted),
+          const SizedBox(width: GoYoSpace.xs + 2),
+          Expanded(
+            child: Text(
+              text,
+              maxLines: 1,
+              overflow: TextOverflow.ellipsis,
+              style: GoYoType.caption.copyWith(fontWeight: FontWeight.w600),
+            ),
+          ),
+        ],
+      ),
+    );
+  }
+}
+
+/// Shown in the Upcoming Trips slot when no itinerary is coming up: the same
+/// card, with a recessed tile where the photo goes and one tap to the planner.
 class _PlanTripCard extends StatelessWidget {
   final VoidCallback? onPlan;
 
@@ -1407,32 +1595,54 @@ class _PlanTripCard extends StatelessWidget {
         pressed: s.pressed,
         ring: s.focused ? GoYo.accent : null,
         ringWidth: 2,
-        padding: const EdgeInsets.all(GoYoSpace.lg),
+        padding: const EdgeInsets.all(GoYoSpace.md),
         child: Row(
+          crossAxisAlignment: CrossAxisAlignment.start,
           children: [
-            const SoftIconTile(icon: Icons.add_location_alt_rounded, size: 44),
-            const SizedBox(width: GoYoSpace.md),
             Expanded(
-              child: Column(
-                crossAxisAlignment: CrossAxisAlignment.start,
-                children: [
-                  Text(
-                    'No trip on the horizon',
-                    style: GoYoType.strong,
+              flex: 5,
+              child: SizedBox(
+                height: _UpcomingTripCard._imageHeight,
+                child: SoftSurface(
+                  depth: GoYoDepth.inset,
+                  lite: true,
+                  radius: GoYoRadius.control,
+                  child: Center(
+                    child: Icon(Icons.add_location_alt_rounded,
+                        size: GoYoIconSize.display, color: GoYo.accent),
                   ),
-                  const SizedBox(height: 3),
-                  Text(
-                    'Build an itinerary and it will show up here.',
-                    style: GoYoType.caption,
-                  ),
-                ],
+                ),
               ),
             ),
-            const SizedBox(width: GoYoSpace.sm),
-            SoftButton.primary(
-              label: 'Plan a trip',
-              compact: true,
-              onPressed: onPlan,
+            const SizedBox(width: GoYoSpace.md),
+            Expanded(
+              flex: 7,
+              child: ConstrainedBox(
+                constraints: const BoxConstraints(
+                    minHeight: _UpcomingTripCard._imageHeight),
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: [
+                    const SoftPill(label: 'No trip yet'),
+                    const SizedBox(height: GoYoSpace.sm),
+                    Text('No trip on the horizon', style: GoYoType.heading),
+                    const SizedBox(height: GoYoSpace.xs),
+                    Text(
+                      'Build an itinerary and it will show up here.',
+                      style: GoYoType.caption,
+                    ),
+                    const SizedBox(height: GoYoSpace.sm),
+                    Align(
+                      alignment: Alignment.centerRight,
+                      child: SoftButton.primary(
+                        label: 'Plan a trip',
+                        compact: true,
+                        onPressed: onPlan,
+                      ),
+                    ),
+                  ],
+                ),
+              ),
             ),
           ],
         ),
@@ -1467,22 +1677,29 @@ class _DestinationsRow extends StatelessWidget {
       );
     }
 
+    // Sized to the screen: about two and a half cards on a phone, more on a
+    // wider screen (see destinationCardWidth).
+    final width = destinationCardWidth(MediaQuery.sizeOf(context).width);
+    final height = width * 1.08;
     return SizedBox(
-      // The cards plus shadow room above and below: the list clips to its
-      // own height.
-      height: 244 + GoYoSpace.lg * 2,
+      // The cards plus room for their shadows above and below.
+      height: height + GoYoSpace.lg * 2,
       child: ListView.separated(
         scrollDirection: Axis.horizontal,
+        clipBehavior: Clip.none,
         padding: const EdgeInsets.symmetric(
             horizontal: GoYoSpace.xl, vertical: GoYoSpace.lg),
         itemCount: destinations.length,
-        separatorBuilder: (_, _) => const SizedBox(width: GoYoSpace.lg),
+        separatorBuilder: (_, _) => const SizedBox(width: GoYoSpace.md),
         itemBuilder: (context, index) {
           final dest = destinations[index];
           final placeId = dest['place_id'];
           return _DestinationCard(
-            title: dest['title'] ?? '',
-            price: dest['price'] ?? '',
+            rank: index + 1,
+            width: width,
+            height: height,
+            title: (dest['title'] ?? '').toString(),
+            price: (dest['price'] ?? '').toString(),
             imageUrl: resolveImage(dest['image_url'], fallbackSeed: 'dest$index'),
             rating: (dest['rating'] as num?)?.toDouble(),
             onTap: placeId is int && onOpenSpot != null
@@ -1495,12 +1712,18 @@ class _DestinationsRow extends StatelessWidget {
   }
 }
 
+/// A ranked destination: the photo edge to edge, its rank in a glass pill,
+/// and its name with a rating (or, for an admin-listed destination, its
+/// price line) along the bottom.
 class _DestinationCard extends StatelessWidget {
+  final int rank;
+  final double width;
+  final double height;
   final String title;
   final String price;
   final String imageUrl;
 
-  /// Auto-mode cards carry the spot's rating (shown instead of "Popular").
+  /// Auto-mode cards carry the spot's rating.
   final double? rating;
 
   /// Opens the spot on Explore (auto mode); manual cards fall back to the
@@ -1508,6 +1731,9 @@ class _DestinationCard extends StatelessWidget {
   final VoidCallback? onTap;
 
   const _DestinationCard({
+    required this.rank,
+    required this.width,
+    required this.height,
     required this.title,
     required this.price,
     required this.imageUrl,
@@ -1528,98 +1754,172 @@ class _DestinationCard extends StatelessWidget {
             ),
           );
         };
+    final rated = rating != null && rating! > 0;
+    final detail = rated ? rating!.toStringAsFixed(1) : price;
     return SoftPressable(
       onTap: open,
+      semanticLabel: [
+        '$rank. $title',
+        if (rated) 'rated $detail' else if (detail.isNotEmpty) detail,
+      ].join(', '),
       builder: (context, s) => SizedBox(
-        width: 165,
+        width: width,
+        height: height,
         child: SoftSurface(
-        radius: GoYoRadius.card,
-        pressed: s.pressed,
-        ring: s.focused ? GoYo.accent : null,
-        ringWidth: 2,
-        child: Column(
-          crossAxisAlignment: CrossAxisAlignment.start,
-          children: [
-            Stack(
-              children: [
-                ClipRRect(
-                  borderRadius: const BorderRadius.vertical(top: Radius.circular(GoYoRadius.card)),
-                  child: PlaceImage(
-                    path: imageUrl,
-                    size: ImageVariant.medium,
-                    height: 120,
-                    width: double.infinity,
-                  ),
-                ),
-                Positioned(
-                  top: 10,
-                  right: 10,
-                  child: Container(
-                    padding:
-                        const EdgeInsets.symmetric(horizontal: 9, vertical: 5),
-                    decoration: BoxDecoration(
-                      color: GoYo.abyss.withValues(alpha: 0.82),
-                      borderRadius: BorderRadius.circular(GoYoRadius.card),
-                    ),
-                    child: Row(
-                      mainAxisSize: MainAxisSize.min,
-                      children: [
-                        const Icon(Icons.star_rounded,
-                            color: GoYo.brass, size: GoYoIconSize.small),
-                        const SizedBox(width: 3),
-                        Text(
-                          rating != null && rating! > 0
-                              ? rating!.toStringAsFixed(1)
-                              : 'Popular',
-                          style: const TextStyle(
-                            color: Colors.white,
-                            fontSize: 10,
-                            fontWeight: FontWeight.w700,
-                          ),
-                        ),
+          radius: GoYoRadius.card,
+          pressed: s.pressed,
+          ring: s.focused ? GoYo.accent : null,
+          ringWidth: 2,
+          clipChild: true,
+          child: Stack(
+            fit: StackFit.expand,
+            children: [
+              PlaceImage(path: imageUrl, size: ImageVariant.medium),
+              Positioned.fill(
+                child: DecoratedBox(
+                  decoration: BoxDecoration(
+                    gradient: LinearGradient(
+                      begin: Alignment.center,
+                      end: Alignment.bottomCenter,
+                      colors: [
+                        Colors.transparent,
+                        GoYo.abyss.withValues(alpha: 0.82),
                       ],
                     ),
                   ),
                 ),
-              ],
-            ),
-            Padding(
-              padding: const EdgeInsets.fromLTRB(
-                  GoYoSpace.md, GoYoSpace.md, GoYoSpace.md, GoYoSpace.md),
-              child: Column(
-                crossAxisAlignment: CrossAxisAlignment.start,
-                children: [
-                  Text(
-                    title,
-                    maxLines: 1,
-                    overflow: TextOverflow.ellipsis,
-                    style: GoYoType.strongSmall,
-                  ),
-                  const SizedBox(height: 3),
-                  Text(
-                    price,
-                    maxLines: 1,
-                    overflow: TextOverflow.ellipsis,
-                    style: GoYoType.strongSmall.copyWith(color: GoYo.accent),
-                  ),
-                  const SizedBox(height: GoYoSpace.md),
-                  // A real button now. It was a painted Container that looked
-                  // like one and did nothing a screen reader could find.
-                  SoftButton.secondary(
-                    // Auto-mode cards are real spots on the map;
-                    // manual cards keep the bookings teaser.
-                    label: onTap != null ? 'View spot' : 'Book now',
-                    compact: true,
-                    expand: true,
-                    onPressed: open,
-                  ),
-                ],
               ),
-            ),
-          ],
+              Positioned(
+                top: GoYoSpace.sm,
+                left: GoYoSpace.sm,
+                child: SoftGlassPill(label: '$rank', round: true),
+              ),
+              Positioned(
+                left: GoYoSpace.sm + 2,
+                right: GoYoSpace.sm + 2,
+                bottom: GoYoSpace.sm + 2,
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  mainAxisSize: MainAxisSize.min,
+                  children: [
+                    Row(
+                      children: [
+                        const Icon(Icons.place_rounded,
+                            color: Colors.white, size: GoYoIconSize.small),
+                        const SizedBox(width: 3),
+                        Expanded(
+                          child: Text(
+                            title,
+                            maxLines: 1,
+                            overflow: TextOverflow.ellipsis,
+                            style: GoYoType.strongSmall
+                                .copyWith(color: Colors.white),
+                          ),
+                        ),
+                      ],
+                    ),
+                    if (detail.isNotEmpty) ...[
+                      const SizedBox(height: 2),
+                      Row(
+                        children: [
+                          if (rated) ...[
+                            const Icon(Icons.star_rounded,
+                                color: GoYo.brass, size: GoYoIconSize.small),
+                            const SizedBox(width: 3),
+                          ],
+                          Expanded(
+                            child: Text(
+                              detail,
+                              maxLines: 1,
+                              overflow: TextOverflow.ellipsis,
+                              style: GoYoType.caption.copyWith(
+                                  color: Colors.white,
+                                  fontWeight: FontWeight.w700),
+                            ),
+                          ),
+                        ],
+                      ),
+                    ],
+                  ],
+                ),
+              ),
+            ],
+          ),
         ),
-      ),
       ),
     );
   }
+}
+
+// ── Pure helpers (tested in test/home_layout_test.dart) ────────────────────
+
+/// What the upcoming-trip card's pill says: whole days until [start], or
+/// that the trip is already under way. Hours never count: a trip starting
+/// tomorrow morning is "Tomorrow" at 11pm tonight.
+String tripCountdownLabel(DateTime start, DateTime? end, DateTime now) {
+  DateTime day(DateTime d) => DateTime(d.year, d.month, d.day);
+  final today = day(now);
+  final days = day(start).difference(today).inDays;
+  if (days == 0) return 'Today';
+  if (days == 1) return 'Tomorrow';
+  if (days > 1) return 'In $days days';
+  return 'Ongoing';
+}
+
+/// "Edinburgh → Isle of Skye": where the trip starts and where it ends.
+///
+/// The planner writes "Base" when no stay was named, which is not a place,
+/// so [fallback] (the trip's destination) stands in for it; a trip that ends
+/// where it started names the place once.
+String tripRouteLabel(Map<String, dynamic> payload, String fallback) {
+  String? nameOf(Object? loc) {
+    final name = loc is Map ? (loc['name'] ?? '').toString().trim() : '';
+    return name.isEmpty || name.toLowerCase() == 'base'
+        ? null
+        : shortPlaceLabel(name);
+  }
+
+  // Map names run long ("City of Edinburgh, Alba / Scotland"); the card has
+  // room for the place itself.
+  final start = nameOf(payload['start_location']) ?? shortPlaceLabel(fallback);
+  final end = nameOf(payload['end_location']) ?? shortPlaceLabel(fallback);
+  return start.toLowerCase() == end.trim().toLowerCase()
+      ? start
+      : '$start → $end';
+}
+
+/// The photo for a trip: the best-rated stop in [days] that has one, from
+/// the spot list ([placesById]) or, on an older plan, the stop's own leg.
+/// Ties go to the earlier stop. Null when no stop has a photo.
+String? topSpotImage(List<dynamic> days, Map<int, PlaceModel> placesById) {
+  String? best;
+  var bestRating = double.negativeInfinity;
+  for (final day in days) {
+    if (day is! Map || day['legs'] is! List) continue;
+    for (final leg in day['legs'] as List) {
+      if (leg is! Map || (leg['type'] ?? leg['kind']) != 'spot') continue;
+      final id = leg['place_id'];
+      final place = id is int ? placesById[id] : null;
+      final image = [place?.imageUrl, leg['image_url']?.toString()]
+          .firstWhere((u) => u != null && u.trim().isNotEmpty,
+              orElse: () => null);
+      if (image == null) continue;
+      final rating = place?.rating ?? 0;
+      if (rating > bestRating) {
+        best = image;
+        bestRating = rating;
+      }
+    }
+  }
+  return best;
+}
+
+/// How wide a Top Destinations card is on a screen [screenWidth] wide: about
+/// two and a half cards on a phone, more on wider screens, never narrower
+/// than 120 or wider than 200.
+double destinationCardWidth(double screenWidth) {
+  final visible = screenWidth < 480 ? 2.5 : (screenWidth < 720 ? 3.5 : 4.5);
+  final available = screenWidth - GoYoSpace.xl * 2;
+  final gaps = visible.floor() * GoYoSpace.md;
+  return ((available - gaps) / visible).clamp(120.0, 200.0);
 }
