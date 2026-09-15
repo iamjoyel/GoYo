@@ -106,18 +106,58 @@ void main() {
             'here.\n${offenders.join('\n')}');
   });
 
-  /// Pages whose body type has been migrated onto GoYoType. The list is here
-  /// rather than "all of lib" because the migration is going file by file —
-  /// add a page as it is done, and the rule then holds it there.
-  const migratedPages = {
-    'home_page.dart',
-    'explore_page.dart',
-    'saved_page.dart',
-    'profile_page.dart',
-    'connect_page.dart',
+  /// The files the soft-depth and type-scale rules below do not hold, and why.
+  ///
+  /// The migration went file by file, with each file joining these rules as it
+  /// was finished. Every screen has now moved, so the list turned inside out:
+  /// all of lib/ is held, and a new screen starts inside the system instead of
+  /// joining it later. A file belongs here only with its reason.
+  const exempt = {
+    // Defines the shadows and the type scale that the rules send everyone to.
+    'app_theme.dart',
+    // Home of the bottom navigation bar, which is locked as it is (see
+    // nav_bar_lock_test.dart) and keeps its own glass shadow and label size.
+    'main.dart',
   };
 
-  test('a migrated page picks its body type from the scale', () {
+  test('depth and icon sizes come from the system', () {
+    // Before the redesign there were ~22 hand-written BoxShadows, two named
+    // elevations each surface picked between by feel, and twelve different
+    // icon sizes in three files. A file gets depth from
+    // SoftSurface / GoYo.raised / GoYo.floatShadow and icon sizes from
+    // GoYoIconSize, or explains itself.
+    //
+    // The escape hatch is for art that is not interface: a map pin's drop
+    // shadow, a photo's scrim. Append  // ignore: soft-depth  and say what it
+    // is.
+    final offenders = <String>[];
+    final banned = RegExp(
+        r'\bBoxShadow\(|GoYo\.softShadow\b|GoYo\.glassShadow\b'
+        // An Icon whose size is a bare number. One level of nested parens is
+        // enough for `color: GoYo.x.withValues(alpha: .6)` inside the call.
+        r'|\bIcon\((?:[^()]|\([^()]*\))*?\bsize:\s*[0-9.]+');
+
+    for (final file in dartFiles()) {
+      final name = file.path.split(RegExp(r'[/\\]')).last;
+      if (exempt.contains(name)) continue;
+      final source = file.readAsStringSync();
+      final lines = source.split('\n');
+      for (final m in banned.allMatches(source)) {
+        final line = '\n'.allMatches(source.substring(0, m.start)).length;
+        final text = lines[line];
+        if (text.contains('ignore: soft-depth')) continue;
+        offenders.add('${file.path}:${line + 1}  ${text.trim()}');
+      }
+    }
+
+    expect(offenders, isEmpty,
+        reason: 'Use SoftSurface (or GoYo.raised / GoYo.floatShadow) for depth '
+            'and GoYoIconSize for icons. If this is art rather than interface, '
+            'append  // ignore: soft-depth  with what it is.\n'
+            '${offenders.join('\n')}');
+  });
+
+  test('body type is picked from the scale', () {
     // The hole the other three tests left open. Radii and timings were being
     // watched while ~500 hand-rolled TextStyles accumulated underneath them,
     // in forty-odd combinations of size and weight that each looked
@@ -133,9 +173,10 @@ void main() {
 
     for (final file in dartFiles()) {
       final name = file.path.split(RegExp(r'[/\\]')).last;
-      if (!migratedPages.contains(name)) continue;
+      if (exempt.contains(name)) continue;
       final lines = file.readAsLinesSync();
       for (var i = 0; i < lines.length; i++) {
+        if (lines[i].contains('ignore: type-scale')) continue;
         for (final m in size.allMatches(lines[i])) {
           final value = double.parse(m.group(1)!);
           if (value >= 12 && value < 26) {
@@ -149,7 +190,8 @@ void main() {
         reason: 'Use a GoYoType style — display/title/heading/strong/body/'
             'strongSmall/subtle/caption/label — with .copyWith() for a colour '
             'the token does not already carry. If this really is text sized to '
-            'its container rather than to the scale, say so here.\n'
+            'its container rather than to the scale, append  // ignore: '
+            'type-scale  with what it is sized to.\n'
             '${offenders.join('\n')}');
   });
 
@@ -199,7 +241,10 @@ void main() {
     // only the name `backgroundColor`, while ChoiceChip spells the same thing
     // `selectedColor`. Three chip rows and a segmented control were invisible
     // when selected in dark mode the whole time this test was passing.
-    const surface = r'(GoYo\.(card|bg|line)|Colors\.transparent)';
+    // The soft-depth surfaces joined in 2026-09: a ternary between abyss and
+    // the new ground is the same void in dark mode as one with bg.
+    const surface =
+        r'(GoYo\.(card|bg|line|ground|surfaceInset|floatSurface)|Colors\.transparent)';
     final asFill = RegExp(
         r'(backgroundColor|selectedColor|activeColor|fillColor)\s*:\s*'
         r'GoYo\.abyss\b'
@@ -245,5 +290,14 @@ void main() {
 
     final radii = valuesIn('GoYoRadius');
     expect(radii.toSet().length, radii.length, reason: 'duplicate radius step');
+
+    for (final scale in ['GoYoSpace', 'GoYoIconSize']) {
+      final steps = valuesIn(scale);
+      // An empty match would pass the duplicate check without checking
+      // anything, which is what a `4.0` spelling would cause.
+      expect(steps, isNotEmpty, reason: '$scale steps must be whole numbers');
+      expect(steps.toSet().length, steps.length,
+          reason: 'duplicate $scale step');
+    }
   });
 }

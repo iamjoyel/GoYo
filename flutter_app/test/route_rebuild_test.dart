@@ -30,7 +30,7 @@ void main() {
 
   /// Builders whose result genuinely cannot show a stale colour, with the
   /// reason. A page belongs here only if it paints nothing theme-dependent —
-  /// which, since every GoYo page reads `GoYo.bg` at minimum, is rare.
+  /// which, since every GoYo page reads `GoYo.ground` at minimum, is rare.
   const allowedConstChildren = <String>{
     // action_popover's pageBuilder paints nothing at all; the popover itself
     // is built in transitionBuilder, which is not const.

@@ -6,6 +6,7 @@ import 'package:flutter/services.dart';
 import 'app_theme.dart';
 import 'legal_pages.dart';
 import 'services/auth_service.dart';
+import 'widgets/soft.dart';
 
 /// Sign-up onboarding, shown right after Google / Apple verified an email that
 /// has no GoYo account yet.
@@ -232,7 +233,7 @@ class _SignupFlowPageState extends State<SignupFlowPage> {
         if (!didPop) _back();
       },
       child: Scaffold(
-        backgroundColor: GoYo.bg,
+        backgroundColor: GoYo.ground,
         body: SafeArea(
           child: Column(
             children: [
@@ -270,19 +271,17 @@ class _SignupFlowPageState extends State<SignupFlowPage> {
 
   Widget _header() {
     return Padding(
-      padding: const EdgeInsets.fromLTRB(12, 10, 20, 6),
+      padding: const EdgeInsets.fromLTRB(GoYoSpace.lg, 10, GoYoSpace.xl, 6),
       child: Column(
         children: [
           Row(
             children: [
-              Semantics(
-                label: _step == 0 ? 'Cancel sign-up' : 'Previous step',
-                button: true,
-                child: IconButton(
-                  onPressed: _back,
-                  icon: Icon(Icons.arrow_back_rounded, color: GoYo.ink),
-                ),
+              SoftIconButton(
+                icon: Icons.arrow_back_rounded,
+                tooltip: _step == 0 ? 'Cancel sign-up' : 'Previous step',
+                onPressed: _back,
               ),
+              const SizedBox(width: GoYoSpace.md),
               Expanded(
                 child: Text(
                   'Create your account',
@@ -291,27 +290,28 @@ class _SignupFlowPageState extends State<SignupFlowPage> {
               ),
               Text(
                 '${_step + 1} of $_stepCount',
-                style: TextStyle(
-                  fontSize: 12.5,
-                  fontWeight: FontWeight.w700,
-                  color: GoYo.textMuted,
-                ),
+                style: GoYoType.strongSmall.copyWith(color: GoYo.textMuted),
               ),
             ],
           ),
-          const SizedBox(height: 10),
-          // Segmented progress bar — one filled pill per completed step.
+          const SizedBox(height: GoYoSpace.md),
+          // Segmented progress bar — one filled pill per completed step, the
+          // unfilled ones recessed tracks.
           Padding(
-            padding: const EdgeInsets.symmetric(horizontal: 8),
+            padding: const EdgeInsets.symmetric(horizontal: GoYoSpace.xs),
             child: Row(
               children: List.generate(_stepCount, (i) {
                 return Expanded(
                   child: AnimatedContainer(
                     duration: GoYoMotion.quick,
-                    height: 5,
+                    height: 6,
                     margin: EdgeInsets.only(right: i == _stepCount - 1 ? 0 : 6),
                     decoration: BoxDecoration(
-                      color: i <= _step ? GoYo.accent : GoYo.line,
+                      // GoYo.line was 1.05:1 on the soft ground: the steps
+                      // still to come had no visible shape at all.
+                      color: i <= _step
+                          ? GoYo.accent
+                          : GoYo.lineStrong.withValues(alpha: 0.35),
                       borderRadius: BorderRadius.circular(3),
                     ),
                   ),
@@ -342,36 +342,17 @@ class _SignupFlowPageState extends State<SignupFlowPage> {
     return Column(
       crossAxisAlignment: CrossAxisAlignment.start,
       children: [
-        const SizedBox(height: 8),
-        Container(
-          width: 56,
-          height: 56,
-          decoration: BoxDecoration(
-            gradient: LinearGradient(
-              begin: Alignment.topLeft,
-              end: Alignment.bottomRight,
-              colors: [
-                GoYo.verdigris.withValues(alpha: 0.28),
-                GoYo.accent.withValues(alpha: 0.16),
-              ],
-            ),
-            borderRadius: BorderRadius.circular(GoYoRadius.card),
-          ),
-          child: Icon(icon, color: GoYo.accent, size: 27),
-        ),
-        const SizedBox(height: 18),
+        const SizedBox(height: GoYoSpace.sm),
+        SoftIconTile(icon: icon, size: 56, iconSize: GoYoIconSize.large),
+        const SizedBox(height: GoYoSpace.lg),
         Text(
           title,
           style: GoYoType.display,
         ),
-        const SizedBox(height: 8),
+        const SizedBox(height: GoYoSpace.sm),
         Text(
           subtitle,
-          style: TextStyle(
-            fontSize: 13.5,
-            color: GoYo.textMuted,
-            height: 1.45,
-          ),
+          style: GoYoType.subtle.copyWith(height: 1.45),
         ),
         const SizedBox(height: 26),
       ],
@@ -406,45 +387,36 @@ class _SignupFlowPageState extends State<SignupFlowPage> {
         ),
         const SizedBox(height: 18),
         // The provider-verified address, shown read-only for reassurance.
-        Container(
+        SoftSurface(
+          depth: GoYoDepth.inset,
+          lite: true,
+          radius: GoYoRadius.control,
           padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 13),
-          decoration: BoxDecoration(
-            color: GoYo.accent.withValues(alpha: 0.08),
-            borderRadius: BorderRadius.circular(GoYoRadius.control),
-          ),
           child: Row(
             children: [
               Icon(Icons.verified_user_rounded,
-                  size: 18, color: GoYo.accent),
-              const SizedBox(width: 10),
+                  size: GoYoIconSize.regular, color: GoYo.success),
+              const SizedBox(width: GoYoSpace.md),
               Expanded(
                 child: Text(
                   widget.ticket.email,
                   overflow: TextOverflow.ellipsis,
-                  style: TextStyle(
-                    fontSize: 13,
-                    fontWeight: FontWeight.w700,
-                    color: GoYo.ink,
-                  ),
+                  style: GoYoType.strongSmall,
                 ),
               ),
             ],
           ),
         ),
-        const SizedBox(height: 16),
+        const SizedBox(height: GoYoSpace.lg),
         // Optional referral code, tucked away until asked for.
         if (!_showReferral)
           Align(
             alignment: Alignment.centerLeft,
-            child: TextButton.icon(
+            child: SoftButton.tertiary(
+              label: 'Have a referral code?',
+              icon: Icons.card_giftcard_rounded,
+              compact: true,
               onPressed: () => setState(() => _showReferral = true),
-              icon: Icon(Icons.card_giftcard_rounded,
-                  size: 18, color: GoYo.accent),
-              label: Text(
-                'Have a referral code?',
-                style: GoYoType.strongSmall.copyWith(color: GoYo.accent),
-              ),
-              style: TextButton.styleFrom(padding: EdgeInsets.zero),
             ),
           )
         else
@@ -476,24 +448,24 @@ class _SignupFlowPageState extends State<SignupFlowPage> {
           'We use this to keep GoYo age-appropriate and to show your age on '
               'Connect. You must be at least 18.',
         ),
-        GestureDetector(
+        // A field that opens a picker: recessed like a field, with the edge a
+        // field carries, and the accent ring once a date is chosen.
+        SoftPressable(
           onTap: _pickDate,
-          child: Container(
-            padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 18),
-            decoration: BoxDecoration(
-              color: GoYo.card,
-              borderRadius: BorderRadius.circular(GoYoRadius.control),
-              border: Border.all(
-                color: dob == null ? GoYo.line : GoYo.accent,
-                width: dob == null ? 1.4 : 1.8,
-              ),
-              boxShadow: GoYo.softShadow,
-            ),
+          builder: (context, s) => SoftSurface(
+            depth: GoYoDepth.inset,
+            edge: dob == null,
+            ring: dob != null || s.focused ? GoYo.accent : null,
+            ringWidth: s.focused ? 2 : 1.5,
+            radius: GoYoRadius.control,
+            padding: const EdgeInsets.symmetric(
+                horizontal: GoYoSpace.lg, vertical: 18),
             child: Row(
               children: [
                 Icon(Icons.calendar_month_rounded,
-                    size: 21, color: dob == null ? GoYo.textMuted : GoYo.accent),
-                const SizedBox(width: 12),
+                    size: GoYoIconSize.regular,
+                    color: dob == null ? GoYo.textMuted : GoYo.accent),
+                const SizedBox(width: GoYoSpace.md),
                 Expanded(
                   child: Text(
                     dob == null ? 'Select your date of birth' : _formatDob(dob),
@@ -506,18 +478,15 @@ class _SignupFlowPageState extends State<SignupFlowPage> {
           ),
         ),
         if (dob != null) ...[
-          const SizedBox(height: 14),
+          const SizedBox(height: GoYoSpace.md),
           Row(
             children: [
-              Icon(Icons.check_circle_rounded, size: 17, color: GoYo.accent),
-              const SizedBox(width: 8),
+              Icon(Icons.check_circle_rounded,
+                  size: GoYoIconSize.small, color: GoYo.success),
+              const SizedBox(width: GoYoSpace.sm),
               Text(
                 "You're ${_ageFrom(dob)} years old",
-                style: TextStyle(
-                  fontSize: 13,
-                  fontWeight: FontWeight.w600,
-                  color: GoYo.textMuted,
-                ),
+                style: GoYoType.strongSmall.copyWith(color: GoYo.textMuted),
               ),
             ],
           ),
@@ -584,47 +553,39 @@ class _SignupFlowPageState extends State<SignupFlowPage> {
 
   Widget _genderCard(String value, String label, IconData icon) {
     final selected = _gender == value;
-    return Semantics(
+    return SoftPressable(
       selected: selected,
-      button: true,
-      child: GestureDetector(
-        onTap: () => setState(() => _gender = value),
-        child: AnimatedContainer(
-          duration: GoYoMotion.quick,
-          padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 17),
-          decoration: BoxDecoration(
-            color: selected
-                ? GoYo.accent.withValues(alpha: 0.10)
-                : GoYo.card,
-            borderRadius: BorderRadius.circular(GoYoRadius.control),
-            border: Border.all(
-              color: selected ? GoYo.accent : GoYo.line,
-              width: selected ? 1.8 : 1.4,
-            ),
-            boxShadow: selected ? null : GoYo.softShadow,
-          ),
+      onTap: () => setState(() => _gender = value),
+      builder: (context, s) => SoftSurface(
+          radius: GoYoRadius.control,
+          pressed: s.pressed,
+          selected: selected,
+          ring: s.focused ? GoYo.accent : null,
+          padding: const EdgeInsets.symmetric(
+              horizontal: GoYoSpace.lg, vertical: GoYoSpace.lg),
           child: Row(
             children: [
               Icon(icon,
-                  size: 22, color: selected ? GoYo.accent : GoYo.textMuted),
-              const SizedBox(width: 13),
+                  size: GoYoIconSize.regular,
+                  color: selected ? GoYo.accent : GoYo.textMuted),
+              const SizedBox(width: GoYoSpace.md),
               Expanded(
                 child: Text(
                   label,
-                  style: GoYoType.strong,
+                  style: GoYoType.strong
+                      .copyWith(color: selected ? GoYo.accent : GoYo.ink),
                 ),
               ),
               Icon(
                 selected
                     ? Icons.radio_button_checked_rounded
                     : Icons.radio_button_unchecked_rounded,
-                size: 21,
-                color: selected ? GoYo.accent : GoYo.line,
+                size: GoYoIconSize.regular,
+                color: selected ? GoYo.accent : GoYo.lineStrong,
               ),
             ],
           ),
         ),
-      ),
     );
   }
 
@@ -645,23 +606,20 @@ class _SignupFlowPageState extends State<SignupFlowPage> {
           child: _resendIn > 0
               ? Text(
                   'You can request a new code in ${_resendIn}s',
-                  style: TextStyle(fontSize: 12.5, color: GoYo.textMuted),
+                  style: GoYoType.caption,
                 )
-              : TextButton.icon(
+              : SoftButton.tertiary(
+                  label: 'Send a new code',
+                  icon: Icons.refresh_rounded,
+                  compact: true,
                   onPressed: _busy ? null : () => _sendCode(resend: true),
-                  icon: Icon(Icons.refresh_rounded,
-                      size: 18, color: GoYo.accent),
-                  label: Text(
-                    'Send a new code',
-                    style: GoYoType.strongSmall.copyWith(color: GoYo.accent),
-                  ),
                 ),
         ),
-        const SizedBox(height: 6),
+        const SizedBox(height: GoYoSpace.xs),
         Center(
           child: Text(
             "Can't find it? Check your spam folder.",
-            style: TextStyle(fontSize: 12, color: GoYo.textMuted),
+            style: GoYoType.caption,
           ),
         ),
       ],
@@ -683,24 +641,25 @@ class _SignupFlowPageState extends State<SignupFlowPage> {
             return Expanded(
               child: Padding(
                 padding: EdgeInsets.only(right: i == 5 ? 0 : 8),
-                child: AnimatedContainer(
-                  duration: GoYoMotion.quick,
+                // Recessed digit wells: the edge while empty, the accent ring
+                // on the current and filled boxes, danger on a rejected code.
+                child: SizedBox(
                   height: 58,
-                  alignment: Alignment.center,
-                  decoration: BoxDecoration(
-                    color: GoYo.card,
-                    borderRadius: BorderRadius.circular(GoYoRadius.control),
-                    border: Border.all(
-                      color: _codeRejected
-                          ? GoYo.danger
-                          : (filled || active ? GoYo.accent : GoYo.line),
-                      width: filled || active || _codeRejected ? 1.8 : 1.4,
+                  child: SoftSurface(
+                    depth: GoYoDepth.inset,
+                    lite: true,
+                    radius: GoYoRadius.control,
+                    edge: !(_codeRejected || filled || active),
+                    ring: _codeRejected
+                        ? GoYo.danger
+                        : (filled || active ? GoYo.accent : null),
+                    ringWidth: 1.8,
+                    child: Center(
+                      child: Text(
+                        filled ? digits[i] : '',
+                        style: GoYoType.title,
+                      ),
                     ),
-                    boxShadow: GoYo.softShadow,
-                  ),
-                  child: Text(
-                    filled ? digits[i] : '',
-                    style: GoYoType.title,
                   ),
                 ),
               ),
@@ -745,34 +704,43 @@ class _SignupFlowPageState extends State<SignupFlowPage> {
     List<String>? autofillHints,
     List<TextInputFormatter>? inputFormatters,
   }) {
-    return Container(
-      padding: const EdgeInsets.symmetric(horizontal: 14),
-      decoration: BoxDecoration(
-        color: GoYo.card,
-        borderRadius: BorderRadius.circular(GoYoRadius.control),
-        border: Border.all(color: GoYo.line, width: 1.4),
-        boxShadow: GoYo.softShadow,
-      ),
-      child: TextField(
-        controller: controller,
-        autofocus: autofocus,
-        textCapitalization: textCapitalization,
-        autofillHints: autofillHints,
-        inputFormatters: inputFormatters,
-        textInputAction: TextInputAction.next,
-        style: GoYoType.strong,
-        decoration: InputDecoration(
-          labelText: label,
-          hintText: hint,
-          labelStyle: TextStyle(color: GoYo.textMuted, fontSize: 14),
-          floatingLabelStyle:
-              TextStyle(color: GoYo.accent, fontWeight: FontWeight.w700),
-          hintStyle: TextStyle(color: GoYo.textMuted, fontWeight: FontWeight.w400),
-          icon: Icon(icon, size: 20, color: GoYo.accent),
-          border: InputBorder.none,
-          contentPadding: const EdgeInsets.symmetric(vertical: 16),
-        ),
-      ),
+    // A recessed well around the field, ringed while it has focus. The
+    // Focus/Builder pair is how the well learns about the TextField's focus
+    // without this page owning a FocusNode per field.
+    return Focus(
+      canRequestFocus: false,
+      skipTraversal: true,
+      child: Builder(builder: (context) {
+        final focused = Focus.of(context).hasFocus;
+        return SoftSurface(
+          depth: GoYoDepth.inset,
+          edge: !focused,
+          ring: focused ? GoYo.accent : null,
+          ringWidth: 2,
+          radius: GoYoRadius.control,
+          padding: const EdgeInsets.symmetric(horizontal: 14),
+          child: TextField(
+            controller: controller,
+            autofocus: autofocus,
+            textCapitalization: textCapitalization,
+            autofillHints: autofillHints,
+            inputFormatters: inputFormatters,
+            textInputAction: TextInputAction.next,
+            style: GoYoType.strong,
+            decoration: InputDecoration(
+              labelText: label,
+              hintText: hint,
+              labelStyle: GoYoType.body.copyWith(color: GoYo.textMuted),
+              floatingLabelStyle:
+                  TextStyle(color: GoYo.accent, fontWeight: FontWeight.w700),
+              hintStyle: TextStyle(color: GoYo.textMuted, fontWeight: FontWeight.w400),
+              icon: Icon(icon, size: GoYoIconSize.regular, color: GoYo.accent),
+              border: InputBorder.none,
+              contentPadding: const EdgeInsets.symmetric(vertical: 16),
+            ),
+          ),
+        );
+      }),
     );
   }
 
@@ -801,15 +769,19 @@ class _SignupFlowPageState extends State<SignupFlowPage> {
                   height: 22,
                   decoration: BoxDecoration(
                     color:
-                        _acceptedLegal ? GoYo.accent : Colors.transparent,
-                    borderRadius: BorderRadius.circular(GoYoRadius.chip),
+                        _acceptedLegal ? GoYo.accent : GoYo.surfaceInset,
+                    // A 22px box: the chip radius would make it a circle.
+                    borderRadius: BorderRadius.circular(4),
                     border: Border.all(
-                      color: _acceptedLegal ? GoYo.accent : GoYo.line,
+                      // lineStrong, not line: an unticked box has to be seen
+                      // to be ticked.
+                      color: _acceptedLegal ? GoYo.accent : GoYo.lineStrong,
                       width: 1.8,
                     ),
                   ),
                   child: _acceptedLegal
-                      ? Icon(Icons.check_rounded, size: 15, color: GoYo.onCta)
+                      ? Icon(Icons.check_rounded,
+                          size: GoYoIconSize.small, color: GoYo.onCta)
                       : null,
                 ),
               ),
@@ -834,11 +806,7 @@ class _SignupFlowPageState extends State<SignupFlowPage> {
                   const TextSpan(text: '.'),
                 ],
               ),
-              style: TextStyle(
-                fontSize: 12.5,
-                color: GoYo.textMuted,
-                height: 1.45,
-              ),
+              style: GoYoType.subtle.copyWith(height: 1.45),
             ),
           ),
         ],
@@ -852,8 +820,7 @@ class _SignupFlowPageState extends State<SignupFlowPage> {
       onTap: onTap,
       child: Text(
         label,
-        style: TextStyle(
-          fontSize: 12.5,
+        style: GoYoType.subtle.copyWith(
           height: 1.45,
           color: GoYo.accent,
           fontWeight: FontWeight.w700,
@@ -876,8 +843,9 @@ class _SignupFlowPageState extends State<SignupFlowPage> {
     return Container(
       padding: const EdgeInsets.fromLTRB(24, 14, 24, 18),
       decoration: BoxDecoration(
-        color: GoYo.bg,
-        border: Border(top: BorderSide(color: GoYo.line)),
+        color: GoYo.ground,
+        border: Border(
+            top: BorderSide(color: GoYo.lineStrong.withValues(alpha: 0.22))),
       ),
       child: Column(
         mainAxisSize: MainAxisSize.min,
@@ -885,43 +853,16 @@ class _SignupFlowPageState extends State<SignupFlowPage> {
         children: [
           if (last) _legalConsent(),
           if (_error.isNotEmpty) ...[
-            Container(
-              padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 10),
-              decoration: BoxDecoration(
-                color: GoYo.dangerTint,
-                borderRadius: BorderRadius.circular(GoYoRadius.chip),
-              ),
-              child: Row(
-                children: [
-                  Icon(Icons.error_outline_rounded,
-                      size: 18, color: GoYo.danger),
-                  const SizedBox(width: 9),
-                  Expanded(
-                    child: Text(
-                      _error,
-                      style: TextStyle(
-                        color: GoYo.danger,
-                        fontSize: 12.5,
-                        fontWeight: FontWeight.w600,
-                        height: 1.35,
-                      ),
-                    ),
-                  ),
-                ],
-              ),
-            ),
-            const SizedBox(height: 12),
+            SoftNotice.error(message: _error),
+            const SizedBox(height: GoYoSpace.md),
           ],
+          // Deliberately a real FilledButton, not SoftButton: the sign-up
+          // tests read its onPressed by type. The theme gives it the primary
+          // fill, the disabled fill and the radius.
           FilledButton(
             onPressed: (_canContinue && !_busy) ? _next : null,
             style: FilledButton.styleFrom(
-              backgroundColor: GoYo.ctaFill,
-              foregroundColor: GoYo.onCta,
-              disabledBackgroundColor: GoYo.line,
-              disabledForegroundColor: GoYo.textMuted,
               padding: const EdgeInsets.symmetric(vertical: 16),
-              shape: RoundedRectangleBorder(
-                  borderRadius: BorderRadius.circular(GoYoRadius.control)),
             ),
             child: _busy
                 ? SizedBox(
@@ -942,7 +883,7 @@ class _SignupFlowPageState extends State<SignupFlowPage> {
                         last
                             ? Icons.check_circle_rounded
                             : Icons.arrow_forward_rounded,
-                        size: 19,
+                        size: GoYoIconSize.regular,
                       ),
                     ],
                   ),

@@ -4,6 +4,7 @@ import 'package:local_auth/local_auth.dart';
 import 'package:local_auth/error_codes.dart' as auth_error;
 
 import '../app_theme.dart';
+import 'soft.dart';
 
 /// Whether this device can actually verify who is holding it.
 ///
@@ -206,19 +207,17 @@ class _BiometricAuthSheetState extends State<BiometricAuthSheet>
     final success = _phase == _Phase.success;
     final failed = _phase == _Phase.failed;
     final accent = success
-        ? Colors.green
+        ? GoYo.success
         : failed
             ? GoYo.danger
-            : GoYo.verdigris;
+            : GoYo.accent;
 
     return Container(
       padding: const EdgeInsets.symmetric(horizontal: 24.0, vertical: 32.0),
       decoration: BoxDecoration(
-        color: GoYo.card,
+        color: GoYo.floatSurface,
         borderRadius: const BorderRadius.vertical(top: Radius.circular(GoYoRadius.sheet)),
-        boxShadow: const [
-          BoxShadow(color: Colors.black12, blurRadius: 20.0, spreadRadius: 5.0),
-        ],
+        boxShadow: GoYo.floatShadow,
       ),
       child: Column(
         mainAxisSize: MainAxisSize.min,
@@ -230,7 +229,7 @@ class _BiometricAuthSheetState extends State<BiometricAuthSheet>
               width: 40,
               height: 4,
               decoration: BoxDecoration(
-                color: GoYo.line,
+                color: GoYo.lineStrong.withValues(alpha: 0.4),
                 borderRadius: BorderRadius.circular(GoYoRadius.chip),
               ),
             ),
@@ -239,17 +238,13 @@ class _BiometricAuthSheetState extends State<BiometricAuthSheet>
           Text(
             widget.title,
             textAlign: TextAlign.center,
-            style: TextStyle(
-              fontSize: 20,
-              fontWeight: FontWeight.bold,
-              color: GoYo.ink,
-            ),
+            style: GoYoType.title.copyWith(color: GoYo.ink, fontWeight: FontWeight.bold),
           ),
           const SizedBox(height: 8),
           Text(
             widget.subtitle,
             textAlign: TextAlign.center,
-            style: TextStyle(fontSize: 14, color: GoYo.textMuted),
+            style: GoYoType.body.copyWith(color: GoYo.textMuted),
           ),
           const SizedBox(height: 40),
           Center(
@@ -279,7 +274,7 @@ class _BiometricAuthSheetState extends State<BiometricAuthSheet>
                     border: Border.all(color: accent, width: 2),
                   ),
                   child: Center(
-                    child: Icon(
+                    child: Icon( // ignore: soft-depth -- the sheet's one glyph, drawn as art
                       success
                           ? Icons.check_rounded
                           : failed
@@ -297,38 +292,25 @@ class _BiometricAuthSheetState extends State<BiometricAuthSheet>
           Text(
             _statusText,
             textAlign: TextAlign.center,
-            style: TextStyle(
-              fontSize: 16,
-              fontWeight: FontWeight.w600,
-              color: success
-                  ? Colors.green.shade700
+            style: GoYoType.heading.copyWith(color: success
+                  ? GoYo.success
                   : failed
                       ? GoYo.danger
-                      : GoYo.ink,
-            ),
+                      : GoYo.ink, fontWeight: FontWeight.w600),
           ),
           const SizedBox(height: 16),
-          if (failed && _retryable)
-            TextButton(
+          if (failed && _retryable) ...[
+            SoftButton.primary(
+              label: 'Try again',
+              expand: true,
               onPressed: _authenticate,
-              child: Text(
-                'Try again',
-                style: TextStyle(
-                    color: GoYo.accent,
-                    fontSize: 16,
-                    fontWeight: FontWeight.bold),
-              ),
             ),
+            const SizedBox(height: GoYoSpace.sm),
+          ],
           if (!success)
-            TextButton(
+            SoftButton.tertiary(
+              label: failed ? 'Close' : 'Cancel',
               onPressed: _cancel,
-              child: Text(
-                failed ? 'Close' : 'Cancel',
-                style: TextStyle(
-                    color: GoYo.textMuted,
-                    fontSize: 16,
-                    fontWeight: FontWeight.w600),
-              ),
             ),
           const SizedBox(height: 12),
         ],

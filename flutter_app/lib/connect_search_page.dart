@@ -9,6 +9,7 @@ import 'connect_page.dart' show ProfileCard;
 import 'services/auth_service.dart';
 import 'services/connect_service.dart';
 import 'services/secure_http.dart' as http;
+import 'widgets/soft.dart';
 
 /// Find a traveller by username.
 ///
@@ -111,10 +112,16 @@ class _ConnectSearchPageState extends State<ConnectSearchPage> {
   @override
   Widget build(BuildContext context) {
     return Scaffold(
-      backgroundColor: GoYo.bg,
+      backgroundColor: GoYo.ground,
       appBar: AppBar(
-        backgroundColor: GoYo.card,
-        iconTheme: IconThemeData(color: GoYo.ink),
+        backgroundColor: GoYo.ground,
+        surfaceTintColor: Colors.transparent,
+        scrolledUnderElevation: 0,
+        leadingWidth: 60,
+        leading: const Padding(
+          padding: EdgeInsets.only(left: GoYoSpace.lg),
+          child: Center(child: SoftIconButton.back()),
+        ),
         title: Text('Find travellers',
             style: GoYoType.title),
       ),
@@ -131,11 +138,12 @@ class _ConnectSearchPageState extends State<ConnectSearchPage> {
                 final t = v.trim();
                 if (t.length >= 2) _search(t);
               },
-              style: TextStyle(color: GoYo.ink),
-              decoration: InputDecoration(
-                hintText: 'Search by username',
-                hintStyle: TextStyle(color: GoYo.textMuted),
-                prefixIcon: Icon(Icons.search_rounded, color: GoYo.textMuted),
+              style: GoYoType.body,
+              cursorColor: GoYo.accent,
+              decoration: softInputDecoration(
+                hint: 'Search by username',
+                prefixIcon: Icon(Icons.search_rounded,
+                    size: GoYoIconSize.regular, color: GoYo.textMuted),
                 suffixIcon: _searching
                     ? Padding(
                         padding: EdgeInsets.all(12),
@@ -149,21 +157,15 @@ class _ConnectSearchPageState extends State<ConnectSearchPage> {
                     : (_controller.text.isEmpty
                         ? null
                         : IconButton(
+                            tooltip: 'Clear search',
                             icon: Icon(Icons.close_rounded,
+                                size: GoYoIconSize.regular,
                                 color: GoYo.textMuted),
                             onPressed: () {
                               _controller.clear();
                               _onChanged('');
                             },
                           )),
-                filled: true,
-                fillColor: GoYo.card,
-                border: OutlineInputBorder(
-                  borderRadius: BorderRadius.circular(GoYoRadius.card),
-                  borderSide: BorderSide.none,
-                ),
-                contentPadding:
-                    const EdgeInsets.symmetric(horizontal: 16, vertical: 14),
               ),
             ),
           ),
@@ -173,7 +175,7 @@ class _ConnectSearchPageState extends State<ConnectSearchPage> {
               alignment: Alignment.centerLeft,
               child: Text(
                 'You can only find travellers who are visible in Discover.',
-                style: TextStyle(fontSize: 11.5, color: GoYo.textMuted),
+                style: GoYoType.caption,
               ),
             ),
           ),
@@ -185,9 +187,7 @@ class _ConnectSearchPageState extends State<ConnectSearchPage> {
                       padding: const EdgeInsets.all(28),
                       child: Text(_message!,
                           textAlign: TextAlign.center,
-                          style: TextStyle(
-                              color: GoYo.textMuted,
-                              fontWeight: FontWeight.w600)),
+                          style: GoYoType.subtle),
                     ),
                   )
                 : ListView.builder(
@@ -244,10 +244,16 @@ class _ConnectSearchPageState extends State<ConnectSearchPage> {
       context,
       MaterialPageRoute(
         builder: (_) => Scaffold(
-          backgroundColor: GoYo.bg,
+          backgroundColor: GoYo.ground,
           appBar: AppBar(
-            backgroundColor: GoYo.card,
-            iconTheme: IconThemeData(color: GoYo.ink),
+            backgroundColor: GoYo.ground,
+            surfaceTintColor: Colors.transparent,
+            scrolledUnderElevation: 0,
+            leadingWidth: 60,
+            leading: const Padding(
+              padding: EdgeInsets.only(left: GoYoSpace.lg),
+              child: Center(child: SoftIconButton.back()),
+            ),
             title: Text((p['display_name'] ?? 'Traveller').toString(),
                 style: GoYoType.title),
           ),
@@ -258,26 +264,16 @@ class _ConnectSearchPageState extends State<ConnectSearchPage> {
                 children: [
                   Expanded(child: ProfileCard(profile: p, onReport: null)),
                   const SizedBox(height: 12),
-                  SizedBox(
-                    width: double.infinity,
-                    child: ElevatedButton.icon(
-                      onPressed: connected
-                          ? null
-                          : () {
-                              Navigator.pop(context);
-                              _connect(p);
-                            },
-                      icon: const Icon(Icons.favorite_rounded, size: 18),
-                      label: Text(connected ? 'Request sent' : 'Connect'),
-                      style: ElevatedButton.styleFrom(
-                        backgroundColor: GoYo.verdigris,
-                        foregroundColor: GoYo.abyss,
-                        disabledBackgroundColor: GoYo.line,
-                        padding: const EdgeInsets.symmetric(vertical: 14),
-                        shape: RoundedRectangleBorder(
-                            borderRadius: BorderRadius.circular(GoYoRadius.control)),
-                      ),
-                    ),
+                  SoftButton.primary(
+                    expand: true,
+                    label: connected ? 'Request sent' : 'Connect',
+                    icon: Icons.favorite_rounded,
+                    onPressed: connected
+                        ? null
+                        : () {
+                            Navigator.pop(context);
+                            _connect(p);
+                          },
                   ),
                 ],
               ),
@@ -301,94 +297,72 @@ class _ConnectSearchPageState extends State<ConnectSearchPage> {
     // covers one sent in this one.
     final done = _connected.contains(target) || p['already_swiped'] == true;
 
-    return GestureDetector(
-      onTap: () => _openProfile(p),
-      child: Container(
-      margin: const EdgeInsets.only(bottom: 10),
-      padding: const EdgeInsets.all(12),
-      decoration: BoxDecoration(
-        color: GoYo.card,
-        borderRadius: BorderRadius.circular(GoYoRadius.control),
-        border: Border.all(color: GoYo.line),
-      ),
-      child: Row(
-        children: [
-          CircleAvatar(
-            radius: 24,
-            backgroundColor: GoYo.verdigris.withValues(alpha: 0.15),
-            backgroundImage: (img != null && img.isNotEmpty)
-                ? NetworkImage(img.startsWith('http')
-                    ? img
-                    : '${ApiConfig.baseUrl}$img')
-                : null,
-            child: (img == null || img.isEmpty)
-                ? Text(
-                    display.isNotEmpty ? display[0].toUpperCase() : '?',
-                    style: TextStyle(
-                        fontWeight: FontWeight.w800, color: GoYo.accent),
-                  )
-                : null,
-          ),
-          const SizedBox(width: 12),
-          Expanded(
-            child: Column(
-              crossAxisAlignment: CrossAxisAlignment.start,
-              children: [
-                Text(display.isNotEmpty ? display : username,
-                    maxLines: 1,
-                    overflow: TextOverflow.ellipsis,
-                    style: TextStyle(
-                        fontSize: 15,
-                        fontWeight: FontWeight.w800,
-                        color: GoYo.ink)),
-                if (username.isNotEmpty)
-                  Text('@$username',
+    return Padding(
+      padding: const EdgeInsets.only(bottom: 10),
+      child: SoftPressable(
+        onTap: () => _openProfile(p),
+        builder: (context, s) => SoftSurface(
+          radius: GoYoRadius.control,
+          pressed: s.pressed,
+          ring: s.focused ? GoYo.accent : null,
+          ringWidth: 2,
+          padding: const EdgeInsets.all(12),
+          child: Row(
+            children: [
+              CircleAvatar(
+                radius: 24,
+                backgroundColor: GoYo.surfaceInset,
+                backgroundImage: (img != null && img.isNotEmpty)
+                    ? NetworkImage(img.startsWith('http')
+                        ? img
+                        : '${ApiConfig.baseUrl}$img')
+                    : null,
+                child: (img == null || img.isEmpty)
+                    ? Text(
+                        display.isNotEmpty ? display[0].toUpperCase() : '?',
+                        style: GoYoType.strong.copyWith(color: GoYo.accent),
+                      )
+                    : null,
+              ),
+              const SizedBox(width: 12),
+              Expanded(
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: [
+                    Text(display.isNotEmpty ? display : username,
+                        maxLines: 1,
+                        overflow: TextOverflow.ellipsis,
+                        style: GoYoType.strong.copyWith(color: GoYo.ink, fontWeight: FontWeight.w800)),
+                    if (username.isNotEmpty)
+                      Text('@$username',
+                          maxLines: 1,
+                          overflow: TextOverflow.ellipsis,
+                          style: GoYoType.caption.copyWith(color: GoYo.accent)),
+                    const SizedBox(height: 2),
+                    Text(
+                      [
+                        if (age != null) '$age',
+                        if (home.isNotEmpty) home,
+                      ].join(' · '),
                       maxLines: 1,
                       overflow: TextOverflow.ellipsis,
-                      style: TextStyle(
-                          fontSize: 12.5, color: GoYo.accent)),
-                const SizedBox(height: 2),
-                Text(
-                  [
-                    if (age != null) '$age',
-                    if (home.isNotEmpty) home,
-                  ].join(' · '),
-                  maxLines: 1,
-                  overflow: TextOverflow.ellipsis,
-                  style: TextStyle(fontSize: 12, color: GoYo.textMuted),
+                      style: GoYoType.caption.copyWith(color: GoYo.textMuted),
+                    ),
+                  ],
                 ),
-              ],
-            ),
-          ),
-          const SizedBox(width: 8),
-          // Connect without opening the profile first — the point of search is
-          // that you already know who you are looking for.
-          SizedBox(
-            height: 34,
-            child: ElevatedButton(
-              onPressed: (busy || done) ? null : () => _connect(p),
-              style: ElevatedButton.styleFrom(
-                backgroundColor: GoYo.verdigris,
-                foregroundColor: GoYo.abyss,
-                disabledBackgroundColor: GoYo.line,
-                disabledForegroundColor: GoYo.textMuted,
-                padding: const EdgeInsets.symmetric(horizontal: 14),
-                shape: RoundedRectangleBorder(
-                    borderRadius: BorderRadius.circular(GoYoRadius.chip)),
-                textStyle: const TextStyle(
-                    fontSize: 12.5, fontWeight: FontWeight.w800),
               ),
-              child: busy
-                  ? const SizedBox(
-                      width: 14,
-                      height: 14,
-                      child: CircularProgressIndicator(
-                          strokeWidth: 2, color: GoYo.abyss))
-                  : Text(done ? 'Sent' : 'Connect'),
-            ),
+              const SizedBox(width: 8),
+              // Connect without opening the profile first — the point of search is
+              // that you already know who you are looking for.
+              SoftButton.primary(
+                label: done ? 'Sent' : 'Connect',
+                compact: true,
+                loading: busy,
+                onPressed: done ? null : () => _connect(p),
+              ),
+            ],
           ),
-        ],
-      ),
+        ),
       ),
     );
   }

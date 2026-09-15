@@ -110,7 +110,7 @@ class _PushedPage extends StatelessWidget {
   @override
   Widget build(BuildContext context) => Material(
         key: const ValueKey('pushed-surface'),
-        color: GoYo.bg,
+        color: GoYo.ground,
         child: const SizedBox.expand(),
       );
 }

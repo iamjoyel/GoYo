@@ -1,5 +1,6 @@
 import 'package:flutter/material.dart';
 import 'app_theme.dart';
+import 'widgets/soft.dart';
 
 class ComingSoonPage extends StatelessWidget {
   final String featureName;
@@ -9,70 +10,22 @@ class ComingSoonPage extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     return Scaffold(
-      backgroundColor: GoYo.bg,
+      backgroundColor: GoYo.ground,
       body: SafeArea(
         child: Padding(
-          padding: const EdgeInsets.all(20),
+          padding: const EdgeInsets.all(GoYoSpace.xl),
           child: Column(
             crossAxisAlignment: CrossAxisAlignment.start,
             children: [
-              Row(
-                children: [
-                  GestureDetector(
-                    onTap: () => Navigator.pop(context),
-                    child: Container(
-                      width: 42,
-                      height: 42,
-                      decoration: BoxDecoration(
-                        color: GoYo.card,
-                        borderRadius: BorderRadius.circular(GoYoRadius.control),
-                        border: Border.all(color: GoYo.line),
-                      ),
-                      child: Icon(Icons.arrow_back_rounded,
-                          color: GoYo.ink, size: 20),
-                    ),
-                  ),
-                  const SizedBox(width: 14),
-                  Text(
-                    featureName,
-                    style: GoYoType.title,
-                  ),
-                ],
-              ),
+              SoftPageHeader(title: featureName),
               Expanded(
                 child: Center(
-                  child: Column(
-                    mainAxisAlignment: MainAxisAlignment.center,
-                    children: [
-                      Container(
-                        width: 84,
-                        height: 84,
-                        decoration: BoxDecoration(
-                          color: GoYo.verdigris.withValues(alpha: 0.13),
-                          shape: BoxShape.circle,
-                        ),
-                        child: Icon(Icons.rocket_launch_rounded,
-                            size: 38, color: GoYo.accent),
-                      ),
-                      const SizedBox(height: 20),
-                      Text(
-                        'Coming soon!',
-                        style: GoYoType.title,
-                      ),
-                      const SizedBox(height: 8),
-                      Padding(
-                        padding: const EdgeInsets.symmetric(horizontal: 40),
-                        child: Text(
-                          "We're working hard to bring you the $featureName feature. Stay tuned!",
-                          textAlign: TextAlign.center,
-                          style: TextStyle(
-                            fontSize: 14,
-                            color: GoYo.textMuted,
-                            height: 1.5,
-                          ),
-                        ),
-                      ),
-                    ],
+                  child: SoftEmptyState(
+                    icon: Icons.rocket_launch_rounded,
+                    tone: SoftTone.accent,
+                    title: 'Coming soon!',
+                    message: "We're working hard to bring you the $featureName "
+                        'feature. Stay tuned!',
                   ),
                 ),
               ),

@@ -28,7 +28,7 @@ class UserAvatar extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     final url = ApiConfig.mediaUrl(path);
-    final bg = background ?? GoYo.bg;
+    final bg = background ?? GoYo.surfaceInset;
     final placeholder = Icon(
       Icons.person_rounded,
       size: radius,

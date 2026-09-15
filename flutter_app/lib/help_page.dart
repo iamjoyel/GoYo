@@ -5,6 +5,7 @@ import 'package:shared_preferences/shared_preferences.dart';
 
 import 'api_config.dart';
 import 'app_theme.dart';
+import 'widgets/soft.dart';
 import 'services/auth_service.dart';
 import 'services/secure_http.dart' as http;
 
@@ -203,48 +204,40 @@ class _HelpPageState extends State<HelpPage> {
   @override
   Widget build(BuildContext context) {
     return Scaffold(
-      backgroundColor: GoYo.bg,
-      appBar: AppBar(
-        backgroundColor: GoYo.card,
-        title: Text('Get help',
-            style: GoYoType.title),
-        iconTheme: IconThemeData(color: GoYo.ink),
-      ),
-      body: ListView(
+      backgroundColor: GoYo.ground,
+      body: SafeArea(
+        child: ListView(
         controller: _scroll,
-        padding: const EdgeInsets.fromLTRB(16, 12, 16, 24),
+        padding: const EdgeInsets.fromLTRB(
+            GoYoSpace.xl, GoYoSpace.md, GoYoSpace.xl, GoYoSpace.xxl),
         children: [
-          Text('Common questions',
-              style: GoYoType.strong),
-          const SizedBox(height: 8),
-          Container(
-            decoration: BoxDecoration(
-              color: GoYo.card,
-              borderRadius: BorderRadius.circular(GoYoRadius.control),
-              border: Border.all(color: GoYo.line),
-            ),
+          const SoftPageHeader(title: 'Get help'),
+          const SizedBox(height: GoYoSpace.xxl),
+          const SoftSectionHeader(title: 'Common questions'),
+          const SizedBox(height: GoYoSpace.md),
+          SoftSurface(
+            radius: GoYoRadius.card,
+            clipChild: true,
             child: Theme(
               data: Theme.of(context)
                   .copyWith(dividerColor: Colors.transparent),
               child: Column(
                 children: [
                   for (var i = 0; i < _faqs.length; i++) ...[
-                    if (i > 0) Divider(height: 1, color: GoYo.line),
+                    if (i > 0)
+                      Divider(
+                          height: 1,
+                          color: GoYo.lineStrong.withValues(alpha: 0.22)),
                     ExpansionTile(
-                      title: Text(_faqs[i].q,
-                          style: TextStyle(
-                              fontSize: 14,
-                              fontWeight: FontWeight.w700,
-                              color: GoYo.ink)),
+                      title: Text(_faqs[i].q, style: GoYoType.strongSmall),
+                      iconColor: GoYo.accent,
+                      collapsedIconColor: GoYo.textMuted,
                       childrenPadding:
                           const EdgeInsets.fromLTRB(16, 0, 16, 14),
                       expandedCrossAxisAlignment: CrossAxisAlignment.start,
                       children: [
                         Text(_faqs[i].a,
-                            style: TextStyle(
-                                fontSize: 13.5,
-                                height: 1.5,
-                                color: GoYo.textMuted)),
+                            style: GoYoType.subtle.copyWith(height: 1.5)),
                       ],
                     ),
                   ],
@@ -252,20 +245,19 @@ class _HelpPageState extends State<HelpPage> {
               ),
             ),
           ),
-          const SizedBox(height: 24),
-          Text('Still stuck? Ask us',
-              style: GoYoType.strong),
-          const SizedBox(height: 4),
+          const SizedBox(height: GoYoSpace.section),
+          const SoftSectionHeader(title: 'Still stuck? Ask us'),
+          const SizedBox(height: GoYoSpace.xs),
           Text(
             _email.isEmpty
                 ? 'Sign in to send us a message, or email $kSupportEmail.'
                 : "We usually reply within a day. Your replies appear here.",
-            style: TextStyle(fontSize: 12.5, color: GoYo.textMuted),
+            style: GoYoType.caption,
           ),
-          const SizedBox(height: 10),
+          const SizedBox(height: GoYoSpace.md),
           if (_loading)
             Padding(
-              padding: EdgeInsets.all(20),
+              padding: const EdgeInsets.all(20),
               child: Center(
                   child: CircularProgressIndicator(color: GoYo.accent)),
             )
@@ -276,46 +268,47 @@ class _HelpPageState extends State<HelpPage> {
                   'No messages yet. Tell us what went wrong and include the '
                   'spot or screen it happened on — it helps us answer '
                   'properly first time.',
-                  style: TextStyle(fontSize: 13, color: GoYo.textMuted),
+                  style: GoYoType.subtle,
                 ),
               ),
             for (final m in _messages) _bubble(m),
             if (_error != null) ...[
-              const SizedBox(height: 8),
-              Text(_error!,
-                  style: TextStyle(fontSize: 12.5, color: GoYo.danger)),
+              const SizedBox(height: GoYoSpace.sm),
+              SoftNotice.error(message: _error!),
             ],
-            const SizedBox(height: 12),
+            const SizedBox(height: GoYoSpace.md),
             if (_email.isNotEmpty) _composer(),
           ],
         ],
+        ),
       ),
     );
   }
 
-  Widget _bubbleShell({required Widget child}) => Container(
-        width: double.infinity,
-        margin: const EdgeInsets.only(bottom: 8),
-        padding: const EdgeInsets.all(14),
-        decoration: BoxDecoration(
-          color: GoYo.card,
-          borderRadius: BorderRadius.circular(GoYoRadius.control),
-          border: Border.all(color: GoYo.line),
+  Widget _bubbleShell({required Widget child}) => Padding(
+        padding: const EdgeInsets.only(bottom: GoYoSpace.sm),
+        child: SoftSurface(
+          depth: GoYoDepth.inset,
+          lite: true,
+          radius: GoYoRadius.control,
+          padding: const EdgeInsets.all(14),
+          child: SizedBox(width: double.infinity, child: child),
         ),
-        child: child,
       );
 
+  /// Messages stay flat, for reading: yours in the call-to-action fill,
+  /// support's on the floating surface with a hairline.
   Widget _bubble(_Msg m) {
     final mine = m.sender == 'user';
     return Align(
       alignment: mine ? Alignment.centerRight : Alignment.centerLeft,
       child: Container(
-        margin: const EdgeInsets.only(bottom: 8),
+        margin: const EdgeInsets.only(bottom: GoYoSpace.sm),
         padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 10),
         constraints:
             BoxConstraints(maxWidth: MediaQuery.of(context).size.width * 0.78),
         decoration: BoxDecoration(
-          color: mine ? GoYo.verdigris : GoYo.card,
+          color: mine ? GoYo.ctaFill : GoYo.floatSurface,
           borderRadius: BorderRadius.circular(GoYoRadius.control),
           border: mine ? null : Border.all(color: GoYo.line),
         ),
@@ -332,8 +325,8 @@ class _HelpPageState extends State<HelpPage> {
                         color: GoYo.accent)),
               ),
             Text(m.text,
-                style: TextStyle(
-                    fontSize: 14, color: mine ? GoYo.abyss : GoYo.ink)),
+                style: GoYoType.body
+                    .copyWith(color: mine ? GoYo.onCta : GoYo.ink)),
           ],
         ),
       ),
@@ -341,47 +334,40 @@ class _HelpPageState extends State<HelpPage> {
   }
 
   Widget _composer() => Row(
+        crossAxisAlignment: CrossAxisAlignment.end,
         children: [
           Expanded(
-            child: TextField(
-              controller: _input,
-              style: TextStyle(color: GoYo.ink),
-              minLines: 1,
-              maxLines: 5,
-              maxLength: 2000,
-              textInputAction: TextInputAction.newline,
-              decoration: InputDecoration(
-                hintText: 'Describe the problem…',
-                hintStyle: TextStyle(color: GoYo.textMuted),
-                counterText: '',
-                filled: true,
-                fillColor: GoYo.card,
-                border: OutlineInputBorder(
-                  borderRadius: BorderRadius.circular(GoYoRadius.card),
-                  borderSide: BorderSide.none,
+            child: SoftSurface(
+              depth: GoYoDepth.inset,
+              edge: true,
+              radius: GoYoRadius.card,
+              child: TextField(
+                controller: _input,
+                style: GoYoType.body,
+                minLines: 1,
+                maxLines: 5,
+                maxLength: 2000,
+                textInputAction: TextInputAction.newline,
+                decoration: InputDecoration(
+                  hintText: 'Describe the problem…',
+                  hintStyle: GoYoType.body.copyWith(color: GoYo.textMuted),
+                  counterText: '',
+                  border: InputBorder.none,
+                  contentPadding:
+                      const EdgeInsets.symmetric(horizontal: 16, vertical: 12),
                 ),
-                contentPadding:
-                    const EdgeInsets.symmetric(horizontal: 16, vertical: 12),
               ),
             ),
           ),
-          const SizedBox(width: 8),
-          GestureDetector(
-            onTap: _sending ? null : _send,
-            child: Container(
-              width: 46,
-              height: 46,
-              decoration: BoxDecoration(
-                color: _sending ? GoYo.line : GoYo.verdigris,
-                shape: BoxShape.circle,
-              ),
-              child: _sending
-                  ? const Padding(
-                      padding: EdgeInsets.all(13),
-                      child: CircularProgressIndicator(
-                          strokeWidth: 2, color: GoYo.abyss))
-                  : const Icon(Icons.send_rounded, color: GoYo.abyss, size: 20),
-            ),
+          const SizedBox(width: GoYoSpace.sm),
+          SoftIconButton(
+            icon: Icons.send_rounded,
+            tooltip: 'Send',
+            filled: true,
+            circle: true,
+            size: 46,
+            busy: _sending,
+            onPressed: _send,
           ),
         ],
       );

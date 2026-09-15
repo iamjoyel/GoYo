@@ -12,6 +12,8 @@ import 'package:url_launcher/url_launcher.dart';
 import 'api_config.dart';
 import 'app_theme.dart';
 import 'widgets/place_image.dart';
+import 'widgets/category_illustration.dart';
+import 'widgets/soft.dart';
 import 'models/place_model.dart';
 import 'services/api_cache.dart';
 import 'services/app_sync.dart';
@@ -304,6 +306,13 @@ class _ExplorePageState extends State<ExplorePage>
   void _consumeExploreFocus() {
     if (!mounted) return;
     final focus = ExploreFocus.instance;
+
+    if (focus.takeLocate()) {
+      // After this frame, so the map is laid out before the camera moves.
+      WidgetsBinding.instance.addPostFrameCallback((_) {
+        if (mounted) _goToMyLocation();
+      });
+    }
 
     if (focus.pendingPlaceId != null && _places.isNotEmpty) {
       final id = focus.pendingPlaceId!;
@@ -743,17 +752,10 @@ class _ExplorePageState extends State<ExplorePage>
     String fmtTime(TimeOfDay t) =>
         '${t.hour.toString().padLeft(2, '0')}:${t.minute.toString().padLeft(2, '0')}';
 
-    InputDecoration dec(String hint) => InputDecoration(
-          hintText: hint,
-          hintStyle: GoYoType.subtle,
-          filled: true,
-          fillColor: GoYo.bg,
-          border: OutlineInputBorder(
-            borderRadius: BorderRadius.circular(GoYoRadius.chip),
-            borderSide: BorderSide.none,
-          ),
+    InputDecoration dec(String hint) => softInputDecoration(
+          hint: hint,
           contentPadding:
-              const EdgeInsets.symmetric(horizontal: 12, vertical: 11),
+              const EdgeInsets.symmetric(horizontal: 12, vertical: 12),
         );
 
     Widget label(String text) => Padding(
@@ -771,7 +773,7 @@ class _ExplorePageState extends State<ExplorePage>
           padding: EdgeInsets.fromLTRB(
               24, 14, 24, 20 + MediaQuery.of(ctx).viewInsets.bottom),
           decoration: BoxDecoration(
-            color: GoYo.card,
+            color: GoYo.floatSurface,
             borderRadius: BorderRadius.vertical(top: Radius.circular(GoYoRadius.sheet)),
           ),
           child: SingleChildScrollView(
@@ -784,7 +786,7 @@ class _ExplorePageState extends State<ExplorePage>
                     width: 42,
                     height: 4,
                     decoration: BoxDecoration(
-                      color: GoYo.line,
+                      color: GoYo.lineStrong.withValues(alpha: 0.5),
                       borderRadius: BorderRadius.circular(2),
                     ),
                   ),
@@ -792,16 +794,7 @@ class _ExplorePageState extends State<ExplorePage>
                 const SizedBox(height: 16),
                 Row(
                   children: [
-                    Container(
-                      width: 40,
-                      height: 40,
-                      decoration: BoxDecoration(
-                        color: GoYo.verdigris.withValues(alpha: 0.15),
-                        borderRadius: BorderRadius.circular(GoYoRadius.chip),
-                      ),
-                      child: Icon(Icons.add_location_alt_rounded,
-                          color: GoYo.accent, size: 21),
-                    ),
+                    const SoftIconTile(icon: Icons.add_location_alt_rounded),
                     const SizedBox(width: 12),
                     Expanded(
                       child: Column(
@@ -813,8 +806,7 @@ class _ExplorePageState extends State<ExplorePage>
                           ),
                           Text(
                             'Reviewed by an admin before going public',
-                            style: TextStyle(
-                                fontSize: 11.5, color: GoYo.textMuted),
+                            style: GoYoType.caption,
                           ),
                         ],
                       ),
@@ -852,47 +844,54 @@ class _ExplorePageState extends State<ExplorePage>
                   ],
                 ),
                 label('Category'),
-                SizedBox(
-                  height: 38,
+                // Chips made of the sheet, not of the page behind it.
+                SoftGround(
+                  floating: true,
+                  child: SizedBox(
+                  height: SoftChip.height + GoYoSpace.lg * 2,
                   child: ListView(
                     scrollDirection: Axis.horizontal,
+                    clipBehavior: Clip.none,
+                    padding: const EdgeInsets.symmetric(vertical: GoYoSpace.lg),
                     children: _categories.map((c) {
                       final selected = categoryId == c.id;
                       return Padding(
-                        padding: const EdgeInsets.only(right: 8),
-                        child: ChoiceChip(
-                          label: Text(c.name),
+                        padding: const EdgeInsets.only(right: GoYoSpace.sm),
+                        child: SoftChip(
+                          label: c.name,
                           selected: selected,
-                          selectedColor: GoYo.ctaFill,
-                          backgroundColor: GoYo.bg,
-                          labelStyle: GoYoType.strongSmall.copyWith(
-                              color: selected ? GoYo.onCta : GoYo.textMuted),
-                          onSelected: (_) => setSheet(
+                          illustration: CategoryIllustration.has(
+                                  iconName: c.iconName, name: c.name)
+                              ? CategoryIllustration(
+                                  name: c.name, iconName: c.iconName)
+                              : null,
+                          onTap: () => setSheet(
                               () => categoryId = selected ? null : c.id),
                         ),
                       );
                     }).toList(),
                   ),
                 ),
+                ),
                 label('Entry cost'),
-                Row(
+                SoftGround(
+                  floating: true,
+                  child: Row(
                   children: [false, true].map((paid) {
                     final selected = isPaid == paid;
                     return Padding(
-                      padding: const EdgeInsets.only(right: 8),
-                      child: ChoiceChip(
-                        label: Text(paid ? 'Paid' : 'Free'),
+                      padding: const EdgeInsets.only(right: GoYoSpace.sm),
+                      child: SoftChip(
+                        label: paid ? 'Paid' : 'Free',
+                        icon: paid
+                            ? Icons.attach_money_rounded
+                            : Icons.money_off_rounded,
                         selected: selected,
-                        selectedColor:
-                            paid ? GoYo.brass : GoYo.success,
-                        backgroundColor: GoYo.bg,
-                        labelStyle: GoYoType.strongSmall.copyWith(color: selected
-                              ? (paid ? GoYo.onBrass : GoYo.onSuccess)
-                              : GoYo.textMuted),
-                        onSelected: (_) => setSheet(() => isPaid = paid),
+                        onTap: () => setSheet(() => isPaid = paid),
                       ),
                     );
                   }).toList(),
+                ),
                 ),
                 label('Opening hours (optional)'),
                 Row(
@@ -902,9 +901,10 @@ class _ExplorePageState extends State<ExplorePage>
                       width: 44,
                       child: FittedBox(
                         fit: BoxFit.fill,
+                        // Coloured by the app theme: the inline verdigris
+                        // thumb was the light-ground weight in both modes.
                         child: Switch(
                           value: is24Hours,
-                          activeThumbColor: GoYo.verdigris,
                           onChanged: (v) => setSheet(() => is24Hours = v),
                         ),
                       ),
@@ -919,7 +919,7 @@ class _ExplorePageState extends State<ExplorePage>
                   Row(
                     children: [
                       Expanded(
-                        child: GestureDetector(
+                        child: SoftPressable(
                           onTap: () async {
                             final picked = await showTimePicker(
                                 context: ctx, initialTime: TimeOfDay.now());
@@ -927,17 +927,19 @@ class _ExplorePageState extends State<ExplorePage>
                               setSheet(() => openTime = fmtTime(picked));
                             }
                           },
-                          child: Container(
+                          // A recessed well, like the text fields around it.
+                          builder: (context, s) => SoftSurface(
+                            depth: GoYoDepth.inset,
+                            edge: true,
+                            ring: s.focused ? GoYo.accent : null,
+                            ringWidth: 2,
+                            radius: GoYoRadius.control,
                             padding: const EdgeInsets.symmetric(
                                 horizontal: 12, vertical: 13),
-                            decoration: BoxDecoration(
-                              color: GoYo.bg,
-                              borderRadius: BorderRadius.circular(GoYoRadius.chip),
-                            ),
                             child: Row(
                               children: [
                                 Icon(Icons.schedule_rounded,
-                                    size: 16, color: GoYo.textMuted),
+                                    size: GoYoIconSize.small, color: GoYo.textMuted),
                                 const SizedBox(width: 8),
                                 Text(
                                   openTime ?? 'Opens',
@@ -952,7 +954,7 @@ class _ExplorePageState extends State<ExplorePage>
                       ),
                       const SizedBox(width: 10),
                       Expanded(
-                        child: GestureDetector(
+                        child: SoftPressable(
                           onTap: () async {
                             final picked = await showTimePicker(
                                 context: ctx, initialTime: TimeOfDay.now());
@@ -960,17 +962,19 @@ class _ExplorePageState extends State<ExplorePage>
                               setSheet(() => closeTime = fmtTime(picked));
                             }
                           },
-                          child: Container(
+                          // A recessed well, like the text fields around it.
+                          builder: (context, s) => SoftSurface(
+                            depth: GoYoDepth.inset,
+                            edge: true,
+                            ring: s.focused ? GoYo.accent : null,
+                            ringWidth: 2,
+                            radius: GoYoRadius.control,
                             padding: const EdgeInsets.symmetric(
                                 horizontal: 12, vertical: 13),
-                            decoration: BoxDecoration(
-                              color: GoYo.bg,
-                              borderRadius: BorderRadius.circular(GoYoRadius.chip),
-                            ),
                             child: Row(
                               children: [
                                 Icon(Icons.schedule_rounded,
-                                    size: 16, color: GoYo.textMuted),
+                                    size: GoYoIconSize.small, color: GoYo.textMuted),
                                 const SizedBox(width: 8),
                                 Text(
                                   closeTime ?? 'Closes',
@@ -1028,9 +1032,9 @@ class _ExplorePageState extends State<ExplorePage>
                     height: 90,
                     width: double.infinity,
                     decoration: BoxDecoration(
-                      color: GoYo.bg,
-                      borderRadius: BorderRadius.circular(GoYoRadius.chip),
-                      border: Border.all(color: GoYo.line),
+                      color: GoYo.surfaceInset,
+                      borderRadius: BorderRadius.circular(GoYoRadius.control),
+                      border: Border.all(color: GoYo.lineStrong),
                       image: imageUrl != null
                           ? DecorationImage(
                               image: NetworkImage(ApiConfig.mediaUrl(
@@ -1053,7 +1057,7 @@ class _ExplorePageState extends State<ExplorePage>
                                   mainAxisSize: MainAxisSize.min,
                                   children: [
                                     Icon(Icons.add_a_photo_rounded,
-                                        size: 18, color: GoYo.textMuted),
+                                        size: GoYoIconSize.small, color: GoYo.textMuted),
                                     const SizedBox(width: 8),
                                     Text('Add a photo (optional)',
                                         style: GoYoType.caption),
@@ -1589,36 +1593,51 @@ class _ExplorePageState extends State<ExplorePage>
               child: Column(
                 children: [
                   Padding(
-                    padding: const EdgeInsets.fromLTRB(20, 10, 20, 0),
+                    padding: const EdgeInsets.fromLTRB(
+                        GoYoSpace.xl, _overlayTop, GoYoSpace.xl, 0),
                     child: _buildSearchBar(),
                   ),
-                  const SizedBox(height: 12),
+                  // The chip row carries its own shadow room above and below.
+                  const SizedBox(height: GoYoSpace.xs),
                   _buildCategoryChips(),
                 ],
               ),
             ),
           ),
 
-          // 3. Map action buttons
+          // 3. Map action buttons — placed under the overlay rather than at a
+          // fixed offset: the chips grow with the text size, and a hard-coded
+          // `top: 160` had them sliding under the chip row on large text.
           Positioned(
-            right: 16,
-            top: 160,
+            right: GoYoSpace.lg,
+            top: _mapButtonsTop(context),
             child: Column(
               children: [
-                _mapButton(
-                  _myLocation == null
+                SoftIconButton(
+                  icon: _myLocation == null
                       ? Icons.my_location_rounded
                       : Icons.gps_fixed_rounded,
-                  'My location  ·  hold to fit all spots',
-                  _goToMyLocation,
+                  tooltip: 'My location  ·  hold to fit all spots',
+                  onPressed: _goToMyLocation,
                   onLongPress: _fitAllSpots,
+                  floating: true,
                   busy: _locating,
                   active: _myLocation != null,
                 ),
-                const SizedBox(height: 10),
-                _mapButton(Icons.add_rounded, 'Zoom in', () => _zoom(1)),
-                const SizedBox(height: 10),
-                _mapButton(Icons.remove_rounded, 'Zoom out', () => _zoom(-1)),
+                const SizedBox(height: GoYoSpace.sm),
+                SoftIconButton(
+                  icon: Icons.add_rounded,
+                  tooltip: 'Zoom in',
+                  floating: true,
+                  onPressed: () => _zoom(1),
+                ),
+                const SizedBox(height: GoYoSpace.sm),
+                SoftIconButton(
+                  icon: Icons.remove_rounded,
+                  tooltip: 'Zoom out',
+                  floating: true,
+                  onPressed: () => _zoom(-1),
+                ),
               ],
             ),
           ),
@@ -1656,20 +1675,13 @@ class _ExplorePageState extends State<ExplorePage>
                         return cmp;
                       }));
 
-                return Container(
-                  decoration: BoxDecoration(
-                    color: GoYo.card,
-                    borderRadius: const BorderRadius.vertical(
-                      top: Radius.circular(GoYoRadius.sheet),
-                    ),
-                    boxShadow: [
-                      BoxShadow(
-                        color: GoYo.abyss.withValues(alpha: 0.18),
-                        blurRadius: 20,
-                        offset: const Offset(0, -6),
-                      ),
-                    ],
-                  ),
+                // The list is a second page of soft cards, so the sheet is
+                // made of the ground rather than of a floating panel.
+                return SoftSheet(
+                  fill: true,
+                  onGround: true,
+                  handle: false,
+                  padding: EdgeInsets.zero,
                   child: RefreshIndicator(
                     color: GoYo.accent,
                     onRefresh: () => _fetchPlaces(force: true),
@@ -1694,75 +1706,38 @@ class _ExplorePageState extends State<ExplorePage>
                           behavior: HitTestBehavior.opaque,
                           child: Column(
                             children: [
-                              const SizedBox(height: 10),
+                              const SizedBox(height: GoYoSpace.md),
                               Center(
                                 child: Container(
                                   width: 42,
                                   height: 4,
                                   decoration: BoxDecoration(
-                                    color: GoYo.line,
+                                    color: GoYo.lineStrong.withValues(alpha: 0.5),
                                     borderRadius: BorderRadius.circular(2),
                                   ),
                                 ),
                               ),
-                              const SizedBox(height: 16),
+                              const SizedBox(height: GoYoSpace.lg),
                               Row(
                                 children: [
-                                  Container(
-                                    width: 4,
-                                    height: 18,
-                                    decoration: BoxDecoration(
-                                      color: GoYo.verdigris,
-                                      borderRadius: BorderRadius.circular(2),
-                                    ),
-                                  ),
-                                  const SizedBox(width: 10),
                                   Expanded(
-                                    child: Text(
-                                      _nearbyActive
+                                    child: SoftSectionHeader(
+                                      title: _nearbyActive
                                           ? 'In $_nearbyLabel'
                                           : 'Top Places to Visit',
-                                      maxLines: 1,
-                                      overflow: TextOverflow.ellipsis,
-                                      style: GoYoType.heading,
                                     ),
                                   ),
                                   if (_nearbyActive) ...[
-                                    Container(
-                                      margin: const EdgeInsets.only(right: 6),
-                                      padding: const EdgeInsets.symmetric(
-                                          horizontal: 8, vertical: 4),
-                                      decoration: BoxDecoration(
-                                        color:
-                                            GoYo.verdigris.withValues(alpha: 0.15),
-                                        borderRadius:
-                                            BorderRadius.circular(GoYoRadius.card),
-                                      ),
-                                      child: Text(
-                                        'Top rated',
-                                        style: TextStyle(
-                                          fontSize: 11,
-                                          fontWeight: FontWeight.w800,
-                                          color: GoYo.accent,
-                                        ),
-                                      ),
-                                    ),
+                                    const SoftPill(
+                                        label: 'Top rated',
+                                        tone: SoftTone.accent),
+                                    const SizedBox(width: GoYoSpace.sm),
                                   ],
-                                  Container(
-                                    padding: const EdgeInsets.symmetric(
-                                        horizontal: 10, vertical: 4),
-                                    decoration: BoxDecoration(
-                                      color: GoYo.bg,
-                                      borderRadius: BorderRadius.circular(GoYoRadius.card),
-                                    ),
-                                    child: Text(
-                                      '${displayPlaces.length} spots',
-                                      style: GoYoType.strongSmall.copyWith(color: GoYo.textMuted),
-                                    ),
-                                  ),
+                                  SoftPill(
+                                      label: '${displayPlaces.length} spots'),
                                 ],
                               ),
-                              const SizedBox(height: 16),
+                              const SizedBox(height: GoYoSpace.lg),
                             ],
                           ),
                         ),
@@ -1771,9 +1746,12 @@ class _ExplorePageState extends State<ExplorePage>
                             padding: const EdgeInsets.symmetric(vertical: 40),
                             child: Column(
                               children: [
-                                Icon(Icons.search_off_rounded,
-                                    size: 44, color: GoYo.textMuted),
-                                const SizedBox(height: 12),
+                                const SoftIconTile(
+                                  icon: Icons.search_off_rounded,
+                                  tone: SoftTone.neutral,
+                                  size: 56,
+                                ),
+                                const SizedBox(height: GoYoSpace.md),
                                 Text(
                                   _searchFailed
                                       ? "Couldn't search just now — check "
@@ -1787,8 +1765,7 @@ class _ExplorePageState extends State<ExplorePage>
                                                   : 'No places on the map yet.')
                                               : 'No places match your search.'),
                                   textAlign: TextAlign.center,
-                                  style:
-                                      TextStyle(color: GoYo.textMuted),
+                                  style: GoYoType.subtle,
                                 ),
                               ],
                             ),
@@ -1798,24 +1775,15 @@ class _ExplorePageState extends State<ExplorePage>
                               .take(_listVisible)
                               .map((place) => _buildPlaceCard(place)),
                           if (displayPlaces.length > _listVisible)
-                            GestureDetector(
-                              onTap: () => setState(
-                                  () => _listVisible += _listPageSize),
-                              child: Container(
-                                margin: const EdgeInsets.only(top: 6),
-                                padding:
-                                    const EdgeInsets.symmetric(vertical: 12),
-                                decoration: BoxDecoration(
-                                  color: GoYo.verdigris.withValues(alpha: 0.12),
-                                  borderRadius: BorderRadius.circular(GoYoRadius.control),
-                                ),
-                                child: Center(
-                                  child: Text(
-                                    'Show more '
+                            Padding(
+                              padding: const EdgeInsets.only(top: GoYoSpace.xs),
+                              child: SoftButton.secondary(
+                                label: 'Show more '
                                     '(${displayPlaces.length - _listVisible} left)',
-                                    style: GoYoType.strongSmall.copyWith(color: GoYo.accent),
-                                  ),
-                                ),
+                                compact: true,
+                                expand: true,
+                                onPressed: () => setState(
+                                    () => _listVisible += _listPageSize),
                               ),
                             ),
                         ],
@@ -1845,30 +1813,11 @@ class _ExplorePageState extends State<ExplorePage>
       context: context,
       backgroundColor: Colors.transparent,
       builder: (ctx) => StatefulBuilder(
-        builder: (ctx, setSheet) => Container(
-          decoration: BoxDecoration(
-            color: GoYo.card,
-            borderRadius:
-                const BorderRadius.vertical(top: Radius.circular(GoYoRadius.sheet)),
-          ),
-          padding: const EdgeInsets.fromLTRB(20, 10, 20, 22),
-          child: SafeArea(
-            top: false,
-            child: Column(
+        builder: (ctx, setSheet) => SoftSheet(
+          child: Column(
               mainAxisSize: MainAxisSize.min,
               crossAxisAlignment: CrossAxisAlignment.start,
               children: [
-                Center(
-                  child: Container(
-                    width: 40,
-                    height: 4,
-                    margin: const EdgeInsets.only(bottom: 14),
-                    decoration: BoxDecoration(
-                      color: GoYo.line,
-                      borderRadius: BorderRadius.circular(2),
-                    ),
-                  ),
-                ),
                 Row(
                   children: [
                     Expanded(
@@ -1878,7 +1827,9 @@ class _ExplorePageState extends State<ExplorePage>
                       ),
                     ),
                     if (_minRating > 0 || _costFilter != 'any')
-                      TextButton(
+                      SoftButton.tertiary(
+                        label: 'Clear all',
+                        compact: true,
                         onPressed: () {
                           setState(() {
                             _minRating = 0;
@@ -1887,22 +1838,17 @@ class _ExplorePageState extends State<ExplorePage>
                           });
                           setSheet(() {});
                         },
-                        child: Text('Clear all',
-                            style: GoYoType.strongSmall.copyWith(color: GoYo.accent)),
                       ),
                   ],
                 ),
-                const SizedBox(height: 6),
-                Text('MINIMUM RATING',
-                    style: TextStyle(
-                        fontSize: 11,
-                        fontWeight: FontWeight.w800,
-                        letterSpacing: 0.6,
-                        color: GoYo.textMuted)),
-                const SizedBox(height: 6),
+                const SizedBox(height: GoYoSpace.sm),
+                Text('MINIMUM RATING', style: GoYoType.label),
+                const SizedBox(height: GoYoSpace.sm),
                 for (final opt in ratingOptions)
-                  InkWell(
-                    borderRadius: BorderRadius.circular(GoYoRadius.control),
+                  Padding(
+                    padding: const EdgeInsets.only(bottom: GoYoSpace.xs),
+                    child: SoftPressable(
+                    selected: _minRating == opt,
                     onTap: () {
                       setState(() {
                         _minRating = opt;
@@ -1910,54 +1856,54 @@ class _ExplorePageState extends State<ExplorePage>
                       });
                       setSheet(() {});
                     },
-                    child: Container(
+                    builder: (context, s) => SoftSurface(
+                      // Unselected rows sit flush with the sheet; the chosen
+                      // one sinks in and takes the ring.
+                      depth: GoYoDepth.flat,
+                      color: _minRating == opt ? null : Colors.transparent,
+                      selected: _minRating == opt,
+                      lite: true,
+                      ring: s.focused ? GoYo.accent : null,
+                      radius: GoYoRadius.control,
                       padding: const EdgeInsets.symmetric(
-                          horizontal: 12, vertical: 11),
-                      margin: const EdgeInsets.only(bottom: 4),
-                      decoration: BoxDecoration(
-                        color: _minRating == opt
-                            ? GoYo.verdigris.withValues(alpha: 0.14)
-                            : Colors.transparent,
-                        borderRadius: BorderRadius.circular(GoYoRadius.control),
-                      ),
+                          horizontal: GoYoSpace.md, vertical: GoYoSpace.md),
                       child: Row(
                         children: [
                           if (opt == 0)
                             Icon(Icons.star_border_rounded,
-                                size: 20, color: GoYo.textMuted)
+                                size: GoYoIconSize.regular, color: GoYo.textMuted)
                           else
                             const Icon(Icons.star_rounded,
-                                size: 20, color: Colors.amber),
-                          const SizedBox(width: 10),
+                                size: GoYoIconSize.regular, color: GoYo.brass),
+                          const SizedBox(width: GoYoSpace.md),
                           Expanded(
                             child: Text(
                               opt == 0
                                   ? 'Any rating'
                                   : '${opt.toStringAsFixed(opt % 1 == 0 ? 0 : 1)} stars & up',
-                              style: GoYoType.strong,
+                              style: GoYoType.strong.copyWith(
+                                  color: _minRating == opt
+                                      ? GoYo.accent
+                                      : GoYo.ink),
                             ),
                           ),
                           if (_minRating == opt)
                             Icon(Icons.check_circle_rounded,
-                                size: 20, color: GoYo.accent),
+                                size: GoYoIconSize.regular, color: GoYo.accent),
                         ],
                       ),
                     ),
+                    ),
                   ),
-                const SizedBox(height: 12),
-                Text('ENTRY COST',
-                    style: TextStyle(
-                        fontSize: 11,
-                        fontWeight: FontWeight.w800,
-                        letterSpacing: 0.6,
-                        color: GoYo.textMuted)),
-                const SizedBox(height: 8),
+                const SizedBox(height: GoYoSpace.md),
+                Text('ENTRY COST', style: GoYoType.label),
+                const SizedBox(height: GoYoSpace.sm),
                 Row(
                   children: [
                     for (final (value, label, icon) in costOptions) ...[
                       Expanded(
-                        child: InkWell(
-                          borderRadius: BorderRadius.circular(GoYoRadius.control),
+                        child: SoftPressable(
+                          selected: _costFilter == value,
                           onTap: () {
                             setState(() {
                               _costFilter = value;
@@ -1965,34 +1911,26 @@ class _ExplorePageState extends State<ExplorePage>
                             });
                             setSheet(() {});
                           },
-                          child: Container(
-                            padding:
-                                const EdgeInsets.symmetric(vertical: 11),
-                            decoration: BoxDecoration(
-                              color: _costFilter == value
-                                  ? GoYo.verdigris.withValues(alpha: 0.14)
-                                  : GoYo.bg,
-                              borderRadius: BorderRadius.circular(GoYoRadius.control),
-                              border: Border.all(
-                                color: _costFilter == value
-                                    ? GoYo.accent
-                                    : GoYo.line,
-                                width: _costFilter == value ? 1.4 : 1,
-                              ),
-                            ),
+                          builder: (context, s) => SoftSurface(
+                            radius: GoYoRadius.control,
+                            pressed: s.pressed,
+                            selected: _costFilter == value,
+                            ring: s.focused ? GoYo.accent : null,
+                            padding: const EdgeInsets.symmetric(
+                                vertical: GoYoSpace.md),
                             child: Column(
                               children: [
                                 Icon(icon,
-                                    size: 19,
+                                    size: GoYoIconSize.regular,
                                     color: _costFilter == value
                                         ? GoYo.accent
                                         : GoYo.textMuted),
-                                const SizedBox(height: 3),
+                                const SizedBox(height: GoYoSpace.xs),
                                 Text(
                                   label,
-                                  style: TextStyle(
-                                    fontSize: 11.5,
-                                    fontWeight: FontWeight.w800,
+                                  maxLines: 1,
+                                  overflow: TextOverflow.ellipsis,
+                                  style: GoYoType.strongSmall.copyWith(
                                     color: _costFilter == value
                                         ? GoYo.accent
                                         : GoYo.ink,
@@ -2003,37 +1941,49 @@ class _ExplorePageState extends State<ExplorePage>
                           ),
                         ),
                       ),
-                      if (value != 'paid') const SizedBox(width: 8),
+                      if (value != 'paid') const SizedBox(width: GoYoSpace.sm),
                     ],
                   ],
                 ),
               ],
             ),
-          ),
         ),
       ),
     );
   }
 
+  static const double _overlayTop = 10;
+  static const double _searchBarHeight = 54;
+
+  /// The category row: chips plus shadow room above and below, grown with
+  /// the text size so large text does not clip the chips.
+  double _chipRowHeight(BuildContext context) {
+    final scale =
+        MediaQuery.textScalerOf(context).scale(GoYoSpace.lg) / GoYoSpace.lg;
+    return SoftChip.height * scale + GoYoSpace.lg * 2;
+  }
+
+  /// Where the map buttons start: just below the search overlay, whatever
+  /// height the overlay has grown to.
+  double _mapButtonsTop(BuildContext context) =>
+      MediaQuery.paddingOf(context).top +
+      _overlayTop +
+      _searchBarHeight +
+      GoYoSpace.xs +
+      (_categories.isEmpty ? GoYoSpace.lg : _chipRowHeight(context));
+
   Widget _buildSearchBar() {
-    return Container(
-      height: 54,
-      decoration: BoxDecoration(
-        color: GoYo.card,
-        borderRadius: BorderRadius.circular(GoYoRadius.card),
-        boxShadow: [
-          BoxShadow(
-            color: GoYo.abyss.withValues(alpha: 0.12),
-            blurRadius: 16,
-            offset: const Offset(0, 4),
-          ),
-        ],
-      ),
-      padding: const EdgeInsets.symmetric(horizontal: 16),
+    return SizedBox(
+      height: _searchBarHeight,
+      child: SoftSurface(
+      depth: GoYoDepth.floating,
+      radius: GoYoRadius.card,
+      padding: const EdgeInsets.symmetric(horizontal: GoYoSpace.lg),
       child: Row(
         children: [
-          Icon(Icons.search_rounded, color: GoYo.accent, size: 22),
-          const SizedBox(width: 10),
+          Icon(Icons.search_rounded,
+              color: GoYo.accent, size: GoYoIconSize.regular),
+          const SizedBox(width: GoYoSpace.md),
           Expanded(
             child: TextField(
               controller: _searchController,
@@ -2059,32 +2009,48 @@ class _ExplorePageState extends State<ExplorePage>
           // chosen minimum and/or Free/Paid.
           Builder(builder: (context) {
             final filterActive = _minRating > 0 || _costFilter != 'any';
+            final ratingText =
+                _minRating.toStringAsFixed(_minRating % 1 == 0 ? 0 : 1);
             final labelParts = <String>[
-              if (_minRating > 0)
-                '${_minRating.toStringAsFixed(_minRating % 1 == 0 ? 0 : 1)}★+',
+              if (_minRating > 0) '$ratingText★+',
               if (_costFilter == 'free') 'Free',
               if (_costFilter == 'paid') 'Paid',
             ];
-            return GestureDetector(
+            // Spoken, not drawn: "4★+" reads as "4 black star plus".
+            final spoken = <String>[
+              if (_minRating > 0) '$ratingText stars and up',
+              if (_costFilter == 'free') 'free entry',
+              if (_costFilter == 'paid') 'paid entry',
+            ];
+            return SoftPressable(
               onTap: _showRatingFilterSheet,
-              child: Container(
-                padding:
-                    const EdgeInsets.symmetric(horizontal: 8, vertical: 5),
-                decoration: BoxDecoration(
-                  color: filterActive
-                      ? GoYo.verdigris.withValues(alpha: 0.16)
-                      : Colors.transparent,
-                  borderRadius: BorderRadius.circular(GoYoRadius.chip),
-                ),
+              selected: filterActive,
+              semanticLabel: spoken.isEmpty
+                  ? 'Filters'
+                  : 'Filters: ${spoken.join(', ')}',
+              builder: (context, s) => SoftSurface(
+                depth: GoYoDepth.flat,
+                // An active filter is a selected state: tint, ring and accent,
+                // so it reads at a glance over any map tile.
+                color: filterActive
+                    ? Color.alphaBlend(
+                        GoYo.verdigris.withValues(alpha: 0.14),
+                        GoYo.floatSurface)
+                    : Colors.transparent,
+                ring: filterActive || s.focused ? GoYo.accent : null,
+                ringWidth: s.focused ? 2 : 1.5,
+                radius: GoYoRadius.chip,
+                padding: const EdgeInsets.symmetric(
+                    horizontal: GoYoSpace.sm, vertical: GoYoSpace.xs + 1),
                 child: Row(
                   mainAxisSize: MainAxisSize.min,
                   children: [
                     Icon(Icons.tune_rounded,
-                        size: 20,
+                        size: GoYoIconSize.regular,
                         color:
                             filterActive ? GoYo.accent : GoYo.textMuted),
                     if (labelParts.isNotEmpty) ...[
-                      const SizedBox(width: 4),
+                      const SizedBox(width: GoYoSpace.xs),
                       Text(
                         labelParts.join(' · '),
                         style: GoYoType.strongSmall.copyWith(color: GoYo.accent),
@@ -2095,7 +2061,7 @@ class _ExplorePageState extends State<ExplorePage>
               ),
             );
           }),
-          const SizedBox(width: 6),
+          const SizedBox(width: GoYoSpace.xs),
           if (_nearbyLoading)
             SizedBox(
               width: 18,
@@ -2104,24 +2070,34 @@ class _ExplorePageState extends State<ExplorePage>
                   CircularProgressIndicator(strokeWidth: 2, color: GoYo.accent),
             )
           else if (_searchQuery.isNotEmpty || _nearbyActive)
-            GestureDetector(
+            SoftPressable(
               onTap: () {
                 _searchController.clear();
                 setState(() => _searchQuery = '');
                 _clearNearby();
               },
-              child: Container(
-                width: 26,
-                height: 26,
-                decoration: BoxDecoration(
-                  color: GoYo.bg,
-                  shape: BoxShape.circle,
+              semanticLabel: 'Clear search',
+              builder: (context, s) => Padding(
+                // A 28px mark with a 40px target around it.
+                padding: const EdgeInsets.all(6),
+                child: SizedBox(
+                  width: 28,
+                  height: 28,
+                  child: SoftSurface(
+                    depth: GoYoDepth.inset,
+                    lite: true,
+                    radius: GoYoRadius.pill,
+                    ring: s.focused ? GoYo.accent : null,
+                    child: Center(
+                      child: Icon(Icons.close_rounded,
+                          size: GoYoIconSize.small, color: GoYo.ink),
+                    ),
+                  ),
                 ),
-                child:
-                    Icon(Icons.close_rounded, size: 16, color: GoYo.ink),
               ),
             ),
         ],
+      ),
       ),
     );
   }
@@ -2129,97 +2105,44 @@ class _ExplorePageState extends State<ExplorePage>
   Widget _buildCategoryChips() {
     if (_categories.isEmpty) return const SizedBox.shrink();
     return SizedBox(
-      height: 38,
+      height: _chipRowHeight(context),
       child: ListView.separated(
         scrollDirection: Axis.horizontal,
-        padding: const EdgeInsets.symmetric(horizontal: 20),
+        // The pills' shade falls further than the row's gutter; unclipped it
+        // fades out over the map instead of ending in a straight line.
+        clipBehavior: Clip.none,
+        padding: const EdgeInsets.symmetric(
+            horizontal: GoYoSpace.xl, vertical: GoYoSpace.lg),
         itemCount: _categories.length + 1,
-        separatorBuilder: (_, _) => const SizedBox(width: 8),
+        separatorBuilder: (_, _) => const SizedBox(width: GoYoSpace.sm),
         itemBuilder: (context, index) {
           final isAll = index == 0;
           final cat = isAll ? null : _categories[index - 1];
           final selected =
               isAll ? _selectedCategory == null : _selectedCategory?.id == cat!.id;
-          return Semantics(
-            label: isAll ? 'All categories' : 'Filter: ${cat!.name}',
-            button: true,
+          final hasArt = isAll ||
+              CategoryIllustration.has(iconName: cat!.iconName, name: cat.name);
+          return SoftChip(
+            label: isAll ? 'All' : cat!.name,
+            semanticLabel: isAll ? 'All categories' : 'Filter: ${cat!.name}',
+            // Floating pills over the map, drawn to the map-chip reference: the
+            // selected one gone in behind a raised rim, the rest raised.
+            floating: true,
+            pressedIn: true,
             selected: selected,
-            child: GestureDetector(
-              // Tapping the active category again clears back to "All".
-              onTap: () => setState(() {
-                _selectedCategory = (selected || isAll) ? null : cat;
-                _resetListWindow();
-              }),
-              child: AnimatedContainer(
-                duration: GoYoMotion.quick,
-                padding: const EdgeInsets.symmetric(horizontal: 15),
-                alignment: Alignment.center,
-                decoration: BoxDecoration(
-                  color: selected ? GoYo.ctaFill : GoYo.card,
-                  borderRadius: BorderRadius.circular(GoYoRadius.pill),
-                  boxShadow: [
-                    BoxShadow(
-                      color: GoYo.abyss.withValues(alpha: 0.1),
-                      blurRadius: 10,
-                      offset: const Offset(0, 3),
-                    ),
-                  ],
-                ),
-                child: Text(
-                  isAll ? 'All' : cat!.name,
-                  style: GoYoType.strongSmall.copyWith(color: selected ? GoYo.onCta : GoYo.ink),
-                ),
-              ),
-            ),
+            illustration: !hasArt
+                ? null
+                : CategoryIllustration(
+                    name: isAll ? 'All' : cat!.name,
+                    iconName: isAll ? 'all' : cat!.iconName,
+                  ),
+            // Tapping the active category again clears back to "All".
+            onTap: () => setState(() {
+              _selectedCategory = (selected || isAll) ? null : cat;
+              _resetListWindow();
+            }),
           );
         },
-      ),
-    );
-  }
-
-  Widget _mapButton(
-    IconData icon,
-    String tooltip,
-    VoidCallback onTap, {
-    VoidCallback? onLongPress,
-    bool busy = false,
-    bool active = false,
-  }) {
-    return Tooltip(
-      message: tooltip,
-      child: Semantics(
-        button: true,
-        label: tooltip,
-        child: GestureDetector(
-          onTap: busy ? null : onTap,
-          onLongPress: onLongPress,
-          child: Container(
-            width: 44,
-            height: 44,
-            decoration: BoxDecoration(
-              color: GoYo.card,
-              borderRadius: BorderRadius.circular(GoYoRadius.control),
-              boxShadow: [
-                BoxShadow(
-                  color: GoYo.abyss.withValues(alpha: 0.14),
-                  blurRadius: 12,
-                  offset: const Offset(0, 4),
-                ),
-              ],
-            ),
-            child: busy
-                ? Center(
-                    child: SizedBox(
-                      width: 18,
-                      height: 18,
-                      child: CircularProgressIndicator(
-                          strokeWidth: 2.2, color: GoYo.accent),
-                    ),
-                  )
-                : Icon(icon,
-                    color: active ? GoYo.accent : GoYo.ink, size: 21),
-          ),
-        ),
       ),
     );
   }
@@ -2227,10 +2150,17 @@ class _ExplorePageState extends State<ExplorePage>
   Widget _buildPlaceCard(PlaceModel place) {
     final isSaved = _savedPlaceIds.contains(place.id);
     final distanceMi = _nearbyActive ? _nearbyDistancesMi[place.id] : null;
-    return GestureDetector(
+    return Padding(
+      padding: const EdgeInsets.only(bottom: GoYoSpace.lg),
+      child: SoftPressable(
       onTap: () => _showPlaceSheet(place),
-      child: Container(
-        margin: const EdgeInsets.only(bottom: 18),
+      builder: (context, s) => SoftSurface(
+        radius: GoYoRadius.card,
+        pressed: s.pressed,
+        ring: s.focused ? GoYo.accent : null,
+        ringWidth: 2,
+        // The photo is clipped inside the surface, so its shadow survives.
+        clipChild: true,
         child: Stack(
           children: [
             ClipRRect(
@@ -2245,8 +2175,9 @@ class _ExplorePageState extends State<ExplorePage>
                   : Container(
                       height: 190,
                       width: double.infinity,
-                      color: GoYo.bg,
-                      child: Icon(Icons.landscape_rounded,
+                      color: GoYo.surfaceInset,
+                      child: Icon( // ignore: soft-depth -- placeholder art in a 190px photo slot
+                          Icons.landscape_rounded,
                           size: 44, color: GoYo.textMuted),
                     ),
             ),
@@ -2277,14 +2208,14 @@ class _ExplorePageState extends State<ExplorePage>
                       padding: const EdgeInsets.symmetric(
                           horizontal: 9, vertical: 5),
                       decoration: BoxDecoration(
-                        color: GoYo.card.withValues(alpha: 0.92),
+                        color: GoYo.floatSurface.withValues(alpha: 0.94),
                         borderRadius: BorderRadius.circular(GoYoRadius.card),
                       ),
                       child: Row(
                         mainAxisSize: MainAxisSize.min,
                         children: [
                           const Icon(Icons.star_rounded,
-                              color: GoYo.brass, size: 15),
+                              color: GoYo.brass, size: GoYoIconSize.small),
                           const SizedBox(width: 3),
                           Text(
                             place.rating.toStringAsFixed(1),
@@ -2298,18 +2229,21 @@ class _ExplorePageState extends State<ExplorePage>
                       padding: const EdgeInsets.symmetric(
                           horizontal: 9, vertical: 5),
                       decoration: BoxDecoration(
-                        color: GoYo.verdigris.withValues(alpha: 0.92),
+                        color: GoYo.verdigris.withValues(alpha: 0.94),
                         borderRadius: BorderRadius.circular(GoYoRadius.card),
                       ),
                       child: Row(
                         mainAxisSize: MainAxisSize.min,
                         children: [
-                          Icon(Icons.near_me_rounded,
-                              color: GoYo.ink, size: 13),
+                          // The brand dark on the verdigris fill, in both
+                          // themes. GoYo.ink flips to near-white in dark mode,
+                          // which put the distance at 2.2:1 on this pill.
+                          const Icon(Icons.near_me_rounded,
+                              color: GoYo.abyss, size: GoYoIconSize.small),
                           const SizedBox(width: 3),
                           Text(
                             '${distanceMi.toStringAsFixed(1)} mi',
-                            style: GoYoType.strongSmall,
+                            style: GoYoType.strongSmall.copyWith(color: GoYo.abyss),
                           ),
                         ],
                       ),
@@ -2319,10 +2253,19 @@ class _ExplorePageState extends State<ExplorePage>
             ),
             // Save button (top-right)
             Positioned(
-              top: 10,
-              right: 10,
-              child: GestureDetector(
-                onTap: () {
+              top: GoYoSpace.sm,
+              right: GoYoSpace.sm,
+              child: SoftIconButton(
+                icon: isSaved
+                    ? Icons.bookmark_rounded
+                    : Icons.bookmark_outline_rounded,
+                tooltip: isSaved ? 'Remove from saved' : 'Save spot',
+                // Over the photo: a floating disc, filled once saved.
+                floating: true,
+                filled: isSaved,
+                circle: true,
+                size: 40,
+                onPressed: () {
                   final nextSaved = !isSaved;
                   setState(() {
                     if (nextSaved) {
@@ -2333,23 +2276,6 @@ class _ExplorePageState extends State<ExplorePage>
                   });
                   _toggleSavePlace(place.id, !nextSaved);
                 },
-                child: Container(
-                  width: 38,
-                  height: 38,
-                  decoration: BoxDecoration(
-                    color: isSaved
-                        ? GoYo.verdigris
-                        : Colors.black.withValues(alpha: 0.35),
-                    shape: BoxShape.circle,
-                  ),
-                  child: Icon(
-                    isSaved
-                        ? Icons.bookmark_rounded
-                        : Icons.bookmark_outline_rounded,
-                    color: isSaved ? GoYo.abyss : Colors.white,
-                    size: 19,
-                  ),
-                ),
               ),
             ),
             // Title + categories (bottom)
@@ -2396,6 +2322,7 @@ class _ExplorePageState extends State<ExplorePage>
           ],
         ),
       ),
+      ),
     );
   }
 }
@@ -2420,7 +2347,7 @@ class _MyLocationPuck extends StatelessWidget {
           // White collar lifts the puck off busy map tiles.
           border: Border.all(color: Colors.white, width: 3),
           boxShadow: [
-            BoxShadow(
+            BoxShadow( // ignore: soft-depth -- map art: the puck's drop onto tiles
               color: GoYo.abyss.withValues(alpha: 0.35),
               blurRadius: 10,
               offset: const Offset(0, 3),
@@ -2446,7 +2373,7 @@ class _MyLocationPuck extends StatelessWidget {
 
   Widget _fallback() => Container(
         color: GoYo.accent,
-        child: const Icon(Icons.person_rounded, color: Colors.white, size: 24),
+        child: const Icon(Icons.person_rounded, color: Colors.white, size: GoYoIconSize.large),
       );
 }
 
@@ -2474,7 +2401,7 @@ class _MapPin extends StatelessWidget {
 
     Widget head;
     if (saved) {
-      head = const Icon(
+      head = const Icon( // ignore: soft-depth -- map art, sized to the 38px pin head
         Icons.bookmark_rounded,
         color: Colors.white,
         size: 18,
@@ -2490,7 +2417,7 @@ class _MapPin extends StatelessWidget {
         ),
       );
     } else {
-      head = const Icon(
+      head = const Icon( // ignore: soft-depth -- map art, sized to the 38px pin head
         Icons.place_rounded,
         color: GoYo.verdigris,
         size: 18,
@@ -2508,7 +2435,7 @@ class _MapPin extends StatelessWidget {
             shape: BoxShape.circle,
             border: Border.all(color: Colors.white, width: 2.5),
             boxShadow: [
-              BoxShadow(
+              BoxShadow( // ignore: soft-depth -- map art: the pin's drop onto tiles
                 color: GoYo.abyss.withValues(alpha: 0.35),
                 blurRadius: 6,
                 offset: const Offset(0, 3),

@@ -101,6 +101,12 @@ flutter:
   # To add assets to your application, add an assets section, like this:
   assets:
     - assets/icon/
+    # The GoYo wordmark as a transparent mask, cut from the launcher artwork
+    # for the Home header; tinted in code.
+    - assets/brand/
+    # Category illustrations, extracted from the 2026-09 chip mockups. The
+    # 2.0x/ and 3.0x/ variants are picked up automatically by density.
+    - assets/categories/
     # Inter, bundled rather than fetched. google_fonts matches these by their
     # Google-Fonts filenames and skips the HTTP download entirely — so they go
     # under `assets`, NOT under `fonts`, and must not be renamed. Runtime

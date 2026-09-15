@@ -1,6 +1,7 @@
 import 'dart:ui' show PlatformDispatcher;
 
 import 'package:flutter/material.dart';
+import 'package:flutter/services.dart' show SystemUiOverlayStyle;
 import 'package:google_fonts/google_fonts.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 
@@ -103,8 +104,8 @@ class GoYo {
   /// The accent, at the weight that reads on a DARK ground.
   static const Color verdigris = Color(0xFF48B3A9);
 
-  /// The same accent at the weight that reads on a LIGHT ground — 5.5:1 on
-  /// [bg], so it is legible as body text, which the lighter one is not.
+  /// The same accent at the weight that reads on a LIGHT ground — 5.0:1 on
+  /// [ground], so it is legible as body text, which the lighter one is not.
   /// The pairing is the same one the old teal/tealDark had, and call sites
   /// pick with `GoYo.dark ? verdigris : verdigrisDeep`.
   static const Color verdigrisDeep = Color(0xFF1F6F69);
@@ -128,10 +129,6 @@ class GoYo {
 
   // ── Semantic, theme-aware tokens ────────────────────────────────────────
 
-  /// Page background. Warm off-white rather than a cool grey: a gallery wall,
-  /// not a spreadsheet.
-  static Color get bg => dark ? const Color(0xFF0A0F14) : const Color(0xFFF7F5F1);
-
   /// Card / sheet / elevated surface.
   static Color get card => dark ? const Color(0xFF141B22) : Colors.white;
 
@@ -143,13 +140,19 @@ class GoYo {
   static Color get ink => dark ? const Color(0xFFE9EDF0) : abyss;
 
   /// Secondary text.
+  ///
+  /// The light value moved from `#5C6B72` for the soft-depth grounds: on
+  /// [ground] it measured 4.69:1 and on [surfaceInset] 4.3:1, so a placeholder
+  /// inside a recessed field would have been the one unreadable word on the
+  /// page. One step darker clears 5.0:1 on the recess and 5.5:1 on [ground].
   static Color get textMuted =>
-      dark ? const Color(0xFF93A1AD) : const Color(0xFF5C6B72);
+      dark ? const Color(0xFF93A1AD) : const Color(0xFF52606A);
 
-  /// Brass at a weight that can be read — 6:1 on [bg]. The metallic itself is
-  /// too light to carry text on a pale ground.
+  /// Brass at a weight that can be read. The metallic itself is too light to
+  /// carry text on a pale ground. Light moved from `#8A5F20` (4.3:1 on
+  /// [surfaceInset]) to 4.7:1 there and 5.2:1 on [ground].
   static Color get brassInk =>
-      dark ? const Color(0xFFD9A85C) : const Color(0xFF8A5F20);
+      dark ? const Color(0xFFD9A85C) : const Color(0xFF835A1D);
 
   /// Confirmation — a visit claimed, a spot verified, a route walkable.
   ///
@@ -157,11 +160,12 @@ class GoYo {
   /// `Color(0xFF22C55E)`, which is how a palette acquires a fifth colour
   /// nobody chose.
   /// The light value is darker than it looks like it should be on purpose: at
-  /// the obvious mid-green it only reached 3.1:1 on [bg], and this is text on
+  /// the obvious mid-green it only reached 3.1:1 on the page, and this is text on
   /// a profile at 12px, not a decorative dot. 5.2:1 puts it in line with the
   /// other light-mode tokens rather than making it the one nobody can read.
+  /// Nudged again for the soft-depth recess, where `#15754B` fell to 4.4:1.
   static Color get success =>
-      dark ? const Color(0xFF3FBF8A) : const Color(0xFF15754B);
+      dark ? const Color(0xFF3FBF8A) : const Color(0xFF13704A);
 
   /// Soft background behind a confirmation.
   static Color get successTint =>
@@ -169,8 +173,10 @@ class GoYo {
 
   /// Destructive actions (delete, log out, clear). Warmer than the old red —
   /// a delete confirmation should read as serious, not as an alarm.
+  /// Light moved from `#C1453C`, which measured 4.26:1 on [ground] and 4.0:1
+  /// on [surfaceInset] — an error message under a field has to be read.
   static Color get danger =>
-      dark ? const Color(0xFFF08A82) : const Color(0xFFC1453C);
+      dark ? const Color(0xFFF08A82) : const Color(0xFFB23A31);
 
   /// Soft background behind destructive actions.
   static Color get dangerTint =>
@@ -274,6 +280,251 @@ class GoYo {
           offset: const Offset(0, 10),
         ),
       ];
+
+  // ── Soft depth ──────────────────────────────────────────────────────────
+  //
+  // "Soft depth, clear usability": surfaces are pressed out of, or into, the
+  // ground they sit on, lit from the top left. [ground] replaced the old page
+  // colour once every screen had moved onto it; [card] stays, because the
+  // locked nav bar's glass is made of it.
+
+  /// The page, and the material a soft surface is cut from. Raised surfaces
+  /// use it too — the whole effect depends on a card being the same material
+  /// as the page. Warm rather than a cool grey: a gallery wall, not a
+  /// spreadsheet.
+  ///
+  /// Light is a step darker than the old `#F7F5F1` page so a white highlight
+  /// can read on it at all. Dark lifts off the old near-black `#0A0F14`, since
+  /// no shadow can be darker than black, but stays below [card]: the nav
+  /// bar's glass is [card] at 26% and must still lighten the page behind it.
+  static Color get ground =>
+      dark ? const Color(0xFF11171D) : const Color(0xFFEFECE7);
+
+  /// The floor of a recess: fields, tracks, a selected chip.
+  static Color get surfaceInset =>
+      dark ? const Color(0xFF0C1115) : const Color(0xFFE6E2DC);
+
+  /// A surface floating over imagery — the map above all. It cannot be
+  /// [ground]: OpenStreetMap's land colour is #F2EFE9, which [ground] meets at
+  /// 1.03:1, so a ground-coloured search bar vanishes into the tiles.
+  static Color get floatSurface =>
+      dark ? const Color(0xFF1B232B) : Colors.white;
+
+  /// The lit edge, top left.
+  static Color get depthLight => dark
+      ? Colors.white.withValues(alpha: 0.07)
+      : Colors.white.withValues(alpha: 0.85);
+
+  /// The shaded edge, bottom right. Warm in light mode — a neutral grey
+  /// shadow on a cream page reads as dirt rather than depth.
+  ///
+  /// Tuned on the rendered gallery: at 0.45 a raised card in light mode was
+  /// hard to tell from a flat one at arm's length.
+  static Color get depthShade => dark
+      ? Colors.black.withValues(alpha: 0.7)
+      : const Color(0xFFA89F92).withValues(alpha: 0.55);
+
+  /// How much lighter a raised surface is than what it rises from.
+  ///
+  /// Nothing in light mode, where the highlight and shade do the work. Dark
+  /// mode cannot work that way: the ground is already near black, so a shadow
+  /// has almost nothing to darken, and in the first rendered gallery a raised
+  /// card and a flat one were the same dark rectangle. Dark themes show
+  /// height with a lighter face — the surface nearer the light — and this is
+  /// that face, composited over whatever the surface rises from.
+  static Color get raisedLift => dark
+      ? Colors.white.withValues(alpha: 0.045)
+      : Colors.transparent;
+
+  // ── Map chips ────────────────────────────────────────────────────────────
+  //
+  // The category row on Explore floats over live map tiles and follows its
+  // own reference rather than the page recess. A resting pill is a
+  // semi-opaque face with a soft shade thrown to its lower right and a
+  // highlight glowing at its upper left. The selected pill has gone in: a
+  // raised rim is left standing round its edge, with a fine border, and
+  // inside it the face sits sunk in a greyer well, shaded along its top where
+  // the rim overhangs it. Blur values are CSS blur radii (sigma = blur / 2),
+  // and inner shadows read as CSS `inset`.
+
+  /// A resting map chip's face: light and semi-opaque, so the map still
+  /// shows through. Dark keeps more body, because its light label sits over
+  /// a pale map. Both clear 4.5:1 for their label over every standard tile
+  /// colour (see palette_contrast_test.dart).
+  static Color get mapChipSurface => dark
+      ? const Color(0xFF1B232B).withValues(alpha: 0.88)
+      : Colors.white.withValues(alpha: 0.92);
+
+  /// A pressed map chip's rim: the raised border left standing round the
+  /// button once its face has gone in. Lighter than the well it holds.
+  static Color get mapChipSurfacePressed => dark
+      ? const Color(0xFF242D35).withValues(alpha: 0.95)
+      : const Color(0xFFF5F5F6).withValues(alpha: 0.97);
+
+  /// A pressed map chip's well: the face, sunk below its rim and a step
+  /// greyer. The label sits here, and clears 4.5:1 over every standard tile.
+  static Color get mapChipWell => dark
+      ? const Color(0xFF10151A).withValues(alpha: 0.96)
+      : const Color(0xFFE5E6E8).withValues(alpha: 0.97);
+
+  /// How wide the rim stands round a pressed chip's well, in dp.
+  static const double mapChipRimWidth = 3;
+
+  /// The fine line round a pressed chip's rim, so the border holds its shape
+  /// against a pale tile.
+  static Color get mapChipRimEdge => dark
+      ? Colors.white.withValues(alpha: 0.08)
+      : Colors.black.withValues(alpha: 0.07);
+
+  /// A resting map chip's outer shadows: the shade it throws to the lower
+  /// right, and the highlight at its upper left. Painted outside the pill
+  /// only, so the translucent face never shows its own shadow through it.
+  static List<BoxShadow> get mapChipShadow => [
+        BoxShadow(
+          color: Colors.black.withValues(alpha: dark ? 0.45 : 0.18),
+          offset: Offset(3, dark ? 4 : 5),
+          blurRadius: dark ? 10 : 12,
+        ),
+        BoxShadow(
+          color: Colors.white.withValues(alpha: dark ? 0.06 : 0.75),
+          offset: Offset(dark ? -2 : -3, dark ? -2 : -3),
+          blurRadius: dark ? 6 : 8,
+        ),
+      ];
+
+  /// The same two once the chip is pressed in: a small soft shadow all round
+  /// the rim, and the highlight reduced to a faint even halo.
+  static List<BoxShadow> get mapChipShadowPressed => [
+        BoxShadow(
+          color: Colors.black.withValues(alpha: dark ? 0.35 : 0.1),
+          offset: const Offset(0, 2),
+          blurRadius: 6,
+        ),
+        BoxShadow(
+          color: Colors.white.withValues(alpha: dark ? 0.04 : 0.5),
+          offset: Offset.zero,
+          blurRadius: 4,
+        ),
+      ];
+
+  /// A pressed chip's well shading, read as CSS `inset`: the rim above casts
+  /// a deep soft shade along the top of the well and down its ends
+  /// (`inset 0 4px 10px`), and the bottom of the well catches a little light
+  /// (`inset 0 -2px 5px`).
+  static List<BoxShadow> get mapChipInnerShadows => [
+        BoxShadow(
+          color: Colors.black.withValues(alpha: dark ? 0.65 : 0.22),
+          offset: const Offset(0, 4),
+          blurRadius: 10,
+        ),
+        BoxShadow(
+          color: Colors.white.withValues(alpha: dark ? 0.07 : 0.8),
+          offset: const Offset(0, -2),
+          blurRadius: 5,
+        ),
+      ];
+
+  /// The edge of a control whose boundary IS the affordance: a field, a
+  /// track, a segmented control. Neumorphic shadows alone sit far below the
+  /// 3:1 WCAG asks of a boundary, and Android never reports
+  /// `MediaQuery.highContrast`, so a "high contrast only" edge would never be
+  /// drawn on the handset that needs it. 3.1:1 on [surfaceInset] in light,
+  /// 3.3:1 or better on every soft surface in dark.
+  static Color get lineStrong =>
+      dark ? const Color(0xFF657380) : const Color(0xFF857E76);
+
+  /// Offset and blur of a fully raised surface. Their sum is the shadow's
+  /// reach, and it is held to [GoYoSpace.lg]: the pilot rows put a chip's
+  /// shadow 16px from a scroll view's clip edge, and anything that reaches
+  /// further is cut off flat.
+  static const double depthOffset = 4;
+  static const double depthBlur = 12;
+
+  /// A raised surface at depth [t], 0 (flat) to 1 (fully raised). Depth
+  /// animates by scaling alpha and offset only; the blur stays constant so a
+  /// press sinks the surface rather than sharpening its shadow.
+  static List<BoxShadow> raised([double t = 1]) {
+    final k = t.clamp(0.0, 1.0);
+    if (k == 0) return const [];
+    final light = depthLight, shade = depthShade;
+    return [
+      BoxShadow(
+        color: light.withValues(alpha: light.a * k),
+        blurRadius: depthBlur,
+        offset: Offset(-depthOffset * k, -depthOffset * k),
+      ),
+      BoxShadow(
+        color: shade.withValues(alpha: shade.a * k),
+        blurRadius: depthBlur,
+        offset: Offset(depthOffset * k, depthOffset * k),
+      ),
+    ];
+  }
+
+  /// One soft drop for a surface over imagery. A highlight edge is invisible
+  /// against map tiles, so floating surfaces get only the shadow. Same reach
+  /// as [raised].
+  static List<BoxShadow> get floatShadow => [
+        BoxShadow(
+          color: dark
+              ? Colors.black.withValues(alpha: 0.5)
+              : abyss.withValues(alpha: 0.14),
+          blurRadius: depthBlur,
+          offset: const Offset(0, depthOffset),
+        ),
+      ];
+}
+
+/// Where a surface sits relative to the ground it is cut from.
+///
+/// Neumorphism is one of these, not all of them. Primary actions are filled
+/// rather than extruded, text regions and chat stay flat, and anything over
+/// imagery floats — depth is spent where it builds hierarchy.
+enum GoYoDepth {
+  /// Recessed: fields, tracks, a selected chip.
+  inset,
+
+  /// On the ground: rows inside a card, disabled controls.
+  flat,
+
+  /// Pressed out of the ground: cards, secondary buttons, unselected chips.
+  raised,
+
+  /// Over imagery or above the page: map controls, sheets, a dragged row.
+  floating,
+}
+
+/// The spacing scale.
+///
+/// The app had no spacing tokens, and a page built from 7, 9, 10, 11 and 14
+/// has no rhythm even when each gap was chosen with care. Whole numbers on
+/// purpose: `design_tokens_test` checks for duplicate steps with an integer
+/// pattern, and `4.0` would slip past it.
+abstract final class GoYoSpace {
+  static const double xs = 4;
+  static const double sm = 8;
+  static const double md = 12;
+  static const double lg = 16;
+  static const double xl = 20;
+  static const double xxl = 24;
+
+  /// Between sections of a page.
+  static const double section = 32;
+}
+
+/// Icon sizes. The three pilot files alone used twelve between 12 and 24.
+abstract final class GoYoIconSize {
+  /// Inside a chip, a badge or a caption row.
+  static const double small = 16;
+
+  /// The default: buttons, list rows, map controls.
+  static const double regular = 20;
+
+  /// Headers.
+  static const double large = 24;
+
+  /// The one icon in an empty state, where it stands in for the content.
+  static const double display = 32;
 }
 
 // ═══════════════════════════════════════════════════════════════════════════
@@ -449,6 +700,226 @@ ThemeData goYoPickerTheme(BuildContext context) {
   );
 }
 
+/// The app's one `ThemeData`, rebuilt by `main.dart` on every light/dark flip.
+///
+/// Until the soft-depth redesign there was no component theme at all, so every
+/// stock control drew Material's defaults unless its call site restyled it by
+/// hand. This fills that gap — and is deliberately NARROW, because a component
+/// theme reaches every call site at once, including the ones nobody meant to
+/// touch:
+///
+/// * No border and no fill in [InputDecorationTheme]. A theme's
+///   `enabledBorder`/`focusedBorder` beat a call site's plain `border:`, and a
+///   theme fill lands wherever a site left `filled` null — about 45 existing
+///   fields, several of them borderless text inside a decorated pill, would
+///   have grown a grey box and a focus outline. Soft fields get their look
+///   from `SoftField`, which states every variant itself.
+/// * No minimum size on buttons. The compact CTAs inside cards and the saved
+///   grid were laid out around Material's 40px, and 48 would overflow them.
+/// * No `width` or `behavior` on snackbars: a theme width silently discards
+///   the three call sites' own `margin`, and floating would move eighty
+///   snackbars that were laid out full-width.
+/// * Never `iconTheme`, `typography` or `fontFamily`. The frozen nav bar's
+///   icons and its Inter label inherit exactly those.
+///
+/// Every text style is merged INTO the Inter text theme rather than assigned:
+/// buttons, chips, dialogs and tooltips replace the inherited style with the
+/// theme's outright, and a bare [GoYoType] style carries no font family, so
+/// assigning one would quietly draw that control in Roboto.
+ThemeData buildGoYoTheme({
+  required bool dark,
+  required SystemUiOverlayStyle systemBars,
+}) {
+  final brightness = dark ? Brightness.dark : Brightness.light;
+  final seeded = ColorScheme.fromSeed(
+    seedColor: GoYo.verdigris,
+    brightness: brightness,
+  );
+  // The whole surface family, not just `surface`: M3 paints dialogs, sheets,
+  // menus and pickers with the `surfaceContainer*` steps, and a seeded scheme
+  // tints each of those teal — a cool panel next to a warm page. They float
+  // above the page, so they take the floating surface.
+  final float = GoYo.floatSurface;
+  final scheme = seeded.copyWith(
+    primary: GoYo.accent,
+    onPrimary: GoYo.onCta,
+    error: GoYo.danger,
+    onError: GoYo.onDanger,
+    surface: float,
+    onSurface: GoYo.ink,
+    onSurfaceVariant: GoYo.textMuted,
+    surfaceContainerLowest: float,
+    surfaceContainerLow: float,
+    surfaceContainer: float,
+    surfaceContainerHigh: float,
+    surfaceContainerHighest: float,
+    surfaceTint: Colors.transparent,
+    outline: GoYo.lineStrong,
+    outlineVariant: GoYo.line,
+    inverseSurface: GoYo.inverseSurface,
+    onInverseSurface: GoYo.onInverseSurface,
+  );
+
+  final base = ThemeData(
+    useMaterial3: true,
+    brightness: brightness,
+    colorScheme: scheme,
+  );
+  final text = GoogleFonts.interTextTheme(base.textTheme);
+  TextStyle label(TextStyle step) => text.labelLarge!.merge(step.inheritsColour);
+
+  final control = RoundedRectangleBorder(
+    borderRadius: BorderRadius.circular(GoYoRadius.control),
+  );
+
+  // Filled and elevated buttons are both used as the primary action (personal
+  // info uses Elevated, everything else Filled), so they share one recipe.
+  // Disabled keeps the app's existing "line" fill, so a disabled CTA looks as
+  // it did before.
+  final primaryStyle = ButtonStyle(
+    backgroundColor: WidgetStateProperty.resolveWith((s) =>
+        s.contains(WidgetState.disabled) ? GoYo.line : GoYo.ctaFill),
+    foregroundColor: WidgetStateProperty.resolveWith((s) =>
+        s.contains(WidgetState.disabled) ? GoYo.textMuted : GoYo.onCta),
+    overlayColor: WidgetStateProperty.resolveWith((s) =>
+        s.contains(WidgetState.pressed)
+            ? GoYo.onCta.withValues(alpha: 0.10)
+            : null),
+    elevation: const WidgetStatePropertyAll(0),
+    shape: WidgetStatePropertyAll(control),
+    textStyle: WidgetStatePropertyAll(label(GoYoType.strong)),
+  );
+
+  return base.copyWith(
+    textTheme: text,
+    scaffoldBackgroundColor: GoYo.ground,
+    // An AppBar overrides the system bar style with one it guesses from its
+    // own background, and the pickers are the only screens in the app that
+    // still use one. State it here so their guess cannot differ from the
+    // theme the rest of the app is drawn in.
+    appBarTheme: AppBarTheme(systemOverlayStyle: systemBars),
+    filledButtonTheme: FilledButtonThemeData(style: primaryStyle),
+    elevatedButtonTheme: ElevatedButtonThemeData(style: primaryStyle),
+    outlinedButtonTheme: OutlinedButtonThemeData(
+      style: ButtonStyle(
+        foregroundColor: WidgetStateProperty.resolveWith((s) =>
+            s.contains(WidgetState.disabled)
+                ? GoYo.textMuted.withValues(alpha: 0.6)
+                : GoYo.ink),
+        side: WidgetStateProperty.resolveWith((s) => BorderSide(
+              color: s.contains(WidgetState.disabled)
+                  ? GoYo.line
+                  : GoYo.lineStrong,
+            )),
+        shape: WidgetStatePropertyAll(control),
+        textStyle: WidgetStatePropertyAll(label(GoYoType.strong)),
+      ),
+    ),
+    // No fill: a text button is the quiet action beside a filled one.
+    textButtonTheme: TextButtonThemeData(
+      style: ButtonStyle(
+        foregroundColor: WidgetStateProperty.resolveWith((s) =>
+            s.contains(WidgetState.disabled)
+                ? GoYo.textMuted.withValues(alpha: 0.6)
+                : GoYo.accent),
+        shape: WidgetStatePropertyAll(control),
+        textStyle: WidgetStatePropertyAll(label(GoYoType.strongSmall)),
+      ),
+    ),
+    inputDecorationTheme: InputDecorationTheme(
+      // Colour only: a hint at a different size from the text that replaces
+      // it makes the field jump as the first letter is typed.
+      hintStyle: text.bodyLarge!.copyWith(color: GoYo.textMuted),
+      labelStyle: text.bodyLarge!.copyWith(color: GoYo.textMuted),
+      floatingLabelStyle: text.bodyLarge!.copyWith(color: GoYo.accent),
+      errorStyle: text.bodySmall!.copyWith(color: GoYo.danger),
+      prefixIconColor: GoYo.textMuted,
+      suffixIconColor: GoYo.textMuted,
+    ),
+    textSelectionTheme: TextSelectionThemeData(
+      cursorColor: GoYo.accent,
+      selectionColor: GoYo.accent.withValues(alpha: 0.28),
+      selectionHandleColor: GoYo.accent,
+    ),
+    snackBarTheme: SnackBarThemeData(
+      backgroundColor: GoYo.inverseSurface,
+      contentTextStyle:
+          text.bodyMedium!.copyWith(color: GoYo.onInverseSurface),
+      // The accent on the inverse surface: the deep weight on the pale dark-
+      // mode notice, the bright weight on the near-black light-mode one.
+      actionTextColor: dark ? GoYo.verdigrisDeep : GoYo.verdigris,
+    ),
+    bottomSheetTheme: BottomSheetThemeData(
+      backgroundColor: float,
+      modalBackgroundColor: float,
+      surfaceTintColor: Colors.transparent,
+      dragHandleColor: GoYo.lineStrong,
+    ),
+    dialogTheme: DialogThemeData(
+      backgroundColor: float,
+      surfaceTintColor: Colors.transparent,
+      shape: RoundedRectangleBorder(
+        borderRadius: BorderRadius.circular(GoYoRadius.card),
+      ),
+      titleTextStyle: text.titleLarge!.merge(GoYoType.heading),
+      contentTextStyle: text.bodyMedium!.merge(GoYoType.body),
+    ),
+    switchTheme: SwitchThemeData(
+      thumbColor: WidgetStateProperty.resolveWith((s) =>
+          s.contains(WidgetState.selected) ? GoYo.onCta : GoYo.lineStrong),
+      trackColor: WidgetStateProperty.resolveWith((s) =>
+          s.contains(WidgetState.selected) ? GoYo.accent : GoYo.surfaceInset),
+      trackOutlineColor: WidgetStateProperty.resolveWith((s) =>
+          s.contains(WidgetState.selected)
+              ? Colors.transparent
+              : GoYo.lineStrong),
+    ),
+    checkboxTheme: CheckboxThemeData(
+      fillColor: WidgetStateProperty.resolveWith((s) =>
+          s.contains(WidgetState.selected) ? GoYo.accent : Colors.transparent),
+      checkColor: WidgetStatePropertyAll(GoYo.onCta),
+      side: BorderSide(color: GoYo.lineStrong, width: 1.5),
+      // Proportional to an 18px box; the chip radius would make it a circle.
+      shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(4)),
+    ),
+    sliderTheme: SliderThemeData(
+      activeTrackColor: GoYo.accent,
+      inactiveTrackColor: GoYo.surfaceInset,
+      thumbColor: GoYo.accent,
+      overlayColor: GoYo.accent.withValues(alpha: 0.12),
+    ),
+    progressIndicatorTheme: ProgressIndicatorThemeData(
+      color: GoYo.accent,
+      linearTrackColor: GoYo.surfaceInset,
+      circularTrackColor: Colors.transparent,
+    ),
+    chipTheme: ChipThemeData(
+      side: BorderSide(color: GoYo.line),
+      shape: RoundedRectangleBorder(
+        borderRadius: BorderRadius.circular(GoYoRadius.chip),
+      ),
+      labelStyle: label(GoYoType.strongSmall).copyWith(color: GoYo.ink),
+      checkmarkColor: GoYo.accent,
+      selectedColor:
+          Color.alphaBlend(GoYo.accent.withValues(alpha: 0.16), float),
+    ),
+    dividerTheme: DividerThemeData(color: GoYo.line),
+    popupMenuTheme: PopupMenuThemeData(
+      color: float,
+      surfaceTintColor: Colors.transparent,
+      shape: control,
+      textStyle: text.bodyLarge!.merge(GoYoType.body),
+    ),
+    tooltipTheme: TooltipThemeData(
+      decoration: BoxDecoration(
+        color: GoYo.inverseSurface,
+        borderRadius: BorderRadius.circular(GoYoRadius.chip),
+      ),
+      textStyle: text.bodySmall!.copyWith(color: GoYo.onInverseSurface),
+    ),
+  );
+}
+
 /// Motion.
 ///
 /// Springs rather than fixed curves for anything a finger drives, because a
@@ -477,6 +948,10 @@ abstract final class GoYoMotion {
 
   /// Reduced motion is a gentler equivalent, not the absence of feedback:
   /// callers swap movement for a cross-fade and keep the duration.
+  ///
+  /// Reads only the one field: `MediaQuery.of` made every caller depend on
+  /// the whole MediaQuery, so each pressable rebuilt on every frame of the
+  /// keyboard sliding up over a list.
   static bool calm(BuildContext context) =>
-      MediaQuery.of(context).disableAnimations;
+      MediaQuery.disableAnimationsOf(context);
 }

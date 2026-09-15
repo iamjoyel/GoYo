@@ -5,6 +5,8 @@ import 'package:shared_preferences/shared_preferences.dart';
 
 import 'api_config.dart';
 import 'app_theme.dart';
+import 'widgets/category_illustration.dart';
+import 'widgets/soft.dart';
 import 'models/place_model.dart';
 import 'services/secure_http.dart' as http;
 import 'services/travel_prefs.dart';
@@ -111,44 +113,19 @@ class _TravelPreferencesPageState extends State<TravelPreferencesPage> {
   @override
   Widget build(BuildContext context) {
     return Scaffold(
-      backgroundColor: GoYo.bg,
+      backgroundColor: GoYo.ground,
       body: SafeArea(
         child: ListView(
-          padding: const EdgeInsets.all(20.0),
+          padding: const EdgeInsets.all(GoYoSpace.xl),
           children: [
-            Row(
-              children: [
-                GestureDetector(
-                  onTap: () => Navigator.pop(context),
-                  child: Container(
-                    width: 42,
-                    height: 42,
-                    decoration: BoxDecoration(
-                      color: GoYo.card,
-                      borderRadius: BorderRadius.circular(GoYoRadius.control),
-                      border: Border.all(color: GoYo.line),
-                    ),
-                    child: Icon(Icons.arrow_back_rounded,
-                        color: GoYo.ink, size: 20),
-                  ),
-                ),
-                const SizedBox(width: 14),
-                Expanded(
-                  child: Text('Travel preferences', style: GoYoType.title),
-                ),
-              ],
-            ),
-            const SizedBox(height: 6),
+            const SoftPageHeader(title: 'Travel preferences'),
+            const SizedBox(height: GoYoSpace.sm),
             Text(
               'Answer once and every trip starts here. You can still change '
               'anything while planning.',
-              style: TextStyle(
-                fontSize: 13,
-                height: 1.45,
-                color: GoYo.textMuted,
-              ),
+              style: GoYoType.subtle.copyWith(height: 1.45),
             ),
-            const SizedBox(height: 22),
+            const SizedBox(height: GoYoSpace.xxl),
             if (_loading)
               const Padding(
                 padding: EdgeInsets.symmetric(vertical: 40),
@@ -162,33 +139,40 @@ class _TravelPreferencesPageState extends State<TravelPreferencesPage> {
                 child: _categories.isEmpty
                     ? Text(
                         'Interests will appear once categories load.',
-                        style: TextStyle(
-                            fontSize: 12.5, color: GoYo.textMuted),
+                        style: GoYoType.caption,
                       )
                     : Wrap(
-                        spacing: 8,
-                        runSpacing: 8,
+                        spacing: GoYoSpace.sm,
+                        runSpacing: GoYoSpace.sm,
                         children: [
                           for (final category in _categories)
-                            _PreferenceChip(
+                            SoftChip(
                               label: category.name,
                               selected: _interests.contains(category.name),
+                              illustration: CategoryIllustration.has(
+                                      iconName: category.iconName,
+                                      name: category.name)
+                                  ? CategoryIllustration(
+                                      name: category.name,
+                                      iconName: category.iconName,
+                                    )
+                                  : null,
                               onTap: () => _toggle(_interests, category.name),
                             ),
                         ],
                       ),
               ),
-              const SizedBox(height: 16),
+              const SizedBox(height: GoYoSpace.lg),
               _section(
                 icon: Icons.restaurant_rounded,
                 title: 'What you eat',
                 subtitle: 'Meal stops are chosen around these.',
                 child: Wrap(
-                  spacing: 8,
-                  runSpacing: 8,
+                  spacing: GoYoSpace.sm,
+                  runSpacing: GoYoSpace.sm,
                   children: [
                     for (final option in _dietaryOptions)
-                      _PreferenceChip(
+                      SoftChip(
                         label: option,
                         selected: _dietary.contains(option),
                         onTap: () => _toggle(_dietary, option),
@@ -196,7 +180,7 @@ class _TravelPreferencesPageState extends State<TravelPreferencesPage> {
                   ],
                 ),
               ),
-              const SizedBox(height: 18),
+              const SizedBox(height: GoYoSpace.lg),
               // Status, not a warning: says where these are kept and what
               // signing in would change, without nagging a guest about it.
               Row(
@@ -205,10 +189,10 @@ class _TravelPreferencesPageState extends State<TravelPreferencesPage> {
                     _synced
                         ? Icons.cloud_done_rounded
                         : Icons.phone_iphone_rounded,
-                    size: 15,
+                    size: GoYoIconSize.small,
                     color: GoYo.textMuted,
                   ),
-                  const SizedBox(width: 7),
+                  const SizedBox(width: GoYoSpace.sm),
                   Expanded(
                     child: Text(
                       _synced
@@ -218,8 +202,7 @@ class _TravelPreferencesPageState extends State<TravelPreferencesPage> {
                                   'you to a new one.'
                               : 'Saved on this phone. We will sync them to '
                                   'your account when we can reach it.',
-                      style:
-                          TextStyle(fontSize: 12, color: GoYo.textMuted),
+                      style: GoYoType.caption,
                     ),
                   ),
                 ],
@@ -237,39 +220,25 @@ class _TravelPreferencesPageState extends State<TravelPreferencesPage> {
     required String subtitle,
     required Widget child,
   }) {
-    return Container(
-      padding: const EdgeInsets.all(16),
-      decoration: BoxDecoration(
-        color: GoYo.card,
-        borderRadius: BorderRadius.circular(GoYoRadius.card),
-        border: Border.all(color: GoYo.line),
-        boxShadow: GoYo.softShadow,
-      ),
+    return SoftSurface(
+      padding: const EdgeInsets.all(GoYoSpace.lg),
       child: Column(
         crossAxisAlignment: CrossAxisAlignment.start,
         children: [
           Row(
             children: [
-              Icon(icon, size: 17, color: GoYo.accent),
-              const SizedBox(width: 8),
-              Text(
-                title,
-                style: TextStyle(
-                  fontSize: 14.5,
-                  fontWeight: FontWeight.w800,
-                  color: GoYo.ink,
-                ),
-              ),
+              Icon(icon, size: GoYoIconSize.small, color: GoYo.accent),
+              const SizedBox(width: GoYoSpace.sm),
+              Text(title, style: GoYoType.strong),
             ],
           ),
-          const SizedBox(height: 4),
+          const SizedBox(height: GoYoSpace.xs),
           // The control sits directly under what it affects, so the label
           // does not have to explain the mapping.
-          Text(
-            subtitle,
-            style: TextStyle(fontSize: 12, color: GoYo.textMuted),
-          ),
+          Text(subtitle, style: GoYoType.caption),
           const SizedBox(height: 14),
+          // Chips inside the card are made of the card, and their shadows
+          // need room from the card's edge.
           child,
         ],
       ),
@@ -277,75 +246,6 @@ class _TravelPreferencesPageState extends State<TravelPreferencesPage> {
   }
 }
 
-/// A chip that answers the press, not the release.
-///
-/// The wizard's own chip only changes on tap completion, so a finger held
-/// down on it gets nothing back until it lifts. Here the press is
-/// acknowledged the instant it lands and the selection settles afterwards --
-/// the difference between a control that feels connected and one that feels
-/// like it is thinking about it.
-class _PreferenceChip extends StatefulWidget {
-  final String label;
-  final bool selected;
-  final VoidCallback onTap;
-
-  const _PreferenceChip({
-    required this.label,
-    required this.selected,
-    required this.onTap,
-  });
-
-  @override
-  State<_PreferenceChip> createState() => _PreferenceChipState();
-}
-
-class _PreferenceChipState extends State<_PreferenceChip> {
-  bool _pressed = false;
-
-  @override
-  Widget build(BuildContext context) {
-    final selected = widget.selected;
-    // Respect the platform's reduce-motion setting: the state change still
-    // reads, it just stops moving to say so.
-    final reduceMotion = MediaQuery.maybeDisableAnimationsOf(context) ?? false;
-
-    return GestureDetector(
-      onTapDown: (_) => setState(() => _pressed = true),
-      onTapCancel: () => setState(() => _pressed = false),
-      onTapUp: (_) => setState(() => _pressed = false),
-      onTap: widget.onTap,
-      child: AnimatedScale(
-        scale: _pressed && !reduceMotion ? 0.96 : 1.0,
-        duration: GoYoMotion.press,
-        curve: Curves.easeOut,
-        child: AnimatedContainer(
-          duration: reduceMotion ? Duration.zero : GoYoMotion.settle,
-          curve: GoYoMotion.settleCurve,
-          padding: const EdgeInsets.symmetric(horizontal: 13, vertical: 9),
-          decoration: BoxDecoration(
-            color: selected ? GoYo.ctaFill : GoYo.bg,
-            borderRadius: BorderRadius.circular(GoYoRadius.card),
-            border: Border.all(color: selected ? GoYo.ctaFill : GoYo.line),
-          ),
-          child: Row(
-            mainAxisSize: MainAxisSize.min,
-            children: [
-              if (selected) ...[
-                Icon(Icons.check_rounded, size: 14, color: GoYo.onCta),
-                const SizedBox(width: 5),
-              ],
-              Text(
-                widget.label,
-                style: TextStyle(
-                  fontSize: 12.5,
-                  fontWeight: FontWeight.w700,
-                  color: selected ? GoYo.onCta : GoYo.textMuted,
-                ),
-              ),
-            ],
-          ),
-        ),
-      ),
-    );
-  }
-}
+// _PreferenceChip, the press-aware chip this page used to draw by hand, is
+// SoftChip now: every chip in the app answers the press the same way, and
+// the selected state is a recess, a ring and the accent rather than a fill.

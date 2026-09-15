@@ -1,6 +1,8 @@
 import 'package:flutter/material.dart';
+import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:flutter_app/app_theme.dart';
+import 'package:google_fonts/google_fonts.dart';
 
 import 'support/contrast.dart';
 
@@ -18,7 +20,17 @@ void main() {
   void checkTheme(String label, {required bool dark}) {
     test('$label: every text colour is readable on both surfaces', () {
       GoYo.dark = dark;
-      final grounds = {'bg': GoYo.bg, 'card': GoYo.card};
+      // The soft-depth surfaces are grounds too: text sits on the page, in a
+      // recessed field, and on a surface floating over the map.
+      final grounds = {
+        'card': GoYo.card,
+        'ground': GoYo.ground,
+        'surfaceInset': GoYo.surfaceInset,
+        'floatSurface': GoYo.floatSurface,
+        // A raised face is lifted in dark mode, so it is a ground of its own.
+        'raised on ground': over(GoYo.raisedLift, GoYo.ground),
+        'raised on a sheet': over(GoYo.raisedLift, GoYo.floatSurface),
+      };
       final text = <String, Color>{
         'ink': GoYo.ink,
         'textMuted': GoYo.textMuted,
@@ -108,7 +120,12 @@ void main() {
         'ctaFill': GoYo.ctaFill,
         'inverseSurface': GoYo.inverseSurface,
       };
-      final grounds = <String, Color>{'bg': GoYo.bg, 'card': GoYo.card};
+      final grounds = <String, Color>{
+        'card': GoYo.card,
+        'ground': GoYo.ground,
+        'surfaceInset': GoYo.surfaceInset,
+        'floatSurface': GoYo.floatSurface,
+      };
       fills.forEach((fillName, fill) {
         grounds.forEach((groundName, ground) {
           final ratio = contrast(fill, ground);
@@ -121,6 +138,105 @@ void main() {
         });
       });
     }
+  });
+
+  test('soft depth never relies on shadow alone for a boundary', () {
+    // Neumorphic edges are, by construction, a few percent off the ground —
+    // far below the 3:1 WCAG asks of a control's boundary. The system answers
+    // that with a real edge and a real ring, so those are what get measured.
+    for (final dark in [false, true]) {
+      GoYo.dark = dark;
+      final theme = dark ? 'dark' : 'light';
+      final surfaces = <String, Color>{
+        'ground': GoYo.ground,
+        'surfaceInset': GoYo.surfaceInset,
+      };
+      final edges = <String, Color>{
+        'lineStrong (field and track edge)': GoYo.lineStrong,
+        'accent (selected and focus ring)': GoYo.accent,
+        'danger (error ring)': GoYo.danger,
+      };
+      edges.forEach((edge, colour) {
+        surfaces.forEach((surface, ground) {
+          final ratio = contrast(colour, ground);
+          expect(ratio, greaterThanOrEqualTo(3.0),
+              reason: 'In $theme mode $edge on $surface is '
+                  '${ratio.toStringAsFixed(2)}:1. A ring or edge that cannot '
+                  'be seen is a state that does not exist.');
+        });
+      });
+    }
+  });
+
+  test('the soft light source is lit from one side and shaded on the other',
+      () {
+    for (final dark in [false, true]) {
+      GoYo.dark = dark;
+      final ground = GoYo.ground;
+      expect(luminance(over(GoYo.depthLight, ground)),
+          greaterThan(luminance(ground)),
+          reason: 'depthLight must brighten the ground it lands on');
+      expect(luminance(over(GoYo.depthShade, ground)), lessThan(luminance(ground)),
+          reason: 'depthShade must darken the ground it lands on');
+    }
+  });
+
+  test('the dark ground stays below the nav bar glass', () {
+    // The frozen nav bar is GoYo.card at 26% over the page. Lift the dark
+    // ground past the card and that glass starts darkening the page instead
+    // of lightening it — a visible change to a component nobody touched.
+    GoYo.dark = true;
+    expect(luminance(GoYo.ground), lessThanOrEqualTo(luminance(GoYo.card)));
+  });
+
+  test('a raised shadow never reaches past its scroll gutter', () {
+    // Chip rows and card lists leave GoYoSpace.lg between a surface and the
+    // clip edge; a shadow that reaches further is cut off flat.
+    for (final dark in [false, true]) {
+      GoYo.dark = dark;
+      for (final s in [...GoYo.raised(), ...GoYo.floatShadow]) {
+        final dx = s.offset.dx.abs(), dy = s.offset.dy.abs();
+        final reach = s.blurRadius + (dx > dy ? dx : dy);
+        expect(reach, lessThanOrEqualTo(GoYoSpace.lg));
+      }
+    }
+  });
+
+  test('a map chip keeps its label readable over any tile', () {
+    // The category row on Explore is semi-opaque, so its ink label is read
+    // against the face blended with whatever tile is underneath. These are
+    // OpenStreetMap's standard colours, from the palest land to a motorway.
+    const tiles = {
+      'land': Color(0xFFF2EFE9),
+      'water': Color(0xFFAAD3DF),
+      'motorway': Color(0xFFE892A2),
+      'trunk road': Color(0xFFF9B29C),
+      'primary road': Color(0xFFFCD6A4),
+      'park': Color(0xFFC8FACC),
+      'forest': Color(0xFFADD19E),
+      'building': Color(0xFFD9D0C9),
+      'residential': Color(0xFFE0DFDF),
+    };
+    for (final dark in [false, true]) {
+      GoYo.dark = dark;
+      final faces = {
+        'resting': GoYo.mapChipSurface,
+        // A pressed chip's label sits in its well.
+        'pressed': GoYo.mapChipWell,
+      };
+      faces.forEach((state, face) {
+        tiles.forEach((name, tile) {
+          final ratio = contrast(GoYo.ink, over(face, tile));
+          expect(ratio, greaterThanOrEqualTo(4.5),
+              reason: 'A $state map chip label is '
+                  '${ratio.toStringAsFixed(2)}:1 over $name in '
+                  '${dark ? 'dark' : 'light'} mode. Give the face more body '
+                  'rather than letting the map show through at the cost of '
+                  'the word.');
+        });
+      });
+    }
+    GoYo.dark = false;
   });
 
   test('the inverse surface can carry its own text', () {
@@ -140,7 +256,7 @@ void main() {
     // future "simplification" that collapses the two is caught rather than
     // quietly making every brass label unreadable.
     GoYo.dark = false;
-    expect(contrast(GoYo.brass, GoYo.bg), lessThan(4.5),
+    expect(contrast(GoYo.brass, GoYo.ground), lessThan(4.5),
         reason: 'If brass now clears 4.5:1, brassInk may be redundant — check '
             'deliberately rather than letting the two drift together.');
   });
@@ -162,20 +278,23 @@ void main() {
       final theme = dark ? 'dark' : 'light';
       late ColorScheme scheme;
 
+      // The app's real theme: the picker derives from it, so a bare seeded
+      // ThemeData here would measure a scheme the traveller never sees.
+      GoogleFonts.config.allowRuntimeFetching = false;
       await tester.pumpWidget(MaterialApp(
-        theme: ThemeData(
-          useMaterial3: true,
-          brightness: dark ? Brightness.dark : Brightness.light,
-          colorScheme: ColorScheme.fromSeed(
-            seedColor: GoYo.verdigris,
-            brightness: dark ? Brightness.dark : Brightness.light,
-          ),
+        theme: buildGoYoTheme(
+          dark: dark,
+          systemBars:
+              dark ? SystemUiOverlayStyle.light : SystemUiOverlayStyle.dark,
         ),
         home: Builder(builder: (context) {
           scheme = goYoPickerTheme(context).colorScheme;
           return const SizedBox.shrink();
         }),
       ));
+      // MaterialApp animates from the previous iteration's theme. Measured
+      // mid-flight, the sheet is still the light one under dark-mode ink.
+      await tester.pumpAndSettle();
 
       final pairs = <String, List<Color>>{
         'the selected day': [scheme.onPrimary, scheme.primary],
@@ -186,6 +305,11 @@ void main() {
           over(scheme.secondaryContainer, scheme.surface),
         ],
         'an unselected day': [scheme.onSurface, scheme.surface],
+        // M3 draws the date and time pickers on surfaceContainerHigh.
+        'the picker sheet itself': [
+          scheme.onSurface,
+          scheme.surfaceContainerHigh,
+        ],
       };
 
       pairs.forEach((what, pair) {

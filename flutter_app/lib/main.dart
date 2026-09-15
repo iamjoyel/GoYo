@@ -153,33 +153,19 @@ class GoYoApp extends StatelessWidget {
           // each.
           statusBarIconBrightness: dark ? Brightness.light : Brightness.dark,
           statusBarBrightness: dark ? Brightness.dark : Brightness.light,
-          systemNavigationBarColor: GoYo.bg,
+          systemNavigationBarColor: GoYo.ground,
           systemNavigationBarIconBrightness:
               dark ? Brightness.light : Brightness.dark,
         );
         SystemChrome.setSystemUIOverlayStyle(systemBars);
 
-        final base = ThemeData(
-          useMaterial3: true,
-          brightness: dark ? Brightness.dark : Brightness.light,
-          scaffoldBackgroundColor: GoYo.bg,
-          colorScheme: ColorScheme.fromSeed(
-            seedColor: GoYo.verdigris,
-            brightness: dark ? Brightness.dark : Brightness.light,
-          ),
-          // An AppBar overrides the style above with one it guesses from its
-          // own background, and the pickers are the only screens in the app
-          // that still use one. State it here so their guess cannot differ
-          // from the theme the rest of the app is drawn in.
-          appBarTheme: AppBarTheme(systemOverlayStyle: systemBars),
-        );
         return MaterialApp(
           title: 'GoYo',
           debugShowCheckedModeBanner: false,
           scrollBehavior: const MyCustomScrollBehavior(),
-          theme: base.copyWith(
-            textTheme: GoogleFonts.interTextTheme(base.textTheme),
-          ),
+          // Built in app_theme.dart, which also explains what it leaves out
+          // on purpose.
+          theme: buildGoYoTheme(dark: dark, systemBars: systemBars),
           // Passing `dark` makes this a fresh widget on every toggle so the
           // whole shell re-builds with the new palette (state is preserved).
           home: AnnotatedRegion<SystemUiOverlayStyle>(
@@ -924,14 +910,14 @@ class _OfflineBanner extends StatelessWidget {
                   decoration: BoxDecoration(
                     color: GoYo.inverseSurface,
                     borderRadius: BorderRadius.circular(GoYoRadius.pill),
-                    boxShadow: GoYo.softShadow,
+                    boxShadow: GoYo.floatShadow,
                   ),
                   child: Row(
                     mainAxisSize: MainAxisSize.min,
                     mainAxisAlignment: MainAxisAlignment.center,
                     children: [
                       Icon(Icons.cloud_off_rounded,
-                          size: 16, color: GoYo.onInverseSurface),
+                          size: GoYoIconSize.small, color: GoYo.onInverseSurface),
                       const SizedBox(width: 8),
                       Flexible(
                         child: Text(

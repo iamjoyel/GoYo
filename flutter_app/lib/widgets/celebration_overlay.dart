@@ -3,6 +3,7 @@ import 'dart:math' as math;
 import 'package:flutter/material.dart';
 
 import '../app_theme.dart';
+import 'soft.dart';
 
 /// Full-screen confetti + badge celebration shown when a spot is completed.
 ///
@@ -93,41 +94,51 @@ class _CelebrationOverlayState extends State<CelebrationOverlay>
                 ),
               ),
             ),
-            // Badge card
+            // Badge card: a floating card with a brass medallion. It was a
+            // teal-on-navy panel in colours no other screen used; brass is the
+            // palette's colour for exactly this moment, something earned.
             ScaleTransition(
               scale: CurvedAnimation(parent: _pop, curve: Curves.elasticOut),
               child: Container(
                 margin: const EdgeInsets.symmetric(horizontal: 40),
                 padding: const EdgeInsets.fromLTRB(28, 30, 28, 26),
                 decoration: BoxDecoration(
-                  gradient: const LinearGradient(
-                    begin: Alignment.topLeft,
-                    end: Alignment.bottomRight,
-                    colors: [Color(0xFF123240), Color(0xFF0B1F28)],
-                  ),
+                  color: GoYo.floatSurface,
                   borderRadius: BorderRadius.circular(GoYoRadius.sheet),
                   border: Border.all(
-                      color: const Color(0xFF27C0A8).withValues(alpha: 0.55),
-                      width: 1.4),
+                      color: GoYo.brass.withValues(alpha: 0.55), width: 1.4),
                   boxShadow: [
-                    BoxShadow(
-                      color: const Color(0xFF27C0A8).withValues(alpha: 0.35),
+                    ...GoYo.floatShadow,
+                    BoxShadow( // ignore: soft-depth -- celebration glow
+                      color: GoYo.brass.withValues(alpha: 0.35),
                       blurRadius: 40,
                       spreadRadius: 2,
                     ),
                   ],
                 ),
-                child: Column(
+                child: SoftGround(
+                  floating: true,
+                  child: Column(
                   mainAxisSize: MainAxisSize.min,
                   children: [
-                    const Icon(Icons.emoji_events_rounded,
-                        color: Color(0xFFFFB020), size: 64),
-                    const SizedBox(height: 14),
-                    const Text(
+                    SizedBox(
+                      width: 96,
+                      height: 96,
+                      child: SoftSurface(
+                        color: GoYo.brass,
+                        radius: GoYoRadius.pill,
+                        child: Center(
+                          child: Icon( // ignore: soft-depth -- trophy art, sized to the medallion
+                              Icons.emoji_events_rounded,
+                              color: GoYo.onBrass,
+                              size: 56),
+                        ),
+                      ),
+                    ),
+                    const SizedBox(height: GoYoSpace.lg),
+                    Text(
                       'SPOT COMPLETED!',
-                      style: TextStyle(
-                        color: Colors.white,
-                        fontSize: 19,
+                      style: GoYoType.title.copyWith(
                         fontWeight: FontWeight.w900,
                         letterSpacing: 1.4,
                       ),
@@ -136,25 +147,20 @@ class _CelebrationOverlayState extends State<CelebrationOverlay>
                     Text(
                       widget.placeName,
                       textAlign: TextAlign.center,
-                      style: TextStyle(
-                        color: Colors.white.withValues(alpha: 0.75),
-                        fontSize: 14,
-                        fontWeight: FontWeight.w600,
-                      ),
+                      style: GoYoType.subtle.copyWith(fontWeight: FontWeight.w600),
                     ),
                     const SizedBox(height: 18),
                     Container(
                       padding: const EdgeInsets.symmetric(
                           horizontal: 18, vertical: 8),
                       decoration: BoxDecoration(
-                        color: const Color(0xFF27C0A8).withValues(alpha: 0.16),
+                        color: GoYo.brass,
                         borderRadius: BorderRadius.circular(GoYoRadius.pill),
                       ),
                       child: Text(
                         '+${widget.points} XP',
-                        style: const TextStyle(
-                          color: Color(0xFF27C0A8),
-                          fontSize: 22,
+                        style: GoYoType.title.copyWith(
+                          color: GoYo.onBrass,
                           fontWeight: FontWeight.w900,
                         ),
                       ),
@@ -163,9 +169,8 @@ class _CelebrationOverlayState extends State<CelebrationOverlay>
                       const SizedBox(height: 12),
                       Text(
                         '⬆ LEVEL ${widget.level} REACHED!',
-                        style: const TextStyle(
-                          color: Color(0xFFFFB020),
-                          fontSize: 15,
+                        style: GoYoType.strong.copyWith(
+                          color: GoYo.brassInk,
                           fontWeight: FontWeight.w800,
                           letterSpacing: 0.8,
                         ),
@@ -174,12 +179,10 @@ class _CelebrationOverlayState extends State<CelebrationOverlay>
                     const SizedBox(height: 18),
                     Text(
                       'Tap anywhere to continue',
-                      style: TextStyle(
-                        color: Colors.white.withValues(alpha: 0.45),
-                        fontSize: 11.5,
-                      ),
+                      style: GoYoType.caption,
                     ),
                   ],
+                ),
                 ),
               ),
             ),
@@ -203,12 +206,14 @@ class _Particle {
       this.rect);
 
   factory _Particle.random(math.Random r) {
+    // Confetti in the palette's own colours: the accent, the metallic, the
+    // two confirmation greens and white.
     const palette = [
-      Color(0xFF27C0A8),
-      Color(0xFFFFB020),
-      Color(0xFFFF6B6B),
-      Color(0xFF7DA7FF),
-      Color(0xFFB388FF),
+      GoYo.verdigris,
+      GoYo.brass,
+      Color(0xFFD9A85C), // brassInk, dark weight
+      Color(0xFF3FBF8A), // success, dark weight
+      Color(0xFF1F6F69), // verdigrisDeep, spelled out: confetti is a fill
       Colors.white,
     ];
     return _Particle(

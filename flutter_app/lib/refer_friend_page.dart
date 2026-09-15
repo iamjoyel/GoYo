@@ -6,6 +6,7 @@ import 'package:shared_preferences/shared_preferences.dart';
 
 import 'api_config.dart';
 import 'app_theme.dart';
+import 'widgets/soft.dart';
 import 'services/secure_http.dart' as http;
 
 /// Refer a friend: shows the user's shareable GOYO- code and invite link.
@@ -74,75 +75,36 @@ class _ReferFriendPageState extends State<ReferFriendPage> {
   @override
   Widget build(BuildContext context) {
     return Scaffold(
-      backgroundColor: GoYo.bg,
+      backgroundColor: GoYo.ground,
       body: SafeArea(
         child: ListView(
-          padding: const EdgeInsets.all(20),
+          padding: const EdgeInsets.all(GoYoSpace.xl),
           children: [
-            Row(
-              children: [
-                GestureDetector(
-                  onTap: () => Navigator.pop(context),
-                  child: Container(
-                    width: 42,
-                    height: 42,
-                    decoration: BoxDecoration(
-                      color: GoYo.card,
-                      borderRadius: BorderRadius.circular(GoYoRadius.control),
-                      border: Border.all(color: GoYo.line),
-                    ),
-                    child:
-                        Icon(Icons.arrow_back_rounded, color: GoYo.ink, size: 20),
-                  ),
-                ),
-                const SizedBox(width: 14),
-                Text(
-                  'Refer a friend',
-                  style: GoYoType.title,
-                ),
-              ],
-            ),
-            const SizedBox(height: 24),
+            const SoftPageHeader(title: 'Refer a friend'),
+            const SizedBox(height: GoYoSpace.xxl),
             if (_loading)
               Padding(
-                padding: EdgeInsets.all(40),
+                padding: const EdgeInsets.all(40),
                 child: Center(
                     child: CircularProgressIndicator(color: GoYo.accent)),
               )
             else if (_code.isEmpty)
-              Container(
-                padding: const EdgeInsets.all(20),
-                decoration: BoxDecoration(
-                  color: GoYo.card,
-                  borderRadius: BorderRadius.circular(GoYoRadius.card),
-                  border: Border.all(color: GoYo.line),
-                ),
-                child: Text(
-                  'Sign in to get your referral code.',
-                  style: TextStyle(color: GoYo.textMuted),
-                ),
+              const SoftNotice.info(
+                icon: Icons.card_giftcard_rounded,
+                message: 'Sign in to get your referral code.',
               )
             else ...[
               // Hero: the promise (messaging only — no balances anywhere).
-              Container(
+              SoftSurface(
                 padding: const EdgeInsets.all(22),
-                decoration: BoxDecoration(
-                  gradient: LinearGradient(
-                    begin: Alignment.topLeft,
-                    end: Alignment.bottomRight,
-                    colors: [
-                      GoYo.verdigris.withValues(alpha: 0.22),
-                      GoYo.accent.withValues(alpha: 0.10),
-                    ],
-                  ),
-                  borderRadius: BorderRadius.circular(GoYoRadius.card),
-                  border: Border.all(color: GoYo.verdigris.withValues(alpha: 0.4)),
-                ),
                 child: Column(
                   children: [
-                    Icon(Icons.card_giftcard_rounded,
-                        size: 40, color: GoYo.accent),
-                    const SizedBox(height: 10),
+                    const SoftIconTile(
+                      icon: Icons.card_giftcard_rounded,
+                      size: 64,
+                      iconSize: GoYoIconSize.display,
+                    ),
+                    const SizedBox(height: GoYoSpace.md),
                     Text(
                       'Invite friends, earn rewards',
                       style: GoYoType.heading,
@@ -152,32 +114,20 @@ class _ReferFriendPageState extends State<ReferFriendPage> {
                       'Earn $_rewardCoins GoYo coins for every friend who '
                       'creates an account with your code or link.',
                       textAlign: TextAlign.center,
-                      style: TextStyle(
-                          fontSize: 13, color: GoYo.textMuted, height: 1.4),
+                      style: GoYoType.subtle.copyWith(height: 1.4),
                     ),
                   ],
                 ),
               ),
-              const SizedBox(height: 18),
+              const SizedBox(height: GoYoSpace.lg),
               // The code itself.
-              Container(
+              SoftSurface(
                 padding: const EdgeInsets.all(18),
-                decoration: BoxDecoration(
-                  color: GoYo.card,
-                  borderRadius: BorderRadius.circular(GoYoRadius.card),
-                  border: Border.all(color: GoYo.line),
-                  boxShadow: GoYo.softShadow,
-                ),
                 child: Column(
                   crossAxisAlignment: CrossAxisAlignment.start,
                   children: [
-                    Text('YOUR CODE',
-                        style: TextStyle(
-                            fontSize: 11,
-                            fontWeight: FontWeight.w800,
-                            letterSpacing: 1.2,
-                            color: GoYo.textMuted)),
-                    const SizedBox(height: 8),
+                    Text('YOUR CODE', style: GoYoType.label),
+                    const SizedBox(height: GoYoSpace.sm),
                     Row(
                       children: [
                         Expanded(
@@ -186,89 +136,75 @@ class _ReferFriendPageState extends State<ReferFriendPage> {
                             style: GoYoType.display.copyWith(color: GoYo.accent),
                           ),
                         ),
-                        FilledButton.icon(
+                        SoftButton.primary(
+                          label: 'Copy',
+                          icon: Icons.copy_rounded,
+                          compact: true,
                           onPressed: () => _copy(_code, 'Code'),
-                          style: FilledButton.styleFrom(
-                            backgroundColor: GoYo.dark ? GoYo.verdigris : GoYo.abyss,
-                            foregroundColor:
-                                GoYo.onCta,
-                            padding: const EdgeInsets.symmetric(
-                                horizontal: 14, vertical: 10),
-                            shape: RoundedRectangleBorder(
-                                borderRadius: BorderRadius.circular(GoYoRadius.chip)),
-                          ),
-                          icon: const Icon(Icons.copy_rounded, size: 16),
-                          label: const Text('Copy',
-                              style: TextStyle(fontWeight: FontWeight.w700)),
                         ),
                       ],
                     ),
-                    const SizedBox(height: 14),
-                    Container(height: 1, color: GoYo.line),
-                    const SizedBox(height: 12),
+                    const SizedBox(height: GoYoSpace.md),
+                    Container(
+                        height: 1,
+                        color: GoYo.lineStrong.withValues(alpha: 0.22)),
+                    const SizedBox(height: GoYoSpace.sm),
                     Row(
                       children: [
                         Icon(Icons.link_rounded,
-                            size: 16, color: GoYo.textMuted),
+                            size: GoYoIconSize.small, color: GoYo.textMuted),
                         const SizedBox(width: 6),
                         Expanded(
                           child: Text(
                             _shareLink,
                             maxLines: 1,
                             overflow: TextOverflow.ellipsis,
-                            style:
-                                TextStyle(fontSize: 12.5, color: GoYo.textMuted),
+                            style: GoYoType.caption,
                           ),
                         ),
-                        TextButton(
+                        SoftButton.tertiary(
+                          label: 'Copy invite',
+                          compact: true,
                           onPressed: () => _copy(_shareText, 'Invite'),
-                          child: const Text('Copy invite',
-                              style: TextStyle(
-                                  fontSize: 12.5,
-                                  fontWeight: FontWeight.w700)),
                         ),
                       ],
                     ),
                   ],
                 ),
               ),
-              const SizedBox(height: 18),
+              const SizedBox(height: GoYoSpace.lg),
               // Social proof + how it works.
-              Container(
+              SoftSurface(
                 padding: const EdgeInsets.all(18),
-                decoration: BoxDecoration(
-                  color: GoYo.card,
-                  borderRadius: BorderRadius.circular(GoYoRadius.card),
-                  border: Border.all(color: GoYo.line),
-                ),
                 child: Column(
                   crossAxisAlignment: CrossAxisAlignment.start,
                   children: [
                     Row(
                       children: [
                         Icon(Icons.people_alt_rounded,
-                            size: 18, color: GoYo.accent),
-                        const SizedBox(width: 8),
-                        Text(
-                          _friendsJoined == 0
-                              ? 'No friends joined yet — be the first to share!'
-                              : '$_friendsJoined friend${_friendsJoined == 1 ? '' : 's'} joined with your code',
-                          style: TextStyle(
-                              fontSize: 13.5,
-                              fontWeight: FontWeight.w700,
-                              color: GoYo.ink),
+                            size: GoYoIconSize.regular, color: GoYo.accent),
+                        const SizedBox(width: GoYoSpace.sm),
+                        Expanded(
+                          child: Text(
+                            _friendsJoined == 0
+                                ? 'No friends joined yet — be the first to share!'
+                                : '$_friendsJoined friend${_friendsJoined == 1 ? '' : 's'} joined with your code',
+                            style: GoYoType.strongSmall,
+                          ),
                         ),
                       ],
                     ),
                     // Who actually joined. Usernames only — inviting someone
                     // does not entitle you to their email address.
                     if (_friends.isNotEmpty) ...[
-                      const SizedBox(height: 12),
-                      Divider(height: 1, color: GoYo.line),
-                      const SizedBox(height: 10),
+                      const SizedBox(height: GoYoSpace.md),
+                      Container(
+                          height: 1,
+                          color: GoYo.lineStrong.withValues(alpha: 0.22)),
+                      const SizedBox(height: GoYoSpace.sm),
                       for (final f in _friends) _friendRow(f),
                     ],
-                    const SizedBox(height: 14),
+                    const SizedBox(height: GoYoSpace.md),
                     _step('1', 'Share your code or invite link'),
                     _step('2', 'Your friend creates a GoYo account with it'),
                     _step('3', 'Your reward lands automatically'),
@@ -288,37 +224,31 @@ class _ReferFriendPageState extends State<ReferFriendPage> {
     final joined = (f['joined'] ?? '').toString();
     final active = f['active'] == true;
     return Padding(
-      padding: const EdgeInsets.only(bottom: 8),
+      padding: const EdgeInsets.only(bottom: GoYoSpace.sm),
       child: Row(
         children: [
           CircleAvatar(
             radius: 15,
-            backgroundColor: GoYo.verdigris.withValues(alpha: 0.15),
+            backgroundColor: GoYo.surfaceInset,
             child: Text(
               name.isNotEmpty ? name[0].toUpperCase() : '?',
-              style: TextStyle(
-                  fontSize: 13,
-                  fontWeight: FontWeight.w800,
-                  color: GoYo.accent),
+              style: GoYoType.strongSmall.copyWith(color: GoYo.accent),
             ),
           ),
-          const SizedBox(width: 10),
+          const SizedBox(width: GoYoSpace.md),
           Expanded(
             child: Text(
               name,
               maxLines: 1,
               overflow: TextOverflow.ellipsis,
-              style: TextStyle(
-                fontSize: 13.5,
-                fontWeight: FontWeight.w700,
+              style: GoYoType.strongSmall.copyWith(
                 // A friend who has since left is greyed rather than removed,
                 // so the list still matches the count above it.
                 color: active ? GoYo.ink : GoYo.textMuted,
               ),
             ),
           ),
-          Text(joined,
-              style: TextStyle(fontSize: 11.5, color: GoYo.textMuted)),
+          Text(joined, style: GoYoType.caption),
         ],
       ),
     );
@@ -326,28 +256,28 @@ class _ReferFriendPageState extends State<ReferFriendPage> {
 
   Widget _step(String n, String text) {
     return Padding(
-      padding: const EdgeInsets.only(bottom: 8),
+      padding: const EdgeInsets.only(bottom: GoYoSpace.sm),
       child: Row(
         children: [
-          Container(
-            width: 22,
-            height: 22,
-            decoration: BoxDecoration(
-              color: GoYo.verdigris.withValues(alpha: 0.16),
-              shape: BoxShape.circle,
-            ),
-            child: Center(
-              child: Text(n,
-                  style: TextStyle(
-                      fontSize: 11,
-                      fontWeight: FontWeight.w900,
-                      color: GoYo.accent)),
+          SizedBox(
+            width: 24,
+            height: 24,
+            child: SoftSurface(
+              depth: GoYoDepth.inset,
+              lite: true,
+              radius: GoYoRadius.pill,
+              child: Center(
+                child: Text(n,
+                    style: TextStyle(
+                        fontSize: 11,
+                        fontWeight: FontWeight.w900,
+                        color: GoYo.accent)),
+              ),
             ),
           ),
-          const SizedBox(width: 10),
+          const SizedBox(width: GoYoSpace.md),
           Expanded(
-            child: Text(text,
-                style: TextStyle(fontSize: 13, color: GoYo.textMuted)),
+            child: Text(text, style: GoYoType.subtle),
           ),
         ],
       ),
