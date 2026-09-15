@@ -202,6 +202,39 @@ void main() {
     }
   });
 
+  test('a pressed map button keeps its label readable over any tile', () {
+    // The selected category on Explore is semi-opaque so the map shows
+    // through it, which means its accent label is read against the face
+    // blended with whatever tile happens to be underneath. These are
+    // OpenStreetMap's standard colours, from the palest land to a motorway.
+    const tiles = {
+      'land': Color(0xFFF2EFE9),
+      'water': Color(0xFFAAD3DF),
+      'motorway': Color(0xFFE892A2),
+      'trunk road': Color(0xFFF9B29C),
+      'primary road': Color(0xFFFCD6A4),
+      'park': Color(0xFFC8FACC),
+      'forest': Color(0xFFADD19E),
+      'building': Color(0xFFD9D0C9),
+      'residential': Color(0xFFE0DFDF),
+    };
+    for (final dark in [false, true]) {
+      GoYo.dark = dark;
+      final face =
+          GoYo.floatSurface.withValues(alpha: GoYo.pressedFaceOpacity);
+      tiles.forEach((name, tile) {
+        final ratio = contrast(GoYo.accent, over(face, tile));
+        expect(ratio, greaterThanOrEqualTo(4.5),
+            reason: 'The selected category label is '
+                '${ratio.toStringAsFixed(2)}:1 over $name in '
+                '${dark ? 'dark' : 'light'} mode. Raise pressedFaceOpacity '
+                'rather than letting the map show through at the cost of '
+                'the word.');
+      });
+    }
+    GoYo.dark = false;
+  });
+
   test('the inverse surface can carry its own text', () {
     for (final dark in [false, true]) {
       GoYo.dark = dark;

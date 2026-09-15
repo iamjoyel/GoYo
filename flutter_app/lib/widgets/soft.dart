@@ -56,25 +56,37 @@ enum SoftRecess {
 void _paintInset(Canvas canvas, RRect rrect, double t,
     [SoftRecess recess = SoftRecess.well]) {
   if (t <= 0) return;
-  // The shade's hole is shifted down-right to leave shade on the top-left
-  // edges of a well; a pressed button shifts it the other way.
-  final sign = recess == SoftRecess.well ? 1.0 : -1.0;
-  final offset = GoYo.depthOffset * 0.75 * t * sign;
-  final blur = GoYo.depthBlur * 0.6;
-  final sigma = Shadow.convertRadiusToSigma(blur);
-  final reach = sigma * 3 + offset + 1;
-  final outer = rrect.outerRect.inflate(reach);
+  // Each layer is (colour, where its hole moves, blur radius). Shifting the
+  // punched-out hole down-right leaves colour along the top-left edges.
+  final List<(Color, Offset, double)> layers;
+  if (recess == SoftRecess.well) {
+    final d = GoYo.depthOffset * 0.75 * t;
+    final blur = GoYo.depthBlur * 0.6;
+    layers = [
+      (GoYo.depthShade, Offset(d, d), blur),
+      (GoYo.depthLight, Offset(-d, -d), blur),
+    ];
+  } else {
+    // A button pushed down: shallower, and lit the other way — a faint shade
+    // along the lower right, a light along the upper left, the shade a little
+    // wider than the light (`inset 0 -2px 6px` over `inset 0 2px 4px`).
+    const d = Offset(1.5, 2);
+    layers = [
+      (GoYo.pressedShade, -d * t, 6.0),
+      (GoYo.pressedLight, d * t, 4.0),
+    ];
+    _paintRim(canvas, rrect, t);
+  }
 
   canvas.save();
   canvas.clipRRect(rrect);
-  for (final (colour, dx) in [
-    (GoYo.depthShade, offset),
-    (GoYo.depthLight, -offset),
-  ]) {
+  for (final (colour, shift, blur) in layers) {
+    final sigma = Shadow.convertRadiusToSigma(blur);
+    final outer = rrect.outerRect.inflate(sigma * 3 + shift.distance + 1);
     final path = Path()
       ..fillType = PathFillType.evenOdd
       ..addRect(outer)
-      ..addRRect(rrect.shift(Offset(dx, dx)));
+      ..addRRect(rrect.shift(shift));
     canvas.drawPath(
       path,
       Paint()
@@ -82,6 +94,25 @@ void _paintInset(Canvas canvas, RRect rrect, double t,
         ..maskFilter = MaskFilter.blur(BlurStyle.normal, sigma),
     );
   }
+  canvas.restore();
+}
+
+/// The soft light lip just outside a pressed button's edge. Clipped to the
+/// outside of the shape, so it never lightens the map showing through the
+/// face — only the few pixels around it.
+void _paintRim(Canvas canvas, RRect rrect, double t) {
+  final sigma = Shadow.convertRadiusToSigma(3);
+  canvas.save();
+  canvas.clipPath(Path()
+    ..fillType = PathFillType.evenOdd
+    ..addRect(rrect.outerRect.inflate(sigma * 3 + 1))
+    ..addRRect(rrect));
+  canvas.drawRRect(
+    rrect,
+    Paint()
+      ..color = GoYo.pressedRim.withValues(alpha: GoYo.pressedRim.a * t)
+      ..maskFilter = MaskFilter.blur(BlurStyle.normal, sigma),
+  );
   canvas.restore();
 }
 
@@ -278,9 +309,13 @@ class SoftSurface extends StatelessWidget {
         if (color != null) {
           fill = color!;
         } else if (floating && recess == SoftRecess.pressed && insetT > 0) {
-          // Pushed into the map: the face darkens a step as it goes down,
-          // in time with the shading, rather than jumping when it lands.
-          fill = Color.lerp(GoYo.floatSurface, GoYo.surfaceInset, insetT * 0.8)!;
+          // Pushed into the map: the same floating face, thinning as it goes
+          // down so the tiles show through the recess — never a blur or a
+          // tint over the map itself. A selected surface rests at 0.85 deep.
+          final sink = (insetT / 0.85).clamp(0.0, 1.0);
+          final face = GoYo.floatSurface;
+          fill = face.withValues(
+              alpha: face.a * (1 - (1 - GoYo.pressedFaceOpacity) * sink));
         } else if (floating) {
           fill = GoYo.floatSurface;
         } else if (insetT > 0) {
@@ -845,9 +880,11 @@ class SoftChip extends StatelessWidget {
 
   /// Selected reads as a button physically pushed into the surface: a soft,
   /// shallow blurred recess — shade on the lower right, light on the upper
-  /// left — with no ring and no hairline. Unselected chips stay raised. The
-  /// accent label and `Semantics.selected` still carry the state, so it never
-  /// rests on depth alone.
+  /// left, a faint light lip outside — with no ring and no hairline. Floating
+  /// over the map, its face turns semi-opaque so the tiles show through,
+  /// while the map itself is never blurred or darkened. Unselected chips stay
+  /// raised. The accent label and `Semantics.selected` still carry the state,
+  /// so it never rests on depth alone.
   final bool pressedIn;
 
   /// A category illustration, drawn at its own colours.

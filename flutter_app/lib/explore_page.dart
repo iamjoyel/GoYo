@@ -2117,7 +2117,8 @@ class _ExplorePageState extends State<ExplorePage>
             semanticLabel: isAll ? 'All categories' : 'Filter: ${cat!.name}',
             // Over the map on the floating surface. The selected category is
             // pressed into it — a soft recess shaded lower right and lit upper
-            // left — while the others stay raised.
+            // left, its face semi-opaque so the map shows through — while the
+            // others stay raised.
             floating: true,
             pressedIn: true,
             selected: selected,

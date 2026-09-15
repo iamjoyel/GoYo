@@ -329,6 +329,40 @@ void main() {
       handle.dispose();
     });
 
+    for (final dark in [false, true]) {
+      testWidgets(
+          '${dark ? 'dark' : 'light'}: a pressed-in chip lets the map show '
+          'through, and casts nothing onto it', (tester) async {
+        await tester.pumpWidget(host(
+          SoftChip(
+            label: 'Beach',
+            floating: true,
+            pressedIn: true,
+            selected: true,
+            onTap: () {},
+          ),
+          dark: dark,
+        ));
+        await tester.pumpAndSettle();
+
+        final face = tester
+            .widgetList<DecoratedBox>(find.descendant(
+                of: find.byType(SoftSurface),
+                matching: find.byType(DecoratedBox)))
+            .map((b) => b.decoration)
+            .whereType<BoxDecoration>()
+            .firstWhere((d) => d.color != null);
+        // Semi-opaque: the tiles stay visible under the recess. Not so thin
+        // that the accent label loses its contrast over a busy tile — dark
+        // needs more body, because its face sits over a pale map.
+        expect(face.color!.a, lessThan(0.95));
+        expect(face.color!.a, greaterThanOrEqualTo(dark ? 0.85 : 0.65));
+        // No drop shadow once it is down: a translucent face would show a
+        // shadow painted beneath it as a grey smear on the map.
+        expect(face.boxShadow ?? const [], isEmpty);
+      });
+    }
+
     testWidgets('combined states render', (tester) async {
       await tester.pumpWidget(host(const Column(
         mainAxisSize: MainAxisSize.min,

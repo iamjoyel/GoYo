@@ -336,6 +336,34 @@ class GoYo {
       ? Colors.white.withValues(alpha: 0.045)
       : Colors.transparent;
 
+  // A button pushed into the map — the selected category on Explore. It has
+  // its own, gentler values: the page recess above is cut into an opaque
+  // ground, but this face is semi-opaque over live tiles, where the page's
+  // warm shade read as a smudge on the water.
+
+  /// How much of the floating face a pressed button keeps, so the map shows
+  /// through it. Dark keeps more because its face sits over a pale map: at
+  /// 0.9 the accent label still clears 4.7:1 over the palest land tile, and
+  /// light's 0.7 clears 4.7:1 over a motorway.
+  static double get pressedFaceOpacity => dark ? 0.9 : 0.7;
+
+  /// The inner shade along a pressed button's lower right edges. Neutral and
+  /// faint — `inset 0 -2px 6px rgba(0,0,0,.15)` in light.
+  static Color get pressedShade => dark
+      ? Colors.black.withValues(alpha: 0.45)
+      : Colors.black.withValues(alpha: 0.15);
+
+  /// The inner highlight along its upper left edges.
+  static Color get pressedLight => dark
+      ? Colors.white.withValues(alpha: 0.08)
+      : Colors.white.withValues(alpha: 0.6);
+
+  /// The soft light lip just outside its edge: what is left of a raised
+  /// button's outer highlight once it has gone down.
+  static Color get pressedRim => dark
+      ? Colors.white.withValues(alpha: 0.06)
+      : Colors.white.withValues(alpha: 0.5);
+
   /// The edge of a control whose boundary IS the affordance: a field, a
   /// track, a segmented control. Neumorphic shadows alone sit far below the
   /// 3:1 WCAG asks of a boundary, and Android never reports
