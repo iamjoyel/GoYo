@@ -903,6 +903,78 @@ def test_respect_order_repair_reorder_is_logged_as_an_order_change():
 
 
 # --------------------------------------------------------------------------
+# respect_order + day_place_ids -- an edited trip keeps its own days
+# --------------------------------------------------------------------------
+
+def _edited_trip(day_place_ids, must_see_ids, *, days=3, day_themes=None, pace="relaxed"):
+    """Five close, always-open places and a trip that is being edited."""
+    requirements = TripRequirements(
+        area=_wide_area(),
+        start_date="2026-07-06",
+        end_date=["2026-07-06", "2026-07-07", "2026-07-08"][days - 1],
+        day_windows=[("09:00", "18:00")] * days,
+        start_location={"name": "Hotel", "lat": 0.0, "lon": 0.0},
+        pace=pace,
+        travel_mode="driving",
+        must_see_ids=must_see_ids,
+        day_place_ids=day_place_ids,
+        day_themes=day_themes or [],
+        respect_order=True,
+        include_meals=False,
+        free_time_ratio=0.0,
+    )
+    place_rows = [_place_row(i, f"Spot {i}", 0.001 * i, 0.0, ["cafe"]) for i in range(1, 6)]
+    hours = {i: _always_open() for i in range(1, 6)}
+    return plan_trip(requirements, place_rows, hours, {"cafe": 30}, travel_fn=_fake_travel_fn)
+
+
+def _spots_by_day(plan):
+    return [[leg.place_id for leg in day.legs if leg.kind == "spot"] for day in plan.days]
+
+
+def test_day_place_ids_keeps_every_spot_on_the_day_it_was_sent_for():
+    """An edit rebuilt the trip from one flat list, re-sliced into pace-sized
+    days, so spots landed on days they were never on. The day assignment the
+    traveller already has is the one that must come back."""
+    plan = _edited_trip([[1, 2], [3, 4], [5]], [1, 2, 3, 4, 5])
+
+    assert _spots_by_day(plan) == [[1, 2], [3, 4], [5]]
+
+
+def test_removing_one_spot_leaves_every_other_spot_on_its_own_day():
+    """QA A-06: swiping one spot off a trip dropped others too. Removing spot 1
+    shifted every later spot one place earlier in the flat list, so the first
+    spot of each later day slid onto the day before -- across town from its own
+    cluster -- and was dropped for lack of time."""
+    plan = _edited_trip([[2], [3, 4], [5]], [2, 3, 4, 5])
+
+    assert _spots_by_day(plan) == [[2], [3, 4], [5]]
+    # The one that was removed is the only one reported, and it says why.
+    reasons = {item["place_id"]: item["reason"] for item in plan.unscheduled}
+    assert set(reasons) == {1}
+    assert "respect_order" in reasons[1]
+
+
+def test_a_day_sent_with_more_spots_than_the_pace_allows_reports_the_rest():
+    # Dropping spots onto one day tab can overfill it. The pace cap still holds,
+    # and the overflow is explained rather than spilling onto the next day.
+    plan = _edited_trip([[1, 2, 3, 4], []], [1, 2, 3, 4], days=2)
+
+    assert _spots_by_day(plan) == [[1, 2, 3], []]
+    reasons = {item["place_id"]: item["reason"] for item in plan.unscheduled}
+    assert "pace limit" in reasons[4]
+
+
+def test_an_edit_keeps_the_themes_the_days_already_had():
+    """respect_order skips the composer, so an edited trip lost every theme --
+    "Old Town" went blank the moment one spot was removed."""
+    plan = _edited_trip([[2], [3, 4], [5]], [2, 3, 4, 5],
+                        day_themes=["Old Town", None, "West End"])
+
+    assert [day.theme for day in plan.days] == ["Old Town", None, "West End"]
+
+
+# --------------------------------------------------------------------------
 # scored reasons reach the finished plan
 # --------------------------------------------------------------------------
 

@@ -200,6 +200,12 @@ def plan_trip(
         day_buckets, order_unscheduled = _order_preserving_day_buckets(
             kept, requirements, pace_limit, num_days)
         unscheduled.extend(order_unscheduled)
+        # No composer runs on an edit, so the themes the traveller was already
+        # shown come back from the request; without this an edit blanked them.
+        day_themes = [
+            requirements.day_themes[i] if i < len(requirements.day_themes) else None
+            for i in range(num_days)
+        ]
     else:
         # The composition seam: who decides which places land on which day.
         # Deterministic unless a model is configured, and deterministic again
@@ -240,8 +246,9 @@ def plan_trip(
         )
 
         # Only offer this day the candidates its own bucket was assigned
-        # (geographic cluster, or -- under respect_order -- the traveller's
-        # own order chunked by pace_limit; see _order_preserving_day_buckets)
+        # (geographic cluster, or -- under respect_order -- the trip's own
+        # days, else its order chunked by pace_limit; see
+        # _order_preserving_day_buckets)
         # AND that no earlier day has already claimed.
         day_pool = [c for c in day_buckets[day_index] if c.place_id in remaining_by_place_id]
 
@@ -1175,6 +1182,14 @@ def _order_preserving_day_buckets(
     entry (with a reason) rather than silently dropped, keeping plan_trip's
     own NO SILENT LOSSES rule (see the module docstring) intact.
 
+    When requirements.day_place_ids carries the trip's own days (an edit of a
+    trip that already has them), each day keeps its own places instead:
+    slicing the flat list made removing one spot shift the first spot of
+    every later day onto the day before, across town from its own cluster,
+    where it was dropped for lack of time. A day is still capped at
+    `pace_limit`; anything over the cap stays in plan_trip's pool and is
+    reported by its end-of-plan pass like any other place that did not fit.
+
     Returns (day_buckets, unscheduled_entries) -- the caller extends its
     own `unscheduled` list with the second half exactly like every other
     unscheduled reason in this module.
@@ -1192,6 +1207,14 @@ def _order_preserving_day_buckets(
     ]
 
     buckets: list[list[Candidate]] = []
+    if any(requirements.day_place_ids):
+        for day_index in range(num_days):
+            day_ids = (requirements.day_place_ids[day_index]
+                       if day_index < len(requirements.day_place_ids) else [])
+            day = [kept_by_id[pid] for pid in day_ids if pid in ordered_id_set]
+            buckets.append(day[:pace_limit])
+        return buckets, unscheduled
+
     for day_index in range(num_days):
         start = day_index * pace_limit
         buckets.append(ordered_all[start:start + pace_limit])

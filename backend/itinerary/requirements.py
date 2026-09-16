@@ -99,6 +99,8 @@ def build_requirements(payload: dict) -> TripRequirements:
         payload.get("start_date"), payload.get("end_date"))
     day_windows = _build_day_windows(payload.get("day_windows"), num_days)
     day_locations = _build_day_locations(payload.get("day_locations"), num_days)
+    day_place_ids = _build_day_place_ids(payload.get("day_place_ids"), num_days)
+    day_themes = _build_day_themes(payload.get("day_themes"), num_days)
     must_see_ids, avoid_ids = _build_must_see_avoid(
         payload.get("must_see_ids"), payload.get("avoid_ids"))
 
@@ -110,6 +112,8 @@ def build_requirements(payload: dict) -> TripRequirements:
         start_location=_build_location(payload.get("start_location")),
         end_location=_build_location(payload.get("end_location")),
         day_locations=day_locations,
+        day_place_ids=day_place_ids,
+        day_themes=day_themes,
         pace=_normalize_enum(payload.get("pace"), _PACE_VALUES, _DEFAULT_PACE),
         travel_mode=_normalize_enum(
             payload.get("travel_mode"), _TRAVEL_MODE_VALUES, _DEFAULT_TRAVEL_MODE),
@@ -359,6 +363,55 @@ def _build_day_locations(raw: object, num_days: int) -> list[dict | None]:
         entries.append(None)
 
     return entries
+
+
+# Longer than any composer theme; a longer string is not a caption.
+_MAX_DAY_THEME_CHARS = 80
+
+
+def _build_day_place_ids(raw: object, num_days: int) -> list[list[int]]:
+    """An edited trip's per-day place ids (see TripRequirements.day_place_ids).
+
+    The list and each day's list are structural, so a wrong type raises like
+    day_locations does. What is inside a day is not worth refusing a trip over:
+    an entry that is not an integer id is skipped, and an id already placed on
+    an earlier day keeps that day -- a place is visited once.
+    """
+    if raw is None:
+        return [[] for _ in range(num_days)]
+    if not isinstance(raw, list):
+        raise RequirementsError("day_place_ids must be a list of per-day lists of place ids")
+
+    seen: set[int] = set()
+    days: list[list[int]] = []
+    for day_index, entry in enumerate(raw):
+        if not isinstance(entry, list):
+            raise RequirementsError(f"day_place_ids[{day_index}] must be a list of place ids")
+        ids: list[int] = []
+        for value in entry:
+            # bool is an int subclass; a negative id is a discovered place.
+            if isinstance(value, bool) or not isinstance(value, int) or value in seen:
+                continue
+            seen.add(value)
+            ids.append(value)
+        days.append(ids)
+
+    while len(days) < num_days:
+        days.append([])
+    return days
+
+
+def _build_day_themes(raw: object, num_days: int) -> list[str | None]:
+    """Per-day themes to carry through an edit. Never raises: a caption that
+    cannot be used is simply no caption."""
+    themes: list[str | None] = []
+    if isinstance(raw, list):
+        for value in raw:
+            text = value.strip() if isinstance(value, str) else ""
+            themes.append(text if text and len(text) <= _MAX_DAY_THEME_CHARS else None)
+    while len(themes) < num_days:
+        themes.append(None)
+    return themes
 
 
 # --------------------------------------------------------------------------

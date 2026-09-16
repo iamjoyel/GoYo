@@ -56,6 +56,16 @@ class TripRequirements:
     # day falls back to the whole-trip convention exactly as before this
     # field existed.
     day_locations: list[dict[str, Any] | None] = field(default_factory=list)
+    # An edited trip's own days, parallel to day_windows: day i's place ids in
+    # visiting order. Only read under respect_order, where it IS the day
+    # assignment. Without it the traveller's spots were re-sliced into
+    # pace-sized chunks, so removing one spot slid the first spot of every
+    # later day onto the day before -- across town from its own cluster -- and
+    # it was dropped for lack of time. Empty lists when the caller sent none.
+    day_place_ids: list[list[int]] = field(default_factory=list)
+    # The theme each day already carries ("Old Town"), parallel to day_windows,
+    # so an edit keeps what the traveller was shown. None where there is none.
+    day_themes: list[str | None] = field(default_factory=list)
     pace: str = "moderate"
     travel_mode: str = "driving"
     budget_level: str = "any"

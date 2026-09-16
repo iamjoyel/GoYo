@@ -349,6 +349,57 @@ class TestDayLocations:
 
 
 # --------------------------------------------------------------------------
+# day_place_ids / day_themes -- an edited trip's own days, parallel to day_windows
+# --------------------------------------------------------------------------
+
+class TestDayPlaceIds:
+    # _payload() is 2026-09-01 .. 2026-09-03: three days.
+
+    def test_absent_means_no_day_assignment(self):
+        result = build_requirements(_payload())
+        assert result.day_place_ids == [[], [], []]
+        assert result.day_themes == [None, None, None]
+
+    def test_round_trips_each_days_ids_in_order(self):
+        result = build_requirements(_payload(day_place_ids=[[7, 5], [23, 2], [1]]))
+        assert result.day_place_ids == [[7, 5], [23, 2], [1]]
+
+    def test_fewer_days_than_the_trip_are_padded(self):
+        result = build_requirements(_payload(day_place_ids=[[7]]))
+        assert result.day_place_ids == [[7], [], []]
+
+    def test_not_a_list_raises(self):
+        with pytest.raises(RequirementsError, match="day_place_ids"):
+            build_requirements(_payload(day_place_ids="7,5"))
+
+    def test_a_day_that_is_not_a_list_raises(self):
+        with pytest.raises(RequirementsError, match="day_place_ids"):
+            build_requirements(_payload(day_place_ids=[[7], 5]))
+
+    def test_non_integer_ids_are_dropped(self):
+        result = build_requirements(_payload(day_place_ids=[[7, True, "5", 2.5, None, -4]]))
+        # Negative ids are real: a place the knowledge layer discovered.
+        assert result.day_place_ids == [[7, -4], [], []]
+
+    def test_an_id_on_two_days_keeps_its_first_day(self):
+        result = build_requirements(_payload(day_place_ids=[[7, 5], [5, 2], []]))
+        assert result.day_place_ids == [[7, 5], [2], []]
+
+    def test_themes_round_trip_and_anything_else_is_no_theme(self):
+        result = build_requirements(_payload(day_themes=["  Old Town ", 42, None]))
+        assert result.day_themes == ["Old Town", None, None]
+
+    def test_a_blank_or_overlong_theme_is_no_theme(self):
+        result = build_requirements(_payload(day_themes=["   ", "x" * 81, "West End"]))
+        assert result.day_themes == [None, None, "West End"]
+
+    def test_themes_not_a_list_is_no_themes(self):
+        # A caption is never worth refusing a trip over.
+        result = build_requirements(_payload(day_themes="Old Town"))
+        assert result.day_themes == [None, None, None]
+
+
+# --------------------------------------------------------------------------
 # respect_order
 # --------------------------------------------------------------------------
 
