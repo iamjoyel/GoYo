@@ -202,10 +202,13 @@ def plan_trip(
         unscheduled.extend(order_unscheduled)
         # No composer runs on an edit, so the themes the traveller was already
         # shown come back from the request; without this an edit blanked them.
-        day_themes = [
-            requirements.day_themes[i] if i < len(requirements.day_themes) else None
-            for i in range(num_days)
-        ]
+        # Only while the days themselves are kept: re-sliced days would carry
+        # captions describing other places.
+        if _keeps_day_assignment(requirements, num_days):
+            day_themes = [
+                requirements.day_themes[i] if i < len(requirements.day_themes) else None
+                for i in range(num_days)
+            ]
     else:
         # The composition seam: who decides which places land on which day.
         # Deterministic unless a model is configured, and deterministic again
@@ -1167,6 +1170,16 @@ def _dedupe_unscheduled(entries: list[dict]) -> list[dict]:
     return unique
 
 
+def _keeps_day_assignment(requirements: TripRequirements, num_days: int) -> bool:
+    """Whether an edited trip's own days (day_place_ids) still describe it.
+
+    More day lists than days means the dates were shortened: the lists describe
+    a trip that no longer exists, so the spots are re-sliced instead, which
+    finds the dropped day's spots a place rather than losing them.
+    """
+    return any(requirements.day_place_ids) and len(requirements.day_place_ids) <= num_days
+
+
 def _order_preserving_day_buckets(
     kept: list[Candidate], requirements: TripRequirements, pace_limit: int, num_days: int,
 ) -> tuple[list[list[Candidate]], list[dict]]:
@@ -1207,10 +1220,7 @@ def _order_preserving_day_buckets(
     ]
 
     buckets: list[list[Candidate]] = []
-    # More day lists than days means the dates were shortened: the lists
-    # describe a trip that no longer exists, so fall through to slicing, which
-    # finds the dropped day's spots a place instead of losing them.
-    if any(requirements.day_place_ids) and len(requirements.day_place_ids) <= num_days:
+    if _keeps_day_assignment(requirements, num_days):
         for day_index in range(num_days):
             day_ids = (requirements.day_place_ids[day_index]
                        if day_index < len(requirements.day_place_ids) else [])

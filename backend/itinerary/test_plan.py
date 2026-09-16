@@ -975,6 +975,15 @@ def test_a_trip_shortened_by_a_date_change_still_places_every_spot():
     assert not any(item["place_id"] in (1, 2, 3) for item in plan.unscheduled)
 
 
+def test_a_shortened_trip_drops_themes_that_no_longer_describe_its_days():
+    # The spots were re-sliced, so "Old Town" would now label a day holding
+    # another district's places. No caption beats a wrong one.
+    plan = _edited_trip([[1], [2], [3]], [1, 2, 3], days=2,
+                        day_themes=["Old Town", "West End", "Leith"])
+
+    assert [day.theme for day in plan.days] == [None, None]
+
+
 def test_an_edit_keeps_the_themes_the_days_already_had():
     """respect_order skips the composer, so an edited trip lost every theme --
     "Old Town" went blank the moment one spot was removed."""
