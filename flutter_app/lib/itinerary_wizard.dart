@@ -1868,7 +1868,7 @@ class _ItineraryWizardPageState extends State<ItineraryWizardPage> {
                             ? 'Won\'t be included'
                             : (saved
                                 ? 'Saved by you'
-                                : (p.rating > 0
+                                : (p.hasRating
                                     ? 'Rated ${p.rating.toStringAsFixed(1)} · ${p.numRatings} review${p.numRatings == 1 ? '' : 's'}'
                                     : 'Suggested in this area'))),
                     style: TextStyle(

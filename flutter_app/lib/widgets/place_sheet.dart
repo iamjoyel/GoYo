@@ -577,8 +577,12 @@ void showPlaceSheet(
                     ),
                   ],
                 ),
-                const SizedBox(height: 12),
                 // Rating is display-only here; rating happens after completing.
+                // Nothing at all when nobody has rated it: "0.0" with five empty
+                // stars told a traveller a new place was the worst in town. The
+                // sheet's own live count, so the row appears once they rate it.
+                if (numRatings > 0) const SizedBox(height: 12),
+                if (numRatings > 0)
                 Row(
                   children: [
                     Text(

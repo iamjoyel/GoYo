@@ -1637,7 +1637,7 @@ class _SavedPageState extends State<SavedPage> {
                               Icons.landscape_rounded,
                               color: GoYo.textMuted, size: 34),
                         ),
-                  if (place.rating > 0)
+                  if (place.hasRating)
                     Positioned(
                       top: 8,
                       left: 8,
