@@ -11,8 +11,8 @@ import '../app_theme.dart';
 /// and [child]'s top safe-area inset grows by its height: every page positions
 /// its top chrome from that inset, so each one moves below the banner on its
 /// own, while full-bleed backgrounds such as Explore's map stay full-bleed
-/// under it. Measured rather than assumed, because the banner's text wraps at
-/// large sizes and the pill grows with it.
+/// under it. Measured rather than assumed, because the pill's height follows
+/// the text size (38 dp at 1.0, 52 dp at 2.0).
 class OfflineBannerLayer extends StatefulWidget {
   const OfflineBannerLayer({
     super.key,
