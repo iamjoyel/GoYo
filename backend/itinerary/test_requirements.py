@@ -389,9 +389,12 @@ class TestDayPlaceIds:
         result = build_requirements(_payload(day_themes=["  Old Town ", 42, None]))
         assert result.day_themes == ["Old Town", None, None]
 
-    def test_a_blank_or_overlong_theme_is_no_theme(self):
-        result = build_requirements(_payload(day_themes=["   ", "x" * 81, "West End"]))
-        assert result.day_themes == [None, None, "West End"]
+    def test_a_blank_theme_is_no_theme_but_a_long_one_survives(self):
+        # The composer keeps any non-blank theme, however long, so an edit must
+        # carry back exactly what the first build showed.
+        long_theme = "Along the Water of Leith from Stockbridge to the Shore " * 2
+        result = build_requirements(_payload(day_themes=["   ", long_theme, "West End"]))
+        assert result.day_themes == [None, long_theme.strip(), "West End"]
 
     def test_themes_not_a_list_is_no_themes(self):
         # A caption is never worth refusing a trip over.

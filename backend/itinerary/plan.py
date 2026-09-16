@@ -1174,9 +1174,9 @@ def _order_preserving_day_buckets(
     clustering, no scoring -- day 1 gets the first `pace_limit` places in
     requirements.must_see_ids order, day 2 the next `pace_limit`, and so on.
 
-    must_see_ids is the ONLY ordered list a TripRequirements carries (see
-    types.py's respect_order docstring), so it is also the only source of
-    truth for "which places, and in what order" under this mode. A kept
+    must_see_ids decides WHICH places take part, and their order (see
+    types.py's respect_order docstring); day_place_ids, when sent, decides
+    which day each one is on (below). A kept
     candidate that isn't in must_see_ids has no ordering information at
     all and takes no part in the trip -- returned here as an unscheduled
     entry (with a reason) rather than silently dropped, keeping plan_trip's
@@ -1207,7 +1207,10 @@ def _order_preserving_day_buckets(
     ]
 
     buckets: list[list[Candidate]] = []
-    if any(requirements.day_place_ids):
+    # More day lists than days means the dates were shortened: the lists
+    # describe a trip that no longer exists, so fall through to slicing, which
+    # finds the dropped day's spots a place instead of losing them.
+    if any(requirements.day_place_ids) and len(requirements.day_place_ids) <= num_days:
         for day_index in range(num_days):
             day_ids = (requirements.day_place_ids[day_index]
                        if day_index < len(requirements.day_place_ids) else [])

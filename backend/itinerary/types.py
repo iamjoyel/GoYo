@@ -81,9 +81,9 @@ class TripRequirements:
     # When True, a traveller has dragged spots into their own order (e.g.
     # a drag-reorder in the app) and wants the CLOCK recalculated around
     # that order, not a new order chosen for them. requirements.must_see_ids
-    # is the only ordered list this dataclass carries, so it is also the
-    # only source plan.py reads from in this mode -- see plan.py's
-    # _order_preserving_day_buckets for exactly how. Defaults to False so
+    # says which places and in what order, and day_place_ids (when sent)
+    # which day each is on -- see plan.py's _order_preserving_day_buckets
+    # for exactly how. Defaults to False so
     # every existing caller (which omits this) keeps today's scoring/
     # clustering/routing behaviour unchanged.
     respect_order: bool = False

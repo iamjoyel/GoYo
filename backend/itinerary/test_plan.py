@@ -965,6 +965,16 @@ def test_a_day_sent_with_more_spots_than_the_pace_allows_reports_the_rest():
     assert "pace limit" in reasons[4]
 
 
+def test_a_trip_shortened_by_a_date_change_still_places_every_spot():
+    """Changing the dates rebuilds from the plan on screen, so a trip cut from
+    three days to two still sends three day lists. The third day's spots have
+    no day left to keep; they must be redistributed as before, not dropped."""
+    plan = _edited_trip([[1], [2], [3]], [1, 2, 3], days=2)
+
+    assert sorted(p for day in _spots_by_day(plan) for p in day) == [1, 2, 3]
+    assert not any(item["place_id"] in (1, 2, 3) for item in plan.unscheduled)
+
+
 def test_an_edit_keeps_the_themes_the_days_already_had():
     """respect_order skips the composer, so an edited trip lost every theme --
     "Old Town" went blank the moment one spot was removed."""

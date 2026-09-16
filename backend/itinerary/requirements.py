@@ -365,10 +365,6 @@ def _build_day_locations(raw: object, num_days: int) -> list[dict | None]:
     return entries
 
 
-# Longer than any composer theme; a longer string is not a caption.
-_MAX_DAY_THEME_CHARS = 80
-
-
 def _build_day_place_ids(raw: object, num_days: int) -> list[list[int]]:
     """An edited trip's per-day place ids (see TripRequirements.day_place_ids).
 
@@ -403,12 +399,13 @@ def _build_day_place_ids(raw: object, num_days: int) -> list[list[int]]:
 
 def _build_day_themes(raw: object, num_days: int) -> list[str | None]:
     """Per-day themes to carry through an edit. Never raises: a caption that
-    cannot be used is simply no caption."""
+    cannot be used is simply no caption. Accepts exactly what composer.py
+    keeps -- any non-blank string -- so an edit shows what the build showed."""
     themes: list[str | None] = []
     if isinstance(raw, list):
         for value in raw:
             text = value.strip() if isinstance(value, str) else ""
-            themes.append(text if text and len(text) <= _MAX_DAY_THEME_CHARS else None)
+            themes.append(text or None)
     while len(themes) < num_days:
         themes.append(None)
     return themes
