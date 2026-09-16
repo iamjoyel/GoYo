@@ -282,7 +282,10 @@ def _is_finite_number(value: object) -> bool:
         return False
     if not isinstance(value, (int, float)):
         return False
-    return math.isfinite(value)
+    try:
+        return math.isfinite(value)
+    except OverflowError:  # a JSON integer too large for a float is not a coordinate
+        return False
 
 
 def _is_valid_lat(value: object) -> bool:

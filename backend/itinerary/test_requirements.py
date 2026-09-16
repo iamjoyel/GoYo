@@ -162,6 +162,7 @@ class TestAreaValidation:
         {"lat": 35.0116, "lon": float("inf")},
         {"lat": 91.0, "lon": 135.7681},
         {"lat": 35.0116, "lon": -181.0},
+        {"lat": 10**400, "lon": 135.7681},  # too big for a float -- must not raise
     ])
     def test_an_unusable_centre_is_dropped_not_raised(self, extra):
         # A bad centre costs the centre, never the trip: the planner still has
@@ -338,6 +339,13 @@ class TestDayLocations:
     def test_non_numeric_coordinate_raises(self):
         with pytest.raises(RequirementsError, match="day_locations"):
             build_requirements(_payload(day_locations=[{"start": {"lat": "north", "lon": 2.0}}]))
+
+    def test_an_absurdly_large_integer_coordinate_is_a_400_not_a_crash(self):
+        # JSON has no size limit on integers and Python parses them exactly, so
+        # a 400-digit lat reached math.isfinite and raised OverflowError -- not
+        # a RequirementsError, so the route answered 500.
+        with pytest.raises(RequirementsError, match="day_locations"):
+            build_requirements(_payload(day_locations=[{"start": {"lat": 10**400, "lon": 2.0}}]))
 
 
 # --------------------------------------------------------------------------
