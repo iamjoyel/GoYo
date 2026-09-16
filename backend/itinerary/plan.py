@@ -162,13 +162,20 @@ def plan_trip(
     centre, max_detour_km = _area_centre_and_max_detour_km(requirements.area)
     kept, rejected = filtering.apply_filters(candidates, requirements, centre, max_detour_km)
 
+    # Where an unanchored day starts and ends. The bbox midpoint is right for
+    # measuring detours (its radius reaches every corner of the area) and wrong
+    # as a place to stand: for "City of Edinburgh" it is in Colinton, 5.75 km
+    # from the Grassmarket, and every trip drove in from there. The geocoder's
+    # own point for the area is used when the client sent one.
+    origin = requirements.area.centre if requirements.area.centre is not None else centre
+
     unscheduled: list[dict] = list(excluded) + list(rejected)
     repairs: list[str] = []
     days: list[Day] = []
 
     trip_dates = _trip_dates(requirements)
     num_days = len(trip_dates)
-    default_start_loc, default_final_end_loc = _resolve_locations(requirements, centre)
+    default_start_loc, default_final_end_loc = _resolve_locations(requirements, origin)
 
     if num_days == 0:
         # A malformed end_date-before-start_date TripRequirements (normally
@@ -229,7 +236,7 @@ def plan_trip(
         )
         start_loc, end_loc = _resolve_day_locations(
             day_override, day_index, num_days, default_start_loc, default_final_end_loc,
-            centre, requirements.area.name,
+            origin, requirements.area.name,
         )
 
         # Only offer this day the candidates its own bucket was assigned

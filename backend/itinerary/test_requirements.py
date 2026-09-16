@@ -140,6 +140,36 @@ class TestAreaValidation:
         assert result.area.bbox == (34.9, 35.1, 135.6, 135.9)
         assert isinstance(result.area.bbox, tuple)
 
+    def test_area_centre_comes_from_lat_lon(self):
+        # /api/app/areas/search hands the client the geocoder's own point for
+        # the area next to its bbox. It is the only real centre the planner can
+        # get: the bbox midpoint of "City of Edinburgh" is 5.75 km out of town.
+        area = dict(VALID_AREA, lat=35.0116, lon=135.7681)
+        result = build_requirements(_payload(area=area))
+        assert result.area.centre == (35.0116, 135.7681)
+
+    def test_area_without_lat_lon_has_no_centre(self):
+        # Every client before this field existed -- still a valid area.
+        result = build_requirements(_payload())
+        assert result.area.centre is None
+
+    @pytest.mark.parametrize("extra", [
+        {"lat": 35.0116},                   # only one half
+        {"lat": None, "lon": None},
+        {"lat": "35.0", "lon": "135.7"},    # strings are not coordinates
+        {"lat": True, "lon": 135.7681},     # bool is an int subclass
+        {"lat": float("nan"), "lon": 135.7681},
+        {"lat": 35.0116, "lon": float("inf")},
+        {"lat": 91.0, "lon": 135.7681},
+        {"lat": 35.0116, "lon": -181.0},
+    ])
+    def test_an_unusable_centre_is_dropped_not_raised(self, extra):
+        # A bad centre costs the centre, never the trip: the planner still has
+        # the bbox to fall back on.
+        area = dict(VALID_AREA, **extra)
+        result = build_requirements(_payload(area=area))
+        assert result.area.centre is None
+
 
 # --------------------------------------------------------------------------
 # date validation

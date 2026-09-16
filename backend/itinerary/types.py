@@ -26,6 +26,11 @@ class Area:
     osm_id: int
     # (south, north, west, east) — matches the order Nominatim/Overpass return.
     bbox: tuple[float, float, float, float]
+    # (lat, lon) — the geocoder's own representative point for the area, when
+    # the client sent one. Not derivable from the bbox: "City of Edinburgh"
+    # spans Queensferry to the Pentlands, so its bbox midpoint sits in Colinton,
+    # 5.75 km from the Grassmarket. None means only the bbox is known.
+    centre: tuple[float, float] | None = None
 
 
 @dataclass

@@ -182,6 +182,24 @@ def test_valid_request_returns_a_schema_version_2_plan(monkeypatch):
         assert "reasons" in leg
 
 
+def test_the_day_starts_at_the_area_centre_the_client_sent(monkeypatch):
+    """The app passes on the geocoder's point for the area (from
+    /api/app/areas/search) and the route must carry it all the way to the
+    plan: with no start_location, day 1 begins and ends there, not at the bbox
+    midpoint (35.0, 135.75 for this bbox)."""
+    _stub_network(monkeypatch)
+    _make_place(35.011, 135.768, category_names=["Temple"], place_name="Kinkaku-ji")
+
+    area = dict(_KYOTO_AREA, lat=35.0116, lon=135.7681)
+    resp = client.post(_plan_url(), json=_plan_payload(area=area))
+    assert resp.status_code == 200, resp.text
+
+    legs = resp.json()["days"][0]["legs"]
+    assert legs[0]["kind"] == "stay" and legs[-1]["kind"] == "stay"
+    assert (legs[0]["lat"], legs[0]["lon"]) == (35.0116, 135.7681)
+    assert (legs[-1]["lat"], legs[-1]["lon"]) == (35.0116, 135.7681)
+
+
 # ── No eligible places -> a valid EMPTY plan, HTTP 200 ───────────────────────
 
 def test_no_eligible_places_returns_a_valid_empty_plan_not_an_error(monkeypatch):

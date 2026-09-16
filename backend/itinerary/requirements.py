@@ -170,7 +170,21 @@ def _build_area(raw: object) -> Area:
     if not isinstance(osm_type, str) or not osm_type.strip():
         raise RequirementsError("area.osm_type must be a non-empty string")
 
-    return Area(name=name, osm_type=osm_type, osm_id=osm_id, bbox=bbox_tuple)
+    return Area(name=name, osm_type=osm_type, osm_id=osm_id, bbox=bbox_tuple,
+                centre=_build_area_centre(raw))
+
+
+def _build_area_centre(raw: dict) -> tuple[float, float] | None:
+    """The area's optional lat/lon, or None.
+
+    Unlike the four required keys this never raises: a missing or malformed
+    centre costs the trip its best starting point, not the trip itself, since
+    plan.py can still fall back to the bbox.
+    """
+    lat, lon = raw.get("lat"), raw.get("lon")
+    if not (_is_valid_lat(lat) and _is_valid_lon(lon)):
+        return None
+    return (float(lat), float(lon))
 
 
 # --------------------------------------------------------------------------
