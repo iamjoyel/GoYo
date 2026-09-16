@@ -26,12 +26,16 @@ void main() {
       String party = 'solo',
       List<Map<String, dynamic>?> dayStartLocs = const [null, null, null],
       List<Map<String, dynamic>?> dayEndLocs = const [null, null, null],
+      double? areaLat,
+      double? areaLon,
     }) {
       return buildItineraryPlanPayload(
         areaName: 'Edinburgh',
         areaOsmType: 'relation',
         areaOsmId: 20983,
         areaBbox: const [55.9, 55.98, -3.3, -3.1],
+        areaLat: areaLat,
+        areaLon: areaLon,
         startDate: DateTime(2026, 7, 1),
         endDate: DateTime(2026, 7, 3),
         dayStartTimes: const [
@@ -86,6 +90,24 @@ void main() {
       expect(payload['budget_level'], 'high');
       expect(payload['include_meals'], true);
       expect(payload['extra_buffer_minutes'], 15);
+    });
+
+    test('sends the area\'s own coordinates, so the trip can start in town', () {
+      // Without them the planner falls back to the bbox midpoint, which for
+      // Edinburgh is in Colinton -- every trip drove 7 km in and out.
+      final payload = call(areaLat: 55.9533, areaLon: -3.1884);
+
+      final area = payload['area'] as Map<String, dynamic>;
+      expect(area['lat'], 55.9533);
+      expect(area['lon'], -3.1884);
+    });
+
+    test('omits the coordinates when the area has none, rather than sending null', () {
+      // The backend reads a missing centre as "use the bbox"; a null key would
+      // be a second, undocumented way of saying the same thing.
+      final area = call()['area'] as Map<String, dynamic>;
+      expect(area.containsKey('lat'), isFalse);
+      expect(area.containsKey('lon'), isFalse);
     });
 
     test('pairs each day\'s own start/end time into day_windows, in order', () {

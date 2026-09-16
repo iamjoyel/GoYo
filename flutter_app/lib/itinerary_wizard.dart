@@ -417,6 +417,8 @@ class _ItineraryWizardPageState extends State<ItineraryWizardPage> {
       areaOsmType: s.areaOsmType!,
       areaOsmId: s.areaOsmId!,
       areaBbox: s.areaBbox!,
+      areaLat: s.areaLat,
+      areaLon: s.areaLon,
       startDate: s.startDate!,
       endDate: s.endDate!,
       dayStartTimes: s.dayStartTimes,
@@ -2044,6 +2046,11 @@ Map<String, dynamic> buildItineraryPlanPayload({
   required String areaOsmType,
   required int areaOsmId,
   required List<double> areaBbox,
+  // The area's own geocode point, when known. Without it the planner can only
+  // start an unanchored day at the bbox midpoint, which for Edinburgh is 7 km
+  // out of town.
+  double? areaLat,
+  double? areaLon,
   required DateTime startDate,
   required DateTime endDate,
   required List<TimeOfDay> dayStartTimes,
@@ -2113,6 +2120,8 @@ Map<String, dynamic> buildItineraryPlanPayload({
       'osm_type': areaOsmType,
       'osm_id': areaOsmId,
       'bbox': areaBbox,
+      'lat': ?areaLat,
+      'lon': ?areaLon,
     },
     'start_date': _fmtIsoDate(startDate),
     'end_date': _fmtIsoDate(endDate),

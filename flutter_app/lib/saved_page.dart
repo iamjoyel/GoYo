@@ -374,6 +374,11 @@ class _SavedPageState extends State<SavedPage> {
           'osm_type': area['osm_type'],
           'osm_id': area['osm_id'],
           'bbox': area['bbox'],
+          // The search result's own point for the area. Quick build sets no
+          // base, so this is where every day starts -- without it the planner
+          // used the bbox midpoint, 7 km outside Edinburgh.
+          'lat': ?(area['lat'] as num?)?.toDouble(),
+          'lon': ?(area['lon'] as num?)?.toDouble(),
         },
         'start_date': _fmtIsoDate(_startDate!),
         'end_date': _fmtIsoDate(_endDate!),
