@@ -499,7 +499,7 @@ class _HomePageState extends State<HomePage> {
                 if (heroImage.isNotEmpty) ...[
                   Padding(
                     padding: EdgeInsets.symmetric(horizontal: gutter),
-                    child: _HeroBanner(
+                    child: HomeHeroBanner(
                       title: heroTitle,
                       subtitle: heroSubtitle,
                       imageUrl: _resolveImage(heroImage, fallbackSeed: 'hero'),
@@ -1123,13 +1123,16 @@ class _HomePageState extends State<HomePage> {
   }
 }
 
-class _HeroBanner extends StatelessWidget {
+/// Home's hero: the admin-set photo, title and subtitle, and the whole card
+/// opens Explore. Public so its layout can be tested at large text sizes.
+class HomeHeroBanner extends StatelessWidget {
   final String title;
   final String subtitle;
   final String imageUrl;
   final VoidCallback? onExplore;
 
-  const _HeroBanner({
+  const HomeHeroBanner({
+    super.key,
     required this.title,
     required this.subtitle,
     required this.imageUrl,
@@ -1138,6 +1141,9 @@ class _HeroBanner extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
+    final heroHeight = heroBannerHeight(
+        GoYoLayout.contentWidth(MediaQuery.sizeOf(context).width) -
+            GoYoSpace.xl * 2);
     return SoftPressable(
       onTap: onExplore,
       builder: (context, s) => SoftSurface(
@@ -1150,13 +1156,13 @@ class _HeroBanner extends StatelessWidget {
         clipChild: true,
         child: Stack(
           children: [
-            PlaceImage(
-              path: imageUrl,
-              size: ImageVariant.medium,
-              height: heroBannerHeight(
-                  GoYoLayout.contentWidth(MediaQuery.sizeOf(context).width) -
-                      GoYoSpace.xl * 2),
-              width: double.infinity,
+            Positioned.fill(
+              child: PlaceImage(
+                path: imageUrl,
+                size: ImageVariant.medium,
+                height: heroHeight,
+                width: double.infinity,
+              ),
             ),
             Positioned.fill(
               child: DecoratedBox(
@@ -1172,11 +1178,20 @@ class _HeroBanner extends StatelessWidget {
                 ),
               ),
             ),
-            Positioned(
-              left: 18,
-              right: 18,
-              bottom: 16,
-              child: Column(
+            // The words decide the card's height, never less than the photo's
+            // usual height. Positioned from the bottom over a fixed-height
+            // photo, they grew upward at large text and the card clipped the
+            // top of the title off (QA A-10).
+            ConstrainedBox(
+              constraints: BoxConstraints(minHeight: heroHeight),
+              child: Padding(
+                padding: const EdgeInsets.fromLTRB(18, 16, 18, 16),
+                child: Align(
+                  alignment: Alignment.bottomLeft,
+                  widthFactor: 1,
+                  heightFactor: 1,
+                  child: Column(
+                mainAxisSize: MainAxisSize.min,
                 crossAxisAlignment: CrossAxisAlignment.start,
                 children: [
                   Text(
@@ -1218,6 +1233,8 @@ class _HeroBanner extends StatelessWidget {
                     ),
                   ),
                 ],
+              ),
+                ),
               ),
             ),
           ],
