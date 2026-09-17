@@ -355,7 +355,15 @@ class _MainScreenState extends State<MainScreen> {
           child: ConstrainedBox(
             constraints:
                 const BoxConstraints(maxWidth: GoYoLayout.navBarMaxWidth),
-            child: _LiquidGlassNavBar(
+            // The capsule holds a label at its designed size and no larger:
+            // at 200 % it read "Ho…" (QA A-10), and on a 360 dp phone even
+            // 115 % cut "Explore" and "Profile". So the bar's text keeps its
+            // designed size at every text setting, as a tab bar's does on
+            // iOS; screen readers still get each tab's full label. The bar
+            // itself stays untouched.
+            child: MediaQuery.withClampedTextScaling(
+              maxScaleFactor: 1.0,
+              child: _LiquidGlassNavBar(
               items: _navItems,
               selectedIndex: _selectedIndex,
               profileImageUrl: _profileImageUrl,
@@ -368,6 +376,7 @@ class _MainScreenState extends State<MainScreen> {
                 });
                 if (i == _connectTab) _challengeForConnect();
               },
+              ),
             ),
           ),
         ),
