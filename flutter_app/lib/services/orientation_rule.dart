@@ -17,9 +17,10 @@ import '../app_theme.dart';
 /// Android 16 ignores the lock on a display that size anyway (QA A-14). Asking
 /// for it there only made older tablets behave differently from newer ones.
 ///
-/// Decided from the physical display, not the window, so split screen does not
-/// change the answer; and decided again whenever the metrics change, because a
-/// foldable that folds becomes a phone. Registered as an observer in `main`.
+/// Decided from the physical display (or the app's window, if that is larger),
+/// so split screen does not change the answer; and decided again whenever the
+/// metrics change, because a foldable that folds becomes a phone and one that
+/// unfolds becomes a tablet. Registered as an observer in `main`.
 class OrientationRule with WidgetsBindingObserver {
   /// What was last asked for; null before the first answer.
   bool? _portraitLocked;
@@ -28,12 +29,21 @@ class OrientationRule with WidgetsBindingObserver {
     // Not `implicitView.display`: that asserts the display is registered and
     // would throw at start-up, before runApp, if it were not. A display not
     // yet known keeps the lock.
-    final display =
-        WidgetsBinding.instance.platformDispatcher.displays.firstOrNull;
-    final shortestSide = display == null
+    final dispatcher = WidgetsBinding.instance.platformDispatcher;
+    final display = dispatcher.displays.firstOrNull;
+    final displaySide = display == null
         ? 0.0
         : display.size.shortestSide / display.devicePixelRatio;
-    final lock = GoYoLayout.portraitOnly(shortestSide);
+    // The app's own window as well: unfolding a locked app on Android 16 left
+    // the reported display at the folded size while the window was already
+    // 841 x 701 dp. A display is never smaller than a window on it, so the
+    // larger of the two is the truer display; on a phone they are the same.
+    final view = dispatcher.implicitView;
+    final windowSide = view == null
+        ? 0.0
+        : view.physicalSize.shortestSide / view.devicePixelRatio;
+    final lock = GoYoLayout.portraitOnly(
+        displaySide > windowSide ? displaySide : windowSide);
     if (lock == _portraitLocked) return;
     _portraitLocked = lock;
     await SystemChrome.setPreferredOrientations(lock

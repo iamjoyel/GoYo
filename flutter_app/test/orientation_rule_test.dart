@@ -22,10 +22,14 @@ void main() {
         .setMockMethodCallHandler(SystemChannels.platform, null));
   }
 
+  /// A display, and a full-screen window on it.
   void useDisplay(WidgetTester tester, Size physical, double ratio) {
     tester.view.display.size = physical;
     tester.view.display.devicePixelRatio = ratio;
+    tester.view.physicalSize = physical;
+    tester.view.devicePixelRatio = ratio;
     addTearDown(tester.view.display.reset);
+    addTearDown(tester.view.reset);
   }
 
   const portrait = [
@@ -73,6 +77,21 @@ void main() {
     expect(requests, [portrait]);
   });
 
+  testWidgets('a display reported smaller than the window still frees a tablet',
+      (tester) async {
+    // Measured on Android 16: unfolding a locked app left the reported
+    // display at the folded size while the window was already 841 x 701 dp.
+    recordRequests(tester);
+    useDisplay(tester, const Size(1080, 2400), 2.625); // stale: 411 dp
+    tester.view.physicalSize = const Size(2208, 1840); // the real window
+    tester.view.devicePixelRatio = 2.625;
+    addTearDown(tester.view.reset);
+
+    await OrientationRule().apply();
+
+    expect(requests, [<String>[]]);
+  });
+
   testWidgets('folding and unfolding re-decides', (tester) async {
     recordRequests(tester);
     useDisplay(tester, const Size(2076, 2152), 2.625); // unfolded, 791 dp
@@ -80,10 +99,12 @@ void main() {
     await rule.apply();
 
     tester.view.display.size = const Size(1080, 2424); // folded, 411 dp
+    tester.view.physicalSize = const Size(1080, 2424);
     rule.didChangeMetrics();
     await tester.pump();
 
     tester.view.display.size = const Size(2076, 2152); // unfolded again
+    tester.view.physicalSize = const Size(2076, 2152);
     rule.didChangeMetrics();
     await tester.pump();
 
