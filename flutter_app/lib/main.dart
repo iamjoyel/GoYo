@@ -423,6 +423,9 @@ class _MainScreenState extends State<MainScreen> {
       index: _selectedIndex,
       children: [
         HomePage(
+          // On screen only as the selected tab with no overlay on top: its
+          // 30-second refresh stops everywhere else (QA A-09).
+          active: _selectedIndex == 0 && !_showItinerary && !_showSavedSpots,
           onExploreTap: () => setState(() => _selectedIndex = 1),
           onOpenItinerary: () => setState(() => _showItinerary = true),
           // Tapping a chat notification has to leave the Home tab; the

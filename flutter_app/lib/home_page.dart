@@ -21,6 +21,7 @@ import 'services/app_sync.dart';
 import 'services/guest_store.dart';
 import 'services/local_itinerary_store.dart';
 import 'services/proximity_alert_service.dart';
+import 'services/foreground_poller.dart';
 
 class HomePage extends StatefulWidget {
   final VoidCallback? onExploreTap;
@@ -34,14 +35,18 @@ class HomePage extends StatefulWidget {
   /// Switch to the Profile tab, for notices about a place someone submitted.
   final VoidCallback? onOpenProfile;
 
+  /// Whether Home is on screen. It lives in the tab stack and is never
+  /// disposed, so without this its refresh ran on every other tab (QA A-09).
+  final bool active;
+
   const HomePage({super.key, this.onExploreTap, this.onOpenItinerary,
-      this.onOpenConnect, this.onOpenProfile});
+      this.onOpenConnect, this.onOpenProfile, this.active = true});
 
   @override
   State<HomePage> createState() => _HomePageState();
 }
 
-class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
+class _HomePageState extends State<HomePage> {
   bool isLoading = true;
   bool hasError = false;
   List<dynamic> highlights = [];
@@ -57,7 +62,9 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
   /// found for, so the 30-second refresh does not look it up again.
   String? _upcomingTripImage;
   Object? _tripImageFor;
-  Timer? _refreshTimer;
+  /// Refreshes Home every 30 s while it is on screen and the app is in front,
+  /// and at once on coming back after longer than that.
+  late final ForegroundPoller _refresh;
 
   // Notification centre: connections, new messages, app updates.
   String? _userEmail;
@@ -75,10 +82,26 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
   @override
   void initState() {
     super.initState();
-    WidgetsBinding.instance.addObserver(this);
     fetchData();
-    _startAutoRefresh();
     _fetchNotifications();
+    _refresh = ForegroundPoller(
+      period: const Duration(seconds: 30),
+      onTick: () {
+        if (!mounted) return;
+        fetchData();
+        // The bell used to be refreshed only once, in initState, because
+        // Connect's WebSocket was open from launch and pushed anything new.
+        // Connect is no longer built until it is opened, so without this a
+        // message that arrives while you sit on Home is never noticed.
+        _fetchNotifications();
+      },
+    )..active = widget.active;
+  }
+
+  @override
+  void didUpdateWidget(HomePage oldWidget) {
+    super.didUpdateWidget(oldWidget);
+    _refresh.active = widget.active;
   }
 
   /// Home's locate button: open Explore on the traveller's own position.
@@ -1090,31 +1113,8 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
   }
 
   @override
-  void didChangeAppLifecycleState(AppLifecycleState state) {
-    if (state == AppLifecycleState.resumed) {
-      fetchData();
-      _fetchNotifications();
-    }
-  }
-
-  void _startAutoRefresh() {
-    _refreshTimer = Timer.periodic(const Duration(seconds: 30), (_) {
-      if (mounted) {
-        fetchData();
-        // The bell used to be refreshed only once, in initState, because
-        // Connect's WebSocket was open from launch and pushed anything new.
-        // Connect is no longer built until it is opened, so without this a
-        // message that arrives while you sit on Home is never noticed.
-        _fetchNotifications();
-      }
-    });
-  }
-
-  @override
   void dispose() {
-    _refreshTimer?.cancel();
-    _refreshTimer = null;
-    WidgetsBinding.instance.removeObserver(this);
+    _refresh.dispose();
     super.dispose();
   }
 }
