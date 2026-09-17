@@ -27,20 +27,33 @@ class OrientationRule with WidgetsBindingObserver {
   Future<void> apply() async {
     // Not `implicitView.display`: that asserts the display is registered and
     // would throw at start-up, before runApp, if it were not. A display not
-    // yet known keeps the lock.
+    // yet known, or with no pixel ratio (size / 0 is Infinity), keeps the
+    // lock.
     final display =
         WidgetsBinding.instance.platformDispatcher.displays.firstOrNull;
-    final shortestSide = display == null
+    final lock = GoYoLayout.portraitOnly(display == null
         ? 0.0
-        : display.size.shortestSide / display.devicePixelRatio;
-    final lock = GoYoLayout.portraitOnly(shortestSide);
+        : shortestSideDp(display.size, display.devicePixelRatio));
     if (lock == _portraitLocked) return;
+    // Recorded before the call, so a second change arriving mid-flight is
+    // compared with what is being asked for; forgotten if the platform
+    // refuses, so the next change asks again.
     _portraitLocked = lock;
-    await SystemChrome.setPreferredOrientations(lock
-        ? const [DeviceOrientation.portraitUp, DeviceOrientation.portraitDown]
-        // Empty lifts an earlier lock, back to the manifest's default.
-        : const []);
+    try {
+      await SystemChrome.setPreferredOrientations(lock
+          ? const [DeviceOrientation.portraitUp, DeviceOrientation.portraitDown]
+          // Empty lifts an earlier lock, back to the manifest's default.
+          : const []);
+    } catch (_) {
+      if (_portraitLocked == lock) _portraitLocked = null;
+      rethrow;
+    }
   }
+
+  /// The short side of a display [physical] pixels in size, in logical
+  /// pixels; zero (unknown) when there is no usable pixel ratio.
+  static double shortestSideDp(Size physical, double devicePixelRatio) =>
+      devicePixelRatio > 0 ? physical.shortestSide / devicePixelRatio : 0.0;
 
   /// Fires for rotation and the keyboard too; [apply] only speaks when the
   /// answer changes.

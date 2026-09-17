@@ -579,8 +579,7 @@ abstract final class GoYoLayout {
           .clamp(1, maxSpotColumns);
 
   /// Whether a display whose shortest side is [shortestSide] dp should hold
-  /// the app in portrait. An unknown display (zero, or NaN from a zero pixel
-  /// ratio) keeps the lock.
+  /// the app in portrait. An unknown display (zero, or NaN) keeps the lock.
   static bool portraitOnly(double shortestSide) =>
       !(shortestSide >= tabletShortestSide);
 }

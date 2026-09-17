@@ -73,6 +73,47 @@ void main() {
     expect(requests, [portrait]);
   });
 
+  group('shortestSideDp', () {
+    test('is the short side in logical pixels, either way round', () {
+      expect(OrientationRule.shortestSideDp(const Size(1080, 2400), 2.625),
+          closeTo(411.4, 0.1));
+      expect(OrientationRule.shortestSideDp(const Size(2560, 1600), 1.5),
+          closeTo(1066.7, 0.1));
+    });
+
+    test('a display with no pixel ratio is unknown, which keeps the lock', () {
+      // 1080 / 0 would be Infinity, and Infinity is no phone.
+      expect(OrientationRule.shortestSideDp(const Size(1080, 2400), 0), 0);
+      expect(OrientationRule.shortestSideDp(const Size(1080, 2400), -1), 0);
+      expect(OrientationRule.shortestSideDp(
+          const Size(1080, 2400), double.nan), 0);
+    });
+  });
+
+  testWidgets('a request the platform refused is asked again', (tester) async {
+    var refuse = true;
+    tester.binding.defaultBinaryMessenger.setMockMethodCallHandler(
+      SystemChannels.platform,
+      (call) async {
+        if (call.method == 'SystemChrome.setPreferredOrientations') {
+          if (refuse) throw PlatformException(code: 'detached');
+          requests.add(List<String>.from(call.arguments as List));
+        }
+        return null;
+      },
+    );
+    addTearDown(() => tester.binding.defaultBinaryMessenger
+        .setMockMethodCallHandler(SystemChannels.platform, null));
+    useDisplay(tester, const Size(1080, 2400), 2.625);
+    final rule = OrientationRule();
+
+    await expectLater(rule.apply(), throwsA(isA<PlatformException>()));
+    refuse = false;
+    await rule.apply();
+
+    expect(requests, [portrait]);
+  });
+
   testWidgets('folding and unfolding re-decides', (tester) async {
     recordRequests(tester);
     useDisplay(tester, const Size(2076, 2152), 2.625); // unfolded, 791 dp
