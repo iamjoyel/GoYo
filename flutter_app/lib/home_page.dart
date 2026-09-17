@@ -371,6 +371,10 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
 
   @override
   Widget build(BuildContext context) {
+    // Home's column: 20 dp in from a phone's edges, centred at 840 dp on
+    // anything wider. Padding rather than a box, so the shelves below still
+    // scroll out to the screen's edges.
+    final gutter = GoYoLayout.sideGutter(MediaQuery.sizeOf(context).width);
     if (isLoading) {
       // The page's own shape, recessed, rather than a spinner in an empty
       // screen: the traveller sees where things will land, and nothing jumps
@@ -378,45 +382,37 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
       return Container(
         color: GoYo.ground,
         child: SafeArea(
-          // Home's column, so nothing moves sideways when the page lands.
-          child: Align(
-            alignment: Alignment.topCenter,
-            child: ConstrainedBox(
-              constraints:
-                  const BoxConstraints(maxWidth: GoYoLayout.contentMaxWidth),
-              child: Padding(
-                padding: const EdgeInsets.fromLTRB(
-                    GoYoSpace.xl, GoYoSpace.lg, GoYoSpace.xl, 0),
-                child: Semantics(
-                  label: 'Loading',
-                  child: const Column(
-                    crossAxisAlignment: CrossAxisAlignment.start,
-                    children: [
-                      Align(
-                        alignment: Alignment.centerRight,
-                        child: SoftSkeleton(width: 44, height: 44, radius: 22),
-                      ),
-                      SizedBox(height: GoYoSpace.lg),
-                      SoftSkeleton(height: 52, radius: GoYoRadius.pill),
-                      SizedBox(height: GoYoSpace.xl),
-                      SoftSkeleton(height: 180, radius: GoYoRadius.card),
-                      SizedBox(height: GoYoSpace.xl),
-                      Row(children: [
-                        SoftSkeleton(width: 96, height: 40, radius: GoYoRadius.pill),
-                        SizedBox(width: GoYoSpace.sm),
-                        SoftSkeleton(width: 128, height: 40, radius: GoYoRadius.pill),
-                        SizedBox(width: GoYoSpace.sm),
-                        SoftSkeleton(width: 88, height: 40, radius: GoYoRadius.pill),
-                      ]),
-                      SizedBox(height: GoYoSpace.section),
-                      SoftSkeleton(width: 160, height: 24),
-                      SizedBox(height: GoYoSpace.lg),
-                      SoftSkeleton(height: 200, radius: GoYoRadius.card),
-                      SizedBox(height: GoYoSpace.section),
-                      SoftSkeleton(height: 156, radius: GoYoRadius.card),
-                    ],
+          child: Padding(
+            padding: EdgeInsets.fromLTRB(
+                gutter, GoYoSpace.lg, gutter, 0),
+            child: Semantics(
+              label: 'Loading',
+              child: const Column(
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [
+                  Align(
+                    alignment: Alignment.centerRight,
+                    child: SoftSkeleton(width: 44, height: 44, radius: 22),
                   ),
-                ),
+                  SizedBox(height: GoYoSpace.lg),
+                  SoftSkeleton(height: 52, radius: GoYoRadius.pill),
+                  SizedBox(height: GoYoSpace.xl),
+                  SoftSkeleton(height: 180, radius: GoYoRadius.card),
+                  SizedBox(height: GoYoSpace.xl),
+                  Row(children: [
+                    SoftSkeleton(width: 96, height: 40, radius: GoYoRadius.pill),
+                    SizedBox(width: GoYoSpace.sm),
+                    SoftSkeleton(width: 128, height: 40, radius: GoYoRadius.pill),
+                    SizedBox(width: GoYoSpace.sm),
+                    SoftSkeleton(width: 88, height: 40, radius: GoYoRadius.pill),
+                  ]),
+                  SizedBox(height: GoYoSpace.section),
+                  SoftSkeleton(width: 160, height: 24),
+                  SizedBox(height: GoYoSpace.lg),
+                  SoftSkeleton(height: 200, radius: GoYoRadius.card),
+                  SizedBox(height: GoYoSpace.section),
+                  SoftSkeleton(height: 156, radius: GoYoRadius.card),
+                ],
               ),
             ),
           ),
@@ -430,7 +426,7 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
         child: SafeArea(
           child: Center(
             child: Padding(
-              padding: const EdgeInsets.symmetric(horizontal: GoYoSpace.xl),
+              padding: EdgeInsets.symmetric(horizontal: gutter),
               child: SoftNotice.error(
                 icon: Icons.wifi_off_rounded,
                 title: "We couldn't reach GoYo",
@@ -472,96 +468,82 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
               crossAxisAlignment: CrossAxisAlignment.stretch,
               children: [
                 _buildTop(context),
-                // Below the map, one centred column: on a tablet every section
-                // ran edge to edge. No phone is wide enough to meet the cap.
-                Center(
-                  heightFactor: 1,
-                  child: ConstrainedBox(
-                    constraints: const BoxConstraints(
-                        maxWidth: GoYoLayout.contentMaxWidth),
-                    child: Column(
-                      crossAxisAlignment: CrossAxisAlignment.stretch,
-                      children: [
-                        const SizedBox(height: GoYoSpace.xl),
-                        if (heroImage.isNotEmpty) ...[
-                          Padding(
-                            padding: const EdgeInsets.symmetric(horizontal: GoYoSpace.xl),
-                            child: _HeroBanner(
-                              title: heroTitle,
-                              subtitle: heroSubtitle,
-                              imageUrl: _resolveImage(heroImage, fallbackSeed: 'hero'),
-                              onExplore: widget.onExploreTap,
-                            ),
-                          ),
-                          // The chip row below carries its own shadow room.
-                          const SizedBox(height: GoYoSpace.sm),
-                        ],
-                        if (categories.isNotEmpty) ...[
-                          _CategoryChips(
-                            categories: categories,
-                            onTap: (name) {
-                              ExploreFocus.instance.openCategory(name);
-                              widget.onExploreTap?.call();
-                            },
-                          ),
-                          const SizedBox(height: GoYoSpace.lg),
-                        ],
-                        _sectionHeader(
-                          'Highlights',
-                          icon: Icons.auto_awesome_rounded,
-                        ),
-                        _HighlightsCarousel(
-                          highlights: highlights,
-                          resolveImage: _resolveImage,
-                          onTap: (hl) {
-                            final placeId = hl['place_id'];
-                            if (placeId is int) {
-                              _openSpotOnExplore(placeId);
-                            } else {
-                              widget.onExploreTap?.call();
-                            }
-                          },
-                        ),
-                        const SizedBox(height: GoYoSpace.section),
-                        _sectionHeader(
-                          'Upcoming Trips',
-                          icon: Icons.calendar_month_rounded,
-                          onSeeAll: widget.onOpenItinerary,
-                        ),
-                        const SizedBox(height: GoYoSpace.md),
-                        Padding(
-                          padding: const EdgeInsets.symmetric(horizontal: GoYoSpace.xl),
-                          child: _upcomingTrip != null
-                              ? _UpcomingTripCard(
-                                  record: _upcomingTrip!,
-                                  imageUrl: _resolveImage(
-                                    _upcomingTripImage ?? heroImage,
-                                    fallbackSeed: 'trip',
-                                  ),
-                                  onView: _openUpcomingTrip,
-                                )
-                              : _PlanTripCard(onPlan: widget.onOpenItinerary),
-                        ),
-                        if (topDestinationsTitle(destinations, destMeta)
-                            case final destinationsTitle?) ...[
-                          const SizedBox(height: GoYoSpace.section),
-                          _sectionHeader(
-                            destinationsTitle,
-                            icon: Icons.place_rounded,
-                            onSeeAll: widget.onExploreTap,
-                          ),
-                          // The card row carries its own shadow room.
-                          const SizedBox(height: GoYoSpace.xs),
-                          _DestinationsRow(
-                            destinations: destinations,
-                            resolveImage: _resolveImage,
-                            onOpenSpot: _openSpotOnExplore,
-                          ),
-                        ],
-                      ],
+                const SizedBox(height: GoYoSpace.xl),
+                if (heroImage.isNotEmpty) ...[
+                  Padding(
+                    padding: EdgeInsets.symmetric(horizontal: gutter),
+                    child: _HeroBanner(
+                      title: heroTitle,
+                      subtitle: heroSubtitle,
+                      imageUrl: _resolveImage(heroImage, fallbackSeed: 'hero'),
+                      onExplore: widget.onExploreTap,
                     ),
                   ),
+                  // The chip row below carries its own shadow room.
+                  const SizedBox(height: GoYoSpace.sm),
+                ],
+                if (categories.isNotEmpty) ...[
+                  _CategoryChips(
+                    categories: categories,
+                    onTap: (name) {
+                      ExploreFocus.instance.openCategory(name);
+                      widget.onExploreTap?.call();
+                    },
+                  ),
+                  const SizedBox(height: GoYoSpace.lg),
+                ],
+                _sectionHeader(
+                  'Highlights',
+                  icon: Icons.auto_awesome_rounded,
                 ),
+                _HighlightsCarousel(
+                  highlights: highlights,
+                  resolveImage: _resolveImage,
+                  onTap: (hl) {
+                    final placeId = hl['place_id'];
+                    if (placeId is int) {
+                      _openSpotOnExplore(placeId);
+                    } else {
+                      widget.onExploreTap?.call();
+                    }
+                  },
+                ),
+                const SizedBox(height: GoYoSpace.section),
+                _sectionHeader(
+                  'Upcoming Trips',
+                  icon: Icons.calendar_month_rounded,
+                  onSeeAll: widget.onOpenItinerary,
+                ),
+                const SizedBox(height: GoYoSpace.md),
+                Padding(
+                  padding: EdgeInsets.symmetric(horizontal: gutter),
+                  child: _upcomingTrip != null
+                      ? _UpcomingTripCard(
+                          record: _upcomingTrip!,
+                          imageUrl: _resolveImage(
+                            _upcomingTripImage ?? heroImage,
+                            fallbackSeed: 'trip',
+                          ),
+                          onView: _openUpcomingTrip,
+                        )
+                      : _PlanTripCard(onPlan: widget.onOpenItinerary),
+                ),
+                if (topDestinationsTitle(destinations, destMeta)
+                    case final destinationsTitle?) ...[
+                  const SizedBox(height: GoYoSpace.section),
+                  _sectionHeader(
+                    destinationsTitle,
+                    icon: Icons.place_rounded,
+                    onSeeAll: widget.onExploreTap,
+                  ),
+                  // The card row carries its own shadow room.
+                  const SizedBox(height: GoYoSpace.xs),
+                  _DestinationsRow(
+                    destinations: destinations,
+                    resolveImage: _resolveImage,
+                    onOpenSpot: _openSpotOnExplore,
+                  ),
+                ],
               ],
             ),
           ),
@@ -573,49 +555,43 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
   /// The top of Home, on its soft map: the wordmark with the bell, the
   /// strapline, and search with a locate button.
   Widget _buildTop(BuildContext context) {
+    // The map stays full-bleed; the words and search sit in Home's column.
+    final gutter = GoYoLayout.sideGutter(MediaQuery.sizeOf(context).width);
     return Stack(
       children: [
         const Positioned.fill(child: HomeMapBackdrop()),
-        // The map stays full-bleed; the words and search sit in Home's column.
-        Center(
-          heightFactor: 1,
-          child: ConstrainedBox(
-            constraints:
-                const BoxConstraints(maxWidth: GoYoLayout.contentMaxWidth),
-            child: Padding(
-              padding: EdgeInsets.fromLTRB(
-                GoYoSpace.xl,
-                MediaQuery.paddingOf(context).top + GoYoSpace.lg,
-                GoYoSpace.xl,
-                GoYoSpace.lg,
+        Padding(
+          padding: EdgeInsets.fromLTRB(
+            gutter,
+            MediaQuery.paddingOf(context).top + GoYoSpace.lg,
+            gutter,
+            GoYoSpace.lg,
+          ),
+          child: Column(
+            crossAxisAlignment: CrossAxisAlignment.stretch,
+            children: [
+              _buildHeader(),
+              const SizedBox(height: GoYoSpace.lg),
+              Text(
+                'New places. New stories. Same you.',
+                style: GoYoType.body.copyWith(color: GoYo.textMuted),
               ),
-              child: Column(
-                crossAxisAlignment: CrossAxisAlignment.stretch,
+              const SizedBox(height: GoYoSpace.xl),
+              Row(
                 children: [
-                  _buildHeader(),
-                  const SizedBox(height: GoYoSpace.lg),
-                  Text(
-                    'New places. New stories. Same you.',
-                    style: GoYoType.body.copyWith(color: GoYo.textMuted),
-                  ),
-                  const SizedBox(height: GoYoSpace.xl),
-                  Row(
-                    children: [
-                      Expanded(child: _buildSearchBar()),
-                      const SizedBox(width: GoYoSpace.md),
-                      SoftIconButton(
-                        icon: Icons.my_location_rounded,
-                        tooltip: 'Show my location on the map',
-                        floating: true,
-                        circle: true,
-                        size: 52,
-                        onPressed: _openMyLocation,
-                      ),
-                    ],
+                  Expanded(child: _buildSearchBar()),
+                  const SizedBox(width: GoYoSpace.md),
+                  SoftIconButton(
+                    icon: Icons.my_location_rounded,
+                    tooltip: 'Show my location on the map',
+                    floating: true,
+                    circle: true,
+                    size: 52,
+                    onPressed: _openMyLocation,
                   ),
                 ],
               ),
-            ),
+            ],
           ),
         ),
       ],
@@ -1102,7 +1078,8 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
   Widget _sectionHeader(String title,
       {IconData? icon, VoidCallback? onSeeAll}) {
     return Padding(
-      padding: const EdgeInsets.symmetric(horizontal: GoYoSpace.xl),
+      padding: EdgeInsets.symmetric(
+          horizontal: GoYoLayout.sideGutter(MediaQuery.sizeOf(context).width)),
       child: SoftSectionHeader(
         title: title,
         icon: icon,
@@ -1266,8 +1243,10 @@ class _CategoryChips extends StatelessWidget {
       child: ListView.separated(
         scrollDirection: Axis.horizontal,
         clipBehavior: Clip.none,
-        padding: const EdgeInsets.symmetric(
-            horizontal: GoYoSpace.xl, vertical: GoYoSpace.lg),
+        // Scrolls out to the screen's edges; starts in line with the column.
+        padding: EdgeInsets.symmetric(
+            horizontal: GoYoLayout.sideGutter(MediaQuery.sizeOf(context).width),
+            vertical: GoYoSpace.lg),
         itemCount: categories.length,
         separatorBuilder: (_, _) => const SizedBox(width: GoYoSpace.md),
         itemBuilder: (context, index) {
@@ -1356,9 +1335,10 @@ class _HighlightsCarousel extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     if (highlights.isEmpty) {
-      return const Padding(
-        padding: EdgeInsets.symmetric(horizontal: GoYoSpace.xl),
-        child: SoftNotice.info(
+      return Padding(
+        padding: EdgeInsets.symmetric(
+            horizontal: GoYoLayout.sideGutter(MediaQuery.sizeOf(context).width)),
+        child: const SoftNotice.info(
           icon: Icons.auto_awesome_rounded,
           message: 'No highlights right now. Check back soon!',
         ),
@@ -1367,9 +1347,8 @@ class _HighlightsCarousel extends StatelessWidget {
 
     // Landscape cards, as in the reference: the centre card's height follows
     // its width rather than a fixed number that turned them near-square.
-    final height = (GoYoLayout.contentWidth(MediaQuery.sizeOf(context).width) *
-            _viewport /
-            1.45)
+    final width = MediaQuery.sizeOf(context).width;
+    final height = (GoYoLayout.contentWidth(width) * _viewport / 1.45)
         .clamp(170.0, 320.0);
     final many = highlights.length > 1;
     return SizedBox(
@@ -1384,7 +1363,9 @@ class _HighlightsCarousel extends StatelessWidget {
           // at either side.
           enlargeCenterPage: true,
           enlargeFactor: 0.22,
-          viewportFraction: _viewport,
+          // Wider than a phone, the centre card keeps its share of the column
+          // and more neighbours show at the sides.
+          viewportFraction: _viewport * GoYoLayout.columnShare(width),
           // The PageView clips hard by default, which cut each slide's
           // shadow off at its edge.
           clipBehavior: Clip.none,
@@ -1749,8 +1730,10 @@ class _DestinationsRow extends StatelessWidget {
       child: ListView.separated(
         scrollDirection: Axis.horizontal,
         clipBehavior: Clip.none,
-        padding: const EdgeInsets.symmetric(
-            horizontal: GoYoSpace.xl, vertical: GoYoSpace.lg),
+        // Scrolls out to the screen's edges; starts in line with the column.
+        padding: EdgeInsets.symmetric(
+            horizontal: GoYoLayout.sideGutter(MediaQuery.sizeOf(context).width),
+            vertical: GoYoSpace.lg),
         itemCount: destinations.length,
         separatorBuilder: (_, _) => const SizedBox(width: GoYoSpace.md),
         itemBuilder: (context, index) {

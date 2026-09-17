@@ -559,6 +559,18 @@ abstract final class GoYoLayout {
   static double contentWidth(double screenWidth) =>
       screenWidth < contentMaxWidth ? screenWidth : contentMaxWidth;
 
+  /// The side padding that holds content to Home's column: the usual
+  /// [GoYoSpace.xl] on a phone, plus half of whatever a wider screen has
+  /// beyond [contentMaxWidth]. Padding rather than a boxed column, so a
+  /// horizontal shelf can still scroll out to the screen's edges.
+  static double sideGutter(double screenWidth) =>
+      GoYoSpace.xl + (screenWidth - contentWidth(screenWidth)) / 2;
+
+  /// The share of a screen [screenWidth] wide that Home's column takes: all
+  /// of it on a phone.
+  static double columnShare(double screenWidth) =>
+      screenWidth > contentMaxWidth ? contentMaxWidth / screenWidth : 1.0;
+
   /// How many spot cards sit side by side in [available] dp, with
   /// [GoYoSpace.lg] between them.
   static int spotColumns(double available) =>
@@ -567,9 +579,10 @@ abstract final class GoYoLayout {
           .clamp(1, maxSpotColumns);
 
   /// Whether a display whose shortest side is [shortestSide] dp should hold
-  /// the app in portrait. An unknown display (zero) keeps the lock.
+  /// the app in portrait. An unknown display (zero, or NaN from a zero pixel
+  /// ratio) keeps the lock.
   static bool portraitOnly(double shortestSide) =>
-      shortestSide < tabletShortestSide;
+      !(shortestSide >= tabletShortestSide);
 }
 
 // ═══════════════════════════════════════════════════════════════════════════

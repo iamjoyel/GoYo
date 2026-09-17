@@ -19,6 +19,17 @@ void main() {
       expect(GoYoLayout.spotColumns(1667), 4); // 1707 dp landscape
     });
 
+    test('every phone up to 480 dp keeps one column', () {
+      for (var available = 0.0; available <= 440; available += 0.5) {
+        expect(GoYoLayout.spotColumns(available), 1, reason: '$available dp');
+      }
+    });
+
+    test('a second column arrives exactly when two phone cards fit', () {
+      expect(GoYoLayout.spotColumns(655.9), 1);
+      expect(GoYoLayout.spotColumns(656), 2);
+    });
+
     test('never more than four', () {
       expect(GoYoLayout.spotColumns(3000), GoYoLayout.maxSpotColumns);
     });
@@ -27,7 +38,7 @@ void main() {
       for (var available = 0.0; available <= 2000; available += 7) {
         final columns = GoYoLayout.spotColumns(available);
         if (columns == 1) continue;
-        final card = (available - (columns - 1) * 16) / columns;
+        final card = (available - (columns - 1) * GoYoSpace.lg) / columns;
         expect(card, greaterThanOrEqualTo(GoYoLayout.spotCardMinWidth),
             reason: '$columns columns in $available dp');
       }
@@ -42,12 +53,29 @@ void main() {
     expect(GoYoLayout.portraitOnly(600), isFalse);
     expect(GoYoLayout.portraitOnly(800), isFalse);
     expect(GoYoLayout.portraitOnly(1067), isFalse);
+    // A display reporting no pixel ratio gives 0 / 0: keep the lock.
+    expect(GoYoLayout.portraitOnly(double.nan), isTrue);
   });
 
   test('contentWidth is the screen up to the column cap', () {
     expect(GoYoLayout.contentWidth(360), 360);
     expect(GoYoLayout.contentWidth(840), 840);
     expect(GoYoLayout.contentWidth(1707), GoYoLayout.contentMaxWidth);
+  });
+
+  test('sideGutter is 20 dp on a phone and centres the column beyond', () {
+    expect(GoYoLayout.sideGutter(360), GoYoSpace.xl);
+    expect(GoYoLayout.sideGutter(411), GoYoSpace.xl);
+    expect(GoYoLayout.sideGutter(840), GoYoSpace.xl);
+    expect(GoYoLayout.sideGutter(1067), GoYoSpace.xl + 113.5);
+    expect(GoYoLayout.sideGutter(1707), GoYoSpace.xl + 433.5);
+  });
+
+  test('columnShare is the whole screen on a phone, the column beyond', () {
+    expect(GoYoLayout.columnShare(0), 1.0); // before the first layout
+    expect(GoYoLayout.columnShare(411), 1.0);
+    expect(GoYoLayout.columnShare(840), 1.0);
+    expect(GoYoLayout.columnShare(1680), 0.5);
   });
 
   test('every cap is wider than a phone, so no phone ever meets one', () {
