@@ -1733,6 +1733,12 @@ class _SavedPageState extends State<SavedPage> {
 
   // ── Trip preference helpers ──────────────────────────────────────────
 
+  /// The side padding that holds the itinerary to Home's 840 dp column on a
+  /// tablet: 20 dp on a phone. Padding rather than a box, so the day tabs
+  /// still scroll to the screen's edge. The sheets this page opens keep their
+  /// own 20 dp; Material already caps their width.
+  double get _gutter => GoYoLayout.sideGutterOf(context);
+
   Widget _buildItineraryTab() {
     return SingleChildScrollView(
       padding: const EdgeInsets.only(bottom: 110),
@@ -1741,7 +1747,7 @@ class _SavedPageState extends State<SavedPage> {
         children: [
           // ── Planner header: two ways to create + saved/history shortcuts ──
           Padding(
-            padding: const EdgeInsets.fromLTRB(20, 4, 20, 0),
+            padding: EdgeInsets.fromLTRB(_gutter, 4, _gutter, 0),
             child: Column(
               crossAxisAlignment: CrossAxisAlignment.start,
               children: [
@@ -1833,7 +1839,7 @@ class _SavedPageState extends State<SavedPage> {
           // ── Result: the itinerary gets the rest of the page ──
           if (_builtPlan != null) ...[
             Padding(
-              padding: const EdgeInsets.fromLTRB(20, 16, 20, 10),
+              padding: EdgeInsets.fromLTRB(_gutter, 16, _gutter, 10),
               child: Row(
                 children: [
                   Container(
@@ -1901,7 +1907,7 @@ class _SavedPageState extends State<SavedPage> {
             ),
             if (_builtPlan!.warning != null)
               Padding(
-                padding: const EdgeInsets.fromLTRB(20, 0, 20, 10),
+                padding: EdgeInsets.fromLTRB(_gutter, 0, _gutter, 10),
                 child: SoftNotice.warning(message: _builtPlan!.warning!),
               ),
             // The notes these used to stack here -- repairs, must-sees that
@@ -1914,7 +1920,7 @@ class _SavedPageState extends State<SavedPage> {
             _buildTimelineDayTabs(),
             if (_isBuildingItinerary)
               Padding(
-                padding: const EdgeInsets.fromLTRB(20, 8, 20, 0),
+                padding: EdgeInsets.fromLTRB(_gutter, 8, _gutter, 0),
                 child: SoftSurface(
                   depth: GoYoDepth.inset,
                   lite: true,
@@ -1939,7 +1945,7 @@ class _SavedPageState extends State<SavedPage> {
                 ),
               ),
             Padding(
-              padding: EdgeInsets.fromLTRB(20, 8, 20, 4),
+              padding: EdgeInsets.fromLTRB(_gutter, 8, _gutter, 4),
               child: Text(
                 'Hold & drag to reorder · swipe left to remove · drop on a day tab to move',
                 style: GoYoType.caption,
@@ -2004,7 +2010,7 @@ class _SavedPageState extends State<SavedPage> {
                       // once a trip has several days in one city.
                       if (currentDay.theme != null)
                         Padding(
-                          padding: const EdgeInsets.fromLTRB(20, 8, 20, 2),
+                          padding: EdgeInsets.fromLTRB(_gutter, 8, _gutter, 2),
                           child: Row(
                             children: [
                               Icon(Icons.place_rounded,
@@ -2025,7 +2031,7 @@ class _SavedPageState extends State<SavedPage> {
                       // wouldn't fit, a meal with no room). Always empty on
                       // a v1 plan, so nothing renders here for one.
                       Padding(
-                        padding: const EdgeInsets.fromLTRB(20, 6, 20, 4),
+                        padding: EdgeInsets.fromLTRB(_gutter, 6, _gutter, 4),
                         child: SoftPressable(
                           onTap: () => _toggleDayComplete(dayNum),
                           selected: isDayDone,
@@ -2373,7 +2379,7 @@ class _SavedPageState extends State<SavedPage> {
       child: ListView.separated(
         clipBehavior: Clip.none,
         scrollDirection: Axis.horizontal,
-        padding: const EdgeInsets.symmetric(horizontal: 20),
+        padding: EdgeInsets.symmetric(horizontal: _gutter),
         itemCount: _builtPlan!.days.length,
         separatorBuilder: (_, _) => const SizedBox(width: 8),
         itemBuilder: (context, index) {
@@ -2564,7 +2570,7 @@ class _SavedPageState extends State<SavedPage> {
         summary['spots_unscheduled'] as int? ?? _builtPlan?.unscheduled.length ?? 0;
 
     return Padding(
-      padding: const EdgeInsets.fromLTRB(20, 0, 20, 10),
+      padding: EdgeInsets.fromLTRB(_gutter, 0, _gutter, 10),
       child: SoftSurface(
         padding: const EdgeInsets.all(14),
         child: Column(
@@ -2626,7 +2632,7 @@ class _SavedPageState extends State<SavedPage> {
     final timeStr = _formatTime12Hour(leg.arrivalTime);
     final mins = leg.durationMinutes ?? 0;
     return Padding(
-      padding: const EdgeInsets.only(left: 20, right: 20, top: 2, bottom: 2),
+      padding: EdgeInsets.only(left: _gutter, right: _gutter, top: 2, bottom: 2),
       child: Row(
         children: [
           SizedBox(
@@ -2682,7 +2688,7 @@ class _SavedPageState extends State<SavedPage> {
   Widget _buildBreakBadge(ItineraryLeg breakLeg) {
     final timeStr = _formatTime12Hour(breakLeg.arrivalTime);
     return Padding(
-      padding: const EdgeInsets.only(left: 20, right: 20, top: 2, bottom: 2),
+      padding: EdgeInsets.only(left: _gutter, right: _gutter, top: 2, bottom: 2),
       child: Row(
         children: [
           SizedBox(
@@ -2729,7 +2735,7 @@ class _SavedPageState extends State<SavedPage> {
   Widget _buildMealBadge(ItineraryLeg mealLeg) {
     final timeStr = _formatTime12Hour(mealLeg.arrivalTime);
     return Padding(
-      padding: const EdgeInsets.only(left: 20, right: 20, top: 2, bottom: 2),
+      padding: EdgeInsets.only(left: _gutter, right: _gutter, top: 2, bottom: 2),
       child: Row(
         children: [
           SizedBox(
@@ -2786,7 +2792,7 @@ class _SavedPageState extends State<SavedPage> {
         isWalkableHop(distanceKm: travelLeg.distanceKm, mode: travelLeg.mode);
 
     return Padding(
-      padding: const EdgeInsets.only(left: 20, right: 20, top: 2, bottom: 2),
+      padding: EdgeInsets.only(left: _gutter, right: _gutter, top: 2, bottom: 2),
       child: Row(
         children: [
           // Continue the timeline rail
@@ -2877,7 +2883,7 @@ class _SavedPageState extends State<SavedPage> {
     // accent wash marks the ends of the day; the navy gradient it replaces
     // sank into the dark theme's ground.
     return Padding(
-      padding: const EdgeInsets.symmetric(vertical: 6, horizontal: 20),
+      padding: EdgeInsets.symmetric(vertical: 6, horizontal: _gutter),
       child: SoftSurface(
         depth: GoYoDepth.flat,
         color: Color.alphaBlend(
@@ -3101,7 +3107,7 @@ class _SavedPageState extends State<SavedPage> {
     );
 
     return Padding(
-      padding: const EdgeInsets.symmetric(horizontal: 20.0, vertical: 6.0),
+      padding: EdgeInsets.symmetric(horizontal: _gutter, vertical: 6.0),
       child: IntrinsicHeight(
         child: Row(
           crossAxisAlignment: CrossAxisAlignment.stretch,
@@ -3167,7 +3173,7 @@ class _SavedPageState extends State<SavedPage> {
           crossAxisAlignment: CrossAxisAlignment.start,
           children: [
             Padding(
-              padding: const EdgeInsets.fromLTRB(20, 16, 20, 12),
+              padding: EdgeInsets.fromLTRB(_gutter, 16, _gutter, 12),
               child: Row(
                 children: [
                   Icon(Icons.route_rounded,
