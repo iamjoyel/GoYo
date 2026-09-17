@@ -81,6 +81,17 @@ void main() {
     expect(GoYoLayout.sideGutter(1707, maxWidth: form, edge: 16), 16 + 533.5);
   });
 
+  test('every phone keeps exactly its edge, whichever column', () {
+    for (var width = 0.0; width <= 480; width += 0.25) {
+      expect(GoYoLayout.sideGutter(width), GoYoSpace.xl, reason: '$width');
+      expect(
+          GoYoLayout.sideGutter(width,
+              maxWidth: GoYoLayout.formMaxWidth, edge: 16),
+          16,
+          reason: '$width');
+    }
+  });
+
   test("a form column is the width the app's sheets already have", () {
     // Material caps a bottom sheet at 640 dp; the wizard and the sign-in
     // panel line up with the Quick build sheet.
