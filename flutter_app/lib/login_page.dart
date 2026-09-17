@@ -398,7 +398,11 @@ class _LoginPageState extends State<LoginPage> {
                 // ── Sign-in panel ──
                 // A floating sheet over the brand ground. Its top radius was
                 // GoYoRadius.pill, which rounded the whole top edge into an arc.
+                // On a tablet it is a centred sheet as wide as the app's real
+                // ones, not a 1019 dp button; a phone is narrower than the cap.
                 Container(
+                  constraints:
+                      const BoxConstraints(maxWidth: GoYoLayout.formMaxWidth),
                   padding: const EdgeInsets.fromLTRB(24, 26, 24, 28),
                   decoration: BoxDecoration(
                     color: GoYo.floatSurface,
