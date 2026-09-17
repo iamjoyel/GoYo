@@ -23,6 +23,7 @@ import 'services/app_icon_service.dart';
 import 'services/auth_service.dart';
 import 'services/mesh_report_queue.dart';
 import 'services/offline_visit_queue.dart';
+import 'services/orientation_rule.dart';
 import 'services/proximity_alert_service.dart';
 import 'services/settings_service.dart';
 import 'services/passkey_store.dart';
@@ -37,39 +38,18 @@ void main() async {
   runZonedGuarded(() async {
     WidgetsFlutterBinding.ensureInitialized();
 
+    // Portrait on a phone, free to rotate on a tablet, decided again if a
+    // foldable folds (see OrientationRule).
+    final orientationRule = OrientationRule();
+    await orientationRule.apply();
+    WidgetsBinding.instance.addObserver(orientationRule);
+
     // Inter ships inside the app (see google_fonts/ in pubspec assets), so
     // never reach for fonts.gstatic.com. Runtime fetching was the app's only
     // remaining source of errors in production — "Failed to load font with
     // url" — and it made first paint depend on the network. With this false,
     // a weight we forgot to bundle falls back visibly instead of silently
     // downloading.
-    // Portrait only on a phone.
-    //
-    // Nothing declared an orientation, in the manifest or here, so the app
-    // rotated freely into a layout nobody designed: in landscape the Connect
-    // card had its name clipped at the top, the five action buttons sitting on
-    // top of the photograph, and the "1 nearby" pill over a truncated location
-    // chip. A phone's landscape window is too short for the app, so a phone
-    // stays locked.
-    //
-    // A tablet is not: its short side is as tall as a phone's long one, and
-    // Android 16 ignores the lock on a display that size anyway (QA A-14).
-    // Asking for it only made older tablets behave differently from newer
-    // ones. Decided from the physical display, not the window, so split
-    // screen does not change the answer; a display not yet known keeps the
-    // lock. (Not `implicitView.display`: that asserts the display is already
-    // registered and would throw here, before runApp, if it were not.)
-    final display = PlatformDispatcher.instance.displays.firstOrNull;
-    final shortestSide = display == null
-        ? 0.0
-        : display.size.shortestSide / display.devicePixelRatio;
-    if (GoYoLayout.portraitOnly(shortestSide)) {
-      await SystemChrome.setPreferredOrientations(const [
-        DeviceOrientation.portraitUp,
-        DeviceOrientation.portraitDown,
-      ]);
-    }
-
     GoogleFonts.config.allowRuntimeFetching = false;
     LicenseRegistry.addLicense(() async* {
       // The OFL requires the licence to travel with the fonts.
