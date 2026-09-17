@@ -1609,7 +1609,7 @@ class _ExplorePageState extends State<ExplorePage>
                     // Capped on a tablet, where the field ran ~1000 dp from
                     // its icon to its end. The chips keep the full width.
                     child: Align(
-                      alignment: Alignment.centerLeft,
+                      alignment: AlignmentDirectional.centerStart,
                       child: ConstrainedBox(
                         constraints: const BoxConstraints(
                             maxWidth: GoYoLayout.searchMaxWidth),
