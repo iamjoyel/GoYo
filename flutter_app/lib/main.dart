@@ -43,19 +43,31 @@ void main() async {
     // url" — and it made first paint depend on the network. With this false,
     // a weight we forgot to bundle falls back visibly instead of silently
     // downloading.
-    // Portrait only.
+    // Portrait only on a phone.
     //
     // Nothing declared an orientation, in the manifest or here, so the app
     // rotated freely into a layout nobody designed: in landscape the Connect
     // card had its name clipped at the top, the five action buttons sitting on
     // top of the photograph, and the "1 nearby" pill over a truncated location
-    // chip. Every screen, every store screenshot and the whole spot sheet are
-    // built for a tall window. Locking is the honest fix until there is a
-    // landscape design to ship.
-    await SystemChrome.setPreferredOrientations(const [
-      DeviceOrientation.portraitUp,
-      DeviceOrientation.portraitDown,
-    ]);
+    // chip. A phone's landscape window is too short for the app, so a phone
+    // stays locked.
+    //
+    // A tablet is not: its short side is as tall as a phone's long one, and
+    // Android 16 ignores the lock on a display that size anyway (QA A-14).
+    // Asking for it only made older tablets behave differently from newer
+    // ones. Decided from the physical display, not the window, so split
+    // screen does not change the answer; a display not yet known keeps the
+    // lock.
+    final display = PlatformDispatcher.instance.implicitView?.display;
+    final shortestSide = display == null
+        ? 0.0
+        : display.size.shortestSide / display.devicePixelRatio;
+    if (GoYoLayout.portraitOnly(shortestSide)) {
+      await SystemChrome.setPreferredOrientations(const [
+        DeviceOrientation.portraitUp,
+        DeviceOrientation.portraitDown,
+      ]);
+    }
 
     GoogleFonts.config.allowRuntimeFetching = false;
     LicenseRegistry.addLicense(() async* {
