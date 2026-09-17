@@ -577,7 +577,7 @@ class _ItineraryWizardPageState extends State<ItineraryWizardPage> {
                 children: [
             // Progress bar
             Padding(
-              padding: const EdgeInsets.fromLTRB(20, 4, 20, 0),
+              padding: EdgeInsets.fromLTRB(_formGutter, 4, _formGutter, 0),
               child: SoftProgressBar(
                 value: (_step + 1) / _stepCount,
                 height: 6,
@@ -603,7 +603,7 @@ class _ItineraryWizardPageState extends State<ItineraryWizardPage> {
             ),
             // Bottom nav
             Padding(
-              padding: const EdgeInsets.fromLTRB(20, 8, 20, 16),
+              padding: EdgeInsets.fromLTRB(_formGutter, 8, _formGutter, 16),
               child: Row(
                 children: [
                   if (_step > 0)
@@ -760,7 +760,7 @@ class _ItineraryWizardPageState extends State<ItineraryWizardPage> {
       children: [
         Expanded(
           child: ListView(
-            padding: const EdgeInsets.fromLTRB(20, 16, 20, 12),
+            padding: EdgeInsets.fromLTRB(_formGutter, 16, _formGutter, 12),
             children: [
               Text('Your trip, point by point',
                   style: GoYoType.title),
@@ -809,7 +809,7 @@ class _ItineraryWizardPageState extends State<ItineraryWizardPage> {
           ),
         ),
         Padding(
-          padding: const EdgeInsets.fromLTRB(20, 4, 20, 16),
+          padding: EdgeInsets.fromLTRB(_formGutter, 4, _formGutter, 16),
           child: SoftButton.primary(
             label: _generating ? 'Rebuilding your trip…' : 'Regenerate itinerary',
             icon: Icons.auto_awesome_rounded,
@@ -824,9 +824,16 @@ class _ItineraryWizardPageState extends State<ItineraryWizardPage> {
 
   // ── Step scaffolding ─────────────────────────────────────────────────
 
+  /// The side padding that keeps the questions, the progress bar and the
+  /// buttons in a sheet-wide column on a tablet: 20 dp on a phone. The step
+  /// PageView itself stays full width, so a step still slides across the
+  /// whole screen.
+  double get _formGutter =>
+      GoYoLayout.sideGutterOf(context, maxWidth: GoYoLayout.formMaxWidth);
+
   Widget _stepShell(String title, String subtitle, List<Widget> children) {
     return ListView(
-      padding: const EdgeInsets.fromLTRB(20, 20, 20, 12),
+      padding: EdgeInsets.fromLTRB(_formGutter, 20, _formGutter, 12),
       children: [
         Text(title,
             style: GoYoType.title),
