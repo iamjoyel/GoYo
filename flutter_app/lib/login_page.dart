@@ -261,6 +261,12 @@ class _LoginPageState extends State<LoginPage> {
 
   @override
   Widget build(BuildContext context) {
+    // Wider than the sign-in panel, it floats as a card: capped, its square
+    // bottom edge would stop short above the narrower nav bar like a slab
+    // cut off. Measured inside the side insets, where the panel is laid out.
+    final panelFloats = MediaQuery.sizeOf(context).width -
+            MediaQuery.paddingOf(context).horizontal >
+        GoYoLayout.formMaxWidth;
     return Scaffold(
       backgroundColor: GoYo.abyss,
       body: Stack(
@@ -398,12 +404,22 @@ class _LoginPageState extends State<LoginPage> {
                 // ── Sign-in panel ──
                 // A floating sheet over the brand ground. Its top radius was
                 // GoYoRadius.pill, which rounded the whole top edge into an arc.
+                // On a tablet it is a centred card as wide as the app's
+                // sheets, not a 1019 dp button; a phone is narrower than the
+                // cap and keeps its sheet.
                 Container(
+                  constraints:
+                      const BoxConstraints(maxWidth: GoYoLayout.formMaxWidth),
+                  margin: panelFloats
+                      ? const EdgeInsets.only(bottom: GoYoSpace.lg)
+                      : null,
                   padding: const EdgeInsets.fromLTRB(24, 26, 24, 28),
                   decoration: BoxDecoration(
                     color: GoYo.floatSurface,
-                    borderRadius: const BorderRadius.vertical(
-                        top: Radius.circular(GoYoRadius.sheet)),
+                    borderRadius: panelFloats
+                        ? BorderRadius.circular(GoYoRadius.sheet)
+                        : const BorderRadius.vertical(
+                            top: Radius.circular(GoYoRadius.sheet)),
                   ),
                   child: SoftGround(
                   floating: true,

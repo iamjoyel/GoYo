@@ -641,9 +641,13 @@ class _ItineraryMapPageState extends State<ItineraryMapPage> {
 
   Widget _summaryCard(int spotCount, double km, int? minutes, bool routed,
       int done, List<_RouteStop> stops) {
+    // A sheet's width on a tablet, centred, where it spread four stats ~480 dp
+    // apart under a 1643 dp button. 16 dp from the edges on a phone.
+    final side = GoYoLayout.sideGutterOf(context,
+        maxWidth: GoYoLayout.formMaxWidth, edge: 16);
     return Positioned(
-      left: 16,
-      right: 16,
+      left: side,
+      right: side,
       bottom: MediaQuery.of(context).padding.bottom + 16,
       child: SoftSurface(
         depth: GoYoDepth.floating,

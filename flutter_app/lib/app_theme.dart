@@ -550,6 +550,11 @@ abstract final class GoYoLayout {
   /// thumb's reach apart.
   static const double navBarMaxWidth = 480;
 
+  /// A form, the sign-in panel or a floating summary, gutters included: the
+  /// width Material already gives the app's bottom sheets on a tablet, so the
+  /// trip wizard lines up with the Quick build sheet.
+  static const double formMaxWidth = 640;
+
   /// A spot card is never narrower than it is on a 360 dp phone, so the grid
   /// only adds a column when the photos keep their proportions.
   static const double spotCardMinWidth = 320;
@@ -559,16 +564,20 @@ abstract final class GoYoLayout {
   static double contentWidth(double screenWidth) =>
       screenWidth < contentMaxWidth ? screenWidth : contentMaxWidth;
 
-  /// The side padding that holds content to Home's column: the usual
-  /// [GoYoSpace.xl] on a phone, plus half of whatever a wider screen has
-  /// beyond [contentMaxWidth]. Padding rather than a boxed column, so a
+  /// The side padding that holds content to a centred column [maxWidth] wide
+  /// (gutters included): [edge] on a phone, plus half of whatever a wider
+  /// screen has beyond the column. Padding rather than a boxed column, so a
   /// horizontal shelf can still scroll out to the screen's edges.
-  static double sideGutter(double screenWidth) =>
-      GoYoSpace.xl + (screenWidth - contentWidth(screenWidth)) / 2;
+  static double sideGutter(double screenWidth,
+          {double maxWidth = contentMaxWidth, double edge = GoYoSpace.xl}) =>
+      edge +
+      (screenWidth - (screenWidth < maxWidth ? screenWidth : maxWidth)) / 2;
 
   /// [sideGutter] for the screen [context] is on.
-  static double sideGutterOf(BuildContext context) =>
-      sideGutter(MediaQuery.sizeOf(context).width);
+  static double sideGutterOf(BuildContext context,
+          {double maxWidth = contentMaxWidth, double edge = GoYoSpace.xl}) =>
+      sideGutter(MediaQuery.sizeOf(context).width,
+          maxWidth: maxWidth, edge: edge);
 
   /// The share of a screen [screenWidth] wide that Home's column takes: all
   /// of it on a phone.

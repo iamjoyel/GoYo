@@ -72,6 +72,32 @@ void main() {
     expect(GoYoLayout.sideGutter(1707), GoYoSpace.xl + 433.5);
   });
 
+  test('sideGutter takes any column width and edge', () {
+    const form = GoYoLayout.formMaxWidth;
+    expect(GoYoLayout.sideGutter(411, maxWidth: form), GoYoSpace.xl);
+    expect(GoYoLayout.sideGutter(640, maxWidth: form), GoYoSpace.xl);
+    expect(GoYoLayout.sideGutter(1067, maxWidth: form), GoYoSpace.xl + 213.5);
+    expect(GoYoLayout.sideGutter(360, maxWidth: form, edge: 16), 16);
+    expect(GoYoLayout.sideGutter(1707, maxWidth: form, edge: 16), 16 + 533.5);
+  });
+
+  test('every phone keeps exactly its edge, whichever column', () {
+    for (var width = 0.0; width <= 480; width += 0.25) {
+      expect(GoYoLayout.sideGutter(width), GoYoSpace.xl, reason: '$width');
+      expect(
+          GoYoLayout.sideGutter(width,
+              maxWidth: GoYoLayout.formMaxWidth, edge: 16),
+          16,
+          reason: '$width');
+    }
+  });
+
+  test("a form column is the width the app's sheets already have", () {
+    // Material caps a bottom sheet at 640 dp; the wizard and the sign-in
+    // panel line up with the Quick build sheet.
+    expect(GoYoLayout.formMaxWidth, 640);
+  });
+
   testWidgets('sideGutterOf reads the screen the widget is on',
       (tester) async {
     final gutters = <double>[];
@@ -85,6 +111,16 @@ void main() {
       ));
     }
     expect(gutters, [GoYoSpace.xl, GoYoSpace.xl + 113.5]);
+
+    await tester.pumpWidget(MediaQuery(
+      data: const MediaQueryData(size: Size(1067, 800)),
+      child: Builder(builder: (context) {
+        gutters.add(GoYoLayout.sideGutterOf(context,
+            maxWidth: GoYoLayout.formMaxWidth, edge: 16));
+        return const SizedBox();
+      }),
+    ));
+    expect(gutters.last, 16 + 213.5);
   });
 
   test('columnShare is the whole screen on a phone, the column beyond', () {
@@ -99,5 +135,6 @@ void main() {
     expect(GoYoLayout.navBarMaxWidth, greaterThanOrEqualTo(widestPhone));
     expect(GoYoLayout.searchMaxWidth, greaterThanOrEqualTo(widestPhone));
     expect(GoYoLayout.contentMaxWidth, greaterThanOrEqualTo(widestPhone));
+    expect(GoYoLayout.formMaxWidth, greaterThanOrEqualTo(widestPhone));
   });
 }
