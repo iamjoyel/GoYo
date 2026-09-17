@@ -1,5 +1,9 @@
+import 'dart:async';
+
+import 'package:flutter/widgets.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:flutter_app/services/location_access.dart';
+import 'package:geolocator/geolocator.dart';
 
 /// Six screens used to work out "why can't I have your location?" separately
 /// and reached four different answers. These pin the two that were actually
@@ -67,4 +71,159 @@ void main() {
     expect(failure.position, isNull);
     expect(failure.ok, isFalse);
   });
+
+  /// What a request tells the traveller when Google's Location Accuracy
+  /// prompt gets in the way (QA A-07). On Android the ordinary request goes
+  /// through Play services, which shows that prompt when Location Accuracy
+  /// is off; a request that asks Android's own LocationManager
+  /// (`forceLocationManager`) never does.
+  group('the Location Accuracy prompt', () {
+    late _FakeGeolocator geo;
+
+    setUp(() {
+      geo = _FakeGeolocator();
+      GeolocatorPlatform.instance = geo;
+      resetLocationSession();
+    });
+
+    final android = TargetPlatformVariant.only(TargetPlatform.android);
+
+    testWidgets('an ordinary fix asks once, the ordinary way', (tester) async {
+      geo.answers.add((_) async => _position);
+
+      final result = await getLocation();
+
+      expect(result.ok, isTrue);
+      expect(geo.calls.map(_deviceOnly), [false]);
+    }, variant: android);
+
+    testWidgets('declining the prompt still finds the traveller, without it',
+        (tester) async {
+      geo.answers
+        ..add((_) async => throw const LocationServiceDisabledException())
+        ..add((_) async => _position);
+
+      final result = await getLocation();
+
+      expect(result.ok, isTrue);
+      expect(geo.calls.map(_deviceOnly), [false, true]);
+    }, variant: android);
+
+    testWidgets('once declined, the prompt is not shown again this session',
+        (tester) async {
+      geo.answers
+        ..add((_) async => throw const LocationServiceDisabledException())
+        ..add((_) async => _position)
+        ..add((_) async => _position);
+
+      await getLocation();
+      geo.calls.clear();
+      final again = await getLocation();
+
+      expect(again.ok, isTrue);
+      expect(geo.calls.map(_deviceOnly), [true]);
+    }, variant: android);
+
+    testWidgets('declined, and no fix without it either: say so, offer settings',
+        (tester) async {
+      geo.answers
+        ..add((_) async => throw const LocationServiceDisabledException())
+        ..add((_) async => throw TimeoutException('no fix'));
+
+      final result = await getLocation();
+
+      expect(result.denial, LocationDenial.accuracyOff);
+      expect(result.opensLocationSettings, isTrue);
+      expect(result.message, contains('Location Accuracy'));
+    }, variant: android);
+
+    testWidgets('a time-out behind the prompt is retried once GoYo is back',
+        (tester) async {
+      // The prompt covers GoYo; the 15 s limit runs out while it is up.
+      geo.answers
+        ..add((_) async {
+          tester.binding
+              .handleAppLifecycleStateChanged(AppLifecycleState.inactive);
+          throw TimeoutException('behind the prompt');
+        })
+        ..add((_) async => _position);
+
+      final pending = getLocation();
+      await tester.pump();
+      tester.binding.handleAppLifecycleStateChanged(AppLifecycleState.resumed);
+      final result = await pending;
+
+      expect(result.ok, isTrue);
+      expect(geo.calls.map(_deviceOnly), [false, true]);
+    }, variant: android);
+
+    testWidgets('a time-out with GoYo in front is still "no fix"',
+        (tester) async {
+      geo.answers.add((_) async => throw TimeoutException('indoors'));
+
+      final result = await getLocation();
+
+      expect(result.denial, LocationDenial.noFix);
+      expect(geo.calls, hasLength(1));
+    }, variant: android);
+
+    testWidgets('location services really off asks for nothing', (tester) async {
+      geo.servicesOn = false;
+
+      final result = await getLocation();
+
+      expect(result.denial, LocationDenial.servicesOff);
+      expect(geo.calls, isEmpty);
+    }, variant: android);
+
+    test('only a decline opens location settings rather than app settings', () {
+      const off = LocationResult.failure(LocationDenial.accuracyOff);
+      const blocked = LocationResult.failure(LocationDenial.deniedForever);
+      expect(off.opensLocationSettings, isTrue);
+      expect(off.needsSettings, isFalse);
+      expect(blocked.opensLocationSettings, isFalse);
+      expect(blocked.needsSettings, isTrue);
+    });
+  });
+}
+
+bool _deviceOnly(LocationSettings? s) =>
+    s is AndroidSettings && s.forceLocationManager;
+
+final _position = Position(
+  latitude: 55.9533,
+  longitude: -3.1883,
+  timestamp: DateTime(2026, 9, 17),
+  accuracy: 12,
+  altitude: 0,
+  altitudeAccuracy: 0,
+  heading: 0,
+  headingAccuracy: 0,
+  speed: 0,
+  speedAccuracy: 0,
+);
+
+/// Extends rather than implements the platform, which is what passes its
+/// token check.
+class _FakeGeolocator extends GeolocatorPlatform {
+  bool servicesOn = true;
+  final answers = <Future<Position> Function(LocationSettings?)>[];
+  final calls = <LocationSettings?>[];
+
+  @override
+  Future<bool> isLocationServiceEnabled() async => servicesOn;
+
+  @override
+  Future<LocationPermission> checkPermission() async =>
+      LocationPermission.whileInUse;
+
+  @override
+  Future<LocationPermission> requestPermission() async =>
+      LocationPermission.whileInUse;
+
+  @override
+  Future<Position> getCurrentPosition({LocationSettings? locationSettings}) {
+    calls.add(locationSettings);
+    return answers.removeAt(0)(locationSettings);
+  }
 }

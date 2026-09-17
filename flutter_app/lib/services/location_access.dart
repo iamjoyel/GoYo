@@ -1,5 +1,7 @@
 import 'dart:async';
 
+import 'package:flutter/foundation.dart';
+import 'package:flutter/widgets.dart';
 import 'package:geolocator/geolocator.dart';
 
 /// Why a location request could not be served, and what to tell the traveller.
@@ -35,6 +37,10 @@ enum LocationDenial {
   /// Granted and asked for, but no fix arrived in time.
   noFix,
 
+  /// The traveller said no to Google's Location Accuracy prompt, and the
+  /// device could not place them without it either.
+  accuracyOff,
+
   /// Geolocator could not say. Rare, and not the same as a refusal.
   unknown,
 }
@@ -65,6 +71,9 @@ class LocationResult {
             'location in Settings to check in at a spot.';
       case LocationDenial.noFix:
         return 'Could not get a GPS fix — try again outdoors';
+      case LocationDenial.accuracyOff:
+        return "Couldn't find you with Location Accuracy off. Turn it on in "
+            'location settings, or try again outdoors.';
       case LocationDenial.unknown:
       case null:
         return 'Could not get your location — try again';
@@ -76,6 +85,10 @@ class LocationResult {
   bool get needsSettings =>
       denial == LocationDenial.deniedForever ||
       denial == LocationDenial.approximateOnly;
+
+  /// Whether the fix is in the device's *location* settings rather than the
+  /// app's. Offer [Geolocator.openLocationSettings] when true.
+  bool get opensLocationSettings => denial == LocationDenial.accuracyOff;
 }
 
 /// The accuracy beyond which a fix is Approximate rather than merely poor.
@@ -85,11 +98,29 @@ class LocationResult {
 /// state, not weather or a valley.
 const double kApproximateAccuracyM = 500;
 
+/// Set once the traveller has said no to Google's Location Accuracy prompt this
+/// session. Later requests go straight to the device's own location instead of
+/// putting the same prompt in front of every tap.
+bool _accuracyPromptDeclined = false;
+
+/// Forgets [_accuracyPromptDeclined], for tests.
+@visibleForTesting
+void resetLocationSession() => _accuracyPromptDeclined = false;
+
 /// One way to ask for a position, so every screen gives the same answer.
 ///
 /// Pass [requireFine] for anything that needs a real fix — checking in at a
 /// spot, say — so an Approximate grant is reported as such instead of coming
 /// back as a position that later fails a geofence for no stated reason.
+///
+/// On Android an ordinary request goes through Play services, which shows
+/// Google's Location Accuracy prompt when that setting is off (QA A-07). Two
+/// things went wrong around it. The [timeLimit] ran while the prompt was up,
+/// so a traveller who read it timed out behind it: the "no fix" message
+/// expired unseen, the request was cancelled, and their answer then went
+/// nowhere. And a quick "No thanks" was reported as location services being
+/// off, which they were not. A declined or outlasted prompt now falls back
+/// once to Android's own location, which never shows it.
 Future<LocationResult> getLocation({
   Duration timeLimit = const Duration(seconds: 15),
   LocationAccuracy accuracy = LocationAccuracy.high,
@@ -115,16 +146,13 @@ Future<LocationResult> getLocation({
       return const LocationResult.failure(LocationDenial.unknown);
     }
 
-    final pos = await Geolocator.getCurrentPosition(
-      locationSettings: LocationSettings(
-        accuracy: accuracy,
-        timeLimit: timeLimit,
-      ),
-    );
+    final pos = await _positionPastThePrompt(accuracy, timeLimit);
     if (requireFine && pos.accuracy > kApproximateAccuracyM) {
       return const LocationResult.failure(LocationDenial.approximateOnly);
     }
     return LocationResult.success(pos);
+  } on _PromptDeclinedNoFix {
+    return const LocationResult.failure(LocationDenial.accuracyOff);
   } on TimeoutException {
     return const LocationResult.failure(LocationDenial.noFix);
   } on LocationServiceDisabledException {
@@ -134,4 +162,73 @@ Future<LocationResult> getLocation({
   } catch (_) {
     return const LocationResult.failure(LocationDenial.noFix);
   }
+}
+
+/// A position, asked for the ordinary way unless the traveller has already
+/// declined Google's prompt, with one device-only retry when the prompt got in
+/// the way. Location services are known to be on when this is called.
+Future<Position> _positionPastThePrompt(
+    LocationAccuracy accuracy, Duration timeLimit) async {
+  if (_accuracyPromptDeclined) {
+    return _position(accuracy, timeLimit, deviceOnly: true);
+  }
+
+  // Whether something covered GoYo while it waited: the prompt is a separate
+  // screen, so waiting on it takes the app out of the foreground.
+  var covered = false;
+  final listener = AppLifecycleListener(onInactive: () => covered = true);
+  try {
+    return await _position(accuracy, timeLimit, deviceOnly: false);
+  } on LocationServiceDisabledException {
+    // Services were on a moment ago, so this is the prompt being declined.
+    _accuracyPromptDeclined = true;
+    try {
+      return await _position(accuracy, timeLimit, deviceOnly: true);
+    } on TimeoutException {
+      throw const _PromptDeclinedNoFix();
+    }
+  } on TimeoutException {
+    if (!covered) rethrow;
+    // The limit ran out behind the prompt and the request was cancelled, so
+    // whatever the traveller answered went nowhere. Ask again once GoYo is
+    // back, the way that works whichever answer it was.
+    await _untilResumed();
+    return _position(accuracy, timeLimit, deviceOnly: true);
+  } finally {
+    listener.dispose();
+  }
+}
+
+Future<Position> _position(LocationAccuracy accuracy, Duration timeLimit,
+    {required bool deviceOnly}) {
+  final settings = deviceOnly && defaultTargetPlatform == TargetPlatform.android
+      // Android's own LocationManager: the platform fused provider on
+      // Android 12+, GPS before. It needs no Google prompt.
+      ? AndroidSettings(
+          accuracy: accuracy,
+          timeLimit: timeLimit,
+          forceLocationManager: true,
+        )
+      : LocationSettings(accuracy: accuracy, timeLimit: timeLimit);
+  return Geolocator.getCurrentPosition(locationSettings: settings);
+}
+
+/// Completes when GoYo is back in the foreground.
+Future<void> _untilResumed() {
+  if (WidgetsBinding.instance.lifecycleState == AppLifecycleState.resumed) {
+    return Future.value();
+  }
+  final back = Completer<void>();
+  late final AppLifecycleListener listener;
+  listener = AppLifecycleListener(onResume: () {
+    listener.dispose();
+    if (!back.isCompleted) back.complete();
+  });
+  return back.future;
+}
+
+/// The prompt was declined and the device could not place the traveller
+/// without it either.
+class _PromptDeclinedNoFix implements Exception {
+  const _PromptDeclinedNoFix();
 }
