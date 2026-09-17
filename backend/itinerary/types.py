@@ -26,6 +26,11 @@ class Area:
     osm_id: int
     # (south, north, west, east) — matches the order Nominatim/Overpass return.
     bbox: tuple[float, float, float, float]
+    # (lat, lon) — the geocoder's own representative point for the area, when
+    # the client sent one. Not derivable from the bbox: "City of Edinburgh"
+    # spans Queensferry to the Pentlands, so its bbox midpoint sits in Colinton,
+    # 5.75 km from the Grassmarket. None means only the bbox is known.
+    centre: tuple[float, float] | None = None
 
 
 @dataclass
@@ -51,6 +56,16 @@ class TripRequirements:
     # day falls back to the whole-trip convention exactly as before this
     # field existed.
     day_locations: list[dict[str, Any] | None] = field(default_factory=list)
+    # An edited trip's own days, parallel to day_windows: day i's place ids in
+    # visiting order. Only read under respect_order, where it IS the day
+    # assignment. Without it the traveller's spots were re-sliced into
+    # pace-sized chunks, so removing one spot slid the first spot of every
+    # later day onto the day before -- across town from its own cluster -- and
+    # it was dropped for lack of time. Empty lists when the caller sent none.
+    day_place_ids: list[list[int]] = field(default_factory=list)
+    # The theme each day already carries ("Old Town"), parallel to day_windows,
+    # so an edit keeps what the traveller was shown. None where there is none.
+    day_themes: list[str | None] = field(default_factory=list)
     pace: str = "moderate"
     travel_mode: str = "driving"
     budget_level: str = "any"
@@ -66,9 +81,9 @@ class TripRequirements:
     # When True, a traveller has dragged spots into their own order (e.g.
     # a drag-reorder in the app) and wants the CLOCK recalculated around
     # that order, not a new order chosen for them. requirements.must_see_ids
-    # is the only ordered list this dataclass carries, so it is also the
-    # only source plan.py reads from in this mode -- see plan.py's
-    # _order_preserving_day_buckets for exactly how. Defaults to False so
+    # says which places and in what order, and day_place_ids (when sent)
+    # which day each is on -- see plan.py's _order_preserving_day_buckets
+    # for exactly how. Defaults to False so
     # every existing caller (which omits this) keeps today's scoring/
     # clustering/routing behaviour unchanged.
     respect_order: bool = False

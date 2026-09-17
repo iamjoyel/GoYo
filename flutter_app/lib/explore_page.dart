@@ -182,7 +182,7 @@ class _ExplorePageState extends State<ExplorePage>
   bool _matchesFilters(PlaceModel place) {
     final isCategoryMatch = _selectedCategory == null ||
         (place.categories?.any((c) => c.id == _selectedCategory!.id) ?? false);
-    final isRatingMatch = _minRating == 0 || place.rating >= _minRating;
+    final isRatingMatch = place.meetsMinRating(_minRating);
     final isCostMatch =
         _costFilter == 'any' || (_costFilter == 'paid') == place.isPaid;
     if (_nearbyActive) {
@@ -2202,7 +2202,7 @@ class _ExplorePageState extends State<ExplorePage>
               left: 12,
               child: Row(
                 children: [
-                  if (place.rating > 0)
+                  if (place.hasRating)
                     Container(
                       margin: const EdgeInsets.only(right: 6),
                       padding: const EdgeInsets.symmetric(

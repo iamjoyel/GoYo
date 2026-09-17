@@ -524,22 +524,22 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
                         )
                       : _PlanTripCard(onPlan: widget.onOpenItinerary),
                 ),
-                const SizedBox(height: GoYoSpace.section),
-                _sectionHeader(
-                  destMeta['source'] == 'auto' &&
-                          (destMeta['country'] ?? '').toString().isNotEmpty
-                      ? 'Top Places in ${destMeta['country']}'
-                      : 'Top Destinations',
-                  icon: Icons.place_rounded,
-                  onSeeAll: widget.onExploreTap,
-                ),
-                // The card row carries its own shadow room.
-                const SizedBox(height: GoYoSpace.xs),
-                _DestinationsRow(
-                  destinations: destinations,
-                  resolveImage: _resolveImage,
-                  onOpenSpot: _openSpotOnExplore,
-                ),
+                if (topDestinationsTitle(destinations, destMeta)
+                    case final destinationsTitle?) ...[
+                  const SizedBox(height: GoYoSpace.section),
+                  _sectionHeader(
+                    destinationsTitle,
+                    icon: Icons.place_rounded,
+                    onSeeAll: widget.onExploreTap,
+                  ),
+                  // The card row carries its own shadow room.
+                  const SizedBox(height: GoYoSpace.xs),
+                  _DestinationsRow(
+                    destinations: destinations,
+                    resolveImage: _resolveImage,
+                    onOpenSpot: _openSpotOnExplore,
+                  ),
+                ],
               ],
             ),
           ),
@@ -1931,6 +1931,22 @@ String? topSpotImage(List<dynamic> days, Map<int, PlaceModel> placesById) {
     }
   }
   return best;
+}
+
+/// The heading for Home's destinations section, or null when there is no
+/// section to show.
+///
+/// Production sent `destinations: []`, and Home still drew the heading, a "See
+/// all" and "No destinations available yet." -- a section with nothing in it,
+/// on every tester's Home. Like the hero and the category chips, it now only
+/// appears when it has something to show, and comes back by itself once
+/// destinations exist.
+String? topDestinationsTitle(List<dynamic> destinations, Map destMeta) {
+  if (destinations.isEmpty) return null;
+  final country = (destMeta['country'] ?? '').toString();
+  return destMeta['source'] == 'auto' && country.isNotEmpty
+      ? 'Top Places in $country'
+      : 'Top Destinations';
 }
 
 /// How wide a Top Destinations card is on a screen [screenWidth] wide: about

@@ -251,10 +251,12 @@ class RestoredArea {
 /// and it had to be picked again before the trip would regenerate. The stored
 /// request already carries the area, so nothing new needs saving.
 ///
-/// The payload has no coordinates, only a bounding box, so the centre is
-/// derived from it. That matters beyond display: without an area centre the
+/// The centre is the area's own geocode point when the payload carries one.
+/// Trips saved before it did carry only a bounding box, so for those the centre
+/// is derived from it. That matters beyond display: without an area centre the
 /// wizard has nothing to plan from and `_baseLoc` falls back to the stay
-/// fields.
+/// fields. The derived point is a last resort, not an equal -- for Edinburgh it
+/// is in Colinton, 7 km out of town.
 RestoredArea? areaFromPayload(Map<String, dynamic>? payload) {
   final raw = payload?['area'];
   if (raw is! Map) return null;
@@ -268,14 +270,25 @@ RestoredArea? areaFromPayload(Map<String, dynamic>? payload) {
   final usable =
       bbox != null && bbox.length == 4 && !bbox.any((v) => v.isNaN);
 
+  final lat = _coordinate(raw['lat'], 90);
+  final lon = _coordinate(raw['lon'], 180);
+  final hasCentre = lat != null && lon != null;
+
   return RestoredArea(
     name: name,
     osmType: raw['osm_type']?.toString(),
     osmId: (raw['osm_id'] as num?)?.toInt(),
     bbox: usable ? bbox : null,
-    lat: usable ? (bbox[0] + bbox[1]) / 2 : null,
-    lon: usable ? (bbox[2] + bbox[3]) / 2 : null,
+    lat: hasCentre ? lat : (usable ? (bbox[0] + bbox[1]) / 2 : null),
+    lon: hasCentre ? lon : (usable ? (bbox[2] + bbox[3]) / 2 : null),
   );
+}
+
+/// A finite number within ±[limit], or null.
+double? _coordinate(Object? value, double limit) {
+  if (value is! num) return null;
+  final v = value.toDouble();
+  return v.isFinite && v.abs() <= limit ? v : null;
 }
 
 

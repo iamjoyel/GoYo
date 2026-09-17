@@ -162,13 +162,20 @@ def plan_trip(
     centre, max_detour_km = _area_centre_and_max_detour_km(requirements.area)
     kept, rejected = filtering.apply_filters(candidates, requirements, centre, max_detour_km)
 
+    # Where an unanchored day starts and ends. The bbox midpoint is right for
+    # measuring detours (its radius reaches every corner of the area) and wrong
+    # as a place to stand: for "City of Edinburgh" it is in Colinton, 5.75 km
+    # from the Grassmarket, and every trip drove in from there. The geocoder's
+    # own point for the area is used when the client sent one.
+    origin = requirements.area.centre if requirements.area.centre is not None else centre
+
     unscheduled: list[dict] = list(excluded) + list(rejected)
     repairs: list[str] = []
     days: list[Day] = []
 
     trip_dates = _trip_dates(requirements)
     num_days = len(trip_dates)
-    default_start_loc, default_final_end_loc = _resolve_locations(requirements, centre)
+    default_start_loc, default_final_end_loc = _resolve_locations(requirements, origin)
 
     if num_days == 0:
         # A malformed end_date-before-start_date TripRequirements (normally
@@ -193,6 +200,15 @@ def plan_trip(
         day_buckets, order_unscheduled = _order_preserving_day_buckets(
             kept, requirements, pace_limit, num_days)
         unscheduled.extend(order_unscheduled)
+        # No composer runs on an edit, so the themes the traveller was already
+        # shown come back from the request; without this an edit blanked them.
+        # Only while the days themselves are kept: re-sliced days would carry
+        # captions describing other places.
+        if _keeps_day_assignment(requirements, num_days):
+            day_themes = [
+                requirements.day_themes[i] if i < len(requirements.day_themes) else None
+                for i in range(num_days)
+            ]
     else:
         # The composition seam: who decides which places land on which day.
         # Deterministic unless a model is configured, and deterministic again
@@ -229,12 +245,13 @@ def plan_trip(
         )
         start_loc, end_loc = _resolve_day_locations(
             day_override, day_index, num_days, default_start_loc, default_final_end_loc,
-            centre, requirements.area.name,
+            origin, requirements.area.name,
         )
 
         # Only offer this day the candidates its own bucket was assigned
-        # (geographic cluster, or -- under respect_order -- the traveller's
-        # own order chunked by pace_limit; see _order_preserving_day_buckets)
+        # (geographic cluster, or -- under respect_order -- the trip's own
+        # days, else its order chunked by pace_limit; see
+        # _order_preserving_day_buckets)
         # AND that no earlier day has already claimed.
         day_pool = [c for c in day_buckets[day_index] if c.place_id in remaining_by_place_id]
 
@@ -1153,6 +1170,16 @@ def _dedupe_unscheduled(entries: list[dict]) -> list[dict]:
     return unique
 
 
+def _keeps_day_assignment(requirements: TripRequirements, num_days: int) -> bool:
+    """Whether an edited trip's own days (day_place_ids) still describe it.
+
+    More day lists than days means the dates were shortened: the lists describe
+    a trip that no longer exists, so the spots are re-sliced instead, which
+    finds the dropped day's spots a place rather than losing them.
+    """
+    return any(requirements.day_place_ids) and len(requirements.day_place_ids) <= num_days
+
+
 def _order_preserving_day_buckets(
     kept: list[Candidate], requirements: TripRequirements, pace_limit: int, num_days: int,
 ) -> tuple[list[list[Candidate]], list[dict]]:
@@ -1160,13 +1187,21 @@ def _order_preserving_day_buckets(
     clustering, no scoring -- day 1 gets the first `pace_limit` places in
     requirements.must_see_ids order, day 2 the next `pace_limit`, and so on.
 
-    must_see_ids is the ONLY ordered list a TripRequirements carries (see
-    types.py's respect_order docstring), so it is also the only source of
-    truth for "which places, and in what order" under this mode. A kept
+    must_see_ids decides WHICH places take part, and their order (see
+    types.py's respect_order docstring); day_place_ids, when sent, decides
+    which day each one is on (below). A kept
     candidate that isn't in must_see_ids has no ordering information at
     all and takes no part in the trip -- returned here as an unscheduled
     entry (with a reason) rather than silently dropped, keeping plan_trip's
     own NO SILENT LOSSES rule (see the module docstring) intact.
+
+    When requirements.day_place_ids carries the trip's own days (an edit of a
+    trip that already has them), each day keeps its own places instead:
+    slicing the flat list made removing one spot shift the first spot of
+    every later day onto the day before, across town from its own cluster,
+    where it was dropped for lack of time. A day is still capped at
+    `pace_limit`; anything over the cap stays in plan_trip's pool and is
+    reported by its end-of-plan pass like any other place that did not fit.
 
     Returns (day_buckets, unscheduled_entries) -- the caller extends its
     own `unscheduled` list with the second half exactly like every other
@@ -1185,6 +1220,14 @@ def _order_preserving_day_buckets(
     ]
 
     buckets: list[list[Candidate]] = []
+    if _keeps_day_assignment(requirements, num_days):
+        for day_index in range(num_days):
+            day_ids = (requirements.day_place_ids[day_index]
+                       if day_index < len(requirements.day_place_ids) else [])
+            day = [kept_by_id[pid] for pid in day_ids if pid in ordered_id_set]
+            buckets.append(day[:pace_limit])
+        return buckets, unscheduled
+
     for day_index in range(num_days):
         start = day_index * pace_limit
         buckets.append(ordered_all[start:start + pace_limit])

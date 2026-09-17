@@ -108,6 +108,17 @@ class PlaceModel {
 
   bool get isPending => status == 'pending';
 
+  /// Whether anyone has rated this place. [numRatings] counts every rating,
+  /// seeded or real, so zero means nobody has -- and the 0.0 in [rating] is
+  /// then a placeholder, not a score. Never show it or judge by it.
+  bool get hasRating => numRatings > 0;
+
+  /// Whether this place passes a "[minRating] stars & up" filter. A place with
+  /// no rating is not held to one: scoring it zero hid every new place from
+  /// anyone who filtered.
+  bool meetsMinRating(double minRating) =>
+      minRating <= 0 || !hasRating || rating >= minRating;
+
   /// The human-readable opening-hours line for the spot sheet, or null when
   /// no hours are set (so the row can be hidden entirely).
   String? get hoursLabel {

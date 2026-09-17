@@ -903,6 +903,97 @@ def test_respect_order_repair_reorder_is_logged_as_an_order_change():
 
 
 # --------------------------------------------------------------------------
+# respect_order + day_place_ids -- an edited trip keeps its own days
+# --------------------------------------------------------------------------
+
+def _edited_trip(day_place_ids, must_see_ids, *, days=3, day_themes=None, pace="relaxed"):
+    """Five close, always-open places and a trip that is being edited."""
+    requirements = TripRequirements(
+        area=_wide_area(),
+        start_date="2026-07-06",
+        end_date=["2026-07-06", "2026-07-07", "2026-07-08"][days - 1],
+        day_windows=[("09:00", "18:00")] * days,
+        start_location={"name": "Hotel", "lat": 0.0, "lon": 0.0},
+        pace=pace,
+        travel_mode="driving",
+        must_see_ids=must_see_ids,
+        day_place_ids=day_place_ids,
+        day_themes=day_themes or [],
+        respect_order=True,
+        include_meals=False,
+        free_time_ratio=0.0,
+    )
+    place_rows = [_place_row(i, f"Spot {i}", 0.001 * i, 0.0, ["cafe"]) for i in range(1, 6)]
+    hours = {i: _always_open() for i in range(1, 6)}
+    return plan_trip(requirements, place_rows, hours, {"cafe": 30}, travel_fn=_fake_travel_fn)
+
+
+def _spots_by_day(plan):
+    return [[leg.place_id for leg in day.legs if leg.kind == "spot"] for day in plan.days]
+
+
+def test_day_place_ids_keeps_every_spot_on_the_day_it_was_sent_for():
+    """An edit rebuilt the trip from one flat list, re-sliced into pace-sized
+    days, so spots landed on days they were never on. The day assignment the
+    traveller already has is the one that must come back."""
+    plan = _edited_trip([[1, 2], [3, 4], [5]], [1, 2, 3, 4, 5])
+
+    assert _spots_by_day(plan) == [[1, 2], [3, 4], [5]]
+
+
+def test_removing_one_spot_leaves_every_other_spot_on_its_own_day():
+    """QA A-06: swiping one spot off a trip dropped others too. Removing spot 1
+    shifted every later spot one place earlier in the flat list, so the first
+    spot of each later day slid onto the day before -- across town from its own
+    cluster -- and was dropped for lack of time."""
+    plan = _edited_trip([[2], [3, 4], [5]], [2, 3, 4, 5])
+
+    assert _spots_by_day(plan) == [[2], [3, 4], [5]]
+    # The one that was removed is the only one reported, and it says why.
+    reasons = {item["place_id"]: item["reason"] for item in plan.unscheduled}
+    assert set(reasons) == {1}
+    assert "respect_order" in reasons[1]
+
+
+def test_a_day_sent_with_more_spots_than_the_pace_allows_reports_the_rest():
+    # Dropping spots onto one day tab can overfill it. The pace cap still holds,
+    # and the overflow is explained rather than spilling onto the next day.
+    plan = _edited_trip([[1, 2, 3, 4], []], [1, 2, 3, 4], days=2)
+
+    assert _spots_by_day(plan) == [[1, 2, 3], []]
+    reasons = {item["place_id"]: item["reason"] for item in plan.unscheduled}
+    assert "pace limit" in reasons[4]
+
+
+def test_a_trip_shortened_by_a_date_change_still_places_every_spot():
+    """Changing the dates rebuilds from the plan on screen, so a trip cut from
+    three days to two still sends three day lists. The third day's spots have
+    no day left to keep; they must be redistributed as before, not dropped."""
+    plan = _edited_trip([[1], [2], [3]], [1, 2, 3], days=2)
+
+    assert sorted(p for day in _spots_by_day(plan) for p in day) == [1, 2, 3]
+    assert not any(item["place_id"] in (1, 2, 3) for item in plan.unscheduled)
+
+
+def test_a_shortened_trip_drops_themes_that_no_longer_describe_its_days():
+    # The spots were re-sliced, so "Old Town" would now label a day holding
+    # another district's places. No caption beats a wrong one.
+    plan = _edited_trip([[1], [2], [3]], [1, 2, 3], days=2,
+                        day_themes=["Old Town", "West End", "Leith"])
+
+    assert [day.theme for day in plan.days] == [None, None]
+
+
+def test_an_edit_keeps_the_themes_the_days_already_had():
+    """respect_order skips the composer, so an edited trip lost every theme --
+    "Old Town" went blank the moment one spot was removed."""
+    plan = _edited_trip([[2], [3, 4], [5]], [2, 3, 4, 5],
+                        day_themes=["Old Town", None, "West End"])
+
+    assert [day.theme for day in plan.days] == ["Old Town", None, "West End"]
+
+
+# --------------------------------------------------------------------------
 # scored reasons reach the finished plan
 # --------------------------------------------------------------------------
 
@@ -1434,6 +1525,72 @@ def test_a_round_trip_return_is_not_labelled_start():
     assert (end_loc["lat"], end_loc["lon"]) == (start_loc["lat"], start_loc["lon"])
     # ...but not the same object.
     assert end_loc is not start_loc
+
+
+def _origin_requirements(centre=None, start_location=None):
+    return TripRequirements(
+        area=Area(name="Testland", osm_type="relation", osm_id=2,
+                  bbox=(0.0, 0.5, 0.0, 0.5), centre=centre),
+        start_date="2026-07-06",
+        end_date="2026-07-07",
+        day_windows=[("09:00", "18:00"), ("09:00", "18:00")],
+        start_location=start_location or {},
+        end_location={},
+        pace="relaxed",
+        travel_mode="driving",
+        include_meals=False,
+        free_time_ratio=0.0,
+    )
+
+
+def _stay_points(plan):
+    return [((day.legs[0].lat, day.legs[0].lon), (day.legs[-1].lat, day.legs[-1].lon))
+            for day in plan.days]
+
+
+def test_a_trip_with_no_start_location_starts_and_ends_at_the_area_centre():
+    """Every Quick Build trip for Edinburgh started and ended in Colinton, 7 km
+    out, because with no start location the day fell back to the area's bbox
+    midpoint. The client now sends the geocoder's own point for the area, and
+    that is where an unanchored day begins and ends."""
+    plan = plan_trip(_origin_requirements(centre=(0.1, 0.1)), place_rows=[],
+                     hours_by_place_id={}, category_minutes={}, travel_fn=_fake_travel_fn)
+
+    assert len(plan.days) == 2
+    for day in plan.days:
+        assert day.legs[0].kind == "stay" and day.legs[-1].kind == "stay"
+    assert _stay_points(plan) == [((0.1, 0.1), (0.1, 0.1))] * 2
+
+
+def test_with_no_centre_the_day_still_starts_at_the_bbox_midpoint():
+    # An older client sends no centre; it gets exactly what it always got.
+    plan = plan_trip(_origin_requirements(), place_rows=[],
+                     hours_by_place_id={}, category_minutes={}, travel_fn=_fake_travel_fn)
+
+    assert _stay_points(plan) == [((0.25, 0.25), (0.25, 0.25))] * 2
+
+
+def test_an_explicit_start_location_still_beats_the_area_centre():
+    # A typed address or a point picked on the map is the traveller's own
+    # answer, and must keep winning over any default.
+    plan = plan_trip(
+        _origin_requirements(centre=(0.1, 0.1),
+                             start_location={"name": "Hotel", "lat": 0.3, "lon": 0.3}),
+        place_rows=[], hours_by_place_id={}, category_minutes={}, travel_fn=_fake_travel_fn)
+
+    assert _stay_points(plan) == [((0.3, 0.3), (0.3, 0.3))] * 2
+
+
+def test_the_area_centre_never_moves_the_filtering_centre():
+    """Only the trip's origin moves. Filtering keeps measuring detours from the
+    bbox midpoint with the bbox's own radius, so which places a trip may use is
+    unchanged by the fix."""
+    from itinerary.plan import _area_centre_and_max_detour_km
+
+    without = _origin_requirements().area
+    with_centre = _origin_requirements(centre=(0.1, 0.1)).area
+
+    assert _area_centre_and_max_detour_km(with_centre) == _area_centre_and_max_detour_km(without)
 
 
 def test_every_place_the_traveller_asked_for_survives_selection():

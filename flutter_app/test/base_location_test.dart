@@ -103,6 +103,22 @@ void _restoredAreaTests() {
       expect(area.lon, closeTo((-3.45 + -3.05) / 2, 1e-9));
     });
 
+    test('prefers the coordinates the payload carries over the bbox', () {
+      // A trip built since the payload started carrying the area's geocode
+      // point restores THAT point. Deriving the midpoint instead handed the
+      // wizard Colinton as the base of an Edinburgh trip.
+      final area = areaFromPayload(const {
+        'area': {
+          'name': 'City of Edinburgh, Alba / Scotland, United Kingdom',
+          'bbox': [55.85, 56.02, -3.45, -3.05],
+          'lat': 55.9533,
+          'lon': -3.1884,
+        },
+      })!;
+      expect(area.lat, 55.9533);
+      expect(area.lon, -3.1884);
+    });
+
     test('a payload with nothing usable restores nothing', () {
       expect(areaFromPayload(null), isNull);
       expect(areaFromPayload(const {}), isNull);

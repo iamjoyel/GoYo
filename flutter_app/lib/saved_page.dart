@@ -374,6 +374,11 @@ class _SavedPageState extends State<SavedPage> {
           'osm_type': area['osm_type'],
           'osm_id': area['osm_id'],
           'bbox': area['bbox'],
+          // The search result's own point for the area. Quick build sets no
+          // base, so this is where every day starts -- without it the planner
+          // used the bbox midpoint, 7 km outside Edinburgh.
+          'lat': ?(area['lat'] as num?)?.toDouble(),
+          'lon': ?(area['lon'] as num?)?.toDouble(),
         },
         'start_date': _fmtIsoDate(_startDate!),
         'end_date': _fmtIsoDate(_endDate!),
@@ -1632,7 +1637,7 @@ class _SavedPageState extends State<SavedPage> {
                               Icons.landscape_rounded,
                               color: GoYo.textMuted, size: 34),
                         ),
-                  if (place.rating > 0)
+                  if (place.hasRating)
                     Positioned(
                       top: 8,
                       left: 8,
@@ -2156,14 +2161,11 @@ class _SavedPageState extends State<SavedPage> {
   /// Builds the v2 rebuild-in-place payload for a manual edit on the plan
   /// already on screen — drag-reorder, cross-day move, or delete — none of
   /// which touch anything about the trip except which spots appear where.
-  /// `must_see_ids` carries that on-screen order, walked day by day in
-  /// order (skipping [excludeSpotId], when given, for a spot the caller is
+  /// [rebuildTripFields] carries that on-screen order and the day each spot
+  /// is on (skipping [excludeSpotId], when given, for a spot the caller is
   /// in the middle of removing), together with `respect_order: true` —
-  /// that's how v2 learns "keep exactly this order" instead of
-  /// re-clustering or re-scoring from scratch. must_see_ids is the only
-  /// ordered list TripRequirements carries (see
-  /// backend/itinerary/plan.py's RESPECT_ORDER section), so it's also the
-  /// only place this reads order from.
+  /// that's how v2 learns "keep exactly these days" instead of
+  /// re-clustering or re-scoring from scratch.
   ///
   /// Trip-wide settings this screen lets the traveller edit directly
   /// (dates, times, pace, travel mode, budget, interests, meals) always
@@ -2183,13 +2185,6 @@ class _SavedPageState extends State<SavedPage> {
   /// area step populates. Either way, only ever a v2-shaped payload comes
   /// out of this function.
   Map<String, dynamic> _buildV2RebuildPayload({int? excludeSpotId}) {
-    final orderedIds = <int>[
-      for (final day in _builtPlan?.days ?? const <ItineraryDay>[])
-        for (final leg in day.legs)
-          if (leg.type == 'spot' && leg.placeId != null && leg.placeId != excludeSpotId)
-            leg.placeId!,
-    ];
-
     final storedIsV2 =
         (_builtPlan?.schemaVersion ?? 1) == 2 && _lastPayload?['area'] is Map;
     final stored = storedIsV2 ? _lastPayload! : null;
@@ -2253,11 +2248,14 @@ class _SavedPageState extends State<SavedPage> {
       'party': stored?['party'] ?? {'type': 'solo'},
       'mobility_needs': stored?['mobility_needs'] ?? const [],
       'dietary_needs': stored?['dietary_needs'] ?? const [],
-      'must_see_ids': orderedIds,
       'avoid_ids': stored?['avoid_ids'] ?? const [],
       'include_meals': _includeMeals,
       'free_time_ratio': stored?['free_time_ratio'] ?? 0.0,
-      'extra_buffer_minutes': stored?['extra_buffer_minutes'] ?? 15,
+      ...rebuildTripFields(
+        days: _builtPlan?.days ?? const <ItineraryDay>[],
+        stored: stored,
+        excludeSpotId: excludeSpotId,
+      ),
       'respect_order': true,
     };
   }
@@ -2331,7 +2329,10 @@ class _SavedPageState extends State<SavedPage> {
     final newDays = <ItineraryDay>[];
     for (int d = 0; d < _builtPlan!.days.length; d++) {
       if (d == _selectedDayIndex) {
-        newDays.add(ItineraryDay(dayIndex: currentDay.dayIndex, date: currentDay.date, legs: newLegs));
+        // The theme rides along: the rebuild sends day.theme back, so a day
+        // rebuilt without it lost "Old Town" the moment a spot was dragged.
+        newDays.add(ItineraryDay(
+            dayIndex: currentDay.dayIndex, date: currentDay.date, legs: newLegs, theme: currentDay.theme));
       } else {
         newDays.add(_builtPlan!.days[d]);
       }
@@ -3322,9 +3323,11 @@ class _SavedPageState extends State<SavedPage> {
     final newDays = <ItineraryDay>[];
     for (int d = 0; d < _builtPlan!.days.length; d++) {
       if (d == fromDayIdx) {
-        newDays.add(ItineraryDay(dayIndex: fromDay.dayIndex, date: fromDay.date, legs: fromLegs));
+        newDays.add(ItineraryDay(
+            dayIndex: fromDay.dayIndex, date: fromDay.date, legs: fromLegs, theme: fromDay.theme));
       } else if (d == toDayIdx) {
-        newDays.add(ItineraryDay(dayIndex: toDay.dayIndex, date: toDay.date, legs: toLegs));
+        newDays.add(ItineraryDay(
+            dayIndex: toDay.dayIndex, date: toDay.date, legs: toLegs, theme: toDay.theme));
       } else {
         newDays.add(_builtPlan!.days[d]);
       }
@@ -3657,4 +3660,39 @@ Map<String, dynamic>? rebuildStartLocation({
     return Map<String, dynamic>.from(storedStartLocation);
   }
   return null;
+}
+
+/// The part of an edit's rebuild request that says which trip is being
+/// rebuilt: its spots in order, the day each one is on, each day's theme, and
+/// the settings it was built with — minus [excludeSpotId], the one change.
+///
+/// Every piece was once missing, and each lost spots on its own (QA A-06).
+/// Sent as a flat order, the planner re-sliced the spots into pace-sized days,
+/// so removing one slid the first spot of every later day onto the day before.
+/// A quick build stores no buffer, and the rebuild invented a 15-minute one
+/// per stop, so full days overflowed. Without `mode`, the open-data spots a
+/// quick build found were not in the pool to keep. And the themes went blank.
+///
+/// [stored] is the trip's own v2 request, or null for a legacy trip built by
+/// the old engine, which keeps the 15-minute buffer it always had.
+Map<String, dynamic> rebuildTripFields({
+  required List<ItineraryDay> days,
+  required Map<String, dynamic>? stored,
+  int? excludeSpotId,
+}) {
+  final dayPlaceIds = [
+    for (final day in days)
+      [
+        for (final leg in day.legs)
+          if (leg.type == 'spot' && leg.placeId != null && leg.placeId != excludeSpotId)
+            leg.placeId!,
+      ],
+  ];
+  return {
+    'must_see_ids': [for (final ids in dayPlaceIds) ...ids],
+    'day_place_ids': dayPlaceIds,
+    'day_themes': [for (final day in days) day.theme],
+    'extra_buffer_minutes': ?(stored == null ? 15 : stored['extra_buffer_minutes']),
+    'mode': ?stored?['mode'],
+  };
 }

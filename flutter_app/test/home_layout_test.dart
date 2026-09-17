@@ -193,4 +193,36 @@ void main() {
       expect(destinationCardWidth(1024), 200);
     });
   });
+
+  group('topDestinationsTitle', () {
+    const spot = {'id': 1, 'title': 'Edinburgh Castle'};
+
+    test('no destinations means no section at all', () {
+      // QA B-03: production sends destinations: [], and every tester's Home
+      // ended on a "Top Destinations" heading, a "See all" and the words "No
+      // destinations available yet." -- a section with nothing in it.
+      expect(topDestinationsTitle(const [], const {}), isNull);
+      expect(
+          topDestinationsTitle(
+              const [], const {'source': 'auto', 'country': 'Scotland'}),
+          isNull);
+    });
+
+    test('automatic destinations are named for their country', () {
+      expect(
+          topDestinationsTitle(
+              const [spot], const {'source': 'auto', 'country': 'Scotland'}),
+          'Top Places in Scotland');
+    });
+
+    test('a manual list, or no known country, is Top Destinations', () {
+      expect(topDestinationsTitle(const [spot], const {'source': 'manual'}),
+          'Top Destinations');
+      expect(
+          topDestinationsTitle(
+              const [spot], const {'source': 'auto', 'country': ''}),
+          'Top Destinations');
+      expect(topDestinationsTitle(const [spot], const {}), 'Top Destinations');
+    });
+  });
 }

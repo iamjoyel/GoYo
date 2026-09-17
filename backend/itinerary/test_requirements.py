@@ -140,6 +140,37 @@ class TestAreaValidation:
         assert result.area.bbox == (34.9, 35.1, 135.6, 135.9)
         assert isinstance(result.area.bbox, tuple)
 
+    def test_area_centre_comes_from_lat_lon(self):
+        # /api/app/areas/search hands the client the geocoder's own point for
+        # the area next to its bbox. It is the only real centre the planner can
+        # get: the bbox midpoint of "City of Edinburgh" is 5.75 km out of town.
+        area = dict(VALID_AREA, lat=35.0116, lon=135.7681)
+        result = build_requirements(_payload(area=area))
+        assert result.area.centre == (35.0116, 135.7681)
+
+    def test_area_without_lat_lon_has_no_centre(self):
+        # Every client before this field existed -- still a valid area.
+        result = build_requirements(_payload())
+        assert result.area.centre is None
+
+    @pytest.mark.parametrize("extra", [
+        {"lat": 35.0116},                   # only one half
+        {"lat": None, "lon": None},
+        {"lat": "35.0", "lon": "135.7"},    # strings are not coordinates
+        {"lat": True, "lon": 135.7681},     # bool is an int subclass
+        {"lat": float("nan"), "lon": 135.7681},
+        {"lat": 35.0116, "lon": float("inf")},
+        {"lat": 91.0, "lon": 135.7681},
+        {"lat": 35.0116, "lon": -181.0},
+        {"lat": 10**400, "lon": 135.7681},  # too big for a float -- must not raise
+    ])
+    def test_an_unusable_centre_is_dropped_not_raised(self, extra):
+        # A bad centre costs the centre, never the trip: the planner still has
+        # the bbox to fall back on.
+        area = dict(VALID_AREA, **extra)
+        result = build_requirements(_payload(area=area))
+        assert result.area.centre is None
+
 
 # --------------------------------------------------------------------------
 # date validation
@@ -308,6 +339,67 @@ class TestDayLocations:
     def test_non_numeric_coordinate_raises(self):
         with pytest.raises(RequirementsError, match="day_locations"):
             build_requirements(_payload(day_locations=[{"start": {"lat": "north", "lon": 2.0}}]))
+
+    def test_an_absurdly_large_integer_coordinate_is_a_400_not_a_crash(self):
+        # JSON has no size limit on integers and Python parses them exactly, so
+        # a 400-digit lat reached math.isfinite and raised OverflowError -- not
+        # a RequirementsError, so the route answered 500.
+        with pytest.raises(RequirementsError, match="day_locations"):
+            build_requirements(_payload(day_locations=[{"start": {"lat": 10**400, "lon": 2.0}}]))
+
+
+# --------------------------------------------------------------------------
+# day_place_ids / day_themes -- an edited trip's own days, parallel to day_windows
+# --------------------------------------------------------------------------
+
+class TestDayPlaceIds:
+    # _payload() is 2026-09-01 .. 2026-09-03: three days.
+
+    def test_absent_means_no_day_assignment(self):
+        result = build_requirements(_payload())
+        assert result.day_place_ids == [[], [], []]
+        assert result.day_themes == [None, None, None]
+
+    def test_round_trips_each_days_ids_in_order(self):
+        result = build_requirements(_payload(day_place_ids=[[7, 5], [23, 2], [1]]))
+        assert result.day_place_ids == [[7, 5], [23, 2], [1]]
+
+    def test_fewer_days_than_the_trip_are_padded(self):
+        result = build_requirements(_payload(day_place_ids=[[7]]))
+        assert result.day_place_ids == [[7], [], []]
+
+    def test_not_a_list_raises(self):
+        with pytest.raises(RequirementsError, match="day_place_ids"):
+            build_requirements(_payload(day_place_ids="7,5"))
+
+    def test_a_day_that_is_not_a_list_raises(self):
+        with pytest.raises(RequirementsError, match="day_place_ids"):
+            build_requirements(_payload(day_place_ids=[[7], 5]))
+
+    def test_non_integer_ids_are_dropped(self):
+        result = build_requirements(_payload(day_place_ids=[[7, True, "5", 2.5, None, -4]]))
+        # Negative ids are real: a place the knowledge layer discovered.
+        assert result.day_place_ids == [[7, -4], [], []]
+
+    def test_an_id_on_two_days_keeps_its_first_day(self):
+        result = build_requirements(_payload(day_place_ids=[[7, 5], [5, 2], []]))
+        assert result.day_place_ids == [[7, 5], [2], []]
+
+    def test_themes_round_trip_and_anything_else_is_no_theme(self):
+        result = build_requirements(_payload(day_themes=["  Old Town ", 42, None]))
+        assert result.day_themes == ["Old Town", None, None]
+
+    def test_a_blank_theme_is_no_theme_but_a_long_one_survives(self):
+        # The composer keeps any non-blank theme, however long, so an edit must
+        # carry back exactly what the first build showed.
+        long_theme = "Along the Water of Leith from Stockbridge to the Shore " * 2
+        result = build_requirements(_payload(day_themes=["   ", long_theme, "West End"]))
+        assert result.day_themes == [None, long_theme.strip(), "West End"]
+
+    def test_themes_not_a_list_is_no_themes(self):
+        # A caption is never worth refusing a trip over.
+        result = build_requirements(_payload(day_themes="Old Town"))
+        assert result.day_themes == [None, None, None]
 
 
 # --------------------------------------------------------------------------

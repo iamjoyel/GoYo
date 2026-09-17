@@ -8,10 +8,13 @@
 // around a point in Scotland it had never been given — and it also relabelled
 // an Edinburgh trip's own start from the area name to "Edinburgh Base", which
 // is how the bug was first spotted on a device.
+import 'package:flutter_app/models/place_model.dart';
 import 'package:flutter_app/saved_page.dart';
 import 'package:flutter_test/flutter_test.dart';
 
 void main() {
+  _tripFieldsTests();
+
   group('rebuildStartLocation', () {
     test('a base the traveller chose is sent as-is', () {
       final base = rebuildStartLocation(
@@ -88,6 +91,72 @@ void main() {
         ),
         isNull,
       );
+    });
+  });
+}
+
+// Covers rebuildTripFields: what an edit (swipe to remove, drag-reorder, move
+// to another day) sends so the planner rebuilds THIS trip, minus the change.
+//
+// QA A-06: one swipe took a 15-spot trip to 12, and every further swipe lost
+// more. The rebuild sent the spots as one flat list, which the planner
+// re-sliced into pace-sized days; it injected a 15-minute buffer per stop that
+// a quick-built trip never had; and it dropped the day themes and the build
+// mode. Each of those lost spots on its own.
+void _tripFieldsTests() {
+  ItineraryLeg spot(int id) => ItineraryLeg(type: 'spot', placeId: id);
+  ItineraryLeg stay() => ItineraryLeg(type: 'stay');
+
+  final days = [
+    ItineraryDay(dayIndex: 0, date: '2026-09-17', theme: 'Old Town',
+        legs: [stay(), spot(7), spot(5), stay()]),
+    ItineraryDay(dayIndex: 1, date: '2026-09-18',
+        legs: [stay(), spot(23), ItineraryLeg(type: 'meal'), spot(2), stay()]),
+    ItineraryDay(dayIndex: 2, date: '2026-09-19', theme: 'West End',
+        legs: [stay(), spot(1), stay()]),
+  ];
+
+  group('rebuildTripFields', () {
+    test('keeps each day\'s own spots, minus only the one removed', () {
+      final f = rebuildTripFields(days: days, stored: const {}, excludeSpotId: 5);
+
+      expect(f['day_place_ids'], [
+        [7],
+        [23, 2],
+        [1],
+      ]);
+      expect(f['must_see_ids'], [7, 23, 2, 1]);
+    });
+
+    test('carries every day\'s theme forward, including days without one', () {
+      final f = rebuildTripFields(days: days, stored: const {});
+
+      expect(f['day_themes'], ['Old Town', null, 'West End']);
+    });
+
+    test('replays the buffer and mode the trip was built with', () {
+      final f = rebuildTripFields(
+          days: days,
+          stored: const {'extra_buffer_minutes': 10, 'mode': 'quick'});
+
+      expect(f['extra_buffer_minutes'], 10);
+      expect(f['mode'], 'quick');
+    });
+
+    test('invents no buffer or mode a quick-built trip never had', () {
+      // A quick build stores neither, so the planner must apply the same
+      // defaults it applied the first time -- not a 15-minute buffer per stop.
+      final f = rebuildTripFields(days: days, stored: const {});
+
+      expect(f.containsKey('extra_buffer_minutes'), isFalse);
+      expect(f.containsKey('mode'), isFalse);
+    });
+
+    test('a legacy trip with no stored request keeps its 15-minute buffer', () {
+      final f = rebuildTripFields(days: days, stored: null);
+
+      expect(f['extra_buffer_minutes'], 15);
+      expect(f.containsKey('mode'), isFalse);
     });
   });
 }

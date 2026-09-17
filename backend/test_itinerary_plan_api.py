@@ -182,6 +182,56 @@ def test_valid_request_returns_a_schema_version_2_plan(monkeypatch):
         assert "reasons" in leg
 
 
+def test_the_day_starts_at_the_area_centre_the_client_sent(monkeypatch):
+    """The app passes on the geocoder's point for the area (from
+    /api/app/areas/search) and the route must carry it all the way to the
+    plan: with no start_location, day 1 begins and ends there, not at the bbox
+    midpoint (35.0, 135.75 for this bbox)."""
+    _stub_network(monkeypatch)
+    _make_place(35.011, 135.768, category_names=["Temple"], place_name="Kinkaku-ji")
+
+    area = dict(_KYOTO_AREA, lat=35.0116, lon=135.7681)
+    resp = client.post(_plan_url(), json=_plan_payload(area=area))
+    assert resp.status_code == 200, resp.text
+
+    legs = resp.json()["days"][0]["legs"]
+    assert legs[0]["kind"] == "stay" and legs[-1]["kind"] == "stay"
+    assert (legs[0]["lat"], legs[0]["lon"]) == (35.0116, 135.7681)
+    assert (legs[-1]["lat"], legs[-1]["lon"]) == (35.0116, 135.7681)
+
+
+def _edit_rebuild(first_days, removed, **extra):
+    order = [p for day in first_days for p in day if p != removed]
+    return _plan_payload(
+        pace="relaxed", include_meals=False, must_see_ids=order, respect_order=True, **extra)
+
+
+def test_removing_one_spot_keeps_every_other_spot_on_its_own_day(monkeypatch):
+    """QA A-06. The app rebuilds an edited trip with respect_order and its
+    spots. Sent as one flat list they were re-sliced into pace-sized days, so
+    removing one spot moved the first spot of the next day onto the day before.
+    With the trip's own days sent too, only the removed spot changes."""
+    _stub_network(monkeypatch)
+    for i in range(3):
+        _make_place(35.000 + 0.002 * i, 135.700, category_names=["Temple"], place_name=f"West {i}")
+        _make_place(35.080 + 0.002 * i, 135.850, category_names=["Temple"], place_name=f"East {i}")
+
+    first = client.post(_plan_url(), json=_plan_payload(pace="relaxed", include_meals=False))
+    assert first.status_code == 200, first.text
+    first_days = [[leg["place_id"] for leg in day["legs"] if leg["kind"] == "spot"]
+                  for day in first.json()["days"]]
+    assert all(len(day) >= 2 for day in first_days), first_days
+    removed = first_days[0][0]
+    expected = [[p for p in day if p != removed] for day in first_days]
+
+    resp = client.post(_plan_url(), json=_edit_rebuild(first_days, removed, day_place_ids=expected))
+    assert resp.status_code == 200, resp.text
+    after = [[leg["place_id"] for leg in day["legs"] if leg["kind"] == "spot"]
+             for day in resp.json()["days"]]
+
+    assert after == expected
+
+
 # ── No eligible places -> a valid EMPTY plan, HTTP 200 ───────────────────────
 
 def test_no_eligible_places_returns_a_valid_empty_plan_not_an_error(monkeypatch):
