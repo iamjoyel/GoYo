@@ -263,9 +263,10 @@ class _LoginPageState extends State<LoginPage> {
   Widget build(BuildContext context) {
     // Wider than the sign-in panel, it floats as a card: capped, its square
     // bottom edge would stop short above the narrower nav bar like a slab
-    // cut off.
-    final panelFloats =
-        MediaQuery.sizeOf(context).width > GoYoLayout.formMaxWidth;
+    // cut off. Measured inside the side insets, where the panel is laid out.
+    final panelFloats = MediaQuery.sizeOf(context).width -
+            MediaQuery.paddingOf(context).horizontal >
+        GoYoLayout.formMaxWidth;
     return Scaffold(
       backgroundColor: GoYo.abyss,
       body: Stack(
