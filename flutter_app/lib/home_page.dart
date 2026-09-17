@@ -1,5 +1,4 @@
-﻿import 'dart:async';
-import 'package:flutter/material.dart';
+﻿import 'package:flutter/material.dart';
 import 'package:geolocator/geolocator.dart';
 import 'services/secure_http.dart' as http;  // pinned client (SSL pinning + sanitizers)
 import 'dart:convert';
@@ -82,10 +81,9 @@ class _HomePageState extends State<HomePage> {
   @override
   void initState() {
     super.initState();
-    fetchData();
-    _fetchNotifications();
     _refresh = ForegroundPoller(
       period: const Duration(seconds: 30),
+      active: widget.active,
       onTick: () {
         if (!mounted) return;
         fetchData();
@@ -95,13 +93,19 @@ class _HomePageState extends State<HomePage> {
         // message that arrives while you sit on Home is never noticed.
         _fetchNotifications();
       },
-    )..active = widget.active;
+    );
+    fetchData();
+    _fetchNotifications();
   }
 
   @override
   void didUpdateWidget(HomePage oldWidget) {
     super.didUpdateWidget(oldWidget);
     _refresh.active = widget.active;
+    // Back on screen, most often from the itinerary overlay, where a trip may
+    // just have been saved or deleted. The poll no longer runs behind the
+    // overlay, and the upcoming-trip card is local and cheap to re-read.
+    if (widget.active && !oldWidget.active) _loadUpcomingTrip();
   }
 
   /// Home's locate button: open Explore on the traveller's own position.

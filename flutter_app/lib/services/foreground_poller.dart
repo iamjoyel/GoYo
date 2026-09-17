@@ -10,19 +10,22 @@ import 'package:flutter/widgets.dart';
 /// tab and with the app in the background -- about 240 requests an hour on the
 /// traveller's data and battery for a screen nobody was looking at (QA A-09).
 ///
-/// A dialog or the notification shade over the page leaves the app `inactive`
-/// but the page still on screen, so that keeps ticking; `hidden`, `paused` and
-/// `detached` stop it. When it starts again after a full [period] or more
-/// without a tick, it ticks at once, so the page is never shown staler than
-/// its own interval.
+/// A system prompt (a permission dialog, say) or the notification shade over
+/// the page leaves the app `inactive` with the page still on screen, so that
+/// keeps ticking; `hidden`, `paused` and `detached` stop it. On starting again
+/// it ticks at once if a full [period] has passed since the last tick, and
+/// otherwise when the rest of that period is up, so the page is never shown
+/// staler than its own interval.
 class ForegroundPoller with WidgetsBindingObserver {
   /// The moment of construction counts as the first tick: the page loads
-  /// itself when it is created.
+  /// itself when it is created. [active] is whether the page starts on screen.
   ForegroundPoller({
     required this.period,
     required this.onTick,
+    bool active = true,
     DateTime Function()? now,
-  }) : _now = now ?? DateTime.now {
+  })  : _active = active,
+        _now = now ?? DateTime.now {
     _lastTick = _now();
     WidgetsBinding.instance.addObserver(this);
     _sync();
@@ -34,7 +37,7 @@ class ForegroundPoller with WidgetsBindingObserver {
 
   late DateTime _lastTick;
   Timer? _timer;
-  bool _active = true;
+  bool _active;
   bool _disposed = false;
 
   /// Whether the page is on screen.
@@ -59,7 +62,24 @@ class ForegroundPoller with WidgetsBindingObserver {
       return;
     }
     if (_timer != null) return;
-    if (_now().difference(_lastTick) >= period) _tick();
+    final waited = _now().difference(_lastTick);
+    if (waited >= period) {
+      // Armed before ticking, so a tick that throws or changes [active] cannot
+      // leave polling stopped or a second timer running.
+      _startPeriodic();
+      _tick();
+    } else {
+      // Only the rest of the period: restarting a full one would let the page
+      // go almost twice its interval between refreshes.
+      _timer = Timer(period - waited, () {
+        _startPeriodic();
+        _tick();
+      });
+    }
+  }
+
+  void _startPeriodic() {
+    _timer?.cancel();
     _timer = Timer.periodic(period, (_) => _tick());
   }
 

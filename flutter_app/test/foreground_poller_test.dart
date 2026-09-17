@@ -15,6 +15,26 @@ void main() {
   void resume(WidgetTester tester) =>
       tester.binding.handleAppLifecycleStateChanged(AppLifecycleState.resumed);
 
+  void background(WidgetTester tester) {
+    for (final state in [
+      AppLifecycleState.inactive,
+      AppLifecycleState.hidden,
+      AppLifecycleState.paused,
+    ]) {
+      tester.binding.handleAppLifecycleStateChanged(state);
+    }
+  }
+
+  void foreground(WidgetTester tester) {
+    for (final state in [
+      AppLifecycleState.hidden,
+      AppLifecycleState.inactive,
+      AppLifecycleState.resumed,
+    ]) {
+      tester.binding.handleAppLifecycleStateChanged(state);
+    }
+  }
+
   /// Let [d] pass, on the fake timers and on the clock the poller reads.
   Future<void> wait(WidgetTester tester, Duration d) async {
     clock = clock.add(d);
@@ -58,47 +78,60 @@ void main() {
       (tester) async {
     await start(tester);
 
-    for (final s in [
-      AppLifecycleState.inactive,
-      AppLifecycleState.hidden,
-      AppLifecycleState.paused,
-    ]) {
-      tester.binding.handleAppLifecycleStateChanged(s);
-    }
-    await wait(tester, const Duration(seconds: 10));
-    expect(ticks, 0);
+    background(tester);
+    await wait(tester, period * 3);
+    expect(ticks, 0, reason: 'three periods passed in the background');
 
-    for (final s in [AppLifecycleState.hidden, AppLifecycleState.inactive]) {
-      tester.binding.handleAppLifecycleStateChanged(s);
-    }
-    resume(tester);
+    foreground(tester);
+    await tester.pump();
+    expect(ticks, 1, reason: 'the data was older than a period');
     await wait(tester, period);
 
-    expect(ticks, 1);
+    expect(ticks, 2);
     poller.dispose();
   });
 
-  testWidgets('a long time in the background ends in a refresh on return',
+  testWidgets('a short trip away keeps the original schedule',
       (tester) async {
     await start(tester);
 
-    for (final s in [
-      AppLifecycleState.inactive,
-      AppLifecycleState.hidden,
-      AppLifecycleState.paused,
-    ]) {
-      tester.binding.handleAppLifecycleStateChanged(s);
-    }
-    await wait(tester, const Duration(minutes: 5));
+    await wait(tester, const Duration(seconds: 20));
+    background(tester);
+    await wait(tester, const Duration(seconds: 5));
+    foreground(tester);
+
+    await wait(tester, const Duration(seconds: 4)); // t29
+    expect(ticks, 0);
+    await wait(tester, const Duration(seconds: 1)); // t30
+    expect(ticks, 1,
+        reason: 'the rest of the period, not a fresh 30 s from the return');
+    poller.dispose();
+  });
+
+  testWidgets('being put on screen while in the background does not start it',
+      (tester) async {
+    await start(tester);
+    poller.active = false;
+    background(tester);
+
+    poller.active = true;
+    await wait(tester, period * 3);
+
+    expect(ticks, 0);
+    poller.dispose();
+  });
+
+  testWidgets('a restart from detached polls again', (tester) async {
+    await start(tester);
+    background(tester);
+    tester.binding.handleAppLifecycleStateChanged(AppLifecycleState.detached);
+    await wait(tester, period * 2);
     expect(ticks, 0);
 
-    for (final s in [AppLifecycleState.hidden, AppLifecycleState.inactive]) {
-      tester.binding.handleAppLifecycleStateChanged(s);
-    }
     resume(tester);
     await tester.pump();
 
-    expect(ticks, 1, reason: 'the data is older than a period');
+    expect(ticks, 1);
     poller.dispose();
   });
 
@@ -107,6 +140,7 @@ void main() {
     await start(tester);
     poller.active = false;
     await wait(tester, const Duration(seconds: 45));
+    expect(ticks, 0);
 
     poller.active = true;
     await tester.pump();
@@ -115,7 +149,7 @@ void main() {
     poller.dispose();
   });
 
-  testWidgets('coming back on screen within a period waits for the next tick',
+  testWidgets('coming back on screen within a period waits out the rest of it',
       (tester) async {
     await start(tester);
     poller.active = false;
@@ -125,7 +159,9 @@ void main() {
     await tester.pump();
     expect(ticks, 0);
 
-    await wait(tester, period);
+    await wait(tester, const Duration(seconds: 19)); // t29
+    expect(ticks, 0);
+    await wait(tester, const Duration(seconds: 1)); // t30
     expect(ticks, 1);
     poller.dispose();
   });
