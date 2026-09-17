@@ -118,6 +118,17 @@ bool matchesTokenPrefixSearch(PlaceModel place, String query) {
   return queryTokens.every((qt) => placeTokens.any((pt) => pt.startsWith(qt)));
 }
 
+/// [items] split into rows of [columns], the last row holding the remainder.
+/// Fewer than one column is treated as one.
+List<List<T>> spotRows<T>(List<T> items, int columns) {
+  final perRow = columns < 1 ? 1 : columns;
+  return [
+    for (var start = 0; start < items.length; start += perRow)
+      items.sublist(
+          start, start + perRow > items.length ? items.length : start + perRow),
+  ];
+}
+
 class ExplorePage extends StatefulWidget {
   const ExplorePage({super.key});
 
