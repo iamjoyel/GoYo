@@ -566,6 +566,10 @@ abstract final class GoYoLayout {
   static double sideGutter(double screenWidth) =>
       GoYoSpace.xl + (screenWidth - contentWidth(screenWidth)) / 2;
 
+  /// [sideGutter] for the screen [context] is on.
+  static double sideGutterOf(BuildContext context) =>
+      sideGutter(MediaQuery.sizeOf(context).width);
+
   /// The share of a screen [screenWidth] wide that Home's column takes: all
   /// of it on a phone.
   static double columnShare(double screenWidth) =>

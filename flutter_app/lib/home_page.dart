@@ -374,7 +374,7 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
     // Home's column: 20 dp in from a phone's edges, centred at 840 dp on
     // anything wider. Padding rather than a box, so the shelves below still
     // scroll out to the screen's edges.
-    final gutter = GoYoLayout.sideGutter(MediaQuery.sizeOf(context).width);
+    final gutter = GoYoLayout.sideGutterOf(context);
     if (isLoading) {
       // The page's own shape, recessed, rather than a spinner in an empty
       // screen: the traveller sees where things will land, and nothing jumps
@@ -556,7 +556,7 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
   /// strapline, and search with a locate button.
   Widget _buildTop(BuildContext context) {
     // The map stays full-bleed; the words and search sit in Home's column.
-    final gutter = GoYoLayout.sideGutter(MediaQuery.sizeOf(context).width);
+    final gutter = GoYoLayout.sideGutterOf(context);
     return Stack(
       children: [
         const Positioned.fill(child: HomeMapBackdrop()),
@@ -1078,8 +1078,8 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
   Widget _sectionHeader(String title,
       {IconData? icon, VoidCallback? onSeeAll}) {
     return Padding(
-      padding: EdgeInsets.symmetric(
-          horizontal: GoYoLayout.sideGutter(MediaQuery.sizeOf(context).width)),
+      padding:
+          EdgeInsets.symmetric(horizontal: GoYoLayout.sideGutterOf(context)),
       child: SoftSectionHeader(
         title: title,
         icon: icon,
@@ -1245,7 +1245,7 @@ class _CategoryChips extends StatelessWidget {
         clipBehavior: Clip.none,
         // Scrolls out to the screen's edges; starts in line with the column.
         padding: EdgeInsets.symmetric(
-            horizontal: GoYoLayout.sideGutter(MediaQuery.sizeOf(context).width),
+            horizontal: GoYoLayout.sideGutterOf(context),
             vertical: GoYoSpace.lg),
         itemCount: categories.length,
         separatorBuilder: (_, _) => const SizedBox(width: GoYoSpace.md),
@@ -1336,8 +1336,8 @@ class _HighlightsCarousel extends StatelessWidget {
   Widget build(BuildContext context) {
     if (highlights.isEmpty) {
       return Padding(
-        padding: EdgeInsets.symmetric(
-            horizontal: GoYoLayout.sideGutter(MediaQuery.sizeOf(context).width)),
+        padding:
+            EdgeInsets.symmetric(horizontal: GoYoLayout.sideGutterOf(context)),
         child: const SoftNotice.info(
           icon: Icons.auto_awesome_rounded,
           message: 'No highlights right now. Check back soon!',
@@ -1710,8 +1710,8 @@ class _DestinationsRow extends StatelessWidget {
   Widget build(BuildContext context) {
     if (destinations.isEmpty) {
       return Padding(
-        padding: const EdgeInsets.fromLTRB(
-            GoYoSpace.xl, GoYoSpace.md, GoYoSpace.xl, 0),
+        padding: EdgeInsets.fromLTRB(GoYoLayout.sideGutterOf(context),
+            GoYoSpace.md, GoYoLayout.sideGutterOf(context), 0),
         child: Text(
           'No destinations available yet.',
           style: GoYoType.subtle,
@@ -1732,7 +1732,7 @@ class _DestinationsRow extends StatelessWidget {
         clipBehavior: Clip.none,
         // Scrolls out to the screen's edges; starts in line with the column.
         padding: EdgeInsets.symmetric(
-            horizontal: GoYoLayout.sideGutter(MediaQuery.sizeOf(context).width),
+            horizontal: GoYoLayout.sideGutterOf(context),
             vertical: GoYoSpace.lg),
         itemCount: destinations.length,
         separatorBuilder: (_, _) => const SizedBox(width: GoYoSpace.md),

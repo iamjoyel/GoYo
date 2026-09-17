@@ -1,3 +1,4 @@
+import 'package:flutter/widgets.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:flutter_app/app_theme.dart';
 
@@ -69,6 +70,21 @@ void main() {
     expect(GoYoLayout.sideGutter(840), GoYoSpace.xl);
     expect(GoYoLayout.sideGutter(1067), GoYoSpace.xl + 113.5);
     expect(GoYoLayout.sideGutter(1707), GoYoSpace.xl + 433.5);
+  });
+
+  testWidgets('sideGutterOf reads the screen the widget is on',
+      (tester) async {
+    final gutters = <double>[];
+    for (final width in [411.0, 1067.0]) {
+      await tester.pumpWidget(MediaQuery(
+        data: MediaQueryData(size: Size(width, 800)),
+        child: Builder(builder: (context) {
+          gutters.add(GoYoLayout.sideGutterOf(context));
+          return const SizedBox();
+        }),
+      ));
+    }
+    expect(gutters, [GoYoSpace.xl, GoYoSpace.xl + 113.5]);
   });
 
   test('columnShare is the whole screen on a phone, the column beyond', () {
