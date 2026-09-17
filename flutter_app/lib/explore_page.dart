@@ -648,7 +648,14 @@ class _ExplorePageState extends State<ExplorePage>
               label: 'Settings',
               onPressed: () => Geolocator.openAppSettings(),
             )
-          : null,
+          // Location Accuracy lives in the device's location settings, not
+          // in GoYo's app settings.
+          : result.opensLocationSettings
+              ? SnackBarAction(
+                  label: 'Settings',
+                  onPressed: () => Geolocator.openLocationSettings(),
+                )
+              : null,
     ));
   }
 
