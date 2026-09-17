@@ -1606,7 +1606,16 @@ class _ExplorePageState extends State<ExplorePage>
                   Padding(
                     padding: const EdgeInsets.fromLTRB(
                         GoYoSpace.xl, _overlayTop, GoYoSpace.xl, 0),
-                    child: _buildSearchBar(),
+                    // Capped on a tablet, where the field ran ~1000 dp from
+                    // its icon to its end. The chips keep the full width.
+                    child: Align(
+                      alignment: Alignment.centerLeft,
+                      child: ConstrainedBox(
+                        constraints: const BoxConstraints(
+                            maxWidth: GoYoLayout.searchMaxWidth),
+                        child: _buildSearchBar(),
+                      ),
+                    ),
                   ),
                   // The chip row carries its own shadow room above and below.
                   const SizedBox(height: GoYoSpace.xs),
@@ -1685,6 +1694,9 @@ class _ExplorePageState extends State<ExplorePage>
                         }
                         return cmp;
                       }));
+                // Side by side on a tablet, never narrower than a phone's card.
+                final columns = GoYoLayout.spotColumns(
+                    MediaQuery.sizeOf(context).width - GoYoSpace.xl * 2);
 
                 // The list is a second page of soft cards, so the sheet is
                 // made of the ground rather than of a floating panel.
@@ -1782,9 +1794,30 @@ class _ExplorePageState extends State<ExplorePage>
                             ),
                           )
                         else ...[
-                          ...displayPlaces
-                              .take(_listVisible)
-                              .map((place) => _buildPlaceCard(place)),
+                          if (columns == 1)
+                            ...displayPlaces
+                                .take(_listVisible)
+                                .map((place) => _buildPlaceCard(place))
+                          else
+                            for (final row in spotRows(
+                                displayPlaces.take(_listVisible).toList(),
+                                columns))
+                              Row(
+                                crossAxisAlignment: CrossAxisAlignment.start,
+                                children: [
+                                  for (var i = 0; i < columns; i++) ...[
+                                    if (i > 0)
+                                      const SizedBox(width: GoYoSpace.lg),
+                                    // A short last row keeps its empty cells,
+                                    // so its cards match the rows above.
+                                    Expanded(
+                                      child: i < row.length
+                                          ? _buildPlaceCard(row[i])
+                                          : const SizedBox.shrink(),
+                                    ),
+                                  ],
+                                ],
+                              ),
                           if (displayPlaces.length > _listVisible)
                             Padding(
                               padding: const EdgeInsets.only(top: GoYoSpace.xs),
