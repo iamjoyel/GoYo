@@ -422,7 +422,7 @@ Explore:
 |---|---|---|---|
 | 411 dp (native) | y 140 | y 231 (was 131, overlapped) | `mInputShown=true` (QA: false); "Scott" → Scott Monument from cache |
 | 360 dp | y 107 | y 176 | `mInputShown=true` |
-| 800 dp tablet | y 80 | y 132 | `mInputShown=true` |
+| 1067 dp tablet (`1600x2560 @240`; first recorded as 800 dp) | y 80 | y 132 | `mInputShown=true` |
 | Network restored | no banner | back to y 131 | — |
 
 Stage-A review: PASS. Every tab page reads the inset exactly once (SafeArea or a
