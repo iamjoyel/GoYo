@@ -57,8 +57,9 @@ void main() async {
     // Asking for it only made older tablets behave differently from newer
     // ones. Decided from the physical display, not the window, so split
     // screen does not change the answer; a display not yet known keeps the
-    // lock.
-    final display = PlatformDispatcher.instance.implicitView?.display;
+    // lock. (Not `implicitView.display`: that asserts the display is already
+    // registered and would throw here, before runApp, if it were not.)
+    final display = PlatformDispatcher.instance.displays.firstOrNull;
     final shortestSide = display == null
         ? 0.0
         : display.size.shortestSide / display.devicePixelRatio;
