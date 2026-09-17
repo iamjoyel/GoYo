@@ -76,7 +76,8 @@ void main() {
   /// prompt gets in the way (QA A-07). On Android the ordinary request goes
   /// through Play services, which shows that prompt when Location Accuracy
   /// is off; a request that asks Android's own LocationManager
-  /// (`forceLocationManager`) never does.
+  /// (`forceLocationManager`) never does. The prompt is a separate screen, so
+  /// it takes GoYo out of the foreground while it is up.
   group('the Location Accuracy prompt', () {
     late _FakeGeolocator geo;
 
@@ -87,6 +88,19 @@ void main() {
     });
 
     final android = TargetPlatformVariant.only(TargetPlatform.android);
+
+    void cover(WidgetTester tester) =>
+        tester.binding.handleAppLifecycleStateChanged(AppLifecycleState.inactive);
+    void uncover(WidgetTester tester) =>
+        tester.binding.handleAppLifecycleStateChanged(AppLifecycleState.resumed);
+
+    /// The prompt appears over GoYo and the traveller taps No thanks.
+    Future<Position> Function(LocationSettings?) declined(WidgetTester tester) =>
+        (_) async {
+          cover(tester);
+          uncover(tester);
+          throw const LocationServiceDisabledException();
+        };
 
     testWidgets('an ordinary fix asks once, the ordinary way', (tester) async {
       geo.answers.add((_) async => _position);
@@ -100,7 +114,7 @@ void main() {
     testWidgets('declining the prompt still finds the traveller, without it',
         (tester) async {
       geo.answers
-        ..add((_) async => throw const LocationServiceDisabledException())
+        ..add(declined(tester))
         ..add((_) async => _position);
 
       final result = await getLocation();
@@ -109,10 +123,10 @@ void main() {
       expect(geo.calls.map(_deviceOnly), [false, true]);
     }, variant: android);
 
-    testWidgets('once declined, the prompt is not shown again this session',
+    testWidgets('once declined, the next tap does not bring the prompt back',
         (tester) async {
       geo.answers
-        ..add((_) async => throw const LocationServiceDisabledException())
+        ..add(declined(tester))
         ..add((_) async => _position)
         ..add((_) async => _position);
 
@@ -124,10 +138,34 @@ void main() {
       expect(geo.calls.map(_deviceOnly), [true]);
     }, variant: android);
 
+    testWidgets('coming back from Settings ends the decline', (tester) async {
+      geo.answers
+        ..add(declined(tester))
+        ..add((_) async => _position)
+        ..add((_) async => _position);
+      await getLocation();
+
+      // Off to location settings and back.
+      for (final state in [
+        AppLifecycleState.inactive,
+        AppLifecycleState.hidden,
+        AppLifecycleState.paused,
+        AppLifecycleState.hidden,
+        AppLifecycleState.inactive,
+        AppLifecycleState.resumed,
+      ]) {
+        tester.binding.handleAppLifecycleStateChanged(state);
+      }
+      geo.calls.clear();
+      await getLocation();
+
+      expect(geo.calls.map(_deviceOnly), [false]);
+    }, variant: android);
+
     testWidgets('declined, and no fix without it either: say so, offer settings',
         (tester) async {
       geo.answers
-        ..add((_) async => throw const LocationServiceDisabledException())
+        ..add(declined(tester))
         ..add((_) async => throw TimeoutException('no fix'));
 
       final result = await getLocation();
@@ -137,24 +175,70 @@ void main() {
       expect(result.message, contains('Location Accuracy'));
     }, variant: android);
 
+    testWidgets('a later tap that finds nothing says the same thing',
+        (tester) async {
+      geo.answers
+        ..add(declined(tester))
+        ..add((_) async => _position)
+        ..add((_) async => throw TimeoutException('indoors'));
+      await getLocation();
+
+      final later = await getLocation();
+
+      expect(later.denial, LocationDenial.accuracyOff);
+    }, variant: android);
+
+    testWidgets('Play services failing with no prompt is not a decline',
+        (tester) async {
+      geo.answers
+        ..add((_) async => throw const LocationServiceDisabledException())
+        ..add((_) async => _position)
+        ..add((_) async => _position);
+
+      final first = await getLocation();
+      geo.calls.clear();
+      await getLocation();
+
+      expect(first.ok, isTrue);
+      expect(geo.calls.map(_deviceOnly), [false],
+          reason: 'nothing was declined, so the ordinary way is tried again');
+    }, variant: android);
+
     testWidgets('a time-out behind the prompt is retried once GoYo is back',
         (tester) async {
-      // The prompt covers GoYo; the 15 s limit runs out while it is up.
+      // The 15 s limit runs out while the prompt is still up.
       geo.answers
         ..add((_) async {
-          tester.binding
-              .handleAppLifecycleStateChanged(AppLifecycleState.inactive);
+          cover(tester);
           throw TimeoutException('behind the prompt');
         })
         ..add((_) async => _position);
 
       final pending = getLocation();
       await tester.pump();
-      tester.binding.handleAppLifecycleStateChanged(AppLifecycleState.resumed);
+      expect(geo.calls, hasLength(1),
+          reason: 'nothing is asked again while the prompt is still up');
+      uncover(tester);
       final result = await pending;
 
       expect(result.ok, isTrue);
       expect(geo.calls.map(_deviceOnly), [false, true]);
+    }, variant: android);
+
+    testWidgets('a covered wait that never ends is "no fix" after a minute',
+        (tester) async {
+      geo.answers.add((_) async {
+        cover(tester);
+        throw TimeoutException('and then a phone call');
+      });
+
+      final pending = getLocation();
+      await tester.pump(const Duration(seconds: 61));
+      final result = await pending;
+      uncover(tester);
+
+      expect(result.denial, LocationDenial.noFix);
+      expect(geo.calls, hasLength(1));
     }, variant: android);
 
     testWidgets('a time-out with GoYo in front is still "no fix"',
@@ -167,7 +251,8 @@ void main() {
       expect(geo.calls, hasLength(1));
     }, variant: android);
 
-    testWidgets('location services really off asks for nothing', (tester) async {
+    testWidgets('location services really off asks for nothing',
+        (tester) async {
       geo.servicesOn = false;
 
       final result = await getLocation();

@@ -98,14 +98,32 @@ class LocationResult {
 /// state, not weather or a valley.
 const double kApproximateAccuracyM = 500;
 
-/// Set once the traveller has said no to Google's Location Accuracy prompt this
-/// session. Later requests go straight to the device's own location instead of
-/// putting the same prompt in front of every tap.
+/// Set once the traveller has said no to Google's Location Accuracy prompt.
+/// Later requests go straight to the device's own location instead of putting
+/// the same prompt in front of every tap -- until GoYo next comes back from the
+/// background, because they may have been to Settings and turned Location
+/// Accuracy on, which is what the message after a failed fix asks them to do.
 bool _accuracyPromptDeclined = false;
+AppLifecycleListener? _forgetDeclineOnReturn;
 
-/// Forgets [_accuracyPromptDeclined], for tests.
+void _rememberDecline() {
+  _accuracyPromptDeclined = true;
+  _forgetDeclineOnReturn ??= AppLifecycleListener(onShow: _forgetDecline);
+}
+
+void _forgetDecline() {
+  _accuracyPromptDeclined = false;
+  _forgetDeclineOnReturn?.dispose();
+  _forgetDeclineOnReturn = null;
+}
+
+/// Forgets a remembered decline, for tests.
 @visibleForTesting
-void resetLocationSession() => _accuracyPromptDeclined = false;
+void resetLocationSession() => _forgetDecline();
+
+/// How long to wait for GoYo to come back after a time-out behind the prompt
+/// before calling it no fix after all.
+const Duration _promptReturnLimit = Duration(seconds: 60);
 
 /// One way to ask for a position, so every screen gives the same answer.
 ///
@@ -170,7 +188,11 @@ Future<LocationResult> getLocation({
 Future<Position> _positionPastThePrompt(
     LocationAccuracy accuracy, Duration timeLimit) async {
   if (_accuracyPromptDeclined) {
-    return _position(accuracy, timeLimit, deviceOnly: true);
+    try {
+      return await _position(accuracy, timeLimit, deviceOnly: true);
+    } on TimeoutException {
+      throw const _PromptDeclinedNoFix();
+    }
   }
 
   // Whether something covered GoYo while it waited: the prompt is a separate
@@ -180,19 +202,24 @@ Future<Position> _positionPastThePrompt(
   try {
     return await _position(accuracy, timeLimit, deviceOnly: false);
   } on LocationServiceDisabledException {
-    // Services were on a moment ago, so this is the prompt being declined.
-    _accuracyPromptDeclined = true;
+    // Services were on a moment ago. With the prompt over GoYo this is the
+    // traveller declining it. Without, Play services failed some other way
+    // (no activity mid-rotation, say): the device's own location is still
+    // worth a try, but nothing was declined, so nothing is remembered.
+    if (covered) _rememberDecline();
     try {
       return await _position(accuracy, timeLimit, deviceOnly: true);
     } on TimeoutException {
-      throw const _PromptDeclinedNoFix();
+      if (covered) throw const _PromptDeclinedNoFix();
+      rethrow;
     }
   } on TimeoutException {
     if (!covered) rethrow;
-    // The limit ran out behind the prompt and the request was cancelled, so
-    // whatever the traveller answered went nowhere. Ask again once GoYo is
-    // back, the way that works whichever answer it was.
-    await _untilResumed();
+    // The limit ran out behind the prompt and the request was abandoned, so
+    // whatever the traveller answered never reaches this call. Ask again once
+    // GoYo is back, the way that works whichever answer it was. The answer
+    // itself is unknown, so it is not remembered as a decline.
+    if (!await _untilResumed(_promptReturnLimit)) rethrow;
     return _position(accuracy, timeLimit, deviceOnly: true);
   } finally {
     listener.dispose();
@@ -213,17 +240,25 @@ Future<Position> _position(LocationAccuracy accuracy, Duration timeLimit,
   return Geolocator.getCurrentPosition(locationSettings: settings);
 }
 
-/// Completes when GoYo is back in the foreground.
-Future<void> _untilResumed() {
+/// Whether GoYo is back in the foreground within [limit]. A covered wait can
+/// also be a phone call or the traveller switching apps, and a request should
+/// not hang on those indefinitely.
+Future<bool> _untilResumed(Duration limit) {
   if (WidgetsBinding.instance.lifecycleState == AppLifecycleState.resumed) {
-    return Future.value();
+    return Future.value(true);
   }
-  final back = Completer<void>();
+  final back = Completer<bool>();
   late final AppLifecycleListener listener;
-  listener = AppLifecycleListener(onResume: () {
+  late final Timer timer;
+  void finish(bool resumed) {
+    if (back.isCompleted) return;
+    timer.cancel();
     listener.dispose();
-    if (!back.isCompleted) back.complete();
-  });
+    back.complete(resumed);
+  }
+
+  listener = AppLifecycleListener(onResume: () => finish(true));
+  timer = Timer(limit, () => finish(false));
   return back.future;
 }
 
