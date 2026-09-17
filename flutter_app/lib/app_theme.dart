@@ -527,6 +527,51 @@ abstract final class GoYoIconSize {
   static const double display = 32;
 }
 
+/// Widths for screens wider than a phone.
+///
+/// The app was drawn for a phone and had no idea of anything bigger: on a
+/// 1067 dp tablet the spot cards became 1030 dp banners, the nav bar's four
+/// slots spread across the whole screen and Home's text ran edge to edge.
+/// Every cap here is wider than any phone, so a phone never meets one.
+abstract final class GoYoLayout {
+  /// Material's line between a phone and a tablet, measured on the display's
+  /// shortest side. Below it a landscape window is too short for the app.
+  static const double tabletShortestSide = 600;
+
+  /// Home's column: Material's expanded breakpoint, and a comfortable width to
+  /// read across. Wider screens centre it.
+  static const double contentMaxWidth = 840;
+
+  /// Explore's search field: long enough for any query, not a 1000 dp reach
+  /// from the search icon to the filter button.
+  static const double searchMaxWidth = 560;
+
+  /// The nav bar: a little wider than the largest phone, so four slots stay a
+  /// thumb's reach apart.
+  static const double navBarMaxWidth = 480;
+
+  /// A spot card is never narrower than it is on a 360 dp phone, so the grid
+  /// only adds a column when the photos keep their proportions.
+  static const double spotCardMinWidth = 320;
+  static const int maxSpotColumns = 4;
+
+  /// How wide Home's column is on a screen [screenWidth] wide.
+  static double contentWidth(double screenWidth) =>
+      screenWidth < contentMaxWidth ? screenWidth : contentMaxWidth;
+
+  /// How many spot cards sit side by side in [available] dp, with
+  /// [GoYoSpace.lg] between them.
+  static int spotColumns(double available) =>
+      ((available + GoYoSpace.lg) / (spotCardMinWidth + GoYoSpace.lg))
+          .floor()
+          .clamp(1, maxSpotColumns);
+
+  /// Whether a display whose shortest side is [shortestSide] dp should hold
+  /// the app in portrait. An unknown display (zero) keeps the lock.
+  static bool portraitOnly(double shortestSide) =>
+      shortestSide < tabletShortestSide;
+}
+
 // ═══════════════════════════════════════════════════════════════════════════
 // The design system
 // ═══════════════════════════════════════════════════════════════════════════
