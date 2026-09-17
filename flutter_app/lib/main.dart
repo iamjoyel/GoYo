@@ -355,19 +355,28 @@ class _MainScreenState extends State<MainScreen> {
           offline: ConnectivityStatus.instance.offline,
           child: _buildBody(),
         ),
-        bottomNavigationBar: _LiquidGlassNavBar(
-          items: _navItems,
-          selectedIndex: _selectedIndex,
-          profileImageUrl: _profileImageUrl,
-          onSelect: (i) {
-            _refreshProfilePhoto();
-            setState(() {
-              _showSavedSpots = false;
-              _showItinerary = false;
-              _selectedIndex = i;
-            });
-            if (i == _connectTab) _challengeForConnect();
-          },
+        // Capped and centred: on a tablet the four slots spread across the
+        // whole screen. The bar itself is unchanged, and no phone is this wide.
+        bottomNavigationBar: Center(
+          heightFactor: 1,
+          child: ConstrainedBox(
+            constraints:
+                const BoxConstraints(maxWidth: GoYoLayout.navBarMaxWidth),
+            child: _LiquidGlassNavBar(
+              items: _navItems,
+              selectedIndex: _selectedIndex,
+              profileImageUrl: _profileImageUrl,
+              onSelect: (i) {
+                _refreshProfilePhoto();
+                setState(() {
+                  _showSavedSpots = false;
+                  _showItinerary = false;
+                  _selectedIndex = i;
+                });
+                if (i == _connectTab) _challengeForConnect();
+              },
+            ),
+          ),
         ),
       ),
     );
