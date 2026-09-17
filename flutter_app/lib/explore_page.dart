@@ -1713,7 +1713,8 @@ class _ExplorePageState extends State<ExplorePage>
                       physics: const AlwaysScrollableScrollPhysics(),
                       // Bottom inset clears the floating nav bar so the last
                       // places aren't hidden behind it when fully expanded.
-                      padding: const EdgeInsets.fromLTRB(20, 0, 20, 110),
+                      padding: const EdgeInsets.fromLTRB(
+                          GoYoSpace.xl, 0, GoYoSpace.xl, 110),
                       children: [
                         GestureDetector(
                           onTap: () {
@@ -1821,13 +1822,21 @@ class _ExplorePageState extends State<ExplorePage>
                           if (displayPlaces.length > _listVisible)
                             Padding(
                               padding: const EdgeInsets.only(top: GoYoSpace.xs),
-                              child: SoftButton.secondary(
-                                label: 'Show more '
-                                    '(${displayPlaces.length - _listVisible} left)',
-                                compact: true,
-                                expand: true,
-                                onPressed: () => setState(
-                                    () => _listVisible += _listPageSize),
+                              // Centred and capped under a tablet's grid, as
+                              // the search field is; a phone never meets it.
+                              child: Center(
+                                child: ConstrainedBox(
+                                  constraints: const BoxConstraints(
+                                      maxWidth: GoYoLayout.searchMaxWidth),
+                                  child: SoftButton.secondary(
+                                    label: 'Show more '
+                                        '(${displayPlaces.length - _listVisible} left)',
+                                    compact: true,
+                                    expand: true,
+                                    onPressed: () => setState(
+                                        () => _listVisible += _listPageSize),
+                                  ),
+                                ),
                               ),
                             ),
                         ],
