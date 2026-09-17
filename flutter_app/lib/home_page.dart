@@ -371,6 +371,10 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
 
   @override
   Widget build(BuildContext context) {
+    // Home's column: 20 dp in from a phone's edges, centred at 840 dp on
+    // anything wider. Padding rather than a box, so the shelves below still
+    // scroll out to the screen's edges.
+    final gutter = GoYoLayout.sideGutterOf(context);
     if (isLoading) {
       // The page's own shape, recessed, rather than a spinner in an empty
       // screen: the traveller sees where things will land, and nothing jumps
@@ -379,8 +383,8 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
         color: GoYo.ground,
         child: SafeArea(
           child: Padding(
-            padding: const EdgeInsets.fromLTRB(
-                GoYoSpace.xl, GoYoSpace.lg, GoYoSpace.xl, 0),
+            padding: EdgeInsets.fromLTRB(
+                gutter, GoYoSpace.lg, gutter, 0),
             child: Semantics(
               label: 'Loading',
               child: const Column(
@@ -422,7 +426,7 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
         child: SafeArea(
           child: Center(
             child: Padding(
-              padding: const EdgeInsets.symmetric(horizontal: GoYoSpace.xl),
+              padding: EdgeInsets.symmetric(horizontal: gutter),
               child: SoftNotice.error(
                 icon: Icons.wifi_off_rounded,
                 title: "We couldn't reach GoYo",
@@ -467,7 +471,7 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
                 const SizedBox(height: GoYoSpace.xl),
                 if (heroImage.isNotEmpty) ...[
                   Padding(
-                    padding: const EdgeInsets.symmetric(horizontal: GoYoSpace.xl),
+                    padding: EdgeInsets.symmetric(horizontal: gutter),
                     child: _HeroBanner(
                       title: heroTitle,
                       subtitle: heroSubtitle,
@@ -512,7 +516,7 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
                 ),
                 const SizedBox(height: GoYoSpace.md),
                 Padding(
-                  padding: const EdgeInsets.symmetric(horizontal: GoYoSpace.xl),
+                  padding: EdgeInsets.symmetric(horizontal: gutter),
                   child: _upcomingTrip != null
                       ? _UpcomingTripCard(
                           record: _upcomingTrip!,
@@ -551,14 +555,16 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
   /// The top of Home, on its soft map: the wordmark with the bell, the
   /// strapline, and search with a locate button.
   Widget _buildTop(BuildContext context) {
+    // The map stays full-bleed; the words and search sit in Home's column.
+    final gutter = GoYoLayout.sideGutterOf(context);
     return Stack(
       children: [
         const Positioned.fill(child: HomeMapBackdrop()),
         Padding(
           padding: EdgeInsets.fromLTRB(
-            GoYoSpace.xl,
+            gutter,
             MediaQuery.paddingOf(context).top + GoYoSpace.lg,
-            GoYoSpace.xl,
+            gutter,
             GoYoSpace.lg,
           ),
           child: Column(
@@ -1072,7 +1078,8 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
   Widget _sectionHeader(String title,
       {IconData? icon, VoidCallback? onSeeAll}) {
     return Padding(
-      padding: const EdgeInsets.symmetric(horizontal: GoYoSpace.xl),
+      padding:
+          EdgeInsets.symmetric(horizontal: GoYoLayout.sideGutterOf(context)),
       child: SoftSectionHeader(
         title: title,
         icon: icon,
@@ -1142,7 +1149,9 @@ class _HeroBanner extends StatelessWidget {
             PlaceImage(
               path: imageUrl,
               size: ImageVariant.medium,
-              height: 180,
+              height: heroBannerHeight(
+                  GoYoLayout.contentWidth(MediaQuery.sizeOf(context).width) -
+                      GoYoSpace.xl * 2),
               width: double.infinity,
             ),
             Positioned.fill(
@@ -1234,8 +1243,10 @@ class _CategoryChips extends StatelessWidget {
       child: ListView.separated(
         scrollDirection: Axis.horizontal,
         clipBehavior: Clip.none,
-        padding: const EdgeInsets.symmetric(
-            horizontal: GoYoSpace.xl, vertical: GoYoSpace.lg),
+        // Scrolls out to the screen's edges; starts in line with the column.
+        padding: EdgeInsets.symmetric(
+            horizontal: GoYoLayout.sideGutterOf(context),
+            vertical: GoYoSpace.lg),
         itemCount: categories.length,
         separatorBuilder: (_, _) => const SizedBox(width: GoYoSpace.md),
         itemBuilder: (context, index) {
@@ -1324,9 +1335,10 @@ class _HighlightsCarousel extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     if (highlights.isEmpty) {
-      return const Padding(
-        padding: EdgeInsets.symmetric(horizontal: GoYoSpace.xl),
-        child: SoftNotice.info(
+      return Padding(
+        padding:
+            EdgeInsets.symmetric(horizontal: GoYoLayout.sideGutterOf(context)),
+        child: const SoftNotice.info(
           icon: Icons.auto_awesome_rounded,
           message: 'No highlights right now. Check back soon!',
         ),
@@ -1335,7 +1347,8 @@ class _HighlightsCarousel extends StatelessWidget {
 
     // Landscape cards, as in the reference: the centre card's height follows
     // its width rather than a fixed number that turned them near-square.
-    final height = (MediaQuery.sizeOf(context).width * _viewport / 1.45)
+    final width = MediaQuery.sizeOf(context).width;
+    final height = (GoYoLayout.contentWidth(width) * _viewport / 1.45)
         .clamp(170.0, 320.0);
     final many = highlights.length > 1;
     return SizedBox(
@@ -1350,7 +1363,9 @@ class _HighlightsCarousel extends StatelessWidget {
           // at either side.
           enlargeCenterPage: true,
           enlargeFactor: 0.22,
-          viewportFraction: _viewport,
+          // Wider than a phone, the centre card keeps its share of the column
+          // and more neighbours show at the sides.
+          viewportFraction: _viewport * GoYoLayout.columnShare(width),
           // The PageView clips hard by default, which cut each slide's
           // shadow off at its edge.
           clipBehavior: Clip.none,
@@ -1695,8 +1710,8 @@ class _DestinationsRow extends StatelessWidget {
   Widget build(BuildContext context) {
     if (destinations.isEmpty) {
       return Padding(
-        padding: const EdgeInsets.fromLTRB(
-            GoYoSpace.xl, GoYoSpace.md, GoYoSpace.xl, 0),
+        padding: EdgeInsets.fromLTRB(GoYoLayout.sideGutterOf(context),
+            GoYoSpace.md, GoYoLayout.sideGutterOf(context), 0),
         child: Text(
           'No destinations available yet.',
           style: GoYoType.subtle,
@@ -1704,9 +1719,10 @@ class _DestinationsRow extends StatelessWidget {
       );
     }
 
-    // Sized to the screen: about two and a half cards on a phone, more on a
-    // wider screen (see destinationCardWidth).
-    final width = destinationCardWidth(MediaQuery.sizeOf(context).width);
+    // Sized to Home's column: about two and a half cards on a phone, more on
+    // a wider screen (see destinationCardWidth).
+    final width = destinationCardWidth(
+        GoYoLayout.contentWidth(MediaQuery.sizeOf(context).width));
     final height = width * 1.08;
     return SizedBox(
       // The cards plus room for their shadows above and below.
@@ -1714,8 +1730,10 @@ class _DestinationsRow extends StatelessWidget {
       child: ListView.separated(
         scrollDirection: Axis.horizontal,
         clipBehavior: Clip.none,
-        padding: const EdgeInsets.symmetric(
-            horizontal: GoYoSpace.xl, vertical: GoYoSpace.lg),
+        // Scrolls out to the screen's edges; starts in line with the column.
+        padding: EdgeInsets.symmetric(
+            horizontal: GoYoLayout.sideGutterOf(context),
+            vertical: GoYoSpace.lg),
         itemCount: destinations.length,
         separatorBuilder: (_, _) => const SizedBox(width: GoYoSpace.md),
         itemBuilder: (context, index) {
@@ -1958,3 +1976,9 @@ double destinationCardWidth(double screenWidth) {
   final gaps = visible.floor() * GoYoSpace.md;
   return ((available - gaps) / visible).clamp(120.0, 200.0);
 }
+
+/// How tall the hero photo is in a column [columnWidth] wide (inside its
+/// gutters). A fixed 180 turned it into a strip of sky on a tablet; it now
+/// grows with the column, and every phone up to 480 dp still gets 180.
+double heroBannerHeight(double columnWidth) =>
+    (columnWidth / 2.5).clamp(180.0, 320.0);

@@ -23,6 +23,7 @@ import 'services/app_icon_service.dart';
 import 'services/auth_service.dart';
 import 'services/mesh_report_queue.dart';
 import 'services/offline_visit_queue.dart';
+import 'services/orientation_rule.dart';
 import 'services/proximity_alert_service.dart';
 import 'services/settings_service.dart';
 import 'services/passkey_store.dart';
@@ -37,26 +38,18 @@ void main() async {
   runZonedGuarded(() async {
     WidgetsFlutterBinding.ensureInitialized();
 
+    // Portrait on a phone, free to rotate on a tablet, decided again if a
+    // foldable folds (see OrientationRule).
+    final orientationRule = OrientationRule();
+    await orientationRule.apply();
+    WidgetsBinding.instance.addObserver(orientationRule);
+
     // Inter ships inside the app (see google_fonts/ in pubspec assets), so
     // never reach for fonts.gstatic.com. Runtime fetching was the app's only
     // remaining source of errors in production — "Failed to load font with
     // url" — and it made first paint depend on the network. With this false,
     // a weight we forgot to bundle falls back visibly instead of silently
     // downloading.
-    // Portrait only.
-    //
-    // Nothing declared an orientation, in the manifest or here, so the app
-    // rotated freely into a layout nobody designed: in landscape the Connect
-    // card had its name clipped at the top, the five action buttons sitting on
-    // top of the photograph, and the "1 nearby" pill over a truncated location
-    // chip. Every screen, every store screenshot and the whole spot sheet are
-    // built for a tall window. Locking is the honest fix until there is a
-    // landscape design to ship.
-    await SystemChrome.setPreferredOrientations(const [
-      DeviceOrientation.portraitUp,
-      DeviceOrientation.portraitDown,
-    ]);
-
     GoogleFonts.config.allowRuntimeFetching = false;
     LicenseRegistry.addLicense(() async* {
       // The OFL requires the licence to travel with the fonts.
@@ -355,19 +348,28 @@ class _MainScreenState extends State<MainScreen> {
           offline: ConnectivityStatus.instance.offline,
           child: _buildBody(),
         ),
-        bottomNavigationBar: _LiquidGlassNavBar(
-          items: _navItems,
-          selectedIndex: _selectedIndex,
-          profileImageUrl: _profileImageUrl,
-          onSelect: (i) {
-            _refreshProfilePhoto();
-            setState(() {
-              _showSavedSpots = false;
-              _showItinerary = false;
-              _selectedIndex = i;
-            });
-            if (i == _connectTab) _challengeForConnect();
-          },
+        // Capped and centred: on a tablet the four slots spread across the
+        // whole screen. The bar itself is unchanged, and no phone is this wide.
+        bottomNavigationBar: Center(
+          heightFactor: 1,
+          child: ConstrainedBox(
+            constraints:
+                const BoxConstraints(maxWidth: GoYoLayout.navBarMaxWidth),
+            child: _LiquidGlassNavBar(
+              items: _navItems,
+              selectedIndex: _selectedIndex,
+              profileImageUrl: _profileImageUrl,
+              onSelect: (i) {
+                _refreshProfilePhoto();
+                setState(() {
+                  _showSavedSpots = false;
+                  _showItinerary = false;
+                  _selectedIndex = i;
+                });
+                if (i == _connectTab) _challengeForConnect();
+              },
+            ),
+          ),
         ),
       ),
     );

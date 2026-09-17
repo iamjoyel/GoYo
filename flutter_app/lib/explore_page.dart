@@ -118,6 +118,17 @@ bool matchesTokenPrefixSearch(PlaceModel place, String query) {
   return queryTokens.every((qt) => placeTokens.any((pt) => pt.startsWith(qt)));
 }
 
+/// [items] split into rows of [columns], the last row holding the remainder.
+/// Fewer than one column is treated as one.
+List<List<T>> spotRows<T>(List<T> items, int columns) {
+  final perRow = columns < 1 ? 1 : columns;
+  return [
+    for (var start = 0; start < items.length; start += perRow)
+      items.sublist(
+          start, start + perRow > items.length ? items.length : start + perRow),
+  ];
+}
+
 class ExplorePage extends StatefulWidget {
   const ExplorePage({super.key});
 
@@ -1595,7 +1606,16 @@ class _ExplorePageState extends State<ExplorePage>
                   Padding(
                     padding: const EdgeInsets.fromLTRB(
                         GoYoSpace.xl, _overlayTop, GoYoSpace.xl, 0),
-                    child: _buildSearchBar(),
+                    // Capped on a tablet, where the field ran ~1000 dp from
+                    // its icon to its end. The chips keep the full width.
+                    child: Align(
+                      alignment: AlignmentDirectional.centerStart,
+                      child: ConstrainedBox(
+                        constraints: const BoxConstraints(
+                            maxWidth: GoYoLayout.searchMaxWidth),
+                        child: _buildSearchBar(),
+                      ),
+                    ),
                   ),
                   // The chip row carries its own shadow room above and below.
                   const SizedBox(height: GoYoSpace.xs),
@@ -1674,6 +1694,9 @@ class _ExplorePageState extends State<ExplorePage>
                         }
                         return cmp;
                       }));
+                // Side by side on a tablet, never narrower than a phone's card.
+                final columns = GoYoLayout.spotColumns(
+                    MediaQuery.sizeOf(context).width - GoYoSpace.xl * 2);
 
                 // The list is a second page of soft cards, so the sheet is
                 // made of the ground rather than of a floating panel.
@@ -1690,7 +1713,8 @@ class _ExplorePageState extends State<ExplorePage>
                       physics: const AlwaysScrollableScrollPhysics(),
                       // Bottom inset clears the floating nav bar so the last
                       // places aren't hidden behind it when fully expanded.
-                      padding: const EdgeInsets.fromLTRB(20, 0, 20, 110),
+                      padding: const EdgeInsets.fromLTRB(
+                          GoYoSpace.xl, 0, GoYoSpace.xl, 110),
                       children: [
                         GestureDetector(
                           onTap: () {
@@ -1771,19 +1795,48 @@ class _ExplorePageState extends State<ExplorePage>
                             ),
                           )
                         else ...[
-                          ...displayPlaces
-                              .take(_listVisible)
-                              .map((place) => _buildPlaceCard(place)),
+                          if (columns == 1)
+                            ...displayPlaces
+                                .take(_listVisible)
+                                .map((place) => _buildPlaceCard(place))
+                          else
+                            for (final row in spotRows(
+                                displayPlaces.take(_listVisible).toList(),
+                                columns))
+                              Row(
+                                crossAxisAlignment: CrossAxisAlignment.start,
+                                children: [
+                                  for (var i = 0; i < columns; i++) ...[
+                                    if (i > 0)
+                                      const SizedBox(width: GoYoSpace.lg),
+                                    // A short last row keeps its empty cells,
+                                    // so its cards match the rows above.
+                                    Expanded(
+                                      child: i < row.length
+                                          ? _buildPlaceCard(row[i])
+                                          : const SizedBox.shrink(),
+                                    ),
+                                  ],
+                                ],
+                              ),
                           if (displayPlaces.length > _listVisible)
                             Padding(
                               padding: const EdgeInsets.only(top: GoYoSpace.xs),
-                              child: SoftButton.secondary(
-                                label: 'Show more '
-                                    '(${displayPlaces.length - _listVisible} left)',
-                                compact: true,
-                                expand: true,
-                                onPressed: () => setState(
-                                    () => _listVisible += _listPageSize),
+                              // Centred and capped under a tablet's grid, as
+                              // the search field is; a phone never meets it.
+                              child: Center(
+                                child: ConstrainedBox(
+                                  constraints: const BoxConstraints(
+                                      maxWidth: GoYoLayout.searchMaxWidth),
+                                  child: SoftButton.secondary(
+                                    label: 'Show more '
+                                        '(${displayPlaces.length - _listVisible} left)',
+                                    compact: true,
+                                    expand: true,
+                                    onPressed: () => setState(
+                                        () => _listVisible += _listPageSize),
+                                  ),
+                                ),
                               ),
                             ),
                         ],

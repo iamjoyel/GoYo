@@ -194,6 +194,24 @@ void main() {
     });
   });
 
+  group('heroBannerHeight', () {
+    test('every phone keeps the 180 dp hero', () {
+      expect(heroBannerHeight(320), 180); // 360 dp phone
+      expect(heroBannerHeight(371), 180); // 411 dp phone
+      expect(heroBannerHeight(440), 180); // 480 dp, the widest phone
+    });
+
+    test('a wider column grows the photo instead of a strip of sky', () {
+      expect(heroBannerHeight(560), 224); // 600 dp
+      expect(heroBannerHeight(760), 304); // 800 dp
+    });
+
+    test('Home\'s capped column tops out at 320', () {
+      expect(heroBannerHeight(800), 320);
+      expect(heroBannerHeight(1667), 320);
+    });
+  });
+
   group('topDestinationsTitle', () {
     const spot = {'id': 1, 'title': 'Edinburgh Castle'};
 
