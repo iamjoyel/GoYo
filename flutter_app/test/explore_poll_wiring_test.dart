@@ -10,11 +10,24 @@ void main() {
   String source(String path) =>
       File(path).readAsStringSync().replaceAll('\r\n', '\n');
 
+  /// The whole argument list of `ExplorePage(...)`, to the paren that closes
+  /// it. Slicing to the first `'),'` instead would stop inside any comment or
+  /// nested call that happened to contain one -- including the comment that
+  /// now sits above `active:`, which is safe only while it ends in `).`.
+  String exploreArgs(String s) {
+    const call = 'ExplorePage(';
+    final open = s.indexOf(call);
+    expect(open, isNonNegative, reason: 'ExplorePage not built in main.dart');
+    var depth = 0;
+    for (var i = open + call.length - 1; i < s.length; i++) {
+      if (s[i] == '(') depth++;
+      if (s[i] == ')' && --depth == 0) return s.substring(open, i + 1);
+    }
+    fail('ExplorePage( is never closed in main.dart');
+  }
+
   test('Explore is told when it is on screen', () {
-    final s = source('lib/main.dart');
-    final explore = s.indexOf('ExplorePage(');
-    expect(explore, isNonNegative, reason: 'ExplorePage not built in main.dart');
-    final args = s.substring(explore, s.indexOf('),', explore));
+    final args = exploreArgs(source('lib/main.dart'));
 
     expect(
       args,
