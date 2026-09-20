@@ -167,6 +167,44 @@ class TripHeaderBar extends StatelessWidget {
   }
 }
 
+/// The trip summary's notice that something the traveller named did not fit.
+///
+/// The chip here counted `spots_unscheduled` -- every place the planner
+/// considered and passed over, a couple of dozen on a normal trip -- in
+/// `Icons.error_outline_rounded`, and could not be opened (QA A-04).
+/// [_missedMustSeeLines]'s own comment says why that number is not for
+/// reading: it is the planner working. What a traveller can act on is the
+/// places they asked for by name, which the trip notes already list with the
+/// planner's reason for each. This counts those, and opens that.
+class MissedMustSeesChip extends StatelessWidget {
+  const MissedMustSeesChip({
+    super.key,
+    required this.count,
+    required this.onTap,
+  });
+
+  /// Must-sees the plan could not fit. Nothing renders at zero.
+  final int count;
+
+  final VoidCallback onTap;
+
+  @override
+  Widget build(BuildContext context) {
+    if (count <= 0) return const SizedBox.shrink();
+    final label = "${countLabel(count, 'must-see')} didn't fit";
+    return SoftPressable(
+      onTap: onTap,
+      semanticLabel: label,
+      builder: (context, s) => SoftPill(
+        label: label,
+        // The icon and tint of the note it opens, not an error's.
+        icon: Icons.event_busy_rounded,
+        tone: SoftTone.brass,
+      ),
+    );
+  }
+}
+
 class _SavedPageState extends State<SavedPage> {
   /// Anchors the clear-all confirmation to the button that raises it.
   final GlobalKey _clearAllKey = GlobalKey();
@@ -2569,6 +2607,10 @@ class _SavedPageState extends State<SavedPage> {
   /// of the control rather than the middle of the screen.
   final GlobalKey _notesAnchorKey = GlobalKey();
 
+  /// The same, for the summary's missed-must-sees chip, which opens the same
+  /// notes from further down the card.
+  final GlobalKey _missedChipKey = GlobalKey();
+
   List<TripNote> _tripNotes() {
     final plan = _builtPlan;
     if (plan == null) return const [];
@@ -2610,16 +2652,14 @@ class _SavedPageState extends State<SavedPage> {
     final cost = summary['estimated_cost'] as Map<String, dynamic>?;
     final travelMins = summary['total_travel_minutes'] as int? ?? 0;
     // v2's summary carries only num_days, spots_scheduled, distance and
-    // travel time -- no visiting total, meal count or left-out count -- so
-    // every v2 trip read "0 mins visiting" and lost the other two chips.
-    // The plan itself already knows all three, so count them from it and
-    // keep the summary's own figure when a v1 trip supplies one.
+    // travel time -- no visiting total or meal count -- so every v2 trip read
+    // "0 mins visiting" and lost the other chip. The plan itself knows both,
+    // so count them from it and keep the summary's own figure when a v1 trip
+    // supplies one.
     final visitMins =
         summary['total_visit_minutes'] as int? ?? _builtPlan?.visitMinutes ?? 0;
     final mealCount =
         summary['meals_included'] as int? ?? _builtPlan?.mealCount ?? 0;
-    final leftOut =
-        summary['spots_unscheduled'] as int? ?? _builtPlan?.unscheduled.length ?? 0;
 
     return Padding(
       padding: EdgeInsets.fromLTRB(_gutter, 0, _gutter, 10),
@@ -2661,9 +2701,15 @@ class _SavedPageState extends State<SavedPage> {
                 if (mealCount > 0)
                   _summaryStatChip(
                       Icons.restaurant_rounded, countLabel(mealCount, 'meal')),
-                if (leftOut > 0)
-                  _summaryStatChip(
-                      Icons.error_outline_rounded, '$leftOut left out'),
+                MissedMustSeesChip(
+                  key: _missedChipKey,
+                  count: _missedMustSeeLines().length,
+                  onTap: () => TripNotesPopover.show(
+                    context: context,
+                    notes: _tripNotes(),
+                    anchorKey: _missedChipKey,
+                  ),
+                ),
               ],
             ),
             if (cost != null) ...[
