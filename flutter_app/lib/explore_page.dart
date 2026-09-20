@@ -118,6 +118,36 @@ bool matchesTokenPrefixSearch(PlaceModel place, String query) {
   return queryTokens.every((qt) => placeTokens.any((pt) => pt.startsWith(qt)));
 }
 
+/// A spot card's photo. The card is this plus its title strip.
+const double kSpotCardPhotoHeight = 190;
+
+/// The places sheet's grabber and "Top Places to Visit" row, at normal text.
+const double kSheetHeaderHeight = 71;
+
+/// How much of a screen [screenHeight] tall the places sheet takes at rest.
+///
+/// It used to be a flat 0.4. On a 411 x 914 dp phone that leaves the first
+/// card clear of the floating nav bar by 16 dp; on a 360 x 640 one the same
+/// fraction is 110 dp less room, and the card's name sat behind the bar with
+/// only its category chip showing (QA A-12). What the card needs is the room
+/// the header, the card and the bar actually take, which does not shrink with
+/// the screen -- on a tall phone that still comes to 0.4.
+///
+/// [barClearance] is the room the floating bar keeps at the bottom, and
+/// [textScaleFactor] grows the header estimate with the traveller's text size.
+double placesSheetRestSize({
+  required double screenHeight,
+  required double barClearance,
+  double textScaleFactor = 1.0,
+}) {
+  if (screenHeight <= 0) return 0.4;
+  final needed = barClearance +
+      kSheetHeaderHeight * textScaleFactor +
+      kSpotCardPhotoHeight +
+      GoYoSpace.lg;
+  return (needed / screenHeight).clamp(0.4, 0.62);
+}
+
 /// [items] split into rows of [columns], the last row holding the remainder.
 /// Fewer than one column is treated as one.
 List<List<T>> spotRows<T>(List<T> items, int columns) {
@@ -1680,13 +1710,13 @@ class _ExplorePageState extends State<ExplorePage>
             },
             child: DraggableScrollableSheet(
               controller: _sheetController,
-              initialChildSize: 0.4,
+              initialChildSize: _sheetRestSize,
               // Peek height keeps the drag handle + title above the floating
               // nav bar so the sheet can always be grabbed and pulled back up.
               minChildSize: 0.2,
               maxChildSize: 1.0,
               snap: true,
-              snapSizes: const [0.4],
+              snapSizes: [_sheetRestSize],
               builder:
                   (BuildContext context, ScrollController scrollController) {
                 // In nearby mode the server already filtered to the radius and
@@ -1726,9 +1756,9 @@ class _ExplorePageState extends State<ExplorePage>
                         GestureDetector(
                           onTap: () {
                             if (_sheetController.isAttached &&
-                                _sheetController.size < 0.4) {
+                                _sheetController.size < _sheetRestSize) {
                               _sheetController.animateTo(
-                                0.4,
+                                _sheetRestSize,
                                 duration: GoYoMotion.settle,
                                 curve: Curves.easeOut,
                               );
@@ -2012,6 +2042,14 @@ class _ExplorePageState extends State<ExplorePage>
     );
   }
 
+  /// Where the sheet rests: far enough up that the first card clears the
+  /// floating nav bar, which on a tall phone is the old 0.4 (QA A-12).
+  double get _sheetRestSize => placesSheetRestSize(
+        screenHeight: MediaQuery.sizeOf(context).height,
+        barClearance: MediaQuery.paddingOf(context).bottom,
+        textScaleFactor: MediaQuery.textScalerOf(context).scale(14) / 14,
+      );
+
   static const double _overlayTop = 10;
   static const double _searchBarHeight = 54;
 
@@ -2229,11 +2267,11 @@ class _ExplorePageState extends State<ExplorePage>
                   ? PlaceImage(
                       path: place.imageUrl,
                       size: ImageVariant.medium,
-                      height: 190,
+                      height: kSpotCardPhotoHeight,
                       width: double.infinity,
                     )
                   : Container(
-                      height: 190,
+                      height: kSpotCardPhotoHeight,
                       width: double.infinity,
                       color: GoYo.surfaceInset,
                       child: Icon( // ignore: soft-depth -- placeholder art in a 190px photo slot
