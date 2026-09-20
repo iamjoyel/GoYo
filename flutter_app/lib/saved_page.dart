@@ -47,6 +47,125 @@ class SavedPage extends StatefulWidget {
   State<SavedPage> createState() => _SavedPageState();
 }
 
+/// The itinerary's "Your trip" heading and its actions.
+///
+/// A `Row` of [Expanded] title plus fixed-width buttons made the title the only
+/// thing that could give: on a 360 dp phone it read "Your…" while every button
+/// kept its label (QA A-11). A `Wrap` puts the actions on their own line when
+/// they do not fit beside the title instead, which holds at any text size.
+class TripHeaderBar extends StatelessWidget {
+  const TripHeaderBar({
+    super.key,
+    required this.hasNotes,
+    required this.saved,
+    required this.onNotes,
+    required this.onSave,
+    required this.onEdit,
+    required this.onFullMap,
+    this.notesAnchorKey,
+  });
+
+  /// Whether the plan has anything to report (repairs, must-sees left out).
+  final bool hasNotes;
+
+  /// Whether this trip is already saved on the device.
+  final bool saved;
+
+  final VoidCallback onNotes;
+  final VoidCallback onSave;
+  final VoidCallback onEdit;
+  final VoidCallback onFullMap;
+
+  /// Anchors the notes popover to its button.
+  final Key? notesAnchorKey;
+
+  @override
+  Widget build(BuildContext context) {
+    return Wrap(
+      alignment: WrapAlignment.spaceBetween,
+      crossAxisAlignment: WrapCrossAlignment.center,
+      spacing: 8,
+      runSpacing: 8,
+      children: [
+        Row(
+          mainAxisSize: MainAxisSize.min,
+          children: [
+            Container(
+              width: 4,
+              height: 18,
+              decoration: BoxDecoration(
+                color: GoYo.verdigris,
+                borderRadius: BorderRadius.circular(2),
+              ),
+            ),
+            const SizedBox(width: 10),
+            Text(
+              'Your trip',
+              style: GoYoType.heading,
+            ),
+          ],
+        ),
+        Row(
+          mainAxisSize: MainAxisSize.min,
+          children: [
+            if (hasNotes) ...[
+              // Icon-only: the row has three other actions. It says what it
+              // is to a screen reader like every other button here.
+              _action(Icons.info_outline_rounded, 'Trip notes', onNotes,
+                  showLabel: false, key: notesAnchorKey),
+              const SizedBox(width: 8),
+            ],
+            _action(
+              saved
+                  ? Icons.bookmark_added_rounded
+                  : Icons.bookmark_add_outlined,
+              saved ? 'Saved' : 'Save',
+              onSave,
+              highlighted: saved,
+            ),
+            const SizedBox(width: 8),
+            _action(Icons.edit_rounded, 'Edit', onEdit),
+            const SizedBox(width: 8),
+            _action(Icons.map_rounded, 'Full', onFullMap),
+          ],
+        ),
+      ],
+    );
+  }
+
+  Widget _action(IconData icon, String label, VoidCallback onTap,
+      {bool highlighted = false, bool showLabel = true, Key? key}) {
+    return SoftPressable(
+      key: key,
+      onTap: onTap,
+      selected: highlighted,
+      semanticLabel: label,
+      builder: (context, s) => SoftSurface(
+        radius: GoYoRadius.chip,
+        pressed: s.pressed,
+        selected: highlighted,
+        lite: true,
+        ring: s.focused ? GoYo.accent : null,
+        padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 8),
+        child: Row(
+          mainAxisSize: MainAxisSize.min,
+          children: [
+            Icon(icon, size: GoYoIconSize.small, color: GoYo.accent),
+            if (showLabel) ...[
+              const SizedBox(width: 5),
+              Text(label,
+                  style: TextStyle(
+                      fontSize: 11.5,
+                      fontWeight: FontWeight.w700,
+                      color: GoYo.ink)),
+            ],
+          ],
+        ),
+      ),
+    );
+  }
+}
+
 class _SavedPageState extends State<SavedPage> {
   /// Anchors the clear-all confirmation to the button that raises it.
   final GlobalKey _clearAllKey = GlobalKey();
@@ -1072,40 +1191,6 @@ class _SavedPageState extends State<SavedPage> {
     );
   }
 
-  Widget _planAction(IconData icon, String label, VoidCallback onTap,
-      {bool highlighted = false, Key? key}) {
-    return SoftPressable(
-      key: key,
-      onTap: onTap,
-      selected: highlighted,
-      builder: (context, s) => SoftSurface(
-        radius: GoYoRadius.chip,
-        pressed: s.pressed,
-        selected: highlighted,
-        lite: true,
-        ring: s.focused ? GoYo.accent : null,
-        padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 8),
-        child: Row(
-          mainAxisSize: MainAxisSize.min,
-          children: [
-            Icon(icon, size: GoYoIconSize.small, color: GoYo.accent),
-            // An empty label makes this icon-only. A fourth action in this
-            // row left the title no room and "Your trip" ellipsised to
-            // "Your...", so Notes carries its meaning in the icon alone.
-            if (label.isNotEmpty) ...[
-              const SizedBox(width: 5),
-              Text(label,
-                  style: TextStyle(
-                      fontSize: 11.5,
-                      fontWeight: FontWeight.w700,
-                      color: GoYo.ink)),
-            ],
-          ],
-        ),
-      ),
-    );
-  }
-
   void _loadHistoryItinerary(Map<String, dynamic> rec,
       {bool fromLocal = false}) {
     final plan = ItineraryPlan.fromJson(
@@ -1840,69 +1925,35 @@ class _SavedPageState extends State<SavedPage> {
           if (_builtPlan != null) ...[
             Padding(
               padding: EdgeInsets.fromLTRB(_gutter, 16, _gutter, 10),
-              child: Row(
-                children: [
-                  Container(
-                    width: 4,
-                    height: 18,
-                    decoration: BoxDecoration(
-                      color: GoYo.verdigris,
-                      borderRadius: BorderRadius.circular(2),
-                    ),
-                  ),
-                  const SizedBox(width: 10),
-                  Expanded(
-                    child: Text(
-                      'Your trip',
-                      maxLines: 1,
-                      overflow: TextOverflow.ellipsis,
-                      style: GoYoType.heading,
-                    ),
-                  ),
-                  // Only when there is something to read. A plan with nothing
-                  // to report says nothing, which is the clean case and the
-                  // common one.
-                  if (_tripNotes().isNotEmpty) ...[
-                    _planAction(
-                      Icons.info_outline_rounded,
-                      '',
-                      () => TripNotesPopover.show(
-                        context: context,
-                        notes: _tripNotes(),
-                        anchorKey: _notesAnchorKey,
+              child: TripHeaderBar(
+                // Only when there is something to read. A plan with nothing
+                // to report says nothing, which is the clean case and the
+                // common one.
+                hasNotes: _tripNotes().isNotEmpty,
+                saved: _localSaveId != null,
+                notesAnchorKey: _notesAnchorKey,
+                onNotes: () => TripNotesPopover.show(
+                  context: context,
+                  notes: _tripNotes(),
+                  anchorKey: _notesAnchorKey,
+                ),
+                onSave: _saveCurrentLocally,
+                onEdit: () => _openWizard(edit: true),
+                // The map is the full-trip view now that the timeline itself
+                // handles visits, travel legs and completion.
+                onFullMap: () {
+                  Navigator.of(context).push(
+                    MaterialPageRoute(
+                      builder: (_) => ItineraryMapPage(
+                        plan: _builtPlan!,
+                        userEmail: _userEmail ?? '',
+                        completedPlaceIds:
+                            ProgressSync.instance.completedPlaceIds,
+                        completedDays: _completedDays,
                       ),
-                      key: _notesAnchorKey,
                     ),
-                    const SizedBox(width: 8),
-                  ],
-                  _planAction(
-                    _localSaveId != null
-                        ? Icons.bookmark_added_rounded
-                        : Icons.bookmark_add_outlined,
-                    _localSaveId != null ? 'Saved' : 'Save',
-                    _saveCurrentLocally,
-                    highlighted: _localSaveId != null,
-                  ),
-                  const SizedBox(width: 8),
-                  _planAction(
-                      Icons.edit_rounded, 'Edit', () => _openWizard(edit: true)),
-                  const SizedBox(width: 8),
-                  // The map is the full-trip view now that the timeline
-                  // itself handles visits, travel legs and completion.
-                  _planAction(Icons.map_rounded, 'Full', () {
-                    Navigator.of(context).push(
-                      MaterialPageRoute(
-                        builder: (_) => ItineraryMapPage(
-                          plan: _builtPlan!,
-                          userEmail: _userEmail ?? '',
-                          completedPlaceIds:
-                              ProgressSync.instance.completedPlaceIds,
-                          completedDays: _completedDays,
-                        ),
-                      ),
-                    );
-                  }),
-                ],
+                  );
+                },
               ),
             ),
             if (_builtPlan!.warning != null)
