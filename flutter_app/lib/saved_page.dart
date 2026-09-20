@@ -2660,6 +2660,10 @@ class _SavedPageState extends State<SavedPage> {
         summary['total_visit_minutes'] as int? ?? _builtPlan?.visitMinutes ?? 0;
     final mealCount =
         summary['meals_included'] as int? ?? _builtPlan?.mealCount ?? 0;
+    // Worked out once: it walks the plan's unscheduled list. Zero is the
+    // common case and adds no chip -- an empty one would still take the Wrap's
+    // 8 dp of spacing, and a run's worth of height if that tipped it over.
+    final missedMustSees = _missedMustSeeLines().length;
 
     return Padding(
       padding: EdgeInsets.fromLTRB(_gutter, 0, _gutter, 10),
@@ -2701,15 +2705,16 @@ class _SavedPageState extends State<SavedPage> {
                 if (mealCount > 0)
                   _summaryStatChip(
                       Icons.restaurant_rounded, countLabel(mealCount, 'meal')),
-                MissedMustSeesChip(
-                  key: _missedChipKey,
-                  count: _missedMustSeeLines().length,
-                  onTap: () => TripNotesPopover.show(
-                    context: context,
-                    notes: _tripNotes(),
-                    anchorKey: _missedChipKey,
+                if (missedMustSees > 0)
+                  MissedMustSeesChip(
+                    key: _missedChipKey,
+                    count: missedMustSees,
+                    onTap: () => TripNotesPopover.show(
+                      context: context,
+                      notes: _tripNotes(),
+                      anchorKey: _missedChipKey,
+                    ),
                   ),
-                ),
               ],
             ),
             if (cost != null) ...[
