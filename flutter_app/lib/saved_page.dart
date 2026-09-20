@@ -3636,15 +3636,6 @@ DayLegLayout layoutDayLegs(List<ItineraryLeg> legs) {
   );
 }
 
-/// A visit length short enough to sit on a timeline card: "2h 15m", "45m".
-///
-/// The card packs an arrival chip, the duration and a buffer chip onto one
-/// row, and the long form did not fit -- "2 hrs 15 mins" reached the device as
-/// "2 hrs 15 mi...". A truncated duration is worse than a terse one, because
-/// the reader cannot tell whether the missing characters mattered.
-///
-/// The long form is still used where there is room for it, in the trip
-/// summary chips.
 /// Minutes from the day's first arrival to its last departure -- what a clock
 /// on the wall would show.
 ///
@@ -3682,6 +3673,15 @@ int? hhmmToMinutes(String? value) {
   return hours * 60 + minutes;
 }
 
+/// A visit length short enough to sit on a timeline card: "2h 15m", "45m".
+///
+/// The card packs an arrival chip, the duration and a buffer chip onto one
+/// row, and the long form did not fit -- "2 hrs 15 mins" reached the device as
+/// "2 hrs 15 mi...". A truncated duration is worse than a terse one, because
+/// the reader cannot tell whether the missing characters mattered.
+///
+/// The long form is still used where there is room for it, in the trip
+/// summary chips.
 String compactDuration(int? minutes) {
   // An unknown length is unknown. Printing a plausible one puts a number on
   // the card that nobody calculated.

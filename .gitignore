@@ -2,6 +2,9 @@
 # HMAC signing key for the sealed GoYo-coins ledger. Never commit this —
 # losing or leaking it invalidates every coin signature. Back it up securely.
 backend/coin_secret.key
+# pytest run from the repo root writes these here instead of in backend/
+/coin_secret.key
+/uploads/
 
 # Environment files with real secrets (DB URL, JWT secret, OAuth IDs).
 # .env.example (committed) documents the keys; real values stay local.
