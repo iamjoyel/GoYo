@@ -14,6 +14,7 @@ import 'services/app_sync.dart';
 import 'services/proximity_alert_service.dart';
 import 'services/guest_store.dart';
 import 'services/local_itinerary_store.dart';
+import 'services/plurals.dart';
 import 'itinerary_wizard.dart';
 import 'itinerary_map_page.dart';
 import 'explore_page.dart' show matchesTokenPrefixSearch;
@@ -161,6 +162,44 @@ class TripHeaderBar extends StatelessWidget {
             ],
           ],
         ),
+      ),
+    );
+  }
+}
+
+/// The trip summary's notice that something the traveller named did not fit.
+///
+/// The chip here counted `spots_unscheduled` -- every place the planner
+/// considered and passed over, a couple of dozen on a normal trip -- in
+/// `Icons.error_outline_rounded`, and could not be opened (QA A-04).
+/// [_missedMustSeeLines]'s own comment says why that number is not for
+/// reading: it is the planner working. What a traveller can act on is the
+/// places they asked for by name, which the trip notes already list with the
+/// planner's reason for each. This counts those, and opens that.
+class MissedMustSeesChip extends StatelessWidget {
+  const MissedMustSeesChip({
+    super.key,
+    required this.count,
+    required this.onTap,
+  });
+
+  /// Must-sees the plan could not fit. Nothing renders at zero.
+  final int count;
+
+  final VoidCallback onTap;
+
+  @override
+  Widget build(BuildContext context) {
+    if (count <= 0) return const SizedBox.shrink();
+    final label = "${countLabel(count, 'must-see')} didn't fit";
+    return SoftPressable(
+      onTap: onTap,
+      semanticLabel: label,
+      builder: (context, s) => SoftPill(
+        label: label,
+        // The icon and tint of the note it opens, not an error's.
+        icon: Icons.event_busy_rounded,
+        tone: SoftTone.brass,
       ),
     );
   }
@@ -2568,6 +2607,10 @@ class _SavedPageState extends State<SavedPage> {
   /// of the control rather than the middle of the screen.
   final GlobalKey _notesAnchorKey = GlobalKey();
 
+  /// The same, for the summary's missed-must-sees chip, which opens the same
+  /// notes from further down the card.
+  final GlobalKey _missedChipKey = GlobalKey();
+
   List<TripNote> _tripNotes() {
     final plan = _builtPlan;
     if (plan == null) return const [];
@@ -2609,16 +2652,18 @@ class _SavedPageState extends State<SavedPage> {
     final cost = summary['estimated_cost'] as Map<String, dynamic>?;
     final travelMins = summary['total_travel_minutes'] as int? ?? 0;
     // v2's summary carries only num_days, spots_scheduled, distance and
-    // travel time -- no visiting total, meal count or left-out count -- so
-    // every v2 trip read "0 mins visiting" and lost the other two chips.
-    // The plan itself already knows all three, so count them from it and
-    // keep the summary's own figure when a v1 trip supplies one.
+    // travel time -- no visiting total or meal count -- so every v2 trip read
+    // "0 mins visiting" and lost the other chip. The plan itself knows both,
+    // so count them from it and keep the summary's own figure when a v1 trip
+    // supplies one.
     final visitMins =
         summary['total_visit_minutes'] as int? ?? _builtPlan?.visitMinutes ?? 0;
     final mealCount =
         summary['meals_included'] as int? ?? _builtPlan?.mealCount ?? 0;
-    final leftOut =
-        summary['spots_unscheduled'] as int? ?? _builtPlan?.unscheduled.length ?? 0;
+    // Worked out once: it walks the plan's unscheduled list. Zero is the
+    // common case and adds no chip -- an empty one would still take the Wrap's
+    // 8 dp of spacing, and a run's worth of height if that tipped it over.
+    final missedMustSees = _missedMustSeeLines().length;
 
     return Padding(
       padding: EdgeInsets.fromLTRB(_gutter, 0, _gutter, 10),
@@ -2660,9 +2705,16 @@ class _SavedPageState extends State<SavedPage> {
                 if (mealCount > 0)
                   _summaryStatChip(
                       Icons.restaurant_rounded, countLabel(mealCount, 'meal')),
-                if (leftOut > 0)
-                  _summaryStatChip(
-                      Icons.error_outline_rounded, '$leftOut left out'),
+                if (missedMustSees > 0)
+                  MissedMustSeesChip(
+                    key: _missedChipKey,
+                    count: missedMustSees,
+                    onTap: () => TripNotesPopover.show(
+                      context: context,
+                      notes: _tripNotes(),
+                      anchorKey: _missedChipKey,
+                    ),
+                  ),
               ],
             ),
             if (cost != null) ...[
@@ -3235,7 +3287,7 @@ class _SavedPageState extends State<SavedPage> {
                     style: GoYoType.title.copyWith(letterSpacing: -0.5),
                   ),
                   const Spacer(),
-                  SoftPill(label: '${_savedPlaces.length} saved spots'),
+                  SoftPill(label: countLabel(_savedPlaces.length, 'saved spot')),
                 ],
               ),
             ),
@@ -3589,20 +3641,6 @@ DayLegLayout layoutDayLegs(List<ItineraryLeg> legs) {
   );
 }
 
-/// A visit length short enough to sit on a timeline card: "2h 15m", "45m".
-///
-/// The card packs an arrival chip, the duration and a buffer chip onto one
-/// row, and the long form did not fit -- "2 hrs 15 mins" reached the device as
-/// "2 hrs 15 mi...". A truncated duration is worse than a terse one, because
-/// the reader cannot tell whether the missing characters mattered.
-///
-/// The long form is still used where there is room for it, in the trip
-/// summary chips.
-/// "1 meal", "2 meals" -- the summary chips read "1 meals" without this.
-/// Top-level and pure so the pluralisation is testable on its own.
-String countLabel(int count, String noun) =>
-    '$count $noun${count == 1 ? '' : 's'}';
-
 /// Minutes from the day's first arrival to its last departure -- what a clock
 /// on the wall would show.
 ///
@@ -3640,6 +3678,15 @@ int? hhmmToMinutes(String? value) {
   return hours * 60 + minutes;
 }
 
+/// A visit length short enough to sit on a timeline card: "2h 15m", "45m".
+///
+/// The card packs an arrival chip, the duration and a buffer chip onto one
+/// row, and the long form did not fit -- "2 hrs 15 mins" reached the device as
+/// "2 hrs 15 mi...". A truncated duration is worse than a terse one, because
+/// the reader cannot tell whether the missing characters mattered.
+///
+/// The long form is still used where there is room for it, in the trip
+/// summary chips.
 String compactDuration(int? minutes) {
   // An unknown length is unknown. Printing a plausible one puts a number on
   // the card that nobody calculated.

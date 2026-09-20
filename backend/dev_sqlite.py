@@ -37,6 +37,9 @@ for _r2 in ("GOYO_R2_ENDPOINT", "GOYO_R2_ACCESS_KEY_ID", "GOYO_R2_SECRET_ACCESS_
 os.environ["GOYO_RESEND_API_KEY"] = ""      # no real email leaves this machine
 os.environ["GOYO_SEED_SAMPLE"] = "0"
 os.environ["WEB_CONCURRENCY"] = "1"
+# Production serves no /docs (QA B-01); a machine you are developing against
+# is exactly where they are worth having.
+os.environ["GOYO_PUBLIC_DOCS"] = "1"
 # Dev-only secrets, so a local token is never valid against production and
 # vice versa. Deliberately not read from .env.
 os.environ["GOYO_JWT_SECRET"] = "dev-local-only-not-a-real-secret"

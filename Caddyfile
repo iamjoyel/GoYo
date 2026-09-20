@@ -3,6 +3,15 @@
 # api.goyonders.com pointing at this VM (Cloudflare "DNS only" / grey cloud so
 # the ACME HTTP challenge reaches Caddy).
 api.goyonders.com {
+	# A browser that has seen this header once refuses http for this host for a
+	# year, so a tap on an http:// link cannot be intercepted on the way to the
+	# redirect (QA B-02). The app itself never needed it -- it pins https and
+	# release builds ban cleartext -- but the admin dashboard is a browser.
+	#
+	# No `preload`: that submits the domain to a list baked into browsers, which
+	# is slow to undo and covers subdomains that are not Caddy's to promise.
+	header Strict-Transport-Security "max-age=31536000; includeSubDomains"
+
 	reverse_proxy backend:8000 {
 		# Deploying restarts the backend container, and every request that
 		# lands in that window used to come back 504 — measured: 49 in one

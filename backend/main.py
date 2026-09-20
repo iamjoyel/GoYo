@@ -1263,7 +1263,26 @@ class MetricsMiddleware(BaseHTTPMiddleware):
             pass
         return response
 
-app = FastAPI(title="GoYo App API")
+def public_docs_enabled(env=os.environ) -> bool:
+    """Whether this server publishes its interactive API docs (QA B-01).
+
+    /docs, /redoc and /openapi.json answered 200 to anyone in production: 124
+    routes and every schema, and nothing in the repo consumes them. Closed
+    unless asked for, so a forgotten variable fails safe -- a production server
+    that is misconfigured serves LESS, not more. dev_sqlite.py sets it, so
+    local development keeps the docs it works with.
+    """
+    return env.get("GOYO_PUBLIC_DOCS", "").strip().lower() in ("1", "true", "yes", "on")
+
+
+_PUBLIC_DOCS = public_docs_enabled()
+
+app = FastAPI(
+    title="GoYo App API",
+    docs_url="/docs" if _PUBLIC_DOCS else None,
+    redoc_url="/redoc" if _PUBLIC_DOCS else None,
+    openapi_url="/openapi.json" if _PUBLIC_DOCS else None,
+)
 
 # Innermost middleware (added first): CORS must wrap it so browsers can
 # read its 401/429 responses.
@@ -1274,7 +1293,12 @@ app.add_middleware(OwnershipGuardMiddleware)
 
 @app.get("/")
 def root():
-    return RedirectResponse(url="/docs")
+    # Only somewhere that exists: with the docs off this used to redirect to a
+    # 404. A name and a 200 is enough for an uptime check, and gives a browser
+    # that lands here no route list.
+    if _PUBLIC_DOCS:
+        return RedirectResponse(url="/docs")
+    return {"service": "GoYo App API"}
 
 if _USE_R2:
     # Media lives in Cloudflare R2. The DB stores a stable /uploads/<key>
