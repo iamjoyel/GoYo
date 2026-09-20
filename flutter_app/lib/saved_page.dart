@@ -105,16 +105,18 @@ class TripHeaderBar extends StatelessWidget {
             ),
           ],
         ),
-        Row(
-          mainAxisSize: MainAxisSize.min,
+        // A Wrap as well: at the largest text sizes four labelled buttons are
+        // wider than a 360 dp phone's line on their own.
+        Wrap(
+          spacing: 8,
+          runSpacing: 8,
+          crossAxisAlignment: WrapCrossAlignment.center,
           children: [
-            if (hasNotes) ...[
+            if (hasNotes)
               // Icon-only: the row has three other actions. It says what it
               // is to a screen reader like every other button here.
               _action(Icons.info_outline_rounded, 'Trip notes', onNotes,
                   showLabel: false, key: notesAnchorKey),
-              const SizedBox(width: 8),
-            ],
             _action(
               saved
                   ? Icons.bookmark_added_rounded
@@ -123,9 +125,7 @@ class TripHeaderBar extends StatelessWidget {
               onSave,
               highlighted: saved,
             ),
-            const SizedBox(width: 8),
             _action(Icons.edit_rounded, 'Edit', onEdit),
-            const SizedBox(width: 8),
             _action(Icons.map_rounded, 'Full', onFullMap),
           ],
         ),

@@ -21,7 +21,8 @@ void main() {
 
   test('a short phone opens further up, so the task row fits', () {
     expect(spotSheetInitialSize(640), 0.94);
-    expect(taskRowBottom(640, spotSheetInitialSize(640)), lessThan(640));
+    // Clear of the gesture inset too, not just of the screen's edge.
+    expect(taskRowBottom(640, spotSheetInitialSize(640)), lessThan(640 - 24));
   });
 
   test('the 0.72 it replaces left the task row off the screen', () {

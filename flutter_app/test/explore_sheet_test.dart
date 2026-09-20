@@ -9,7 +9,8 @@ import 'package:flutter_test/flutter_test.dart';
 /// bar with only its category chip showing.
 void main() {
   // The floating bar's own room, measured on both phones: 66 dp of bar, its
-  // 12 dp margin and the gesture inset.
+  // 12 dp margin and the gesture inset. kFloatingNavBarRoom is the first two;
+  // the sheet adds whatever the system reserves for gestures on top.
   const barClearance = 89.0;
 
   double rest(double height, {double textScaleFactor = 1.0}) =>
@@ -55,6 +56,17 @@ void main() {
   test('it never takes over the screen, or hides the map', () {
     expect(rest(400, textScaleFactor: 2.0), lessThanOrEqualTo(0.62));
     expect(rest(2000), greaterThanOrEqualTo(0.4));
+  });
+
+  test('the bar keeps its room even when the keyboard hides the padding', () {
+    // Scaffold zeroes the body's bottom padding while the keyboard is up. The
+    // sheet must not drop to 0.43 the moment the traveller taps search.
+    const gestureInset = 11.0;
+    final keyboardUp = placesSheetRestSize(
+      screenHeight: 640,
+      barClearance: gestureInset + kFloatingNavBarRoom,
+    );
+    expect(keyboardUp, closeTo(rest(640), 0.005));
   });
 
   test('an unmeasured screen keeps the old resting place', () {

@@ -296,6 +296,11 @@ void showPlaceSheet(
   bool photosLoaded = false;
   bool claiming = false;
 
+  // Worked out once, not per rebuild: DraggableScrollableSheet compares its
+  // snap sizes by identity and re-snaps whenever the list is a new one.
+  final openAt = spotSheetInitialSize(MediaQuery.sizeOf(context).height);
+  final snapSizes = [openAt];
+
   showModalBottomSheet(
     context: context,
     isScrollControlled: true,
@@ -324,14 +329,13 @@ void showPlaceSheet(
         // pulled closed. Handing the sheet's own controller to the scroll view
         // is what lets the two share the gesture: scroll while there is more
         // to see, drag the sheet once it is back at the top.
-        final openAt = spotSheetInitialSize(MediaQuery.sizeOf(ctx).height);
         return DraggableScrollableSheet(
           initialChildSize: openAt,
           minChildSize: 0.4,
           maxChildSize: 0.94,
           expand: false,
           snap: true,
-          snapSizes: [openAt],
+          snapSizes: snapSizes,
           // The handle lives inside the scroll view, so the whole sheet stays
           // draggable; SoftSheet only supplies the surface.
           builder: (ctx, sheetScrollController) => SoftSheet(
