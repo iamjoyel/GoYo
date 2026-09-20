@@ -138,6 +138,45 @@ void main() {
       expect(geo.calls.map(_deviceOnly), [true]);
     }, variant: android);
 
+    /// The same decline on a device that stops GoYo behind the prompt.
+    /// Android hands the answer to the activity (onActivityResult) before
+    /// resuming it, so the exception arrives while GoYo is still hidden.
+    Future<Position> Function(LocationSettings?) declinedWhileHidden(
+            WidgetTester tester) =>
+        (_) async {
+          for (final state in [
+            AppLifecycleState.inactive,
+            AppLifecycleState.hidden,
+          ]) {
+            tester.binding.handleAppLifecycleStateChanged(state);
+          }
+          throw const LocationServiceDisabledException();
+        };
+
+    testWidgets('the return from the prompt itself does not end the decline',
+        (tester) async {
+      geo.answers
+        ..add(declinedWhileHidden(tester))
+        ..add((_) async => _position)
+        ..add((_) async => _position);
+      await getLocation();
+
+      // GoYo comes back, because the prompt closed — not because anyone went
+      // to Settings. The decline has to survive this.
+      for (final state in [
+        AppLifecycleState.inactive,
+        AppLifecycleState.resumed,
+      ]) {
+        tester.binding.handleAppLifecycleStateChanged(state);
+      }
+      await tester.pump();
+      geo.calls.clear();
+      await getLocation();
+
+      expect(geo.calls.map(_deviceOnly), [true],
+          reason: 'the prompt would otherwise be back on the next tap');
+    }, variant: android);
+
     testWidgets('coming back from Settings ends the decline', (tester) async {
       geo.answers
         ..add(declined(tester))

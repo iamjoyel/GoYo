@@ -108,6 +108,22 @@ AppLifecycleListener? _forgetDeclineOnReturn;
 
 void _rememberDecline() {
   _accuracyPromptDeclined = true;
+  _armForgetOnReturn();
+}
+
+/// Arms the listener that forgets a decline — but not before GoYo is back in
+/// front. Android hands the prompt's answer to the activity before resuming
+/// it, so at this point GoYo may still be behind the prompt, and coming back
+/// from the prompt is not the trip to Settings the message asks for. Arming
+/// now would let that very return clear what was just remembered, and the
+/// next tap would put the same prompt up again.
+Future<void> _armForgetOnReturn() async {
+  if (_forgetDeclineOnReturn != null) return;
+  if (WidgetsBinding.instance.lifecycleState != AppLifecycleState.resumed) {
+    // Not back within the minute: arm anyway rather than remember for good.
+    await _untilResumed(_promptReturnLimit);
+  }
+  if (!_accuracyPromptDeclined) return;
   _forgetDeclineOnReturn ??= AppLifecycleListener(onShow: _forgetDecline);
 }
 

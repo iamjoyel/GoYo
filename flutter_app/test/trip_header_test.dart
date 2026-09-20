@@ -16,6 +16,7 @@ void main() {
     required double width,
     double textScale = 1.0,
     bool hasNotes = true,
+    List<String>? taps,
   }) async {
     await tester.pumpWidget(MaterialApp(
       theme: buildGoYoTheme(dark: false, systemBars: SystemUiOverlayStyle.dark),
@@ -29,10 +30,10 @@ void main() {
               child: TripHeaderBar(
                 hasNotes: hasNotes,
                 saved: false,
-                onNotes: () {},
-                onSave: () {},
-                onEdit: () {},
-                onFullMap: () {},
+                onNotes: () => taps?.add('notes'),
+                onSave: () => taps?.add('save'),
+                onEdit: () => taps?.add('edit'),
+                onFullMap: () => taps?.add('full'),
               ),
             ),
           ),
@@ -85,6 +86,20 @@ void main() {
     expect(titleWidth(tester), greaterThan(unscaled),
         reason: 'the heading scales up rather than being cut');
     expect(tester.takeException(), isNull);
+  });
+
+  /// The header was lifted out of _SavedPageState with its four callbacks
+  /// rewired by hand, and a swapped pair would look right in every other test.
+  testWidgets('each action reaches its own callback', (tester) async {
+    final taps = <String>[];
+    await pumpHeader(tester, width: 371, taps: taps);
+
+    for (final label in ['Trip notes', 'Save', 'Edit', 'Full']) {
+      await tester.tap(find.bySemanticsLabel(label));
+      await tester.pump();
+    }
+
+    expect(taps, ['notes', 'save', 'edit', 'full']);
   });
 
   testWidgets('every action says what it is, including the icon-only one',

@@ -276,7 +276,6 @@ double spotSheetInitialSize(double screenHeight) {
   return (needed / screenHeight).clamp(0.72, 0.94);
 }
 
-
 /// THE spot popup: the game-card place sheet used by the Explore map and
 /// the itinerary route map — image header, XP badge, save bookmark, rating,
 /// slide-to-complete (server-verified), photos, share and navigate.
