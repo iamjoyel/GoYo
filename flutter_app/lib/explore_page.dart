@@ -1,4 +1,3 @@
-import 'dart:async';
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_map/flutter_map.dart';
@@ -23,6 +22,7 @@ import 'services/json_body.dart';
 import 'services/location_access.dart';
 import 'services/plurals.dart';
 import 'services/tile_cache.dart';
+import 'services/foreground_poller.dart';
 import 'widgets/place_sheet.dart';
 import 'widgets/safe_map_camera.dart';
 import 'widgets/slide_to_complete.dart' show showStandCloserPopup;
@@ -166,7 +166,11 @@ List<List<T>> spotRows<T>(List<T> items, int columns) {
 }
 
 class ExplorePage extends StatefulWidget {
-  const ExplorePage({super.key});
+  /// Whether Explore is on screen. It lives in the tab stack and is never
+  /// disposed, so without this its refresh ran on every other tab (QA A-09).
+  final bool active;
+
+  const ExplorePage({super.key, this.active = true});
 
   @override
   State<ExplorePage> createState() => _ExplorePageState();
@@ -198,7 +202,21 @@ class _ExplorePageState extends State<ExplorePage>
   // Places this user has completed (visited in real life).
   final Set<int> _completedPlaceIds = {};
   int _userLevel = 0;
-  Timer? _refreshTimer;
+  /// Places change when an admin approves one, which is not a thing that
+  /// happens twice a minute.
+  ///
+  /// This was every 30 seconds, and _applyPlaces replaces the whole list --
+  /// so every marker was rebuilt and every pin image re-resolved, forever,
+  /// while Explore was open. Those pin bitmaps share `PaintingBinding`'s
+  /// ImageCache with the map tiles, so the churn evicted tiles as fast as they
+  /// arrived. Five minutes, plus the refresh on resume, keeps the map current
+  /// without competing with it.
+  ///
+  /// And only while Explore is on screen and the app is in front: it lives in
+  /// the tab stack and is never disposed, so the bare timer this replaced kept
+  /// refreshing a page nobody was looking at, and re-resolving every pin image
+  /// to do it, until the OS froze the process (QA A-09).
+  late final ForegroundPoller _refresh;
 
   // "Near a location" search mode — results come pre-filtered (10-mile
   // radius) and pre-sorted (rating desc, distance tiebreak) from the server.
@@ -340,7 +358,19 @@ class _ExplorePageState extends State<ExplorePage>
     _fetchCategories();
     _fetchPlaces();
     _loadUserData();
-    _startAutoRefresh();
+    _refresh = ForegroundPoller(
+      period: const Duration(minutes: 5),
+      onTick: () {
+        if (!mounted) return;
+        _fetchPlaces();
+      },
+    )..active = widget.active;
+  }
+
+  @override
+  void didUpdateWidget(ExplorePage oldWidget) {
+    super.didUpdateWidget(oldWidget);
+    _refresh.active = widget.active;
   }
 
   void _onSavedSpotsSync() {
@@ -408,8 +438,7 @@ class _ExplorePageState extends State<ExplorePage>
 
   @override
   void dispose() {
-    _refreshTimer?.cancel();
-    _refreshTimer = null;
+    _refresh.dispose();
     ExploreFocus.instance.removeListener(_consumeExploreFocus);
     SavedSpotsSync.instance.removeListener(_onSavedSpotsSync);
     WidgetsBinding.instance.removeObserver(this);
@@ -602,26 +631,10 @@ class _ExplorePageState extends State<ExplorePage>
   @override
   void didChangeAppLifecycleState(AppLifecycleState state) {
     if (state == AppLifecycleState.resumed) {
-      _fetchPlaces();
+      // Places are the poller's: it refreshes on coming back to the front, so
+      // fetching them here too would fetch them twice per resume.
       _fetchSavedPlaces();
     }
-  }
-
-  /// Places change when an admin approves one, which is not a thing that
-  /// happens twice a minute.
-  ///
-  /// This was every 30 seconds, and _applyPlaces replaces the whole list --
-  /// so every marker was rebuilt and every pin image re-resolved, forever,
-  /// while Explore was open. Those pin bitmaps share `PaintingBinding`'s
-  /// ImageCache with the map tiles, so the churn evicted tiles as fast as they
-  /// arrived. Five minutes, plus the refresh on resume, keeps the map current
-  /// without competing with it.
-  void _startAutoRefresh() {
-    _refreshTimer = Timer.periodic(const Duration(minutes: 5), (_) {
-      if (mounted) {
-        _fetchPlaces();
-      }
-    });
   }
 
   void _showSnack(String message) {
