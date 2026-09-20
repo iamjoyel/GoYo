@@ -62,6 +62,10 @@ set the admin panel's public origin so the browser is allowed to call the API:
 GOYO_CORS_ORIGINS=https://admin.goyonders.com
 ```
 
+**Leave `GOYO_PUBLIC_DOCS` out of this file.** It serves `/docs`, `/redoc` and
+`/openapi.json`, which published all 124 routes and every schema to anyone who
+asked (QA B-01). Unset means off; `dev_sqlite.py` sets it for local work.
+
 ## 6. Point DNS at the VM (Cloudflare)
 Cloudflare → `goyonders.com` → DNS → Add record:
 - **Type** A · **Name** `api` · **IPv4** `<VM_PUBLIC_IP>` · **Proxy** *DNS only* (grey cloud)
@@ -80,6 +84,16 @@ docker compose logs -f          # watch startup + Caddy fetching the TLS cert
 curl https://api.goyonders.com/api/app/categories
 ```
 Expect a JSON array over HTTPS.
+
+The API docs must not answer, and the host must ask browsers to stay on https:
+```
+curl -s -o /dev/null -w '%{http_code}
+' https://api.goyonders.com/openapi.json   # 404
+curl -sI https://api.goyonders.com/ | grep -i strict-transport-security
+```
+Expect `404` and `strict-transport-security: max-age=31536000; includeSubDomains`.
+A `curl https://api.goyonders.com/` answers `{"service": "GoYo App API"}` rather
+than redirecting to the docs.
 
 ---
 
@@ -103,6 +117,12 @@ To build locally during development instead:
 docker compose -f docker-compose.yml -f docker-compose.build.yml up -d --build
 ```
 Back up `backend/.env` before editing it (`cp backend/.env backend/.env.bak.$(date +%s)`).
+
+**A `Caddyfile` change needs Caddy restarted** — `docker compose up -d` alone
+does not re-read it:
+```
+docker compose restart caddy && docker compose logs --tail 20 caddy
+```
 
 **After any deploy that adds a DB column**, confirm the migration actually
 applied — the startup ALTERs are best-effort and silently skip on failure:
