@@ -14,6 +14,7 @@ import 'services/app_sync.dart';
 import 'services/proximity_alert_service.dart';
 import 'services/guest_store.dart';
 import 'services/local_itinerary_store.dart';
+import 'services/plurals.dart';
 import 'itinerary_wizard.dart';
 import 'itinerary_map_page.dart';
 import 'explore_page.dart' show matchesTokenPrefixSearch;
@@ -3235,7 +3236,7 @@ class _SavedPageState extends State<SavedPage> {
                     style: GoYoType.title.copyWith(letterSpacing: -0.5),
                   ),
                   const Spacer(),
-                  SoftPill(label: '${_savedPlaces.length} saved spots'),
+                  SoftPill(label: countLabel(_savedPlaces.length, 'saved spot')),
                 ],
               ),
             ),
@@ -3598,11 +3599,6 @@ DayLegLayout layoutDayLegs(List<ItineraryLeg> legs) {
 ///
 /// The long form is still used where there is room for it, in the trip
 /// summary chips.
-/// "1 meal", "2 meals" -- the summary chips read "1 meals" without this.
-/// Top-level and pure so the pluralisation is testable on its own.
-String countLabel(int count, String noun) =>
-    '$count $noun${count == 1 ? '' : 's'}';
-
 /// Minutes from the day's first arrival to its last departure -- what a clock
 /// on the wall would show.
 ///

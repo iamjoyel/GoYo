@@ -21,6 +21,7 @@ import 'services/guest_store.dart';
 import 'services/offline_visit_queue.dart';
 import 'services/json_body.dart';
 import 'services/location_access.dart';
+import 'services/plurals.dart';
 import 'services/tile_cache.dart';
 import 'widgets/place_sheet.dart';
 import 'widgets/safe_map_camera.dart';
@@ -1802,7 +1803,7 @@ class _ExplorePageState extends State<ExplorePage>
                                     const SizedBox(width: GoYoSpace.sm),
                                   ],
                                   SoftPill(
-                                      label: '${displayPlaces.length} spots'),
+                                      label: countLabel(displayPlaces.length, 'spot')),
                                 ],
                               ),
                               const SizedBox(height: GoYoSpace.lg),

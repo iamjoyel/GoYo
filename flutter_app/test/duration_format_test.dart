@@ -6,6 +6,7 @@
 // duration is worse than a short one -- the reader cannot tell whether the
 // missing characters mattered.
 import 'package:flutter_app/saved_page.dart';
+import 'package:flutter_app/services/plurals.dart';
 import 'package:flutter_app/models/itinerary_state.dart';
 import 'package:flutter_app/models/place_model.dart';
 import 'package:flutter_test/flutter_test.dart';
