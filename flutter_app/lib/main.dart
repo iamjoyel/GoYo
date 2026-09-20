@@ -355,7 +355,14 @@ class _MainScreenState extends State<MainScreen> {
           child: ConstrainedBox(
             constraints:
                 const BoxConstraints(maxWidth: GoYoLayout.navBarMaxWidth),
-            child: _LiquidGlassNavBar(
+            // The frozen capsule holds a label at its designed size and no
+            // larger: at 200 % it read "Ho…" (QA A-10), and on a 360 dp phone
+            // even 115 % cut "Explore" and "Profile". Since the bar itself is
+            // not ours to change, its text stops growing here; each tab's
+            // full label still reaches screen readers through its Semantics.
+            child: MediaQuery.withClampedTextScaling(
+              maxScaleFactor: 1.0,
+              child: _LiquidGlassNavBar(
               items: _navItems,
               selectedIndex: _selectedIndex,
               profileImageUrl: _profileImageUrl,
@@ -368,6 +375,7 @@ class _MainScreenState extends State<MainScreen> {
                 });
                 if (i == _connectTab) _challengeForConnect();
               },
+              ),
             ),
           ),
         ),
@@ -423,6 +431,9 @@ class _MainScreenState extends State<MainScreen> {
       index: _selectedIndex,
       children: [
         HomePage(
+          // On screen only as the selected tab with no overlay on top: its
+          // 30-second refresh stops everywhere else (QA A-09).
+          active: _selectedIndex == 0 && !_showItinerary && !_showSavedSpots,
           onExploreTap: () => setState(() => _selectedIndex = 1),
           onOpenItinerary: () => setState(() => _showItinerary = true),
           // Tapping a chat notification has to leave the Home tab; the

@@ -260,6 +260,22 @@ Future<void> _navigateTo(
   }
 }
 
+/// How much of a screen [screenHeight] tall the spot sheet opens to.
+///
+/// It opened at a flat 0.72. On a 411 x 914 dp phone that is 658 dp, which
+/// holds the photo, the facts, four folded lines of description and the
+/// slide-to-complete bar with Navigate beside it. The same fraction of a
+/// 640 dp screen is 461 dp, and those actions fell off the bottom (QA A-13) --
+/// the content had not shrunk with the screen. It now opens on what the
+/// content needs, up to the sheet's existing maximum: 0.72 on a tall phone,
+/// 0.94 on a short one.
+double spotSheetInitialSize(double screenHeight) {
+  if (screenHeight <= 0) return 0.72;
+  // What a tall phone gives it today, and what the content has always needed.
+  const needed = 0.72 * 914.3;
+  return (needed / screenHeight).clamp(0.72, 0.94);
+}
+
 /// THE spot popup: the game-card place sheet used by the Explore map and
 /// the itinerary route map — image header, XP badge, save bookmark, rating,
 /// slide-to-complete (server-verified), photos, share and navigate.
@@ -278,6 +294,11 @@ void showPlaceSheet(
   List<Map<String, dynamic>> photos = [];
   bool photosLoaded = false;
   bool claiming = false;
+
+  // Worked out once, not per rebuild: DraggableScrollableSheet compares its
+  // snap sizes by identity and re-snaps whenever the list is a new one.
+  final openAt = spotSheetInitialSize(MediaQuery.sizeOf(context).height);
+  final snapSizes = [openAt];
 
   showModalBottomSheet(
     context: context,
@@ -308,12 +329,12 @@ void showPlaceSheet(
         // is what lets the two share the gesture: scroll while there is more
         // to see, drag the sheet once it is back at the top.
         return DraggableScrollableSheet(
-          initialChildSize: 0.72,
+          initialChildSize: openAt,
           minChildSize: 0.4,
           maxChildSize: 0.94,
           expand: false,
           snap: true,
-          snapSizes: const [0.72],
+          snapSizes: snapSizes,
           // The handle lives inside the scroll view, so the whole sheet stays
           // draggable; SoftSheet only supplies the surface.
           builder: (ctx, sheetScrollController) => SoftSheet(

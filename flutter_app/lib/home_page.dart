@@ -1,5 +1,4 @@
-﻿import 'dart:async';
-import 'package:flutter/material.dart';
+﻿import 'package:flutter/material.dart';
 import 'package:geolocator/geolocator.dart';
 import 'services/secure_http.dart' as http;  // pinned client (SSL pinning + sanitizers)
 import 'dart:convert';
@@ -21,6 +20,7 @@ import 'services/app_sync.dart';
 import 'services/guest_store.dart';
 import 'services/local_itinerary_store.dart';
 import 'services/proximity_alert_service.dart';
+import 'services/foreground_poller.dart';
 
 class HomePage extends StatefulWidget {
   final VoidCallback? onExploreTap;
@@ -34,14 +34,18 @@ class HomePage extends StatefulWidget {
   /// Switch to the Profile tab, for notices about a place someone submitted.
   final VoidCallback? onOpenProfile;
 
+  /// Whether Home is on screen. It lives in the tab stack and is never
+  /// disposed, so without this its refresh ran on every other tab (QA A-09).
+  final bool active;
+
   const HomePage({super.key, this.onExploreTap, this.onOpenItinerary,
-      this.onOpenConnect, this.onOpenProfile});
+      this.onOpenConnect, this.onOpenProfile, this.active = true});
 
   @override
   State<HomePage> createState() => _HomePageState();
 }
 
-class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
+class _HomePageState extends State<HomePage> {
   bool isLoading = true;
   bool hasError = false;
   List<dynamic> highlights = [];
@@ -57,7 +61,9 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
   /// found for, so the 30-second refresh does not look it up again.
   String? _upcomingTripImage;
   Object? _tripImageFor;
-  Timer? _refreshTimer;
+  /// Refreshes Home every 30 s while it is on screen and the app is in front,
+  /// and at once on coming back after longer than that.
+  late final ForegroundPoller _refresh;
 
   // Notification centre: connections, new messages, app updates.
   String? _userEmail;
@@ -75,10 +81,31 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
   @override
   void initState() {
     super.initState();
-    WidgetsBinding.instance.addObserver(this);
+    _refresh = ForegroundPoller(
+      period: const Duration(seconds: 30),
+      active: widget.active,
+      onTick: () {
+        if (!mounted) return;
+        fetchData();
+        // The bell used to be refreshed only once, in initState, because
+        // Connect's WebSocket was open from launch and pushed anything new.
+        // Connect is no longer built until it is opened, so without this a
+        // message that arrives while you sit on Home is never noticed.
+        _fetchNotifications();
+      },
+    );
     fetchData();
-    _startAutoRefresh();
     _fetchNotifications();
+  }
+
+  @override
+  void didUpdateWidget(HomePage oldWidget) {
+    super.didUpdateWidget(oldWidget);
+    _refresh.active = widget.active;
+    // Back on screen, most often from the itinerary overlay, where a trip may
+    // just have been saved or deleted. The poll no longer runs behind the
+    // overlay, and the upcoming-trip card is local and cheap to re-read.
+    if (widget.active && !oldWidget.active) _loadUpcomingTrip();
   }
 
   /// Home's locate button: open Explore on the traveller's own position.
@@ -472,7 +499,7 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
                 if (heroImage.isNotEmpty) ...[
                   Padding(
                     padding: EdgeInsets.symmetric(horizontal: gutter),
-                    child: _HeroBanner(
+                    child: HomeHeroBanner(
                       title: heroTitle,
                       subtitle: heroSubtitle,
                       imageUrl: _resolveImage(heroImage, fallbackSeed: 'hero'),
@@ -1090,42 +1117,22 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
   }
 
   @override
-  void didChangeAppLifecycleState(AppLifecycleState state) {
-    if (state == AppLifecycleState.resumed) {
-      fetchData();
-      _fetchNotifications();
-    }
-  }
-
-  void _startAutoRefresh() {
-    _refreshTimer = Timer.periodic(const Duration(seconds: 30), (_) {
-      if (mounted) {
-        fetchData();
-        // The bell used to be refreshed only once, in initState, because
-        // Connect's WebSocket was open from launch and pushed anything new.
-        // Connect is no longer built until it is opened, so without this a
-        // message that arrives while you sit on Home is never noticed.
-        _fetchNotifications();
-      }
-    });
-  }
-
-  @override
   void dispose() {
-    _refreshTimer?.cancel();
-    _refreshTimer = null;
-    WidgetsBinding.instance.removeObserver(this);
+    _refresh.dispose();
     super.dispose();
   }
 }
 
-class _HeroBanner extends StatelessWidget {
+/// Home's hero: the admin-set photo, title and subtitle, and the whole card
+/// opens Explore. Public so its layout can be tested at large text sizes.
+class HomeHeroBanner extends StatelessWidget {
   final String title;
   final String subtitle;
   final String imageUrl;
   final VoidCallback? onExplore;
 
-  const _HeroBanner({
+  const HomeHeroBanner({
+    super.key,
     required this.title,
     required this.subtitle,
     required this.imageUrl,
@@ -1134,6 +1141,19 @@ class _HeroBanner extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
+    final heroHeight = heroBannerHeight(
+        GoYoLayout.contentWidth(MediaQuery.sizeOf(context).width) -
+            GoYoSpace.xl * 2);
+    // Two lines hold the title at its designed size. Scaled up it needs more,
+    // and a card that grows but still ellipsises at two lines would show the
+    // same half-title the fixed height used to clip (QA A-10). Android 16
+    // scales large sizes non-linearly and happens to fit; iOS and older
+    // Android scale straight up and do not.
+    final titleLines =
+        MediaQuery.textScalerOf(context).scale(GoYoType.title.fontSize ?? 22) >
+                30
+            ? 4
+            : 2;
     return SoftPressable(
       onTap: onExplore,
       builder: (context, s) => SoftSurface(
@@ -1146,13 +1166,12 @@ class _HeroBanner extends StatelessWidget {
         clipChild: true,
         child: Stack(
           children: [
-            PlaceImage(
-              path: imageUrl,
-              size: ImageVariant.medium,
-              height: heroBannerHeight(
-                  GoYoLayout.contentWidth(MediaQuery.sizeOf(context).width) -
-                      GoYoSpace.xl * 2),
-              width: double.infinity,
+            Positioned.fill(
+              child: PlaceImage(
+                path: imageUrl,
+                size: ImageVariant.medium,
+                width: double.infinity,
+              ),
             ),
             Positioned.fill(
               child: DecoratedBox(
@@ -1168,16 +1187,26 @@ class _HeroBanner extends StatelessWidget {
                 ),
               ),
             ),
-            Positioned(
-              left: 18,
-              right: 18,
-              bottom: 16,
-              child: Column(
+            // The words decide the card's height, never less than the photo's
+            // usual height. Positioned from the bottom over a fixed-height
+            // photo, they grew upward at large text and the card clipped the
+            // top of the title off (QA A-10).
+            ConstrainedBox(
+              constraints: BoxConstraints(minHeight: heroHeight),
+              child: Padding(
+                padding: const EdgeInsets.fromLTRB(18, 16, 18, 16),
+                child: Align(
+                  // Height only: a width factor would let the card shrink to
+                  // its text under a parent that does not give it a width.
+                  alignment: Alignment.bottomLeft,
+                  heightFactor: 1,
+                  child: Column(
+                mainAxisSize: MainAxisSize.min,
                 crossAxisAlignment: CrossAxisAlignment.start,
                 children: [
                   Text(
                     title,
-                    maxLines: 2,
+                    maxLines: titleLines,
                     overflow: TextOverflow.ellipsis,
                     style: GoYoType.title.copyWith(color: Colors.white),
                   ),
@@ -1214,6 +1243,8 @@ class _HeroBanner extends StatelessWidget {
                     ),
                   ),
                 ],
+              ),
+                ),
               ),
             ),
           ],
