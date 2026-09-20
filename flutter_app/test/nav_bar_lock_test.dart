@@ -52,6 +52,22 @@ void main() {
     );
   });
 
+  /// Not the frozen widget, but the one thing its call site must keep doing.
+  test('the bar is still given text at its designed size', () {
+    final s = source();
+    final bar = s.indexOf('bottomNavigationBar:');
+    expect(bar, isNonNegative, reason: 'bottomNavigationBar not found');
+    final barSite = s.substring(bar, s.indexOf('_LiquidGlassNavBar(', bar));
+    expect(
+      barSite,
+      contains('withClampedTextScaling'),
+      reason: 'The capsule cannot hold a scaled-up label: at 200 % it read '
+          '"Ho…" and at 115 % it cut "Explore" (QA A-10). The bar itself is '
+          'frozen, so the limit lives at this call site — keep it here.',
+    );
+    expect(barSite, contains('maxScaleFactor: 1.0'));
+  });
+
   test('every token the nav bar reads keeps its value, in both themes', () {
     // The redesign adds tokens instead of retuning these for exactly this
     // reason. Values recorded 2026-09-14 from 1.0.0+35.

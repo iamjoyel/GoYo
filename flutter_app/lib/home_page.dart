@@ -1144,6 +1144,16 @@ class HomeHeroBanner extends StatelessWidget {
     final heroHeight = heroBannerHeight(
         GoYoLayout.contentWidth(MediaQuery.sizeOf(context).width) -
             GoYoSpace.xl * 2);
+    // Two lines hold the title at its designed size. Scaled up it needs more,
+    // and a card that grows but still ellipsises at two lines would show the
+    // same half-title the fixed height used to clip (QA A-10). Android 16
+    // scales large sizes non-linearly and happens to fit; iOS and older
+    // Android scale straight up and do not.
+    final titleLines =
+        MediaQuery.textScalerOf(context).scale(GoYoType.title.fontSize ?? 22) >
+                30
+            ? 4
+            : 2;
     return SoftPressable(
       onTap: onExplore,
       builder: (context, s) => SoftSurface(
@@ -1160,7 +1170,6 @@ class HomeHeroBanner extends StatelessWidget {
               child: PlaceImage(
                 path: imageUrl,
                 size: ImageVariant.medium,
-                height: heroHeight,
                 width: double.infinity,
               ),
             ),
@@ -1187,8 +1196,9 @@ class HomeHeroBanner extends StatelessWidget {
               child: Padding(
                 padding: const EdgeInsets.fromLTRB(18, 16, 18, 16),
                 child: Align(
+                  // Height only: a width factor would let the card shrink to
+                  // its text under a parent that does not give it a width.
                   alignment: Alignment.bottomLeft,
-                  widthFactor: 1,
                   heightFactor: 1,
                   child: Column(
                 mainAxisSize: MainAxisSize.min,
@@ -1196,7 +1206,7 @@ class HomeHeroBanner extends StatelessWidget {
                 children: [
                   Text(
                     title,
-                    maxLines: 2,
+                    maxLines: titleLines,
                     overflow: TextOverflow.ellipsis,
                     style: GoYoType.title.copyWith(color: Colors.white),
                   ),
