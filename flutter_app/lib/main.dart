@@ -446,7 +446,15 @@ class _MainScreenState extends State<MainScreen> {
           onOpenProfile: () => setState(() => _selectedIndex = 3),
         ),
         // Non-const so theme toggles rebuild the tab with the new palette.
-        _lazyTab(1, () => ExplorePage()),
+        _lazyTab(
+            1,
+            () => ExplorePage(
+                  // On screen only as the selected tab with no overlay on top:
+                  // its 5-minute refresh stops everywhere else (QA A-09).
+                  active: _selectedIndex == 1 &&
+                      !_showItinerary &&
+                      !_showSavedSpots,
+                )),
         // Connect: swipe-to-match traveller discovery + chat. Needs an
         // account; guests get an invite plus a shortcut to trip planning
         // (itinerary lives on as an overlay — see _showItinerary).
