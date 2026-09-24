@@ -2737,6 +2737,25 @@ def get_analytics(db: Session = Depends(get_db)):
         if ts and len(ts) >= 10:
             dau.setdefault(ts[:10], set()).add(email)
     dau_by_day = [{"date": d, "count": len(dau.get(d, set()))} for d in days]
+    # Active installs, counted by install rather than account: DAU above only
+    # sees people who signed in, so a tester who browses as a guest is
+    # invisible there but still cold-starts the app and sends app_start here.
+    # Installs with telemetry switched off send nothing, so this is a floor,
+    # not a census. The cutoff is a bare date: "YYYY-MM-DD" sorts before any
+    # ISO timestamp on that day, so the oldest day is kept whole.
+    # Distinct (day, install) pairs come back from SQL rather than every row:
+    # each API call is a telemetry row, so the raw fortnight is large.
+    installs: dict = {}
+    for day, iid in (db.query(func.substr(TelemetryEvent.created_at, 1, 10),
+                              TelemetryEvent.install_id)
+                     .filter(TelemetryEvent.created_at >= days[0],
+                             TelemetryEvent.debug == False,
+                             TelemetryEvent.install_id.isnot(None),
+                             TelemetryEvent.install_id != "")
+                     .distinct().all()):
+        installs.setdefault(day, set()).add(iid)
+    active_installs_by_day = [{"date": d, "count": len(installs.get(d, set()))}
+                              for d in days]
 
     # ── Categorical breakdowns (pies) ──
     def pie(rows):
@@ -2854,6 +2873,12 @@ def get_analytics(db: Session = Depends(get_db)):
             counts[e.name] += 1
     client = {
         "devices": tq.with_entities(TelemetryEvent.install_id).distinct().count(),
+        # Unlike `devices`, blank ids are left out: a batch that arrived
+        # without one is not evidence of another tester.
+        "active_installs_7d": tq.filter(
+            TelemetryEvent.install_id.isnot(None),
+            TelemetryEvent.install_id != "",
+        ).with_entities(TelemetryEvent.install_id).distinct().count(),
         "crashes": len(crashes),
         "crash_free_devices": (
             tq.with_entities(TelemetryEvent.install_id).distinct().count()
@@ -2916,6 +2941,7 @@ def get_analytics(db: Session = Depends(get_db)):
         },
         "sessions_by_day": sessions_by_day,
         "dau_by_day": dau_by_day,
+        "active_installs_by_day": active_installs_by_day,
         "visits_by_day": visits_by_day,
         "users_by_role": users_by_role,
         "users_by_status": users_by_status,

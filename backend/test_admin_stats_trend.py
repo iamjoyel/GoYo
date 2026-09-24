@@ -80,6 +80,25 @@ def _stats():
     return res.json()
 
 
+def _analytics():
+    res = client.get("/api/admin/analytics", headers=_admin_headers())
+    assert res.status_code == 200, res.text
+    return res.json()
+
+
+def _telemetry(install_id: str, days_ago: int, debug: bool = False):
+    """Append one app_start metric from `install_id`, `days_ago` days back."""
+    db = main.SessionLocal()
+    try:
+        ts = (datetime.now() - timedelta(days=days_ago)).isoformat()
+        db.add(main.TelemetryEvent(install_id=install_id, kind="metric",
+                                   name="app_start", debug=debug,
+                                   created_at=ts))
+        db.commit()
+    finally:
+        db.close()
+
+
 # ── Tests ────────────────────────────────────────────────────────────────────
 
 def test_active_by_day_is_a_full_fourteen_day_window():
@@ -143,3 +162,48 @@ def test_empty_window_reports_zeros_not_an_absent_series():
     series = _stats()["active_by_day"]
     assert len(series) == 14
     assert all(isinstance(p["count"], int) and p["count"] >= 0 for p in series)
+
+
+# ── Active installs (telemetry, so guests count too) ────────────────────────
+
+def test_active_installs_count_devices_not_events():
+    """Two cold starts from one phone on one day is one active install.
+    Day 6 is used by no other test in this module, so the count is exact."""
+    _telemetry("inst_devices_a", days_ago=6)
+    _telemetry("inst_devices_a", days_ago=6)
+    _telemetry("inst_devices_b", days_ago=6)
+
+    target = (datetime.now() - timedelta(days=6)).strftime("%Y-%m-%d")
+    series = {p["date"]: p["count"] for p in _analytics()["active_installs_by_day"]}
+    assert series[target] == 2
+
+
+def test_debug_builds_are_not_testers():
+    """A developer's debug build must not inflate the tester count."""
+    target = (datetime.now() - timedelta(days=8)).strftime("%Y-%m-%d")
+    before = {p["date"]: p["count"]
+              for p in _analytics()["active_installs_by_day"]}[target]
+    _telemetry("inst_debug_only", days_ago=8, debug=True)
+    after = {p["date"]: p["count"]
+             for p in _analytics()["active_installs_by_day"]}[target]
+    assert after == before
+
+
+def test_active_installs_span_the_same_fourteen_days_as_dau():
+    """The two lines are drawn on one chart; they need one x-axis."""
+    body = _analytics()
+    installs = [p["date"] for p in body["active_installs_by_day"]]
+    assert installs == [p["date"] for p in body["dau_by_day"]]
+    assert len(installs) == 14
+
+
+def test_active_installs_7d_counts_release_devices():
+    """Distinct release installs seen in the last week: new ids raise it by
+    exactly how many there are, a debug id does not raise it at all."""
+    before = _analytics()["client"]["active_installs_7d"]
+    _telemetry("inst_week_a", days_ago=1)
+    _telemetry("inst_week_a", days_ago=2)
+    _telemetry("inst_week_b", days_ago=4)
+    _telemetry("inst_week_debug", days_ago=1, debug=True)
+    after = _analytics()["client"]["active_installs_7d"]
+    assert after == before + 2
