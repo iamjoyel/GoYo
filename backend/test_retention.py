@@ -34,6 +34,7 @@ def db():
         session.query(main.LoginCode).delete()
         session.query(main.TelemetryEvent).delete()
         session.query(main.AuditLog).delete()
+        session.query(main.AppFeedback).delete()
         session.commit()
         yield session
     finally:
@@ -146,6 +147,18 @@ def test_telemetry_older_than_a_month_goes(db):
     run_retention(db)
 
     assert db.query(main.TelemetryEvent).count() == 1
+
+
+def test_feedback_older_than_a_year_goes(db):
+    """Triage records: a year covers any release history anyone will ask
+    about, and last month's report must still be there to mark fixed."""
+    db.add(main.AppFeedback(kind="bug", text="x", created_at=_iso(days=400)))
+    db.add(main.AppFeedback(kind="bug", text="x", created_at=_iso(days=30)))
+    db.commit()
+
+    run_retention(db)
+
+    assert db.query(main.AppFeedback).count() == 1
 
 
 # --------------------------------------------------------------------------

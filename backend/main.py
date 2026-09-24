@@ -776,6 +776,31 @@ class SupportMessage(Base):
     # and vice versa. Drives the unread badge at both ends.
     read = Column(Boolean, default=False)
 
+class AppFeedback(Base):
+    """One piece of feedback sent from the app during testing.
+
+    Anonymous by default: `user_email` is set only from a verified session
+    token, never from the request body -- a field anyone can type into is not
+    an identity. It is a triage record rather than a conversation: `status`
+    and `fixed_in` link what a tester reported to the build that fixed it, so
+    "was my bug fixed?" has an answer.
+    """
+    __tablename__ = "app_feedback"
+    id = Column(Integer, primary_key=True, index=True)
+    install_id = Column(String, index=True)
+    user_email = Column(String, nullable=True, index=True)
+    kind = Column(String, index=True)            # bug | idea | praise | other
+    text = Column(String)
+    screen = Column(String, nullable=True)       # where the tester was
+    app_version = Column(String, index=True)
+    platform = Column(String)
+    os_version = Column(String)
+    device_model = Column(String)
+    created_at = Column(String, index=True)
+    status = Column(String, index=True, default="New")  # New | Planned | Fixed | Won't fix
+    fixed_in = Column(String, nullable=True)     # the build that fixed it
+    admin_note = Column(String, nullable=True)
+
 class Place(Base):
     __tablename__ = "places"
     id = Column(Integer, primary_key=True, index=True)
