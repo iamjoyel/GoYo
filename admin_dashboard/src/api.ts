@@ -82,7 +82,6 @@ export interface FeedbackItem {
 export interface FeedbackResponse {
   items: FeedbackItem[];
   counts: Record<string, number>;
-  versions: string[];
 }
 
 export interface AdminUser {

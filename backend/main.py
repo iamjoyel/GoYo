@@ -3945,6 +3945,19 @@ class FeedbackSendSchema(BaseModel):
     os_version: str = ""
     device_model: str = ""
 
+def _ip_rate_limited(store: dict, ip: str, limit: int, window_s: float) -> bool:
+    """Sliding-window limit per IP for the unauthenticated endpoints; True when
+    this call is over it. Shared so the memory cap cannot drift between them."""
+    now = time.time()
+    hits = [t for t in store.get(ip, []) if now - t < window_s]
+    if len(hits) >= limit:
+        return True
+    hits.append(now)
+    if len(store) > 10000:   # cap memory under abuse
+        store.clear()
+    store[ip] = hits
+    return False
+
 _FEEDBACK_HITS: dict = {}           # ip -> [timestamps]
 _FEEDBACK_LIMIT = 5                 # messages per window per IP
 _FEEDBACK_WINDOW_S = 600.0
@@ -3961,14 +3974,8 @@ def send_feedback(data: FeedbackSendSchema, request: Request,
     tightly, since every accepted message is a row someone has to read.
     """
     ip = request.client.host if request.client else "?"
-    now = time.time()
-    hits = [t for t in _FEEDBACK_HITS.get(ip, []) if now - t < _FEEDBACK_WINDOW_S]
-    if len(hits) >= _FEEDBACK_LIMIT:
+    if _ip_rate_limited(_FEEDBACK_HITS, ip, _FEEDBACK_LIMIT, _FEEDBACK_WINDOW_S):
         raise HTTPException(status_code=429, detail="Slow down")
-    hits.append(now)
-    if len(_FEEDBACK_HITS) > 10000:
-        _FEEDBACK_HITS.clear()
-    _FEEDBACK_HITS[ip] = hits
     text = sanitize_text(data.text).strip()[:FEEDBACK_MAX_LEN]
     if not text:
         raise HTTPException(status_code=400, detail="Feedback is empty")
@@ -4013,11 +4020,7 @@ def admin_list_feedback(db: Session = Depends(get_db)):
                       .group_by(AppFeedback.status).all()):
         if status in counts:
             counts[status] = n
-    versions = sorted({v for (v,) in db.query(AppFeedback.fixed_in)
-                       .filter(AppFeedback.fixed_in.isnot(None)).distinct()
-                       if v})
-    return {"items": [_feedback_row(r) for r in rows], "counts": counts,
-            "versions": versions}
+    return {"items": [_feedback_row(r) for r in rows], "counts": counts}
 
 class FeedbackUpdateSchema(BaseModel):
     status: Optional[str] = None
@@ -5292,10 +5295,14 @@ def purge_personal_data(db: Session, email: str) -> dict:
        .update({MeshReport.reporter_email: ANONYMOUS_ACTOR},
                synchronize_session=False))
     # App feedback is product input, like a report filed: it keeps its
-    # substance and loses its sender.
-    _n("app_feedback_anonymised", db.query(AppFeedback)
-       .filter(AppFeedback.user_email == email)
-       .update({AppFeedback.user_email: None}, synchronize_session=False))
+    # substance and loses its sender -- including any address or number the
+    # sender typed into it ("email me when it's fixed").
+    feedback = (db.query(AppFeedback)
+                .filter(AppFeedback.user_email == email).all())
+    for f in feedback:
+        f.text = redact_contact_details(f.text)
+        f.user_email = None
+    _n("app_feedback_anonymised", len(feedback))
 
     # ── Activity, content and security logs owned by this user.
     # A support chat is a private conversation -- and it was the one personal
@@ -5935,6 +5942,21 @@ def redact_telemetry_text(value: str) -> str:
         r"[A-Za-z0-9._+-]+(?:@|%40|%2540)[A-Za-z0-9.-]+\.[A-Za-z]{2,}",
         "{email}", value, flags=re.IGNORECASE)
 
+def redact_contact_details(value: str) -> str:
+    """Addresses and phone numbers out of free text a person wrote.
+
+    Emails go the way redact_telemetry_text sends them. A phone number is a
+    run of 9+ digits with the usual separators -- nine, so that dates
+    (2026-09-24) and build numbers (1.0.0+39) survive.
+    """
+    value = redact_telemetry_text(value)
+    if not value:
+        return value
+    def _phone(m):
+        digits = sum(c.isdigit() for c in m.group(0))
+        return "{phone}" if digits >= 9 else m.group(0)
+    return re.sub(r"\+?\d[\d\s().-]{6,}\d", _phone, value)
+
 _TELEMETRY_HITS: dict = {}          # ip -> [timestamps]
 _TELEMETRY_LIMIT = 30               # batches per window per IP
 _TELEMETRY_WINDOW_S = 60.0
@@ -5951,14 +5973,8 @@ def ingest_telemetry(batch: TelemetryBatchSchema, request: Request,
     per IP (plus the batch cap and 90-day sweep below) so it can't be flooded.
     """
     ip = request.client.host if request.client else "?"
-    now = time.time()
-    hits = [t for t in _TELEMETRY_HITS.get(ip, []) if now - t < _TELEMETRY_WINDOW_S]
-    if len(hits) >= _TELEMETRY_LIMIT:
+    if _ip_rate_limited(_TELEMETRY_HITS, ip, _TELEMETRY_LIMIT, _TELEMETRY_WINDOW_S):
         raise HTTPException(status_code=429, detail="Slow down")
-    hits.append(now)
-    if len(_TELEMETRY_HITS) > 10000:
-        _TELEMETRY_HITS.clear()
-    _TELEMETRY_HITS[ip] = hits
     if not batch.events:
         return {"status": "ok", "accepted": 0}
     now = datetime.now().isoformat()

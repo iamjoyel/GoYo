@@ -37,7 +37,7 @@ function BlurInput({ value, placeholder, width, onSave }: {
   value: string | null;
   placeholder: string;
   width: number;
-  onSave: (next: string | null) => Promise<boolean>;
+  onSave: (next: string) => Promise<boolean>;
 }) {
   return (
     <input
@@ -50,7 +50,8 @@ function BlurInput({ value, placeholder, width, onSave }: {
         const el = e.currentTarget;
         const next = el.value.trim();
         if (next === (value ?? '')) return;
-        onSave(next || null).then(ok => { if (!ok) el.value = value ?? ''; });
+        // "" clears the field; null would tell the server to leave it alone.
+        onSave(next).then(ok => { if (!ok) el.value = value ?? ''; });
       }}
     />
   );

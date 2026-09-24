@@ -6,7 +6,7 @@ import 'package:flutter_app/widgets/feedback_popover.dart';
 import 'package:flutter_app/widgets/soft.dart';
 import 'package:flutter_test/flutter_test.dart';
 
-typedef _Send = Future<bool> Function(FeedbackKind kind, String text);
+typedef _Send = Future<FeedbackOutcome> Function(FeedbackKind kind, String text);
 
 Widget _host(_Send send) {
   return MaterialApp(
@@ -37,7 +37,7 @@ SoftButton _sendButton(WidgetTester tester) => tester.widget<SoftButton>(
 void main() {
   testWidgets('Send stays off until there is something to send',
       (tester) async {
-    await _open(tester, (_, _) async => true);
+    await _open(tester, (_, _) async => FeedbackOutcome.sent);
 
     expect(find.text('Send feedback'), findsOneWidget);
     expect(_sendButton(tester).onPressed, isNull);
@@ -54,7 +54,7 @@ void main() {
 
   testWidgets('a sent report says thanks, and Done closes it',
       (tester) async {
-    await _open(tester, (_, _) async => true);
+    await _open(tester, (_, _) async => FeedbackOutcome.sent);
 
     await tester.enterText(find.byType(TextField), 'The map froze');
     await tester.pump();
@@ -72,9 +72,24 @@ void main() {
     expect(find.text('Thanks — we read every one.'), findsNothing);
   });
 
+  testWidgets('a refused-for-volume send says to wait, not to check wifi',
+      (tester) async {
+    await _open(tester, (_, _) async => FeedbackOutcome.tooMany);
+
+    await tester.enterText(find.byType(TextField), 'One more thing');
+    await tester.pump();
+    await tester.tap(find.text('Send'));
+    await tester.pumpAndSettle();
+
+    expect(find.textContaining('Try again in a few minutes'), findsOneWidget);
+    expect(find.textContaining('Check your connection'), findsNothing);
+    final field = tester.widget<TextField>(find.byType(TextField));
+    expect(field.controller!.text, 'One more thing');
+  });
+
   testWidgets('a failed send says so and keeps what was typed',
       (tester) async {
-    await _open(tester, (_, _) async => false);
+    await _open(tester, (_, _) async => FeedbackOutcome.failed);
 
     await tester.enterText(find.byType(TextField), 'The map froze');
     await tester.pump();
@@ -98,7 +113,7 @@ void main() {
     await _open(tester, (kind, text) async {
       sentKind = kind;
       sentText = text;
-      return true;
+      return FeedbackOutcome.sent;
     });
 
     await tester.tap(find.text('Idea'));
@@ -114,7 +129,7 @@ void main() {
 
   testWidgets('a tap beside the card keeps a draft, but closes an empty one',
       (tester) async {
-    await _open(tester, (_, _) async => true);
+    await _open(tester, (_, _) async => FeedbackOutcome.sent);
 
     await tester.enterText(find.byType(TextField), 'Half a paragraph');
     await tester.pump();

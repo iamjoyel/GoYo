@@ -25,7 +25,7 @@ class FeedbackPopover {
   static Future<void> show({
     required BuildContext context,
     String screen = '',
-    Future<bool> Function(FeedbackKind kind, String text)? send,
+    Future<FeedbackOutcome> Function(FeedbackKind kind, String text)? send,
   }) async {
     HapticFeedback.mediumImpact();
     final deliver = send ??
@@ -50,7 +50,7 @@ class FeedbackPopover {
 
 class _FeedbackLayer extends StatelessWidget {
   final Animation<double> anim;
-  final Future<bool> Function(FeedbackKind kind, String text) send;
+  final Future<FeedbackOutcome> Function(FeedbackKind kind, String text) send;
   final GlobalKey<_CardState> card;
 
   const _FeedbackLayer(
@@ -131,7 +131,7 @@ class _FeedbackLayer extends StatelessWidget {
 
 class _Card extends StatefulWidget {
   final double width;
-  final Future<bool> Function(FeedbackKind kind, String text) send;
+  final Future<FeedbackOutcome> Function(FeedbackKind kind, String text) send;
 
   const _Card({super.key, required this.width, required this.send});
 
@@ -143,7 +143,7 @@ class _CardState extends State<_Card> {
   final _text = TextEditingController();
   FeedbackKind _kind = FeedbackKind.bug;
   bool _sending = false;
-  bool _failed = false;
+  FeedbackOutcome? _problem;
   bool _sent = false;
 
   bool get holdsDraft => !_sent && _text.text.trim().isNotEmpty;
@@ -157,17 +157,18 @@ class _CardState extends State<_Card> {
   Future<void> _submit() async {
     setState(() {
       _sending = true;
-      _failed = false;
+      _problem = null;
     });
-    final ok = await widget.send(_kind, _text.text.trim());
+    final outcome = await widget.send(_kind, _text.text.trim());
     if (!mounted) return;
+    final ok = outcome == FeedbackOutcome.sent;
     if (ok) HapticFeedback.lightImpact();
     setState(() {
       _sending = false;
       _sent = ok;
       // The text stays in the field either way; on a failure it is there to
       // send again.
-      _failed = !ok;
+      _problem = ok ? null : outcome;
     });
   }
 
@@ -274,13 +275,15 @@ class _CardState extends State<_Card> {
           hint: 'What happened, and on which screen?',
           textCapitalization: TextCapitalization.sentences,
           autofocus: true,
-          onChanged: (_) => setState(() => _failed = false),
+          onChanged: (_) => setState(() => _problem = null),
         ),
-        if (_failed) ...[
+        if (_problem != null) ...[
           const SizedBox(height: GoYoSpace.md),
-          const SoftNotice.error(
-            message:
-                "Couldn't send that. Check your connection and try again.",
+          SoftNotice.error(
+            message: _problem == FeedbackOutcome.tooMany
+                ? "That's a lot at once — thank you! Try again in a few "
+                    'minutes.'
+                : "Couldn't send that. Check your connection and try again.",
           ),
         ],
         const SizedBox(height: GoYoSpace.lg),

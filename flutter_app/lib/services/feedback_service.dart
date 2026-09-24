@@ -13,6 +13,12 @@ enum FeedbackKind {
   String get wire => name;
 }
 
+/// What became of a send. [tooMany] is kept apart from [failed] because the
+/// advice differs: the server's per-IP limit clears on its own in minutes,
+/// and telling a keen tester to check their connection sends them retrying
+/// into the same refusal.
+enum FeedbackOutcome { sent, tooMany, failed }
+
 /// Closed-test feedback, sent straight to our own API.
 ///
 /// The body never names the sender: when signed in, the server takes the
@@ -39,9 +45,9 @@ class FeedbackService {
     };
   }
 
-  /// True only when the server confirmed receipt; any failure is false so the
-  /// caller can keep the text and let the user try again.
-  static Future<bool> send({
+  /// [FeedbackOutcome.sent] only when the server confirmed receipt; anything
+  /// else leaves the caller keeping the text so the user can try again.
+  static Future<FeedbackOutcome> send({
     required FeedbackKind kind,
     required String text,
     String screen = '',
@@ -55,9 +61,11 @@ class FeedbackService {
         },
         body: jsonEncode(payload(kind: kind, text: text, screen: screen)),
       ).timeout(const Duration(seconds: 20));
-      return res.statusCode == 200;
+      if (res.statusCode == 200) return FeedbackOutcome.sent;
+      if (res.statusCode == 429) return FeedbackOutcome.tooMany;
+      return FeedbackOutcome.failed;
     } catch (_) {
-      return false;
+      return FeedbackOutcome.failed;
     }
   }
 }

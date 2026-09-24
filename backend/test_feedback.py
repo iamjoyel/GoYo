@@ -184,7 +184,6 @@ def test_admin_lists_feedback_newest_first_with_counts():
     assert item["text"] == "second"
     assert item["status"] == "New"
     assert item["from_account"] is False
-    assert isinstance(body["versions"], list)
 
 
 def test_admin_list_requires_admin():
@@ -203,8 +202,18 @@ def test_admin_can_mark_fixed_in_a_version():
     assert item["admin_note"] == "zoom clamp"
     row = _row(fid)
     assert (row.status, row.fixed_in) == ("Fixed", "1.0.0+40")
-    listing = client.get("/api/admin/feedback", headers=_admin_headers()).json()
-    assert "1.0.0+40" in listing["versions"]
+
+
+def test_an_empty_string_clears_fixed_in_and_the_note():
+    """The dashboard clears a field by sending "" -- null means "leave it"."""
+    fid = _send()
+    client.patch(f"/api/admin/feedback/{fid}", headers=_admin_headers(),
+                 json={"fixed_in": "1.0.0+40", "admin_note": "typo"})
+    res = client.patch(f"/api/admin/feedback/{fid}", headers=_admin_headers(),
+                       json={"fixed_in": "", "admin_note": ""})
+    assert res.status_code == 200, res.text
+    assert res.json()["item"]["fixed_in"] is None
+    assert res.json()["item"]["admin_note"] is None
 
 
 def test_unknown_status_is_rejected():
@@ -266,6 +275,28 @@ def test_purge_anonymises_feedback_but_keeps_its_text():
     assert row is not None
     assert row.user_email is None
     assert row.text == "Keep this bug"
+
+
+def test_purge_strips_contact_details_typed_into_feedback():
+    """Anonymising the sender means little if they wrote their address into
+    the text -- "email me at ... when it's fixed" is a natural thing to say."""
+    email = "feedback_contact@test.com"
+    token = main.create_session_token(email)
+    res = client.post(
+        "/api/app/feedback",
+        json=_body(text="Map froze on 1.0.0+39. Email me at ada@example.com "
+                        "or call +44 7700 900123 when fixed"),
+        headers={"Authorization": f"Bearer {token}"})
+    fid = res.json()["id"]
+    db = main.SessionLocal()
+    try:
+        main.purge_personal_data(db, email)
+    finally:
+        db.close()
+    text = _row(fid).text
+    assert "ada@example.com" not in text
+    assert "7700 900123" not in text
+    assert "Map froze on 1.0.0+39." in text
 
 
 def test_purge_deletes_the_support_conversation():
