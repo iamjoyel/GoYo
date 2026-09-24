@@ -57,6 +57,33 @@ export interface SupportThreads {
   waiting: number;
 }
 
+export type FeedbackKind = 'bug' | 'idea' | 'praise' | 'other';
+export type FeedbackStatus = 'New' | 'Planned' | 'Fixed' | "Won't fix";
+
+export interface FeedbackItem {
+  id: number;
+  kind: FeedbackKind;
+  text: string;
+  /** The app screen the feedback was sent from, if known. */
+  screen: string | null;
+  app_version: string;
+  platform: string;
+  os_version: string;
+  device_model: string;
+  /** False when sent by a guest -- there is no account to follow up with. */
+  from_account: boolean;
+  created_at: string;
+  status: FeedbackStatus;
+  /** The app version the fix shipped in, if any. */
+  fixed_in: string | null;
+  admin_note: string | null;
+}
+
+export interface FeedbackResponse {
+  items: FeedbackItem[];
+  counts: Record<string, number>;
+}
+
 export interface AdminUser {
   id: number;
   user_name: string;
@@ -225,6 +252,9 @@ export interface Analytics {
   sessions_by_day: DayPoint[];
   dau_by_day: DayPoint[];
   visits_by_day: DayPoint[];
+  // Distinct release-build installs that sent any telemetry that day --
+  // guests included, installs with telemetry switched off not.
+  active_installs_by_day: DayPoint[];
   users_by_role: Slice[];
   users_by_status: Slice[];
   places_by_status: Slice[];
@@ -234,6 +264,7 @@ export interface Analytics {
   issues: { reporter: string; reported: string; reason: string; date: string; status: string; source?: string }[];
   client?: {
     devices: number; crashes: number; crash_free_devices: number;
+    active_installs_7d: number;
     avg_start_ms: number; avg_api_ms: number; api_error_rate: number;
     top_crashes: { name: string; count: number }[];
     signin_failures: number;
@@ -347,6 +378,12 @@ export const api = {
     axios.get<SupportThreads>(`${ADMIN}/support`).then(res => res.data),
   supportReply: (email: string, text: string) =>
     axios.post<{ status: string }>(`${ADMIN}/support/reply`, { email, text }).then(res => res.data),
+
+  // Closed-test feedback sent from the app's feedback form
+  feedback: () =>
+    axios.get<FeedbackResponse>(`${ADMIN}/feedback`).then(res => res.data),
+  updateFeedback: (id: number, patch: Partial<Pick<FeedbackItem, 'status' | 'fixed_in' | 'admin_note'>>) =>
+    axios.patch<{ item: FeedbackItem }>(`${ADMIN}/feedback/${id}`, patch).then(res => res.data.item),
 
   // Notices pushed into the app's notification centre. Unlike a match or a
   // message these are pinned: they survive being viewed and only leave when

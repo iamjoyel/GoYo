@@ -776,6 +776,31 @@ class SupportMessage(Base):
     # and vice versa. Drives the unread badge at both ends.
     read = Column(Boolean, default=False)
 
+class AppFeedback(Base):
+    """One piece of feedback sent from the app during testing.
+
+    Anonymous by default: `user_email` is set only from a verified session
+    token, never from the request body -- a field anyone can type into is not
+    an identity. It is a triage record rather than a conversation: `status`
+    and `fixed_in` link what a tester reported to the build that fixed it, so
+    "was my bug fixed?" has an answer.
+    """
+    __tablename__ = "app_feedback"
+    id = Column(Integer, primary_key=True, index=True)
+    install_id = Column(String, index=True)
+    user_email = Column(String, nullable=True, index=True)
+    kind = Column(String, index=True)            # bug | idea | praise | other
+    text = Column(String)
+    screen = Column(String, nullable=True)       # where the tester was
+    app_version = Column(String, index=True)
+    platform = Column(String)
+    os_version = Column(String)
+    device_model = Column(String)
+    created_at = Column(String, index=True)
+    status = Column(String, index=True, default="New")  # New | Planned | Fixed | Won't fix
+    fixed_in = Column(String, nullable=True)     # the build that fixed it
+    admin_note = Column(String, nullable=True)
+
 class Place(Base):
     __tablename__ = "places"
     id = Column(Integer, primary_key=True, index=True)
@@ -2712,6 +2737,25 @@ def get_analytics(db: Session = Depends(get_db)):
         if ts and len(ts) >= 10:
             dau.setdefault(ts[:10], set()).add(email)
     dau_by_day = [{"date": d, "count": len(dau.get(d, set()))} for d in days]
+    # Active installs, counted by install rather than account: DAU above only
+    # sees people who signed in, so a tester who browses as a guest is
+    # invisible there but still cold-starts the app and sends app_start here.
+    # Installs with telemetry switched off send nothing, so this is a floor,
+    # not a census. The cutoff is a bare date: "YYYY-MM-DD" sorts before any
+    # ISO timestamp on that day, so the oldest day is kept whole.
+    # Distinct (day, install) pairs come back from SQL rather than every row:
+    # each API call is a telemetry row, so the raw fortnight is large.
+    installs: dict = {}
+    for day, iid in (db.query(func.substr(TelemetryEvent.created_at, 1, 10),
+                              TelemetryEvent.install_id)
+                     .filter(TelemetryEvent.created_at >= days[0],
+                             TelemetryEvent.debug == False,
+                             TelemetryEvent.install_id.isnot(None),
+                             TelemetryEvent.install_id != "")
+                     .distinct().all()):
+        installs.setdefault(day, set()).add(iid)
+    active_installs_by_day = [{"date": d, "count": len(installs.get(d, set()))}
+                              for d in days]
 
     # ── Categorical breakdowns (pies) ──
     def pie(rows):
@@ -2829,6 +2873,12 @@ def get_analytics(db: Session = Depends(get_db)):
             counts[e.name] += 1
     client = {
         "devices": tq.with_entities(TelemetryEvent.install_id).distinct().count(),
+        # Unlike `devices`, blank ids are left out: a batch that arrived
+        # without one is not evidence of another tester.
+        "active_installs_7d": tq.filter(
+            TelemetryEvent.install_id.isnot(None),
+            TelemetryEvent.install_id != "",
+        ).with_entities(TelemetryEvent.install_id).distinct().count(),
         "crashes": len(crashes),
         "crash_free_devices": (
             tq.with_entities(TelemetryEvent.install_id).distinct().count()
@@ -2891,6 +2941,7 @@ def get_analytics(db: Session = Depends(get_db)):
         },
         "sessions_by_day": sessions_by_day,
         "dau_by_day": dau_by_day,
+        "active_installs_by_day": active_installs_by_day,
         "visits_by_day": visits_by_day,
         "users_by_role": users_by_role,
         "users_by_status": users_by_status,
@@ -3876,6 +3927,126 @@ def admin_support_reply(data: SupportReplySchema,
     db.commit()
     _audit(actor, "support_reply", target=email)
     return {"status": "sent"}
+
+# ── Tester feedback ──────────────────────────────────────────────────────────
+FEEDBACK_KINDS = ("bug", "idea", "praise", "other")
+FEEDBACK_STATUSES = ("New", "Planned", "Fixed", "Won't fix")
+FEEDBACK_MAX_LEN = 2000
+
+class FeedbackSendSchema(BaseModel):
+    # No email field on purpose: the account comes from the Bearer token only.
+    # An "email" key in the body is dropped by pydantic's default extra=ignore.
+    kind: str = "other"
+    text: str = ""
+    screen: str = ""
+    install_id: str = ""
+    app_version: str = ""
+    platform: str = ""
+    os_version: str = ""
+    device_model: str = ""
+
+def _ip_rate_limited(store: dict, ip: str, limit: int, window_s: float) -> bool:
+    """Sliding-window limit per IP for the unauthenticated endpoints; True when
+    this call is over it. Shared so the memory cap cannot drift between them."""
+    now = time.time()
+    hits = [t for t in store.get(ip, []) if now - t < window_s]
+    if len(hits) >= limit:
+        return True
+    hits.append(now)
+    if len(store) > 10000:   # cap memory under abuse
+        store.clear()
+    store[ip] = hits
+    return False
+
+_FEEDBACK_HITS: dict = {}           # ip -> [timestamps]
+_FEEDBACK_LIMIT = 5                 # messages per window per IP
+_FEEDBACK_WINDOW_S = 600.0
+
+@app.post("/api/app/feedback")
+def send_feedback(data: FeedbackSendSchema, request: Request,
+                  db: Session = Depends(get_db)):
+    """Feedback typed by a tester in the app.
+
+    Unauthenticated on purpose: testers who never sign in are exactly the ones
+    whose first impressions matter, and the support chat already needs an
+    account. The account, when there is one, comes from the Bearer token only
+    -- never from the body. Rate-limited per IP like telemetry, but far more
+    tightly, since every accepted message is a row someone has to read.
+    """
+    ip = request.client.host if request.client else "?"
+    if _ip_rate_limited(_FEEDBACK_HITS, ip, _FEEDBACK_LIMIT, _FEEDBACK_WINDOW_S):
+        raise HTTPException(status_code=429, detail="Slow down")
+    text = sanitize_text(data.text).strip()[:FEEDBACK_MAX_LEN]
+    if not text:
+        raise HTTPException(status_code=400, detail="Feedback is empty")
+    kind = data.kind if data.kind in FEEDBACK_KINDS else "other"
+    user_email = (bearer_email(request) or "").strip().lower() or None
+    row = AppFeedback(
+        install_id=sanitize_text(data.install_id).strip()[:64],
+        user_email=user_email,
+        kind=kind,
+        text=text,
+        screen=sanitize_text(data.screen).strip()[:60] or None,
+        app_version=sanitize_text(data.app_version).strip()[:20],
+        platform=sanitize_text(data.platform).strip()[:20],
+        os_version=sanitize_text(data.os_version).strip()[:40],
+        device_model=sanitize_text(data.device_model).strip()[:60],
+        created_at=datetime.now().isoformat(),
+        status="New",
+    )
+    db.add(row)
+    db.commit()
+    db.refresh(row)
+    return {"status": "received", "id": row.id}
+
+def _feedback_row(r: AppFeedback) -> dict:
+    # `from_account` rather than the address: triage needs to know a reply is
+    # possible, not who it is -- the dashboard has no reason to hold emails.
+    return {
+        "id": r.id, "kind": r.kind, "text": r.text, "screen": r.screen,
+        "app_version": r.app_version, "platform": r.platform,
+        "os_version": r.os_version, "device_model": r.device_model,
+        "from_account": bool(r.user_email), "created_at": r.created_at,
+        "status": r.status, "fixed_in": r.fixed_in, "admin_note": r.admin_note,
+    }
+
+@app.get("/api/admin/feedback")
+def admin_list_feedback(db: Session = Depends(get_db)):
+    rows = db.query(AppFeedback).order_by(AppFeedback.id.desc()).limit(500).all()
+    # Counted over the whole table, not the page, and every status present
+    # even at zero, so a missing key never has to be read as "none".
+    counts = {s: 0 for s in FEEDBACK_STATUSES}
+    for status, n in (db.query(AppFeedback.status, func.count(AppFeedback.id))
+                      .group_by(AppFeedback.status).all()):
+        if status in counts:
+            counts[status] = n
+    return {"items": [_feedback_row(r) for r in rows], "counts": counts}
+
+class FeedbackUpdateSchema(BaseModel):
+    status: Optional[str] = None
+    fixed_in: Optional[str] = None
+    admin_note: Optional[str] = None
+
+@app.patch("/api/admin/feedback/{feedback_id}")
+def admin_update_feedback(feedback_id: int, data: FeedbackUpdateSchema,
+                          actor: str = Depends(admin_actor),
+                          db: Session = Depends(get_db)):
+    r = db.query(AppFeedback).filter(AppFeedback.id == feedback_id).first()
+    if r is None:
+        raise HTTPException(status_code=404, detail="Feedback not found")
+    if data.status is not None and data.status not in FEEDBACK_STATUSES:
+        raise HTTPException(status_code=400, detail="Unknown status")
+    # Only the fields sent are touched, so setting a status never wipes a note.
+    if data.status is not None:
+        r.status = data.status
+    if data.fixed_in is not None:
+        r.fixed_in = sanitize_text(data.fixed_in).strip()[:20] or None
+    if data.admin_note is not None:
+        r.admin_note = sanitize_text(data.admin_note).strip()[:500] or None
+    db.commit()
+    db.refresh(r)
+    _audit(actor, "feedback_update", target=str(feedback_id), detail=r.status)
+    return {"item": _feedback_row(r)}
 
 # ── Device / login history (read-only) ───────────────────────────────────────
 @app.post("/api/app/login-events")
@@ -5010,8 +5181,8 @@ def purge_personal_data(db: Session, email: str) -> dict:
         reason the address is retained at all.
       • Places contributed to the public map stay, de-attributed — they are
         community content other travellers now rely on.
-      • Reports this user filed about OTHER people keep their substance with
-        the reporter anonymised.
+      • Reports this user filed about OTHER people, and feedback they sent
+        about the app, keep their substance with the sender anonymised.
 
     Returns a per-table count so the sweep can be audited.
     """
@@ -5123,8 +5294,22 @@ def purge_personal_data(db: Session, email: str) -> dict:
        .filter(MeshReport.reporter_email == email)
        .update({MeshReport.reporter_email: ANONYMOUS_ACTOR},
                synchronize_session=False))
+    # App feedback is product input, like a report filed: it keeps its
+    # substance and loses its sender -- including any address or number the
+    # sender typed into it ("email me when it's fixed").
+    feedback = (db.query(AppFeedback)
+                .filter(AppFeedback.user_email == email).all())
+    for f in feedback:
+        f.text = redact_contact_details(f.text)
+        f.user_email = None
+    _n("app_feedback_anonymised", len(feedback))
 
     # ── Activity, content and security logs owned by this user.
+    # A support chat is a private conversation -- and it was the one personal
+    # table this sweep had missed.
+    _n("support_messages", db.query(SupportMessage)
+       .filter(SupportMessage.user_email == email)
+       .delete(synchronize_session=False))
     _n("visit_photos", db.query(VisitPhoto)
        .filter(VisitPhoto.user_email == email)
        .delete(synchronize_session=False))
@@ -5757,6 +5942,21 @@ def redact_telemetry_text(value: str) -> str:
         r"[A-Za-z0-9._+-]+(?:@|%40|%2540)[A-Za-z0-9.-]+\.[A-Za-z]{2,}",
         "{email}", value, flags=re.IGNORECASE)
 
+def redact_contact_details(value: str) -> str:
+    """Addresses and phone numbers out of free text a person wrote.
+
+    Emails go the way redact_telemetry_text sends them. A phone number is a
+    run of 9+ digits with the usual separators -- nine, so that dates
+    (2026-09-24) and build numbers (1.0.0+39) survive.
+    """
+    value = redact_telemetry_text(value)
+    if not value:
+        return value
+    def _phone(m):
+        digits = sum(c.isdigit() for c in m.group(0))
+        return "{phone}" if digits >= 9 else m.group(0)
+    return re.sub(r"\+?\d[\d\s().-]{6,}\d", _phone, value)
+
 _TELEMETRY_HITS: dict = {}          # ip -> [timestamps]
 _TELEMETRY_LIMIT = 30               # batches per window per IP
 _TELEMETRY_WINDOW_S = 60.0
@@ -5773,14 +5973,8 @@ def ingest_telemetry(batch: TelemetryBatchSchema, request: Request,
     per IP (plus the batch cap and 90-day sweep below) so it can't be flooded.
     """
     ip = request.client.host if request.client else "?"
-    now = time.time()
-    hits = [t for t in _TELEMETRY_HITS.get(ip, []) if now - t < _TELEMETRY_WINDOW_S]
-    if len(hits) >= _TELEMETRY_LIMIT:
+    if _ip_rate_limited(_TELEMETRY_HITS, ip, _TELEMETRY_LIMIT, _TELEMETRY_WINDOW_S):
         raise HTTPException(status_code=429, detail="Slow down")
-    hits.append(now)
-    if len(_TELEMETRY_HITS) > 10000:
-        _TELEMETRY_HITS.clear()
-    _TELEMETRY_HITS[ip] = hits
     if not batch.events:
         return {"status": "ok", "accepted": 0}
     now = datetime.now().isoformat()

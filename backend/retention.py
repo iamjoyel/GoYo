@@ -41,6 +41,7 @@ TELEMETRY_RETENTION_DAYS = 30
 AUDIT_LOG_RETENTION_DAYS = 365
 UNSAVED_PLAN_RETENTION_DAYS = 14
 BEHAVIOUR_EVENT_RETENTION_DAYS = 180
+FEEDBACK_RETENTION_DAYS = 365
 
 # Rows examined per table per sweep. The sweep runs daily and its whole point
 # is to bound tables that grow without limit, so it must not be the thing that
@@ -131,6 +132,15 @@ POLICIES: list[RetentionPolicy] = [
         max_age_hours=AUDIT_LOG_RETENTION_DAYS * 24,
         why=("The admin/security trail. A year is the shortest window that "
              "still answers 'who changed this, and when' after the fact."),
+    ),
+    RetentionPolicy(
+        name="app_feedback",
+        table="app_feedback",
+        max_age_hours=FEEDBACK_RETENTION_DAYS * 24,
+        why=("Tester feedback, kept as triage records -- what was reported "
+             "and which build fixed it. A year covers any release history "
+             "anyone will ask about; older than that, the build it names is "
+             "long gone."),
     ),
 ]
 

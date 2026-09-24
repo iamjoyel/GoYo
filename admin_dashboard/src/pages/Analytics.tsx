@@ -4,11 +4,12 @@ import { api } from '../api';
 import type { Analytics as AnalyticsData, AuditEntry, DayPoint } from '../api';
 import { DonutChart, BarList, AreaChart, Sparkline } from '../components/Charts';
 
-type Series = 'sessions_by_day' | 'dau_by_day' | 'visits_by_day';
+type Series = 'sessions_by_day' | 'dau_by_day' | 'visits_by_day' | 'active_installs_by_day';
 const SERIES_LABEL: Record<Series, string> = {
   sessions_by_day: 'App opens (sessions)',
   dau_by_day: 'Daily active users',
   visits_by_day: 'Places completed',
+  active_installs_by_day: 'Active tester devices',
 };
 
 function fmtUptime(s: number) {
@@ -82,6 +83,9 @@ export function Analytics() {
   const secondary: { label: string; value: number; trend?: DayPoint[] }[] = [
     { label: 'Active users today', value: k.dau_today, trend: data.dau_by_day },
     { label: 'Places completed', value: k.visits_today, trend: data.visits_by_day },
+    // Guests included, unlike active users: counted by install, not account.
+    { label: 'Active devices (7 days)', value: data.client?.active_installs_7d ?? 0,
+      trend: data.active_installs_by_day },
     { label: 'Issues reported', value: k.issues_total },
   ];
 
@@ -127,10 +131,14 @@ export function Analytics() {
           </div>
         </div>
         <div className="panel-body">
-          <div style={{ fontSize: 12.5, color: 'var(--muted)', marginBottom: 4 }}>{SERIES_LABEL[series]}</div>
+          <div style={{ fontSize: 12.5, color: 'var(--muted)', marginBottom: 4 }}>
+            {SERIES_LABEL[series]}
+            {series === 'active_installs_by_day' &&
+              ' — installs with crash reporting on, so a floor, not a total'}
+          </div>
           {/* One colour for all three series — the label above already says
               which one is showing, so switching hue only added noise. */}
-          <AreaChart data={data[series]} />
+          <AreaChart data={data[series] || []} />
         </div>
       </div>
 
