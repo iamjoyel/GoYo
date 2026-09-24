@@ -5,6 +5,7 @@ import 'package:shared_preferences/shared_preferences.dart';
 
 import 'api_config.dart';
 import 'app_theme.dart';
+import 'widgets/feedback_popover.dart';
 import 'widgets/soft.dart';
 import 'services/auth_service.dart';
 import 'services/secure_http.dart' as http;
@@ -250,9 +251,22 @@ class _HelpPageState extends State<HelpPage> {
           const SizedBox(height: GoYoSpace.xs),
           Text(
             _email.isEmpty
-                ? 'Sign in to send us a message, or email $kSupportEmail.'
+                ? 'Sign in to chat with us, send feedback below, or email $kSupportEmail.'
                 : "We usually reply within a day. Your replies appear here.",
             style: GoYoType.caption,
+          ),
+          const SizedBox(height: GoYoSpace.md),
+          // Open to guests too: a report needs no conversation to land in.
+          // Hugs its label on the left rather than stretching across the
+          // page, so it reads as an aside to the chat below, not its CTA.
+          Align(
+            alignment: AlignmentDirectional.centerStart,
+            child: SoftButton.secondary(
+              label: 'Send feedback',
+              icon: Icons.rate_review_rounded,
+              onPressed: () =>
+                  FeedbackPopover.show(context: context, screen: 'help'),
+            ),
           ),
           const SizedBox(height: GoYoSpace.md),
           if (_loading)

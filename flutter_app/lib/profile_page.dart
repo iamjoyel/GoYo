@@ -12,6 +12,7 @@ import 'refer_friend_page.dart';
 import 'help_page.dart';
 import 'legal_pages.dart';
 import 'widgets/action_popover.dart';
+import 'widgets/feedback_popover.dart';
 import 'widgets/soft.dart';
 
 class ProfilePage extends StatefulWidget {
@@ -518,6 +519,13 @@ class _ProfilePageState extends State<ProfilePage> {
                     context,
                     MaterialPageRoute(builder: (_) => HelpPage()),
                   ),
+                ),
+                _menuItem(
+                  Icons.rate_review_rounded,
+                  'Send feedback',
+                  'Tell us what to fix or add',
+                  () => FeedbackPopover.show(
+                      context: context, screen: 'profile'),
                 ),
               ]),
               const SizedBox(height: 20),

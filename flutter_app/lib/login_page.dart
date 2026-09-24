@@ -7,6 +7,7 @@ import 'package:shared_preferences/shared_preferences.dart';
 import 'api_config.dart';
 import 'app_theme.dart';
 import 'widgets/biometric_auth_sheet.dart';
+import 'widgets/feedback_popover.dart';
 import 'services/app_sync.dart';
 import 'services/auth_service.dart';
 import 'services/guest_store.dart';
@@ -506,6 +507,18 @@ class _LoginPageState extends State<LoginPage> {
                             fontSize: 11.5,
                             color: GoYo.textMuted,
                             height: 1.4,
+                          ),
+                        ),
+                        // The only door a signed-out tester has: the Profile
+                        // tab is this page for them, and Help sits behind it.
+                        const SizedBox(height: GoYoSpace.md),
+                        Center(
+                          child: SoftButton.tertiary(
+                            label: 'Send feedback',
+                            icon: Icons.rate_review_rounded,
+                            compact: true,
+                            onPressed: () => FeedbackPopover.show(
+                                context: context, screen: 'login'),
                           ),
                         ),
                       ],

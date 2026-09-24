@@ -50,6 +50,7 @@ Rejected:
   - `lib/services/telemetry_service.dart`: getters.
   - New `lib/widgets/feedback_popover.dart`, in the `TripNotesPopover`/`ActionPopover` house pattern.
   - `lib/profile_page.dart` (Support section ~509) and `lib/help_page.dart` (~249).
+  - **Correction found in build (Task 9):** signed out, the Profile tab *is* `LoginPage` (`main.dart:467`), and Help opens only from Profile. So neither of those entry points reaches a guest. `lib/login_page.dart` gains a quiet tertiary "Send feedback" under the legal line, which is the one door a guest tester has.
   - `pubspec.yaml`: `1.0.0+39`.
   - Tests in `test/feedback_popover_test.dart`.
 - **admin_dashboard:**
