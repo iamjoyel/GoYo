@@ -3966,6 +3966,59 @@ def send_feedback(data: FeedbackSendSchema, request: Request,
     db.refresh(row)
     return {"status": "received", "id": row.id}
 
+def _feedback_row(r: AppFeedback) -> dict:
+    # `from_account` rather than the address: triage needs to know a reply is
+    # possible, not who it is -- the dashboard has no reason to hold emails.
+    return {
+        "id": r.id, "kind": r.kind, "text": r.text, "screen": r.screen,
+        "app_version": r.app_version, "platform": r.platform,
+        "os_version": r.os_version, "device_model": r.device_model,
+        "from_account": bool(r.user_email), "created_at": r.created_at,
+        "status": r.status, "fixed_in": r.fixed_in, "admin_note": r.admin_note,
+    }
+
+@app.get("/api/admin/feedback")
+def admin_list_feedback(db: Session = Depends(get_db)):
+    rows = db.query(AppFeedback).order_by(AppFeedback.id.desc()).limit(500).all()
+    # Counted over the whole table, not the page, and every status present
+    # even at zero, so a missing key never has to be read as "none".
+    counts = {s: 0 for s in FEEDBACK_STATUSES}
+    for status, n in (db.query(AppFeedback.status, func.count(AppFeedback.id))
+                      .group_by(AppFeedback.status).all()):
+        if status in counts:
+            counts[status] = n
+    versions = sorted({v for (v,) in db.query(AppFeedback.fixed_in)
+                       .filter(AppFeedback.fixed_in.isnot(None)).distinct()
+                       if v})
+    return {"items": [_feedback_row(r) for r in rows], "counts": counts,
+            "versions": versions}
+
+class FeedbackUpdateSchema(BaseModel):
+    status: Optional[str] = None
+    fixed_in: Optional[str] = None
+    admin_note: Optional[str] = None
+
+@app.patch("/api/admin/feedback/{feedback_id}")
+def admin_update_feedback(feedback_id: int, data: FeedbackUpdateSchema,
+                          actor: str = Depends(admin_actor),
+                          db: Session = Depends(get_db)):
+    r = db.query(AppFeedback).filter(AppFeedback.id == feedback_id).first()
+    if r is None:
+        raise HTTPException(status_code=404, detail="Feedback not found")
+    if data.status is not None and data.status not in FEEDBACK_STATUSES:
+        raise HTTPException(status_code=400, detail="Unknown status")
+    # Only the fields sent are touched, so setting a status never wipes a note.
+    if data.status is not None:
+        r.status = data.status
+    if data.fixed_in is not None:
+        r.fixed_in = sanitize_text(data.fixed_in).strip()[:20] or None
+    if data.admin_note is not None:
+        r.admin_note = sanitize_text(data.admin_note).strip()[:500] or None
+    db.commit()
+    db.refresh(r)
+    _audit(actor, "feedback_update", target=str(feedback_id), detail=r.status)
+    return {"item": _feedback_row(r)}
+
 # ── Device / login history (read-only) ───────────────────────────────────────
 @app.post("/api/app/login-events")
 def record_login_event(data: LoginEventCreateSchema, request: Request,
@@ -5099,8 +5152,8 @@ def purge_personal_data(db: Session, email: str) -> dict:
         reason the address is retained at all.
       • Places contributed to the public map stay, de-attributed — they are
         community content other travellers now rely on.
-      • Reports this user filed about OTHER people keep their substance with
-        the reporter anonymised.
+      • Reports this user filed about OTHER people, and feedback they sent
+        about the app, keep their substance with the sender anonymised.
 
     Returns a per-table count so the sweep can be audited.
     """
@@ -5212,8 +5265,18 @@ def purge_personal_data(db: Session, email: str) -> dict:
        .filter(MeshReport.reporter_email == email)
        .update({MeshReport.reporter_email: ANONYMOUS_ACTOR},
                synchronize_session=False))
+    # App feedback is product input, like a report filed: it keeps its
+    # substance and loses its sender.
+    _n("app_feedback_anonymised", db.query(AppFeedback)
+       .filter(AppFeedback.user_email == email)
+       .update({AppFeedback.user_email: None}, synchronize_session=False))
 
     # ── Activity, content and security logs owned by this user.
+    # A support chat is a private conversation -- and it was the one personal
+    # table this sweep had missed.
+    _n("support_messages", db.query(SupportMessage)
+       .filter(SupportMessage.user_email == email)
+       .delete(synchronize_session=False))
     _n("visit_photos", db.query(VisitPhoto)
        .filter(VisitPhoto.user_email == email)
        .delete(synchronize_session=False))

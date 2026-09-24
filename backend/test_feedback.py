@@ -141,3 +141,144 @@ def test_feedback_is_rate_limited_per_ip():
                            json=_body()).status_code == 200
     res = client.post("/api/app/feedback", json=_body())
     assert res.status_code == 429
+
+
+# ── Admin triage ─────────────────────────────────────────────────────────────
+
+_ADMIN_EMAIL = "feedback_admin@test.com"
+
+
+def _admin_headers() -> dict:
+    """Bearer token of an Active Admin, which is what AccessGuard wants."""
+    db = main.SessionLocal()
+    try:
+        if not db.query(main.User).filter(main.User.email == _ADMIN_EMAIL).first():
+            db.add(main.User(user_name="feedback_admin", email=_ADMIN_EMAIL,
+                             role="Admin", status="Active"))
+            db.commit()
+    finally:
+        db.close()
+    return {"Authorization": f"Bearer {main.create_session_token(_ADMIN_EMAIL)}"}
+
+
+def _send(**overrides) -> int:
+    res = client.post("/api/app/feedback", json=_body(**overrides))
+    assert res.status_code == 200, res.text
+    return res.json()["id"]
+
+
+def test_admin_lists_feedback_newest_first_with_counts():
+    first = _send(text="first")
+    second = _send(text="second")
+    res = client.get("/api/admin/feedback", headers=_admin_headers())
+    assert res.status_code == 200, res.text
+    body = res.json()
+    ids = [i["id"] for i in body["items"]]
+    assert ids.index(second) < ids.index(first)
+    assert ids == sorted(ids, reverse=True)
+    # Every status is present, zeros included, so the dashboard never has to
+    # guess whether a missing key means none or not-counted.
+    assert set(body["counts"]) == set(main.FEEDBACK_STATUSES)
+    assert body["counts"]["New"] >= 2
+    item = next(i for i in body["items"] if i["id"] == second)
+    assert item["text"] == "second"
+    assert item["status"] == "New"
+    assert item["from_account"] is False
+    assert isinstance(body["versions"], list)
+
+
+def test_admin_list_requires_admin():
+    assert client.get("/api/admin/feedback").status_code == 401
+
+
+def test_admin_can_mark_fixed_in_a_version():
+    fid = _send()
+    res = client.patch(f"/api/admin/feedback/{fid}", headers=_admin_headers(),
+                       json={"status": "Fixed", "fixed_in": " 1.0.0+40 ",
+                             "admin_note": "zoom clamp"})
+    assert res.status_code == 200, res.text
+    item = res.json()["item"]
+    assert item["status"] == "Fixed"
+    assert item["fixed_in"] == "1.0.0+40"
+    assert item["admin_note"] == "zoom clamp"
+    row = _row(fid)
+    assert (row.status, row.fixed_in) == ("Fixed", "1.0.0+40")
+    listing = client.get("/api/admin/feedback", headers=_admin_headers()).json()
+    assert "1.0.0+40" in listing["versions"]
+
+
+def test_unknown_status_is_rejected():
+    fid = _send()
+    res = client.patch(f"/api/admin/feedback/{fid}", headers=_admin_headers(),
+                       json={"status": "Shipped-ish"})
+    assert res.status_code == 400
+    assert _row(fid).status == "New"
+
+
+def test_patch_missing_id_404():
+    res = client.patch("/api/admin/feedback/99999999", headers=_admin_headers(),
+                       json={"status": "Planned"})
+    assert res.status_code == 404
+
+
+def test_admin_list_never_exposes_the_email():
+    token = main.create_session_token(_ensure_tester())
+    res = client.post("/api/app/feedback", json=_body(),
+                      headers={"Authorization": f"Bearer {token}"})
+    fid = res.json()["id"]
+    listing = client.get("/api/admin/feedback", headers=_admin_headers())
+    assert listing.status_code == 200, listing.text
+    item = next(i for i in listing.json()["items"] if i["id"] == fid)
+    assert item["from_account"] is True
+    assert _TESTER_EMAIL not in listing.text
+
+
+def test_feedback_update_is_audited():
+    fid = _send()
+    res = client.patch(f"/api/admin/feedback/{fid}", headers=_admin_headers(),
+                       json={"status": "Planned"})
+    assert res.status_code == 200, res.text
+    db = main.SessionLocal()
+    try:
+        assert db.query(main.AuditLog).filter(
+            main.AuditLog.action == "feedback_update",
+            main.AuditLog.target == str(fid)).count() == 1
+    finally:
+        db.close()
+
+
+# ── Account deletion ─────────────────────────────────────────────────────────
+
+def test_purge_anonymises_feedback_but_keeps_its_text():
+    email = "feedback_purged@test.com"
+    token = main.create_session_token(email)
+    res = client.post("/api/app/feedback", json=_body(text="Keep this bug"),
+                      headers={"Authorization": f"Bearer {token}"})
+    assert res.status_code == 200, res.text
+    fid = res.json()["id"]
+    assert _row(fid).user_email == email
+    db = main.SessionLocal()
+    try:
+        main.purge_personal_data(db, email)
+    finally:
+        db.close()
+    row = _row(fid)
+    assert row is not None
+    assert row.user_email is None
+    assert row.text == "Keep this bug"
+
+
+def test_purge_deletes_the_support_conversation():
+    email = "support_purged@test.com"
+    db = main.SessionLocal()
+    try:
+        db.add(main.SupportMessage(user_email=email, sender="user",
+                                   text="Where is my wallet?",
+                                   created_at="2026-09-24T10:00:00",
+                                   read=False))
+        db.commit()
+        main.purge_personal_data(db, email)
+        assert db.query(main.SupportMessage).filter(
+            main.SupportMessage.user_email == email).count() == 0
+    finally:
+        db.close()
