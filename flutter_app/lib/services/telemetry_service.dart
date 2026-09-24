@@ -64,6 +64,12 @@ class TelemetryService {
   StreamSubscription? _connectivitySub;
   final Stopwatch _startupWatch = Stopwatch();
 
+  /// Read-only so feedback can tag itself with the same install and device
+  /// as telemetry without a second device lookup. Both are empty until
+  /// `init()` has run, and while reporting is switched off.
+  String get installId => _installId;
+  Map<String, String> get device => _device;
+
   /// Users can turn this off in Account settings; nothing is collected or
   /// queued while it is off, and anything already queued is dropped.
   Future<bool> isEnabled() async {
