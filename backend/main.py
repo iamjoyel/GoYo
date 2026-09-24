@@ -3902,6 +3902,70 @@ def admin_support_reply(data: SupportReplySchema,
     _audit(actor, "support_reply", target=email)
     return {"status": "sent"}
 
+# ── Tester feedback ──────────────────────────────────────────────────────────
+FEEDBACK_KINDS = ("bug", "idea", "praise", "other")
+FEEDBACK_STATUSES = ("New", "Planned", "Fixed", "Won't fix")
+FEEDBACK_MAX_LEN = 2000
+
+class FeedbackSendSchema(BaseModel):
+    # No email field on purpose: the account comes from the Bearer token only.
+    # An "email" key in the body is dropped by pydantic's default extra=ignore.
+    kind: str = "other"
+    text: str = ""
+    screen: str = ""
+    install_id: str = ""
+    app_version: str = ""
+    platform: str = ""
+    os_version: str = ""
+    device_model: str = ""
+
+_FEEDBACK_HITS: dict = {}           # ip -> [timestamps]
+_FEEDBACK_LIMIT = 5                 # messages per window per IP
+_FEEDBACK_WINDOW_S = 600.0
+
+@app.post("/api/app/feedback")
+def send_feedback(data: FeedbackSendSchema, request: Request,
+                  db: Session = Depends(get_db)):
+    """Feedback typed by a tester in the app.
+
+    Unauthenticated on purpose: testers who never sign in are exactly the ones
+    whose first impressions matter, and the support chat already needs an
+    account. The account, when there is one, comes from the Bearer token only
+    -- never from the body. Rate-limited per IP like telemetry, but far more
+    tightly, since every accepted message is a row someone has to read.
+    """
+    ip = request.client.host if request.client else "?"
+    now = time.time()
+    hits = [t for t in _FEEDBACK_HITS.get(ip, []) if now - t < _FEEDBACK_WINDOW_S]
+    if len(hits) >= _FEEDBACK_LIMIT:
+        raise HTTPException(status_code=429, detail="Slow down")
+    hits.append(now)
+    if len(_FEEDBACK_HITS) > 10000:
+        _FEEDBACK_HITS.clear()
+    _FEEDBACK_HITS[ip] = hits
+    text = sanitize_text(data.text).strip()[:FEEDBACK_MAX_LEN]
+    if not text:
+        raise HTTPException(status_code=400, detail="Feedback is empty")
+    kind = data.kind if data.kind in FEEDBACK_KINDS else "other"
+    user_email = (bearer_email(request) or "").strip().lower() or None
+    row = AppFeedback(
+        install_id=sanitize_text(data.install_id).strip()[:64],
+        user_email=user_email,
+        kind=kind,
+        text=text,
+        screen=sanitize_text(data.screen).strip()[:60] or None,
+        app_version=sanitize_text(data.app_version).strip()[:20],
+        platform=sanitize_text(data.platform).strip()[:20],
+        os_version=sanitize_text(data.os_version).strip()[:40],
+        device_model=sanitize_text(data.device_model).strip()[:60],
+        created_at=datetime.now().isoformat(),
+        status="New",
+    )
+    db.add(row)
+    db.commit()
+    db.refresh(row)
+    return {"status": "received", "id": row.id}
+
 # ── Device / login history (read-only) ───────────────────────────────────────
 @app.post("/api/app/login-events")
 def record_login_event(data: LoginEventCreateSchema, request: Request,
