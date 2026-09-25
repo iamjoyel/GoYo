@@ -4108,6 +4108,105 @@ def admin_update_feedback(feedback_id: int, data: FeedbackUpdateSchema,
     _audit(actor, "feedback_update", target=str(feedback_id), detail=r.status)
     return {"item": _feedback_row(r)}
 
+# ── Push notification devices ────────────────────────────────────────────────
+PUSH_TOKEN_MAX_LEN = 4096          # FCM tokens are ~160 chars; this is a cap
+PUSH_PLATFORMS = ("android", "ios")
+# Phones one account may have registered at once. Nobody travels with ten; the
+# ceiling exists because a token FCM calls malformed is kept rather than pruned
+# (see push_service.classify), so without one, a script signed in as a single
+# account could register thousands of junk tokens and put that many sends in
+# front of every other traveller's notification.
+PUSH_DEVICES_PER_ACCOUNT = 10
+
+class PushRegisterSchema(BaseModel):
+    # No email field on purpose: the account comes from the Bearer token only.
+    # An "email" key in the body is dropped by pydantic's default extra=ignore.
+    token: str = ""
+    platform: str = ""
+
+@app.post("/api/app/push/register")
+def register_push_device(data: PushRegisterSchema, request: Request,
+                         db: Session = Depends(get_db)):
+    """Record that this phone's notifications belong to the signed-in account.
+
+    Bearer-only: whoever this row names receives the pushes, so a body email
+    would let anyone point someone else's matches and messages at their own
+    phone. OwnershipGuard only reads query strings and paths, so the check
+    lives here. Called on every launch, which is what keeps last_seen_at fresh.
+    """
+    email = (bearer_email(request) or "").strip().lower()
+    if not email:
+        raise HTTPException(status_code=401,
+                            detail="Please sign in again to continue")
+    token = (data.token or "").strip()
+    if not token or len(token) > PUSH_TOKEN_MAX_LEN:
+        raise HTTPException(status_code=400, detail="Invalid push token")
+    platform = (data.platform or "").strip().lower()
+    if platform not in PUSH_PLATFORMS:
+        platform = "android"
+    now = _now_str()
+
+    def _upsert():
+        row = db.query(PushDevice).filter(PushDevice.token == token).first()
+        if row is None:
+            row = PushDevice(token=token, created_at=now)
+            db.add(row)
+        # Re-owned, not duplicated: a phone someone else has signed in on
+        # must stop receiving the previous account's notifications.
+        row.user_email = email
+        row.platform = platform
+        row.last_seen_at = now
+        db.commit()
+
+    try:
+        _upsert()
+    except IntegrityError:
+        # Two launches raced to insert the same token and the other one won.
+        # The row exists now, so the second pass takes the update path.
+        db.rollback()
+        _upsert()
+
+    # Over the ceiling, the phones heard from least recently go. The one
+    # registering now is excluded outright, so it can never trim itself --
+    # last_seen_at has one-second resolution and a tie must not decide that.
+    stale = [r.id for r in (db.query(PushDevice.id)
+                            .filter(PushDevice.user_email == email,
+                                    PushDevice.token != token)
+                            .order_by(PushDevice.last_seen_at.desc(),
+                                      PushDevice.id.desc())
+                            .offset(PUSH_DEVICES_PER_ACCOUNT - 1).all())]
+    if stale:
+        (db.query(PushDevice).filter(PushDevice.id.in_(stale))
+           .delete(synchronize_session=False))
+        db.commit()
+    return {"status": "ok"}
+
+@app.post("/api/app/push/unregister")
+def unregister_push_device(data: PushRegisterSchema, request: Request,
+                           db: Session = Depends(get_db)):
+    """Stop this one phone receiving the account's notifications while every
+    session stays signed in.
+
+    Signing out does not need it: logout revokes the session, and revoking a
+    session takes every one of the account's push rows with it. Called after
+    logout this finds no caller and deletes nothing, so a client that wants it
+    must call it first.
+
+    Always 200, so a client on its way out is never stuck on an error. The
+    delete is scoped to the caller's own row, because a token alone must not
+    let someone silence another account's phone. Without a session nothing is
+    deleted; the row ages out through last_seen_at or is re-owned at the next
+    sign-in.
+    """
+    email = (bearer_email(request) or "").strip().lower()
+    token = (data.token or "").strip()
+    if email and token:
+        (db.query(PushDevice)
+           .filter(PushDevice.token == token, PushDevice.user_email == email)
+           .delete(synchronize_session=False))
+        db.commit()
+    return {"status": "ok"}
+
 # ── Device / login history (read-only) ───────────────────────────────────────
 @app.post("/api/app/login-events")
 def record_login_event(data: LoginEventCreateSchema, request: Request,
@@ -7089,6 +7188,25 @@ NOTIFICATION_GRACE = timedelta(hours=1)
 # ...and how long the row survives at all. Unread notifications from months ago
 # are not a backlog, they are litter; pinned notices are exempt.
 NOTIFICATION_MAX_AGE_DAYS = 30
+
+class PushDevice(Base):
+    """One phone that can receive push notifications, and whose account it is.
+
+    `token` is the address Firebase Cloud Messaging gave this install of the
+    app. It names a phone, not a person, so it is unique: one phone, one row.
+    When someone else signs in on that phone the row is re-owned rather than
+    duplicated, and the previous account's notifications stop landing there.
+    """
+    __tablename__ = "push_devices"
+    id = Column(Integer, primary_key=True, index=True)
+    user_email = Column(String, index=True)
+    token = Column(String, unique=True, index=True)
+    platform = Column(String)            # android | ios
+    created_at = Column(String)
+    # Refreshed every time the app registers, which it does on each launch.
+    # An uninstalled app never says goodbye, so this is how a retention sweep
+    # tells a dead install from a phone that is simply not used every day.
+    last_seen_at = Column(String)
 
 class IntroMessage(Base):
     """One short hello sent without connecting — capped at 30 words, one per

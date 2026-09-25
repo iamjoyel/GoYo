@@ -1,4 +1,4 @@
-"""Phone push notifications (`push_service.py`).
+"""Phone push notifications (`push_service.py` and the device-token routes).
 
 A push leaves our servers and passes through Google, and Connect chats are
 end-to-end encrypted -- so the one property that matters most here is what a
@@ -12,7 +12,17 @@ The second property is which FCM replies delete a token. Pruning is permanent
 `classify` prunes only on the two replies that genuinely mean "this token is
 dead", and treats everything else, a 400 included, as a failure to retry.
 
-This section imports only `push_service`, so it runs without booting the app.
+The unit sections use only `push_service`, never the app.
+
+The endpoint section at the bottom boots `main` to test the two routes that
+store a phone's token (`/api/app/push/register` and `/unregister`). Which
+account a phone belongs to decides whose notifications land on it, so it must
+come from the session token and never from the body. And a token on its own
+must not let one account silence another account's phone.
+
+Same database hazard as test_feedback.py: other modules import `main` bare, so
+a full-suite run must set GOYO_DATABASE_URL in the shell before pytest starts.
+The guard below only protects a solo run of this file.
 """
 import ast
 import json
@@ -20,6 +30,19 @@ import os
 import sys
 
 import pytest
+
+# Must run before `import main` in the endpoint section, which reads these at
+# import time to pick its database.
+_SCRATCH_DB = os.path.join(os.path.dirname(os.path.abspath(__file__)),
+                           "_test_push.db")
+for _suffix in ("", "-wal", "-shm"):
+    try:
+        os.remove(_SCRATCH_DB + _suffix)
+    except (FileNotFoundError, PermissionError):
+        pass
+
+os.environ.setdefault("GOYO_DATABASE_URL", f"sqlite:///{_SCRATCH_DB}")
+os.environ.setdefault("GOYO_SEED_SAMPLE", "0")
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import push_service  # noqa: E402
@@ -354,3 +377,272 @@ def test_the_module_stays_pure():
             imported.add(node.module.split(".")[0])
     assert not imported & {"fastapi", "sqlalchemy", "pydantic", "starlette",
                            "main"}
+
+
+# ── Endpoints: register / unregister a phone's token ─────────────────────────
+
+import main  # noqa: E402
+from fastapi.testclient import TestClient  # noqa: E402
+
+client = TestClient(main.app)
+
+_ALICE = "push_alice@test.com"
+_BOB = "push_bob@test.com"
+# Shaped like a real FCM token: letters, digits, `_`, `-` and one `:`.
+_PHONE = "cX1d9:APA91bFakeTokenForTests_abc-123"
+
+
+def teardown_module(module):
+    """Only ever removes the scratch path this file invented."""
+    main.engine.dispose()
+    for suffix in ("", "-wal", "-shm"):
+        try:
+            os.remove(_SCRATCH_DB + suffix)
+        except (FileNotFoundError, PermissionError):
+            pass
+
+
+@pytest.fixture
+def devices():
+    """An empty push_devices table before and after, so no test inherits a
+    row another one registered."""
+    def _wipe():
+        db = main.SessionLocal()
+        try:
+            db.query(main.PushDevice).delete()
+            db.commit()
+        finally:
+            db.close()
+    _wipe()
+    yield
+    _wipe()
+
+
+def _auth(email: str) -> dict:
+    """Bearer header for `email`, creating the account on first use."""
+    db = main.SessionLocal()
+    try:
+        if not db.query(main.User).filter(main.User.email == email).first():
+            db.add(main.User(user_name=email.split("@")[0], email=email,
+                             role="User", status="Active"))
+            db.commit()
+    finally:
+        db.close()
+    return {"Authorization": f"Bearer {main.create_session_token(email)}"}
+
+
+def _register(account=None, **body):
+    """POST register as `account` (None: no session); `body` may carry keys
+    the route must ignore, `email` among them."""
+    body.setdefault("token", _PHONE)
+    body.setdefault("platform", "android")
+    return client.post("/api/app/push/register", json=body,
+                       headers=_auth(account) if account else {})
+
+
+def _unregister(account=None, token=_PHONE):
+    return client.post("/api/app/push/unregister", json={"token": token},
+                       headers=_auth(account) if account else {})
+
+
+def _rows(token=_PHONE):
+    db = main.SessionLocal()
+    try:
+        return (db.query(main.PushDevice)
+                .filter(main.PushDevice.token == token).all())
+    finally:
+        db.close()
+
+
+def test_register_without_a_session_is_401(devices):
+    r = _register(None)
+    assert r.status_code == 401
+    assert _rows() == []
+
+
+def test_the_account_comes_from_the_session_never_the_body(devices):
+    """The phone belongs to whoever holds the session. An email in the body
+    would let anyone route someone else's notifications to their own phone."""
+    r = _register(_ALICE, platform="ios", email=_BOB, user_email=_BOB)
+    assert r.status_code == 200
+    assert r.json() == {"status": "ok"}
+    [row] = _rows()
+    assert row.user_email == _ALICE
+    assert row.platform == "ios"
+    assert row.created_at and row.last_seen_at
+
+
+def test_a_second_account_on_the_same_phone_re_owns_the_token(devices):
+    """One phone, one row: when Bob signs in on the phone Alice used, her
+    notifications must stop arriving there."""
+    assert _register(_ALICE).status_code == 200
+    assert _register(_BOB).status_code == 200
+    [row] = _rows()
+    assert row.user_email == _BOB
+
+
+def test_re_registering_refreshes_last_seen_at_and_keeps_created_at(devices):
+    """last_seen_at is what the retention sweep reads, so every launch must
+    move it. Aged directly in the database, because _now_str() has one-second
+    resolution and a sleep would make the suite slower for nothing."""
+    assert _register(_ALICE).status_code == 200
+    db = main.SessionLocal()
+    try:
+        row = db.query(main.PushDevice).filter(
+            main.PushDevice.token == _PHONE).one()
+        row.created_at = "2026-01-01 00:00:00"
+        row.last_seen_at = "2026-01-01 00:00:00"
+        db.commit()
+    finally:
+        db.close()
+
+    assert _register(_ALICE).status_code == 200
+    [row] = _rows()
+    assert row.last_seen_at != "2026-01-01 00:00:00"
+    assert row.created_at == "2026-01-01 00:00:00"
+
+
+def test_a_racing_insert_of_the_same_token_ends_as_one_row(devices):
+    """Two launches can both find no row and both insert. The unique token
+    makes the loser's commit fail, and the loser must then take the update
+    path rather than surface a 500. The race is forced by committing Bob's
+    row from another session between the route's read and its insert."""
+    from starlette.requests import Request
+    headers = _auth(_ALICE)
+    request = Request({"type": "http", "headers": [
+        (b"authorization", headers["Authorization"].encode())]})
+    db = main.SessionLocal()
+    real_query = db.query
+    raced = []
+
+    def racing_query(*entities):
+        # `is`, not ==: a column like PushDevice.id overloads == into SQL.
+        if len(entities) == 1 and entities[0] is main.PushDevice and not raced:
+            raced.append(True)
+            other = main.SessionLocal()
+            try:
+                other.add(main.PushDevice(
+                    token=_PHONE, user_email=_BOB, platform="ios",
+                    created_at="2026-01-01 00:00:00",
+                    last_seen_at="2026-01-01 00:00:00"))
+                other.commit()
+            finally:
+                other.close()
+            # The read that lost the race: it saw no row.
+            return real_query(*entities).filter(main.text("0 = 1"))
+        return real_query(*entities)
+
+    db.query = racing_query
+    try:
+        result = main.register_push_device(
+            main.PushRegisterSchema(token=_PHONE, platform="android"),
+            request, db)
+    finally:
+        db.close()
+
+    assert raced and result == {"status": "ok"}
+    [row] = _rows()
+    assert row.user_email == _ALICE
+    assert row.platform == "android"
+    assert row.created_at == "2026-01-01 00:00:00"
+
+
+@pytest.mark.parametrize("sent,stored", [
+    ("android", "android"), ("ios", "ios"), ("iOS", "ios"),
+    ("windows", "android"), ("", "android"),
+])
+def test_platform_is_android_or_ios(devices, sent, stored):
+    assert _register(_ALICE, platform=sent).status_code == 200
+    [row] = _rows()
+    assert row.platform == stored
+
+
+@pytest.mark.parametrize("token", ["", "   ", "x" * 4097],
+                         ids=["empty", "blank", "oversized"])
+def test_an_empty_or_oversized_token_is_400(devices, token):
+    r = _register(_ALICE, token=token)
+    assert r.status_code == 400
+    db = main.SessionLocal()
+    try:
+        assert db.query(main.PushDevice).count() == 0
+    finally:
+        db.close()
+
+
+def test_a_token_is_stored_stripped(devices):
+    assert _register(_ALICE, token=f"  {_PHONE}\n").status_code == 200
+    [row] = _rows()
+    assert row.token == _PHONE
+
+
+def test_unregister_by_another_account_leaves_the_row(devices):
+    """A token alone must not let someone silence another account's phone."""
+    assert _register(_ALICE).status_code == 200
+    r = _unregister(_BOB)
+    assert r.status_code == 200
+    assert r.json() == {"status": "ok"}
+    [row] = _rows()
+    assert row.user_email == _ALICE
+
+
+def test_unregister_without_a_session_is_ok_and_leaves_the_row(devices):
+    """Sign-out must never get stuck on an error, even with a dead session --
+    but without one there is nobody to scope the delete to, so nothing goes."""
+    assert _register(_ALICE).status_code == 200
+    r = _unregister(None)
+    assert r.status_code == 200
+    assert r.json() == {"status": "ok"}
+    assert len(_rows()) == 1
+
+
+def test_the_owner_unregistering_removes_the_row(devices):
+    assert _register(_ALICE).status_code == 200
+    r = _unregister(_ALICE)
+    assert r.status_code == 200
+    assert r.json() == {"status": "ok"}
+    assert _rows() == []
+
+
+def test_unregistering_an_unknown_token_is_ok(devices):
+    r = _unregister(_ALICE, token="never-registered")
+    assert r.status_code == 200
+    assert r.json() == {"status": "ok"}
+
+
+def test_an_account_keeps_only_its_newest_phones(devices):
+    """A token FCM calls malformed is kept rather than pruned (see classify),
+    so without a ceiling one account could register thousands of junk tokens
+    and every notification to it would queue that many sends in front of
+    everyone else's. The phone registering now always survives the trim."""
+    cap = main.PUSH_DEVICES_PER_ACCOUNT
+    db = main.SessionLocal()
+    try:
+        for i in range(cap + 1):
+            db.add(main.PushDevice(user_email=_ALICE, token=f"old-{i:02d}",
+                                   platform="android",
+                                   created_at="2026-01-01 00:00:00",
+                                   last_seen_at=f"2026-01-{i + 1:02d} 00:00:00"))
+        db.add(main.PushDevice(user_email=_BOB, token="bobs-phone",
+                               platform="android",
+                               created_at="2025-01-01 00:00:00",
+                               last_seen_at="2025-01-01 00:00:00"))
+        db.commit()
+    finally:
+        db.close()
+
+    assert _register(_ALICE).status_code == 200
+
+    db = main.SessionLocal()
+    try:
+        alices = {r.token for r in db.query(main.PushDevice)
+                  .filter(main.PushDevice.user_email == _ALICE).all()}
+        bobs = db.query(main.PushDevice).filter(
+            main.PushDevice.user_email == _BOB).count()
+    finally:
+        db.close()
+    assert len(alices) == cap
+    assert _PHONE in alices
+    # The two stalest went; the other account was never touched.
+    assert "old-00" not in alices and "old-01" not in alices
+    assert "old-02" in alices
+    assert bobs == 1
