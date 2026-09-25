@@ -3,7 +3,8 @@
 > **Purpose:** Single-file orientation guide for any AI model or developer.
 > Read this first to find any file, route, model, or feature without searching.
 > Root: `O:\GoYo App` · Git repo (`main`, remote `github.com/iamjoyel/GoYo`, **private**)
-> · Last verified: **2026-09-05** at commit `9702c65`.
+> · Last verified: **2026-09-05** at commit `9702c65`; §2 (`main.py` anchors,
+> counts, tables, modules) refreshed **2026-09-25** on `feat/fcm-push` at `e4408ac`.
 
 GoYo is a travel app: explore places on a map, build multi-day road-trip
 itineraries, earn XP/levels/coins by visiting spots, and meet fellow
@@ -20,7 +21,7 @@ artifact — this file is the *find-the-code* map.
 
 | Component | Path | Stack | Dev port | Entry point |
 |---|---|---|---|---|
-| Backend API | `backend/` | Python 3.13, FastAPI, SQLAlchemy 2, uvicorn | **8000** | `backend/main.py` (**8,793 lines**) + `backend/itinerary/` + `backend/knowledge/` |
+| Backend API | `backend/` | Python 3.13, FastAPI, SQLAlchemy 2, uvicorn | **8000** | `backend/main.py` (**9,934 lines**) + `backend/itinerary/` + `backend/knowledge/` |
 | Mobile app | `flutter_app/` | Flutter/Dart, 72 files in `lib/` | — (device) | `flutter_app/lib/main.dart` |
 | Admin dashboard | `admin_dashboard/` | React 19 + TypeScript + Vite, axios, lucide-react | **5173** | `admin_dashboard/src/main.tsx` |
 | Marketing website | `GoYo website/frontend/` | React 19 + Vite 8 (MPA) + Three.js (@react-three/fiber, drei) | **5174** | `GoYo website/frontend/src/main.jsx` + 6 more HTML entries |
@@ -56,6 +57,10 @@ App ID `com.goyonders.goyo` on Android (applicationId + namespace), iOS/macOS
 - **Supabase Postgres** via the *session pooler* (`GOYO_DATABASE_URL`).
 - **Cloudflare R2** for media; `/uploads/<key>` 302-redirects to
   `media.goyonders.com/<key>`, so the API never proxies image bytes.
+- **Firebase Cloud Messaging** for phone push — Firebase project `go-yonders`,
+  separate from the Google Sign-In OAuth project. The backend reads
+  `GOYO_FCM_SERVICE_ACCOUNT_B64` (the service-account JSON, base64, messaging
+  scope only); unset means push is off with one warning, never a crash.
 - Backend container is **stateless** — nothing on the VM needs backup.
 - Local dev falls back to SQLite (WAL) + `backend/uploads/` when those env
   vars are unset. `backend/coin_secret.key` and `venv/` are gitignored.
@@ -72,60 +77,61 @@ by GitHub Actions for amd64+arm64 and pulled from
 
 Models and routes live in **one file**; the itinerary planner and the
 destination-knowledge layer are separate packages.
-**42 tables, 338 columns, 124 HTTP routes + 1 WebSocket.**
+**44 tables, 359 columns, 130 HTTP routes + 1 WebSocket.**
 
 | Lines (≈) | Section |
 |---|---|
-| 1–45 | Imports (incl. `key_service`, `knowledge_pipeline`, `place_signals`, `preferences`, `retention`, `itinerary.plan`) |
-| 46–79 | DB engine, `SessionLocal`, `Base` |
-| 81–174 | Sanitization & validation helpers: `sanitize_text` 100, `deep_sanitize` 113, validators, `save_upload_image` 210 (magic-byte check, re-encode, 1600 px downscale) |
-| 175–291 | **Media storage backend** — R2 config, `_r2_client` 193, put/delete 210–290 |
-| 292–362 | `OwnershipGuardMiddleware` — you must prove the email you claim to act as |
-| 363–429 | `SanitizationMiddleware` — sanitizes query/headers/cookies/JSON body; hardening headers on responses |
-| **430–931** | **SQLAlchemy models** (see table below) |
-| 932–1047 | `create_all` 932 + **guarded migrations** (`ALTER TABLE … ADD COLUMN IF NOT EXISTS` for Postgres, PRAGMA-driven for SQLite) |
-| 1048–1098 | `AccessGuardMiddleware` — admin auth, innermost so CORS wraps its 401s |
-| 1099–1131 | `MetricsMiddleware` — in-process live performance counters |
-| 1132–1191 | `app = FastAPI` 1132, middleware stack (Access → Ownership → CORS → Sanitization → GZip → Metrics), `/` → `/docs`, `/uploads` mount |
-| 1192–1334 | `get_db` 1192, `require_self` 1237, Pydantic schemas, JWT config (`HS256`) + session tokens 1318 |
-| 1335–1370 | Sign-up tickets (30-min `typ:"signup"` JWT that `decode_session_token` refuses) |
-| 1371–1407 | Transactional email (Resend) + email-code admin login |
-| 1408–1737 | Social sign-in (Google/Apple) verification and upsert |
-| 1738–1808 | `seed_data` |
-| 1809–2052 | **Auth routes:** register 1809, login 1857, request-code 1889, verify-code 1940, reset-password 1981, admin login-email 1993, google 2034, apple 2044 |
-| 2053–2206 | Sign-up completion: send-code 2118, complete 2133 |
-| 2207–2775 | **Admin routes:** upload 2207, coins 2214, stats 2254, analytics 2317, audit 2528, users CRUD 2536–2601, maintenance 2603, deletion-requests 2620, content (highlights/destinations/config) 2639–2774 |
-| 2776–3512 | **App/user routes:** home feed 2776, user get/put 2848+, username change 2932, notification prefs 2969, behaviour signals + learned profile 3095, travel prefs 3213, referrals 3237, support 3282, login/device history 3417 |
-| 3513–3578 | Places list cache (30 s in-process + **ETag/304** + pagination), `/places/in-bounds` 3562 |
-| 3579–3757 | Offline road graph for on-device routing |
-| 3758–4257 | Geocode + area containment (Nominatim, polygon fetch, point-in-polygon), `/places/search` 4112, ratings 4222 |
-| 4258–4297 | Gamification: XP & levels |
-| 4298–4560 | **Coin economy** — HMAC sealing 4322, global vault 4384, referral reward 4492 |
-| 4561–4998 | Account deletion lifecycle (soft delete → restore / recycle), `purge_personal_data` 4647 |
-| 4999–5274 | Scheduled maintenance (voice-note expiry, notification expiry, `recompute_place_signals` 5054), visit claiming 5190 |
-| 5275–5455 | Visit photos 5276, saved places 5317, telemetry ingest 5401 |
-| 5456–5820 | Categories 5457, admin categories 5488, admin places CRUD + review 5560–5677, place hours 5679–5770 |
-| **5821–6206** | **Itinerary HTTP adapter** — OSRM `get_route_info` 5786, `_plan_travel_fn` 5845, `_effective_preferences` 5916, `plan_itinerary` 5936; history (max 10/user) 6097–6206 |
-| **6207–6543** | **Connect models** (13 tables) + moderation constants |
-| 6544–6897 | Moderation: language filter 6557, face check 6599, tuning 6657, opaque handles 6792, like limits 6830, profile detail 6859 |
-| 6898–7542 | Connect profile CRUD 6898, geocode/areas 7085, discovery 7173, search 7277, likes 7329, nearby 7377, full details 7426, report-message 7505 |
-| 7543–7776 | Swipe + mutual matching 7552, undo 7648, intros 7677–7776 |
-| 7777–8082 | Matches 7792, voice notes 7877, chat 7933–8082 |
-| 8083–8345 | **Key custody** — master key 8087, chat keys 8136, moderation read 8195 |
-| 8346–8520 | Reports & automated moderation 8346, block/unblock 8374–8439, mesh reports 8476 |
-| 8521–8620 | Notifications inbox 8521, app-update notices 8600 |
-| 8621–8704 | WebSocket manager 8622 + `@app.websocket("/ws/connect/{email}")` 8662 |
-| 8705–8793 | `backfill_coin_economy`, startup calls, `uvicorn.run` on 8000 |
+| 1–49 | Imports (incl. `key_service`, `knowledge_pipeline`, `place_signals`, `preferences`, `push_service`, `retention`, `itinerary.plan`) |
+| 50–91 | DB engine, `SessionLocal`, `Base` |
+| 92–214 | Sanitization & validation helpers: `sanitize_text` 111, `deep_sanitize` 124, validators |
+| 215–398 | **Media storage backend** — R2 config, `_r2_client` 233, responsive image variants 250, `save_upload_image` 315 (magic-byte check, re-encode, 1600 px downscale), `delete_upload` 370 |
+| 399–469 | `OwnershipGuardMiddleware` — you must prove the email you claim to act as |
+| 470–539 | `SanitizationMiddleware` — sanitizes query/headers/cookies/JSON body; hardening headers on responses |
+| **540–1075** | **SQLAlchemy models** (see table below) |
+| 1076–1270 | Schema lock (`_begin_schema_lock` 1103 — Postgres advisory lock, one worker migrates at a time) → `create_all` 1136 → **guarded migrations** (`_ADDITIVE_COLUMNS` 1172, `ADD COLUMN IF NOT EXISTS` on Postgres; PRAGMA-driven for SQLite) → unlock 1269 |
+| 1271–1321 | `AccessGuardMiddleware` — admin auth, innermost so CORS wraps its 401s |
+| 1322–1368 | `MetricsMiddleware` 1335 — in-process live performance counters; `public_docs_enabled` 1355 |
+| 1369–1444 | `app = FastAPI` 1369, middleware stack (Access → Ownership → CORS → Sanitization → GZip → Metrics), `/` 1383 names the service (API docs off unless `GOYO_PUBLIC_DOCS`), `/uploads` R2 redirect or local mount 1392 |
+| 1445–1658 | `get_db` 1445, `require_self` 1490, Pydantic schemas, JWT config (`HS256`) 1564, token revocation (`_bump_token_version` 1616 — also deletes the account's `push_devices`) + session tokens 1632 |
+| 1659–1694 | Sign-up tickets (30-min `typ:"signup"` JWT that `decode_session_token` refuses) |
+| 1695–1731 | Transactional email (Resend) + email-code admin login |
+| 1732–2068 | Social sign-in (Google/Apple) verification and upsert; request schemas 1852 |
+| 2069–2151 | `seed_data` 2081 |
+| 2152–2512 | **Auth routes:** register 2152, login 2221, request-code 2262, verify-code 2339, reset-password 2380, logout 2421, admin login-email 2452, google 2494, apple 2504 |
+| 2513–2670 | Sign-up completion: send-code 2580, complete 2595 |
+| 2671–3321 | **Admin routes:** upload 2671, coins 2678, stats 2718, analytics 2797, audit 3034, users CRUD 3078–3149, maintenance 3150, deletion-requests 3167, content (highlights/destinations/config) 3186–3321 |
+| 3322–4326 | **App/user routes:** home feed 3330, user get/put 3437+, username change 3521, notification prefs 3558, behaviour signals + learned profile 3684, travel prefs 3802, referrals 3826, support 3871 (+ admin notices 3948), tester feedback 4041, **push devices 4127** (register 4143, unregister 4200 — Bearer-only), login/device history 4226 |
+| 4327–4448 | Places list cache (30 s in-process + **ETag/304** + pagination), `/places/in-bounds` 4376 |
+| 4449–4948 | Geocode + area containment (Nominatim, polygon fetch, point-in-polygon), `/places/search` 4803, ratings 4913 |
+| 4949–4988 | Gamification: XP & levels |
+| 4989–5251 | **Coin economy** — HMAC sealing 5013, global vault 5075, referral reward 5183 |
+| 5252–5712 | Account deletion lifecycle (soft delete → restore / recycle), `purge_personal_data` 5342 |
+| 5713–5988 | Scheduled maintenance (voice-note expiry, notification expiry, `recompute_place_signals` 5768), visit claiming 5904 |
+| 5989–6203 | Visit photos 5990, saved places 6041, telemetry ingest 6144 |
+| 6204–6519 | Categories 6204, admin categories 6235, admin places CRUD + review 6307–6425, place hours 6426–6519 |
+| **6520–6974** | **Itinerary HTTP adapter** — OSRM `get_route_info` 6551, `_plan_travel_fn` 6613, `_effective_preferences` 6684, `plan_itinerary` 6704; history (max 10/user) 6865–6974 |
+| **6975–7233** | **Connect models** (13 tables; `IntroMessage` sits at 7408) + `PushDevice` 7215 + notification age constants |
+| **7234–7407** | **Push sending** — `_load_push_sender` 7251, `_PUSH_SENDER` 7306, `_PUSH_POOL` 7312 (2 threads, off the request), `_push_to_devices` 7317, `_deliver_push` 7371 (prunes tokens FCM calls dead) |
+| 7408–7506 | `IntroMessage` 7408, Connect `create_all` 7422 + column migrations (under the schema lock) |
+| 7507–7915 | Moderation: language filter 7518, face check 7603, tuning 7662, opaque handles 7801, like limits 7839, profile detail 7868 |
+| 7916–8614 | Connect profile CRUD 7916, geocode/areas 8157, discovery 8245, search 8349, likes 8401, nearby 8449, full details 8498, report-message 8577 |
+| 8615–8858 | Swipe + mutual matching 8624, undo 8722, intros 8751–8858 |
+| 8859–9164 | Matches 8874, voice notes 8959, chat 9015–9164 |
+| 9165–9430 | **Key custody** — master key 9169, chat keys 9218, moderation read 9277; chat send 9347 |
+| 9431–9655 | Reports & automated moderation 9431, block/unblock 9459–9524, mesh reports 9611 |
+| 9656–9755 | Notifications inbox 9656, app-update notices 9735 |
+| 9756–9839 | WebSocket manager 9757 + `@app.websocket("/ws/connect/{email}")` 9797 |
+| 9840–9934 | `backfill_coin_economy`, startup calls, `uvicorn.run` on 8000 |
 
 **Route prefixes:** `/api/auth/*` · `/api/admin/*` · `/api/app/*` ·
 `/api/connect/*` · `/ws/connect/{email}` · `/uploads/{key}`.
 
-### Tables (42)
+### Tables (44)
 
-Defined 430–931 and 6207–6543. Grouped by domain:
+Defined 540–1075 and 6975–7420. Grouped by domain:
 
-- **Identity** `users` `login_codes` `login_events` `deletion_requests`
-  `deleted_accounts` `referrals` `audit_logs`
+- **Identity** `users` `login_codes` `login_events` `push_devices`
+  `deletion_requests` `deleted_accounts` `referrals` `audit_logs`
 - **Places** `places` `place_hours` `categories` `saved_places` `place_visits`
   `place_ratings` `visit_photos`
 - **Itineraries & learning** `generated_itineraries` `itinerary_items`
@@ -138,7 +144,7 @@ Defined 430–931 and 6207–6543. Grouped by domain:
   `connect_blocks` `connect_reports` `connect_image_hashes` `mesh_reports`
 - **Coins** `user_coins` `global_vault`
 - **Content & ops** `highlights` `destinations` `app_config`
-  `support_messages` `telemetry_events`
+  `support_messages` `app_feedback` `telemetry_events`
 
 ### `backend/itinerary/` — the planning pipeline (16 modules)
 
@@ -179,8 +185,12 @@ SQLAlchemy. Runs **in front of Quick Build only**; off with
 
 `key_service.py` (chat-key wrapping) · `place_signals.py` (honest derived
 place attributes) · `preferences.py` (behaviour → profile fold; **not saving is
-neutral, never negative**) · `retention.py` (6 policies) · `knowledge_pipeline.py`
-· `production_init.py` · `seed_admin.py`. Tests: 28 files across
+neutral, never negative**) · `retention.py` (8 policies; a `push_devices` row
+goes 60 days after its `last_seen_at`) · `push_service.py` (FCM HTTP v1 message
+builder + reply classifier; pure like `retention.py`/`preferences.py` — no
+FastAPI, SQLAlchemy or Pydantic, never imports main.py, the network arrives as
+an injected `post`) · `knowledge_pipeline.py`
+· `production_init.py` · `seed_admin.py`. Tests: 40 files across
 `backend/`, `backend/itinerary/` and `backend/knowledge/`.
 
 ### Auth: you must prove the email you claim to act as
@@ -189,7 +199,7 @@ Previously every `/api/app` and `/api/connect` route took the caller's email as
 ordinary input, so knowing an address was enough to read someone's data or act
 as them. Two layers now:
 
-- `OwnershipGuardMiddleware` (292) rejects any request naming an **actor** it
+- `OwnershipGuardMiddleware` (399) rejects any request naming an **actor** it
   cannot tie to a session token — `email`/`user_email`/`viewer`/`swiper_email`/
   `sender_email`/`reporter_email` params and the `{email}` segment of
   owner-scoped paths. It does **not** treat `target_email`, `reported_email` or
@@ -211,6 +221,20 @@ verify the provider token and return either `status:"ok"` (session + user) or
 `POST /api/auth/signup/send-code` and `/complete` (code + name + dob (13+) +
 gender). Codes live in `login_codes` with a `purpose` column
 ("admin" | "signup") keeping the flows isolated.
+
+### Push notifications (FCM)
+
+The five things that write a bell row — admin notice, place rejected, match,
+intro, chat message — each also call `_push_to_devices(...)` once, which looks
+up the recipients' `push_devices` rows and hands the sends to `_PUSH_POOL`, so
+FCM latency never becomes request latency. What a push *says* lives in
+`push_service.py`: it says *that* something happened, never who or what —
+Connect kinds use fixed copy, no names, no message text. Phones register via
+`POST /api/app/push/register` (on every launch; one row per token, re-owned on
+a new sign-in, max 10 per account) and `/unregister`; both take the account
+from the **Bearer token only**. Rows go when the account's sessions are
+revoked (`_bump_token_version`), on `purge_personal_data`, and after 60 idle
+days.
 
 ### Performance layer
 
@@ -253,7 +277,7 @@ Pages (root of `lib/`), largest first:
 | `nearby_chat_page.dart` | 252 | 1:1 offline mesh chat |
 | `blocked_travellers_page.dart` | 212 | Block list |
 | `nearby_broadcast_page.dart` | 204 | Mesh broadcast |
-| `notification_settings_page.dart` | 202 | Notification toggles |
+| `notification_settings_page.dart` | 202 | Notification toggles; says so when Android is blocking GoYo's notifications |
 | `api_config.dart` | — | Backend base URL + `mediaUrl()` |
 | `coming_soon_page.dart`, `placeholder_page.dart` | — | Stubs |
 
@@ -274,7 +298,13 @@ report queue) · `auth_service.dart` · `auth_config.dart` · `passkey_store.dar
 `proximity_alert_service.dart` (buzz within 100 m of a spot scheduled for
 *today*) · `app_sync.dart` (cross-tab change signals — the tabs live in an
 `IndexedStack`, so each page's `initState` runs once and would otherwise go
-stale) · `app_routing.dart` (one-shot notification-tap intents) ·
+stale) · `app_routing.dart` (one-shot notification-tap intents;
+`openFromNotification` is the one notification → destination mapping for both
+the bell and a push tap, returning a `NotificationTarget` tab, and `openTab`
+carries a push tap's tab to the shell) · `push_service.dart` (`PushService`:
+Firebase init from `main()`, permission + token registration on sign-in,
+sign-out unregisters the row then deletes the token at Google, push taps
+routed through `AppRouting`; inert when Firebase cannot initialise) ·
 `guest_store.dart` (device-local saved spots + history for signed-out users,
 migrated to the account on login) · `local_itinerary_store.dart` (the manual
 **Save** — full plan JSON on disk, opens with no connection; distinct from the
@@ -366,7 +396,7 @@ deploy silently fails while the site keeps serving the last good build.
 
 Six path-filtered GitHub Actions workflows in `.github/workflows/`:
 `ci-backend` (pytest over an explicit file list **plus** `itinerary/` and
-`knowledge/` — ~536 test functions; a new top-level `test_*.py` must be added
+`knowledge/` — ~724 test functions; a new top-level `test_*.py` must be added
 to that list by hand or it never runs) · `ci-flutter` (analyze + ~296 tests) ·
 `ci-admin` (tsc + eslint + build) · `ci-website` (lint + vitest + build) ·
 `publish-backend` (multi-arch image → ghcr, on push to main and `v*` tags) ·
@@ -381,9 +411,18 @@ different HTTP package and broke CI on unchanged code.
 ## 7. Known gotchas / current state
 
 - **`create_all()` never adds a column.** It creates missing *tables* only. A
-  model change without a matching guarded `ALTER TABLE` (main.py 861–976)
-  deploys cleanly and then fails on the first query. **This has taken
+  model change without a matching guarded `ALTER TABLE` (`_ADDITIVE_COLUMNS`,
+  main.py 1172) deploys cleanly and then fails on the first query. **This has taken
   production down once.** The block must run for Postgres, not only SQLite.
+- **Android notification channel ids are a contract:** `connect` and
+  `goyo_updates`, named in `backend/push_service.py` (`CHANNEL_CONNECT`,
+  `CHANNEL_UPDATES`) and created in `MainActivity.kt` (the manifest's default
+  channel is `connect`). Never rename one once shipped — a channel's settings
+  belong to the user after creation, and a new id silently resets them.
+- **Phone push needs `google-services.json`**, which is not committed yet (plan
+  task F8). Until it is, `Firebase.initializeApp()` throws and `PushService`
+  does nothing; the server side is equally inert while
+  `GOYO_FCM_SERVICE_ACCOUNT_B64` is unset.
 - **The Dockerfile's `*.py` glob does not match directories.** When
   `key_service.py` and later the `itinerary/` package were split out, the image
   shipped without them: container up, every worker dead on import, 502s. Add

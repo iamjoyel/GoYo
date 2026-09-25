@@ -11,7 +11,7 @@ What a push is allowed to say is the decision everything else follows from:
     A push says THAT something happened, never WHO or WHAT.
 
 A push is handed to Google to deliver and sits on a lock screen anyone can
-read, and Connect chats are end-to-end encrypted -- putting a message preview
+read, and Connect chats are encrypted on the device -- putting a message preview
 in a push would quietly undo that for every chat. So the three Connect kinds
 use fixed wording: no traveller's name, no email, no message or intro text.
 That is structural, not careful: their copy is a literal in `_CONNECT_COPY`,
