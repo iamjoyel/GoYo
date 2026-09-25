@@ -9588,8 +9588,14 @@ def backfill_coin_economy():
     finally:
         db.close()
 
+# Under the schema lock too: both check-then-insert in every worker. Unlocked,
+# a fresh Postgres lost workers to UniqueViolations on user_coins, and the
+# vault's total_minted came out 100-200 coins off -- two workers minting for
+# one user, or two mints reading the vault before either wrote.
+_schema_lock = _begin_schema_lock(engine)
 seed_data()
 backfill_coin_economy()
+_end_schema_lock(_schema_lock)
 # Daily housekeeping from here on: deletion erasure + diagnostics expiry.
 start_maintenance_scheduler()
 

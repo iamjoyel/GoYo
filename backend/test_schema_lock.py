@@ -101,20 +101,46 @@ def test_a_lock_that_cannot_be_taken_degrades_to_unserialised_setup(capsys):
     main._end_schema_lock(held)
 
 
+def _startup_steps_outside_the_lock():
+    """Walk main.py's module-level statements, tracking where the lock is held,
+    and return every startup write that runs while it is not."""
+    lines = Path(main.__file__).read_text(encoding="utf-8").splitlines()
+    held, spans, outside, seen = False, 0, [], set()
+    for n, line in enumerate(lines, 1):
+        if line.startswith("_schema_lock = _begin_schema_lock(engine)"):
+            assert not held, f"main.py:{n} takes the lock while holding it"
+            held, spans = True, spans + 1
+        elif line.startswith("_end_schema_lock(_schema_lock)"):
+            assert held, f"main.py:{n} releases a lock it does not hold"
+            held = False
+        else:
+            step = re.match(r"(Base\.metadata\.create_all|seed_data|"
+                            r"backfill_coin_economy)\(", line)
+            if step:
+                seen.add(step.group(1))
+                if not held:
+                    outside.append(f"main.py:{n} {line.strip()}")
+    assert not held, "main.py ends its import still holding the lock"
+    return outside, seen, spans
+
+
 def test_every_create_all_in_main_runs_under_the_lock():
     """A third create_all() added later without the lock would pass every
     other test here and reopen the race on the next new table."""
-    lines = Path(main.__file__).read_text(encoding="utf-8").splitlines()
-    create_alls = [i for i, line in enumerate(lines)
-                   if re.match(r"Base\.metadata\.create_all\(", line)]
-    assert len(create_alls) >= 2
-    for i in create_alls:
-        assert "_begin_schema_lock(" in lines[i - 1], (
-            f"main.py:{i + 1} runs create_all() without taking the schema lock")
-    begins = sum("_begin_schema_lock(engine)" in line for line in lines)
-    ends = sum("_end_schema_lock(" in line and "def " not in line
-               for line in lines)
-    assert begins == ends == len(create_alls)
+    outside, seen, spans = _startup_steps_outside_the_lock()
+    assert "Base.metadata.create_all" in seen and spans >= 2
+    assert not [s for s in outside if "create_all" in s], outside
+
+
+def test_startup_seeding_runs_under_the_lock():
+    """seed_data() and backfill_coin_economy() check-then-insert in every
+    worker. Unlocked on a fresh Postgres, the loser of the race on a unique
+    category name or app_config key dies on import, two workers can each
+    create a GlobalVault row, and two mints for different users can both read
+    the vault before either writes -- 100 coins lost under a valid seal."""
+    outside, seen, _ = _startup_steps_outside_the_lock()
+    assert {"seed_data", "backfill_coin_economy"} <= seen
+    assert not outside, outside
 
 
 @pytest.mark.skipif(not os.getenv("GOYO_TEST_POSTGRES_URL"),
