@@ -58,6 +58,11 @@ def _clear_limiters():
     main._LOGIN_FAILURES.clear()
     main._TOKEN_VERSIONS.clear()
     yield
+    # And leave one. The limiter is process-wide, and the next file's
+    # module-scoped fixtures run before its own per-test reset: a test that
+    # filled the window here made that file's first register a 429.
+    main.AccessGuardMiddleware._auth_hits.clear()
+    main._LOGIN_FAILURES.clear()
 
 
 def teardown_module(module):
