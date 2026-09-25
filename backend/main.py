@@ -1069,7 +1069,63 @@ class SavedItinerary(Base):
     plan_json = Column(String)       # the built plan as returned by the engine
     completed_days = Column(String, default="")  # CSV of finished day indexes
 
+# Schema setup runs one process at a time on Postgres.
+#
+# Every uvicorn worker imports this module, so every worker runs create_all()
+# and the ALTER blocks below, all at the same moment. On 2026-09-24 the deploy
+# that added `app_feedback` had both workers issue its CREATE TABLE together;
+# the loser died on a UniqueViolation over pg_class_relname_nsp_index
+# (app_feedback_id_seq) and uvicorn respawned it. It recovered because the
+# winner had already finished -- the per-column commits further down exist
+# because the same race once took a deadlock instead.
+#
+# A TRANSACTION-level advisory lock, not pg_advisory_lock: the schema work runs
+# on other pooled connections, and a session lock whose unlock went missing
+# would survive this connection's return to SQLAlchemy's pool, stalling every
+# later boot. Ending the transaction -- commit, or the rollback the pool does
+# on return, or the server dropping a dead worker's socket -- always releases
+# it. Being transaction-scoped, it also holds behind a transaction-mode pooler.
+#
+# Bounded by lock_timeout, and a lock that cannot be had is shouted about and
+# then skipped: booting unserialised is the old behaviour, refusing to boot is
+# an outage. SQLite needs none of this -- one file behind WAL already takes
+# one writer at a time.
+_SCHEMA_LOCK_KEY = 0x476F596F   # "GoYo" in ASCII; any constant, shared by all
+
+
+def _begin_schema_lock(bind):
+    """Take the schema lock. Returns the connection holding it, or None."""
+    if bind.dialect.name != "postgresql":
+        return None
+    conn = None
+    try:
+        conn = bind.connect()
+        conn.execute(text("SET LOCAL lock_timeout = '60s'"))
+        conn.execute(text("SELECT pg_advisory_xact_lock(:k)"),
+                     {"k": _SCHEMA_LOCK_KEY})
+        return conn
+    except Exception as exc:  # noqa: BLE001
+        print(f"[schema] could not take the schema lock, "
+              f"setting up unserialised: {exc}")
+        if conn is not None:
+            conn.close()
+        return None
+
+
+def _end_schema_lock(conn):
+    """Release the lock taken by _begin_schema_lock (None is a no-op)."""
+    if conn is None:
+        return
+    try:
+        conn.commit()
+    except Exception:  # noqa: BLE001
+        pass   # close() below rolls back, which releases it just the same
+    finally:
+        conn.close()
+
+
 # Create tables
+_schema_lock = _begin_schema_lock(engine)
 Base.metadata.create_all(bind=engine)
 
 # SQLite-only startup tuning + in-place schema migrations. A production
@@ -1203,6 +1259,7 @@ with engine.connect() as _conn:
         if "referral_code" not in _ucols:
             _conn.execute(text("ALTER TABLE users ADD COLUMN referral_code VARCHAR"))
     _conn.commit()
+_end_schema_lock(_schema_lock)
 
 class AccessGuardMiddleware(BaseHTTPMiddleware):
     """Server-side access control:
@@ -7043,6 +7100,7 @@ class IntroMessage(Base):
     dismissed = Column(Boolean, default=False)
     __table_args__ = (UniqueConstraint('sender_email', 'target_email', name='_intro_pair_uc'),)
 
+_schema_lock = _begin_schema_lock(engine)   # see _SCHEMA_LOCK_KEY
 Base.metadata.create_all(bind=engine)
 
 # Column migrations for databases created before these fields existed.
@@ -7126,6 +7184,7 @@ with engine.connect() as _conn:
             # rollback every later migration in the list would silently fail
             # too ("current transaction is aborted") and never apply.
             _conn.rollback()
+_end_schema_lock(_schema_lock)
 
 # ── Content moderation: inappropriate-language filter ────────────────────────
 import re as _re
