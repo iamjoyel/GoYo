@@ -1084,7 +1084,7 @@ class SavedItinerary(Base):
 # would survive this connection's return to SQLAlchemy's pool, stalling every
 # later boot. Ending the transaction -- commit, or the rollback the pool does
 # on return, or the server dropping a dead worker's socket -- always releases
-# it. Safe behind Supabase's SESSION pooler; transaction mode would not be.
+# it. Being transaction-scoped, it also holds behind a transaction-mode pooler.
 #
 # Bounded by lock_timeout, and a lock that cannot be had is shouted about and
 # then skipped: booting unserialised is the old behaviour, refusing to boot is
