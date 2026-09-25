@@ -182,7 +182,7 @@ class PushService {
     try {
       final auth = await AuthService.authHeaders();
       if (auth.isEmpty) return;
-      await http.post(
+      final res = await http.post(
         Uri.parse('${ApiConfig.baseUrl}/api/app/push/register'),
         headers: {'Content-Type': 'application/json', ...auth},
         body: jsonEncode({
@@ -192,17 +192,47 @@ class PushService {
         }),
         timeout: const Duration(seconds: 20),
       );
+      if (res.statusCode == 200) {
+        _registered = (token: token, auth: auth);
+      }
     } catch (_) {}
   }
 
-  /// Stops this phone receiving the account's pushes. Fire-and-forget, and
-  /// safe when push never came up.
+  /// The token this phone last registered, with the session it was
+  /// registered under -- kept so [signOut] can take the row off the server.
   ///
-  /// The server drops the account's tokens when it hears about the sign-out,
-  /// but it may not hear: a sign-out works offline. Deleting the token kills
-  /// it at Google regardless, so the next person to use the phone never sees
-  /// the last one's messages. The refresh listener goes too, or a token
-  /// minted while nobody is signed in would be posted without a session.
+  /// Held in memory rather than re-read at sign-out, because sign-out wipes
+  /// SharedPreferences, session token included, straight after calling
+  /// [signOut]: reading it then would race the wipe.
+  ({String token, Map<String, String> auth})? _registered;
+
+  /// Asks the server to forget this phone for the account signing out.
+  ///
+  /// Needed because the app's sign-out never tells the server anything --
+  /// there is no logout call, so the session itself stays valid and nothing
+  /// server-side would drop the row. Best effort: offline, the row stays, but
+  /// the token is deleted at Google as well, so the next send gets
+  /// UNREGISTERED back and the server prunes it then.
+  Future<void> _unregister(({String token, Map<String, String> auth}) reg) =>
+      http
+          .post(
+            Uri.parse('${ApiConfig.baseUrl}/api/app/push/unregister'),
+            headers: {'Content-Type': 'application/json', ...reg.auth},
+            body: jsonEncode({'token': reg.token}),
+            timeout: const Duration(seconds: 10),
+          )
+          .then((_) {}, onError: (Object _) {});
+
+  /// Stops this phone receiving the account's pushes. Fire-and-forget, and
+  /// safe when push never came up. Call it on sign-out and on account
+  /// deletion, before SharedPreferences is cleared.
+  ///
+  /// Two steps. The row comes off the server ([_unregister]), so the policy's
+  /// "deleted when you sign out" is true of our copy. Then the token is
+  /// deleted at Google, which holds even when the first step never arrives:
+  /// a sign-out works offline, and the next person to use the phone must
+  /// never see the last one's messages. The refresh listener goes too, or a
+  /// token minted while nobody is signed in would be posted without a session.
   ///
   /// A sign-out while Firebase is still starting deletes once it is up,
   /// rather than being skipped because it is not up yet. The token outlives
@@ -212,11 +242,15 @@ class PushService {
     _signedIn = null;
     _tokenRefresh?.cancel();
     _tokenRefresh = null;
+    final registered = _registered;
+    _registered = null;
     // Chained behind any deletion still running: out, in, out, in inside one
     // round trip must not let the first delete land after the second sign-in
-    // registered, and kill the token it just sent.
+    // registered, and kill the token it just sent. The unregister goes first
+    // so it names the token while the server still knows it.
     final previous = _deleting ?? Future<void>.value();
     final deleting = previous
+        .then((_) => registered == null ? null : _unregister(registered))
         .then((_) => init())
         .then((_) async {
           if (_ready) await FirebaseMessaging.instance.deleteToken();

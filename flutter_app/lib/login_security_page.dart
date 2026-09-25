@@ -11,6 +11,7 @@ import 'services/auth_service.dart';
 import 'models/itinerary_state.dart';
 import 'services/app_sync.dart';
 import 'services/passkey_store.dart';
+import 'services/push_service.dart';
 import 'services/load_state.dart';
 import 'widgets/soft.dart';
 
@@ -418,6 +419,9 @@ class _LoginSecurityPageState extends State<LoginSecurityPage> {
         ItineraryGlobalState.instance.clear();
         ProgressSync.instance.clear();
         AuthService.instance.signOut();
+        // And this phone's push token, before prefs.clear() below: the
+        // deleted account must stop buzzing a phone it no longer signs in on.
+        PushService.instance.signOut();
         // Deletion has to take the conversation keys too, or they outlive the
         // account they belong to and sit in the keystore indefinitely.
         await ConnectCrypto.forgetCachedKeys();
