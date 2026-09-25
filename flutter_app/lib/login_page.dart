@@ -87,6 +87,10 @@ class _LoginPageState extends State<LoginPage> {
   /// authenticated the account and issued the session token — the client never
   /// creates accounts by itself.
   Future<void> _completeOAuthSignIn(AuthResult result) async {
+    // A sign-out moments ago may still be re-issuing the previous account's
+    // passkey token (AuthService.revokeSession). Let it land first, or its
+    // read-then-save could put back a passkey this sign-in clears below.
+    await AuthService.instance.pendingRevocation;
     final prefs = await SharedPreferences.getInstance();
     // Drop any leftovers from a previous account on this device.
     await prefs.remove('profile_image_url');
@@ -204,6 +208,10 @@ class _LoginPageState extends State<LoginPage> {
   Future<void> _completePasskeySignIn() async {
     setState(() => _isLoading = true);
     try {
+      // A sign-out moments ago may still be swapping this passkey's token for
+      // a fresh one (AuthService.revokeSession); the old one is dead on the
+      // server, or about to be, so reading the passkey now would spend it.
+      await AuthService.instance.pendingRevocation;
       // Restore the session token BEFORE the lookup: /api/app/user/{email} is
       // token-gated now, so an unauthenticated check would 401 and look like
       // a deleted account.

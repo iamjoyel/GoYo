@@ -19,7 +19,9 @@ suite could aim it at the real database.
 """
 import os
 import sys
+import time
 
+import jwt
 import pytest
 
 _SCRATCH_DB = os.path.join(os.path.dirname(os.path.abspath(__file__)),
@@ -56,6 +58,11 @@ def _clear_limiters():
     main._LOGIN_FAILURES.clear()
     main._TOKEN_VERSIONS.clear()
     yield
+    # And leave one. The limiter is process-wide, and the next file's
+    # module-scoped fixtures run before its own per-test reset: a test that
+    # filled the window here made that file's first register a 429.
+    main.AccessGuardMiddleware._auth_hits.clear()
+    main._LOGIN_FAILURES.clear()
 
 
 def teardown_module(module):
@@ -225,3 +232,170 @@ def test_changing_the_password_locks_out_the_old_token():
 def test_logout_without_a_token_is_still_a_clean_200():
     """A client that cannot log out is a client stuck on a signed-in screen."""
     assert client.post("/api/auth/logout").status_code == 200
+
+
+def test_logout_can_reissue_the_passkeys_token():
+    """The device passkey is a keystore copy of this same session token, so a
+    plain logout would kill it too. A re-issue keeps the passkey working while
+    every token the account held before the logout dies."""
+    _register("keeper@example.com", "keeper-pw")
+    token = _token("keeper@example.com", "keeper-pw")
+    # The same session held on another phone. Two logins inside one second
+    # mint byte-identical tokens, so give this copy its own expiry.
+    claims = jwt.decode(token, options={"verify_signature": False})
+    elsewhere = jwt.encode({"sub": claims["sub"], "tv": claims["tv"],
+                            "exp": int(time.time()) + 7200},
+                           main.JWT_SECRET_KEY, algorithm=main.JWT_ALGORITHM)
+
+    r = client.post("/api/auth/logout", headers=_auth(token),
+                    json={"reissue": True})
+    assert r.status_code == 200, r.text
+    reissued = r.json().get("token")
+    assert reissued, "logout handed back no token for the passkey"
+    assert reissued != token
+
+    main._TOKEN_VERSIONS.clear()   # skip the read-through cache window
+    assert client.get("/api/app/user/keeper@example.com",
+                      headers=_auth(token)).status_code == 401
+    assert client.get("/api/app/user/keeper@example.com",
+                      headers=_auth(elsewhere)).status_code == 401, \
+        "a re-issue must still sign every other copy out"
+    assert client.get("/api/app/user/keeper@example.com",
+                      headers=_auth(reissued)).status_code == 200
+
+
+def test_a_reissued_token_never_outlives_the_one_presented():
+    """Logout must never lengthen a credential. A re-issue that restarted the
+    30-day clock would let anyone holding a token keep it alive forever just by
+    logging out now and then."""
+    _register("hourglass@example.com", "hourglass-pw")
+    claims = jwt.decode(_token("hourglass@example.com", "hourglass-pw"),
+                        options={"verify_signature": False})
+    # An hour left, not thirty days, so a restarted clock cannot pass as equal.
+    exp = int(time.time()) + 3600
+    short = jwt.encode({"sub": claims["sub"], "tv": claims["tv"], "exp": exp},
+                       main.JWT_SECRET_KEY, algorithm=main.JWT_ALGORITHM)
+
+    r = client.post("/api/auth/logout", headers=_auth(short),
+                    json={"reissue": True})
+    assert r.status_code == 200, r.text
+    reissued = r.json().get("token")
+    assert reissued, "logout handed back no token to compare"
+    assert jwt.decode(reissued,
+                      options={"verify_signature": False})["exp"] == exp
+
+
+def test_a_plain_logout_hands_back_no_token():
+    """Only the passkey path asks for a re-issue. Signing out anywhere else
+    must leave nothing behind that still works."""
+    _register("plain@example.com", "plain-pw")
+    token = _token("plain@example.com", "plain-pw")
+    r = client.post("/api/auth/logout", headers=_auth(token))
+    assert r.status_code == 200
+    assert "token" not in r.json()
+
+    token = _token("plain@example.com", "plain-pw")
+    r = client.post("/api/auth/logout", headers=_auth(token),
+                    json={"reissue": False})
+    assert r.status_code == 200
+    assert "token" not in r.json()
+    main._TOKEN_VERSIONS.clear()   # skip the read-through cache window
+    assert client.get("/api/app/user/plain@example.com",
+                      headers=_auth(token)).status_code == 401
+
+
+def test_reissue_needs_a_live_session():
+    """A re-issue is minted only for a token that is still live. Otherwise a
+    stolen token that a logout already killed could be traded in for a fresh
+    one."""
+    r = client.post("/api/auth/logout", json={"reissue": True})
+    assert r.status_code == 200
+    assert "token" not in r.json()
+
+    _register("lapsed@example.com", "lapsed-pw")
+    token = _token("lapsed@example.com", "lapsed-pw")
+    assert client.post("/api/auth/logout",
+                       headers=_auth(token)).status_code == 200
+
+    main._TOKEN_VERSIONS.clear()   # skip the read-through cache window
+    r = client.post("/api/auth/logout", headers=_auth(token),
+                    json={"reissue": True})
+    assert r.status_code == 200
+    assert "token" not in r.json()
+
+
+def test_reissue_does_not_trust_a_stale_version_cache():
+    """bearer_email checks the token against a per-worker cache that may be 30
+    seconds behind. A token revoked on ANOTHER worker still passes that check
+    here, and a re-issue built on it would hand the revoked session a fresh
+    token at the new version -- un-revoking it. The row decides."""
+    _register("stale@example.com", "stale-pw")
+    token = _token("stale@example.com", "stale-pw")
+    main._TOKEN_VERSIONS.clear()
+    # Warm this worker's cache with the version the token carries.
+    assert client.get("/api/app/user/stale@example.com",
+                      headers=_auth(token)).status_code == 200
+
+    # Another worker revokes it: the row moves on, this cache does not.
+    db = main.SessionLocal()
+    try:
+        user = db.query(main.User).filter(
+            main.User.email == "stale@example.com").first()
+        user.token_version = int(user.token_version or 0) + 1
+        db.commit()
+    finally:
+        db.close()
+
+    r = client.post("/api/auth/logout", headers=_auth(token),
+                    json={"reissue": True})
+    assert r.status_code == 200
+    assert "token" not in r.json(), "a revoked token was traded for a live one"
+
+
+def test_a_reissue_cannot_outlast_a_revocation_racing_it():
+    """A password change reads the row, then spends a few hundred ms hashing
+    before it bumps. A logout re-issue landing in that gap used to be undone:
+    the change wrote back its stale version + 1 -- the very version the
+    re-issue was minted at -- so that token survived the password change."""
+    _register("racer@example.com", "racer-pw")
+    token = _token("racer@example.com", "racer-pw")
+
+    racing = main.SessionLocal()
+    try:
+        # The password change has read the row; the logout lands after it.
+        user = racing.query(main.User).filter(
+            main.User.email == "racer@example.com").first()
+
+        r = client.post("/api/auth/logout", headers=_auth(token),
+                        json={"reissue": True})
+        reissued = r.json().get("token")
+        assert reissued, "logout handed back no token to race against"
+
+        main._bump_token_version(racing, user)   # the password change lands
+        racing.commit()
+    finally:
+        racing.close()
+
+    main._TOKEN_VERSIONS.clear()
+    assert client.get("/api/app/user/racer@example.com",
+                      headers=_auth(reissued)).status_code == 401, \
+        "a revocation racing a re-issue was lost"
+
+
+def test_logout_is_never_rate_limited():
+    """The /api/auth/* limiter is a brute-force guard, and logout has nothing
+    to guess: it acts only on a valid token. Counted against it, a sign-out
+    from a busy carrier NAT got a 429 the app cannot tell from success, and
+    the token it meant to kill stayed live for the rest of its 30 days."""
+    _register("crowd@example.com", "crowd-pw")
+    token = _token("crowd@example.com", "crowd-pw")
+    main.AccessGuardMiddleware._auth_hits.clear()
+    for _ in range(main.AccessGuardMiddleware._AUTH_LIMIT):
+        client.post("/api/auth/login",
+                    json={"email": "nobody@example.com", "password": "x"})
+
+    r = client.post("/api/auth/logout", headers=_auth(token))
+    assert r.status_code == 200, r.text
+    main._TOKEN_VERSIONS.clear()
+    assert client.get("/api/app/user/crowd@example.com",
+                      headers=_auth(token)).status_code == 401

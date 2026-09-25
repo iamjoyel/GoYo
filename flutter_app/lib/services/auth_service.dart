@@ -1,10 +1,13 @@
 import 'dart:convert';
+import 'package:flutter/foundation.dart' show visibleForTesting;
 import 'package:google_sign_in/google_sign_in.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 import 'package:sign_in_with_apple/sign_in_with_apple.dart';
 import 'secure_http.dart' as http;  // pinned client (SSL pinning + sanitizers)
 import '../api_config.dart';
 import 'auth_config.dart';
+import 'json_body.dart';
+import 'passkey_store.dart';
 import 'telemetry_service.dart';
 
 /// Shown when sign-in fails for a reason the traveller cannot fix themselves.
@@ -370,6 +373,91 @@ class AuthService {
     final prefs = await SharedPreferences.getInstance();
     final token = prefs.getString('session_token') ?? '';
     return token.isEmpty ? {} : {'Authorization': 'Bearer $token'};
+  }
+
+  /// The client [revokeSession] posts through, swappable for tests as
+  /// `TileCache.client` is. In production it is the one pinned client every
+  /// other call already goes through.
+  ///
+  /// `late` so that client is built on first use rather than with [instance]:
+  /// a test binding refuses to create an HttpClient outside a test, and tests
+  /// swap this before it is ever read.
+  @visibleForTesting
+  late http.Client client = http.pinnedClient;
+
+  /// How long a sign-out waits for the server. Nothing on screen waits on it;
+  /// only a passkey tap made in the same breath does, through
+  /// [pendingRevocation], so it must end. It bounds the wait, not the request:
+  /// package:http cannot abort one, so a logout given up on may still land.
+  static const Duration kLogoutTimeout = Duration(seconds: 10);
+  @visibleForTesting
+  Duration logoutTimeout = kLogoutTimeout;
+
+  Future<void> _revoking = Future.value();
+
+  /// The sign-out still talking to the server, or a completed future.
+  ///
+  /// A passkey sign-in waits on this: the logout is re-issuing the very token
+  /// that sign-in is about to spend, and the old one is dead once the server
+  /// bumps. Never completes with an error.
+  Future<void> get pendingRevocation => _revoking;
+
+  /// Ends the session on the server, not just on the phone.
+  ///
+  /// Sign-out used to only forget the token locally, so a token lifted from a
+  /// backup, a proxy log or a rooted handset kept working for the rest of its
+  /// 30 days after the traveller thought they had signed out.
+  ///
+  /// [auth] must be captured with [authHeaders] BEFORE SharedPreferences is
+  /// cleared. secure_http's automatic header is no substitute: it reads prefs
+  /// inside `send()`, which races the wipe and can go out with no token at
+  /// all, and the server treats a tokenless logout as a no-op. An empty
+  /// [auth] (a guest, or a session already gone) sends nothing.
+  ///
+  /// [keep] is this device's passkey for the account signing out. The passkey
+  /// is a keystore copy of the very token being revoked, so the server is
+  /// asked to re-issue it at the new version and the fresh token goes back
+  /// into the passkey; without that, the next passkey sign-in fails as
+  /// "expired".
+  ///
+  /// Fire-and-forget: an offline sign-out still completes at once, and the
+  /// token then lives out its expiry. Retrying later was rejected — it would
+  /// mean keeping the old token on disk after sign-out, which is the exposure
+  /// this closes. It signs the account out everywhere, passkeys enrolled on
+  /// other phones included. Back-to-back sign-outs are chained, so an older
+  /// re-issue can never land after a newer one.
+  void revokeSession(Map<String, String> auth, {PasskeyRecord? keep}) {
+    if (auth.isEmpty) return;
+    _revoking = _revoking.then((_) => _revoke(auth, keep));
+  }
+
+  Future<void> _revoke(Map<String, String> auth, PasskeyRecord? keep) async {
+    try {
+      final res = await client
+          .post(
+            Uri.parse('${ApiConfig.baseUrl}/api/auth/logout'),
+            headers: {...auth, 'Content-Type': 'application/json'},
+            body: jsonEncode({'reissue': keep != null}),
+          )
+          .timeout(logoutTimeout);
+      if (keep == null || res.statusCode != 200) return;
+      final fresh = decodeJsonMap(res.body)?['token'];
+      if (fresh is! String || fresh.isEmpty) return;
+      // Re-read rather than trust [keep]: someone else may have signed in
+      // during the round trip and cleared or replaced the passkey. A late
+      // write must not bring it back, or overwrite theirs.
+      final current = await PasskeyStore.instance.read();
+      if (current != null && current.email == keep.email) {
+        await PasskeyStore.instance.save(
+          email: current.email,
+          name: current.name,
+          token: fresh,
+        );
+      }
+    } catch (_) {
+      // Offline, timed out, or an unreadable answer. A sign-out always
+      // completes on the device, and the passkey keeps the token it had.
+    }
   }
 
   /// Clears the Google session so the account picker shows next time.

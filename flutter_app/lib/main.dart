@@ -565,6 +565,11 @@ class _MainScreenState extends State<MainScreen> {
   /// therefore re-written afterwards (the token itself lives in the keystore
   /// and `clear()` never reached it). Signing in as a DIFFERENT account drops
   /// it — see `_completeOAuthSignIn`.
+  ///
+  /// The session now ends on the server too (`POST /api/auth/logout` through
+  /// `AuthService.revokeSession`), which signs the account out everywhere;
+  /// this device's passkey keeps working because its token is re-issued. If
+  /// that answer is lost, the passkey's next use asks for a full sign-in.
   Future<void> _logOut(BuildContext context) async {
     ItineraryGlobalState.instance.clear();
     ProgressSync.instance.clear();
@@ -592,6 +597,14 @@ class _MainScreenState extends State<MainScreen> {
 
     final passkey = await PasskeyStore.instance.read();
     final prefs = await SharedPreferences.getInstance();
+    // The session is revoked on the server too, and `clear()` is about to
+    // take its token, so the header is captured here. secure_http's automatic
+    // header is no substitute: it reads prefs inside `send()`, which races the
+    // wipe and can go out with no token -- a no-op on the server. Only the
+    // signing-out account's own passkey gets its token re-issued.
+    final auth = await AuthService.authHeaders();
+    final ownPasskey =
+        passkey != null && passkey.email == prefs.getString('user_email');
     await prefs.clear();
     if (passkey != null) {
       await PasskeyStore.instance.save(
@@ -600,6 +613,12 @@ class _MainScreenState extends State<MainScreen> {
         token: passkey.token,
       );
     }
+    // Revoked only now, with the passkey back in place: a fast answer
+    // re-issuing its token then lands after the old token is re-saved, rather
+    // than before it and then being overwritten by it. Fire-and-forget, so an
+    // offline sign-out still finishes at once. Everyone is revoked, passkey or
+    // not, which is why this sits outside the `if`.
+    AuthService.instance.revokeSession(auth, keep: ownPasskey ? passkey : null);
 
     // Back to the shell's root, then let it start the tabs over. This used to
     // push a whole new MainScreen; see [_onAuthChanged] for why it must not.
