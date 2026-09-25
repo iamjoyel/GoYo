@@ -25,6 +25,10 @@ and checks what would reach FCM: who is pushed (Active, notifications on),
 who is not, which replies prune a token, and that no failure in the push path
 -- no credential, a raising sender, a refusing pool -- ever costs the request.
 
+The revocation section at the end checks that a registration does not outlive
+what it belongs to: a revoked session (logout, suspension) takes the account's
+phones with it, and so does the purge of a deleted account.
+
 Same database hazard as test_feedback.py: other modules import `main` bare, so
 a full-suite run must set GOYO_DATABASE_URL in the shell before pytest starts.
 The guard below only protects a solo run of this file.
@@ -1224,3 +1228,107 @@ def test_a_service_account_builds_a_sender_that_speaks_fcm(monkeypatch):
     # A reply that is not JSON (a proxy's error page) is a status and None.
     assert post(url, {"message": {"token": "u"}}) == (502, None)
     assert calls[0] == (url, {"message": {"token": "t"}}, 10)
+
+
+# ── Revocation: a registration dies with the session and the account ─────────
+#
+# Every way an account's sessions are revoked -- logout, a password change,
+# suspension, deletion -- goes through _bump_token_version, and that now takes
+# every phone the account registered. The purge takes whatever is left.
+#
+# Revoking bumps the account's token version, and _auth mints version-0
+# tokens, so these tests use addresses of their own: a bump on _ALICE would
+# turn every later _auth(_ALICE) in the file into a 401.
+
+_REVOKED = "push_revoke_a@test.com"
+_BYSTANDER = "push_revoke_b@test.com"
+
+
+def _never_revoked(email):
+    """`email` as _account makes it, with its sessions never revoked: token
+    version 0 in the table and nothing cached. _current_token_version
+    remembers a version for _TV_TTL_S, so without the pop a bump from an
+    earlier test would still be in force."""
+    _account(email)
+    db = main.SessionLocal()
+    try:
+        user = db.query(main.User).filter(main.User.email == email).one()
+        user.token_version = 0
+        db.commit()
+    finally:
+        db.close()
+    main._TOKEN_VERSIONS.pop(email, None)
+
+
+def _listed_user_id(email) -> int:
+    """The id the admin routes address `email` by. `joined` is filled in
+    because those routes answer with UserSchema, which requires it."""
+    db = main.SessionLocal()
+    try:
+        user = db.query(main.User).filter(main.User.email == email).one()
+        user.joined = user.joined or "2026-01-01"
+        db.commit()
+        return user.id
+    finally:
+        db.close()
+
+
+def test_logout_takes_the_callers_phones_and_leaves_everyone_elses(devices):
+    """A dead session must not keep a lock screen. Logout signs the account
+    out everywhere (see logout), so every one of its phones goes, not just
+    the one that asked."""
+    _never_revoked(_REVOKED)
+    _never_revoked(_BYSTANDER)
+    assert _register(_REVOKED).status_code == 200
+    assert _register(_REVOKED, token="revoked-tablet").status_code == 200
+    assert _register(_BYSTANDER, token="bystander-phone").status_code == 200
+
+    r = client.post("/api/auth/logout", headers=_auth(_REVOKED))
+    assert r.status_code == 200, r.text
+
+    assert _tokens_of(_REVOKED) == set()
+    assert _tokens_of(_BYSTANDER) == {"bystander-phone"}
+    # And the revoked session cannot put one back.
+    assert _register(_REVOKED).status_code == 401
+    assert _tokens_of(_REVOKED) == set()
+
+
+def test_suspending_an_account_takes_its_phones(devices):
+    """Suspension revokes the account's sessions, so its phones go with them.
+    The address is mixed-case on purpose: the admin route finds the account
+    by id, push_devices is lower-cased, and an older users row may not be."""
+    suspended = "Push_Revoke_Suspended@Test.com"
+    _account(suspended)
+    _account(_BYSTANDER)
+    _phone(suspended, "suspended-phone")
+    _phone(_BYSTANDER, "bystander-phone")
+
+    r = client.put(f"/api/admin/users/{_listed_user_id(suspended)}/status",
+                   json={"status": "Suspended"}, headers=_admin())
+    assert r.status_code == 200, r.text
+    assert r.json()["status"] == "Suspended"
+
+    assert _tokens_of(suspended) == set()
+    assert _tokens_of(_BYSTANDER) == {"bystander-phone"}
+
+
+def test_the_purge_takes_any_phone_still_registered(devices):
+    """Deleting the account already revoked its sessions, so there is
+    normally nothing left by the time the purge runs -- but the purge is the
+    promise that nothing personal survives, and it does not lean on that."""
+    purged = "push_purged@test.com"
+    _account(purged)
+    _account(_BYSTANDER)
+    _phone(purged, "purged-phone")
+    _phone(purged, "purged-tablet")
+    _phone(_BYSTANDER, "bystander-phone")
+
+    db = main.SessionLocal()
+    try:
+        counts = main.purge_personal_data(db, purged)
+    finally:
+        db.close()
+
+    assert counts["push_devices"] == 2
+    assert _tokens_of(purged) == set()
+    assert _tokens_of(_BYSTANDER) == {"bystander-phone"}

@@ -1617,6 +1617,17 @@ def _bump_token_version(db: Session, user: "User") -> None:
     """Invalidate every session token this account holds. Caller commits."""
     user.token_version = int(user.token_version or 0) + 1
     _TOKEN_VERSIONS.pop(user.email, None)
+    # And every phone it registered for push: a dead session must not keep a
+    # lock screen. This is the one place that sees each server-side revocation
+    # -- a password change, a suspension, a deletion, a logout call. The app
+    # itself does not call logout when someone signs out; it unregisters its
+    # own token first, so this is what covers everything it cannot. The phone
+    # that changed a password stays signed in and registers again on its next
+    # launch. Lower-cased because push_devices is, and an older users row may
+    # not be.
+    db.query(PushDevice).filter(
+        PushDevice.user_email == (user.email or "").strip().lower()
+    ).delete(synchronize_session=False)
 
 def create_session_token(email: str, token_version: int = 0) -> str:
     payload = {
@@ -5492,6 +5503,11 @@ def purge_personal_data(db: Session, email: str) -> dict:
     _n("login_events", db.query(LoginEvent)
        .filter(LoginEvent.user_email == email)
        .delete(synchronize_session=False))
+    # Deleting the account revoked its sessions, and that already took its
+    # phones (_bump_token_version). This is the purge not leaning on it.
+    _n("push_devices", db.query(PushDevice)
+       .filter(PushDevice.user_email == email)
+       .delete(synchronize_session=False))
     # The learning layer. Both are personal data -- what someone saved and
     # what we concluded from it -- so both go with the account, and the
     # profile especially: it is the one row that would otherwise outlive
@@ -7305,10 +7321,11 @@ def _push_to_devices(db: Session, emails, kind: str, payload: dict) -> None:
     Called after the commit that stores the bell row, so a push never
     announces something that was then rolled back.
 
-    Who gets one: an Active account -- a suspended or deleted one keeps its
-    phone rows until they age out, and must not keep being alerted -- that has
-    not switched phone notifications off. NULL counts as on: the setting is
-    newer than some accounts, and its default is on.
+    Who gets one: an Active account -- suspending or deleting one already
+    removes its phones (_bump_token_version), and this is the second line for
+    a status changed any other way -- that has not switched phone
+    notifications off. NULL counts as on: the setting is newer than some
+    accounts, and its default is on.
 
     Never raises. The callers are five places where a traveller's action has
     already succeeded, and the synchronous notice route fans out to every
