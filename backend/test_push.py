@@ -20,13 +20,21 @@ account a phone belongs to decides whose notifications land on it, so it must
 come from the session token and never from the body. And a token on its own
 must not let one account silence another account's phone.
 
+The integration section after it drives the five routes that notify someone
+and checks what would reach FCM: who is pushed (Active, notifications on),
+who is not, which replies prune a token, and that no failure in the push path
+-- no credential, a raising sender, a refusing pool -- ever costs the request.
+
 Same database hazard as test_feedback.py: other modules import `main` bare, so
 a full-suite run must set GOYO_DATABASE_URL in the shell before pytest starts.
 The guard below only protects a solo run of this file.
 """
 import ast
+import base64
 import json
+import logging
 import os
+import random
 import sys
 
 import pytest
@@ -646,3 +654,573 @@ def test_an_account_keeps_only_its_newest_phones(devices):
     assert "old-00" not in alices and "old-01" not in alices
     assert "old-02" in alices
     assert bobs == 1
+
+
+# ── Integration: the five notification sources reach phones ──────────────────
+#
+# Two seams, and everything between them is the real code. `_PUSH_SENDER`
+# becomes a fake that records each FCM body instead of calling Google, and
+# `_PUSH_POOL` runs every job inline, so when a route returns its pushes are
+# already "sent" and any dead token already pruned -- no thread to race, no
+# sleep. The token query, the Active and notif_device filters, push_service's
+# message builder and the pruning all run as they do in production.
+
+_PROJECT = "test-project"
+_FCM_URL = f"https://fcm.googleapis.com/v1/projects/{_PROJECT}/messages:send"
+_FCM_OK = (200, {"name": f"projects/{_PROJECT}/messages/1"})
+_FCM_DEAD = (404, _fcm_error(404, "NOT_FOUND", "UNREGISTERED"))
+_FCM_DOWN = (503, _fcm_error(503, "UNAVAILABLE"))
+
+_SENDER = "push_sender@test.com"
+_RECIPIENT = "push_recipient@test.com"
+_NOTICE_ADMIN = "push_admin@test.com"
+
+
+class _InlinePool:
+    """Runs a submitted job on the spot, and counts the jobs."""
+
+    def __init__(self):
+        self.jobs = 0
+
+    def submit(self, fn, *a, **kw):
+        self.jobs += 1
+        fn(*a, **kw)
+
+
+class _RefusingPool:
+    """What a pool says once the interpreter is shutting down."""
+
+    def submit(self, fn, *a, **kw):
+        raise RuntimeError("cannot schedule new futures after interpreter shutdown")
+
+
+class _FakeFcm:
+    """The `post` half of the (project_id, post) pair: records every send and
+    answers per token -- 200 unless `replies` says otherwise, and an
+    Exception in `replies` is raised the way a timeout would be."""
+
+    def __init__(self):
+        self.urls: list[str] = []
+        self.bodies: list[dict] = []
+        self.replies: dict = {}
+
+    def post(self, url, body):
+        self.urls.append(url)
+        self.bodies.append(body)
+        reply = self.replies.get(body["message"]["token"], _FCM_OK)
+        if isinstance(reply, Exception):
+            raise reply
+        return reply
+
+    @property
+    def pushed(self) -> list[tuple[str, str]]:
+        """(token, data.type) per send, in order."""
+        return [(b["message"]["token"], b["message"]["data"]["type"])
+                for b in self.bodies]
+
+
+@pytest.fixture
+def fcm(devices, monkeypatch):
+    fake = _FakeFcm()
+    monkeypatch.setattr(main, "_PUSH_SENDER", (_PROJECT, fake.post))
+    monkeypatch.setattr(main, "_PUSH_POOL", _InlinePool())
+    return fake
+
+
+def _account(email, *, status="Active", notif_device=True, role="User"):
+    """`email` as an account in exactly this state. Set every time, because
+    accounts outlive a test and the next one must not inherit a suspension."""
+    db = main.SessionLocal()
+    try:
+        user = db.query(main.User).filter(main.User.email == email).first()
+        if user is None:
+            db.add(main.User(user_name=email.split("@")[0], email=email))
+            db.commit()
+            user = db.query(main.User).filter(main.User.email == email).one()
+        # After the insert, so an explicit None really is stored as NULL
+        # rather than replaced by the column default.
+        user.status, user.notif_device, user.role = status, notif_device, role
+        db.commit()
+    finally:
+        db.close()
+
+
+def _phone(email, token):
+    """A registered phone, written straight to the table so each test says
+    exactly which phones exist. Stored lower-cased, as the route stores it."""
+    db = main.SessionLocal()
+    try:
+        db.add(main.PushDevice(user_email=email.lower(), token=token,
+                               platform="android", created_at=main._now_str(),
+                               last_seen_at=main._now_str()))
+        db.commit()
+    finally:
+        db.close()
+
+
+def _tokens_of(email) -> set:
+    db = main.SessionLocal()
+    try:
+        return {r.token for r in db.query(main.PushDevice)
+                .filter(main.PushDevice.user_email == email.lower()).all()}
+    finally:
+        db.close()
+
+
+def _match(a, b) -> int:
+    """The match between a and b, created if need be."""
+    x, y = sorted([a, b])
+    db = main.SessionLocal()
+    try:
+        m = (db.query(main.ConnectMatch)
+             .filter(main.ConnectMatch.user_a == x,
+                     main.ConnectMatch.user_b == y).first())
+        if m is None:
+            m = main.ConnectMatch(user_a=x, user_b=y, created_at=main._now_str())
+            db.add(m)
+            db.commit()
+        return m.id
+    finally:
+        db.close()
+
+
+def _send_message(match_id, text="see you at the fort gate at six"):
+    return client.post(f"/api/connect/chat/{match_id}/messages",
+                       json={"sender_email": _SENDER, "text": text},
+                       headers=_auth(_SENDER))
+
+
+def _connect_profile(email, *, shadowbanned=False):
+    db = main.SessionLocal()
+    try:
+        user = db.query(main.User).filter(main.User.email == email).one()
+        p = (db.query(main.ConnectProfile)
+             .filter(main.ConnectProfile.user_email == email).first())
+        if p is None:
+            p = main.ConnectProfile(user_email=email, display_name="Traveller",
+                                    age=30, gender="other", home_lat=1,
+                                    home_lon=1, discoverable=True,
+                                    created_at=main._now_str())
+            db.add(p)
+        p.user_id, p.shadowbanned = user.id, shadowbanned
+        db.commit()
+    finally:
+        db.close()
+
+
+def _fresh_pair(a, b):
+    """No swipes, match or intro between a and b yet, in either direction."""
+    x, y = sorted([a, b])
+    db = main.SessionLocal()
+    try:
+        for from_col, to_col in (
+                (main.SwipeAction.swiper_email, main.SwipeAction.target_email),
+                (main.IntroMessage.sender_email, main.IntroMessage.target_email)):
+            (db.query(from_col.class_)
+               .filter(from_col.in_([a, b]), to_col.in_([a, b]))
+               .delete(synchronize_session=False))
+        (db.query(main.ConnectMatch)
+           .filter(main.ConnectMatch.user_a == x, main.ConnectMatch.user_b == y)
+           .delete(synchronize_session=False))
+        db.commit()
+    finally:
+        db.close()
+
+
+def _admin() -> dict:
+    _account(_NOTICE_ADMIN, role="Admin")
+    return _auth(_NOTICE_ADMIN)
+
+
+# The message route, end to end.
+
+def test_a_chat_message_pushes_the_other_persons_phone_once(fcm):
+    _account(_SENDER)
+    _account(_RECIPIENT)
+    _phone(_RECIPIENT, "recipient-phone")
+    _phone(_SENDER, "sender-phone")
+    match_id = _match(_SENDER, _RECIPIENT)
+
+    r = _send_message(match_id, text="meet me at the fort gate at six")
+    assert r.status_code == 200, r.text
+
+    # Not the sender's own phone: they are the one who wrote it.
+    assert fcm.pushed == [("recipient-phone", "message")]
+    assert fcm.urls == [_FCM_URL]
+    assert fcm.bodies[0]["message"]["data"] == {"type": "message",
+                                                "match_id": str(match_id)}
+    assert "fort gate" not in json.dumps(fcm.bodies)
+
+
+def test_a_traveller_who_turned_phone_notifications_off_gets_none(fcm):
+    _account(_SENDER)
+    _account(_RECIPIENT, notif_device=False)
+    _phone(_RECIPIENT, "recipient-phone")
+    r = _send_message(_match(_SENDER, _RECIPIENT))
+    assert r.status_code == 200, r.text
+    assert fcm.bodies == []
+
+
+def test_a_suspended_account_gets_nothing(fcm):
+    _account(_SENDER)
+    _account(_RECIPIENT, status="Suspended")
+    _phone(_RECIPIENT, "recipient-phone")
+    r = _send_message(_match(_SENDER, _RECIPIENT))
+    assert r.status_code == 200, r.text
+    assert fcm.bodies == []
+
+
+def test_a_dead_token_is_pruned_and_a_failing_one_is_kept(fcm):
+    """Only FCM's "this token is dead" deletes a row (see classify). A 503 is
+    this send failing, not the phone -- the next notification tries again."""
+    _account(_SENDER)
+    _account(_RECIPIENT)
+    for token in ("live-phone", "dead-phone", "flaky-phone"):
+        _phone(_RECIPIENT, token)
+    fcm.replies = {"dead-phone": _FCM_DEAD, "flaky-phone": _FCM_DOWN}
+
+    r = _send_message(_match(_SENDER, _RECIPIENT))
+    assert r.status_code == 200, r.text
+
+    assert sorted(t for t, _ in fcm.pushed) == ["dead-phone", "flaky-phone",
+                                                "live-phone"]
+    assert _tokens_of(_RECIPIENT) == {"flaky-phone", "live-phone"}
+
+
+# The team-notice route, end to end.
+
+def test_a_team_notice_reaches_every_registered_traveller(fcm):
+    _account(_SENDER)
+    _account(_RECIPIENT)
+    _account("push_quiet@test.com", notif_device=False)
+    _account("push_suspended@test.com", status="Suspended")
+    _phone(_SENDER, "sender-phone")
+    _phone(_RECIPIENT, "recipient-phone")
+    _phone("push_quiet@test.com", "quiet-phone")
+    _phone("push_suspended@test.com", "suspended-phone")
+
+    r = client.post("/api/admin/notices",
+                    json={"title": "Closed test #2 is live",
+                          "body": "Update from the Play Store today."},
+                    headers=_admin())
+    assert r.status_code == 200, r.text
+
+    assert sorted(fcm.pushed) == [("recipient-phone", "admin"),
+                                  ("sender-phone", "admin")]
+    for body in fcm.bodies:
+        assert body["message"]["notification"] == {
+            "title": "Closed test #2 is live",
+            "body": "Update from the Play Store today.",
+        }
+
+
+def test_a_notice_to_one_traveller_pushes_only_their_phone(fcm):
+    _account(_SENDER)
+    _account(_RECIPIENT)
+    _phone(_SENDER, "sender-phone")
+    _phone(_RECIPIENT, "recipient-phone")
+    r = client.post("/api/admin/notices",
+                    json={"title": "About your report", "email": _RECIPIENT},
+                    headers=_admin())
+    assert r.status_code == 200, r.text
+    assert fcm.pushed == [("recipient-phone", "admin")]
+
+
+# The other three sources.
+
+def test_a_new_match_pushes_both_travellers(fcm):
+    _account(_SENDER)
+    _account(_RECIPIENT)
+    _connect_profile(_SENDER)
+    _connect_profile(_RECIPIENT)
+    _fresh_pair(_SENDER, _RECIPIENT)
+    _phone(_SENDER, "sender-phone")
+    _phone(_RECIPIENT, "recipient-phone")
+    db = main.SessionLocal()
+    try:
+        # They liked back first, so this like is the one that matches.
+        db.add(main.SwipeAction(swiper_email=_RECIPIENT, target_email=_SENDER,
+                                action="like", created_at=main._now_str(),
+                                source="deck"))
+        db.commit()
+    finally:
+        db.close()
+
+    r = client.post("/api/connect/swipe",
+                    json={"swiper_email": _SENDER, "target_email": _RECIPIENT,
+                          "action": "like"},
+                    headers=_auth(_SENDER))
+    assert r.status_code == 200, r.text
+    assert r.json()["matched"] is True
+
+    assert sorted(fcm.pushed) == [("recipient-phone", "match"),
+                                  ("sender-phone", "match")]
+    for body in fcm.bodies:
+        assert body["message"]["data"] == {"type": "match",
+                                           "match_id": str(r.json()["match_id"])}
+
+
+@pytest.mark.parametrize("shadowbanned", [False, True],
+                         ids=["sender-in-good-standing", "sender-shadowbanned"])
+def test_an_intro_pushes_the_recipient_unless_the_sender_is_shadowbanned(
+        fcm, shadowbanned):
+    """A shadowbanned sender sees a normal "sent" and nobody hears anything:
+    the bell row is withheld, and so is the push."""
+    _account(_SENDER)
+    _account(_RECIPIENT)
+    _connect_profile(_SENDER, shadowbanned=shadowbanned)
+    _connect_profile(_RECIPIENT)
+    _fresh_pair(_SENDER, _RECIPIENT)
+    _phone(_RECIPIENT, "recipient-phone")
+
+    r = client.post("/api/connect/intro",
+                    json={"sender_email": _SENDER, "target_email": _RECIPIENT,
+                          "text": "hello from the fort gate"},
+                    headers=_auth(_SENDER))
+    assert r.status_code == 200, r.text
+
+    if shadowbanned:
+        assert fcm.bodies == []
+    else:
+        assert fcm.pushed == [("recipient-phone", "intro")]
+        assert "fort gate" not in json.dumps(fcm.bodies)
+
+
+def test_a_rejected_place_pushes_the_traveller_who_added_it(fcm):
+    _account(_RECIPIENT)
+    _phone(_RECIPIENT, "recipient-phone")
+    db = main.SessionLocal()
+    try:
+        place = main.Place(latitude=random.uniform(-60, -50),
+                           longitude=random.uniform(150, 160),
+                           place_name="Sunset Point", status="pending",
+                           created_by=_RECIPIENT)
+        db.add(place)
+        db.commit()
+        place_id = place.id
+    finally:
+        db.close()
+
+    r = client.put(f"/api/admin/places/{place_id}/status",
+                   json={"status": "rejected",
+                         "rejection_reason": "Duplicate of an existing place"},
+                   headers=_admin())
+    assert r.status_code == 200, r.text
+
+    assert fcm.pushed == [("recipient-phone", "place_rejected")]
+    assert fcm.bodies[0]["message"]["notification"]["body"] == \
+        '"Sunset Point" wasn\'t added to the map.'
+
+
+# _push_to_devices's own edges.
+
+def test_a_notification_setting_never_saved_counts_as_on(fcm):
+    """NULL is an account older than the column, whose default is on."""
+    _account(_RECIPIENT, notif_device=None)
+    _phone(_RECIPIENT, "recipient-phone")
+    db = main.SessionLocal()
+    try:
+        main._push_to_devices(db, [_RECIPIENT], "intro", {})
+    finally:
+        db.close()
+    assert fcm.pushed == [("recipient-phone", "intro")]
+
+
+def test_addresses_match_whatever_their_case_and_blanks_are_dropped(fcm):
+    """push_devices is lower-cased; an older users row may not be. A place
+    with no contributor hands over None, which must be a no-op, not an error."""
+    mixed = "Push_Mixed@Test.com"
+    _account(mixed)
+    _phone(mixed, "mixed-phone")
+    db = main.SessionLocal()
+    try:
+        main._push_to_devices(db, [" PUSH_MIXED@test.com ", None, "", "   "],
+                              "intro", {})
+        assert fcm.pushed == [("mixed-phone", "intro")]
+        main._push_to_devices(db, [None, "", "   "], "intro", {})
+        main._push_to_devices(db, [], "intro", {})
+    finally:
+        db.close()
+    assert len(fcm.bodies) == 1
+    assert main._PUSH_POOL.jobs == 1
+
+
+def test_a_failing_token_lookup_is_swallowed(fcm):
+    class _BrokenSession:
+        def query(self, *a, **kw):
+            raise RuntimeError("database is locked")
+
+        def rollback(self):
+            raise RuntimeError("still locked")
+
+    assert main._push_to_devices(_BrokenSession(), [_RECIPIENT], "message",
+                                 {"match_id": 1}) is None
+    assert fcm.bodies == []
+
+
+# Degrade, never fail.
+
+def test_without_a_credential_nothing_is_sent_and_chat_still_works(
+        devices, monkeypatch):
+    pool = _InlinePool()
+    monkeypatch.setattr(main, "_PUSH_SENDER", None)
+    monkeypatch.setattr(main, "_PUSH_POOL", pool)
+    _account(_SENDER)
+    _account(_RECIPIENT)
+    _phone(_RECIPIENT, "recipient-phone")
+
+    r = _send_message(_match(_SENDER, _RECIPIENT))
+    assert r.status_code == 200, r.text
+    assert pool.jobs == 0
+    # A job already queued when the sender went away is a no-op too.
+    assert main._deliver_push(["recipient-phone"], "message",
+                              {"match_id": 1}) is None
+    assert _tokens_of(_RECIPIENT) == {"recipient-phone"}
+
+
+@pytest.mark.parametrize("breakage", ["post-raises", "send-all-raises",
+                                      "pool-refuses"])
+def test_a_push_that_blows_up_never_costs_the_message(fcm, monkeypatch,
+                                                      breakage):
+    _account(_SENDER)
+    _account(_RECIPIENT)
+    _phone(_RECIPIENT, "recipient-phone")
+    if breakage == "post-raises":
+        fcm.replies["recipient-phone"] = ConnectionError("connection reset")
+    elif breakage == "send-all-raises":
+        def _explode(*a, **kw):
+            raise RuntimeError("bug in the FCM client")
+        monkeypatch.setattr(main.push_service, "send_all", _explode)
+    else:
+        monkeypatch.setattr(main, "_PUSH_POOL", _RefusingPool())
+    match_id = _match(_SENDER, _RECIPIENT)
+    text = f"still delivered despite {breakage}"
+
+    r = _send_message(match_id, text=text)
+    assert r.status_code == 200, r.text
+    assert r.json()["mine"] is True and r.json()["text"] == text
+
+    db = main.SessionLocal()
+    try:
+        assert db.query(main.ConnectMessage).filter(
+            main.ConnectMessage.match_id == match_id,
+            main.ConnectMessage.text == text).count() == 1
+        # The bell row was committed before the push was attempted.
+        assert db.query(main.ConnectNotification).filter(
+            main.ConnectNotification.user_email == _RECIPIENT,
+            main.ConnectNotification.payload.contains(text)).count() == 1
+    finally:
+        db.close()
+    # A failure is not a verdict on the phone.
+    assert _tokens_of(_RECIPIENT) == {"recipient-phone"}
+
+
+# _load_push_sender: the credential. Never a real one.
+
+_FCM_ENV = "GOYO_FCM_SERVICE_ACCOUNT_B64"
+
+
+def _b64(text: str) -> str:
+    return base64.b64encode(text.encode()).decode()
+
+
+@pytest.mark.parametrize("unset", [None, "", "   "],
+                         ids=["absent", "empty", "blank"])
+def test_no_credential_turns_push_off_with_one_warning(monkeypatch, caplog,
+                                                       unset):
+    if unset is None:
+        monkeypatch.delenv(_FCM_ENV, raising=False)
+    else:
+        monkeypatch.setenv(_FCM_ENV, unset)
+    with caplog.at_level(logging.WARNING, logger="goyo"):
+        assert main._load_push_sender() is None
+    [record] = [r for r in caplog.records if "[push]" in r.getMessage()]
+    assert record.levelno == logging.WARNING
+    assert "phone notifications are off" in record.getMessage()
+
+
+_FAKE_KEY_BODY = "c2VjcmV0LWtleS1ieXRlcw=="     # base64 of "secret-key-bytes"
+
+
+@pytest.mark.parametrize("value", [
+    "definitely not base64 !!",
+    _b64("not json at all"),
+    _b64("[1, 2, 3]"),
+    _b64(json.dumps({"type": "service_account", "project_id": "goyo-test"})),
+    _b64(json.dumps({
+        "type": "service_account", "project_id": "goyo-test",
+        "client_email": "push@goyo-test.iam.gserviceaccount.com",
+        "token_uri": "https://oauth2.googleapis.com/token",
+        "private_key": ("-----BEGIN PRIVATE KEY-----\n" + _FAKE_KEY_BODY
+                        + "\n-----END PRIVATE KEY-----\n"),
+    })),
+], ids=["not-base64", "not-json", "not-an-object", "missing-fields",
+        "bad-private-key"])
+def test_an_unusable_credential_is_an_error_and_push_stays_off(monkeypatch,
+                                                               caplog, value):
+    monkeypatch.setenv(_FCM_ENV, value)
+    with caplog.at_level(logging.WARNING, logger="goyo"):
+        assert main._load_push_sender() is None
+    assert [r for r in caplog.records
+            if r.levelno == logging.ERROR and "[push]" in r.getMessage()]
+    # The log names the problem, never the secret.
+    assert value not in caplog.text
+    assert _FAKE_KEY_BODY not in caplog.text
+
+
+def test_a_service_account_builds_a_sender_that_speaks_fcm(monkeypatch):
+    """The happy path, with a key generated here and thrown away. Google is
+    replaced at AuthorizedSession, so this checks what the sender asks for --
+    the one narrow scope, a timeout -- and what it hands send_all back."""
+    from cryptography.hazmat.primitives import serialization
+    from cryptography.hazmat.primitives.asymmetric import rsa
+
+    pem = rsa.generate_private_key(public_exponent=65537, key_size=2048) \
+        .private_bytes(serialization.Encoding.PEM,
+                       serialization.PrivateFormat.PKCS8,
+                       serialization.NoEncryption()).decode()
+
+    class _Response:
+        def __init__(self, status, body):
+            self.status_code, self._body = status, body
+
+        def json(self):
+            if isinstance(self._body, Exception):
+                raise self._body
+            return self._body
+
+    sessions, calls = [], []
+    replies = [_Response(200, {"name": "projects/goyo-test/messages/9"}),
+               _Response(502, ValueError("<html>Bad Gateway</html>"))]
+
+    class _Session:
+        def __init__(self, credentials):
+            self.credentials = credentials
+            sessions.append(self)
+
+        def post(self, url, json=None, timeout=None):
+            calls.append((url, json, timeout))
+            return replies.pop(0)
+
+    monkeypatch.setattr(main, "AuthorizedSession", _Session)
+    monkeypatch.setenv(_FCM_ENV, _b64(json.dumps({
+        "type": "service_account", "project_id": "goyo-test",
+        "private_key_id": "throwaway", "private_key": pem,
+        "client_email": "push@goyo-test.iam.gserviceaccount.com",
+        "client_id": "1", "token_uri": "https://oauth2.googleapis.com/token",
+    })))
+
+    project_id, post = main._load_push_sender()
+
+    assert project_id == "goyo-test"
+    [session] = sessions
+    assert session.credentials.scopes == [push_service.FCM_SCOPE]
+    assert session.credentials.service_account_email == \
+        "push@goyo-test.iam.gserviceaccount.com"
+
+    url = "https://fcm.googleapis.com/v1/projects/goyo-test/messages:send"
+    assert post(url, {"message": {"token": "t"}}) == \
+        (200, {"name": "projects/goyo-test/messages/9"})
+    # A reply that is not JSON (a proxy's error page) is a status and None.
+    assert post(url, {"message": {"token": "u"}}) == (502, None)
+    assert calls[0] == (url, {"message": {"token": "t"}}, 10)

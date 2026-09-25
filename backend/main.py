@@ -11,6 +11,7 @@ import logging
 import knowledge_pipeline
 import place_signals
 import preferences
+import push_service
 from retention import run_retention
 import dataclasses
 from itinerary.plan import plan_trip
@@ -35,6 +36,7 @@ import secrets
 import threading
 import time
 from collections import Counter, deque
+from concurrent.futures import ThreadPoolExecutor
 import urllib.request
 import urllib.parse
 import json as pyjson
@@ -42,7 +44,9 @@ from datetime import datetime, timedelta, timezone as dt_timezone
 import jwt
 import requests
 from google.oauth2 import id_token
+from google.oauth2 import service_account
 from google.auth.transport import requests as google_requests
+from google.auth.transport.requests import AuthorizedSession
 
 # Load a local .env (gitignored) if present, so `python main.py` picks up
 # secrets/config in dev. In production the process manager/container injects
@@ -3965,6 +3969,7 @@ def admin_send_notice(data: AdminNoticeSchema,
                                    payload=payload, created_at=now,
                                    seen=False, pinned=True))
     db.commit()
+    _push_to_devices(db, recipients, "admin", {"title": title, "body": body})
     _audit(actor, "admin_notice",
            target=one or f"{len(recipients)} travellers", detail=title)
     return {"status": "sent", "recipients": len(recipients)}
@@ -6383,6 +6388,8 @@ async def review_admin_place(place_id: int, data: PlaceReviewSchema,
                 created_at=_now_str()
             ))
             db.commit()
+            _push_to_devices(db, [db_place.created_by], "place_rejected",
+                             {"place_name": db_place.place_name})
             
             # Send live WS push if online
             await _connect_ws.send(db_place.created_by, {
@@ -7207,6 +7214,179 @@ class PushDevice(Base):
     # An uninstalled app never says goodbye, so this is how a retention sweep
     # tells a dead install from a phone that is simply not used every day.
     last_seen_at = Column(String)
+
+# ── Push notifications: sending ──────────────────────────────────────────────
+# The five things that notify someone -- a match, a chat message, an intro, a
+# team notice, a place not approved -- each write a bell row and tell any open
+# WebSocket. Neither reaches a phone whose app is closed; _push_to_devices is
+# the one extra line each of them makes so that it does.
+#
+# Push is an addition, never a dependency. With no credential the app behaves
+# exactly as it did before push existed, bell and WebSocket untouched, and no
+# failure anywhere in sending can fail or slow the request that caused it.
+# What a push may SAY is push_service's business; this block only decides who
+# gets one, and moves the sending off the request.
+#
+# The credential is read here rather than with the other env settings near the
+# top of the file because that is the house pattern -- R2, Resend and Google
+# sign-in each read theirs next to the code that uses them -- and because this
+# block is its only reader.
+
+def _load_push_sender():
+    """(project_id, post) for FCM, or None when push is off.
+
+    The credential is a Firebase service account, base64-encoded into one
+    variable so the multi-line JSON key survives being an env value. The
+    project id is read from that same JSON rather than configured on its own,
+    so the two can never disagree about which project the tokens belong to.
+
+    Unset is a normal state -- dev, CI, a fresh server -- so it is a single
+    warning and the app carries on. Set but unusable is an error in the log,
+    and still not a crash: a bad secret should cost phone notifications, not
+    the API. Neither message quotes the value; it contains a private key.
+    """
+    encoded = os.getenv("GOYO_FCM_SERVICE_ACCOUNT_B64", "").strip()
+    if not encoded:
+        log.warning("[push] GOYO_FCM_SERVICE_ACCOUNT_B64 is not set -- "
+                    "phone notifications are off")
+        return None
+    step = "decode base64"
+    try:
+        raw = base64.b64decode(encoded)
+        step = "parse JSON"
+        info = pyjson.loads(raw)
+        step = "load the service account"
+        # Only the messaging scope: a leaked key then sends notifications and
+        # can do nothing else in the project (see push_service.FCM_SCOPE).
+        credentials = service_account.Credentials.from_service_account_info(
+            info, scopes=[push_service.FCM_SCOPE])
+        step = "find project_id"
+        project_id = str(info.get("project_id") or "").strip()
+        if not project_id:
+            raise ValueError("project_id is missing")
+        session = AuthorizedSession(credentials)
+    except Exception as exc:  # noqa: BLE001 -- a bad secret must not stop boot
+        # The exception's type, never its text: a parser's message can quote
+        # the input, and the input is the key.
+        log.error("[push] GOYO_FCM_SERVICE_ACCOUNT_B64 is set but unusable "
+                  "(could not %s: %s) -- phone notifications are off",
+                  step, type(exc).__name__)
+        return None
+
+    def post(url, body):
+        # A timeout, because a hung connection would otherwise hold one of the
+        # pool's two threads, and every push queued behind it, indefinitely.
+        resp = session.post(url, json=body, timeout=10)
+        try:
+            return resp.status_code, resp.json()
+        except ValueError:
+            # A proxy's HTML error page. classify() reads a missing body as
+            # "keep the token", which is the right answer to a reply that is
+            # not from FCM at all.
+            return resp.status_code, None
+
+    return project_id, post
+
+_PUSH_SENDER = _load_push_sender()
+# The sends happen here, not in the request: FCM is one HTTPS round trip per
+# phone, and its latency -- or a 10 s timeout -- must never become the latency
+# of the chat message or match that caused it. Two threads is plenty at tester
+# scale, and on a 956 MB box every idle thread is memory. The executor starts
+# its threads on first use, so a server with push off never starts one.
+_PUSH_POOL = ThreadPoolExecutor(max_workers=2, thread_name_prefix="push")
+# Addresses per token query. A team notice to everyone is one IN list holding
+# every active account, and SQLite caps the parameters in one statement.
+_PUSH_LOOKUP_CHUNK = 500
+
+def _push_to_devices(db: Session, emails, kind: str, payload: dict) -> None:
+    """Queue a phone notification of `kind` to every registered phone of
+    `emails`, and return straight away; the sending happens on _PUSH_POOL.
+
+    Called after the commit that stores the bell row, so a push never
+    announces something that was then rolled back.
+
+    Who gets one: an Active account -- a suspended or deleted one keeps its
+    phone rows until they age out, and must not keep being alerted -- that has
+    not switched phone notifications off. NULL counts as on: the setting is
+    newer than some accounts, and its default is on.
+
+    Never raises. The callers are five places where a traveller's action has
+    already succeeded, and the synchronous notice route fans out to every
+    account, so a push problem must cost a notification, never the request.
+    The bell row is committed and the WebSocket still fires either way.
+    """
+    try:
+        if _PUSH_SENDER is None:
+            return
+        # push_devices stores addresses lower-cased; callers pass them as they
+        # found them, and a place with no contributor passes None.
+        wanted = sorted({e.strip().lower() for e in (emails or ())
+                         if isinstance(e, str) and e.strip()})
+        if not wanted:
+            return
+        tokens = []
+        for i in range(0, len(wanted), _PUSH_LOOKUP_CHUNK):
+            tokens += [t for (t,) in (
+                db.query(PushDevice.token)
+                  # lower() on the users side too: older rows may be mixed-case.
+                  .join(User, func.lower(User.email) == PushDevice.user_email)
+                  .filter(PushDevice.user_email.in_(
+                              wanted[i:i + _PUSH_LOOKUP_CHUNK]),
+                          User.status == "Active",
+                          or_(User.notif_device.is_(None),
+                              User.notif_device == True))
+                  .all())]
+        if tokens:
+            _PUSH_POOL.submit(_deliver_push, tokens, kind, payload)
+    except Exception as exc:  # noqa: BLE001 -- a push never fails the request
+        # The type only: SQLAlchemy errors quote their bound parameters, and
+        # those are email addresses.
+        log.error("[push] %s not queued: %s", kind, type(exc).__name__)
+        try:
+            # Leave the caller's session usable. On Postgres one failed
+            # statement poisons the transaction for every query after it, and
+            # the route still has a WebSocket payload to build. Nothing is
+            # lost: every call site has just committed.
+            db.rollback()
+        except Exception:  # noqa: BLE001
+            pass
+
+def _deliver_push(tokens: list, kind: str, payload: dict) -> None:
+    """Send one notification to each token, then delete the dead ones.
+    Runs on _PUSH_POOL.
+
+    Only an "unregistered" outcome deletes a row. push_service.classify keeps
+    that verdict for the two FCM replies that are about the TOKEN, because a
+    deleted token is gone until the app runs again -- pruning on anything
+    broader (a 400, a 401) would empty the table the first time our payload
+    or credential had a bad day. Every other outcome keeps the row.
+
+    Never raises: an exception here would sit in a Future nobody reads and
+    vanish, so the log is the only place anyone would ever learn of it.
+    """
+    try:
+        sender = _PUSH_SENDER
+        if sender is None:
+            return
+        project_id, post = sender
+        outcomes = push_service.send_all(project_id, tokens, kind, payload,
+                                         post)
+        dead = [token for token, outcome in outcomes.items()
+                if outcome == push_service.UNREGISTERED]
+        if not dead:
+            return
+        # A session of its own: this is a pool thread, and the request that
+        # queued the push closed its session when the response went out.
+        db = SessionLocal()
+        try:
+            (db.query(PushDevice).filter(PushDevice.token.in_(dead))
+               .delete(synchronize_session=False))
+            db.commit()
+        finally:
+            db.close()
+        log.info("[push] %s: removed %d unregistered phone(s)", kind, len(dead))
+    except Exception as exc:  # noqa: BLE001 -- nobody reads this Future
+        log.error("[push] %s not delivered: %s", kind, type(exc).__name__)
 
 class IntroMessage(Base):
     """One short hello sent without connecting — capped at 30 words, one per
@@ -8505,6 +8685,8 @@ async def connect_swipe(data: SwipeSchema, request: Request,
             db.add(ConnectNotification(user_email=who, type="match",
                                        payload=payload, created_at=_now_str()))
         db.commit()
+        _push_to_devices(db, [data.swiper_email, target_email], "match",
+                         {"match_id": match.id})
         for who, other in ((data.swiper_email, target), (target_email, swiper)):
             await _connect_ws.send(who, {
                 "type": "match",
@@ -8606,6 +8788,7 @@ async def connect_send_intro(data: IntroSendSchema, request: Request,
             created_at=_now_str(),
         ))
         db.commit()
+        _push_to_devices(db, [target_email], "intro", {})
         await _connect_ws.send(target_email, {
             "type": "intro",
             "sender": _discovery_profile(db, sender),
@@ -9216,6 +9399,7 @@ async def connect_chat_send(match_id: int, data: ChatSendSchema,
         created_at=_now_str(),
     ))
     db.commit()
+    _push_to_devices(db, [other_email], "message", {"match_id": match_id})
     await _connect_ws.send(other_email, {
         "type": "message",
         "match_id": match_id,
