@@ -7310,6 +7310,14 @@ _PUSH_SENDER = _load_push_sender()
 # scale, and on a 956 MB box every idle thread is memory. The executor starts
 # its threads on first use, so a server with push off never starts one.
 _PUSH_POOL = ThreadPoolExecutor(max_workers=2, thread_name_prefix="push")
+
+@app.on_event("shutdown")
+def _stop_push_pool():
+    """A deploy restart must not wait on FCM. The pool's threads are not
+    daemons, so without this a notice fanning out while FCM hangs would hold
+    the worker's exit for a 10 s timeout per phone. What is still queued is
+    dropped -- the bell rows are committed, only the buzz is lost."""
+    _PUSH_POOL.shutdown(wait=False, cancel_futures=True)
 # Addresses per token query. A team notice to everyone is one IN list holding
 # every active account, and SQLite caps the parameters in one statement.
 _PUSH_LOOKUP_CHUNK = 500

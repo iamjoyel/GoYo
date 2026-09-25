@@ -244,14 +244,32 @@ class PushService {
     _tokenRefresh = null;
     final registered = _registered;
     _registered = null;
+    // No registration this launch (it failed offline, say) does not mean no
+    // row: an earlier launch may have made one. The session is read now,
+    // before sign-out's prefs.clear() -- SharedPreferences is already cached,
+    // so this resolves ahead of it -- and the token once Firebase is up.
+    final session = registered == null ? AuthService.authHeaders() : null;
     // Chained behind any deletion still running: out, in, out, in inside one
     // round trip must not let the first delete land after the second sign-in
     // registered, and kill the token it just sent. The unregister goes first
     // so it names the token while the server still knows it.
     final previous = _deleting ?? Future<void>.value();
     final deleting = previous
-        .then((_) => registered == null ? null : _unregister(registered))
         .then((_) => init())
+        .then((_) async {
+          // Its own try: a failure here must never cost the deleteToken below.
+          try {
+            var reg = registered;
+            if (reg == null && session != null && _ready) {
+              final auth = await session;
+              final token = await FirebaseMessaging.instance.getToken();
+              if (auth.isNotEmpty && token != null && token.isNotEmpty) {
+                reg = (token: token, auth: auth);
+              }
+            }
+            if (reg != null) await _unregister(reg);
+          } catch (_) {}
+        })
         .then((_) async {
           if (_ready) await FirebaseMessaging.instance.deleteToken();
         })
