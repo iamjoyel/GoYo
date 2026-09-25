@@ -12,10 +12,10 @@ import 'secure_http.dart' as http;
 /// Live events pushed by the Connect backend over `/ws/connect/{email}`:
 /// `{"type": "match", ...}` and `{"type": "message", ...}`.
 ///
-/// This is the in-app stand-in for push notifications: while the app is
-/// open, match and message alerts arrive instantly here; anything missed
-/// while offline is recoverable from `/api/connect/notifications`. (True
-/// OS-level push needs an FCM/APNs project and is a deployment concern.)
+/// This is the foreground channel: while the app is open, match and message
+/// alerts arrive instantly here. While it is closed the same events reach the
+/// phone as FCM pushes instead (see `PushService`), and anything missed either
+/// way is still recoverable from `/api/connect/notifications`.
 class ConnectService {
   ConnectService._();
 

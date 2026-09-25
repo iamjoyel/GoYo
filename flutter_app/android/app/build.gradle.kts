@@ -6,6 +6,12 @@ plugins {
     id("kotlin-android")
     // The Flutter Gradle Plugin must be applied after the Android and Kotlin Gradle plugins.
     id("dev.flutter.flutter-gradle-plugin")
+    // Push: turns google-services.json into the Firebase config resources.
+    // That file is committed on purpose -- it names the Firebase project and
+    // holds no secret (the key is restricted to this app), and CI builds need
+    // it. Sign-in is unaffected: auth_config.dart passes its client ids
+    // explicitly, so the default_web_client_id this generates is never read.
+    id("com.google.gms.google-services")
 }
 
 // Release signing credentials live in android/key.properties, which is

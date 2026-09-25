@@ -7,6 +7,12 @@
          have shipped a build with no connectivity at all. -->
     <uses-permission android:name="android.permission.INTERNET" />
     <uses-permission android:name="android.permission.ACCESS_NETWORK_STATE" />
+    <!-- Push notifications. Declared explicitly, not inherited: firebase_messaging
+         already merges this in, but the app should not depend on a plugin for a
+         permission it relies on. On Android 13+ every notification is dropped
+         silently until the user grants it; the app asks once, after sign-in
+         (PushService.requestPermissionOnce). -->
+    <uses-permission android:name="android.permission.POST_NOTIFICATIONS" />
     <!-- Location: nearby-spot proximity alerts (vibrate near an itinerary spot) -->
     <uses-permission android:name="android.permission.ACCESS_COARSE_LOCATION" />
     <uses-permission android:name="android.permission.ACCESS_FINE_LOCATION" />
@@ -84,6 +90,22 @@
                 <category android:name="android.intent.category.LAUNCHER"/>
             </intent-filter>
         </activity-alias>
+
+        <!-- Style for the notifications the Firebase SDK posts on its own
+             while the app is closed or in the background: the channel for any
+             message that names none, or names one the app has not created, a
+             status-bar icon that is a white silhouette (Android
+             tints from alpha only, so the full-colour launcher icon would
+             render as a white square), and the accent colour. -->
+        <meta-data
+            android:name="com.google.firebase.messaging.default_notification_channel_id"
+            android:value="connect" />
+        <meta-data
+            android:name="com.google.firebase.messaging.default_notification_icon"
+            android:resource="@drawable/ic_stat_goyo" />
+        <meta-data
+            android:name="com.google.firebase.messaging.default_notification_color"
+            android:resource="@color/goyo_accent" />
         <!-- Don't delete the meta-data below.
              This is used by the Flutter tool to generate GeneratedPluginRegistrant.java -->
         <meta-data

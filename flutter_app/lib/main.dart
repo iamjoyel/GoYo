@@ -20,11 +20,13 @@ import 'services/connect_crypto.dart';
 import 'services/voice_note_service.dart';
 import 'services/connect_service.dart';
 import 'services/app_icon_service.dart';
+import 'services/app_routing.dart';
 import 'services/auth_service.dart';
 import 'services/mesh_report_queue.dart';
 import 'services/offline_visit_queue.dart';
 import 'services/orientation_rule.dart';
 import 'services/proximity_alert_service.dart';
+import 'services/push_service.dart';
 import 'services/settings_service.dart';
 import 'services/passkey_store.dart';
 import 'services/telemetry_service.dart';
@@ -85,6 +87,10 @@ void main() async {
     // Same pattern for reports filed on the offline mesh — they are written to
     // disk when there is no signal and delivered to moderation once there is.
     MeshReportQueue.instance.init();
+    // Phone notifications. Not awaited: nothing on the first frame depends on
+    // Firebase, and a tap that cold-started the app is left on AppRouting for
+    // the shell to pick up once it knows who is signed in (see _onOpenTab).
+    unawaited(PushService.instance.init());
     // Launcher icon follows the app's theme. The swap itself is deferred
     // until the app is backgrounded — doing it while running disables the
     // alias the task was launched from and Android closes the app.
@@ -216,6 +222,11 @@ class _MainScreenState extends State<MainScreen> {
   void initState() {
     super.initState();
     AuthSync.instance.addListener(_onAuthChanged);
+    // A push tapped while GoYo is running. One that cold-started it may be
+    // waiting already, but there is no separate check after the first frame:
+    // until _checkAuth answers there is nobody to open it for, and _checkAuth
+    // collects it the moment it does.
+    AppRouting.openTab.addListener(_onOpenTab);
     unawaited(ConnectivityStatus.instance.start());
     _checkAuth();
   }
@@ -223,6 +234,7 @@ class _MainScreenState extends State<MainScreen> {
   @override
   void dispose() {
     AuthSync.instance.removeListener(_onAuthChanged);
+    AppRouting.openTab.removeListener(_onOpenTab);
     super.dispose();
   }
 
@@ -300,10 +312,72 @@ class _MainScreenState extends State<MainScreen> {
       _isAuthenticated = email != null && email.isNotEmpty;
       _isLoadingAuth = false;
     });
+    // A push tapped while the spinner was up -- a cold-start tap that beat
+    // this check, or one during a sign-in -- was left waiting for this answer.
+    // Usually the cold-start tap arrives a moment later instead (Firebase has
+    // to start first) and the listener takes it. Either way this runs after
+    // _onAuthChanged's reset to Home, so that reset cannot undo it.
+    _onOpenTab();
     await _refreshProfilePhoto();
     // Log this app-open in the device history (once per launch).
     if (_isAuthenticated) {
       SettingsService.instance.recordLoginEvent();
+      // Every launch as well as every sign-in: registering again is how a
+      // failed attempt is retried. Asks for the permission the first time.
+      unawaited(PushService.instance.onSignedIn());
+    }
+  }
+
+  /// A tapped push asked for a tab (see [PushService]).
+  ///
+  /// The bell's `onOpenConnect` and `onOpenProfile`, plus clearing what is on
+  /// top: the bell only exists on Home with nothing over it, but a push can be
+  /// tapped while Saved, the itinerary, a place or a settings page is open,
+  /// and switching the tab underneath would leave the traveller looking at
+  /// the same page. Pages pushed on the root navigator are popped as well as
+  /// the overlays closed -- tapping a notification is asking to go there, as
+  /// tapping one in the bell's sheet closes the sheet. Connect raises its
+  /// challenge here for the same reason the nav bar does, or the chat the
+  /// push asked for opens on a locked panel.
+  ///
+  /// Nothing happens while auth is loading. A cold-start tap is published
+  /// before this shell exists, and the shell starts on the spinner with
+  /// [_isAuthenticated] still false; acting then would throw a real tap away
+  /// as if nobody were signed in. It stays on [AppRouting] until [_checkAuth]
+  /// calls this again.
+  void _onOpenTab() {
+    if (!mounted || _isLoadingAuth) return;
+    final target = AppRouting.openTab.value;
+    if (target == null) return;
+    AppRouting.consumeTab();
+    if (!_isAuthenticated) {
+      // A notification left in the shade from before a sign-out: there is
+      // nothing of theirs to open. The chat it asked for goes too, or the
+      // next account to sign in would be sent to it on first opening Connect.
+      AppRouting.consumeChat();
+      AppRouting.consumeChatsList();
+      return;
+    }
+    if (target != NotificationTarget.stay) {
+      Navigator.of(context, rootNavigator: true)
+          .popUntil((route) => route.isFirst);
+    }
+    switch (target) {
+      case NotificationTarget.connect:
+        setState(() {
+          _showSavedSpots = false;
+          _showItinerary = false;
+          _selectedIndex = _connectTab;
+        });
+        _challengeForConnect();
+      case NotificationTarget.profile:
+        setState(() {
+          _showSavedSpots = false;
+          _showItinerary = false;
+          _selectedIndex = 3;
+        });
+      case NotificationTarget.stay:
+        break;
     }
   }
 
@@ -510,6 +584,9 @@ class _MainScreenState extends State<MainScreen> {
     // The websocket was authenticated as the person signing out and stayed
     // open until somebody else signed in, still delivering their messages.
     ConnectService.instance.disconnect();
+    // Before prefs.clear(): it unregisters with the session it registered
+    // under, then deletes the token at Google (see PushService.signOut).
+    PushService.instance.signOut();
     ProximityAlertService.instance.syncWithPlan();
     final navigator = Navigator.of(context, rootNavigator: true);
 

@@ -35,6 +35,7 @@ def db():
         session.query(main.TelemetryEvent).delete()
         session.query(main.AuditLog).delete()
         session.query(main.AppFeedback).delete()
+        session.query(main.PushDevice).delete()
         session.commit()
         yield session
     finally:
@@ -159,6 +160,35 @@ def test_feedback_older_than_a_year_goes(db):
     run_retention(db)
 
     assert db.query(main.AppFeedback).count() == 1
+
+
+# --------------------------------------------------------------------------
+# phones -- a push registration is an address, and a dead install's goes
+# --------------------------------------------------------------------------
+
+def _stamp(days=0):
+    """The "YYYY-MM-DD HH:MM:SS" form _now_str() writes, which is what
+    push_devices.last_seen_at actually holds -- not _iso()'s."""
+    return (datetime.now() - timedelta(days=days)).strftime("%Y-%m-%d %H:%M:%S")
+
+
+def test_a_phone_unseen_for_two_months_is_forgotten(db):
+    """last_seen_at moves on every launch, and an uninstalled app never says
+    goodbye -- so a phone silent for three months is gone, and one used last
+    week is still someone's phone. Both were registered long ago, so the
+    sweep has to be reading last_seen_at, not created_at."""
+    db.add(main.PushDevice(user_email="h@example.com", token="gone-phone",
+                           platform="android", created_at=_iso(days=400),
+                           last_seen_at=_stamp(days=90)))
+    db.add(main.PushDevice(user_email="h@example.com", token="live-phone",
+                           platform="android", created_at=_iso(days=400),
+                           last_seen_at=_stamp(days=5)))
+    db.commit()
+
+    report = run_retention(db)
+
+    assert [d.token for d in db.query(main.PushDevice).all()] == ["live-phone"]
+    assert report["push_devices"] == 1
 
 
 # --------------------------------------------------------------------------

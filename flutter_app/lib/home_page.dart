@@ -757,31 +757,21 @@ class _HomePageState extends State<HomePage> {
   ///
   /// A notification that announces something and then cannot take you to it
   /// is just an interruption. Team notices are the exception: they are the
-  /// message, so there is nowhere else to go.
+  /// message, so there is nowhere else to go. The mapping itself lives in
+  /// [AppRouting.openFromNotification], shared with push taps.
   void _openNotification(Map<String, dynamic> n) {
     final payload = n['payload'] is Map
         ? Map<String, dynamic>.from(n['payload'])
         : <String, dynamic>{};
-    switch (n['type']) {
-      case 'match':
-      case 'message':
-        final id = payload['match_id'];
-        if (id is int) {
-          AppRouting.goToChat(id);
-        } else {
-          AppRouting.goToChatsList();
-        }
+    switch (AppRouting.openFromNotification(
+        n['type']?.toString(), payload['match_id'])) {
+      case NotificationTarget.connect:
         widget.onOpenConnect?.call();
         break;
-      case 'intro':
-        // Intros live in the Chats list; there is no conversation to open yet.
-        AppRouting.goToChatsList();
-        widget.onOpenConnect?.call();
-        break;
-      case 'place_rejected':
+      case NotificationTarget.profile:
         widget.onOpenProfile?.call();
         break;
-      default:
+      case NotificationTarget.stay:
         return;   // team notices stay put
     }
     Navigator.of(context).maybePop();

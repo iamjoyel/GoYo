@@ -42,6 +42,7 @@ AUDIT_LOG_RETENTION_DAYS = 365
 UNSAVED_PLAN_RETENTION_DAYS = 14
 BEHAVIOUR_EVENT_RETENTION_DAYS = 180
 FEEDBACK_RETENTION_DAYS = 365
+PUSH_DEVICE_RETENTION_DAYS = 60
 
 # Rows examined per table per sweep. The sweep runs daily and its whole point
 # is to bound tables that grow without limit, so it must not be the thing that
@@ -141,6 +142,18 @@ POLICIES: list[RetentionPolicy] = [
              "and which build fixed it. A year covers any release history "
              "anyone will ask about; older than that, the build it names is "
              "long gone."),
+    ),
+    RetentionPolicy(
+        name="push_devices",
+        table="push_devices",
+        age_field="last_seen_at",
+        max_age_hours=PUSH_DEVICE_RETENTION_DAYS * 24,
+        why=("A phone's push address. The app refreshes last_seen_at on "
+             "every launch, so only an install that has not been opened in "
+             "two months ages out -- and an uninstalled app never says "
+             "goodbye, so age is the only way its row ever goes. FCM's own "
+             "guidance treats a token unused for about a month as stale; two "
+             "spares the traveller who simply had a quiet month."),
     ),
 ]
 

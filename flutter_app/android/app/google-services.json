@@ -1,0 +1,29 @@
+{
+  "project_info": {
+    "project_number": "37271195421",
+    "project_id": "go-yonders",
+    "storage_bucket": "go-yonders.firebasestorage.app"
+  },
+  "client": [
+    {
+      "client_info": {
+        "mobilesdk_app_id": "1:37271195421:android:949fcaf39b60a230a69bf4",
+        "android_client_info": {
+          "package_name": "com.goyonders.goyo"
+        }
+      },
+      "oauth_client": [],
+      "api_key": [
+        {
+          "current_key": "AIzaSyDSRuzXghzVIHtjlkkg5rIISIG83T-VLlM"
+        }
+      ],
+      "services": {
+        "appinvite_service": {
+          "other_platform_oauth_client": []
+        }
+      }
+    }
+  ],
+  "configuration_version": "1"
+}

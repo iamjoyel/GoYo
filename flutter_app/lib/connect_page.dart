@@ -94,7 +94,13 @@ class _ConnectPageState extends State<ConnectPage> {
     AppRouting.consumeChat();
     if (!mounted) return;
     setState(() => _subPage = 1);
-    final email = _email;
+    // initState calls this straight after _init, which sets _email only once
+    // SharedPreferences has loaded, so the first intent of a session found no
+    // email and stopped on the Chats list. That first intent is a cold-start
+    // push tap, so read the email here when _init hasn't got there yet.
+    final email = _email ??
+        (await SharedPreferences.getInstance()).getString('user_email');
+    if (!mounted) return;
     if (email == null || email.isEmpty) return;
     // Look the conversation up rather than trusting the notification payload:
     // it may be hours old, and the chat needs the other person's current
