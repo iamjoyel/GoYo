@@ -1615,25 +1615,36 @@ def _current_token_version(email: str) -> int:
 
 def _bump_token_version(db: Session, user: "User") -> None:
     """Invalidate every session token this account holds. Caller commits."""
-    user.token_version = int(user.token_version or 0) + 1
+    # Incremented in SQL, not read-add-write in Python: two bumps landing
+    # together used to write the same number, and once logout could re-issue a
+    # token at the new version, a password change racing it wrote back exactly
+    # that version -- the re-issued token survived the change. Flushed at once
+    # so the users row is locked before push_devices below, the order logout's
+    # FOR UPDATE takes them in; the other order deadlocks the two.
+    user.token_version = func.coalesce(User.token_version, 0) + 1
+    db.flush()
     _TOKEN_VERSIONS.pop(user.email, None)
     # And every phone it registered for push: a dead session must not keep a
     # lock screen. This is the one place that sees each server-side revocation
     # -- a password change, a suspension, a deletion, a logout call. The app
-    # itself does not call logout when someone signs out; it unregisters its
-    # own token first, so this is what covers everything it cannot. The phone
-    # that changed a password stays signed in and registers again on its next
-    # launch. Lower-cased because push_devices is, and an older users row may
-    # not be.
+    # calls logout when someone signs out, after unregistering its own token,
+    # so this is what covers everything it cannot: the account's other phones,
+    # and an unregister that never landed. The phone that changed a password
+    # stays signed in and registers again on its next launch. Lower-cased
+    # because push_devices is, and an older users row may not be.
     db.query(PushDevice).filter(
         PushDevice.user_email == (user.email or "").strip().lower()
     ).delete(synchronize_session=False)
 
-def create_session_token(email: str, token_version: int = 0) -> str:
+def create_session_token(email: str, token_version: int = 0,
+                         expires=None) -> str:
+    # `expires` is a JWT `exp` (epoch seconds) carried over from a token being
+    # re-issued, so a re-issue never lengthens the credential it replaces.
     payload = {
         "sub": email,
         "tv": int(token_version or 0),
-        "exp": datetime.utcnow() + timedelta(days=30)
+        "exp": (expires if expires is not None
+                else datetime.utcnow() + timedelta(days=30))
     }
     return jwt.encode(payload, JWT_SECRET_KEY, algorithm=JWT_ALGORITHM)
 
@@ -2418,8 +2429,13 @@ def reset_password(request: Request, data: PasswordResetSchema,
     return {"status": "success", "message": "Password updated",
             "token": create_session_token(user.email, user.token_version)}
 
+class LogoutSchema(BaseModel):
+    # Hand this session's token back at the new version (the passkey's copy).
+    reissue: bool = False
+
 @app.post("/api/auth/logout")
-def logout(request: Request, db: Session = Depends(get_db)):
+def logout(request: Request, data: Optional[LogoutSchema] = None,
+           db: Session = Depends(get_db)):
     """Revoke the caller's session server-side.
 
     There was no logout route at all: signing out cleared SharedPreferences on
@@ -2431,19 +2447,52 @@ def logout(request: Request, db: Session = Depends(get_db)):
     "log me out" when the credential cannot be told apart per device, and it is
     the behaviour someone signing out of a borrowed phone actually wants.
 
+    {"reissue": true} also hands back a token for this session at the new
+    version. The device passkey is a keystore copy of this same token, so
+    without it signing out would kill the passkey -- whose shortcut only shows
+    once signed out. The new token keeps the presented one's `exp`, so logout
+    can never become a refresh. A thief gains nothing new: a live token already
+    works until that `exp`. Re-issue only adds "sign the others out, keep
+    mine", which signs the owner out (noticeable), and the owner's next
+    sign-out bumps again and kills the thief's copy. It is only ever minted
+    for a token whose version matches the row, never the cached check alone.
+
     Always 200, even with no or an already-dead token -- a client that cannot
     log out is a client that shows a signed-in screen it cannot leave.
     """
     email = (bearer_email(request) or "").strip().lower()
     if not email:
         return {"status": "ok"}
-    user = db.query(User).filter(User.email == email).first()
+    # Locked so two logouts presenting one token serialise: the second then
+    # sees the first one's bump and gets no re-issue. SQLite ignores it.
+    user = (db.query(User).filter(User.email == email)
+            .with_for_update().first())
     if user:
+        # The row's version, not the one bearer_email checked: that reads a
+        # cache up to _TV_TTL_S behind, so a token revoked on another worker
+        # still passes it, and a re-issue built on it would un-revoke it.
+        row_tv = int(user.token_version or 0)
         _bump_token_version(db, user)
         db.commit()
         _audit(email, "logout",
                ip=request.client.host if request.client else None,
                severity="info")
+        if data is not None and data.reissue:
+            raw = request.headers.get("authorization", "")[7:].strip()
+            try:
+                claims = jwt.decode(raw, JWT_SECRET_KEY,
+                                    algorithms=[JWT_ALGORITHM])
+            except jwt.PyJWTError:
+                claims = {}   # expired since bearer_email read it
+            # Minted at row_tv + 1, the version this locked transaction wrote.
+            # Re-reading user.token_version after the commit would pick up a
+            # revocation that landed since, and hand it a live token.
+            if ("exp" in claims
+                    and int(claims.get("tv", 0) or 0) == row_tv):
+                return {"status": "ok",
+                        "token": create_session_token(
+                            user.email, row_tv + 1,
+                            expires=claims["exp"])}
     return {"status": "ok"}
 
 class AdminEmailSchema(BaseModel):
