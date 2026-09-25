@@ -375,3 +375,22 @@ def test_a_reissue_cannot_outlast_a_revocation_racing_it():
     assert client.get("/api/app/user/racer@example.com",
                       headers=_auth(reissued)).status_code == 401, \
         "a revocation racing a re-issue was lost"
+
+
+def test_logout_is_never_rate_limited():
+    """The /api/auth/* limiter is a brute-force guard, and logout has nothing
+    to guess: it acts only on a valid token. Counted against it, a sign-out
+    from a busy carrier NAT got a 429 the app cannot tell from success, and
+    the token it meant to kill stayed live for the rest of its 30 days."""
+    _register("crowd@example.com", "crowd-pw")
+    token = _token("crowd@example.com", "crowd-pw")
+    main.AccessGuardMiddleware._auth_hits.clear()
+    for _ in range(main.AccessGuardMiddleware._AUTH_LIMIT):
+        client.post("/api/auth/login",
+                    json={"email": "nobody@example.com", "password": "x"})
+
+    r = client.post("/api/auth/logout", headers=_auth(token))
+    assert r.status_code == 200, r.text
+    main._TOKEN_VERSIONS.clear()
+    assert client.get("/api/app/user/crowd@example.com",
+                      headers=_auth(token)).status_code == 401

@@ -307,6 +307,24 @@ void main() {
       );
     });
 
+    test('Google/Apple sign-in lets a pending revocation land before it '
+        'decides the passkey', () {
+      final body = slice(
+        code('lib/login_page.dart'),
+        'Future<void> _completeOAuthSignIn(',
+        'Future<void> _handleOutcome(',
+      );
+      final wait = body.indexOf('await AuthService.instance.pendingRevocation');
+      final decide = body.indexOf('PasskeyStore.instance.clear()');
+      expect(wait, isNonNegative,
+          reason: 'a late re-issue could otherwise put back the previous '
+              "account's passkey after this sign-in cleared it");
+      expect(decide, isNonNegative,
+          reason: 'PasskeyStore.instance.clear() not found in '
+              '_completeOAuthSignIn');
+      expect(wait, lessThan(decide));
+    });
+
     test('passkey sign-in waits for a pending revocation', () {
       final body = slice(
         code('lib/login_page.dart'),

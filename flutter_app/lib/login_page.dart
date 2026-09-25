@@ -87,6 +87,10 @@ class _LoginPageState extends State<LoginPage> {
   /// authenticated the account and issued the session token — the client never
   /// creates accounts by itself.
   Future<void> _completeOAuthSignIn(AuthResult result) async {
+    // A sign-out moments ago may still be re-issuing the previous account's
+    // passkey token (AuthService.revokeSession). Let it land first, or its
+    // read-then-save could put back a passkey this sign-in clears below.
+    await AuthService.instance.pendingRevocation;
     final prefs = await SharedPreferences.getInstance();
     // Drop any leftovers from a previous account on this device.
     await prefs.remove('profile_image_url');

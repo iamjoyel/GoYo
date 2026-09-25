@@ -1283,7 +1283,12 @@ class AccessGuardMiddleware(BaseHTTPMiddleware):
     async def dispatch(self, request, call_next):
         path = request.url.path
         if request.method != "OPTIONS":
-            if path.startswith("/api/auth/"):
+            # Logout is exempt: it has nothing to guess (it acts only on a
+            # valid token), and a 429 there silently left the token live --
+            # the app cannot tell it from success, and a busy carrier NAT
+            # shares one IP across many travellers.
+            if (path.startswith("/api/auth/")
+                    and path != "/api/auth/logout"):
                 ip = request.client.host if request.client else "?"
                 now = time.time()
                 hits = [t for t in self._auth_hits.get(ip, [])
@@ -2458,7 +2463,9 @@ def logout(request: Request, data: Optional[LogoutSchema] = None,
     for a token whose version matches the row, never the cached check alone.
 
     Always 200, even with no or an already-dead token -- a client that cannot
-    log out is a client that shows a signed-in screen it cannot leave.
+    log out is a client that shows a signed-in screen it cannot leave. (A
+    malformed body is a client bug, and FastAPI answers it 422 unrevoked.)
+    Exempt from the /api/auth/* rate limit; see AccessGuardMiddleware.
     """
     email = (bearer_email(request) or "").strip().lower()
     if not email:
