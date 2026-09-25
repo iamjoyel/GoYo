@@ -57,3 +57,34 @@ Every plan item is done, with no reformatting or scope creep. Its findings:
 - Boot races re-run on the new code: seeding with 30 wallet-less users, 0 of
   12 workers died and every round minted exactly 3000. Empty-database table
   race: 0 of 8 died.
+
+## Data correction (2026-09-25, after deploying `b0df20f`, at the owner's request)
+
+**Evidence** (read-only, from inside the container; emails never printed):
+- **Current accounts:** each of the 14 has exactly one audited
+  `signup_completed` event, and none has a deletion record. They account for
+  1400 coins.
+- **The purged test account:** user ids 2 and 3 are gone, but only one purge
+  was audited, as `test_account_purged` on 2026-08-03. Its detail reads
+  "soft-deleted + reversed 100-coin signup mint".
+- **Cause undetermined:** the extra 100 is either a boot-backfill double mint
+  or a second test account whose mint was never reversed. Either way, no
+  living account is behind it.
+- **Last write:** the vault was last written on 2026-09-24 at 21:43:08, the
+  last signup's mint.
+
+**Correction:** one transaction that:
+1. takes `SELECT … FOR UPDATE` on the vault (the app's coin lock);
+2. aborts unless the values are still 1480/1500, the seal verifies, and
+   conservation holds;
+3. sets coins 1480 → 1380 and `total_minted` 1500 → 1400;
+4. re-seals with the app's formula and verifies the new seal before commit;
+5. writes an audit row `vault_mint_corrected` (severity warning) with the old
+   values and how to undo it.
+
+The script printed `vault 2: coins 1480->1380, total_minted 1500->1400,
+wallets 20; committing` and then `committed`.
+
+**Still to do:** the independent read-only re-audit after the commit was
+blocked by the session's permission classifier. It should show 1400 ==
+1380 + 20, `seal_ok=True`, and 14 implied mints.
