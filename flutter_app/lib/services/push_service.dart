@@ -208,11 +208,13 @@ class PushService {
 
   /// Asks the server to forget this phone for the account signing out.
   ///
-  /// Needed because the app's sign-out never tells the server anything --
-  /// there is no logout call, so the session itself stays valid and nothing
-  /// server-side would drop the row. Best effort: offline, the row stays, but
-  /// the token is deleted at Google as well, so the next send gets
-  /// UNREGISTERED back and the server prunes it then.
+  /// Sign-out now also calls logout (AuthService.revokeSession), whose token
+  /// version bump drops every phone the account registered -- but that call
+  /// is fire-and-forget too, and this one names the row directly. Either one
+  /// removes this phone's row; a 401 here after the bump is harmless. Best
+  /// effort: offline, the row stays, but the token is deleted at Google as
+  /// well, so the next send gets UNREGISTERED back and the server prunes it
+  /// then.
   Future<void> _unregister(({String token, Map<String, String> auth}) reg) =>
       http
           .post(
