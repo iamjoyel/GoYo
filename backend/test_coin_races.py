@@ -165,6 +165,7 @@ def _race(S, n, work):
         t.start()
     for t in threads:
         t.join(timeout=120)
+    assert not any(t.is_alive() for t in threads), "a worker hung on the lock"
     assert not errors, errors
 
 
@@ -261,3 +262,32 @@ def test_concurrent_restores_return_the_wallet_once(S):
     with S() as db:
         row = main._get_coin_row(db, email)
         assert (row.coins, row.paid_levels) == (50, 2)
+
+
+@pg_only
+def test_a_double_tapped_delete_records_the_wallet_once(S):
+    """Both requests passed `status != "Deleted"` before either locked; the
+    second then zeroed an empty wallet into a newer ledger record, and a
+    restore -- which reads the newest record -- came back with nothing."""
+    _seed_vault(S, 10)
+    email = _email("leaving")
+    with S() as db:
+        _add_user(db, email)
+        main._get_coin_row(db, email)
+    with S() as db:
+        assert main._credit_wallet_from_vault(db, email, 50)
+
+    loaded = threading.Barrier(6)
+
+    def delete(db):
+        user = db.query(main.User).filter(main.User.email == email).first()
+        loaded.wait()
+        if user.status != "Deleted":       # the endpoints' own check
+            main._soft_delete_account(db, user)
+
+    _race(S, 6, delete)
+    assert _ledger(S) == (1000, 1000)
+    with S() as db:
+        recs = db.query(main.DeletedAccount).filter(
+            main.DeletedAccount.email == email).all()
+        assert [r.coins_at_deletion for r in recs] == [50]

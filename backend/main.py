@@ -4950,7 +4950,8 @@ def _seal_coin_row(row: "UserCoin"):
 
 def _get_coin_row(db: Session, email: str) -> "UserCoin":
     """The wallet, created empty on first use. May commit, so coin writers
-    call it BEFORE _lock_vault -- a commit would release the lock."""
+    call it BEFORE _lock_vault -- a commit would release the lock -- and with
+    nothing pending: losing the insert race rolls the session back."""
     row = db.query(UserCoin).filter(UserCoin.user_email == email).first()
     if row is None:
         row = UserCoin(user_email=email, coins=0, paid_levels=0)
@@ -4979,7 +4980,8 @@ def _seal_vault(v: "GlobalVault"):
     v.updated_at = datetime.now().isoformat()
 
 def _get_vault(db: Session) -> "GlobalVault":
-    v = db.query(GlobalVault).first()
+    # Lowest id, the same row _lock_vault locks, should a stray second exist.
+    v = db.query(GlobalVault).order_by(GlobalVault.id).first()
     if v is None:
         v = GlobalVault(coins=0, total_minted=0)
         _seal_vault(v)
@@ -5013,7 +5015,8 @@ def _lock_vault(db: Session) -> "GlobalVault":
     return v
 
 def _deposit_into(v: "GlobalVault", amount: int):
-    """Coins returning to an already-locked vault (a transfer, not a mint)."""
+    """Coins returning to an already-locked vault (deleted wallets, voided
+    levels) — a transfer, not a mint, so total_minted is untouched."""
     if amount > 0 and _vault_verified(v):
         v.coins = (v.coins or 0) + amount
         _seal_vault(v)
@@ -5031,14 +5034,6 @@ def _mint_signup_coins(db: Session):
     _seal_vault(v)
     db.commit()
     _fulfil_pending(db)
-
-def _vault_deposit(db: Session, amount: int):
-    """Coins returning to the vault (deleted wallets, voided levels) — a
-    transfer, not a mint, so total_minted is untouched."""
-    if amount <= 0:
-        return
-    _deposit_into(_lock_vault(db), amount)
-    db.commit()
 
 def _user_level(db: Session, email: str) -> int:
     """Current level from verified visits (rejected places don't count)."""
@@ -5088,6 +5083,9 @@ def _sync_coins(db: Session, email: str, level: int) -> int:
         row.paid_levels = level
         _deposit_into(v, refund)
 
+    if level > paid and (row.paid_levels or 0) == paid and row.awaiting_coins:
+        db.commit()   # vault still dry and already pending: nothing to write
+        return row.coins or 0
     row.awaiting_coins = (row.paid_levels or 0) < level
     _seal_coin_row(row)
     db.commit()
@@ -5207,6 +5205,13 @@ def _soft_delete_account(db: Session, user: "User"):
     row = _get_coin_row(db, user.email)
     v = _lock_vault(db)
     db.refresh(row)   # see _lock_vault
+    db.refresh(user)
+    if user.status == "Deleted":
+        # A double-tapped delete: the other request got here first. Going on
+        # would file a newer ledger record for the now-empty wallet, and a
+        # restore -- which reads the newest record -- would return nothing.
+        db.commit()   # release the lock
+        return
     wallet, paid = row.coins or 0, row.paid_levels or 0
     row.coins = 0
     row.awaiting_coins = False
