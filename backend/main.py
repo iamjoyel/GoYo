@@ -1069,7 +1069,8 @@ class SavedItinerary(Base):
     plan_json = Column(String)       # the built plan as returned by the engine
     completed_days = Column(String, default="")  # CSV of finished day indexes
 
-# Schema setup runs one process at a time on Postgres.
+# Schema setup -- and, at the bottom of this file, startup seeding and the coin
+# backfill -- runs one process at a time on Postgres.
 #
 # Every uvicorn worker imports this module, so every worker runs create_all()
 # and the ALTER blocks below, all at the same moment. On 2026-09-24 the deploy
@@ -1088,7 +1089,9 @@ class SavedItinerary(Base):
 #
 # Bounded by lock_timeout, and a lock that cannot be had is shouted about and
 # then skipped: booting unserialised is the old behaviour, refusing to boot is
-# an outage. SQLite needs none of this -- one file behind WAL already takes
+# an outage. But the log line after a deploy means the coin backfill may have
+# run twice at once too -- check the vault's total_minted against signups.
+# SQLite needs none of this -- one file behind WAL already takes
 # one writer at a time.
 _SCHEMA_LOCK_KEY = 0x476F596F   # "GoYo" in ASCII; any constant, shared by all
 
@@ -1106,7 +1109,7 @@ def _begin_schema_lock(bind):
         return conn
     except Exception as exc:  # noqa: BLE001
         print(f"[schema] could not take the schema lock, "
-              f"setting up unserialised: {exc}")
+              f"starting up unserialised: {exc}")
         if conn is not None:
             conn.close()
         return None

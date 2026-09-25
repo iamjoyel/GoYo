@@ -39,8 +39,10 @@ fixing the race.
 
 ## Scope
 In: both module-level schema sections in `backend/main.py`; SQLite untouched.
-Out: `seed_data()` / `backfill_coin_economy()` at import, which also run in
-every worker; Alembic.
+Out: Alembic.
+
+Added later, in round 2: `seed_data()` and `backfill_coin_economy()` at the
+bottom of `main.py` now run under the same lock (see review.md).
 
 ## Touched surfaces
 backend only: `backend/main.py`, `backend/test_schema_lock.py`,
