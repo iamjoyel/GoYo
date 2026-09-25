@@ -4949,12 +4949,21 @@ def _seal_coin_row(row: "UserCoin"):
     row.updated_at = datetime.now().isoformat()
 
 def _get_coin_row(db: Session, email: str) -> "UserCoin":
+    """The wallet, created empty on first use. May commit, so coin writers
+    call it BEFORE _lock_vault -- a commit would release the lock -- and with
+    nothing pending: losing the insert race rolls the session back."""
     row = db.query(UserCoin).filter(UserCoin.user_email == email).first()
     if row is None:
         row = UserCoin(user_email=email, coins=0, paid_levels=0)
         _seal_coin_row(row)
         db.add(row)
-        db.commit()
+        try:
+            db.commit()
+        except IntegrityError:
+            # A new traveller's first screens call /progress more than once
+            # at the same moment, and another worker created it first.
+            db.rollback()
+            row = db.query(UserCoin).filter(UserCoin.user_email == email).one()
     return row
 
 # ── The global vault (single sealed row; the only coin source) ───────────────
@@ -4971,7 +4980,8 @@ def _seal_vault(v: "GlobalVault"):
     v.updated_at = datetime.now().isoformat()
 
 def _get_vault(db: Session) -> "GlobalVault":
-    v = db.query(GlobalVault).first()
+    # Lowest id, the same row _lock_vault locks, should a stray second exist.
+    v = db.query(GlobalVault).order_by(GlobalVault.id).first()
     if v is None:
         v = GlobalVault(coins=0, total_minted=0)
         _seal_vault(v)
@@ -4979,30 +4989,51 @@ def _get_vault(db: Session) -> "GlobalVault":
         db.commit()
     return v
 
+# THE COIN LOCK. Every coin write reads sealed rows, does the sum in Python,
+# re-seals and writes back -- and production runs two workers on one Postgres.
+# Unlocked, two signups both read vault=1000 and both wrote 1100: a mint gone,
+# under a seal that still verified, because the seal is computed from whatever
+# was written. The same shape paid a level twice, rewarded a referral twice
+# and restored a deleted wallet twice (test_coin_races.py has each one).
+#
+# So the vault row doubles as a mutex. Every coin write goes:
+#   1. _get_coin_row for any wallet it touches (that may commit),
+#   2. v = _lock_vault(db),
+#   3. db.refresh() the wallet and any record it decides on,
+#   4. change them, then ONE commit -- which releases the lock.
+# No commit between 2 and 4. One lock in one order means no deadlocks, and
+# coin writes are rare and quick, so serialising them costs nothing here.
+# SQLite ignores FOR UPDATE; there the WAL write lock is all there is.
+def _lock_vault(db: Session) -> "GlobalVault":
+    def locked():
+        return (db.query(GlobalVault).order_by(GlobalVault.id)
+                .with_for_update().populate_existing().first())
+    v = locked()
+    if v is None:          # first coin write on a brand-new database
+        _get_vault(db)
+        v = locked()
+    return v
+
+def _deposit_into(v: "GlobalVault", amount: int):
+    """Coins returning to an already-locked vault (deleted wallets, voided
+    levels) — a transfer, not a mint, so total_minted is untouched."""
+    if amount > 0 and _vault_verified(v):
+        v.coins = (v.coins or 0) + amount
+        _seal_vault(v)
+
 def _mint_signup_coins(db: Session):
     """The ONLY way coins are created: 100 minted into the global vault for
     a genuinely-new account. Immediately settles any pending level payouts
     the fresh supply can now cover."""
-    v = _get_vault(db)
+    v = _lock_vault(db)
     if not _vault_verified(v):
+        db.commit()     # nothing written; just release the lock
         return  # tampered vault: freeze minting, stays visible to the admin
     v.coins = (v.coins or 0) + SIGNUP_COIN_GRANT
     v.total_minted = (v.total_minted or 0) + SIGNUP_COIN_GRANT
     _seal_vault(v)
     db.commit()
     _fulfil_pending(db)
-
-def _vault_deposit(db: Session, amount: int):
-    """Coins returning to the vault (deleted wallets, voided levels) — a
-    transfer, not a mint, so total_minted is untouched."""
-    if amount <= 0:
-        return
-    v = _get_vault(db)
-    if not _vault_verified(v):
-        return
-    v.coins = (v.coins or 0) + amount
-    _seal_vault(v)
-    db.commit()
 
 def _user_level(db: Session, email: str) -> int:
     """Current level from verified visits (rejected places don't count)."""
@@ -5024,10 +5055,20 @@ def _sync_coins(db: Session, email: str, level: int) -> int:
     row = _get_coin_row(db, email)
     if not _coin_row_verified(row):
         return row.coins or 0
+    # Settled: write nothing. This runs on every Explore load, and it used to
+    # re-seal regardless -- a blind write of a value read earlier, able to land
+    # on top of a concurrent credit and erase it.
+    if (row.paid_levels or 0) == level and not row.awaiting_coins:
+        return row.coins or 0
+
+    v = _lock_vault(db)
+    db.refresh(row)   # re-read under the lock; see _lock_vault
+    if not _coin_row_verified(row):
+        db.commit()   # release the lock
+        return row.coins or 0
     paid = row.paid_levels or 0
 
     if level > paid:
-        v = _get_vault(db)
         if _vault_verified(v):
             affordable = min(level - paid, (v.coins or 0) // COINS_PER_LEVEL)
             if affordable > 0:
@@ -5040,8 +5081,11 @@ def _sync_coins(db: Session, email: str, level: int) -> int:
         refund = min((paid - level) * COINS_PER_LEVEL, row.coins or 0)
         row.coins = (row.coins or 0) - refund
         row.paid_levels = level
-        _vault_deposit(db, refund)
+        _deposit_into(v, refund)
 
+    if level > paid and (row.paid_levels or 0) == paid and row.awaiting_coins:
+        db.commit()   # vault still dry and already pending: nothing to write
+        return row.coins or 0
     row.awaiting_coins = (row.paid_levels or 0) < level
     _seal_coin_row(row)
     db.commit()
@@ -5081,19 +5125,33 @@ def _referral_code_for(db: Session, user: "User") -> str:
     db.commit()
     return code
 
-def _credit_wallet_from_vault(db: Session, email: str, amount: int) -> bool:
+def _credit_wallet_from_vault(db: Session, email: str, amount: int,
+                              referral: "Referral" = None) -> bool:
     """Move `amount` coins vault → wallet (a transfer, never a mint).
-    False when the vault can't cover it or a seal is broken."""
-    v = _get_vault(db)
-    if not _vault_verified(v) or (v.coins or 0) < amount:
-        return False
+    False when the vault can't cover it or a seal is broken.
+
+    With `referral`, this IS that referral's reward: it is marked rewarded in
+    the same commit, and one found already rewarded under the lock pays
+    nothing and counts as settled (True). Two workers settling the same
+    referral used to both see rewarded=False and both pay."""
     row = _get_coin_row(db, email)
-    if not _coin_row_verified(row):
+    v = _lock_vault(db)
+    db.refresh(row)
+    if referral is not None:
+        db.refresh(referral)
+        if referral.rewarded:
+            db.commit()   # release the lock
+            return True
+    if (not _vault_verified(v) or (v.coins or 0) < amount
+            or not _coin_row_verified(row)):
+        db.commit()
         return False
     v.coins = (v.coins or 0) - amount
     _seal_vault(v)
     row.coins = (row.coins or 0) + amount
     _seal_coin_row(row)
+    if referral is not None:
+        referral.rewarded = True
     db.commit()
     return True
 
@@ -5120,19 +5178,16 @@ def _apply_referral(db: Session, new_email: str, code: str):
     )
     db.add(ref)
     db.commit()
-    if _credit_wallet_from_vault(db, referrer.email, REFERRAL_REWARD):
-        ref.rewarded = True
-        db.commit()
+    _credit_wallet_from_vault(db, referrer.email, REFERRAL_REWARD, referral=ref)
 
 def _settle_referrals(db: Session):
     """Pay any referrals that couldn't be rewarded earlier (vault empty)."""
     owed = (db.query(Referral).filter(Referral.rewarded == False)
             .order_by(Referral.id.asc()).all())
     for ref in owed:
-        if not _credit_wallet_from_vault(db, ref.referrer_email, REFERRAL_REWARD):
+        if not _credit_wallet_from_vault(db, ref.referrer_email,
+                                         REFERRAL_REWARD, referral=ref):
             break
-        ref.rewarded = True
-        db.commit()
 
 # ── Account deletion lifecycle (soft delete → restore / recycle) ─────────────
 
@@ -5148,6 +5203,15 @@ def _soft_delete_account(db: Session, user: "User"):
     """Mark the account deleted (data retained 5 years), return its wallet
     to the global vault, and open the 30-day restore window."""
     row = _get_coin_row(db, user.email)
+    v = _lock_vault(db)
+    db.refresh(row)   # see _lock_vault
+    db.refresh(user)
+    if user.status == "Deleted":
+        # A double-tapped delete: the other request got here first. Going on
+        # would file a newer ledger record for the now-empty wallet, and a
+        # restore -- which reads the newest record -- would return nothing.
+        db.commit()   # release the lock
+        return
     wallet, paid = row.coins or 0, row.paid_levels or 0
     row.coins = 0
     row.awaiting_coins = False
@@ -5165,8 +5229,10 @@ def _soft_delete_account(db: Session, user: "User"):
     # valid for the rest of its 30 days, so a "deleted" account could still
     # read and write its own data. Deleting has to revoke it.
     _bump_token_version(db, user)
+    # Wallet out and vault in, in ONE commit: these were two, and a crash
+    # between them left the coins in neither.
+    _deposit_into(v, wallet)
     db.commit()
-    _vault_deposit(db, wallet)
 
 def _days_since(iso: str) -> float:
     try:
@@ -5177,15 +5243,22 @@ def _days_since(iso: str) -> float:
 def _restore_account(db: Session, user: "User", rec: "DeletedAccount"):
     """Bring a deleted account back (within the 30-day window): the wallet
     comes back out of the vault (it went in at deletion, so it's covered)."""
+    row = _get_coin_row(db, user.email)
+    v = _lock_vault(db)
+    db.refresh(row)   # see _lock_vault
+    db.refresh(rec)
+    if rec.restored:
+        # Two sign-ins both found the record open; the other one got here
+        # first and the wallet is already back. Paying it out again used to
+        # take the coins from the vault twice.
+        db.commit()   # release the lock
+        return
     user.status = "Active"
     rec.restored = True
-    db.commit()
-    v = _get_vault(db)
     back = min(rec.coins_at_deletion or 0, v.coins or 0) if _vault_verified(v) else 0
     if back > 0:
         v.coins = (v.coins or 0) - back
         _seal_vault(v)
-    row = _get_coin_row(db, user.email)
     row.coins = back
     row.paid_levels = rec.paid_levels_at_deletion or 0
     row.awaiting_coins = False
@@ -5212,6 +5285,8 @@ def _reactivate_on_signin(db: Session, user: "User"):
         rec.restored = True
     db.commit()
     row = _get_coin_row(db, user.email)
+    _lock_vault(db)
+    db.refresh(row)   # see _lock_vault
     row.coins = 0
     row.paid_levels = (rec.paid_levels_at_deletion or 0) if rec else (row.paid_levels or 0)
     row.awaiting_coins = False
@@ -9523,8 +9598,9 @@ def backfill_coin_economy():
     - one-time migration from the old per-user-grant model: every `granted`
       allotment (and the old admin reserve) moves into the GLOBAL VAULT;
       wallets keep only their level earnings, with paid_levels derived;
-    - every pre-existing Active user mints their one-time 100 coins into
-      the vault (tracked per user so restarts never double-mint).
+    - as part of that same migration, every pre-existing Active user mints
+      their one-time 100 coins into the vault. Accounts created since mint
+      at signup, so this never runs again once the flag is set.
 
     Deletion erasure and diagnostics expiry are NOT here — they run on a
     24-hour clock in start_maintenance_scheduler().
@@ -9578,16 +9654,20 @@ def backfill_coin_economy():
             db.add(AppConfig(key="coin_model", value="vault"))
             db.commit()
 
-        # Mint the one-time 100 coins per pre-existing user into the vault.
-        # A wallet row's existence marks that user's mint as done.
-        for u in db.query(User).filter(User.status == "Active").all():
-            if u.role == "Admin" or u.email == ADMIN_EMAIL:
-                continue
-            row = db.query(UserCoin).filter(UserCoin.user_email == u.email).first()
-            if row is None:
-                _get_coin_row(db, u.email)   # create the wallet (marker)
-                if _deletion_record(db, u.email) is None:
-                    _mint_signup_coins(db)
+            # Mint the one-time 100 coins per pre-existing user into the vault.
+            # Part of the migration, and only of it: this used to run on every
+            # boot, reading "no wallet row" as "never minted" -- but signup
+            # mints without creating one, so anyone who had not yet opened
+            # Explore was minted a second time by the next deploy (the
+            # 2026-09-25 audit: 15 mints for 14 accounts).
+            for u in db.query(User).filter(User.status == "Active").all():
+                if u.role == "Admin" or u.email == ADMIN_EMAIL:
+                    continue
+                row = db.query(UserCoin).filter(UserCoin.user_email == u.email).first()
+                if row is None:
+                    _get_coin_row(db, u.email)   # create the wallet (marker)
+                    if _deletion_record(db, u.email) is None:
+                        _mint_signup_coins(db)
     finally:
         db.close()
 
