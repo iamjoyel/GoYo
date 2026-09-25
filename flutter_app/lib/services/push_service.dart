@@ -1,0 +1,247 @@
+import 'dart:async';
+import 'dart:convert';
+
+import 'package:firebase_core/firebase_core.dart';
+import 'package:firebase_messaging/firebase_messaging.dart';
+import 'package:flutter/foundation.dart';
+import 'package:permission_handler/permission_handler.dart';
+import 'package:shared_preferences/shared_preferences.dart';
+
+import '../api_config.dart';
+import 'app_routing.dart';
+import 'auth_service.dart';
+import 'secure_http.dart' as http;
+
+/// Phone notifications through Firebase Cloud Messaging, for the times the
+/// app is closed.
+///
+/// While the app is open the bell and the Connect websocket already announce
+/// everything, so a push that arrives in the foreground is left alone: showing
+/// a banner as well would announce the same message twice. What this adds is
+/// delivery when nothing of GoYo is running — the system draws those itself —
+/// and a tap on one lands where a tap on the bell would.
+///
+/// Firebase is optional. Until `google-services.json` ships, and on iOS where
+/// there is no `GoogleService-Info.plist`, `Firebase.initializeApp()` throws;
+/// the app then runs exactly as it did before push existed, and every method
+/// here quietly does nothing. The same is true on the web.
+class PushService {
+  PushService._();
+
+  static final PushService instance = PushService._();
+
+  /// Set the first time the notification permission is asked for.
+  /// `main.dart`'s sign-out wipes SharedPreferences and this with it, so the
+  /// next sign-in may ask once more. That is harmless: Android itself stops
+  /// showing the dialog to someone who has turned it down twice.
+  static const _askedKey = 'push_permission_asked';
+
+  Future<void>? _init;
+  bool _ready = false;
+
+  /// Whether Firebase came up, i.e. whether push can work on this install.
+  bool get isReady => _ready;
+
+  /// The sign-in still in flight, so a second call to [onSignedIn] joins it
+  /// rather than asking and registering twice at once. Cleared when it
+  /// finishes: a later sign-in in the same process -- another account after a
+  /// deletion, or a retry after `getToken` failed offline -- must register
+  /// again, not find a finished future and do nothing.
+  Future<void>? _signedIn;
+
+  /// Bumped by [signOut]. A sign-in still waiting on the permission dialog or
+  /// on Google when the account signs out finds it changed and stops, instead
+  /// of posting a token or re-subscribing for somebody who has gone.
+  int _epoch = 0;
+
+  StreamSubscription<String>? _tokenRefresh;
+
+  /// The token deletion a sign-out started. A sign-in right behind it waits
+  /// for it, or `getToken()` could hand back the token that is being killed.
+  Future<void>? _deleting;
+
+  /// Starts Firebase and routes a push the traveller tapped. Safe to call more
+  /// than once and never throws.
+  ///
+  /// Meant to run unawaited from `main()`: nothing on the first frame depends
+  /// on it. A tap that cold-started the app is picked up here and left on
+  /// [AppRouting], where the shell finds it once it is built.
+  Future<void> init() => _init ??= _initialise();
+
+  Future<void> _initialise() async {
+    if (kIsWeb) return;
+    try {
+      await Firebase.initializeApp();
+      _ready = true;
+    } catch (e) {
+      debugPrint('Push unavailable: $e');
+      return;
+    }
+    try {
+      // A tap while GoYo is in the background.
+      FirebaseMessaging.onMessageOpenedApp
+          .listen(_openTapped, onError: (Object _) {});
+      // A tap that launched it.
+      final initial = await FirebaseMessaging.instance.getInitialMessage();
+      if (initial != null) _openTapped(initial);
+    } catch (e) {
+      debugPrint('Push tap wiring failed: $e');
+    }
+  }
+
+  /// Sends a tapped push through the same mapping as the bell, so the two
+  /// cannot disagree about where a notification leads.
+  ///
+  /// A team notice stays where the app opened: the message is the whole point
+  /// and there is no screen behind it.
+  void _openTapped(RemoteMessage message) {
+    final target = AppRouting.openFromNotification(
+      message.data['type']?.toString(),
+      message.data['match_id']?.toString(),
+    );
+    if (target != NotificationTarget.stay) {
+      AppRouting.openTab.value = target;
+    }
+  }
+
+  /// Registers this phone for the signed-in account's pushes.
+  ///
+  /// Called on every cold start while signed in and after every sign-in, so
+  /// it is idempotent: a second call joins the first. Registering again on
+  /// each launch is also how a failed attempt gets retried.
+  Future<void> onSignedIn() {
+    final running = _signedIn;
+    if (running != null) return running;
+    final started = _signIn();
+    _signedIn = started;
+    unawaited(started.whenComplete(() {
+      if (identical(_signedIn, started)) _signedIn = null;
+    }));
+    return started;
+  }
+
+  Future<void> _signIn() async {
+    final epoch = _epoch;
+    await init();
+    if (!_ready || epoch != _epoch) return;
+    await requestPermissionOnce();
+    if (epoch != _epoch) return;
+    final deleting = _deleting;
+    if (deleting != null) await deleting;
+    if (epoch != _epoch) return;
+    try {
+      final messaging = FirebaseMessaging.instance;
+      _tokenRefresh ??= messaging.onTokenRefresh.listen(
+        _register,
+        onError: (Object _) {},
+      );
+      // Throws on a phone without Google Play services, which simply cannot
+      // receive pushes.
+      final token = await messaging.getToken();
+      if (epoch != _epoch) return;
+      await _register(token);
+    } catch (e) {
+      debugPrint('Push token unavailable: $e');
+    }
+  }
+
+  /// Asks for the notification permission once, not on every launch.
+  ///
+  /// On Android 13+ this is the system's "allow notifications" dialog; below
+  /// 13 notifications are on by default and nothing is shown. Asking on every
+  /// launch would nag someone who has already said no, and Android stops
+  /// showing the dialog after a second refusal anyway — [blockedBySystem] is
+  /// how a settings screen can tell them where to switch it back on.
+  ///
+  /// Only marks the ask as done when Firebase is up, so an install that
+  /// updates into a build that has it still gets asked. Waits for [init]
+  /// rather than giving up because Firebase is still starting.
+  Future<void> requestPermissionOnce() async {
+    await init();
+    if (!_ready) return;
+    try {
+      final prefs = await SharedPreferences.getInstance();
+      if (prefs.getBool(_askedKey) ?? false) return;
+      // Set before the dialog is awaited (the in-memory copy changes at once),
+      // so two calls in quick succession cannot both find it unset and show
+      // the dialog twice.
+      await prefs.setBool(_askedKey, true);
+      await FirebaseMessaging.instance.requestPermission();
+    } catch (e) {
+      debugPrint('Push permission request failed: $e');
+    }
+  }
+
+  /// Tells the server where to send this account's pushes.
+  ///
+  /// Failures are silent: nothing on screen is waiting for it, and the next
+  /// launch registers again. Without a session there is nobody to register
+  /// for, so no request is made.
+  Future<void> _register(String? token) async {
+    if (token == null || token.isEmpty) return;
+    try {
+      final auth = await AuthService.authHeaders();
+      if (auth.isEmpty) return;
+      await http.post(
+        Uri.parse('${ApiConfig.baseUrl}/api/app/push/register'),
+        headers: {'Content-Type': 'application/json', ...auth},
+        body: jsonEncode({
+          'token': token,
+          'platform':
+              defaultTargetPlatform == TargetPlatform.iOS ? 'ios' : 'android',
+        }),
+        timeout: const Duration(seconds: 20),
+      );
+    } catch (_) {}
+  }
+
+  /// Stops this phone receiving the account's pushes. Fire-and-forget, and
+  /// safe when push never came up.
+  ///
+  /// The server drops the account's tokens when it hears about the sign-out,
+  /// but it may not hear: a sign-out works offline. Deleting the token kills
+  /// it at Google regardless, so the next person to use the phone never sees
+  /// the last one's messages. The refresh listener goes too, or a token
+  /// minted while nobody is signed in would be posted without a session.
+  ///
+  /// A sign-out while Firebase is still starting deletes once it is up,
+  /// rather than being skipped because it is not up yet. The token outlives
+  /// the process, so this starts Firebase itself if nothing has yet.
+  void signOut() {
+    _epoch++;
+    _signedIn = null;
+    _tokenRefresh?.cancel();
+    _tokenRefresh = null;
+    // Chained behind any deletion still running: out, in, out, in inside one
+    // round trip must not let the first delete land after the second sign-in
+    // registered, and kill the token it just sent.
+    final previous = _deleting ?? Future<void>.value();
+    final deleting = previous
+        .then((_) => init())
+        .then((_) async {
+          if (_ready) await FirebaseMessaging.instance.deleteToken();
+        })
+        .catchError((Object _) {});
+    _deleting = deleting;
+    unawaited(
+      deleting.whenComplete(() {
+        if (identical(_deleting, deleting)) _deleting = null;
+      }),
+    );
+  }
+
+  /// Whether the system is keeping notifications from being shown.
+  ///
+  /// True when the permission is denied, including on Android 13+ before it
+  /// has been asked for — nothing would be shown then either. Below Android 13
+  /// this reads the app's notification switch. Never throws; when the answer
+  /// cannot be read it assumes nothing is blocked rather than warn falsely.
+  Future<bool> blockedBySystem() async {
+    try {
+      final status = await Permission.notification.status;
+      return status.isDenied || status.isPermanentlyDenied;
+    } catch (_) {
+      return false;
+    }
+  }
+}
