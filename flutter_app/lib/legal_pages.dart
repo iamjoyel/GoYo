@@ -52,7 +52,7 @@ class _LegalContent {
 const String _kEffectiveDate = "July 28, 2026";
 // Bumped whenever the text materially changes — Section 14 promises
 // this date moves, so it is part of the policy, not decoration.
-const String _kLastUpdated = "August 15, 2026";
+const String _kLastUpdated = "September 25, 2026";
 const String _kContactEmail = "support@goyonders.com";
 const String _kPrivacyEmail = "privacy@goyonders.com";
 
@@ -268,6 +268,7 @@ const _LegalContent _privacyContent = _LegalContent(
       "Approximate location derived from your IP address (for example, the city and country), which we record alongside sign-in events for security.",
       "Precise device location (GPS) — collected, with your device-level permission, when you use location features such as checking in to a place (we verify you are within roughly 150 metres of the spot) or setting your Connect home location. You can turn this off in your device settings, though some features will not work without it.",
       "Device and technical data: your device name and model, app version, operating system, and session/authentication tokens.",
+      "Push notification token: if you allow notifications, the app registers a push token with us, which we store linked to your account together with your phone's platform (Android or iOS) and when it was last used (updated each time you open the app). We use it so we can send notifications to your phone — about new connections, messages, intro messages, notices from the GoYo team, and a place you added not being approved. You can turn notifications off in the app (Profile › Account settings › Notifications › Device notifications) or in your phone's settings.",
       "Diagnostics: if you leave \"Share diagnostics\" switched on in Account settings, the app reports crashes (the error and a stack trace), how long it takes to start, and how long requests to our servers take, along with your app version, operating system and device model. These reports are sent only to GoYo — we use no third-party crash or analytics service. They are labelled with a random identifier created on your device, not with your name or email, so several reports about one fault can be recognised as the same problem; turning the setting off deletes that identifier. Addresses in the report are stripped of anything identifying before it leaves your device, and reports never include your location, your messages, your photos or what you searched for. We keep them for 90 days.",
       "Login and activity data: sign-in timestamps, the device used, usage of features, spots you complete, and your XP, levels, GoYo Coins and referral activity.",
       "Connect activity signals: which travellers you like, pass or star, where in the app you did it (the swipe deck, a username search or the nearby list), and how long a profile was on screen before you decided. We use these to apply daily limits and to tell a considered decision from indiscriminate liking, which helps us find spam and harassment.",
@@ -318,6 +319,7 @@ const _LegalContent _privacyContent = _LegalContent(
       "Cloudflare R2 — stores the photos and images you upload, and the encrypted voice notes you send in Connect chats.",
       "Resend — sends our transactional emails, such as sign-in verification codes.",
       "Google and Apple — provide optional sign-in.",
+      "Google Firebase Cloud Messaging — delivers notifications to your phone. A notification says what happened (\"New message\") but never carries message text or other travellers' names.",
       "OpenStreetMap / Nominatim — reverse-geocode coordinates into place names. Map data © OpenStreetMap contributors.",
       "OSRM — calculates routes between places for your itineraries.",
       "Oracle Cloud — provides the server infrastructure that runs our back-end.",
@@ -343,6 +345,7 @@ const _LegalContent _privacyContent = _LegalContent(
     _Section("9. Data Retention"),
     _P("We keep your personal information for as long as your account is active and as long as needed to provide the Service. When you ask us to delete your account, your account is first deactivated and enters a 30-day window during which it can be restored by signing back in. Once that window closes, your personal data is permanently erased — including your profile, uploaded photos, Connect profile and conversations, saved places and itineraries, ratings, check-in history and sign-in records with their IP addresses. It is not archived, and we cannot recover it for you afterwards."),
     _P("Voice notes in Connect chats are deleted automatically 30 days after they are sent, whether or not you close your account; deleting your account removes any that remain, along with the stored files themselves."),
+    _P("If you allow notifications, the push token for your phone is deleted when you sign out, when your account is deleted, and after 60 days without the app being opened."),
     _P("We may retain a minimal record of a deleted account (such as the email and limited coin-integrity data) for up to 5 years to prevent fraud and abuse, protect the integrity of the coin system, and comply with legal obligations, after which the email is treated as new again. We also retain security logs, such as sign-in events, for a limited period to protect the Service. We keep backups for a limited time as part of routine operations."),
 
     _Section("10. Your Rights and Choices"),
