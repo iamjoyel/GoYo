@@ -401,7 +401,8 @@ avatar loads after the first interaction plus idle. Legal copy lives in
 `legal_pages.dart`.
 `components/StoreBadges.jsx` — **store links are placeholders** behind a
 `LAUNCHED` flag. Tests: vitest, configured in its **own `vitest.config.js`**.
-Docs: `GoYo website/project_documentation.md`.
+Docs: the design, plan and review records in `.claude/workflow/website-journal/`
+(the redesign) and `.claude/workflow/website-motion/` (motion and in-phone demos).
 
 ⚠️ `vite.config.js` is parsed by `wrangler deploy` — keep it free of
 `node:url` / `import.meta.url`, and never put test config in it, or every

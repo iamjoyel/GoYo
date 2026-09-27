@@ -32,9 +32,9 @@ export function LogoMark({ size = 30 }) {
 
 // The primary lockup used in the nav and footer: the real GoYo wordmark
 // artwork (teal "GoYo" whose final letter is the pin+sparkle). `size` is the
-// rendered height in px. On the light site it uses the deep-teal cut of the
-// same artwork (#0C7268, the site's --accent, 5.4:1 on the page); the pale
-// original (/goyo-wordmark.png, 1.8:1) all but vanished on the light nav.
+// rendered height in px. It is the deep-teal cut of that artwork (#0C7268,
+// the site's --accent, 5.4:1 on the page); the app's pale original (1.8:1)
+// all but vanished on the light nav.
 export default function Logo({ size = 26 }) {
   return (
     <span className="logo">
