@@ -5,9 +5,11 @@ import { LogoMark } from '../Logo.jsx'
 import { answer, CONTACT_MAIL_URL, QUICK_QUESTIONS } from '../../lib/botBrain.js'
 import { edgeMargin, sideFor } from '../../lib/botSnap.js'
 
-// The 3D avatar pulls in three.js, so it loads once the page is idle rather
-// than on the path to first paint. A plain mark holds its place until then.
+// The 3D avatar pulls in three.js, which costs seconds of main thread on a
+// mid-range phone. It loads on the visitor's first interaction instead of
+// during page load; a plain mark holds its place until then.
 const TravellerBot = lazy(() => import('./TravellerBot.jsx'))
+const WAKE_EVENTS = ['pointerdown', 'pointermove', 'keydown', 'wheel', 'touchstart']
 
 function AvatarPlaceholder() {
   return (
@@ -47,12 +49,12 @@ export default function ChatBot() {
   useEffect(() => () => clearTimeout(snapTimerRef.current), [])
 
   useEffect(() => {
-    if ('requestIdleCallback' in window) {
-      const id = window.requestIdleCallback(() => setAvatarReady(true), { timeout: 2500 })
-      return () => window.cancelIdleCallback(id)
+    const wake = () => {
+      setAvatarReady(true)
+      WAKE_EVENTS.forEach((type) => window.removeEventListener(type, wake))
     }
-    const id = setTimeout(() => setAvatarReady(true), 1500)
-    return () => clearTimeout(id)
+    WAKE_EVENTS.forEach((type) => window.addEventListener(type, wake, { passive: true, once: true }))
+    return () => WAKE_EVENTS.forEach((type) => window.removeEventListener(type, wake))
   }, [])
 
   // Keep the wrapper's position inside the viewport, using its live measured

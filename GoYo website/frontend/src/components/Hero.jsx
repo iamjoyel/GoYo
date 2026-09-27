@@ -9,10 +9,12 @@ import { EASE_OUT, SPRING_SLOW } from '../lib/motion.js'
 
 const LINES = ['Plan it.', 'Go see it.']
 
-// Entrance order is the reading order: photo settles, headline, subline, actions.
+// Entrance order is the reading order: photo settles, headline, subline,
+// actions. Travel only, no fade: text that starts transparent does not count
+// as painted, and would hold the page's largest paint back until it arrived.
 const rise = (delay) => ({
-  initial: { opacity: 0, y: 12 },
-  animate: { opacity: 1, y: 0 },
+  initial: { y: 16 },
+  animate: { y: 0 },
   transition: { duration: 0.7, ease: EASE_OUT, delay },
 })
 

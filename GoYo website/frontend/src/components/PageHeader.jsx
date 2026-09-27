@@ -5,15 +5,17 @@ import Reveal from './Reveal.jsx'
 export default function PageHeader({ title, lead, photo, photoAlt, children }) {
   return (
     <header className="wrap page-head">
-      <Reveal as="h1">{title}</Reveal>
+      <Reveal as="h1" fade={false}>
+        {title}
+      </Reveal>
       {lead && (
-        <Reveal as="p" index={1} className="page-lead">
+        <Reveal as="p" index={1} fade={false} className="page-lead">
           {lead}
         </Reveal>
       )}
       {children}
       {photo && (
-        <Reveal index={2} className="page-photo">
+        <Reveal index={2} fade={false} className="page-photo">
           <Photo name={photo} alt={photoAlt} portrait priority sizes="(min-width: 1280px) 1200px, 100vw" />
         </Reveal>
       )}
