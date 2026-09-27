@@ -1,0 +1,22 @@
+import Photo from './Photo.jsx'
+import Reveal from './Reveal.jsx'
+
+/** The opening of a content page: title, lead, and an optional photo card. */
+export default function PageHeader({ title, lead, photo, photoAlt, children }) {
+  return (
+    <header className="wrap page-head">
+      <Reveal as="h1">{title}</Reveal>
+      {lead && (
+        <Reveal as="p" index={1} className="page-lead">
+          {lead}
+        </Reveal>
+      )}
+      {children}
+      {photo && (
+        <Reveal index={2} className="page-photo">
+          <Photo name={photo} alt={photoAlt} portrait priority sizes="(min-width: 1280px) 1200px, 100vw" />
+        </Reveal>
+      )}
+    </header>
+  )
+}

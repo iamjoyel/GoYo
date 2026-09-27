@@ -1,0 +1,44 @@
+import { readFileSync } from 'node:fs'
+import { describe, expect, it } from 'vitest'
+import { FAQS, FAQ_GROUPS, groupFaqs } from './faq.js'
+
+// Search engines read the FAQPage JSON-LD in faq.html; people read FaqPage.
+// They must never tell two different stories.
+const faqHtml = readFileSync(new URL('../../faq.html', import.meta.url), 'utf8')
+const jsonLd = JSON.parse(faqHtml.match(/<script type="application\/ld\+json">([\s\S]*?)<\/script>/)[1])
+const plain = (s) => s.replace(/[’‘]/g, "'")
+
+describe('groupFaqs', () => {
+  const grouped = groupFaqs(FAQS, FAQ_GROUPS)
+
+  it('keeps the groups in the order given', () => {
+    expect(grouped.map((g) => g.group)).toEqual(FAQ_GROUPS)
+  })
+
+  it('places every question exactly once', () => {
+    const placed = grouped.flatMap((g) => g.items.map((f) => f.q))
+    expect(placed).toHaveLength(FAQS.length)
+    expect(new Set(placed)).toEqual(new Set(FAQS.map((f) => f.q)))
+  })
+
+  it('keeps each group in page order', () => {
+    for (const { items } of grouped) {
+      const positions = items.map((f) => FAQS.indexOf(f))
+      expect(positions).toEqual([...positions].sort((a, b) => a - b))
+    }
+  })
+
+  it('refuses a question whose group is not listed', () => {
+    expect(() => groupFaqs([{ q: 'Stray?', a: '', group: 'Nowhere' }], FAQ_GROUPS)).toThrow(/Nowhere/)
+  })
+})
+
+describe('faq.html structured data', () => {
+  it('only claims questions the page shows, with the same answers', () => {
+    const byQuestion = new Map(FAQS.map((f) => [plain(f.q), plain(f.a)]))
+    for (const entry of jsonLd.mainEntity) {
+      expect(byQuestion.has(plain(entry.name)), entry.name).toBe(true)
+      expect(byQuestion.get(plain(entry.name))).toBe(plain(entry.acceptedAnswer.text))
+    }
+  })
+})

@@ -24,7 +24,7 @@ const TOPICS = [
     id: 'thanks',
     keys: ['thanks', 'thank', 'cheers', 'awesome', 'perfect', 'nice'],
     gesture: 'hop',
-    reply: 'Anytime — happy trails!',
+    reply: 'Anytime. Happy trails!',
   },
   {
     id: 'bye',
@@ -45,7 +45,7 @@ const TOPICS = [
     keys: ['review', 'reviewed', 'approved', 'approval', 'rejected', 'moderation', 'pending'],
     gesture: 'nod',
     reply:
-      'Every traveller-submitted spot is checked by a review team before it goes live — that keeps the map worth trusting. Rejections come with a written reason, straight to your notifications.',
+      'Every traveller-submitted spot is checked by a review team before it goes live, which keeps the map worth trusting. Rejections come with a written reason, straight to your notifications.',
   },
   {
     id: 'itinerary',
@@ -53,7 +53,7 @@ const TOPICS = [
     weak: ['trip', 'build'],
     gesture: 'nod',
     reply:
-      'Tell the builder where you’re going and how you like to travel — it drafts a day-by-day plan for you. Reshuffle spots, slide a day complete as you go, and your next trip waits on the home screen.',
+      'Tell the builder where you’re going and how you like to travel, and it drafts a day-by-day plan for you. Reshuffle spots, slide a day complete as you go, and your next trip waits on the home screen.',
   },
   {
     id: 'connect',
@@ -81,7 +81,7 @@ const TOPICS = [
     keys: ['level', 'levels', 'points', 'progress', 'reward', 'rewards', 'badges', 'xp', 'coins', 'gamification'],
     gesture: 'hop',
     reply:
-      'Check in when you actually visit a spot, add photos, and you’ll climb explorer levels as you travel. Real visits only — no armchair points.',
+      'Check in when you actually visit a spot, add photos, and you’ll climb explorer levels as you travel. Real visits only, no armchair points.',
   },
   {
     id: 'price',
@@ -94,28 +94,28 @@ const TOPICS = [
     keys: ['download', 'install', 'ios', 'android', 'iphone', 'app store', 'play store', 'google play', 'available', 'get the app'],
     gesture: 'hop',
     reply:
-      'Grab it from the App Store or Google Play — the buttons are right on this page: top of the hero, or on the boarding pass at the bottom.',
+      'Grab it from the App Store or Google Play. The buttons are right on this page: in the hero at the top, or on the boarding pass at the bottom.',
   },
   {
     id: 'notifications',
     keys: ['notification', 'notifications', 'alerts', 'inbox', 'ping', 'pings'],
     gesture: 'nod',
     reply:
-      'Matches, messages and spot updates land in one in-app notification centre — with per-type toggles in settings, so only what you care about pings you.',
+      'Matches, messages and spot updates land in one in-app notification centre, with per-type toggles in settings, so only what you care about pings you.',
   },
   {
     id: 'account',
     keys: ['account', 'sign in', 'sign up', 'login', 'log in', 'google', 'apple', 'password', 'username', 'profile'],
     gesture: 'nod',
     reply:
-      'Sign in with Google or Apple — no passwords to remember. Settings give you a device history you can audit, notification controls, and a username you can change once a month.',
+      'Sign in with Google or Apple, with no passwords to remember. Settings give you a device history you can audit, notification controls, and a username you can change once a month.',
   },
   {
     id: 'darkmode',
     keys: ['dark', 'theme', 'night mode', 'light mode'],
     gesture: 'nod',
     reply:
-      'Yes — a full dark theme, easy on the eyes on night buses and 2 a.m. layovers. Flip it any time from your profile.',
+      'Yes: a full dark theme, easy on the eyes on night buses and 2 a.m. layovers. Flip it any time from your profile.',
   },
   {
     id: 'saved',
@@ -130,7 +130,7 @@ const TOPICS = [
     weak: ['what', 'does'],
     gesture: 'wave',
     reply:
-      'GoYo is a travel companion app: a map of traveller-added, reviewed spots to explore, an itinerary builder that drafts your days, and Connect — a way to meet travellers heading the same way. Free on iOS and Android.',
+      'GoYo is a travel companion app: a map of traveller-added, reviewed spots to explore, an itinerary builder that drafts your days, and Connect, a way to meet travellers heading the same way. Free on iOS and Android.',
   },
 ]
 

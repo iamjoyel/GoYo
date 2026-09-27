@@ -1451,8 +1451,10 @@ dd {
   color: var(--muted);
 }
 
-.ask-card .btn {
-  justify-self: start;
+.ask-actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 10px;
   margin-top: 8px;
 }
 
