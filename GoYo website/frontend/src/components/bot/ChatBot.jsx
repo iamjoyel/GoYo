@@ -65,13 +65,24 @@ export default function ChatBot() {
 
   useEffect(() => () => clearTimeout(snapTimerRef.current), [])
 
+  // The first interaction only arms the load; the avatar mounts in the next
+  // idle moment, so three.js never evaluates in the middle of that first swipe.
   useEffect(() => {
+    let idleId = 0
+    const mount = () => setAvatarReady(true)
     const wake = () => {
-      setAvatarReady(true)
       WAKE_EVENTS.forEach((type) => window.removeEventListener(type, wake))
+      idleId =
+        'requestIdleCallback' in window
+          ? window.requestIdleCallback(mount, { timeout: 3000 })
+          : window.setTimeout(mount, 1200)
     }
     WAKE_EVENTS.forEach((type) => window.addEventListener(type, wake, { passive: true, once: true }))
-    return () => WAKE_EVENTS.forEach((type) => window.removeEventListener(type, wake))
+    return () => {
+      WAKE_EVENTS.forEach((type) => window.removeEventListener(type, wake))
+      if ('cancelIdleCallback' in window) window.cancelIdleCallback(idleId)
+      else window.clearTimeout(idleId)
+    }
   }, [])
 
   // Keep the wrapper's position inside the viewport, using its live measured
@@ -179,8 +190,14 @@ export default function ChatBot() {
         const sides = ['left', 'right'].includes(saved?.hSide) && ['top', 'bottom'].includes(saved?.vSide)
         if (sides && Number.isFinite(saved.vInset)) {
           // hInset is recomputed: the margin is viewport-relative and the window
-          // may be a different width than when this was saved.
-          setPos({ ...saved, hInset: edgeMargin(window.innerWidth) })
+          // may be a different width than when this was saved. A position saved
+          // before the floating nav existed may sit beneath it, so the top edge
+          // gets the same clearance a fresh drag would.
+          setPos({
+            ...saved,
+            hInset: edgeMargin(window.innerWidth),
+            vInset: saved.vSide === 'top' ? Math.max(NAV_CLEARANCE, saved.vInset) : saved.vInset,
+          })
         }
       } catch {
         // keep the default anchored position
