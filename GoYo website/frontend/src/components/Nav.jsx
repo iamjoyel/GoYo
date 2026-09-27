@@ -37,7 +37,10 @@ const MENU_VARIANTS = {
 
 export default function Nav({ variant = 'home' }) {
   const home = variant === 'home'
-  const [scrolled, setScrolled] = useState(() => window.scrollY > 24)
+  // Unscrolled on the server, and so for the hydrating render that has to
+  // match it. useScroll measures the page as it mounts, so a page restored
+  // mid-scroll, or opened at a #section, still firms up on its first frame.
+  const [scrolled, setScrolled] = useState(false)
   const [menuOpen, setMenuOpen] = useState(false)
   const headerRef = useRef(null)
   const menuBtnRef = useRef(null)

@@ -1,8 +1,8 @@
-import { createRoot } from 'react-dom/client'
+import { mount } from '../lib/mount.js'
 import Root from '../components/Root.jsx'
 import AboutPage from '../pages/AboutPage.jsx'
 
-createRoot(document.getElementById('root')).render(
+export default mount(
   <Root>
     <AboutPage />
   </Root>
