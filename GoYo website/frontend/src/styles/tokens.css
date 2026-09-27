@@ -15,6 +15,7 @@
   --line: #e3e8f0;
   --accent: #0c7268; /* teal for text and links: 5.4:1 on --page */
   --accent-fill: #4ee2d6; /* brand teal, only as a fill carrying --ink text */
+  --accent-fill-hover: #6ce9df;
   --accent-soft: #e4f6f4; /* tinted ground for chips and quiet panels */
   --on-photo: #fcfdfe; /* text over a scrimmed photograph */
   --navy-rgb: 15 27 59; /* for scrims and tinted shadows */
@@ -26,10 +27,13 @@
   --glass-bg-strong: rgb(252 253 254 / 0.88);
   --glass-edge: rgb(255 255 255 / 0.7);
 
-  /* Shape rule: photos and cards 20, every control a full pill, the device 44. */
+  /* Shape rule: photos and cards 20, every control a full pill, the device 44.
+     The one exception is the store badge, which keeps the familiar rounded
+     rectangle the App Store and Google Play badges use. */
   --r-card: 20px;
   --r-pill: 999px;
   --r-device: 44px;
+  --r-badge: 14px;
 
   /* Type: Bricolage for display, Inter (the app's UI face) for everything else. */
   --font-display: 'Bricolage Grotesque Variable', 'Inter Variable', system-ui, sans-serif;
@@ -58,9 +62,8 @@
 
   /* Layers: the only z-index values in the site. */
   --z-raised: 2; /* the hero's device overlapping the next section */
-  --z-nav: 100;
-  --z-menu: 110; /* nav menu card and its backdrop */
-  --z-bot: 160; /* Yondr chat bot */
+  --z-bot: 90; /* Yondr chat bot: under the nav, so the open menu dims it too */
+  --z-nav: 100; /* nav capsule, its menu card and the menu's backdrop */
   --z-skip: 300; /* skip link, above everything when focused */
 
   /* Motion: CSS-side presets; spring presets live in src/lib/motion.js. */

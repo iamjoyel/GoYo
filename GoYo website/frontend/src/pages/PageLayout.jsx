@@ -1,33 +1,17 @@
-import Logo from '../components/Logo.jsx'
+import Nav from '../components/Nav.jsx'
 import Footer from '../components/Footer.jsx'
 
-// Header for content sub-pages. Links use absolute hrefs (e.g. "/#features")
-// so they work from any page. Kept separate from the home Nav (which has the
-// scroll-over-hero behaviour) so the home page is untouched.
-function PageNav() {
-  return (
-    <header className="nav nav--solid">
-      <a className="nav-logo" href="/" aria-label="GoYo — home">
-        <Logo />
-      </a>
-      <nav className="nav-links" aria-label="Site">
-        <a href="/how-it-works">How it works</a>
-        <a href="/faq">FAQ</a>
-        <a href="/about">About</a>
-      </nav>
-      <a className="nav-cta" href="/#download">
-        Get the app
-      </a>
-    </header>
-  )
-}
-
-/** Shared shell for content pages: solid nav + centred prose column + footer. */
+/** Shared shell for content pages: the site nav, the page, and the footer. */
 export default function PageLayout({ children }) {
   return (
     <>
-      <PageNav />
-      <main className="page-main">{children}</main>
+      <a className="skip-link" href="#main">
+        Skip to content
+      </a>
+      <Nav variant="page" />
+      <main className="page-main" id="main">
+        {children}
+      </main>
       <Footer />
     </>
   )

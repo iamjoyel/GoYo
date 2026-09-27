@@ -1,12 +1,24 @@
-import { useCallback, useEffect, useRef, useState } from 'react'
+import { lazy, Suspense, useCallback, useEffect, useRef, useState } from 'react'
 import cx from 'classnames'
 import { X, Send, Mail } from 'lucide-react'
-import TravellerBot from './TravellerBot.jsx'
+import { LogoMark } from '../Logo.jsx'
 import { answer, CONTACT_MAIL_URL, QUICK_QUESTIONS } from '../../lib/botBrain.js'
 import { edgeMargin, sideFor } from '../../lib/botSnap.js'
 
+// The 3D avatar pulls in three.js, so it loads once the page is idle rather
+// than on the path to first paint. A plain mark holds its place until then.
+const TravellerBot = lazy(() => import('./TravellerBot.jsx'))
+
+function AvatarPlaceholder() {
+  return (
+    <span className="cbot-fab-placeholder" aria-hidden="true">
+      <LogoMark size={34} />
+    </span>
+  )
+}
+
 const GREETING =
-  'Hey! I’m Yondr, GoYo’s travel bot. Ask me anything about the app — or tap a question below.'
+  'Hey! I’m Yondr, GoYo’s travel bot. Ask me anything about the app, or tap a question below.'
 
 const POS_STORAGE_KEY = 'yondr-bot-pos'
 const DRAG_THRESHOLD_PX = 4
@@ -22,6 +34,7 @@ export default function ChatBot() {
   const [overShowcase, setOverShowcase] = useState(false)
   const [pos, setPos] = useState(null)
   const [snapping, setSnapping] = useState(false)
+  const [avatarReady, setAvatarReady] = useState(false)
   const gestureRef = useRef({ name: null, id: 0 })
   const listRef = useRef(null)
   const inputRef = useRef(null)
@@ -32,6 +45,15 @@ export default function ChatBot() {
   const snapTimerRef = useRef(null)
 
   useEffect(() => () => clearTimeout(snapTimerRef.current), [])
+
+  useEffect(() => {
+    if ('requestIdleCallback' in window) {
+      const id = window.requestIdleCallback(() => setAvatarReady(true), { timeout: 2500 })
+      return () => window.cancelIdleCallback(id)
+    }
+    const id = setTimeout(() => setAvatarReady(true), 1500)
+    return () => clearTimeout(id)
+  }, [])
 
   // Keep the wrapper's position inside the viewport, using its live measured
   // size. Declared before its first use in toggle() so the React Compiler can
@@ -354,7 +376,13 @@ export default function ChatBot() {
         aria-expanded={open}
         aria-label={open ? 'Close chat' : 'Chat with Yondr, the GoYo travel bot'}
       >
-        <TravellerBot gestureRef={gestureRef} />
+        {avatarReady ? (
+          <Suspense fallback={<AvatarPlaceholder />}>
+            <TravellerBot gestureRef={gestureRef} />
+          </Suspense>
+        ) : (
+          <AvatarPlaceholder />
+        )}
       </button>
     </div>
   )
