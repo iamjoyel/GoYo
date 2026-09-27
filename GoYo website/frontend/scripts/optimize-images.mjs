@@ -105,6 +105,8 @@ async function categories() {
   console.log('categories done')
 }
 
-await photos()
-await screens()
-await categories()
+// `node scripts/optimize-images.mjs screens` rebuilds one group only.
+const only = process.argv[2]
+if (!only || only === 'photos') await photos()
+if (!only || only === 'screens') await screens()
+if (!only || only === 'categories') await categories()

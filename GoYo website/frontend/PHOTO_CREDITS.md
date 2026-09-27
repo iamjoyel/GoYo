@@ -22,6 +22,12 @@ fetched again. Selected by Joyel on 2026-09-26.
 2. Run `node scripts/optimize-images.mjs`. The portrait crop focus for each photo
    is set in `FOCUS` in that script.
 
-App screens in `public/screens/` are cropped from the Play listing screenshots
-in the repo root (`goyo_screenshot_*.png`). Category art in `public/categories/`
-comes from `flutter_app/assets/categories/3.0x/`.
+App screens in `public/screens/`, all with their status bars cropped off:
+
+- `explore`, `itinerary`, `checkin`: the Play listing screenshots in the repo
+  root (`goyo_screenshot_*.png`), cropped to the device screen.
+- `connect`: captured from the test phone (1.0.0+40) with the app in light mode,
+  showing a demo profile Joyel controls.
+- `explore-dark`: Joyel's own screenshot of Explore in dark mode.
+
+Category art in `public/categories/` comes from `flutter_app/assets/categories/3.0x/`.
