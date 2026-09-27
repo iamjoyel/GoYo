@@ -18,6 +18,10 @@
   --accent-fill-hover: #6ce9df;
   --accent-soft: #e4f6f4; /* tinted ground for chips and quiet panels */
   --on-photo: #fcfdfe; /* text over a scrimmed photograph */
+  /* Two app colours, used only inside the in-phone demos where they mean
+     what they mean in the app: the pass ✕ and the XP reward badge. */
+  --danger: #b23a31;
+  --xp: #7758fa;
   --navy-rgb: 15 27 59; /* for scrims and tinted shadows */
 
   /* Depth: shadows are tinted with the ink hue, never black. */

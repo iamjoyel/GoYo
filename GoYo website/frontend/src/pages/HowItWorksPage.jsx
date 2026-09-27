@@ -9,6 +9,7 @@ const STEPS = [
     title: 'Explore the map',
     body: 'Browse curated spots on a live map. Filter by category and minimum rating to surface the places actually worth the detour, and save the ones you like for later.',
     screen: 'explore',
+    demo: 'explore',
     alt: 'The GoYo Explore map of Scotland, with category filters and top places to visit',
   },
   {
@@ -16,6 +17,7 @@ const STEPS = [
     title: 'Build your itinerary',
     body: 'Answer a few quick questions and GoYo drafts a day-by-day plan: the best-rated spots, real driving routes, and travel times between every stop. Reorder, add, or swap anything until it fits.',
     screen: 'itinerary',
+    demo: 'itinerary',
     alt: 'A GoYo itinerary for Edinburgh, with walking times between Scott Monument, the Royal Mile and the National Museum',
   },
   {
@@ -23,6 +25,7 @@ const STEPS = [
     title: 'Travel and check in',
     body: 'On the road, follow the route and check in when you actually arrive. Real visits earn XP, levels, and GoYo Coins. No armchair points. Hand off to your maps app for turn-by-turn navigation.',
     screen: 'checkin',
+    demo: 'checkin',
     alt: 'A GoYo spot card for Salisbury Crags, with +15 XP for checking in when you get there',
   },
   {
@@ -30,6 +33,7 @@ const STEPS = [
     title: 'Connect with travellers',
     body: 'Meet people heading the same way. Match, break the ice with an intro, and keep chatting live in-app, with reporting and photo checks built in to keep it safe.',
     screen: 'connect',
+    demo: 'connect',
     alt: 'A traveller card in GoYo Connect, with interests, languages and distance',
   },
 ]

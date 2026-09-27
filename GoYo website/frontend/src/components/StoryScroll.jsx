@@ -2,6 +2,7 @@ import { useEffect, useRef, useState } from 'react'
 import cx from 'classnames'
 import { m, useInView, useMotionTemplate, useReducedMotion, useTransform } from 'motion/react'
 import DeviceFrame, { Screen } from './DeviceFrame.jsx'
+import { DEMOS } from './demos/index.js'
 import LivePhone from './LivePhone.jsx'
 import Reveal from './Reveal.jsx'
 import WordReveal from './WordReveal.jsx'
@@ -31,6 +32,16 @@ const TURN = [-8, 8]
 // as a flat image. Reduced motion holds it still.
 const DRIFT = { y: [0, -8, 0], transition: { duration: 9, ease: 'easeInOut', repeat: Infinity } }
 
+/** A chapter's screen: its in-phone demo if it has one, else the still. */
+function ChapterScreen({ chapter, playing, sizes }) {
+  const Demo = DEMOS[chapter.demo]
+  return Demo ? (
+    <Demo alt={chapter.alt} playing={playing} sizes={sizes} />
+  ) : (
+    <Screen name={chapter.screen} alt={chapter.alt} sizes={sizes} />
+  )
+}
+
 function Chapter({ chapter, index, onCurrent, Heading }) {
   const ref = useRef(null)
   const stopRef = useRef(null)
@@ -48,7 +59,9 @@ function Chapter({ chapter, index, onCurrent, Heading }) {
   return (
     <li ref={ref} className="story-ch">
       <div className="story-ch-device">
-        <LivePhone screen={chapter.screen} alt={chapter.alt} />
+        <LivePhone>
+          <ChapterScreen chapter={chapter} />
+        </LivePhone>
       </div>
       <Reveal className="story-ch-text">
         <span ref={stopRef} className={cx('story-stop', { 'is-reached': reached })} aria-hidden="true" />
@@ -103,7 +116,7 @@ export default function StoryScroll({ id, className, chapters, headingLevel = 2 
                     variants={SCREEN_VARIANTS}
                     transition={SPRING}
                   >
-                    <Screen name={chapter.screen} alt={chapter.alt} sizes="300px" />
+                    <ChapterScreen chapter={chapter} playing={i === active} sizes="300px" />
                   </m.div>
                 ))}
               </DeviceFrame>

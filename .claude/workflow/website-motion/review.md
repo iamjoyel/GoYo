@@ -29,3 +29,32 @@ Home initial JS is 126 kB gzip, up from 118 kB (Lenis plus the motion components
 
 - **Parallel work:** a separate session (the prerender task, branch `claude/laughing-leakey-c63a9c`) is working on `scripts/prerender*` and the entry files. This branch touches neither. All new code uses `window` only inside effects, so it is SSR-safe.
 - **Deliberate choice:** the stage phone's slow drift is a looping motion, and apple-design cautions against slow loops. It is kept tiny (8px over 9s), desktop-only and off under reduced motion, as the user chose "drifts gently at rest".
+
+## Round 2: in-phone demos (user request, 2026-09-27)
+
+"Make the screenshot animate": the map should open a place and slide to
+complete, the itinerary should play, and Connect should slide to connect and
+to pass.
+
+- **How they're built.** The demos are made from the real captures: layers
+  cut from each screenshot, with overlays positioned in its own pixel
+  coordinates.
+  - Map: the check-in sheet rises over the map after a tap on a pin, then a
+    fingertip drags the real "Slide to complete" thumb, which turns to a
+    check, and "+15 XP" floats up.
+  - Itinerary: a traveller dot walks the route, the stops tick, and the day
+    completes.
+  - Connect: the card drags right (teal, ♥) and left (red, ✕) under the
+    fixed toolbar and buttons, and the next card steps forward.
+- **Why not screen recordings.** Recording the real app would have made real
+  writes to production: a check-in, a connect and a pass.
+- **Looping.** Each loop is a Motion sequence that plays only while its phone
+  is on screen. On desktop only the active pinned screen plays.
+- **Two bugs fixed while verifying:**
+  - Zero-duration reset steps dropped the hold before them, so the slider
+    glided back across the gap. Resets now take 10ms.
+  - The moving Connect card carried baked-in copies of the toolbar and
+    buttons. The photo's backdrop is now painted over them on the card.
+- **Verified:** the layout audit is clean (7 pages × 7 viewports), reduced
+  motion leaves the demos unchanged over 3s, and lint, test (20) and build
+  pass. Frame captures of all three demos are in the PR thread.

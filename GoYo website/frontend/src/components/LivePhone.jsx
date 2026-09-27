@@ -14,8 +14,9 @@ import useScrollProgress from '../hooks/useScrollProgress.js'
  * does. Reduced motion shows the phone still.
  *
  * `tilt` is the entry angle in degrees; `lift` the parallax travel in px.
+ * Pass `children` (an in-phone demo) to play a flow instead of a still.
  */
-export default function LivePhone({ screen, alt, sizes, priority, tilt = 18, lift = 60, className }) {
+export default function LivePhone({ screen, alt, sizes, priority, tilt = 18, lift = 60, className, children }) {
   const ref = useRef(null)
   const still = useReducedMotion()
   const progress = useScrollProgress(ref)
@@ -29,7 +30,7 @@ export default function LivePhone({ screen, alt, sizes, priority, tilt = 18, lif
       <m.div className="live-phone-body" style={still ? undefined : { rotateX, scale, y }}>
         <DeviceFrame>
           <m.div className={cx('screen-pan', { 'screen-pan--moving': !still })} style={still ? undefined : { y: pan }}>
-            <Screen name={screen} alt={alt} sizes={sizes} priority={priority} />
+            {children ?? <Screen name={screen} alt={alt} sizes={sizes} priority={priority} />}
           </m.div>
         </DeviceFrame>
       </m.div>

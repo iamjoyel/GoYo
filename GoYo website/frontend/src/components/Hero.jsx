@@ -3,6 +3,7 @@ import { m, useReducedMotion, useScroll, useSpring, useTransform } from 'motion/
 import { ArrowRight } from 'lucide-react'
 import Photo from './Photo.jsx'
 import LivePhone from './LivePhone.jsx'
+import CheckinDemo from './demos/CheckinDemo.jsx'
 import StoreBadges from './StoreBadges.jsx'
 import useMediaQuery from '../hooks/useMediaQuery.js'
 import { EASE_OUT, SCROLL_SPRING, SPRING_SLOW } from '../lib/motion.js'
@@ -82,14 +83,12 @@ export default function Hero() {
       {wide && (
         <m.div className="hero-device" style={reduce ? undefined : { y: deviceY }}>
           <m.div initial={{ opacity: 0, y: 80 }} animate={{ opacity: 1, y: 0 }} transition={{ ...SPRING_SLOW, delay: 0.35 }}>
-            <LivePhone
-              screen="checkin"
-              alt="A GoYo spot card for Salisbury Crags, with +15 XP for checking in when you get there"
-              sizes="300px"
-              priority
-              tilt={10}
-              lift={40}
-            />
+            <LivePhone tilt={10} lift={40}>
+              <CheckinDemo
+                alt="A GoYo spot card for Salisbury Crags, with +15 XP for checking in when you get there"
+                sizes="300px"
+              />
+            </LivePhone>
           </m.div>
         </m.div>
       )}
