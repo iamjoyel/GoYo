@@ -6,17 +6,18 @@
 // photo came from, so the set can be rebuilt):
 //   assets-src/photos/<name>.jpg   → public/photos/<name>-<w>.{avif,webp}    3:2
 //                                    public/photos/<name>-p-<w>.{avif,webp}  4:5 (phones)
-//   assets-src/screens/<name>.png  → public/screens/<name>-<w>.{avif,webp}
+//   assets-src/screens/<name>.png  → public/screens/<name>-<w>.{avif,webp}, at the
+//                                    widths recorded in src/lib/screens.json
 //   ../../flutter_app/assets/categories/3.0x/*.png → public/categories/<name>.webp
 //
 // Widths come from src/lib/media.js, the same table the markup reads.
 
-import { mkdir, readdir } from 'node:fs/promises'
+import { mkdir, readdir, rm, writeFile } from 'node:fs/promises'
 import { existsSync } from 'node:fs'
 import path from 'node:path'
 import { fileURLToPath } from 'node:url'
 import sharp from 'sharp'
-import { PHOTO_WIDTHS, SCREEN_WIDTHS } from '../src/lib/media.js'
+import { PHOTO_WIDTHS, SCREEN_WIDTHS, widthsFor } from '../src/lib/media.js'
 
 const FRONTEND = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..')
 const SRC = path.join(FRONTEND, 'assets-src')
@@ -73,19 +74,25 @@ async function photos() {
   }
 }
 
+// Screens are captures of differing widths, so each gets only the widths its
+// pixels support; the list goes to src/lib/screens.json for the markup.
 async function screens() {
   const dir = path.join(SRC, 'screens')
   if (!existsSync(dir)) return
   const out = path.join(PUBLIC, 'screens')
+  await rm(out, { recursive: true, force: true })
   await mkdir(out, { recursive: true })
-  for (const file of await readdir(dir)) {
+  const manifest = {}
+  for (const file of (await readdir(dir)).sort()) {
     if (!/\.png$/i.test(file)) continue
     const name = path.parse(file).name
     const input = path.join(dir, file)
     const { width, height } = await sharp(input).metadata()
-    await writeSet(input, { left: 0, top: 0, width, height }, SCREEN_WIDTHS, path.join(out, name))
-    console.log(`screen ${name} (${width}×${height})`)
+    manifest[name] = widthsFor(width, SCREEN_WIDTHS)
+    await writeSet(input, { left: 0, top: 0, width, height }, manifest[name], path.join(out, name))
+    console.log(`screen ${name} (${width}×${height}) → ${manifest[name].join(', ')}`)
   }
+  await writeFile(path.join(FRONTEND, 'src/lib/screens.json'), `${JSON.stringify(manifest, null, 2)}\n`)
 }
 
 // The app's category artwork, for the "put your spot on the map" marquee.

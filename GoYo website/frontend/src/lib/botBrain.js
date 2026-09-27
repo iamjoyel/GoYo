@@ -94,7 +94,7 @@ const TOPICS = [
     keys: ['download', 'install', 'ios', 'android', 'iphone', 'app store', 'play store', 'google play', 'available', 'get the app'],
     gesture: 'hop',
     reply:
-      'Grab it from the App Store or Google Play. The buttons are right on this page: in the hero at the top, or on the boarding pass at the bottom.',
+      'Grab it from the App Store or Google Play. The buttons are right on this page: in the hero, or on the boarding pass at the bottom.',
   },
   {
     id: 'notifications',

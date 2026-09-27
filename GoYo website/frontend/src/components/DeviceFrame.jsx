@@ -1,15 +1,22 @@
 import cx from 'classnames'
-import { SCREEN_WIDTHS, srcSet } from '../lib/media.js'
+import { srcSet } from '../lib/media.js'
+import SCREENS from '../lib/screens.json'
 
-/** A real app screen from public/screens/, sized to fill its frame. */
+/**
+ * A real app screen from public/screens/, sized to fill its frame. Each
+ * capture has its own set of widths (written by optimize-images.mjs), since
+ * none is ever enlarged past its source.
+ */
 export function Screen({ name, alt, sizes = '(min-width: 1024px) 300px, 78vw', priority = false }) {
   const base = `/screens/${name}`
+  const widths = SCREENS[name]
+  const fallback = widths.filter((w) => w <= 720).pop() ?? widths[0]
   return (
     <picture>
-      <source type="image/avif" srcSet={srcSet(base, SCREEN_WIDTHS, 'avif')} sizes={sizes} />
+      <source type="image/avif" srcSet={srcSet(base, widths, 'avif')} sizes={sizes} />
       <img
-        src={`${base}-700.webp`}
-        srcSet={srcSet(base, SCREEN_WIDTHS, 'webp')}
+        src={`${base}-${fallback}.webp`}
+        srcSet={srcSet(base, widths, 'webp')}
         sizes={sizes}
         width={1080}
         height={2280}

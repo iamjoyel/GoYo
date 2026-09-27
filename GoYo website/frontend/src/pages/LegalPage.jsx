@@ -50,10 +50,11 @@ export default function LegalPage({ docId }) {
 
   return (
     <PageLayout>
-      <PageHeader title={content.title} lead={content.subtitle}>
+      <PageHeader title={content.title}>
         <p className="doc-effective">
           Effective {EFFECTIVE_DATE} · Last updated {LAST_UPDATED}
         </p>
+        <p className="page-lead">{content.subtitle}</p>
       </PageHeader>
 
       <div className="wrap doc">

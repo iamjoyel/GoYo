@@ -25,8 +25,10 @@ function Chapter({ chapter, index, onCurrent, Heading }) {
   // A thin band through the middle of the viewport, so exactly one chapter
   // is "current" at a time (drives the pinned phone on desktop).
   const current = useInView(ref, { margin: '-45% 0px -45% 0px' })
-  // The stop is reached once it sits above the route edge.
-  const reached = useInView(stopRef, { margin: `0px 0px -${(1 - ROUTE_EDGE) * 100}% 0px` })
+  // The stop is reached once it sits above the route edge. The observed area
+  // runs far above the viewport, so a stop scrolled past stays lit instead
+  // of refilling each time it comes back into view from above.
+  const reached = useInView(stopRef, { margin: `100000px 0px -${(1 - ROUTE_EDGE) * 100}% 0px` })
   useEffect(() => {
     if (current) onCurrent(index)
   }, [current, index, onCurrent])

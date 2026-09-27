@@ -39,8 +39,12 @@ export default function Nav({ variant = 'home' }) {
   const home = variant === 'home'
   const [scrolled, setScrolled] = useState(() => window.scrollY > 24)
   const [menuOpen, setMenuOpen] = useState(false)
+  const headerRef = useRef(null)
   const menuBtnRef = useRef(null)
   const menuPanelRef = useRef(null)
+  // False when the menu closed because focus already moved elsewhere: then
+  // pulling it back to the button would undo the visitor's own Tab.
+  const restoreFocusRef = useRef(true)
   const { scrollY } = useScroll()
 
   // The capsule firms up once content passes beneath it. Only crossing the
@@ -71,11 +75,23 @@ export default function Nav({ variant = 'home' }) {
       if (menuPanelRef.current?.contains(e.target) || menuBtnRef.current?.contains(e.target)) return
       setMenuOpen(false)
     }
+    // Tabbing past the last link leaves the menu, so the menu goes too rather
+    // than staying open over a page the keyboard is now working in.
+    const header = headerRef.current
+    const onFocusOut = (e) => {
+      // No relatedTarget: focus left the window, or a tap landed on nothing
+      // focusable (outside pointer-down already handles that case).
+      if (!e.relatedTarget || header?.contains(e.relatedTarget)) return
+      restoreFocusRef.current = false
+      setMenuOpen(false)
+    }
     document.addEventListener('keydown', onKeyDown)
     document.addEventListener('pointerdown', onPointerDown)
+    header?.addEventListener('focusout', onFocusOut)
     return () => {
       document.removeEventListener('keydown', onKeyDown)
       document.removeEventListener('pointerdown', onPointerDown)
+      header?.removeEventListener('focusout', onFocusOut)
     }
   }, [menuOpen])
 
@@ -83,19 +99,22 @@ export default function Nav({ variant = 'home' }) {
   // path. The closed menu is `inert`, so it is focusable the moment React
   // commits the open state.
   useEffect(() => {
-    if (menuOpen) menuPanelRef.current?.querySelector('a')?.focus()
+    if (menuOpen) {
+      restoreFocusRef.current = true
+      menuPanelRef.current?.querySelector('a')?.focus()
+    }
     const btn = menuBtnRef.current
     return () => {
       // offsetParent is null once the breakpoint hides the button: focusing it
       // then drops focus to the body instead of restoring it
-      if (menuOpen && btn?.offsetParent) btn.focus()
+      if (menuOpen && restoreFocusRef.current && btn?.offsetParent) btn.focus()
     }
   }, [menuOpen])
 
   const closeMenu = () => setMenuOpen(false)
 
   return (
-    <header className={cx('nav', { 'nav--scrolled': scrolled, 'nav--open': menuOpen })}>
+    <header ref={headerRef} className={cx('nav', { 'nav--scrolled': scrolled, 'nav--open': menuOpen })}>
       <m.div
         className="nav-backdrop"
         aria-hidden="true"

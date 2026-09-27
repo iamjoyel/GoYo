@@ -1,5 +1,20 @@
 import { describe, expect, it } from 'vitest'
-import { PHOTO_WIDTHS, SCREEN_WIDTHS, slugify, srcSet, uniqueSlugs } from './media.js'
+import { PHOTO_WIDTHS, SCREEN_WIDTHS, slugify, srcSet, uniqueSlugs, widthsFor } from './media.js'
+
+describe('widthsFor', () => {
+  it('never enlarges: a narrow source tops out at its own width', () => {
+    expect(widthsFor(680, SCREEN_WIDTHS)).toEqual([400, 680])
+    expect(widthsFor(720, SCREEN_WIDTHS)).toEqual([400, 720])
+  })
+
+  it('skips a step too close to the source to be worth a second file', () => {
+    expect(widthsFor(1080, SCREEN_WIDTHS)).toEqual([400, 700, 1000])
+  })
+
+  it('keeps a source smaller than every step as a single width', () => {
+    expect(widthsFor(320, SCREEN_WIDTHS)).toEqual([320])
+  })
+})
 
 describe('srcSet', () => {
   it('lists every width as a w-descriptor candidate', () => {

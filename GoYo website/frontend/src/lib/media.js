@@ -9,6 +9,14 @@ export const PHOTO_WIDTHS = {
 // Screens render at most ~300 CSS px wide; 1000 covers a 3x phone.
 export const SCREEN_WIDTHS = [400, 700, 1000]
 
+/** The widths to cut from a source `sourceWidth` px wide: each step at least
+ *  10% narrower than the source, then the source itself (capped at the top
+ *  step). Never enlarges, so no file holds interpolated pixels. */
+export function widthsFor(sourceWidth, steps) {
+  const top = Math.min(sourceWidth, steps[steps.length - 1])
+  return [...steps.filter((w) => w < top * 0.9), top]
+}
+
 /** "base-800.avif 800w, base-1400.avif 1400w" for a <source srcset>. */
 export function srcSet(base, widths, ext) {
   return widths.map((w) => `${base}-${w}.${ext} ${w}w`).join(', ')

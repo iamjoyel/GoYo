@@ -53,8 +53,11 @@
   --track-h2: -0.025em;
   --track-h3: -0.012em;
 
-  /* Layout */
+  /* Layout. With viewport-fit=cover the page runs under a notch, so the
+     side padding is the gutter or the safe area, whichever is wider. */
   --gutter: 16px;
+  --inset-l: max(var(--gutter), env(safe-area-inset-left));
+  --inset-r: max(var(--gutter), env(safe-area-inset-right));
   --maxw: 1280px;
   --section-y: clamp(72px, 12vw, 160px);
   --nav-h: 56px;

@@ -3,10 +3,12 @@
    Colours, radii and layers come from tokens.css.
    ──────────────────────────────────────────────── */
 
+/* The resting inset mirrors edgeMargin() in lib/botSnap.js, so a parked bot
+   lands exactly where an undragged one sits; the safe area only ever widens it. */
 .cbot {
   position: fixed;
-  right: max(12px, env(safe-area-inset-right));
-  bottom: calc(12px + env(safe-area-inset-bottom));
+  right: max(clamp(12px, 2.6vw, 26px), env(safe-area-inset-right));
+  bottom: max(clamp(10px, 2vw, 20px), env(safe-area-inset-bottom));
   z-index: var(--z-bot);
   display: flex;
   flex-direction: column;
@@ -265,7 +267,7 @@
 }
 
 .cbot-chips button {
-  min-height: 36px;
+  min-height: 44px;
   padding: 0 12px;
   border: 1px solid var(--line);
   border-radius: var(--r-pill);

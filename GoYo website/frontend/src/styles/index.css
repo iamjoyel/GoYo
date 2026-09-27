@@ -94,7 +94,7 @@ dd {
   width: 100%;
   max-width: var(--maxw);
   margin-inline: auto;
-  padding-inline: var(--gutter);
+  padding-inline: var(--inset-l) var(--inset-r);
 }
 
 .section-heading {
@@ -552,6 +552,11 @@ dd {
   color: rgb(252 253 254 / 0.9);
 }
 
+/* Over the scrim the text teal is too dark to see; the bright brand teal is not. */
+.hero :focus-visible {
+  outline-color: var(--accent-fill);
+}
+
 .hero-cta {
   display: flex;
   flex-direction: column;
@@ -562,7 +567,7 @@ dd {
 
 .hero-device {
   position: absolute;
-  right: max(var(--gutter), calc((100vw - var(--maxw)) / 2 + var(--gutter)));
+  right: max(var(--inset-r), calc((100vw - var(--maxw)) / 2 + var(--gutter)));
   bottom: -16%;
   z-index: 1;
   width: clamp(240px, 20vw, 300px);
@@ -749,12 +754,12 @@ dd {
   grid-auto-flow: column;
   grid-auto-columns: 84%;
   gap: 12px;
-  margin-inline: calc(var(--gutter) * -1);
-  padding: 4px var(--gutter) 28px;
+  margin-inline: calc(var(--inset-l) * -1) calc(var(--inset-r) * -1);
+  padding: 4px var(--inset-r) 28px var(--inset-l);
   overflow-x: auto;
   overscroll-behavior-x: contain;
   scroll-snap-type: x mandatory;
-  scroll-padding-inline: var(--gutter);
+  scroll-padding-inline: var(--inset-l) var(--inset-r);
   scrollbar-width: none;
 }
 
@@ -1210,7 +1215,7 @@ dd {
   width: 100%;
   max-width: var(--maxw);
   margin-inline: auto;
-  padding-inline: var(--gutter);
+  padding-inline: var(--inset-l) var(--inset-r);
 }
 
 .footer-brand p {
@@ -1260,6 +1265,12 @@ dd {
     grid-column: 1 / -1;
     justify-content: space-between;
     gap: 16px;
+  }
+}
+
+@media (min-width: 1280px) {
+  .footer-links {
+    grid-template-columns: repeat(7, auto);
   }
 }
 

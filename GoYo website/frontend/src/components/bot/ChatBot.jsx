@@ -1,4 +1,4 @@
-import { lazy, Suspense, useCallback, useEffect, useRef, useState } from 'react'
+import { Component, lazy, Suspense, useCallback, useEffect, useRef, useState } from 'react'
 import cx from 'classnames'
 import { X, Send, Mail } from 'lucide-react'
 import { LogoMark } from '../Logo.jsx'
@@ -18,6 +18,23 @@ function AvatarPlaceholder() {
     </span>
   )
 }
+
+// If the avatar's chunk fails to load (a flaky connection, or a tab opened
+// before a deploy replaced it), keep the mark instead of losing the page.
+class AvatarBoundary extends Component {
+  state = { failed: false }
+
+  static getDerivedStateFromError() {
+    return { failed: true }
+  }
+
+  render() {
+    return this.state.failed ? <AvatarPlaceholder /> : this.props.children
+  }
+}
+
+// A bot parked against the top edge stays clear of the floating nav capsule.
+const NAV_CLEARANCE = 88
 
 const GREETING =
   'Hey! I’m Yondr, GoYo’s travel bot. Ask me anything about the app, or tap a question below.'
@@ -145,7 +162,7 @@ export default function ChatBot() {
       hSide: sideFor(left, width, vw),
       hInset: margin,
       vSide,
-      vInset: Math.max(margin, vInset),
+      vInset: Math.max(vSide === 'top' ? NAV_CLEARANCE : margin, vInset),
     }
   }, [])
 
@@ -275,13 +292,14 @@ export default function ChatBot() {
   }, [])
 
   // Mid-drag the bot is positioned freely by left/top; once parked it is anchored
-  // to the two edges it rests against so the box can only ever grow inward.
+  // to the two edges it rests against so the box can only ever grow inward, and
+  // never closer to them than a notch or home indicator allows.
   const wrapperStyle = pos
     ? pos.hSide
       ? {
-          [pos.hSide]: pos.hInset,
+          [pos.hSide]: `max(${pos.hInset}px, env(safe-area-inset-${pos.hSide}))`,
           [pos.hSide === 'left' ? 'right' : 'left']: 'auto',
-          [pos.vSide]: pos.vInset,
+          [pos.vSide]: `max(${pos.vInset}px, env(safe-area-inset-${pos.vSide}))`,
           [pos.vSide === 'top' ? 'bottom' : 'top']: 'auto',
         }
       : { left: pos.left, top: pos.top, right: 'auto', bottom: 'auto' }
@@ -379,9 +397,11 @@ export default function ChatBot() {
         aria-label={open ? 'Close chat' : 'Chat with Yondr, the GoYo travel bot'}
       >
         {avatarReady ? (
-          <Suspense fallback={<AvatarPlaceholder />}>
-            <TravellerBot gestureRef={gestureRef} />
-          </Suspense>
+          <AvatarBoundary>
+            <Suspense fallback={<AvatarPlaceholder />}>
+              <TravellerBot gestureRef={gestureRef} />
+            </Suspense>
+          </AvatarBoundary>
         ) : (
           <AvatarPlaceholder />
         )}
