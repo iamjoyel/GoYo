@@ -1,9 +1,14 @@
+import { useRef } from 'react'
 import cx from 'classnames'
+import { m, useReducedMotion, useTransform } from 'motion/react'
 import { Trophy, BellRing, MapPinPlus, BookmarkCheck, Fingerprint, MoonStar } from 'lucide-react'
-import DeviceFrame, { Screen } from './DeviceFrame.jsx'
+import LivePhone from './LivePhone.jsx'
+import ParallaxMedia from './ParallaxMedia.jsx'
 import Photo from './Photo.jsx'
 import Reveal from './Reveal.jsx'
+import WordReveal from './WordReveal.jsx'
 import useMediaQuery from '../hooks/useMediaQuery.js'
+import useScrollProgress from '../hooks/useScrollProgress.js'
 
 // The app's own category chips (labels and artwork from flutter_app). The
 // widths come from the artwork's aspect ratios, as category_illustration.dart
@@ -64,13 +69,13 @@ const DETAILS = [
     title: 'Earn your explorer level',
     body: 'Check in when you actually arrive, add photos, and level up with every real visit. No armchair points.',
     visual: (
-      <DeviceFrame>
-        <Screen
-          name="checkin"
-          alt="A GoYo spot card for Salisbury Crags, showing +15 XP for checking in"
-          sizes="(min-width: 1024px) 260px, 60vw"
-        />
-      </DeviceFrame>
+      <LivePhone
+        screen="checkin"
+        alt="A GoYo spot card for Salisbury Crags, showing +15 XP for checking in"
+        sizes="(min-width: 1024px) 260px, 60vw"
+        tilt={10}
+        lift={30}
+      />
     ),
   },
   {
@@ -92,11 +97,13 @@ const DETAILS = [
     title: 'Your trips, remembered',
     body: 'Saved places and itineraries stay in sync, and your next trip waits for you right on the home screen.',
     visual: (
-      <Photo
-        name="saved"
-        alt="A traveller stepping into a motorhome parked on a coastal road in Scotland"
-        sizes="(min-width: 1024px) 25vw, (min-width: 768px) 50vw, 84vw"
-      />
+      <ParallaxMedia>
+        <Photo
+          name="saved"
+          alt="A traveller stepping into a motorhome parked on a coastal road in Scotland"
+          sizes="(min-width: 1024px) 25vw, (min-width: 768px) 50vw, 84vw"
+        />
+      </ParallaxMedia>
     ),
   },
   {
@@ -111,46 +118,66 @@ const DETAILS = [
     title: 'Night mode for night buses',
     body: 'A full dark theme that’s easy on the eyes during 2 a.m. layovers, and on your battery.',
     visual: (
-      <DeviceFrame>
-        <Screen
-          name="explore-dark"
-          alt="The GoYo Explore map of Edinburgh in dark mode"
-          sizes="(min-width: 1024px) 220px, 60vw"
-        />
-      </DeviceFrame>
+      <LivePhone
+        screen="explore-dark"
+        alt="The GoYo Explore map of Edinburgh in dark mode"
+        sizes="(min-width: 1024px) 220px, 60vw"
+        tilt={10}
+        lift={30}
+      />
     ),
   },
 ]
 
+// On the phone rail a card grows to full size as it swipes into place and
+// eases back as it leaves, so the swipe itself has weight.
+function RailCard({ rail, className, children }) {
+  const ref = useRef(null)
+  const still = useReducedMotion()
+  const progress = useScrollProgress(ref, { container: rail, axis: 'x' })
+  const scale = useTransform(progress, [0, 0.4, 0.6, 1], [0.9, 1, 1, 0.9])
+  return (
+    <m.article ref={ref} className={className} style={still ? undefined : { scale }}>
+      {children}
+    </m.article>
+  )
+}
+
 export default function Features() {
   // Phones swipe a rail, so the rail reveals as one; wider grids stagger by card.
   const grid = useMediaQuery('(min-width: 768px)')
-  const Card = grid ? Reveal : 'article'
+  const railRef = useRef(null)
   const Rail = grid ? 'div' : Reveal
 
   return (
     <section className="details" id="features">
       <div className="wrap">
-        <Reveal as="h2" className="section-heading">
-          And the details that make it stick.
-        </Reveal>
-        <Rail className="details-grid">
-          {DETAILS.map(({ id, Icon, title, body, visual }, i) => (
-            <Card
-              key={id}
-              {...(grid ? { as: 'article', index: i % 3 } : {})}
-              className={cx('detail', `detail--${id}`, { 'detail--visual': visual })}
-            >
-              {visual && <div className="detail-visual">{visual}</div>}
-              <div className="detail-text">
-                <span className="detail-icon">
-                  <Icon aria-hidden="true" />
-                </span>
-                <h3>{title}</h3>
-                <p>{body}</p>
-              </div>
-            </Card>
-          ))}
+        <WordReveal text="And the details that make it stick." className="section-heading" />
+        <Rail className="details-grid" ref={railRef}>
+          {DETAILS.map(({ id, Icon, title, body, visual }, i) => {
+            const className = cx('detail', `detail--${id}`, { 'detail--visual': visual })
+            const content = (
+              <>
+                {visual && <div className="detail-visual">{visual}</div>}
+                <div className="detail-text">
+                  <span className="detail-icon">
+                    <Icon aria-hidden="true" />
+                  </span>
+                  <h3>{title}</h3>
+                  <p>{body}</p>
+                </div>
+              </>
+            )
+            return grid ? (
+              <Reveal key={id} as="article" index={i % 3} className={className}>
+                {content}
+              </Reveal>
+            ) : (
+              <RailCard key={id} rail={railRef} className={className}>
+                {content}
+              </RailCard>
+            )
+          })}
         </Rail>
       </div>
     </section>

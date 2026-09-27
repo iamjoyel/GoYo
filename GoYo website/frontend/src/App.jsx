@@ -5,13 +5,12 @@ import Features from './components/Features.jsx'
 import Download from './components/Download.jsx'
 import Footer from './components/Footer.jsx'
 import ChatBot from './components/bot/ChatBot.jsx'
+import SkipLink from './components/SkipLink.jsx'
 
 export default function App() {
   return (
     <>
-      <a className="skip-link" href="#experience">
-        Skip to content
-      </a>
+      <SkipLink target="experience" />
       <Nav />
       <main>
         <Hero />

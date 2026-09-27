@@ -1,5 +1,6 @@
 import { StrictMode } from 'react'
 import { LazyMotion, MotionConfig, domAnimation } from 'motion/react'
+import SmoothScroll from './SmoothScroll.jsx'
 import '@fontsource-variable/bricolage-grotesque/opsz.css'
 import '@fontsource-variable/inter/index.css'
 import '../styles/tokens.css'
@@ -16,7 +17,10 @@ export default function Root({ children }) {
   return (
     <StrictMode>
       <LazyMotion features={domAnimation} strict>
-        <MotionConfig reducedMotion="user">{children}</MotionConfig>
+        <MotionConfig reducedMotion="user">
+          <SmoothScroll />
+          {children}
+        </MotionConfig>
       </LazyMotion>
     </StrictMode>
   )

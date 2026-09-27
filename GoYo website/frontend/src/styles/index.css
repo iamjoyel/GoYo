@@ -23,6 +23,12 @@ html {
   }
 }
 
+/* Lenis moves the scroll position itself; CSS smoothing on top would
+   double-smooth every frame. */
+html.lenis.lenis-smooth {
+  scroll-behavior: auto;
+}
+
 body {
   margin: 0;
   background: var(--page);
@@ -86,6 +92,12 @@ dd {
   outline: 2px solid var(--accent);
   outline-offset: 3px;
   border-radius: 6px;
+}
+
+/* A skip-link target takes focus so the next Tab starts there; it is not a
+   control, so it gets no ring. */
+[tabindex='-1']:focus {
+  outline: none;
 }
 
 /* ─── Layout primitives ─── */
@@ -474,6 +486,314 @@ dd {
   object-position: top;
 }
 
+/* ─── Motion primitives ─── */
+
+/* LivePhone: the body tilts in 3D inside this perspective; the screenshot
+   sits a little oversized in the glass so it can pan without an edge
+   showing (the pan never exceeds the overhang). */
+.live-phone {
+  perspective: 1100px;
+}
+
+.live-phone-body {
+  transform-origin: 50% 60%;
+}
+
+.device-screen > .screen-pan {
+  position: absolute;
+  inset: 0;
+}
+
+.screen-pan--moving {
+  scale: 1.08;
+}
+
+/* WordReveal: each word rises out of its own mask. */
+.words .word {
+  display: inline-block;
+  overflow: hidden;
+  vertical-align: top;
+  padding-bottom: 0.1em;
+  margin-bottom: -0.1em;
+}
+
+.words .word > span {
+  display: inline-block;
+}
+
+/* ParallaxMedia: the photo drifts inside a fixed frame. */
+.parallax {
+  position: relative;
+  width: 100%;
+  height: 100%;
+  overflow: hidden;
+}
+
+.parallax-inner,
+.parallax picture,
+.parallax img {
+  display: block;
+  width: 100%;
+  height: 100%;
+}
+
+.parallax img {
+  object-fit: cover;
+}
+
+/* ─── In-phone demos ───
+   Layers cut from one real screenshot, with overlays in its own coordinates.
+   Every overlay starts in the screenshot's resting state (or hidden), so
+   with the loop off (reduced motion, off screen) the phone shows the plain
+   capture. The --demo-* colours are sampled from the app's screenshots and
+   only ever extend them. */
+.demo {
+  --demo-thumb-ring: #193c51;
+  --demo-connect: #1f6f69;
+  --demo-ground: #efece7;
+  --demo-card: #dcd6ca;
+  --demo-card-deep: #cbc3b6;
+  --demo-backdrop-left: #d5d2c6;
+  --demo-backdrop-right: #d2cbc0;
+  --demo-floor: #4b4a46;
+  --demo-floor-deep: #42413d;
+  position: relative;
+  width: 100%;
+  overflow: hidden;
+  container-type: inline-size;
+}
+
+.demo-layer,
+.demo-sheet,
+.demo-card {
+  position: absolute;
+  inset: 0;
+}
+
+.demo-clock {
+  position: absolute;
+  width: 0;
+  height: 0;
+}
+
+.demo-touch,
+.demo-ripple {
+  position: absolute;
+  border-radius: 50%;
+  opacity: 0;
+  pointer-events: none;
+}
+
+.demo-touch {
+  border: 0.4cqi solid rgb(255 255 255 / 0.92);
+  background: rgb(255 255 255 / 0.5);
+  box-shadow: 0 1.2cqi 3.5cqi rgb(var(--navy-rgb) / 0.35);
+}
+
+.demo-ripple {
+  border: 0.5cqi solid rgb(255 255 255 / 0.95);
+}
+
+.demo-scrim {
+  position: absolute;
+  inset: 0;
+  background: rgb(var(--navy-rgb) / 0.28);
+  opacity: 0;
+}
+
+.demo-dim {
+  opacity: 0;
+}
+
+.demo-sheet {
+  transform: translateY(88%);
+}
+
+/* Slide to complete */
+.demo-slide {
+  position: absolute;
+  border-radius: var(--r-pill);
+}
+
+.demo-slide-fill {
+  position: absolute;
+  inset: 0;
+  border-radius: inherit;
+  background: var(--accent-fill);
+  clip-path: inset(0% 89.6% 0% 0% round 999px);
+}
+
+.demo-slide-thumb {
+  position: absolute;
+  top: 1%;
+  left: 0.1%;
+  display: grid;
+  place-items: center;
+  height: 98%;
+  aspect-ratio: 1;
+  border-radius: 50%;
+  background: radial-gradient(circle closest-side, var(--accent-fill) 83%, var(--demo-thumb-ring) 84%);
+  color: var(--surface);
+}
+
+.demo-slide-thumb svg {
+  position: absolute;
+  width: 36%;
+  height: 36%;
+}
+
+.demo-slide-flag {
+  fill: currentColor;
+}
+
+.demo-slide-check {
+  stroke-width: 3.5;
+  opacity: 0;
+}
+
+.demo-xp {
+  position: absolute;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: 1cqi;
+  border-radius: var(--r-pill);
+  background: var(--xp);
+  color: var(--surface);
+  font-size: 3.6cqi;
+  font-weight: 700;
+  white-space: nowrap;
+  opacity: 0;
+}
+
+.demo-xp svg {
+  width: 1em;
+  height: 1em;
+  fill: currentColor;
+}
+
+.demo-glow {
+  position: absolute;
+  border-radius: var(--r-pill);
+  box-shadow: 0 0 0 0.8cqi rgb(119 88 250 / 0.55), 0 0 4cqi rgb(119 88 250 / 0.6);
+  opacity: 0;
+}
+
+/* Itinerary */
+.demo-rail {
+  position: absolute;
+  border-radius: 2px;
+  background: var(--accent-fill);
+  transform: scaleY(0);
+  transform-origin: top;
+}
+
+.demo-dot {
+  position: absolute;
+  border: 0.7cqi solid var(--surface);
+  border-radius: 50%;
+  background: var(--accent);
+  box-shadow: 0 0 0 1.6cqi rgb(78 226 214 / 0.35);
+  opacity: 0;
+}
+
+.demo-stop,
+.demo-day {
+  position: absolute;
+  display: grid;
+  place-items: center;
+  border-radius: 50%;
+  background: var(--accent);
+  color: var(--surface);
+  transform: scale(0);
+}
+
+.demo-stop svg,
+.demo-day svg {
+  width: 62%;
+  height: 62%;
+  stroke-width: 3.5;
+}
+
+.demo-ring {
+  position: absolute;
+  border: 0.5cqi solid var(--accent-fill);
+  border-radius: 4.4% / 14%;
+  opacity: 0;
+}
+
+/* Connect */
+.demo-deck {
+  position: absolute;
+  background: var(--demo-ground);
+}
+
+.demo-next {
+  position: absolute;
+  inset: 2.5% 4% 0;
+  border-radius: 6.3% 6.3% 0 0 / 3.9% 3.9% 0 0;
+  background: linear-gradient(var(--demo-card), var(--demo-card-deep));
+}
+
+.demo-card {
+  transform-origin: 50% 90%;
+}
+
+.demo-patch {
+  position: absolute;
+}
+
+.demo-patch--toolbar {
+  border-radius: var(--r-pill);
+  background: linear-gradient(90deg, var(--demo-backdrop-left), var(--demo-backdrop-right));
+}
+
+.demo-patch--buttons {
+  background: linear-gradient(transparent, var(--demo-floor) 20%, var(--demo-floor-deep));
+}
+
+.demo-tint {
+  position: absolute;
+  inset: 0;
+  opacity: 0;
+}
+
+.demo-tint--connect {
+  background: var(--accent-fill);
+}
+
+.demo-tint--pass {
+  background: var(--danger);
+}
+
+.demo-stamp {
+  position: absolute;
+  display: grid;
+  place-items: center;
+  border-radius: 50%;
+  color: var(--surface);
+  box-shadow: 0 1cqi 3cqi rgb(var(--navy-rgb) / 0.3);
+  opacity: 0;
+}
+
+.demo-stamp svg {
+  width: 50%;
+  height: 50%;
+  stroke-width: 3;
+}
+
+.demo-stamp--connect {
+  background: var(--demo-connect);
+}
+
+.demo-stamp--connect svg {
+  fill: currentColor;
+}
+
+.demo-stamp--pass {
+  background: var(--danger);
+}
+
 /* ─── Hero ─── */
 
 .hero {
@@ -748,8 +1068,10 @@ dd {
   margin-bottom: 32px;
 }
 
-/* A native scroll-snap rail: the next card peeks, and a swipe is the whole UI. */
+/* A native scroll-snap rail: the next card peeks, and a swipe is the whole UI.
+   Positioned, so its cards can measure their scroll through it. */
 .details-grid {
+  position: relative;
   display: grid;
   grid-auto-flow: column;
   grid-auto-columns: 84%;
@@ -791,7 +1113,7 @@ dd {
   background: var(--accent-soft);
 }
 
-.detail-visual .device {
+.detail-visual .live-phone {
   position: absolute;
   top: 28px;
   left: 50%;
@@ -799,20 +1121,13 @@ dd {
   translate: -50% 0;
 }
 
-.detail-visual > picture,
-.detail-visual > picture img {
-  width: 100%;
-  height: 100%;
-}
-
-.detail-visual > picture img {
-  object-fit: cover;
+.detail-visual > .parallax img {
   object-position: 62% 50%;
   transition: scale 0.6s var(--ease-out);
 }
 
 /* Larger and lifted, so the check-in card and its +15 XP sit mid-frame. */
-.detail--level .detail-visual .device {
+.detail--level .detail-visual .live-phone {
   top: -64px;
   width: min(70%, 260px);
 }
@@ -980,7 +1295,7 @@ dd {
     min-height: 180px;
   }
 
-  .detail--level .detail-visual .device {
+  .detail--level .detail-visual .live-phone {
     top: 44px;
     width: min(44%, 280px);
   }
@@ -1003,7 +1318,7 @@ dd {
     flex: 1.2;
   }
 
-  .detail--night .detail-visual .device {
+  .detail--night .detail-visual .live-phone {
     width: min(52%, 200px);
   }
 }
@@ -1014,7 +1329,7 @@ dd {
     box-shadow: 0 22px 44px -24px rgb(var(--navy-rgb) / 0.35);
   }
 
-  .detail:hover .detail-visual > picture img {
+  .detail:hover .detail-visual > .parallax img {
     scale: 1.03;
   }
 
@@ -1653,7 +1968,7 @@ dd {
   .btn,
   .detail,
   .story-stop,
-  .detail-visual > picture img {
+  .detail-visual > .parallax img {
     transition: none;
   }
 }
