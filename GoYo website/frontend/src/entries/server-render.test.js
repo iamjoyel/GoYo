@@ -31,4 +31,12 @@ describe('server render', () => {
     const html = await render('/src/main.jsx')
     expect(html.match(/transform:translateY\(105%\)/g)).toHaveLength(2)
   })
+
+  it('renders reveals at a travel CSS sizes per width, marked for the no-JS fallback', async () => {
+    // The hydrating render cannot know the viewport, so the distance is a
+    // token (12px phones, 24px from 1024px) rather than a media-query read.
+    const html = await render('/src/entries/faq.jsx')
+    expect(html).toMatch(/<h1 data-reveal="" style="opacity:1;transform:translateY\(var\(--reveal-travel\)\)"/)
+    expect(html).not.toMatch(/translateY\(\d+px\)/)
+  })
 })

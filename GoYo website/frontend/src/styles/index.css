@@ -1988,3 +1988,17 @@ dd {
     backdrop-filter: none;
   }
 }
+
+/* Pages are prerendered with each entrance at its starting pose (Motion's
+   `initial`), so hydration picks the animation up from what is already on
+   screen. Without JavaScript nothing ever runs those entrances, so the ones
+   that start hidden are put in place instead. Only entrances: the closed
+   phone menu and the story screens that aren't current are meant to be hidden. */
+@media (scripting: none) {
+  [data-reveal],
+  .hero-line > span,
+  .pass-wrap {
+    opacity: 1 !important;
+    transform: none !important;
+  }
+}
