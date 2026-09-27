@@ -1,11 +1,11 @@
 import { useRef } from 'react'
-import { m, useReducedMotion, useScroll, useTransform } from 'motion/react'
+import { m, useReducedMotion, useScroll, useSpring, useTransform } from 'motion/react'
 import { ArrowRight } from 'lucide-react'
 import Photo from './Photo.jsx'
-import DeviceFrame, { Screen } from './DeviceFrame.jsx'
+import LivePhone from './LivePhone.jsx'
 import StoreBadges from './StoreBadges.jsx'
 import useMediaQuery from '../hooks/useMediaQuery.js'
-import { EASE_OUT, SPRING_SLOW } from '../lib/motion.js'
+import { EASE_OUT, SCROLL_SPRING, SPRING_SLOW } from '../lib/motion.js'
 
 const LINES = ['Plan it.', 'Go see it.']
 
@@ -23,10 +23,14 @@ export default function Hero() {
   const wide = useMediaQuery('(min-width: 1024px)')
   const reduce = useReducedMotion()
   const { scrollYProgress } = useScroll({ target: ref, offset: ['start start', 'end start'] })
-  // Depth on scroll: the landscape drifts slower than the page and the phone
-  // faster. Phones keep the drift subtle; reduced motion switches it off.
-  const photoY = useTransform(scrollYProgress, [0, 1], ['0%', wide ? '30%' : '15%'])
-  const deviceY = useTransform(scrollYProgress, [0, 1], [0, -140])
+  const progress = useSpring(scrollYProgress, SCROLL_SPRING)
+  // Depth on scroll: the landscape drifts slower than the page, the phone
+  // faster, and the copy lifts away and dims as the next section arrives.
+  // Phones keep the drift subtle; reduced motion switches all of it off.
+  const photoY = useTransform(progress, [0, 1], ['0%', wide ? '30%' : '15%'])
+  const deviceY = useTransform(progress, [0, 1], [0, -140])
+  const copyY = useTransform(progress, [0, 1], [0, wide ? -120 : -60])
+  const copyOpacity = useTransform(progress, [0, 0.75], [1, 0.2])
 
   return (
     <section className="hero" id="top" ref={ref}>
@@ -48,7 +52,7 @@ export default function Hero() {
         <div className="hero-scrim" />
       </div>
 
-      <div className="wrap hero-inner">
+      <m.div className="wrap hero-inner" style={reduce ? undefined : { y: copyY, opacity: copyOpacity }}>
         <h1 className="hero-title">
           {LINES.map((line, i) => (
             <span className="hero-line" key={line}>
@@ -73,19 +77,19 @@ export default function Hero() {
             <ArrowRight aria-hidden="true" />
           </a>
         </m.div>
-      </div>
+      </m.div>
 
       {wide && (
         <m.div className="hero-device" style={reduce ? undefined : { y: deviceY }}>
           <m.div initial={{ opacity: 0, y: 80 }} animate={{ opacity: 1, y: 0 }} transition={{ ...SPRING_SLOW, delay: 0.35 }}>
-            <DeviceFrame>
-              <Screen
-                name="checkin"
-                alt="A GoYo spot card for Salisbury Crags, with +15 XP for checking in when you get there"
-                sizes="300px"
-                priority
-              />
-            </DeviceFrame>
+            <LivePhone
+              screen="checkin"
+              alt="A GoYo spot card for Salisbury Crags, with +15 XP for checking in when you get there"
+              sizes="300px"
+              priority
+              tilt={10}
+              lift={40}
+            />
           </m.div>
         </m.div>
       )}

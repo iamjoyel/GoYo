@@ -1,3 +1,4 @@
+import ParallaxMedia from './ParallaxMedia.jsx'
 import Photo from './Photo.jsx'
 import Reveal from './Reveal.jsx'
 
@@ -16,7 +17,9 @@ export default function PageHeader({ title, lead, photo, photoAlt, children }) {
       {children}
       {photo && (
         <Reveal index={2} fade={false} className="page-photo">
-          <Photo name={photo} alt={photoAlt} portrait priority sizes="(min-width: 1280px) 1200px, 100vw" />
+          <ParallaxMedia>
+            <Photo name={photo} alt={photoAlt} portrait priority sizes="(min-width: 1280px) 1200px, 100vw" />
+          </ParallaxMedia>
         </Reveal>
       )}
     </header>

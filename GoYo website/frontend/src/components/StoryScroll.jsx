@@ -1,9 +1,12 @@
 import { useEffect, useRef, useState } from 'react'
 import cx from 'classnames'
-import { m, useInView, useMotionTemplate, useScroll, useTransform } from 'motion/react'
+import { m, useInView, useMotionTemplate, useReducedMotion, useTransform } from 'motion/react'
 import DeviceFrame, { Screen } from './DeviceFrame.jsx'
+import LivePhone from './LivePhone.jsx'
 import Reveal from './Reveal.jsx'
-import { SPRING } from '../lib/motion.js'
+import WordReveal from './WordReveal.jsx'
+import useScrollProgress from '../hooks/useScrollProgress.js'
+import { SPRING, SPRING_SLOW } from '../lib/motion.js'
 
 // Where the route "is": 60% down the viewport. The route fill's leading edge
 // and each stop's fill both key off this line, so a stop lights as the line
@@ -18,6 +21,14 @@ const SCREEN_VARIANTS = {
   next: { opacity: 0, y: '8%', scale: 1 },
   past: { opacity: 0, y: '-4%', scale: 0.96 },
 }
+
+// ...and the phone itself turns toward each new chapter, alternating sides,
+// so every chapter change is felt in the whole device, not just its screen.
+const TURN = [-8, 8]
+
+// A very slow, very small drift at rest keeps the pinned phone from reading
+// as a flat image. Reduced motion holds it still.
+const DRIFT = { y: [0, -8, 0], transition: { duration: 9, ease: 'easeInOut', repeat: Infinity } }
 
 function Chapter({ chapter, index, onCurrent, Heading }) {
   const ref = useRef(null)
@@ -36,13 +47,11 @@ function Chapter({ chapter, index, onCurrent, Heading }) {
   return (
     <li ref={ref} className="story-ch">
       <div className="story-ch-device">
-        <DeviceFrame>
-          <Screen name={chapter.screen} alt={chapter.alt} />
-        </DeviceFrame>
+        <LivePhone screen={chapter.screen} alt={chapter.alt} />
       </div>
       <Reveal className="story-ch-text">
         <span ref={stopRef} className={cx('story-stop', { 'is-reached': reached })} aria-hidden="true" />
-        <Heading className="story-title">{chapter.title}</Heading>
+        <WordReveal as={Heading} text={chapter.title} className="story-title" />
         <p className="story-body">{chapter.body}</p>
       </Reveal>
     </li>
@@ -51,43 +60,51 @@ function Chapter({ chapter, index, onCurrent, Heading }) {
 
 /**
  * A scroll-told sequence of app screens.
- * Phones: chapters stack, each with its own screen, and a dashed route in the
- * gutter draws itself as you travel down it (the Play feature graphic's
- * motif), lighting a stop at each chapter.
- * ≥1024px: one phone pins beside the chapters and follows along.
+ * Phones: chapters stack, each phone tilting up out of the page as it
+ * arrives, and a dashed route in the gutter draws itself as you travel down
+ * it (the Play feature graphic's motif), lighting a stop at each chapter.
+ * ≥1024px: one phone pins beside the chapters, turning to each new one.
  */
 export default function StoryScroll({ id, className, chapters, headingLevel = 2 }) {
   const Heading = `h${headingLevel}`
   const trackRef = useRef(null)
   const [active, setActive] = useState(0)
-  const { scrollYProgress } = useScroll({
-    target: trackRef,
-    offset: [`start ${ROUTE_EDGE}`, `end ${ROUTE_EDGE}`],
-  })
+  const still = useReducedMotion()
+  const progress = useScrollProgress(trackRef, { offset: [`start ${ROUTE_EDGE}`, `end ${ROUTE_EDGE}`] })
   // Reveal the dashed line with a clip rather than scaling it, so the dashes
   // keep their length while the route draws.
-  const hidden = useTransform(scrollYProgress, [0, 1], [100, 0])
+  const hidden = useTransform(progress, [0, 1], [100, 0])
   const clipPath = useMotionTemplate`inset(0 0 ${hidden}% 0)`
 
   return (
     <section id={id} className={cx('story', className)}>
       <div className="wrap story-inner">
         <div className="story-stage">
-          <DeviceFrame>
-            {chapters.map((chapter, i) => (
-              <m.div
-                key={chapter.id}
-                className="story-screen"
-                aria-hidden={i !== active}
-                initial={false}
-                animate={i === active ? 'on' : i < active ? 'past' : 'next'}
-                variants={SCREEN_VARIANTS}
-                transition={SPRING}
-              >
-                <Screen name={chapter.screen} alt={chapter.alt} sizes="300px" />
-              </m.div>
-            ))}
-          </DeviceFrame>
+          <m.div animate={still ? undefined : DRIFT}>
+            <m.div
+              className="story-stage-phone"
+              style={{ transformPerspective: 1200 }}
+              initial={false}
+              animate={{ rotateY: still ? 0 : TURN[active % 2], rotateX: still ? 0 : 4 }}
+              transition={SPRING_SLOW}
+            >
+              <DeviceFrame>
+                {chapters.map((chapter, i) => (
+                  <m.div
+                    key={chapter.id}
+                    className="story-screen"
+                    aria-hidden={i !== active}
+                    initial={false}
+                    animate={i === active ? 'on' : i < active ? 'past' : 'next'}
+                    variants={SCREEN_VARIANTS}
+                    transition={SPRING}
+                  >
+                    <Screen name={chapter.screen} alt={chapter.alt} sizes="300px" />
+                  </m.div>
+                ))}
+              </DeviceFrame>
+            </m.div>
+          </m.div>
         </div>
 
         <div className="story-track" ref={trackRef}>

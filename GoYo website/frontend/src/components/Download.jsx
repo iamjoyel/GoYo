@@ -1,10 +1,12 @@
-import { m, useMotionValue, useReducedMotion, useSpring } from 'motion/react'
+import { useRef } from 'react'
+import { m, useMotionValue, useReducedMotion, useSpring, useTransform } from 'motion/react'
 import { Plane } from 'lucide-react'
 import StoreBadges from './StoreBadges.jsx'
 import Reveal from './Reveal.jsx'
+import WordReveal from './WordReveal.jsx'
 import { LogoMark } from './Logo.jsx'
 import useMediaQuery from '../hooks/useMediaQuery.js'
-import { SPRING_SLOW } from '../lib/motion.js'
+import useScrollProgress from '../hooks/useScrollProgress.js'
 
 const FIELDS = [
   ['Passenger', 'You'],
@@ -23,6 +25,12 @@ function BoardingPass() {
   const tilt = finePointer && !reduce
   const rotateX = useSpring(useMotionValue(0), TILT_SPRING)
   const rotateY = useSpring(useMotionValue(0), TILT_SPRING)
+  // The pass tips up off the table and rises into place as it scrolls in,
+  // and follows the scroll back down if you reverse.
+  const wrapRef = useRef(null)
+  const arrival = useScrollProgress(wrapRef, { offset: ['start end', 'center center'] })
+  const liftX = useTransform(arrival, [0, 1], [28, 0])
+  const liftY = useTransform(arrival, [0, 1], [90, 0])
 
   // The pass leans toward the pointer: feedback that it is a thing you can
   // hold, answered on every move rather than when the pointer stops.
@@ -37,13 +45,10 @@ function BoardingPass() {
   }
 
   return (
-    // Slides out like a ticket leaving its sleeve the first time it is seen.
     <m.div
+      ref={wrapRef}
       className="pass-wrap"
-      initial={{ opacity: 0, y: 40, rotate: -2 }}
-      whileInView={{ opacity: 1, y: 0, rotate: 0 }}
-      viewport={{ once: true, amount: 0.35 }}
-      transition={SPRING_SLOW}
+      style={reduce ? undefined : { transformPerspective: 1000, rotateX: liftX, y: liftY }}
     >
       <m.div
         className="pass"
@@ -84,9 +89,7 @@ export default function Download() {
   return (
     <section className="download" id="download">
       <div className="wrap download-inner">
-        <Reveal as="h2" className="section-heading">
-          Pack GoYo before you pack anything else.
-        </Reveal>
+        <WordReveal text="Pack GoYo before you pack anything else." className="section-heading" />
         <Reveal as="p" index={1} className="download-sub">
           Free on iOS and Android. Your first itinerary takes about a minute.
         </Reveal>

@@ -23,6 +23,12 @@ html {
   }
 }
 
+/* Lenis moves the scroll position itself; CSS smoothing on top would
+   double-smooth every frame. */
+html.lenis.lenis-smooth {
+  scroll-behavior: auto;
+}
+
 body {
   margin: 0;
   background: var(--page);
@@ -474,6 +480,61 @@ dd {
   object-position: top;
 }
 
+/* ─── Motion primitives ─── */
+
+/* LivePhone: the body tilts in 3D inside this perspective; the screenshot
+   sits a little oversized in the glass so it can pan without an edge
+   showing (the pan never exceeds the overhang). */
+.live-phone {
+  perspective: 1100px;
+}
+
+.live-phone-body {
+  transform-origin: 50% 60%;
+}
+
+.device-screen > .screen-pan {
+  position: absolute;
+  inset: 0;
+}
+
+.screen-pan--moving {
+  scale: 1.08;
+}
+
+/* WordReveal: each word rises out of its own mask. */
+.words .word {
+  display: inline-block;
+  overflow: hidden;
+  vertical-align: top;
+  padding-bottom: 0.1em;
+  margin-bottom: -0.1em;
+}
+
+.words .word > span {
+  display: inline-block;
+}
+
+/* ParallaxMedia: the photo drifts inside a fixed frame. */
+.parallax {
+  position: relative;
+  width: 100%;
+  height: 100%;
+  overflow: hidden;
+}
+
+.parallax-inner,
+.parallax picture,
+.parallax img {
+  display: block;
+  width: 100%;
+  height: 100%;
+}
+
+.parallax img {
+  object-fit: cover;
+}
+
 /* ─── Hero ─── */
 
 .hero {
@@ -791,7 +852,7 @@ dd {
   background: var(--accent-soft);
 }
 
-.detail-visual .device {
+.detail-visual .live-phone {
   position: absolute;
   top: 28px;
   left: 50%;
@@ -799,20 +860,13 @@ dd {
   translate: -50% 0;
 }
 
-.detail-visual > picture,
-.detail-visual > picture img {
-  width: 100%;
-  height: 100%;
-}
-
-.detail-visual > picture img {
-  object-fit: cover;
+.detail-visual > .parallax img {
   object-position: 62% 50%;
   transition: scale 0.6s var(--ease-out);
 }
 
 /* Larger and lifted, so the check-in card and its +15 XP sit mid-frame. */
-.detail--level .detail-visual .device {
+.detail--level .detail-visual .live-phone {
   top: -64px;
   width: min(70%, 260px);
 }
@@ -980,7 +1034,7 @@ dd {
     min-height: 180px;
   }
 
-  .detail--level .detail-visual .device {
+  .detail--level .detail-visual .live-phone {
     top: 44px;
     width: min(44%, 280px);
   }
@@ -1003,7 +1057,7 @@ dd {
     flex: 1.2;
   }
 
-  .detail--night .detail-visual .device {
+  .detail--night .detail-visual .live-phone {
     width: min(52%, 200px);
   }
 }
@@ -1014,7 +1068,7 @@ dd {
     box-shadow: 0 22px 44px -24px rgb(var(--navy-rgb) / 0.35);
   }
 
-  .detail:hover .detail-visual > picture img {
+  .detail:hover .detail-visual > .parallax img {
     scale: 1.03;
   }
 
@@ -1653,7 +1707,7 @@ dd {
   .btn,
   .detail,
   .story-stop,
-  .detail-visual > picture img {
+  .detail-visual > .parallax img {
     transition: none;
   }
 }
