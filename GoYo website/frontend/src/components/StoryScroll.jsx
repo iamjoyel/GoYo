@@ -5,6 +5,7 @@ import DeviceFrame, { Screen } from './DeviceFrame.jsx'
 import LivePhone from './LivePhone.jsx'
 import Reveal from './Reveal.jsx'
 import WordReveal from './WordReveal.jsx'
+import useMediaQuery from '../hooks/useMediaQuery.js'
 import useScrollProgress from '../hooks/useScrollProgress.js'
 import { SPRING, SPRING_SLOW } from '../lib/motion.js'
 
@@ -70,6 +71,9 @@ export default function StoryScroll({ id, className, chapters, headingLevel = 2 
   const trackRef = useRef(null)
   const [active, setActive] = useState(0)
   const still = useReducedMotion()
+  // The stage only exists from 1024px; below that its drift would animate an
+  // invisible element every frame.
+  const staged = useMediaQuery('(min-width: 1024px)')
   const progress = useScrollProgress(trackRef, { offset: [`start ${ROUTE_EDGE}`, `end ${ROUTE_EDGE}`] })
   // Reveal the dashed line with a clip rather than scaling it, so the dashes
   // keep their length while the route draws.
@@ -80,7 +84,7 @@ export default function StoryScroll({ id, className, chapters, headingLevel = 2 
     <section id={id} className={cx('story', className)}>
       <div className="wrap story-inner">
         <div className="story-stage">
-          <m.div animate={still ? undefined : DRIFT}>
+          <m.div animate={still || !staged ? undefined : DRIFT}>
             <m.div
               className="story-stage-phone"
               style={{ transformPerspective: 1200 }}

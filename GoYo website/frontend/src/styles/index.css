@@ -94,6 +94,12 @@ dd {
   border-radius: 6px;
 }
 
+/* A skip-link target takes focus so the next Tab starts there; it is not a
+   control, so it gets no ring. */
+[tabindex='-1']:focus {
+  outline: none;
+}
+
 /* ─── Layout primitives ─── */
 
 .wrap {
