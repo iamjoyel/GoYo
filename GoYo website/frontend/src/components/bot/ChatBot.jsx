@@ -1,12 +1,43 @@
-import { useCallback, useEffect, useRef, useState } from 'react'
+import { Component, lazy, Suspense, useCallback, useEffect, useRef, useState } from 'react'
 import cx from 'classnames'
 import { X, Send, Mail } from 'lucide-react'
-import TravellerBot from './TravellerBot.jsx'
+import { LogoMark } from '../Logo.jsx'
 import { answer, CONTACT_MAIL_URL, QUICK_QUESTIONS } from '../../lib/botBrain.js'
 import { edgeMargin, sideFor } from '../../lib/botSnap.js'
 
+// The 3D avatar pulls in three.js, which costs seconds of main thread on a
+// mid-range phone. It loads on the visitor's first interaction instead of
+// during page load; a plain mark holds its place until then.
+const TravellerBot = lazy(() => import('./TravellerBot.jsx'))
+const WAKE_EVENTS = ['pointerdown', 'pointermove', 'keydown', 'wheel', 'touchstart']
+
+function AvatarPlaceholder() {
+  return (
+    <span className="cbot-fab-placeholder" aria-hidden="true">
+      <LogoMark size={34} />
+    </span>
+  )
+}
+
+// If the avatar's chunk fails to load (a flaky connection, or a tab opened
+// before a deploy replaced it), keep the mark instead of losing the page.
+class AvatarBoundary extends Component {
+  state = { failed: false }
+
+  static getDerivedStateFromError() {
+    return { failed: true }
+  }
+
+  render() {
+    return this.state.failed ? <AvatarPlaceholder /> : this.props.children
+  }
+}
+
+// A bot parked against the top edge stays clear of the floating nav capsule.
+const NAV_CLEARANCE = 88
+
 const GREETING =
-  'Hey! I’m Yondr, GoYo’s travel bot. Ask me anything about the app — or tap a question below.'
+  'Hey! I’m Yondr, GoYo’s travel bot. Ask me anything about the app, or tap a question below.'
 
 const POS_STORAGE_KEY = 'yondr-bot-pos'
 const DRAG_THRESHOLD_PX = 4
@@ -22,6 +53,7 @@ export default function ChatBot() {
   const [overShowcase, setOverShowcase] = useState(false)
   const [pos, setPos] = useState(null)
   const [snapping, setSnapping] = useState(false)
+  const [avatarReady, setAvatarReady] = useState(false)
   const gestureRef = useRef({ name: null, id: 0 })
   const listRef = useRef(null)
   const inputRef = useRef(null)
@@ -32,6 +64,26 @@ export default function ChatBot() {
   const snapTimerRef = useRef(null)
 
   useEffect(() => () => clearTimeout(snapTimerRef.current), [])
+
+  // The first interaction only arms the load; the avatar mounts in the next
+  // idle moment, so three.js never evaluates in the middle of that first swipe.
+  useEffect(() => {
+    let idleId = 0
+    const mount = () => setAvatarReady(true)
+    const wake = () => {
+      WAKE_EVENTS.forEach((type) => window.removeEventListener(type, wake))
+      idleId =
+        'requestIdleCallback' in window
+          ? window.requestIdleCallback(mount, { timeout: 3000 })
+          : window.setTimeout(mount, 1200)
+    }
+    WAKE_EVENTS.forEach((type) => window.addEventListener(type, wake, { passive: true, once: true }))
+    return () => {
+      WAKE_EVENTS.forEach((type) => window.removeEventListener(type, wake))
+      if ('cancelIdleCallback' in window) window.cancelIdleCallback(idleId)
+      else window.clearTimeout(idleId)
+    }
+  }, [])
 
   // Keep the wrapper's position inside the viewport, using its live measured
   // size. Declared before its first use in toggle() so the React Compiler can
@@ -121,7 +173,7 @@ export default function ChatBot() {
       hSide: sideFor(left, width, vw),
       hInset: margin,
       vSide,
-      vInset: Math.max(margin, vInset),
+      vInset: Math.max(vSide === 'top' ? NAV_CLEARANCE : margin, vInset),
     }
   }, [])
 
@@ -138,8 +190,14 @@ export default function ChatBot() {
         const sides = ['left', 'right'].includes(saved?.hSide) && ['top', 'bottom'].includes(saved?.vSide)
         if (sides && Number.isFinite(saved.vInset)) {
           // hInset is recomputed: the margin is viewport-relative and the window
-          // may be a different width than when this was saved.
-          setPos({ ...saved, hInset: edgeMargin(window.innerWidth) })
+          // may be a different width than when this was saved. A position saved
+          // before the floating nav existed may sit beneath it, so the top edge
+          // gets the same clearance a fresh drag would.
+          setPos({
+            ...saved,
+            hInset: edgeMargin(window.innerWidth),
+            vInset: saved.vSide === 'top' ? Math.max(NAV_CLEARANCE, saved.vInset) : saved.vInset,
+          })
         }
       } catch {
         // keep the default anchored position
@@ -251,13 +309,14 @@ export default function ChatBot() {
   }, [])
 
   // Mid-drag the bot is positioned freely by left/top; once parked it is anchored
-  // to the two edges it rests against so the box can only ever grow inward.
+  // to the two edges it rests against so the box can only ever grow inward, and
+  // never closer to them than a notch or home indicator allows.
   const wrapperStyle = pos
     ? pos.hSide
       ? {
-          [pos.hSide]: pos.hInset,
+          [pos.hSide]: `max(${pos.hInset}px, env(safe-area-inset-${pos.hSide}))`,
           [pos.hSide === 'left' ? 'right' : 'left']: 'auto',
-          [pos.vSide]: pos.vInset,
+          [pos.vSide]: `max(${pos.vInset}px, env(safe-area-inset-${pos.vSide}))`,
           [pos.vSide === 'top' ? 'bottom' : 'top']: 'auto',
         }
       : { left: pos.left, top: pos.top, right: 'auto', bottom: 'auto' }
@@ -354,7 +413,15 @@ export default function ChatBot() {
         aria-expanded={open}
         aria-label={open ? 'Close chat' : 'Chat with Yondr, the GoYo travel bot'}
       >
-        <TravellerBot gestureRef={gestureRef} />
+        {avatarReady ? (
+          <AvatarBoundary>
+            <Suspense fallback={<AvatarPlaceholder />}>
+              <TravellerBot gestureRef={gestureRef} />
+            </Suspense>
+          </AvatarBoundary>
+        ) : (
+          <AvatarPlaceholder />
+        )}
       </button>
     </div>
   )

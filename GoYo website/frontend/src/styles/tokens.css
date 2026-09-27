@@ -1,0 +1,89 @@
+/* ────────────────────────────────────────────────
+   GoYo website: design tokens ("Daylight journal")
+   One light theme. Every colour, radius, font, layer and duration the
+   stylesheets use comes from here; components never inline a literal.
+   Brand values are the app's own (app_theme.dart): navy #0F1B3B,
+   teal #4EE2D6, card radius 20, pill radius 999.
+   ──────────────────────────────────────────────── */
+
+:root {
+  /* Palette: cool daylight neutrals, one accent (teal). */
+  --page: #f6f8fb;
+  --surface: #fcfdfe;
+  --ink: #0f1b3b;
+  --muted: #5c6678;
+  --line: #e3e8f0;
+  --accent: #0c7268; /* teal for text and links: 5.4:1 on --page */
+  --accent-fill: #4ee2d6; /* brand teal, only as a fill carrying --ink text */
+  --accent-fill-hover: #6ce9df;
+  --accent-soft: #e4f6f4; /* tinted ground for chips and quiet panels */
+  --on-photo: #fcfdfe; /* text over a scrimmed photograph */
+  --navy-rgb: 15 27 59; /* for scrims and tinted shadows */
+
+  /* Depth: shadows are tinted with the ink hue, never black. */
+  --shadow-sm: 0 1px 2px rgb(var(--navy-rgb) / 0.05), 0 6px 16px -6px rgb(var(--navy-rgb) / 0.1);
+  --shadow-lg: 0 32px 64px -24px rgb(var(--navy-rgb) / 0.38), 0 12px 24px -12px rgb(var(--navy-rgb) / 0.16);
+  --glass-bg: rgb(252 253 254 / 0.72);
+  --glass-bg-strong: rgb(252 253 254 / 0.88);
+  --glass-edge: rgb(255 255 255 / 0.7);
+
+  /* Shape rule: photos and cards 20, every control a full pill, the device 44.
+     The one exception is the store badge, which keeps the familiar rounded
+     rectangle the App Store and Google Play badges use. */
+  --r-card: 20px;
+  --r-pill: 999px;
+  --r-device: 44px;
+  --r-badge: 14px;
+
+  /* Type: Bricolage for display, Inter (the app's UI face) for everything else. */
+  --font-display: 'Bricolage Grotesque Variable', 'Inter Variable', system-ui, sans-serif;
+  --font-body: 'Inter Variable', system-ui, -apple-system, 'Segoe UI', Roboto, sans-serif;
+
+  /* Fluid scale from a 360px phone up. The hero also yields to short
+     viewports (landscape phones) through the svh term. */
+  --fs-hero: clamp(3rem, min(14vw, 15svh), 6.5rem);
+  --fs-h2: clamp(2rem, 1.2rem + 3.6vw, 3.5rem);
+  --fs-h3: clamp(1.25rem, 1.05rem + 0.9vw, 1.5rem);
+  --fs-lead: clamp(1.0625rem, 0.95rem + 0.6vw, 1.25rem);
+  --fs-body: 1rem;
+  --fs-small: 0.875rem;
+
+  /* Tracking tightens as size grows; body stays at zero. */
+  --track-hero: -0.035em;
+  --track-h2: -0.025em;
+  --track-h3: -0.012em;
+
+  /* Layout. With viewport-fit=cover the page runs under a notch, so the
+     side padding is the gutter or the safe area, whichever is wider. */
+  --gutter: 16px;
+  --inset-l: max(var(--gutter), env(safe-area-inset-left));
+  --inset-r: max(var(--gutter), env(safe-area-inset-right));
+  --maxw: 1280px;
+  --section-y: clamp(72px, 12vw, 160px);
+  --nav-h: 56px;
+  --nav-top: 12px;
+
+  /* Layers: the only z-index values in the site. */
+  --z-raised: 2; /* the hero's device overlapping the next section */
+  --z-bot: 90; /* Yondr chat bot: under the nav, so the open menu dims it too */
+  --z-nav: 100; /* nav capsule, its menu card and the menu's backdrop */
+  --z-skip: 300; /* skip link, above everything when focused */
+
+  /* Motion: CSS-side presets; spring presets live in src/lib/motion.js. */
+  --ease-out: cubic-bezier(0.16, 1, 0.3, 1);
+  --dur-press: 100ms;
+  --dur-quick: 200ms;
+}
+
+@media (min-width: 640px) {
+  :root {
+    --gutter: 24px;
+  }
+}
+
+@media (min-width: 1024px) {
+  :root {
+    --gutter: 40px;
+    --nav-top: 16px;
+  }
+}

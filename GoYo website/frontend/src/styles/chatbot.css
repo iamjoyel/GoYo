@@ -1,34 +1,45 @@
 /* ────────────────────────────────────────────────
-   Yondr — the floating 3D travel bot + chat panel
+   Yondr: the floating 3D travel bot and its chat panel
+   Colours, radii and layers come from tokens.css.
    ──────────────────────────────────────────────── */
 
+/* The resting inset mirrors edgeMargin() in lib/botSnap.js, so a parked bot
+   lands exactly where an undragged one sits; the safe area only ever widens it. */
 .cbot {
   position: fixed;
-  right: clamp(12px, 2.6vw, 26px);
-  bottom: clamp(10px, 2vw, 20px);
-  z-index: 160;
+  right: max(clamp(12px, 2.6vw, 26px), env(safe-area-inset-right));
+  bottom: max(clamp(10px, 2vw, 20px), env(safe-area-inset-bottom));
+  z-index: var(--z-bot);
   display: flex;
   flex-direction: column;
   align-items: flex-end;
   gap: 8px;
-  transition: opacity 0.25s ease, transform 0.25s ease, visibility 0.25s ease;
+  transition:
+    opacity 0.25s ease,
+    transform 0.25s ease,
+    visibility 0.25s ease;
 }
 
 /* Only while gliding to a side after a drag: transitioning left/top all the
    time would make the bot lag the finger during the drag itself. */
 .cbot--snapping {
-  transition: opacity 0.25s ease, transform 0.25s ease, visibility 0.25s ease,
-    left 0.28s cubic-bezier(0.22, 1, 0.36, 1), right 0.28s cubic-bezier(0.22, 1, 0.36, 1),
-    top 0.28s cubic-bezier(0.22, 1, 0.36, 1), bottom 0.28s cubic-bezier(0.22, 1, 0.36, 1);
+  transition:
+    opacity 0.25s ease,
+    transform 0.25s ease,
+    visibility 0.25s ease,
+    left 0.28s var(--ease-out),
+    right 0.28s var(--ease-out),
+    top 0.28s var(--ease-out),
+    bottom 0.28s var(--ease-out);
 }
 
-/* Parked on the left the children must hug that edge — with the default
+/* Parked on the left the children must hug that edge: with the default
    flex-end, opening the panel widens the box and shoves the bot sideways. */
 .cbot--left {
   align-items: flex-start;
 }
 
-/* Hidden while the showcase caption card overlaps it (mobile only; panel stays visible if open) */
+/* Steps aside while the showcase plays (the panel stays visible if open). */
 .cbot--hidden {
   opacity: 0;
   transform: translateY(12px) scale(0.94);
@@ -36,42 +47,54 @@
   pointer-events: none;
 }
 
-/* Launcher — the bot itself is the button */
+/* Launcher: the bot itself is the button */
 
 .cbot-fab {
   position: relative;
   /* Only the drag handle suppresses panning. On the wrapper it would also cover
      the open panel, whose message list scrolls, and kill that scroll on touch. */
   touch-action: none;
-  width: 104px;
-  height: 116px;
+  width: 84px;
+  height: 94px;
   padding: 0;
   border: none;
   background: transparent;
   cursor: pointer;
-  transition: transform 0.25s ease;
+  transition: translate var(--dur-quick) var(--ease-out);
 }
 
+/* A soft contact shadow grounds the bot on the page. */
 .cbot-fab::before {
   content: '';
   position: absolute;
   left: 50%;
   bottom: 4px;
-  width: 78px;
-  height: 26px;
-  transform: translateX(-50%);
+  width: 64px;
+  height: 18px;
   border-radius: 50%;
-  background: radial-gradient(ellipse at center, rgba(78, 226, 214, 0.28) 0%, transparent 70%);
-}
-
-.cbot-fab:hover {
-  transform: translateY(-3px);
+  background: radial-gradient(ellipse at center, rgb(var(--navy-rgb) / 0.2) 0%, transparent 70%);
+  translate: -50% 0;
 }
 
 .cbot-fab:focus-visible {
-  outline: 2px solid var(--teal);
+  outline: 2px solid var(--accent);
   outline-offset: 4px;
-  border-radius: 20px;
+  border-radius: var(--r-card);
+}
+
+/* Shown until the 3D avatar has loaded (it mounts once the page is idle). */
+.cbot-fab-placeholder {
+  position: absolute;
+  left: 50%;
+  bottom: 14px;
+  display: grid;
+  place-items: center;
+  width: 56px;
+  height: 56px;
+  border-radius: var(--r-pill);
+  background: var(--surface);
+  box-shadow: var(--shadow-sm);
+  translate: -50% 0;
 }
 
 .cbot-canvas {
@@ -82,18 +105,23 @@
 /* Panel */
 
 .cbot-panel {
-  width: min(340px, calc(100vw - 28px));
-  height: min(480px, calc(100dvh - 170px));
   display: flex;
   flex-direction: column;
-  background: rgba(15, 20, 33, 0.94);
-  backdrop-filter: blur(16px);
-  -webkit-backdrop-filter: blur(16px);
-  border: 1px solid var(--line);
-  border-radius: 20px;
+  width: min(340px, calc(100vw - 24px));
+  height: min(480px, calc(100dvh - 150px));
   overflow: hidden;
-  box-shadow: 0 26px 70px rgba(0, 0, 0, 0.55);
-  animation: panelIn 0.3s cubic-bezier(0.2, 0.9, 0.3, 1) both;
+  border: 1px solid var(--line);
+  border-radius: var(--r-card);
+  background: var(--glass-bg-strong);
+  box-shadow: var(--shadow-lg);
+  -webkit-backdrop-filter: blur(20px) saturate(180%);
+  backdrop-filter: blur(20px) saturate(180%);
+  transform-origin: bottom right;
+  animation: panelIn 0.3s var(--ease-out) both;
+}
+
+.cbot--left .cbot-panel {
+  transform-origin: bottom left;
 }
 
 @keyframes panelIn {
@@ -101,115 +129,103 @@
     opacity: 0;
     transform: translateY(14px) scale(0.97);
   }
-  to {
-    opacity: 1;
-    transform: translateY(0) scale(1);
-  }
 }
 
 .cbot-head {
   display: flex;
   align-items: center;
   justify-content: space-between;
-  padding: 12px 14px;
+  padding: 12px 12px 12px 16px;
   border-bottom: 1px solid var(--line);
-  background: rgba(22, 27, 40, 0.7);
 }
 
 .cbot-head-text strong {
   display: block;
   font-family: var(--font-display);
-  font-size: 0.98rem;
+  font-size: 1rem;
   font-weight: 700;
-  color: var(--ink);
 }
 
 .cbot-head-text span {
   display: block;
-  font-size: 0.68rem;
+  font-size: 0.8125rem;
   color: var(--muted);
 }
 
 .cbot-close {
-  width: 30px;
-  height: 30px;
   display: grid;
   place-items: center;
-  border: 1px solid var(--line);
-  border-radius: 10px;
-  background: var(--card);
+  width: 44px;
+  height: 44px;
+  border: 0;
+  border-radius: var(--r-pill);
+  background: transparent;
   color: var(--muted);
   cursor: pointer;
-  transition: color 0.2s ease, border-color 0.2s ease;
+  transition:
+    color var(--dur-quick) ease,
+    background-color var(--dur-quick) ease;
 }
 
-.cbot-close:hover {
-  color: var(--ink);
-  border-color: var(--muted);
+.cbot-close:active {
+  background: rgb(var(--navy-rgb) / 0.06);
 }
 
 /* Messages */
 
 .cbot-msgs {
-  flex: 1;
-  min-height: 0;
-  overflow-y: auto;
-  padding: 14px;
   display: flex;
+  flex: 1;
   flex-direction: column;
   gap: 9px;
-  scrollbar-width: thin;
+  min-height: 0;
+  padding: 14px;
+  overflow-y: auto;
   scrollbar-color: var(--line) transparent;
+  scrollbar-width: thin;
 }
 
 .cbot-msg {
-  max-width: 84%;
-  padding: 9px 12px;
-  border-radius: 14px;
-  font-size: 0.82rem;
+  max-width: 86%;
+  padding: 10px 13px;
+  border-radius: 16px;
+  font-size: 1rem;
   line-height: 1.5;
 }
 
 .cbot-msg--bot {
   align-self: flex-start;
-  background: var(--card);
   border: 1px solid var(--line);
   border-top-left-radius: 4px;
-  color: var(--ink);
+  background: var(--page);
 }
 
 .cbot-msg--user {
   align-self: flex-end;
-  background: var(--teal);
-  color: #052b26;
-  font-weight: 500;
   border-bottom-right-radius: 4px;
+  background: var(--accent-fill);
+  font-weight: 500;
 }
 
 .cbot-mail {
   display: inline-flex;
   align-items: center;
   gap: 6px;
+  min-height: 40px;
   margin-top: 9px;
-  padding: 7px 12px;
-  border-radius: 999px;
-  background: rgba(78, 226, 214, 0.12);
-  border: 1px solid rgba(78, 226, 214, 0.42);
-  color: var(--teal);
-  font-size: 0.76rem;
+  padding: 0 14px;
+  border-radius: var(--r-pill);
+  background: var(--accent-soft);
+  color: var(--accent);
+  font-size: 0.875rem;
   font-weight: 600;
-  transition: background 0.2s ease;
-}
-
-.cbot-mail:hover {
-  background: rgba(78, 226, 214, 0.22);
 }
 
 .cbot-typing {
   display: inline-flex;
-  gap: 4px;
   align-items: center;
-  padding: 12px 14px;
+  gap: 4px;
+  padding: 13px 14px;
 }
 
 .cbot-typing i {
@@ -251,24 +267,26 @@
 }
 
 .cbot-chips button {
-  padding: 5px 11px;
-  border-radius: 999px;
+  min-height: 44px;
+  padding: 0 12px;
   border: 1px solid var(--line);
-  background: transparent;
-  color: var(--muted);
-  font-size: 0.72rem;
+  border-radius: var(--r-pill);
+  background: var(--surface);
+  color: var(--ink);
+  font-size: 0.8125rem;
   font-weight: 500;
   cursor: pointer;
-  transition: color 0.2s ease, border-color 0.2s ease, background 0.2s ease;
+  transition:
+    color var(--dur-quick) ease,
+    border-color var(--dur-quick) ease,
+    background-color var(--dur-quick) ease;
 }
 
-.cbot-chips button:hover {
-  color: var(--teal);
-  border-color: rgba(78, 226, 214, 0.5);
-  background: rgba(78, 226, 214, 0.08);
+.cbot-chips button:active {
+  background: var(--accent-soft);
 }
 
-/* Input */
+/* Input: 16px, so iOS never zooms the page when it takes focus. */
 
 .cbot-form {
   display: flex;
@@ -280,13 +298,14 @@
 .cbot-form input {
   flex: 1;
   min-width: 0;
-  background: var(--card);
+  min-height: 44px;
+  padding: 0 16px;
   border: 1px solid var(--line);
-  border-radius: 999px;
-  padding: 9px 14px;
+  border-radius: var(--r-pill);
+  background: var(--surface);
   color: var(--ink);
   font-family: var(--font-body);
-  font-size: 0.82rem;
+  font-size: 1rem;
 }
 
 .cbot-form input::placeholder {
@@ -294,27 +313,29 @@
 }
 
 .cbot-form input:focus-visible {
-  outline: none;
-  border-color: rgba(78, 226, 214, 0.6);
+  outline: 2px solid var(--accent);
+  outline-offset: 0;
+  border-color: transparent;
 }
 
 .cbot-form button {
-  width: 38px;
-  height: 38px;
-  flex-shrink: 0;
   display: grid;
+  flex-shrink: 0;
   place-items: center;
+  width: 44px;
+  height: 44px;
   border: none;
   border-radius: 50%;
-  background: var(--teal);
-  color: #052b26;
+  background: var(--accent-fill);
+  color: var(--ink);
   cursor: pointer;
-  transition: background 0.2s ease, transform 0.2s ease;
+  transition:
+    transform var(--dur-press) ease-out,
+    background-color var(--dur-quick) ease;
 }
 
-.cbot-form button:hover:not(:disabled) {
-  background: #63f0e5;
-  transform: translateY(-1px);
+.cbot-form button:active:not(:disabled) {
+  transform: scale(0.94);
 }
 
 .cbot-form button:disabled {
@@ -322,14 +343,34 @@
   cursor: default;
 }
 
-@media (max-width: 640px) {
+@media (min-width: 768px) {
   .cbot-fab {
-    width: 84px;
-    height: 94px;
+    width: 104px;
+    height: 116px;
   }
 
-  .cbot-panel {
-    height: min(440px, calc(100dvh - 140px));
+  .cbot-msg {
+    font-size: 0.9375rem;
+  }
+}
+
+@media (hover: hover) and (pointer: fine) {
+  .cbot-fab:hover {
+    translate: 0 -3px;
+  }
+
+  .cbot-close:hover {
+    color: var(--ink);
+    background: rgb(var(--navy-rgb) / 0.05);
+  }
+
+  .cbot-chips button:hover {
+    border-color: var(--accent);
+    color: var(--accent);
+  }
+
+  .cbot-form button:hover:not(:disabled) {
+    background: var(--accent-fill-hover);
   }
 }
 
@@ -346,5 +387,13 @@
   .cbot-typing i {
     animation: none;
     opacity: 0.7;
+  }
+}
+
+@media (prefers-reduced-transparency: reduce) {
+  .cbot-panel {
+    background: var(--surface);
+    -webkit-backdrop-filter: none;
+    backdrop-filter: none;
   }
 }

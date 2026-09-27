@@ -1,24 +1,62 @@
 import { useEffect, useRef, useState } from 'react'
 import cx from 'classnames'
+import { m, useMotionValueEvent, useScroll } from 'motion/react'
 import { Menu, X } from 'lucide-react'
 import Logo from './Logo.jsx'
+import { SPRING } from '../lib/motion.js'
 
-export default function Nav() {
-  const [scrolled, setScrolled] = useState(false)
+// Inline links (≥768px). The home page links to its own sections; content
+// pages link to each other.
+const INLINE = {
+  home: [
+    ['#experience', 'Experience'],
+    ['#features', 'Features'],
+    ['#download', 'Download'],
+  ],
+  page: [
+    ['/how-it-works', 'How it works'],
+    ['/faq', 'FAQ'],
+    ['/about', 'About'],
+  ],
+}
+
+const menuLinks = (home) => [
+  [home ? '#experience' : '/#experience', 'Experience'],
+  [home ? '#features' : '/#features', 'Features'],
+  [home ? '#download' : '/#download', 'Download'],
+  ['/how-it-works', 'How it works'],
+  ['/faq', 'FAQ'],
+  ['/about', 'About'],
+]
+
+// The card unfolds out of the button that raised it and folds back into it.
+const MENU_VARIANTS = {
+  open: { opacity: 1, scale: 1, y: 0 },
+  closed: { opacity: 0, scale: 0.92, y: -8 },
+}
+
+export default function Nav({ variant = 'home' }) {
+  const home = variant === 'home'
+  const [scrolled, setScrolled] = useState(() => window.scrollY > 24)
   const [menuOpen, setMenuOpen] = useState(false)
+  const headerRef = useRef(null)
   const menuBtnRef = useRef(null)
   const menuPanelRef = useRef(null)
+  // False when the menu closed because focus already moved elsewhere: then
+  // pulling it back to the button would undo the visitor's own Tab.
+  const restoreFocusRef = useRef(true)
+  const { scrollY } = useScroll()
 
-  useEffect(() => {
-    const onScroll = () => setScrolled(window.scrollY > 32)
-    onScroll()
-    window.addEventListener('scroll', onScroll, { passive: true })
-    return () => window.removeEventListener('scroll', onScroll)
-  }, [])
+  // The capsule firms up once content passes beneath it. Only crossing the
+  // threshold re-renders; scrolling within either side of it does not.
+  useMotionValueEvent(scrollY, 'change', (y) => {
+    const next = y > 24
+    setScrolled((prev) => (prev === next ? prev : next))
+  })
 
-  // Above the breakpoint the inline nav-links reappear — the popover has nothing left to do
+  // Above the breakpoint the inline links reappear — the menu has nothing left to do
   useEffect(() => {
-    const mq = window.matchMedia('(min-width: 641px)')
+    const mq = window.matchMedia('(min-width: 768px)')
     const closeIfWide = () => {
       if (mq.matches) setMenuOpen(false)
     }
@@ -27,7 +65,7 @@ export default function Nav() {
     return () => mq.removeEventListener('change', closeIfWide)
   }, [])
 
-  // Only listen for dismiss gestures while the popover is actually open
+  // Only listen for dismiss gestures while the menu is actually open
   useEffect(() => {
     if (!menuOpen) return
     const onKeyDown = (e) => {
@@ -37,85 +75,96 @@ export default function Nav() {
       if (menuPanelRef.current?.contains(e.target) || menuBtnRef.current?.contains(e.target)) return
       setMenuOpen(false)
     }
+    // Tabbing past the last link leaves the menu, so the menu goes too rather
+    // than staying open over a page the keyboard is now working in.
+    const header = headerRef.current
+    const onFocusOut = (e) => {
+      // No relatedTarget: focus left the window, or a tap landed on nothing
+      // focusable (outside pointer-down already handles that case).
+      if (!e.relatedTarget || header?.contains(e.relatedTarget)) return
+      restoreFocusRef.current = false
+      setMenuOpen(false)
+    }
     document.addEventListener('keydown', onKeyDown)
     document.addEventListener('pointerdown', onPointerDown)
+    header?.addEventListener('focusout', onFocusOut)
     return () => {
       document.removeEventListener('keydown', onKeyDown)
       document.removeEventListener('pointerdown', onPointerDown)
+      header?.removeEventListener('focusout', onFocusOut)
     }
   }, [menuOpen])
 
-  // Move focus into the panel on open, and back to the trigger on every close path
+  // Move focus into the menu on open, and back to the trigger on every close
+  // path. The closed menu is `inert`, so it is focusable the moment React
+  // commits the open state.
   useEffect(() => {
-    // focus() is a no-op while the panel is still visibility:hidden, and a rAF
-    // callback runs before the style recalc that applies the open class — so
-    // the focus has to wait for the frame after that
-    let raf = 0
     if (menuOpen) {
-      raf = requestAnimationFrame(() => {
-        raf = requestAnimationFrame(() => menuPanelRef.current?.querySelector('a')?.focus())
-      })
+      restoreFocusRef.current = true
+      menuPanelRef.current?.querySelector('a')?.focus()
     }
     const btn = menuBtnRef.current
     return () => {
-      if (raf) cancelAnimationFrame(raf)
       // offsetParent is null once the breakpoint hides the button: focusing it
       // then drops focus to the body instead of restoring it
-      if (menuOpen && btn?.offsetParent) btn.focus()
+      if (menuOpen && restoreFocusRef.current && btn?.offsetParent) btn.focus()
     }
   }, [menuOpen])
 
   const closeMenu = () => setMenuOpen(false)
 
   return (
-    <header className={cx('nav', { 'nav--scrolled': scrolled })}>
-      <a className="nav-logo" href="#top" aria-label="GoYo — back to top">
-        <Logo />
-      </a>
-      <nav className="nav-links" aria-label="Site">
-        <a href="#experience">Experience</a>
-        <a href="#features">Features</a>
-        <a href="#download">Download</a>
-      </nav>
-      <button
-        type="button"
-        className="nav-menu-btn"
-        aria-expanded={menuOpen}
-        aria-controls="nav-menu"
-        aria-label={menuOpen ? 'Close menu' : 'Open menu'}
-        ref={menuBtnRef}
-        onClick={() => setMenuOpen((open) => !open)}
-      >
-        {menuOpen ? <X aria-hidden="true" /> : <Menu aria-hidden="true" />}
-      </button>
-      <nav
+    <header ref={headerRef} className={cx('nav', { 'nav--scrolled': scrolled, 'nav--open': menuOpen })}>
+      <m.div
+        className="nav-backdrop"
+        aria-hidden="true"
+        initial={false}
+        animate={{ opacity: menuOpen ? 1 : 0 }}
+        transition={{ duration: 0.2 }}
+      />
+      <div className="nav-bar">
+        <a className="nav-logo" href={home ? '#top' : '/'} aria-label={home ? 'GoYo, back to top' : 'GoYo home'}>
+          <Logo size={24} />
+        </a>
+        <nav className="nav-links" aria-label="Site">
+          {INLINE[variant].map(([href, label]) => (
+            <a key={href} href={href}>
+              {label}
+            </a>
+          ))}
+        </nav>
+        <a className="btn btn--primary nav-cta" href={home ? '#download' : '/#download'}>
+          Get the app
+        </a>
+        <button
+          type="button"
+          className="nav-menu-btn"
+          aria-expanded={menuOpen}
+          aria-controls="nav-menu"
+          aria-label={menuOpen ? 'Close menu' : 'Open menu'}
+          ref={menuBtnRef}
+          onClick={() => setMenuOpen((open) => !open)}
+        >
+          {menuOpen ? <X aria-hidden="true" /> : <Menu aria-hidden="true" />}
+        </button>
+      </div>
+      <m.nav
         id="nav-menu"
-        className={cx('nav-menu', { open: menuOpen })}
+        className="nav-menu"
         aria-label="Menu"
         ref={menuPanelRef}
+        inert={!menuOpen}
+        initial={false}
+        animate={menuOpen ? 'open' : 'closed'}
+        variants={MENU_VARIANTS}
+        transition={SPRING}
       >
-        <a href="#experience" onClick={closeMenu}>
-          Experience
-        </a>
-        <a href="#features" onClick={closeMenu}>
-          Features
-        </a>
-        <a href="#download" onClick={closeMenu}>
-          Download
-        </a>
-        <a href="/how-it-works" onClick={closeMenu}>
-          How it works
-        </a>
-        <a href="/faq" onClick={closeMenu}>
-          FAQ
-        </a>
-        <a href="/about" onClick={closeMenu}>
-          About
-        </a>
-      </nav>
-      <a className="nav-cta" href="#download">
-        Get the app
-      </a>
+        {menuLinks(home).map(([href, label]) => (
+          <a key={href} href={href} onClick={closeMenu}>
+            {label}
+          </a>
+        ))}
+      </m.nav>
     </header>
   )
 }

@@ -25,10 +25,11 @@ export default defineConfig([
     rules: {
       // Uppercase-prefixed vars AND destructured args are components referenced
       // only in JSX (e.g. `{ Icon }` → `<Icon />`); the base no-unused-vars rule
-      // doesn't see JSX element usage, so ignore that naming convention.
+      // doesn't see JSX element usage, so ignore that naming convention. `m` is
+      // Motion's lean component namespace, used only as `<m.div>`.
       'no-unused-vars': [
         'error',
-        { varsIgnorePattern: '^[A-Z_]', argsIgnorePattern: '^[A-Z_]' },
+        { varsIgnorePattern: '^([A-Z_]|m$)', argsIgnorePattern: '^[A-Z_]' },
       ],
     },
   },

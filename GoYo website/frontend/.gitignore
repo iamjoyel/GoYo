@@ -22,3 +22,6 @@ dist-ssr
 *.njsproj
 *.sln
 *.sw?
+
+# Source images for scripts/optimize-images.mjs (credits in PHOTO_CREDITS.md)
+assets-src/

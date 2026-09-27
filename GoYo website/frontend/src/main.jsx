@@ -1,12 +1,10 @@
-import { StrictMode } from 'react'
 import { createRoot } from 'react-dom/client'
-import './styles/index.css'
-import './styles/phone.css'
+import Root from './components/Root.jsx'
 import './styles/chatbot.css'
 import App from './App.jsx'
 
 createRoot(document.getElementById('root')).render(
-  <StrictMode>
+  <Root>
     <App />
-  </StrictMode>,
+  </Root>,
 )

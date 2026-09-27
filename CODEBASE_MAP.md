@@ -24,7 +24,7 @@ artifact — this file is the *find-the-code* map.
 | Backend API | `backend/` | Python 3.13, FastAPI, SQLAlchemy 2, uvicorn | **8000** | `backend/main.py` (**9,934 lines**) + `backend/itinerary/` + `backend/knowledge/` |
 | Mobile app | `flutter_app/` | Flutter/Dart, 72 files in `lib/` | — (device) | `flutter_app/lib/main.dart` |
 | Admin dashboard | `admin_dashboard/` | React 19 + TypeScript + Vite, axios, lucide-react | **5173** | `admin_dashboard/src/main.tsx` |
-| Marketing website | `GoYo website/frontend/` | React 19 + Vite 8 (MPA) + Three.js (@react-three/fiber, drei) | **5174** | `GoYo website/frontend/src/main.jsx` + 6 more HTML entries |
+| Marketing website | `GoYo website/frontend/` | React 19 + Vite 8 (MPA) + Motion (`motion/react`); Three.js only in the lazy bot avatar | **5174** | `GoYo website/frontend/src/main.jsx` + 6 more HTML entries |
 
 App ID `com.goyonders.goyo` on Android (applicationId + namespace), iOS/macOS
 (PRODUCT_BUNDLE_IDENTIFIER) and Linux. The Dart package is still named
@@ -377,11 +377,28 @@ on push to `main`). Seven HTML entries listed in `vite.config.js`
 safety form and must stay reachable without the app). Each entry mounts
 `src/entries/*.jsx` → `src/pages/*Page.jsx`, wrapped in `pages/PageLayout.jsx`.
 
-The home page is `App.jsx`: Nav → Hero → Showcase → Features → Download →
-Footer → ChatBot. 3D via `components/three/` (R3F globe, phone rig) and
-`components/phone/*`. Bot "Yondr": `components/bot/` with rule-based
-`lib/botBrain.js`. Legal copy lives in `lib/legalContent.js` as structured
-blocks, kept in wording-sync with the app's `legal_pages.dart`.
+"Daylight journal" design (2026-09-27, `.claude/workflow/website-journal/`):
+light only, **CSS written phone-first**. Every colour, radius, font, layer and
+duration is a token in `styles/tokens.css`. Every entry renders inside
+`components/Root.jsx`, which provides the self-hosted fonts and
+`LazyMotion strict` + `MotionConfig reducedMotion="user"`. Use `m.*`, never
+`motion.*`; eslint's `varsIgnorePattern` allows `m`.
+
+The home page is `App.jsx`: Nav → Hero → Showcase → Features (the Details
+rail/bento) → Download (boarding pass) → Footer → ChatBot.
+- `components/StoryScroll.jsx` powers the Showcase and How it works: stacked
+  chapters on phones, a pinned phone ≥1024.
+- `Photo.jsx` / `DeviceFrame.jsx` (`Screen`) serve AVIF/WebP from
+  `public/photos` and `public/screens`. Both sets are built by
+  `scripts/optimize-images.mjs` from the gitignored `assets-src/`, with credits
+  in `PHOTO_CREDITS.md`. Screen widths per capture live in `lib/screens.json`
+  (never enlarged).
+- `lib/faq.js` holds the FAQ, and `faq.test.js` pins `faq.html`'s JSON-LD to it.
+
+Bot "Yondr": `components/bot/` with rule-based `lib/botBrain.js`. Its Three.js
+avatar loads after the first interaction plus idle. Legal copy lives in
+`lib/legalContent.js` as structured blocks, kept in wording-sync with the app's
+`legal_pages.dart`.
 `components/StoreBadges.jsx` — **store links are placeholders** behind a
 `LAUNCHED` flag. Tests: vitest, configured in its **own `vitest.config.js`**.
 Docs: `GoYo website/project_documentation.md`.

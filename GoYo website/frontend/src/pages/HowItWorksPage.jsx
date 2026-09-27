@@ -1,60 +1,62 @@
 import PageLayout from './PageLayout.jsx'
+import PageHeader from '../components/PageHeader.jsx'
+import Reveal from '../components/Reveal.jsx'
+import StoryScroll from '../components/StoryScroll.jsx'
 
 const STEPS = [
   {
-    n: '01',
+    id: 'explore',
     title: 'Explore the map',
     body: 'Browse curated spots on a live map. Filter by category and minimum rating to surface the places actually worth the detour, and save the ones you like for later.',
+    screen: 'explore',
+    alt: 'The GoYo Explore map of Scotland, with category filters and top places to visit',
   },
   {
-    n: '02',
+    id: 'build',
     title: 'Build your itinerary',
-    body: 'Answer a few quick questions and GoYo drafts a day-by-day plan — the best-rated spots, real driving routes, and travel times between every stop. Reorder, add, or swap anything until it fits.',
+    body: 'Answer a few quick questions and GoYo drafts a day-by-day plan: the best-rated spots, real driving routes, and travel times between every stop. Reorder, add, or swap anything until it fits.',
+    screen: 'itinerary',
+    alt: 'A GoYo itinerary for Edinburgh, with walking times between Scott Monument, the Royal Mile and the National Museum',
   },
   {
-    n: '03',
+    id: 'check-in',
     title: 'Travel and check in',
-    body: 'On the road, follow the route and check in when you actually arrive. Real visits earn XP, levels, and GoYo Coins — no armchair points. Hand off to your maps app for turn-by-turn navigation.',
+    body: 'On the road, follow the route and check in when you actually arrive. Real visits earn XP, levels, and GoYo Coins. No armchair points. Hand off to your maps app for turn-by-turn navigation.',
+    screen: 'checkin',
+    alt: 'A GoYo spot card for Salisbury Crags, with +15 XP for checking in when you get there',
   },
   {
-    n: '04',
+    id: 'connect',
     title: 'Connect with travellers',
-    body: 'Meet people heading the same way. Match, break the ice with an intro, and keep chatting live in-app — with reporting and photo checks built in to keep it safe.',
+    body: 'Meet people heading the same way. Match, break the ice with an intro, and keep chatting live in-app, with reporting and photo checks built in to keep it safe.',
+    screen: 'connect',
+    alt: 'A traveller card in GoYo Connect, with interests, languages and distance',
   },
 ]
 
 export default function HowItWorksPage() {
   return (
     <PageLayout>
-      <article className="prose">
-        <p className="eyebrow mono">How it works</p>
-        <h1>Plan a real trip in about a minute</h1>
-        <p className="prose-lead">
-          GoYo turns a rough idea into a day-by-day plan you can actually
-          follow — then rewards you for getting out there. Here’s the whole
-          flow, start to finish.
-        </p>
+      <PageHeader
+        title="Plan a real trip in about a minute"
+        lead="GoYo turns a rough idea into a day-by-day plan you can actually follow, then rewards you for getting out there. Here’s the whole flow, start to finish."
+        photo="howto"
+        photoAlt="A car on a curving road through the Scottish Highlands under a blue sky"
+      />
 
-        {STEPS.map(({ n, title, body }) => (
-          <section className="step-item" key={n}>
-            <span className="step-num mono">{n}</span>
-            <div>
-              <h2>{title}</h2>
-              <p>{body}</p>
-            </div>
-          </section>
-        ))}
+      <StoryScroll id="steps" chapters={STEPS} />
 
-        <div className="prose-cta">
-          <p>GoYo is free on iOS and Android — coming soon.</p>
-          <a className="btn-primary" href="/#download">
+      <div className="wrap">
+        <Reveal className="cta-row">
+          <p>GoYo is free on iOS and Android. Coming soon.</p>
+          <a className="btn btn--primary" href="/#download">
             Get the app
           </a>
-          <a className="btn-ghost" href="/faq">
+          <a className="btn btn--ghost" href="/faq">
             Read the FAQ
           </a>
-        </div>
-      </article>
+        </Reveal>
+      </div>
     </PageLayout>
   )
 }

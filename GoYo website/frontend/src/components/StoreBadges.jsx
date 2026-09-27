@@ -66,7 +66,7 @@ function Badge({ href, label, name, glyph }) {
     <div
       className="store-badge store-badge--soon"
       role="img"
-      aria-label={`${name} — coming soon`}
+      aria-label={`${name}, coming soon`}
     >
       {content}
     </div>
