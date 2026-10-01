@@ -10,6 +10,7 @@ import 'package:shared_preferences/shared_preferences.dart';
 import '../api_config.dart';
 import 'app_routing.dart';
 import 'auth_service.dart';
+import 'push_registration_memo.dart';
 import 'secure_http.dart' as http;
 
 /// Phone notifications through Firebase Cloud Messaging, for the times the
@@ -107,8 +108,10 @@ class PushService {
   /// Registers this phone for the signed-in account's pushes.
   ///
   /// Called on every cold start while signed in and after every sign-in, so
-  /// it is idempotent: a second call joins the first. Registering again on
-  /// each launch is also how a failed attempt gets retried.
+  /// it is idempotent: a second call joins the first. A launch less than a
+  /// day after this token was registered for this session and account posts
+  /// nothing ([PushRegistrationMemo]). Only a 200 is remembered, so a failed
+  /// attempt is retried on the next launch.
   Future<void> onSignedIn() {
     final running = _signedIn;
     if (running != null) return running;
@@ -139,6 +142,17 @@ class PushService {
       // receive pushes.
       final token = await messaging.getToken();
       if (epoch != _epoch) return;
+      // Checked only now, with the refresh listener above already wired: a
+      // token Google rotates later is posted by it whatever this decides.
+      // Skipping leaves _registered null, which signOut() already handles.
+      if (token != null &&
+          await PushRegistrationMemo.isFresh(
+            token: token,
+            auth: (await AuthService.authHeaders())['Authorization'] ?? '',
+            email: await _email(),
+          )) {
+        return;
+      }
       await _register(token);
     } catch (e) {
       debugPrint('Push token unavailable: $e');
@@ -174,14 +188,17 @@ class PushService {
 
   /// Tells the server where to send this account's pushes.
   ///
-  /// Failures are silent: nothing on screen is waiting for it, and the next
-  /// launch registers again. Without a session there is nobody to register
-  /// for, so no request is made.
+  /// Failures are silent: nothing on screen is waiting for it, and only a 200
+  /// is remembered, so the next launch registers again. Without a session
+  /// there is nobody to register for, so no request is made.
   Future<void> _register(String? token) async {
     if (token == null || token.isEmpty) return;
     try {
       final auth = await AuthService.authHeaders();
       if (auth.isEmpty) return;
+      // Read with the session, before the post, so the memo names the
+      // account this registration was actually made for.
+      final email = await _email();
       final res = await http.post(
         Uri.parse('${ApiConfig.baseUrl}/api/app/push/register'),
         headers: {'Content-Type': 'application/json', ...auth},
@@ -194,9 +211,19 @@ class PushService {
       );
       if (res.statusCode == 200) {
         _registered = (token: token, auth: auth);
+        await PushRegistrationMemo.record(
+          token: token,
+          auth: auth['Authorization'] ?? '',
+          email: email,
+        );
       }
     } catch (_) {}
   }
+
+  /// The signed-in account, '' when there is none. Part of the memo, so
+  /// another account on this phone registers at once.
+  static Future<String> _email() async =>
+      (await SharedPreferences.getInstance()).getString('user_email') ?? '';
 
   /// The token this phone last registered, with the session it was
   /// registered under -- kept so [signOut] can take the row off the server.
@@ -246,10 +273,11 @@ class PushService {
     _tokenRefresh = null;
     final registered = _registered;
     _registered = null;
-    // No registration this launch (it failed offline, say) does not mean no
-    // row: an earlier launch may have made one. The session is read now,
-    // before sign-out's prefs.clear() -- SharedPreferences is already cached,
-    // so this resolves ahead of it -- and the token once Firebase is up.
+    // No registration this launch (it failed offline, or one from the last
+    // day still stands) does not mean no row: an earlier launch may have
+    // made one. The session is read now, before sign-out's prefs.clear() --
+    // SharedPreferences is already cached, so this resolves ahead of it --
+    // and the token once Firebase is up.
     final session = registered == null ? AuthService.authHeaders() : null;
     // Chained behind any deletion still running: out, in, out, in inside one
     // round trip must not let the first delete land after the second sign-in

@@ -325,8 +325,9 @@ class _MainScreenState extends State<MainScreen> {
     // recording in flight or freshly stamped, so it is not logged twice.
     if (_isAuthenticated) {
       SettingsService.instance.recordAppOpen();
-      // Every launch as well as every sign-in: registering again is how a
-      // failed attempt is retried. Asks for the permission the first time.
+      // Every launch as well as every sign-in, but it posts only once a day
+      // unless the token, session or account changed; a failed attempt is
+      // retried next launch. Asks for the permission the first time.
       unawaited(PushService.instance.onSignedIn());
     }
   }
