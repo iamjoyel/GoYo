@@ -64,10 +64,15 @@ void main() {
   Future<String?> rawStored() async =>
       (await SharedPreferences.getInstance()).getString('profile_cache_v1');
 
+  /// Writes are only ever for the account signed in now, so a test that
+  /// expects something on disk signs that account in first.
+  void signIn(String email) =>
+      SharedPreferences.setMockInitialValues({'user_email': email});
+
   setUpAll(() => original = cache.client);
 
   setUp(() {
-    SharedPreferences.setMockInitialValues({});
+    signIn('ada@example.com');
     cache.client = MockClient((req) async => healthy(req));
   });
 
@@ -85,6 +90,8 @@ void main() {
     test('another account never sees these numbers', () async {
       await cache.writeProgress('ada@example.com', progressPayload);
       await cache.writeSavedCount('ada@example.com', 4);
+      expect(await cache.read('ada@example.com'), isNotNull,
+          reason: 'precondition: without it the null below proves nothing');
 
       expect(await cache.read('bob@example.com'), isNull,
           reason: 'one account must never paint with another\'s level');
@@ -135,10 +142,22 @@ void main() {
     test('sign-out\'s prefs.clear() leaves nothing to read', () async {
       await cache.writeProgress('ada@example.com', progressPayload);
       await cache.writeSavedCount('ada@example.com', 2);
+      expect(await cache.read('ada@example.com'), isNotNull,
+          reason: 'precondition: without it the null below proves nothing');
 
       await (await SharedPreferences.getInstance()).clear();
 
       expect(await cache.read('ada@example.com'), isNull);
+    });
+
+    test('a write for an email that is not the signed-in one stores nothing',
+        () async {
+      // Ada is signed in (setUp).
+      await cache.writeProgress('bob@example.com', progressPayload);
+      await cache.writeSavedCount('bob@example.com', 4);
+
+      expect(await rawStored(), isNull);
+      expect(await cache.read('bob@example.com'), isNull);
     });
   });
 
@@ -262,6 +281,68 @@ void main() {
       expect((await cache.refresh('ada@example.com')).avatarPath, isNull);
     });
 
+    test('a refresh that lands after sign-out writes nothing back', () async {
+      final gate = Completer<void>();
+      cache.client = MockClient((req) async {
+        await gate.future;
+        return healthy(req);
+      });
+
+      final pending = cache.refresh('ada@example.com');
+      // _logOut wipes every pref while the three requests are still out.
+      await (await SharedPreferences.getInstance()).clear();
+      gate.complete();
+      final result = await pending;
+
+      expect(result.progress, isNotNull,
+          reason: 'the answer still reaches whoever asked');
+      expect(await rawStored(), isNull,
+          reason: 'the signed-out account must not be written back onto a '
+              'phone that was just wiped of it');
+    });
+
+    test('a disk write that throws does not cost the refresh its network '
+        'result', () async {
+      // A non-String under the key makes prefs' getString throw inside the
+      // write: a failing write with no seam added for it.
+      SharedPreferences.setMockInitialValues(
+          {'user_email': 'ada@example.com', 'profile_cache_v1': 42});
+      await expectLater(cache.writeProgress('ada@example.com', progressPayload),
+          throwsA(isA<TypeError>()),
+          reason: 'precondition: this setup must make a write throw, or the '
+              'test below proves nothing');
+
+      final result = await cache.refresh('ada@example.com');
+
+      // ProgressSync.apply needs these even when the disk copy cannot be kept.
+      expect(result.progress!['vault'], 'opaque-coin-vault');
+      expect(result.savedCount, 3);
+      expect(result.avatarPath, '/uploads/me.jpg');
+    });
+
+    testWidgets('a request that never answers is given up on after 10 s, and '
+        'only that part is lost', (tester) async {
+      cache.client = MockClient((req) {
+        if (req.url.path.endsWith('/progress')) {
+          return Completer<http.Response>().future; // never answers
+        }
+        return Future.value(healthy(req));
+      });
+
+      ProfileRefresh? result;
+      unawaited(cache.refresh('slow@example.com').then((r) => result = r));
+
+      await tester.pump(const Duration(seconds: 9));
+      expect(result, isNull, reason: 'still inside the deadline');
+
+      await tester.pump(const Duration(seconds: 2));
+      expect(result, isNotNull,
+          reason: 'one stalled endpoint must not hold the other two hostage');
+      expect(result!.progress, isNull);
+      expect(result!.savedCount, 3);
+      expect(result!.avatarPath, '/uploads/me.jpg');
+    });
+
     test('two overlapping refreshes share one set of three requests',
         () async {
       final gate = Completer<void>();
@@ -289,6 +370,7 @@ void main() {
   group('refreshSavedCount', () {
     test('fetches the encoded saved-places path and writes the count',
         () async {
+      signIn('a@b.com');
       await cache.writeProgress('a@b.com', progressPayload);
       final urls = <String>[];
       cache.client = MockClient((req) async {
@@ -311,6 +393,17 @@ void main() {
 
       expect(await cache.refreshSavedCount('ada@example.com'), isNull);
       expect((await cache.read('ada@example.com'))!.savedCount, 5);
+    });
+
+    test('a disk write that throws still returns the measured count',
+        () async {
+      SharedPreferences.setMockInitialValues(
+          {'user_email': 'ada@example.com', 'profile_cache_v1': 42});
+      await expectLater(cache.writeSavedCount('ada@example.com', 1),
+          throwsA(isA<TypeError>()),
+          reason: 'precondition: this setup must make a write throw');
+
+      expect(await cache.refreshSavedCount('ada@example.com'), 3);
     });
   });
 }

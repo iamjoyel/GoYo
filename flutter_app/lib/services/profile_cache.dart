@@ -54,6 +54,9 @@ class ProfileRefresh {
 /// One prefs key, scoped to the email that wrote it. There is no clear():
 /// sign-out already wipes every pref (`prefs.clear()` in main.dart's
 /// `_logOut`), and a read for any other account returns null regardless.
+/// That holds only if nothing writes after the wipe, and a refresh still in
+/// flight at sign-out answers afterwards — so a write is stored only for the
+/// account in prefs `user_email` now, and is dropped for anyone else.
 class ProfileCache {
   ProfileCache._();
   static final ProfileCache instance = ProfileCache._();
@@ -137,7 +140,7 @@ class ProfileCache {
     final saved =
         await _getJson(_url('users/${_encoded(email)}/saved-places'));
     if (saved is! List) return null;
-    await _write(email, savedCount: saved.length);
+    await _writeBestEffort(email, savedCount: saved.length);
     return saved.length;
   }
 
@@ -159,7 +162,7 @@ class ProfileCache {
 
     // A part that failed writes nothing: the last known value stays on disk.
     if (payload != null || savedCount != null) {
-      await _write(email, progress: payload, savedCount: savedCount);
+      await _writeBestEffort(email, progress: payload, savedCount: savedCount);
     }
     return ProfileRefresh(
         avatarPath: avatarPath, progress: payload, savedCount: savedCount);
@@ -201,14 +204,32 @@ class ProfileCache {
     }
   }
 
+  /// The disk copy is a convenience; the network answer is the point. A
+  /// write that throws must not fail the refresh it came from, or the caller
+  /// loses the payload `ProgressSync.apply` needs (completed ids, vault) over
+  /// a cache it could have done without.
+  Future<void> _writeBestEffort(String email,
+      {Map<String, dynamic>? progress, int? savedCount}) async {
+    try {
+      await _write(email, progress: progress, savedCount: savedCount);
+    } catch (e) {
+      if (kDebugMode) debugPrint('ProfileCache: write failed: $e');
+    }
+  }
+
   Future<void> _write(String email,
       {Map<String, dynamic>? progress, int? savedCount}) async {
-    if (_norm(email).isEmpty) return;
+    final key = _norm(email);
+    if (key.isEmpty) return;
     // Read, merge and set with no await between them. setString updates the
     // in-memory copy synchronously, so a refresh landing while a live update
     // writes through cannot read the same old entry and drop the other's
     // field. Another account's entry is dropped, not merged into.
     final prefs = await SharedPreferences.getInstance();
+    // Only for whoever is signed in now. A refresh that answers after
+    // _logOut's prefs.clear() would otherwise put the signed-out account's
+    // numbers back on a phone that was just wiped of them.
+    if (_norm(prefs.getString('user_email') ?? '') != key) return;
     final current = _stored(prefs, email) ?? const <String, dynamic>{};
     final kept = current['progress'];
     final mergedProgress = <String, dynamic>{
