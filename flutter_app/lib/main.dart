@@ -320,9 +320,11 @@ class _MainScreenState extends State<MainScreen> {
     // _onAuthChanged's reset to Home, so that reset cannot undo it.
     _onOpenTab();
     await _refreshProfilePhoto();
-    // Log this app-open in the device history (once per launch).
+    // Log this app-open in the device history, at most once every 12 hours.
+    // A sign-in records itself in login_page.dart; this then finds that
+    // recording in flight or freshly stamped, so it is not logged twice.
     if (_isAuthenticated) {
-      SettingsService.instance.recordLoginEvent();
+      SettingsService.instance.recordAppOpen();
       // Every launch as well as every sign-in: registering again is how a
       // failed attempt is retried. Asks for the permission the first time.
       unawaited(PushService.instance.onSignedIn());
