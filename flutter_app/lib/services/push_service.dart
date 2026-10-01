@@ -193,6 +193,7 @@ class PushService {
   /// there is nobody to register for, so no request is made.
   Future<void> _register(String? token) async {
     if (token == null || token.isEmpty) return;
+    final epoch = _epoch;
     try {
       final auth = await AuthService.authHeaders();
       if (auth.isEmpty) return;
@@ -209,6 +210,11 @@ class PushService {
         }),
         timeout: const Duration(seconds: 20),
       );
+      // Signed out while the post was out: a 200 now belongs to an account
+      // that has gone. Kept, it would leave a stale _registered for the next
+      // sign-out to unregister instead of the real row, and write the memo
+      // into the prefs sign-out has just wiped.
+      if (epoch != _epoch) return;
       if (res.statusCode == 200) {
         _registered = (token: token, auth: auth);
         await PushRegistrationMemo.record(

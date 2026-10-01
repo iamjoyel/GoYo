@@ -169,5 +169,33 @@ void main() {
           reason: 'Only a 200 may be remembered, or a failed attempt would '
               'not be retried for a day.');
     });
+
+    // A source guard rather than a behavioural test: _register is private,
+    // posts through secure_http's top-level http.post (no client seam), and
+    // is reached only through Firebase (_signIn after init(), or the
+    // onTokenRefresh listener).
+    test('_register keeps nothing from a 200 that lands after a sign-out',
+        () {
+      final s = slice('Future<void> _register(String? token) async {',
+          '? _registered;');
+      final captured = s.indexOf('final epoch = _epoch;');
+      final firstAwait = s.indexOf('await ');
+      final post = s.indexOf('http.post(');
+      expect(captured, isNonNegative,
+          reason: 'Without it a 200 arriving after signOut() sets '
+              '_registered and writes the memo into the wiped prefs.');
+      expect(firstAwait, isNonNegative);
+      expect(captured < firstAwait, isTrue,
+          reason: 'Captured after an await, a sign-out during it goes '
+              'unseen.');
+      expect(post, isNonNegative);
+      final check = s.indexOf('if (epoch != _epoch) return;', post);
+      final kept = s.indexOf('_registered = (');
+      final recorded = s.indexOf('PushRegistrationMemo.record(');
+      expect(check, isNonNegative,
+          reason: 'The epoch must be compared once the post comes back.');
+      expect(check < kept, isTrue);
+      expect(check < recorded, isTrue);
+    });
   });
 }
