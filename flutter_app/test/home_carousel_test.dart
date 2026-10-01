@@ -8,6 +8,7 @@ import 'package:flutter/services.dart';
 import 'package:flutter_app/app_theme.dart';
 import 'package:flutter_app/home_page.dart';
 import 'package:flutter_app/services/api_cache.dart';
+import 'package:flutter_app/widgets/place_image.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:geolocator/geolocator.dart';
 import 'package:google_fonts/google_fonts.dart';
@@ -59,10 +60,13 @@ void main() {
       expect(memo, contains('identical(last.highlights, highlights)'));
       expect(memo, contains('last.active == widget.active'));
       expect(memo, contains('return last;'));
-      // The palette is static getters; a reused instance restyles on a theme
-      // flip only through its own dependency on the theme.
+      // The palette is static getters, so a reused instance would keep the
+      // old one, in anything not restyling itself, unless it is in the key.
+      expect(memo, contains('_carouselDark == GoYo.dark'));
+      // Not a theme dependency: that rebuilt the slider on every frame of
+      // MaterialApp's theme fade, a new PageController each.
       expect(method(s, 'class _HighlightsCarousel'),
-          contains('Theme.of(context);'));
+          isNot(contains('Theme.of(context)')));
       // The build path goes through it rather than building its own.
       final build = method(s, '  @override\n  Widget build(BuildContext context) {\n'
           '    // Home\'s column');
@@ -88,8 +92,10 @@ void main() {
       'config': <String, Object>{},
     });
 
+    late _FakeGeolocator geo;
+
     setUp(() {
-      final geo = _FakeGeolocator();
+      geo = _FakeGeolocator();
       geo.services = Completer<bool>().future; // the fix never comes
       GeolocatorPlatform.instance = geo;
       cache.resetForTest();
@@ -106,7 +112,7 @@ void main() {
     tearDown(() => cache.resetForTest());
 
     // Built once per test, as the app does between theme flips: a fresh theme
-    // on each pump is a theme change, which rebuilds the carousel on purpose.
+    // on each pump would be a theme change.
     late ThemeData theme;
     setUp(() => theme =
         buildGoYoTheme(dark: false, systemBars: SystemUiOverlayStyle.dark));
@@ -177,6 +183,78 @@ void main() {
       await tester.pump();
       expect(autoPlay(), isFalse);
       expect(slider(tester).timer, isNull);
+      expect(tester.takeException(), isNull);
+    });
+
+    testWidgets('a different feed replaces the carousel', (tester) async {
+      final feed = Completer<http.Response>();
+      geo.services = Future.value(false); // no fix: the URL is built at once
+      cache.fetcher = (uri) => uri.path == '/api/app/home'
+          ? feed.future
+          : Completer<http.Response>().future;
+
+      await pumpHome(tester, active: false);
+      expect(find.text('Falls'), findsWidgets);
+      final before = tester.widget(carousel);
+
+      feed.complete(http.Response(
+          jsonEncode({
+            'highlights': [
+              {'title': 'Lagoon', 'image_url': '/uploads/lagoon.jpg'},
+              {'title': 'Dunes', 'image_url': '/uploads/dunes.jpg'},
+            ],
+            'destinations': <Object>[],
+            'config': <String, Object>{},
+          }),
+          200));
+      for (var i = 0; i < 3; i++) {
+        await tester.pump(const Duration(milliseconds: 50));
+      }
+
+      expect(find.text('Lagoon'), findsWidgets);
+      expect(find.text('Falls'), findsNothing,
+          reason: 'a reused carousel would keep showing the old feed');
+      expect(identical(tester.widget(carousel), before), isFalse);
+      expect(tester.takeException(), isNull);
+    });
+
+    /// What the highlight photos' placeholders paint, from the palette's
+    /// static getters. Today they restyle through the card's SoftPressable,
+    /// which depends on the theme; this checks the end result either way.
+    Set<Color?> placeholderColours(WidgetTester tester) => tester
+        .widgetList<Container>(find.descendant(
+            of: find.byType(PlaceImage), matching: find.byType(Container)))
+        .map((c) => c.color ?? (c.decoration as BoxDecoration?)?.color)
+        .toSet();
+
+    testWidgets('a theme flip restyles the carousel once, not every frame',
+        (tester) async {
+      await pumpHome(tester, active: false);
+      final light = GoYo.line.withValues(alpha: 0.35);
+      expect(placeholderColours(tester), contains(light));
+      final before = tester.widget(carousel);
+
+      // What ThemeController does: the palette flips, then MaterialApp gets
+      // the dark theme and fades to it over 200 ms.
+      addTearDown(() => GoYo.dark = false);
+      GoYo.dark = true;
+      theme =
+          buildGoYoTheme(dark: true, systemBars: SystemUiOverlayStyle.light);
+      await tester.pumpWidget(app(active: false));
+      expect(identical(tester.widget(carousel), before), isFalse,
+          reason: 'the palette is static getters: a reused instance would '
+              'keep the light one in anything not restyling itself');
+      final controller = slider(tester).pageController;
+      for (var i = 0; i < 6; i++) {
+        await tester.pump(const Duration(milliseconds: 50));
+      }
+
+      expect(identical(slider(tester).pageController, controller), isTrue,
+          reason: 'each frame of the fade rebuilt the slider, and each '
+              'rebuild leaked a PageController');
+      final dark = GoYo.line.withValues(alpha: 0.35);
+      expect(placeholderColours(tester),
+          allOf(contains(dark), isNot(contains(light))));
       expect(tester.takeException(), isNull);
     });
   });

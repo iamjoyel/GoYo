@@ -60,8 +60,10 @@ class _HomePageState extends State<HomePage> {
   /// changes nothing (see [_applyHome]).
   String? _homeBody;
 
-  /// The highlights carousel as last built (see [_highlightsCarousel]).
+  /// The highlights carousel as last built, and the palette it was built
+  /// under (see [_highlightsCarousel]).
   _HighlightsCarousel? _carousel;
+  bool? _carouselDark;
 
   /// Whether this run of the app has dropped the feed's old per-location
   /// cache entries (see [fetchData]).
@@ -455,17 +457,29 @@ class _HomePageState extends State<HomePage> {
   /// every 30-second poll (the bell and the trip card set state each time),
   /// so each poll leaked one. Flutter does not update a child whose widget is
   /// identical to the last, so the package never hears of those rebuilds.
-  /// What the carousel reads through its own context (width, reduced motion,
-  /// theme) still rebuilds it.
+  /// What the carousel reads through its own context (width, reduced motion)
+  /// still rebuilds it.
+  ///
+  /// The palette is not read through context: it is static getters. The soft
+  /// widgets inside each card depend on the theme and restyle themselves,
+  /// but anything else this builds would keep the old palette after a
+  /// light/dark flip if the instance were reused, so [GoYo.dark] is part of
+  /// the key; every flip rebuilds Home once (MainScreen gets a new `dark`),
+  /// which is when this notices. A theme dependency here was the wrong tool:
+  /// MaterialApp fades to a new theme over 200 ms, and that rebuilt the
+  /// carousel on every frame of the fade, a new PageController each and any
+  /// autoplay slide cut off.
   Widget _highlightsCarousel() {
     final last = _carousel;
     // [highlights] is replaced only when a different feed is applied, and
     // the callbacks read [widget] when called, so they never go stale.
     if (last != null &&
         identical(last.highlights, highlights) &&
-        last.active == widget.active) {
+        last.active == widget.active &&
+        _carouselDark == GoYo.dark) {
       return last;
     }
+    _carouselDark = GoYo.dark;
     return _carousel = _HighlightsCarousel(
       highlights: highlights,
       active: widget.active,
@@ -1437,10 +1451,6 @@ class _HighlightsCarousel extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
-    // Home hands back the same instance while the feed is unchanged (see
-    // _HomePageState._highlightsCarousel), so a theme flip's rebuild from the
-    // root stops here unless this depends on the theme (soft.dart, rule 3).
-    Theme.of(context);
     if (highlights.isEmpty) {
       return Padding(
         padding:
