@@ -2,4 +2,8 @@
 <resources>
     <color name="ic_launcher_background">#FFFFFF</color>
     <color name="goyo_accent">#78C7B7</color>
+    <!-- GoYo.ground (lib/app_theme.dart), painted by the launch window so the
+         hand-off to Flutter's first frame does not flash white. Android cannot
+         read the Dart value; test/launch_colour_test.dart keeps them equal. -->
+    <color name="goyo_ground">#EFECE7</color>
 </resources>
