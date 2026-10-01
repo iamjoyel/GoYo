@@ -64,11 +64,14 @@ class ApiCache {
   /// from another season posing as today's.
   Future<String?> peek(String key,
       {Duration maxAge = const Duration(days: 14)}) async {
-    final entry = _mem[key] ?? await _fromDisk(key);
+    final entry = _mem[key] ?? await _readDisk(key);
     if (entry == null || DateTime.now().difference(entry.at) > maxAge) {
       return null;
     }
-    return entry.body;
+    // Only an accepted copy is remembered: a rejected one left in memory was
+    // handed back by the next offline get as if peek had approved it. ??=
+    // because a fetch may have landed a fresher entry while prefs loaded.
+    return (_mem[key] ??= entry).body;
   }
 
   /// Cached GET. [persist] survives app restarts; [force] skips the cache
@@ -97,7 +100,8 @@ class ApiCache {
     var entry = _mem[key];
     if (entry == null && persist) {
       // Cold start: rehydrate from disk so the first paint is instant.
-      entry = await _fromDisk(key);
+      entry = await _readDisk(key);
+      if (entry != null) _mem[key] = entry;
     }
 
     final age = entry == null ? null : DateTime.now().difference(entry.at);
@@ -118,19 +122,17 @@ class ApiCache {
     }).whenComplete(() => _refreshing.remove(key)));
   }
 
-  /// The persisted `"<epochMs>|<body>"` copy of [key], also put in memory so
-  /// the next read skips the disk; null if absent or unreadable.
-  Future<_Entry?> _fromDisk(String key) async {
+  /// The persisted `"<epochMs>|<body>"` copy of [key]; null if absent or
+  /// unreadable. Stores nothing, so each caller decides what memory keeps.
+  Future<_Entry?> _readDisk(String key) async {
     final prefs = await SharedPreferences.getInstance();
     final raw = prefs.getString('$_prefsPrefix$key');
     final sep = raw?.indexOf('|') ?? -1;
     if (raw == null || sep <= 0) return null;
     final ts = int.tryParse(raw.substring(0, sep));
     if (ts == null) return null;
-    final entry = _Entry(DateTime.fromMillisecondsSinceEpoch(ts),
+    return _Entry(DateTime.fromMillisecondsSinceEpoch(ts),
         raw.substring(sep + 1));
-    _mem[key] = entry;
-    return entry;
   }
 
   Future<String?> _fetch(Uri uri, String key, bool persist) async {
@@ -153,8 +155,9 @@ class ApiCache {
     return null;
   }
 
-  /// Drop every entry whose URL contains [fragment] (memory + disk) — call
-  /// after a mutation so the next read is guaranteed fresh.
+  /// Drop every entry whose key (its URL, or its cacheKey) contains
+  /// [fragment] (memory + disk) — call after a mutation so the next read is
+  /// guaranteed fresh.
   ///
   /// It matches the key, so an entry stored under a cacheKey goes only for a
   /// fragment of that cacheKey: `invalidate('/api/app/home')` leaves

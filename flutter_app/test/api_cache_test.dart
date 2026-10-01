@@ -116,6 +116,17 @@ void main() {
       expect(requests, isEmpty);
     });
 
+    test('keeps no copy it rejected for an offline get to return', () async {
+      SharedPreferences.setMockInitialValues({
+        'api_cache:$homeKey': stored(const Duration(days: 15), 'ancient'),
+      });
+      expect(await cache.peek(homeKey), isNull);
+
+      offline();
+      expect(await cache.get(here, cacheKey: homeKey, force: true), isNull);
+      expect(await cache.get(here, cacheKey: homeKey), isNull);
+    });
+
     test('fills memory, so a get within the TTL is answered from it', () async {
       SharedPreferences.setMockInitialValues({
         'api_cache:$homeKey': stored(const Duration(seconds: 10), 'peeked'),
