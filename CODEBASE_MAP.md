@@ -281,7 +281,7 @@ Pages (root of `lib/`), largest first:
 | `api_config.dart` | — | Backend base URL + `mediaUrl()`; `mediaPath()` canonicalises a stored media URL (own-host absolute → `/uploads/<key>`) so the thumb variant applies |
 | `coming_soon_page.dart`, `placeholder_page.dart` | — | Stubs |
 
-`lib/services/` (33 files) — the ones worth knowing:
+`lib/services/` (43 files) — the ones worth knowing:
 `secure_http.dart` (**the** HTTP client: SSL pinning, sanitizers, token
 attach) · `api_cache.dart` (TTL + stale-while-revalidate; `peek(key)` paints the
 last copy with no network, `cacheKey` names an entry independently of its URL —
