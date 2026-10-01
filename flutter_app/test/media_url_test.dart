@@ -70,4 +70,50 @@ void main() {
     expect(ApiConfig.mediaUrl(42), isNull);
     expect(ApiConfig.mediaUrl('/uploads/'), isNull);
   });
+
+  group('mediaPath', () {
+    // The signed-in avatar is stored in three forms. The two absolute ones
+    // pass through mediaUrl untouched, so a thumb request for them fetched
+    // the full original — in the locked nav bar too.
+    test('missing and blank values yield null', () {
+      expect(ApiConfig.mediaPath(null), isNull);
+      expect(ApiConfig.mediaPath(''), isNull);
+      expect(ApiConfig.mediaPath('   '), isNull);
+    });
+
+    test('an API-host upload URL becomes the relative upload path', () {
+      expect(ApiConfig.mediaPath('$base/uploads/abc.jpg'), '/uploads/abc.jpg');
+    });
+
+    test('a CDN URL becomes the relative upload path', () {
+      expect(ApiConfig.mediaPath('$media/abc.jpg'), '/uploads/abc.jpg');
+    });
+
+    test('a provider avatar is not ours and stays unchanged', () {
+      const google = 'https://lh3.googleusercontent.com/a/abc=s96-c';
+      expect(ApiConfig.mediaPath(google), google);
+    });
+
+    test('a relative path is already canonical and stays unchanged', () {
+      expect(ApiConfig.mediaPath('/uploads/abc.jpg'), '/uploads/abc.jpg');
+      expect(ApiConfig.mediaPath('uploads/abc.jpg'), 'uploads/abc.jpg');
+    });
+
+    test('surrounding whitespace is trimmed', () {
+      expect(ApiConfig.mediaPath('  $base/uploads/abc.jpg \n'),
+          '/uploads/abc.jpg');
+      expect(ApiConfig.mediaPath(' /uploads/abc.jpg '), '/uploads/abc.jpg');
+    });
+
+    test('the canonical form gets the thumb that the absolute one could not', () {
+      expect(
+          ApiConfig.mediaUrl(ApiConfig.mediaPath('$base/uploads/abc.jpg'),
+              variant: ImageVariant.thumb),
+          ApiConfig.mediaUrl('/uploads/abc.jpg', variant: ImageVariant.thumb));
+      expect(
+          ApiConfig.mediaUrl(ApiConfig.mediaPath('$media/abc.jpg'),
+              variant: ImageVariant.thumb),
+          '$media/abc_th.webp');
+    });
+  });
 }

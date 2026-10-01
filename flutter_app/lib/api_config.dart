@@ -63,6 +63,35 @@ class ApiConfig {
     return '$baseUrl/$norm';
   }
 
+  /// Canonicalise a stored media URL to the relative form [mediaUrl] can size.
+  ///
+  /// The signed-in avatar reaches SharedPreferences in three forms from four
+  /// writers: relative ("/uploads/abc.jpg"), API-host absolute
+  /// ("$baseUrl/uploads/abc.jpg", which only 302s on to the CDN) and CDN
+  /// absolute ("$mediaBase/abc.jpg"). [mediaUrl] rightly returns any absolute
+  /// URL untouched, so asking for [ImageVariant.thumb] on either absolute form
+  /// silently downloaded the full original — on every screen, the locked nav
+  /// bar included. Store and read what this returns and the thumb is real.
+  ///
+  /// Only our own two hosts are rewritten: a provider avatar is not ours, and
+  /// a relative path is already canonical, so both come back trimmed. A
+  /// `_th`/`_md` suffix is left alone — writers store the original key, and
+  /// guessing would mangle a name that merely ends that way.
+  ///
+  /// Returns null for a missing/blank value, like [mediaUrl].
+  static String? mediaPath(String? stored) {
+    final s = stored?.trim() ?? '';
+    if (s.isEmpty) return null;
+    // With GOYO_API_BASE set and no media override, mediaBase is itself
+    // "$baseUrl/uploads", so the two prefixes are the same string. Each strips
+    // its whole prefix and re-adds "/uploads/" once — never "/uploads/uploads/".
+    final api = '$baseUrl/uploads/';
+    if (s.startsWith(api)) return '/uploads/${s.substring(api.length)}';
+    final cdn = '$mediaBase/';
+    if (s.startsWith(cdn)) return '/uploads/${s.substring(cdn.length)}';
+    return s;
+  }
+
   /// `abc.jpg` + thumb -> `abc_th.webp`. Mirrors `variant_key()` in main.py;
   /// the keys are derived, never stored, so the two must agree exactly.
   static String _withVariant(String key, ImageVariant variant) {
