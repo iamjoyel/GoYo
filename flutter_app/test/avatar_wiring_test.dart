@@ -4,9 +4,11 @@ import 'package:flutter_test/flutter_test.dart';
 
 /// The signed-in avatar is stored in prefs, and the shell (for the locked nav
 /// bar) and Explore (for the map puck) each read it back. Both used to prefix
-/// `ApiConfig.baseUrl` onto a relative value, and `ApiConfig.mediaUrl` returns
-/// any absolute URL untouched, so the "thumb" each asked for was the full
-/// ≤1600 px original, downloaded for a ~30 px circle on every cold start.
+/// `ApiConfig.baseUrl` onto a relative value. The nav bar then asked
+/// `ApiConfig.mediaUrl` for the thumb, which returns any absolute URL
+/// untouched; Explore handed it straight to Image.network, which the API
+/// 302'd. Either way the ≤1600 px original downloaded for a 30–40 px circle
+/// on every cold start.
 ///
 /// AvatarCache and mediaPath have their own tests; this covers the two reads
 /// that connect them, which a refactor could put back to the old prefixing

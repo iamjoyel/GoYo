@@ -451,10 +451,10 @@ class _ExplorePageState extends State<ExplorePage>
     try {
       final prefs = await SharedPreferences.getInstance();
       final email = prefs.getString('user_email') ?? '';
-      // Avatar for the "you are here" puck. Canonical first: prefixing the API
-      // host made it absolute, so mediaUrl passed it through and the 40 px
-      // puck downloaded the full original. The thumb is the right size, and
-      // it is the very key AvatarCache warmed, so it paints from disk.
+      // Avatar for the "you are here" puck. This used to prefix the API host
+      // and hand that straight to Image.network, which the API 302'd to the
+      // full original for a 40 px puck. The thumb is the right size, and it
+      // is the very key AvatarCache warmed, so it paints from disk.
       final avatar = ApiConfig.mediaUrl(
               ApiConfig.mediaPath(prefs.getString('profile_image_url')),
               variant: ImageVariant.thumb) ??

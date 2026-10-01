@@ -388,11 +388,14 @@ class _MainScreenState extends State<MainScreen> {
     // mediaUrl for the thumb, and mediaUrl returns an absolute URL untouched,
     // so it downloaded the full original for a ~30 px circle on every cold
     // start. An install that stored an absolute URL is migrated once, which
-    // also takes Connect's _dpUrl (same key) off the API's 302.
+    // also takes Connect's _dpUrl (same key) off the API's 302. Not awaited:
+    // prefs update their in-memory copy at once, and a sign-out landing
+    // during the platform write would let this stale call put the previous
+    // account's photo back in _profileImageUrl.
     final stored = prefs.getString('profile_image_url');
     final url = ApiConfig.mediaPath(stored) ?? '';
     if (url.isNotEmpty && url != stored) {
-      await prefs.setString('profile_image_url', url);
+      unawaited(prefs.setString('profile_image_url', url));
     }
     // Before the setState: the locked nav bar builds a bare
     // Image.network(thumb), and seeding that key first is the only way its
