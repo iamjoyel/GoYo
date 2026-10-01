@@ -39,6 +39,7 @@ dependencies:
   # Place photos had NO disk cache — every launch re-downloaded every image.
   # Gives us on-disk caching plus decode-size limits (widgets/place_image.dart).
   cached_network_image: ^3.4.1
+  flutter_cache_manager: ^3.4.1  # avatar disk cache place photos can't evict (avatar_cache.dart)
   flutter_map: ^8.3.0
   latlong2: ^0.9.1
   http: ^1.6.0
