@@ -19,6 +19,12 @@ import '../api_config.dart';
 /// into the shared ImageCache under an equal key before those widgets build;
 /// all three find it there and paint bytes this read from disk, unchanged.
 /// That shared key is the only way in that the locked nav bar leaves open.
+///
+/// It holds only while all three ask for exactly that provider. A
+/// `cacheWidth`/`cacheHeight` (which wraps it in a ResizeImage), `headers` or
+/// a `scale` other than 1.0 at any one of them — nav bar, Profile
+/// CircleAvatar, Explore puck — makes a different key, and that one silently
+/// goes back to downloading on every cold start, with no error to notice.
 class AvatarCache {
   AvatarCache._();
   static final AvatarCache instance = AvatarCache._();
@@ -41,9 +47,14 @@ class AvatarCache {
     stalePeriod: const Duration(days: 60),
   ));
 
-  /// Bytes on disk for a URL, or null. Expired entries are served too: an
-  /// upload's key is a fresh uuid, so a stored path never names a newer
-  /// picture than the copy on disk.
+  /// Bytes on disk for a URL, or null. Expired entries are served too. For
+  /// our own uploads that is always right: each key is a fresh uuid, so a
+  /// stored path never names a newer picture than the copy on disk. A
+  /// provider (Google) avatar URL is not ours and could change its picture in
+  /// place; the old one is then served from disk until the 60-day
+  /// stalePeriod lapses. That is counted from the last read (a read refreshes
+  /// the entry), so it never lapses for anyone who opens the app at least
+  /// once in 60 days.
   @visibleForTesting
   Future<Uint8List?> Function(String url) readDisk = _readDisk;
 
@@ -65,8 +76,11 @@ class AvatarCache {
     // back from mediaUrl untouched, and the "thumb" key would be the original.
     final path = ApiConfig.mediaPath(stored);
     if (path == null) return;
-    final thumb = ApiConfig.mediaUrl(path, variant: ImageVariant.thumb)!;
-    final full = ApiConfig.mediaUrl(path)!;
+    // "/uploads/" with no file after it canonicalises fine but has no URL.
+    // This runs on every tab switch, so a bad stored value must not throw.
+    final thumb = ApiConfig.mediaUrl(path, variant: ImageVariant.thumb);
+    final full = ApiConfig.mediaUrl(path);
+    if (thumb == null || full == null) return;
     final key = NetworkImage(thumb);
 
     ImageStreamCompleter? seeded;
@@ -85,17 +99,12 @@ class AvatarCache {
     // no error listener attached; the completer then hands it to
     // FlutterError.onError, which main.dart records in telemetry — an offline
     // cold start would file a crash-class error for what the nav bar already
-    // answers with its grey head. This one listens until the first outcome
-    // and leaves; widgets attached by then still get the error.
-    late final ImageStreamListener once;
-    once = ImageStreamListener(
-      (image, _) {
-        image.dispose();
-        completer.removeListener(once);
-      },
-      onError: (_, _) => completer.removeListener(once),
-    );
-    completer.addListener(once);
+    // answers with its grey head. The framework's own answer, as the Image
+    // widget uses it: an ephemeral listener counts as handling the error but
+    // holds nothing alive, and widgets attached by then still get it.
+    completer.addEphemeralErrorListener((error, _) {
+      if (kDebugMode) debugPrint('AvatarCache: $thumb failed: $error');
+    });
   }
 
   Future<ui.Codec> _codec(NetworkImage key, String thumb, String full) async {

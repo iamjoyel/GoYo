@@ -205,12 +205,17 @@ void main() {
     expect(tester.takeException(), isNull);
   });
 
-  testWidgets('a missing or blank path seeds nothing', (tester) async {
+  testWidgets('a missing, blank or keyless path seeds nothing',
+      (tester) async {
     serve();
 
     cache.warm(null);
     cache.warm('');
     cache.warm('   ');
+    // Canonicalises to "/uploads/", which names no file: mediaUrl has no URL
+    // for it. warm() runs on every tab switch, so this must not throw.
+    cache.warm('/uploads/');
+    cache.warm('${ApiConfig.baseUrl}/uploads/');
 
     expect(imageCache.pendingImageCount, 0);
     expect(imageCache.liveImageCount, 0);
