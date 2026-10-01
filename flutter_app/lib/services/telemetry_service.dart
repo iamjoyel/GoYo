@@ -60,15 +60,24 @@ class TelemetryService {
   bool _enabled = true;
   String _installId = '';
   Map<String, String> _device = const {};
+  Future<void> _deviceReady = Future<void>.value();
   Timer? _flushTimer;
   StreamSubscription? _connectivitySub;
   final Stopwatch _startupWatch = Stopwatch();
 
   /// Read-only so feedback can tag itself with the same install and device
   /// as telemetry without a second device lookup. Both are empty until
-  /// `init()` has run, and while reporting is switched off.
+  /// `init()` has run, and while reporting is switched off. [device] also
+  /// stays empty until [deviceReady] completes: the lookup is not awaited at
+  /// launch, so a reader that needs the fields awaits that first.
   String get installId => _installId;
   Map<String, String> get device => _device;
+  Future<void> get deviceReady => _deviceReady;
+
+  /// Test seam: lets a test hold the platform lookup open. The host a test
+  /// runs on is neither Android nor iOS, so the real one returns at once.
+  @visibleForTesting
+  late Future<Map<String, String>> Function() deviceLookup = _deviceContext;
 
   /// Users can turn this off in Account settings; nothing is collected or
   /// queued while it is off, and anything already queued is dropped.
@@ -134,7 +143,15 @@ class TelemetryService {
       }
     } catch (_) {}
 
-    _device = await _deviceContext();
+    // Started, not awaited. main() holds the first frame on init(), and this
+    // is a platform-channel round trip whose answer only a batch being sent
+    // (and a feedback report) ever reads, so every cold start used to wait on
+    // it for nothing. flush() and FeedbackService.send await [deviceReady].
+    // _deviceContext already swallows plugin failures; onError covers
+    // anything that slips past it, because nothing else awaits this future
+    // and an escaped error would reach the zone handler as a crash.
+    _deviceReady =
+        deviceLookup().then((d) => _device = d, onError: (Object _) {});
   }
 
   Future<Map<String, String>> _deviceContext() async {
@@ -382,6 +399,9 @@ class TelemetryService {
     if (_queue.isEmpty) return;
     _sending = true;
     try {
+      // Launch no longer waits for the device lookup, so the first batch
+      // after a cold start can get here before it lands.
+      await _deviceReady;
       final batch = List<Map<String, dynamic>>.from(_queue);
       final res = await http
           .post(

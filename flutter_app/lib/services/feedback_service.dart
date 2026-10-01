@@ -53,6 +53,9 @@ class FeedbackService {
     String screen = '',
   }) async {
     try {
+      // The device lookup no longer holds up launch, so a report sent in the
+      // first moments after a cold start could otherwise go without it.
+      await TelemetryService.instance.deviceReady;
       final res = await http.post(
         Uri.parse('${ApiConfig.baseUrl}/api/app/feedback'),
         headers: {
