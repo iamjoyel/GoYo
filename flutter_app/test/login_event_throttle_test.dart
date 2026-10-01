@@ -1,4 +1,5 @@
 import 'dart:async';
+import 'dart:convert';
 import 'dart:io';
 
 import 'package:flutter_app/services/settings_service.dart';
@@ -176,6 +177,98 @@ void main() {
         expect(requests, hasLength(1));
       },
     );
+
+    group('another account', () {
+      const other = 'grace@example.com';
+
+      String sentFor(http.Request r) =>
+          (jsonDecode(r.body) as Map<String, dynamic>)['email'] as String;
+
+      /// Holds each account's request at the server until its gate opens,
+      /// and says when it has arrived there.
+      late Map<String, Completer<void>> gates;
+      late Map<String, Completer<void>> arrived;
+
+      setUp(() {
+        gates = {email: Completer<void>(), other: Completer<void>()};
+        arrived = {email: Completer<void>(), other: Completer<void>()};
+        respond = (request) async {
+          final who = sentFor(request);
+          if (!arrived[who]!.isCompleted) arrived[who]!.complete();
+          await gates[who]!.future;
+          return http.Response('{"status":"recorded"}', 200);
+        };
+      });
+
+      // A failing test must not leave a recording parked at the server for
+      // the next one to join.
+      tearDown(() {
+        for (final gate in gates.values) {
+          if (!gate.isCompleted) gate.complete();
+        }
+      });
+
+      Future<void> reached(String who) =>
+          arrived[who]!.future.timeout(const Duration(seconds: 5));
+
+      test('signing in as someone else while a recording is in flight '
+          'records them too', () async {
+        SharedPreferences.setMockInitialValues({'user_email': email});
+        final first = settings.recordLoginEvent();
+        await reached(email);
+
+        // Signed out and back in as another account before it landed.
+        final prefs = await SharedPreferences.getInstance();
+        await prefs.clear();
+        await prefs.setString('user_email', other);
+        final second = settings.recordLoginEvent();
+
+        gates[email]!.complete();
+        gates[other]!.complete();
+        await Future.wait([first, second]);
+
+        expect(requests.map(sentFor), [email, other]);
+      });
+
+      test('an older recording landing does not release a newer one', () async {
+        SharedPreferences.setMockInitialValues({'user_email': email});
+        final first = settings.recordLoginEvent();
+        await reached(email);
+        final prefs = await SharedPreferences.getInstance();
+        await prefs.setString('user_email', other);
+        final second = settings.recordLoginEvent();
+        await reached(other);
+
+        gates[email]!.complete();
+        await first;
+        // The second account's recording is still out: this joins it.
+        final again = settings.recordLoginEvent();
+        gates[other]!.complete();
+        await Future.wait([second, again]);
+
+        expect(requests.map(sentFor), [email, other]);
+      });
+
+      test(
+        'a 200 that lands after the account changed leaves no stamp',
+        () async {
+          SharedPreferences.setMockInitialValues({'user_email': email});
+          final first = settings.recordLoginEvent();
+          await reached(email);
+
+          // Sign-out wiped prefs; the next account has not recorded yet. A
+          // stamp written now would keep that account's launches quiet for
+          // up to 12 hours even if its own sign-in event failed.
+          final prefs = await SharedPreferences.getInstance();
+          await prefs.clear();
+          await prefs.setString('user_email', other);
+          gates[email]!.complete();
+          await first;
+
+          expect(prefs.getInt('login_event_at'), isNull);
+        },
+      );
+    });
 
     test('signed out: nothing is sent', () async {
       SharedPreferences.setMockInitialValues({});

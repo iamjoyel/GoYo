@@ -184,18 +184,40 @@ class SettingsService {
   /// lands here and adds nothing. Before this, every sign-in was two rows.
   Future<void>? _recording;
 
+  /// Whose event [_recording] is. Joining is only for the same account: a
+  /// sign-out and a different sign-in can both fall inside one recording's
+  /// location lookup and post, and joining that would leave the new
+  /// account's sign-in unrecorded.
+  String? _recordingFor;
+
   /// Records the current sign-in / app open in the device history. Best
   /// effort: attaches coordinates only if location permission was already
   /// granted (never prompts here).
   ///
   /// Real sign-ins call this and are always recorded; launches go through
-  /// [recordAppOpen]. A call while a recording is in flight joins it.
-  Future<void> recordLoginEvent() =>
-      _recording ??= _record().whenComplete(() => _recording = null);
-
-  Future<void> _record() async {
+  /// [recordAppOpen]. A call while the same account's recording is in
+  /// flight joins it.
+  Future<void> recordLoginEvent() async {
     final email = await _email();
     if (email == null) return;
+    final inFlight = _recording;
+    if (inFlight != null && _recordingFor == email) return inFlight;
+    final run = _record(email);
+    _recording = run;
+    _recordingFor = email;
+    try {
+      await run;
+    } finally {
+      // By identity: an older account's recording landing late must not
+      // release the newer one that has taken its place.
+      if (identical(_recording, run)) {
+        _recording = null;
+        _recordingFor = null;
+      }
+    }
+  }
+
+  Future<void> _record(String email) async {
     double? lat, lon;
     try {
       final perm = await Geolocator.checkPermission();
@@ -228,11 +250,16 @@ class SettingsService {
       ).timeout(http.kRequestTimeout);
       // Stamped only once the server has the row, so a failed post leaves the
       // next launch due rather than silent for 12 hours. Sign-out's
-      // `prefs.clear()` takes the stamp with it.
+      // `prefs.clear()` takes the stamp with it. Only the account still
+      // signed in is stamped: a 200 landing after that clear would otherwise
+      // stamp the next account, quieting its launches for up to 12 hours
+      // even if its own sign-in event failed.
       if (res.statusCode == 200) {
         final prefs = await SharedPreferences.getInstance();
-        await prefs.setInt(
-            'login_event_at', DateTime.now().millisecondsSinceEpoch);
+        if (prefs.getString('user_email') == email) {
+          await prefs.setInt(
+              'login_event_at', DateTime.now().millisecondsSinceEpoch);
+        }
       }
     } catch (_) {}
   }
