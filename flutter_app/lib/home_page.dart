@@ -60,6 +60,9 @@ class _HomePageState extends State<HomePage> {
   /// changes nothing (see [_applyHome]).
   String? _homeBody;
 
+  /// The highlights carousel as last built (see [_highlightsCarousel]).
+  _HighlightsCarousel? _carousel;
+
   /// Whether this run of the app has dropped the feed's old per-location
   /// cache entries (see [fetchData]).
   static bool _legacyHomeKeysDropped = false;
@@ -211,9 +214,10 @@ class _HomePageState extends State<HomePage> {
 
   void _applyHome(String body) {
     if (!mounted) return;
-    // Most 30-second polls bring back the same bytes, and each setState
-    // rebuilt the highlights carousel: carousel_slider 5.1.2 creates a new
-    // PageController on every rebuild and never disposes the old one.
+    // Most 30-second polls bring back the same bytes, so this removes one of
+    // the poll's rebuilds of Home. Not all of them: the bell and the trip
+    // card still set state each poll, which is why the carousel's
+    // PageController leak is stopped in [_highlightsCarousel] instead.
     if (body == _homeBody && !isLoading && !hasError) return;
     final data = json.decode(body);
     setState(() {
@@ -244,7 +248,10 @@ class _HomePageState extends State<HomePage> {
         if (last != null) {
           try {
             _applyHome(last);
-          } catch (_) {} // an unreadable copy must not stop the fetch below
+          } catch (e) {
+            // An unreadable copy must not stop the fetch below.
+            debugPrint('Unreadable cached home feed: $e');
+          }
         }
       }
       // The feed used to be cached under its URL, which carries lat/lon:
@@ -274,8 +281,8 @@ class _HomePageState extends State<HomePage> {
       // over a feed the phone still held. Within the 2-min TTL this answers
       // from the last copy (refreshing it in the background after the first
       // minute); past it, it fetches and falls back to that copy offline.
-      // Either way the copy is already on screen, from the peek on a cold
-      // start.
+      // On a cold start the peek above has usually painted it already (not on
+      // a first launch, nor past the peek's 14-day maxAge).
       final body = await ApiCache.instance.get(
         Uri.parse('${ApiConfig.baseUrl}/api/app/home$query'),
         ttl: const Duration(minutes: 2),
@@ -440,6 +447,40 @@ class _HomePageState extends State<HomePage> {
           ? 'https://picsum.photos/seed/$fallbackSeed/1200/800'
           : url;
 
+  /// The highlights carousel, as the same instance while its inputs are
+  /// unchanged.
+  ///
+  /// carousel_slider 5.1.2 makes a new PageController in every
+  /// didUpdateWidget and never disposes the old one, and Home rebuilds on
+  /// every 30-second poll (the bell and the trip card set state each time),
+  /// so each poll leaked one. Flutter does not update a child whose widget is
+  /// identical to the last, so the package never hears of those rebuilds.
+  /// What the carousel reads through its own context (width, reduced motion,
+  /// theme) still rebuilds it.
+  Widget _highlightsCarousel() {
+    final last = _carousel;
+    // [highlights] is replaced only when a different feed is applied, and
+    // the callbacks read [widget] when called, so they never go stale.
+    if (last != null &&
+        identical(last.highlights, highlights) &&
+        last.active == widget.active) {
+      return last;
+    }
+    return _carousel = _HighlightsCarousel(
+      highlights: highlights,
+      active: widget.active,
+      resolveImage: _resolveImage,
+      onTap: (hl) {
+        final placeId = hl['place_id'];
+        if (placeId is int) {
+          _openSpotOnExplore(placeId);
+        } else {
+          widget.onExploreTap?.call();
+        }
+      },
+    );
+  }
+
   @override
   Widget build(BuildContext context) {
     // Home's column: 20 dp in from a phone's edges, centred at 840 dp on
@@ -567,18 +608,7 @@ class _HomePageState extends State<HomePage> {
                   'Highlights',
                   icon: Icons.auto_awesome_rounded,
                 ),
-                _HighlightsCarousel(
-                  highlights: highlights,
-                  resolveImage: _resolveImage,
-                  onTap: (hl) {
-                    final placeId = hl['place_id'];
-                    if (placeId is int) {
-                      _openSpotOnExplore(placeId);
-                    } else {
-                      widget.onExploreTap?.call();
-                    }
-                  },
-                ),
+                _highlightsCarousel(),
                 const SizedBox(height: GoYoSpace.section),
                 _sectionHeader(
                   'Upcoming Trips',
@@ -1389,9 +1419,17 @@ class _HighlightsCarousel extends StatelessWidget {
   /// Called with the tapped highlight — opens its spot on the Explore map.
   final void Function(Map<String, dynamic> highlight)? onTap;
 
+  /// Whether Home is on screen ([HomePage.active]); autoplay runs only then.
+  /// MainScreen's IndexedStack keeps a hidden tab's tickers running, and
+  /// carousel_slider pauses only when its route is not current, which neither
+  /// the other tabs nor the Saved and Itinerary overlays (same route) ever
+  /// make it. It animated a page every 5 s behind all of them.
+  final bool active;
+
   const _HighlightsCarousel({
     required this.highlights,
     required this.resolveImage,
+    required this.active,
     this.onTap,
   });
 
@@ -1399,6 +1437,10 @@ class _HighlightsCarousel extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
+    // Home hands back the same instance while the feed is unchanged (see
+    // _HomePageState._highlightsCarousel), so a theme flip's rebuild from the
+    // root stops here unless this depends on the theme (soft.dart, rule 3).
+    Theme.of(context);
     if (highlights.isEmpty) {
       return Padding(
         padding:
@@ -1422,7 +1464,7 @@ class _HighlightsCarousel extends StatelessWidget {
       child: CarouselSlider(
         options: CarouselOptions(
           height: height,
-          autoPlay: many && !GoYoMotion.calm(context),
+          autoPlay: active && many && !GoYoMotion.calm(context),
           autoPlayInterval: const Duration(seconds: 5),
           // The centre card full size, its neighbours smaller and peeking in
           // at either side.
