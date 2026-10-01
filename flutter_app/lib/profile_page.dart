@@ -2,10 +2,14 @@ import 'package:flutter/material.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 import 'package:image_picker/image_picker.dart';
 import 'services/secure_http.dart' as http;  // pinned client (SSL pinning + sanitizers)
+import 'dart:async';
 import 'dart:convert';
 import 'api_config.dart';
 import 'app_theme.dart';
 import 'services/app_sync.dart';
+import 'services/avatar_cache.dart';
+import 'services/plurals.dart';
+import 'services/profile_cache.dart';
 import 'account_settings_page.dart';
 import 'travel_preferences_page.dart';
 import 'refer_friend_page.dart';
@@ -45,16 +49,19 @@ class _ProfilePageState extends State<ProfilePage> {
           // A 88 px circle at 3x needs ~264 px; the thumb variant is
           // ~320 px, so it is the right one to ask for.
           variant: ImageVariant.thumb);
-  int _savedCount = 0;
+  /// Null until measured, on disk or by the server. It started at 0 and
+  /// rendered ungated, so every cold open said "0 saved spots" until the
+  /// request came back.
+  int? _savedCount;
   bool _isUploading = false;
 
-  /// False until the progress endpoint has actually answered.
+  /// False until there is a real level to show: ProgressSync's live copy,
+  /// the last one on disk ([ProfileCache]), or the server's answer.
   ///
-  /// Level, XP and the saved count all start at 0 and render as facts
-  /// while three sequential requests are still in flight -- so every
-  /// cold open of this tab told the traveller they were Level 0 with 0
-  /// XP and 0 spots completed, whatever was true. Zero is a real score;
-  /// not having asked yet is not.
+  /// Level, XP and the bar all start at 0, and rendered as facts while the
+  /// requests were in flight -- so every cold open of this tab told the
+  /// traveller they were Level 0 with 0 XP and 0 spots completed, whatever
+  /// was true. Zero is a real score; not having asked yet is not.
   bool _progressLoaded = false;
 
   // Explorer progression (XP earned by completing spots)
@@ -76,32 +83,52 @@ class _ProfilePageState extends State<ProfilePage> {
   }
 
   void _onProgressSync() {
-    if (!mounted) return;
+    // Sign-out's clear() and the offline queue's notify() fire with no data
+    // behind them; taking either as an answer put "Level 0 · 0 XP" on screen
+    // as fact.
+    if (!mounted || !ProgressSync.instance.hasData) return;
+    final progress = _liveProgress();
+    // A push from ProgressSync is a real answer too -- it carries the
+    // server's totals from a completion response.
+    setState(() => _showProgress(progress));
+    // Through to disk, so the next cold open paints the level just earned
+    // rather than the one before it.
+    if (_userEmail.isNotEmpty) {
+      unawaited(ProfileCache.instance.writeProgress(_userEmail, progress));
+    }
+  }
+
+  /// ProgressSync's six display fields, in the `/progress` shape that
+  /// [ProfileCache] stores.
+  static Map<String, dynamic> _liveProgress() {
     final p = ProgressSync.instance;
-    setState(() {
-      // A push from ProgressSync is a real answer too -- it carries the
-      // server's totals from a completion response.
-      _progressLoaded = true;
-      _totalXp = p.totalXp;
-      _level = p.level;
-      _xpIntoLevel = p.xpIntoLevel;
-      _xpForNext = p.xpForNext;
-      _levelProgress = p.levelProgress;
-      _completedCount = p.completedCount;
-    });
+    return {
+      'total_xp': p.totalXp,
+      'level': p.level,
+      'xp_into_level': p.xpIntoLevel,
+      'xp_for_next_level': p.xpForNext,
+      'level_progress': p.levelProgress,
+      'completed_count': p.completedCount,
+    };
+  }
+
+  /// Puts a `/progress`-shaped map on screen. Call inside setState.
+  void _showProgress(Map<String, dynamic> d) {
+    _progressLoaded = true;
+    _totalXp = d['total_xp'] ?? 0;
+    _level = d['level'] ?? 0;
+    _xpIntoLevel = d['xp_into_level'] ?? 0;
+    _xpForNext = d['xp_for_next_level'] ?? 10;
+    _levelProgress = (d['level_progress'] ?? 0).toDouble();
+    _completedCount = d['completed_count'] ?? 0;
   }
 
   Future<void> _onSavedSpotsSync() async {
     if (!mounted || _userEmail.isEmpty) return;
-    try {
-      final response = await http.get(
-        Uri.parse('${ApiConfig.baseUrl}/api/app/users/$_userEmail/saved-places'),
-      );
-      if (response.statusCode == 200 && mounted) {
-        final List<dynamic> data = jsonDecode(response.body);
-        setState(() => _savedCount = data.length);
-      }
-    } catch (_) {}
+    // Through ProfileCache, so the new count is also what the next cold open
+    // paints. Null is a failed request, not an empty list: the count stands.
+    final n = await ProfileCache.instance.refreshSavedCount(_userEmail);
+    if (n != null && mounted) setState(() => _savedCount = n);
   }
 
   @override
@@ -116,74 +143,65 @@ class _ProfilePageState extends State<ProfilePage> {
     final name = prefs.getString('user_name') ?? 'Traveler';
     final email = prefs.getString('user_email') ?? '';
 
-    String profileImageUrl = prefs.getString('profile_image_url') ?? '';
-    if (profileImageUrl.startsWith('/')) {
-      profileImageUrl = '${ApiConfig.baseUrl}$profileImageUrl';
-    }
+    // The canonical path, as the shell stores it. Prefixing the API host made
+    // it absolute, which mediaUrl returns untouched, so the hero's "thumb"
+    // was the full original. Warmed before the setState that first builds it.
+    final avatar =
+        ApiConfig.mediaPath(prefs.getString('profile_image_url')) ?? '';
+    AvatarCache.instance.warm(avatar);
 
     if (mounted) {
       setState(() {
         _userName = name;
         _userEmail = email;
         _userInitial = name.isNotEmpty ? name[0].toUpperCase() : 'T';
-        _profileImageUrl = profileImageUrl;
+        _profileImageUrl = avatar;
       });
     }
 
     if (email.isEmpty) return;
 
-    // Fresh profile details from the backend
-    try {
-      final response = await http
-          .get(Uri.parse('${ApiConfig.baseUrl}/api/app/user/$email'));
-      if (response.statusCode == 200 && mounted) {
-        final data = jsonDecode(response.body);
-        // Through the resolver, so an upload becomes a CDN URL rather than a
-        // redirect through our own API, and a provider avatar is left alone.
-        var imageUrl = (data['profile_image_url'] ?? '').toString();
-        imageUrl = ApiConfig.mediaUrl(imageUrl) ?? imageUrl;
-        if (imageUrl.isNotEmpty) {
-          await prefs.setString('profile_image_url', imageUrl);
-        }
-        if (mounted) {
-          setState(() {
-            if (imageUrl.isNotEmpty) _profileImageUrl = imageUrl;
-          });
-        }
+    // Paint what is already known before asking: the live copy if another
+    // page has applied one (it is newer than any disk write), else the last
+    // numbers on disk. Read after the await, so a completion that lands
+    // meanwhile still wins.
+    final snap = await ProfileCache.instance.read(email);
+    if (!mounted) return;
+    final disk = snap?.progress;
+    setState(() {
+      if (ProgressSync.instance.hasData) {
+        _showProgress(_liveProgress());
+      } else if (disk != null) {
+        _showProgress(disk);
       }
-    } catch (_) {}
+      if (snap?.savedCount != null) _savedCount = snap!.savedCount;
+    });
 
-    // Saved spots count
-    try {
-      final response = await http.get(
-        Uri.parse('${ApiConfig.baseUrl}/api/app/users/$email/saved-places'),
-      );
-      if (response.statusCode == 200 && mounted) {
-        final List<dynamic> data = jsonDecode(response.body);
-        setState(() => _savedCount = data.length);
+    // Then all three at once. /user goes out on every open even with a full
+    // cache: the server reactivates a soft-deleted account there. A part that
+    // failed comes back null, and what is on screen stays.
+    final r = await ProfileCache.instance.refresh(email);
+    if (!mounted) return;
+    final path = r.avatarPath;
+    if (path != null) {
+      // Canonical, never mediaUrl's absolute form: the shell reads and
+      // rewrites this key too, and the two forms would keep replacing each
+      // other.
+      if (path != prefs.getString('profile_image_url')) {
+        unawaited(prefs.setString('profile_image_url', path));
       }
-    } catch (_) {}
-
-    // Explorer XP / level progression
-    try {
-      final response = await http.get(
-        Uri.parse('${ApiConfig.baseUrl}/api/app/users/$email/progress'),
-      );
-      if (response.statusCode == 200 && mounted) {
-        final data = jsonDecode(response.body);
-        setState(() {
-          _totalXp = data['total_xp'] ?? 0;
-          _level = data['level'] ?? 0;
-          _xpIntoLevel = data['xp_into_level'] ?? 0;
-          _xpForNext = data['xp_for_next_level'] ?? 10;
-          _progressLoaded = true;
-          _levelProgress = (data['level_progress'] ?? 0).toDouble();
-          _completedCount = data['completed_count'] ?? 0;
-        });
-        // Seed the shared progression state for other pages.
-        ProgressSync.instance.apply(data);
-      }
-    } catch (_) {}
+      AvatarCache.instance.warm(path);
+    }
+    if (path != null || r.savedCount != null) {
+      setState(() {
+        if (path != null) _profileImageUrl = path;
+        if (r.savedCount != null) _savedCount = r.savedCount;
+      });
+    }
+    // Not shown here: _onProgressSync puts it on screen for this page and
+    // every other listener, and writes it through.
+    final progress = r.progress;
+    if (progress != null) ProgressSync.instance.apply(progress);
   }
 
   Future<void> _pickImage(ImageSource source) async {
@@ -217,13 +235,15 @@ class _ProfilePageState extends State<ProfilePage> {
 
       if (response.statusCode == 200) {
         final data = jsonDecode(response.body);
-        String newUrl = data['url'];
-        if (newUrl.startsWith('/')) {
-          newUrl = '${ApiConfig.baseUrl}$newUrl';
-        }
-        await prefs.setString('profile_image_url', newUrl);
-        if (mounted) {
-          setState(() => _profileImageUrl = newUrl);
+        // Canonical, as everywhere else this key is written: the absolute
+        // form defeats the thumb. Warmed so the new photo lands on disk.
+        final newUrl = ApiConfig.mediaPath(data['url'] as String?);
+        if (newUrl != null) {
+          await prefs.setString('profile_image_url', newUrl);
+          AvatarCache.instance.warm(newUrl);
+          if (mounted) {
+            setState(() => _profileImageUrl = newUrl);
+          }
         }
       }
     } catch (_) {
@@ -411,10 +431,16 @@ class _ProfilePageState extends State<ProfilePage> {
                               ],
                             ),
                             const SizedBox(height: GoYoSpace.sm),
-                            SoftProgressBar(
-                              value: _levelProgress,
-                              semanticLabel: 'Progress to level ${_level + 1}',
-                            ),
+                            // An empty bar reads as 0%, so it waits for a
+                            // real level like the text around it.
+                            _progressLoaded
+                                ? SoftProgressBar(
+                                    value: _levelProgress,
+                                    semanticLabel:
+                                        'Progress to level ${_level + 1}',
+                                  )
+                                : const SoftSkeleton(
+                                    height: 10, radius: GoYoRadius.pill),
                             const SizedBox(height: 6),
                             Text(
                               _progressLoaded
@@ -435,7 +461,9 @@ class _ProfilePageState extends State<ProfilePage> {
                             Expanded(
                               child: _glassAction(
                                 Icons.bookmark_rounded,
-                                '$_savedCount saved spot${_savedCount == 1 ? '' : 's'}',
+                                _savedCount == null
+                                    ? 'Saved spots'
+                                    : countLabel(_savedCount!, 'saved spot'),
                                 'View collection',
                                 widget.onOpenSaved,
                               ),
