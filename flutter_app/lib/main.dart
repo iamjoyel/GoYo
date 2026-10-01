@@ -22,6 +22,7 @@ import 'services/connect_service.dart';
 import 'services/app_icon_service.dart';
 import 'services/app_routing.dart';
 import 'services/auth_service.dart';
+import 'services/avatar_cache.dart';
 import 'services/mesh_report_queue.dart';
 import 'services/offline_visit_queue.dart';
 import 'services/orientation_rule.dart';
@@ -383,8 +384,20 @@ class _MainScreenState extends State<MainScreen> {
 
   Future<void> _refreshProfilePhoto() async {
     final prefs = await SharedPreferences.getInstance();
-    var url = prefs.getString('profile_image_url') ?? '';
-    if (url.startsWith('/')) url = '${ApiConfig.baseUrl}$url';
+    // The canonical path, not one prefixed with the API host: the nav bar asks
+    // mediaUrl for the thumb, and mediaUrl returns an absolute URL untouched,
+    // so it downloaded the full original for a ~30 px circle on every cold
+    // start. An install that stored an absolute URL is migrated once, which
+    // also takes Connect's _dpUrl (same key) off the API's 302.
+    final stored = prefs.getString('profile_image_url');
+    final url = ApiConfig.mediaPath(stored) ?? '';
+    if (url.isNotEmpty && url != stored) {
+      await prefs.setString('profile_image_url', url);
+    }
+    // Before the setState: the locked nav bar builds a bare
+    // Image.network(thumb), and seeding that key first is the only way its
+    // first build paints from disk rather than starting a download.
+    AvatarCache.instance.warm(url);
     if (mounted && url != _profileImageUrl) {
       setState(() => _profileImageUrl = url);
     }

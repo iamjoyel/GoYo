@@ -451,10 +451,14 @@ class _ExplorePageState extends State<ExplorePage>
     try {
       final prefs = await SharedPreferences.getInstance();
       final email = prefs.getString('user_email') ?? '';
-      // Avatar for the "you are here" puck. Stored relative for local uploads,
-      // absolute for provider photos — same resolution as the nav bar.
-      var avatar = prefs.getString('profile_image_url') ?? '';
-      if (avatar.startsWith('/')) avatar = '${ApiConfig.baseUrl}$avatar';
+      // Avatar for the "you are here" puck. Canonical first: prefixing the API
+      // host made it absolute, so mediaUrl passed it through and the 40 px
+      // puck downloaded the full original. The thumb is the right size, and
+      // it is the very key AvatarCache warmed, so it paints from disk.
+      final avatar = ApiConfig.mediaUrl(
+              ApiConfig.mediaPath(prefs.getString('profile_image_url')),
+              variant: ImageVariant.thumb) ??
+          '';
       if (!mounted) return;
       setState(() {
         _currentUserEmail = email;
