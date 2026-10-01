@@ -1,6 +1,7 @@
 ﻿import 'package:flutter/material.dart';
 import 'package:geolocator/geolocator.dart';
 import 'services/secure_http.dart' as http;  // pinned client (SSL pinning + sanitizers)
+import 'dart:async';
 import 'dart:convert';
 import 'package:carousel_slider/carousel_slider.dart';
 import 'package:shared_preferences/shared_preferences.dart';
@@ -54,6 +55,14 @@ class _HomePageState extends State<HomePage> {
   // Where the Top Destinations came from: manual list or auto (top-rated
   // spots in the user's country) — auto items carry a tappable place_id.
   Map<String, dynamic> destMeta = {};
+
+  /// The feed body on screen, so a poll that brings back the same bytes
+  /// changes nothing (see [_applyHome]).
+  String? _homeBody;
+
+  /// Whether this run of the app has dropped the feed's old per-location
+  /// cache entries (see [fetchData]).
+  static bool _legacyHomeKeysDropped = false;
   // The next itinerary that hasn't finished yet (soonest start date).
   Map<String, dynamic>? _upcomingTrip;
 
@@ -202,6 +211,10 @@ class _HomePageState extends State<HomePage> {
 
   void _applyHome(String body) {
     if (!mounted) return;
+    // Most 30-second polls bring back the same bytes, and each setState
+    // rebuilt the highlights carousel: carousel_slider 5.1.2 creates a new
+    // PageController on every rebuild and never disposes the old one.
+    if (body == _homeBody && !isLoading && !hasError) return;
     final data = json.decode(body);
     setState(() {
       highlights = data['highlights'] ?? [];
@@ -210,18 +223,44 @@ class _HomePageState extends State<HomePage> {
       config = data['config'] ?? {};
       isLoading = false;
       hasError = false;
+      _homeBody = body;
     });
   }
 
   Future<void> fetchData() async {
+    // Beside the feed, not after it: the trip card needs nothing from the
+    // feed, and waiting for it held the card behind a location fix and a
+    // round trip. It catches its own errors.
+    unawaited(_loadUpcomingTrip());
     try {
       final prefs = await SharedPreferences.getInstance();
       final email = prefs.getString('user_email') ?? '';
+      // The feed URL needs a location fix, up to 5 s, before it exists, so
+      // the copy cached under it could not even be read until then. Paint the
+      // last copy first; the fetch below replaces it. Only while nothing is
+      // on screen: a poll would just repaint what is already there.
+      if (isLoading) {
+        final last = await ApiCache.instance.peek('home:$email');
+        if (last != null) {
+          try {
+            _applyHome(last);
+          } catch (_) {} // an unreadable copy must not stop the fetch below
+        }
+      }
+      // The feed used to be cached under its URL, which carries lat/lon:
+      // every ~1 km cell visited left a permanent prefs entry, and
+      // SharedPreferences is loaded whole before the first frame. Dropped
+      // once per run; best effort, the next launch tries again.
+      if (!_legacyHomeKeysDropped) {
+        _legacyHomeKeysDropped = true;
+        unawaited(ApiCache.instance
+            .invalidate('/api/app/home')
+            .catchError((Object _) {}));
+      }
       final pos = await _quietPosition();
 
       final params = <String, String>{
-        // ~1 km precision keeps the cache key stable between fetches and
-        // is plenty for country-level top destinations.
+        // ~1 km precision is plenty for country-level top destinations.
         if (pos != null) 'lat': pos.latitude.toStringAsFixed(2),
         if (pos != null) 'lon': pos.longitude.toStringAsFixed(2),
         if (email.isNotEmpty) 'email': email,
@@ -230,13 +269,19 @@ class _HomePageState extends State<HomePage> {
           ? ''
           : '?${params.entries.map((e) => '${e.key}=${Uri.encodeQueryComponent(e.value)}').join('&')}';
 
-      // Stale-while-revalidate: the feed paints instantly from the last
-      // copy (even on a cold start) and refreshes in the background.
+      // Under the account, not the URL: keyed by its lat/lon, a move of
+      // ~1 km missed the cache, and offline that meant the full-page error
+      // over a feed the phone still held. Within the 2-min TTL this answers
+      // from the last copy (refreshing it in the background after the first
+      // minute); past it, it fetches and falls back to that copy offline.
+      // Either way the copy is already on screen, from the peek on a cold
+      // start.
       final body = await ApiCache.instance.get(
         Uri.parse('${ApiConfig.baseUrl}/api/app/home$query'),
         ttl: const Duration(minutes: 2),
         persist: true,
         onRefresh: _applyHome,
+        cacheKey: 'home:$email',
       );
       if (!mounted) return;
       if (body != null) {
@@ -255,7 +300,6 @@ class _HomePageState extends State<HomePage> {
         hasError = highlights.isEmpty && destinations.isEmpty;
       });
     }
-    _loadUpcomingTrip();
   }
 
   // ── Upcoming Trip (the itinerary coming next) ─────────────────────────
