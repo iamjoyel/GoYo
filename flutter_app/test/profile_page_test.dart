@@ -187,10 +187,41 @@ void main() {
     expect(find.byType(SoftProgressBar), findsNothing,
         reason: 'an empty bar reads as 0% progress');
     expect(find.byType(SoftSkeleton), findsOneWidget);
+    // In a start-aligned Column with no child to size it, a skeleton with no
+    // width lays out at zero: present in the tree, invisible on screen.
+    expect(tester.getSize(find.byType(SoftSkeleton)).width, greaterThan(0));
 
     await release(tester);
 
     expect(find.text('1 saved spot'), findsOneWidget);
+  });
+
+  testWidgets('a cached level stored as 7.0 still paints, without a crash',
+      (tester) async {
+    await cache.writeProgress(_email, {..._progress(7), 'level': 7.0});
+
+    await pumpProfile(tester);
+
+    expect(find.text('Explorer progress · Level 7'), findsOneWidget);
+
+    await release(tester);
+  });
+
+  testWidgets('a served /progress the shared state rejects does not crash',
+      (tester) async {
+    // ProgressSync.apply throws on a non-int id; the old code swallowed that
+    // in its catch-all, and an escape from the unawaited load is a crash.
+    answers['progress'] = http.Response(
+        jsonEncode({
+          ..._progress(7),
+          'completed_place_ids': ['x'],
+        }),
+        200);
+    await pumpProfile(tester);
+    await release(tester);
+
+    expect(find.text('Explorer progress · Level 7'), findsOneWidget,
+        reason: 'the server did answer; the page can still show it');
   });
 
   testWidgets('a live progress update is written through to disk',

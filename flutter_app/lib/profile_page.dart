@@ -93,8 +93,12 @@ class _ProfilePageState extends State<ProfilePage> {
     setState(() => _showProgress(progress));
     // Through to disk, so the next cold open paints the level just earned
     // rather than the one before it.
+    // Best effort: a prefs failure costs the next cold open its head start,
+    // and must not surface as an unhandled error from a listener.
     if (_userEmail.isNotEmpty) {
-      unawaited(ProfileCache.instance.writeProgress(_userEmail, progress));
+      unawaited(ProfileCache.instance
+          .writeProgress(_userEmail, progress)
+          .catchError((Object _) {}));
     }
   }
 
@@ -113,14 +117,23 @@ class _ProfilePageState extends State<ProfilePage> {
   }
 
   /// Puts a `/progress`-shaped map on screen. Call inside setState.
+  ///
+  /// Any number is taken (7.0 is level 7): a disk or server map is not
+  /// typed, and a throw here escapes the unawaited load as a crash.
   void _showProgress(Map<String, dynamic> d) {
+    int n(String key, int fallback) {
+      final v = d[key];
+      return v is num ? v.toInt() : fallback;
+    }
+
+    final progress = d['level_progress'];
     _progressLoaded = true;
-    _totalXp = d['total_xp'] ?? 0;
-    _level = d['level'] ?? 0;
-    _xpIntoLevel = d['xp_into_level'] ?? 0;
-    _xpForNext = d['xp_for_next_level'] ?? 10;
-    _levelProgress = (d['level_progress'] ?? 0).toDouble();
-    _completedCount = d['completed_count'] ?? 0;
+    _totalXp = n('total_xp', 0);
+    _level = n('level', 0);
+    _xpIntoLevel = n('xp_into_level', 0);
+    _xpForNext = n('xp_for_next_level', 10);
+    _levelProgress = progress is num ? progress.toDouble() : 0;
+    _completedCount = n('completed_count', 0);
   }
 
   Future<void> _onSavedSpotsSync() async {
@@ -199,9 +212,17 @@ class _ProfilePageState extends State<ProfilePage> {
       });
     }
     // Not shown here: _onProgressSync puts it on screen for this page and
-    // every other listener, and writes it through.
+    // every other listener, and writes it through. apply() is strictly
+    // typed (a non-int id throws), and the old catch-all swallowed that;
+    // now it would escape the unawaited load as a crash. The server did
+    // answer, so this page still shows it.
     final progress = r.progress;
-    if (progress != null) ProgressSync.instance.apply(progress);
+    if (progress == null) return;
+    try {
+      ProgressSync.instance.apply(progress);
+    } catch (_) {
+      setState(() => _showProgress(progress));
+    }
   }
 
   Future<void> _pickImage(ImageSource source) async {
@@ -439,8 +460,12 @@ class _ProfilePageState extends State<ProfilePage> {
                                     semanticLabel:
                                         'Progress to level ${_level + 1}',
                                   )
+                                // Full width: this Column is start-aligned,
+                                // so a skeleton with no width is zero wide.
                                 : const SoftSkeleton(
-                                    height: 10, radius: GoYoRadius.pill),
+                                    width: double.infinity,
+                                    height: 10,
+                                    radius: GoYoRadius.pill),
                             const SizedBox(height: 6),
                             Text(
                               _progressLoaded
