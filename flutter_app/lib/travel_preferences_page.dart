@@ -149,6 +149,11 @@ class _TravelPreferencesPageState extends State<TravelPreferencesPage> {
                             SoftChip(
                               label: category.name,
                               selected: _interests.contains(category.name),
+                              // The same categories as Explore's map row, so
+                              // the same pills: raised white, and a chosen
+                              // one pressed down into its well. The food
+                              // choices below match, so the page has one chip.
+                              pressedIn: true,
                               illustration: CategoryIllustration.has(
                                       iconName: category.iconName,
                                       name: category.name)
@@ -175,6 +180,7 @@ class _TravelPreferencesPageState extends State<TravelPreferencesPage> {
                       SoftChip(
                         label: option,
                         selected: _dietary.contains(option),
+                        pressedIn: true,
                         onTap: () => _toggle(_dietary, option),
                       ),
                   ],
@@ -247,5 +253,6 @@ class _TravelPreferencesPageState extends State<TravelPreferencesPage> {
 }
 
 // _PreferenceChip, the press-aware chip this page used to draw by hand, is
-// SoftChip now: every chip in the app answers the press the same way, and
-// the selected state is a recess, a ring and the accent rather than a fill.
+// SoftChip now: every chip in the app answers the press the same way. Both
+// sections draw Explore's category pills, where a chosen one sinks into a
+// well rather than taking a fill.
