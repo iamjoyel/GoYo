@@ -55,7 +55,11 @@ class FeedbackService {
     try {
       // The device lookup no longer holds up launch, so a report sent in the
       // first moments after a cold start could otherwise go without it.
-      await TelemetryService.instance.deviceReady;
+      // Bounded, and outside the post's own timeout: a lookup that never
+      // answers would leave the popover spinning, and a report without its
+      // device fields beats no report.
+      await TelemetryService.instance.deviceReady
+          .timeout(const Duration(seconds: 5), onTimeout: () {});
       final res = await http.post(
         Uri.parse('${ApiConfig.baseUrl}/api/app/feedback'),
         headers: {

@@ -400,8 +400,10 @@ class TelemetryService {
     _sending = true;
     try {
       // Launch no longer waits for the device lookup, so the first batch
-      // after a cold start can get here before it lands.
-      await _deviceReady;
+      // after a cold start can get here before it lands. Bounded: _sending is
+      // held across this wait, so a lookup that never answered would stop
+      // every flush for the rest of the session.
+      await _deviceReady.timeout(const Duration(seconds: 5), onTimeout: () {});
       final batch = List<Map<String, dynamic>>.from(_queue);
       final res = await http
           .post(
