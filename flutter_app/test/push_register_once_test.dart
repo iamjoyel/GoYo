@@ -135,15 +135,21 @@ void main() {
     await Future.wait([first, second]);
   });
 
-  test('once the post has landed, the next registration posts again',
+  test('a day after the post landed, the same token registers again',
       () async {
     final first = push.registerForTest('fcm-1');
     await pumpEventQueue();
     replies.single.complete(http.Response('{}', 200));
     await first;
 
-    // A finished registration must not be joined: tomorrow's launch, or a
-    // retry after a failure, has to reach the server.
+    // A finished registration must not be joined: tomorrow's launch has to
+    // reach the server. Restamped a day back, as the memo is by then.
+    await PushRegistrationMemo.record(
+      token: 'fcm-1',
+      auth: 'Bearer session-tok-1',
+      email: 'ada@example.com',
+      now: DateTime.now().subtract(const Duration(hours: 25)),
+    );
     final again = push.registerForTest('fcm-1');
     await pumpEventQueue();
     expect(posts, hasLength(2));
@@ -162,6 +168,57 @@ void main() {
     expect(posts, hasLength(2));
     replies.last.complete(http.Response('{}', 200));
     await retry;
+  });
+
+  test('a refresh of the same token after its 200 posts nothing', () async {
+    // FCM can raise onTokenRefresh with the token just registered after that
+    // post has come back: too late to join it, and nothing left to change.
+    final first = push.registerForTest('fcm-1');
+    await pumpEventQueue();
+    replies.single.complete(http.Response('{}', 200));
+    await first;
+
+    final refresh = push.registerForTest('fcm-1');
+    await pumpEventQueue();
+    expect(posts, hasLength(1),
+        reason: 'A token registered under this session a moment ago was '
+            'posted again.');
+    await refresh;
+  });
+
+  test('a rotated token after the 200 still posts', () async {
+    final first = push.registerForTest('fcm-1');
+    await pumpEventQueue();
+    replies.single.complete(http.Response('{}', 200));
+    await first;
+
+    final rotated = push.registerForTest('fcm-2');
+    await pumpEventQueue();
+    expect(posts.map(tokenOf), ['fcm-1', 'fcm-2']);
+    replies.last.complete(http.Response('{}', 200));
+    await rotated;
+  });
+
+  test('after a sign-out wipes prefs, the same token registers again',
+      () async {
+    final first = push.registerForTest('fcm-1');
+    await pumpEventQueue();
+    replies.single.complete(http.Response('{}', 200));
+    await first;
+
+    // main.dart's order: PushService.signOut(), then prefs.clear().
+    push.signOut();
+    final prefs = await SharedPreferences.getInstance();
+    await prefs.clear();
+    // Back under the same session token, as a passkey sign-in after an
+    // offline sign-out is, so only the wiped memo can make this post.
+    await prefs.setString('session_token', 'session-tok-1');
+    await prefs.setString('user_email', 'ada@example.com');
+    final again = push.registerForTest('fcm-1');
+    await pumpEventQueue();
+    expect(posts, hasLength(2));
+    replies.last.complete(http.Response('{}', 200));
+    await again;
   });
 
   test('a sign-in right after a sign-out does not join the old post',

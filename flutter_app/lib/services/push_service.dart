@@ -247,6 +247,18 @@ class PushService {
       // Read with the session, before the post, so the memo names the
       // account this registration was actually made for.
       final email = await _email();
+      // Registered under this session less than a day ago: FCM can raise
+      // onTokenRefresh with the token just posted after that post's 200, too
+      // late to join it. A rotated token hashes differently and still posts.
+      // Checked here, inside the shared post, rather than in _register: an
+      // await there would come between its epoch check and _registering.
+      if (await PushRegistrationMemo.isFresh(
+        token: token,
+        auth: auth['Authorization'] ?? '',
+        email: email,
+      )) {
+        return;
+      }
       final res = await client.post(
         Uri.parse('${ApiConfig.baseUrl}/api/app/push/register'),
         headers: {'Content-Type': 'application/json', ...auth},
