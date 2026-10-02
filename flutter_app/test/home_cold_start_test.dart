@@ -134,7 +134,7 @@ void main() {
     testWidgets('paints the last feed while the location is still pending',
         (tester) async {
       geo.services = Completer<bool>().future; // the fix never comes
-      cache.fetcher = (uri) {
+      cache.fetcher = (uri, {headers}) {
         requests.add(uri);
         return Completer<http.Response>().future; // nor does the network
       };
@@ -155,7 +155,7 @@ void main() {
     testWidgets('offline, the last feed stays instead of the error page',
         (tester) async {
       geo.services = Future.value(false); // no fix: the URL has no lat/lon
-      cache.fetcher = (uri) async {
+      cache.fetcher = (uri, {headers}) async {
         requests.add(uri);
         throw const SocketException('Failed host lookup');
       };

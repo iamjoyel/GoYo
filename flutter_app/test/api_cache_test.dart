@@ -1,3 +1,4 @@
+import 'dart:async';
 import 'dart:io';
 
 import 'package:flutter_test/flutter_test.dart';
@@ -26,22 +27,41 @@ void main() {
   );
 
   late List<Uri> requests;
+  late List<Map<String, String>> sent;
 
-  /// Answers every request with [body], counting what was asked for.
-  void serve(String body, {int status = 200}) {
-    cache.fetcher = (uri) async {
+  /// Answers every request with [body] (tagged [etag], if given), counting
+  /// what was asked for and the headers it was asked with.
+  void serve(String body, {int status = 200, String? etag}) {
+    cache.fetcher = (uri, {headers}) async {
       requests.add(uri);
-      return http.Response(body, status);
+      sent.add(headers ?? const {});
+      return http.Response(body, status, headers: {'etag': ?etag});
+    };
+  }
+
+  /// Every request waits for [reply], so callers can overlap.
+  void hold(Completer<http.Response> reply) {
+    cache.fetcher = (uri, {headers}) {
+      requests.add(uri);
+      sent.add(headers ?? const {});
+      return reply.future;
     };
   }
 
   /// A phone with no connection: every request throws as the socket would.
   void offline() {
-    cache.fetcher = (uri) async {
+    cache.fetcher = (uri, {headers}) async {
       requests.add(uri);
+      sent.add(headers ?? const {});
       throw const SocketException('Failed host lookup');
     };
   }
+
+  /// The If-None-Match the [i]th request carried, whatever its case.
+  String? tagSent(int i) => sent[i].entries
+      .where((h) => h.key.toLowerCase() == 'if-none-match')
+      .map((h) => h.value)
+      .firstOrNull;
 
   String stored(Duration age, String body) =>
       '${DateTime.now().subtract(age).millisecondsSinceEpoch}|$body';
@@ -50,6 +70,7 @@ void main() {
     SharedPreferences.setMockInitialValues({});
     cache.resetForTest();
     requests = [];
+    sent = [];
   });
 
   tearDown(() => cache.resetForTest());
@@ -228,6 +249,246 @@ void main() {
       expect(await cache.peek(homeKey), isNull);
       final prefs = await SharedPreferences.getInstance();
       expect(prefs.getString('api_cache:$homeKey'), isNull);
+    });
+
+    // Left behind, the tag would let a 304 vouch for a body the mutation
+    // made wrong.
+    test('drops the ETag with the entry, in memory and on disk', () async {
+      serve('list', etag: 'W/"v1"');
+      await cache.get(here, persist: true);
+      final prefs = await SharedPreferences.getInstance();
+      expect(prefs.getString('api_etag:$here'), 'W/"v1"');
+
+      await cache.invalidate('/api/app/home');
+
+      expect(prefs.getString('api_etag:$here'), isNull);
+      serve('list v2');
+      expect(await cache.get(here, persist: true), 'list v2');
+      expect(requests, hasLength(2));
+      expect(tagSent(1), isNull);
+    });
+
+    test('a request in flight across it is not joined and stores nothing',
+        () async {
+      final before = Completer<http.Response>();
+      hold(before);
+      final early = cache.get(here, persist: true);
+      await pumpEventQueue(); // past the disk read, into the request
+      expect(requests, hasLength(1));
+
+      await cache.invalidate('/api/app/home');
+      serve('after');
+      expect(
+        await cache.get(here, persist: true),
+        'after',
+        reason: 'the get after a mutation must not wait on one sent before it',
+      );
+
+      before.complete(http.Response('before', 200));
+      expect(await early, 'before');
+      expect(await cache.peek(here.toString()), 'after');
+      final prefs = await SharedPreferences.getInstance();
+      expect(prefs.getString('api_cache:$here'), endsWith('|after'));
+      expect(requests, hasLength(2));
+    });
+  });
+
+  // `/api/app/places` is ETagged, yet past its TTL the unchanged list was
+  // downloaded in full every time, and the 304 the server can answer with
+  // counted as a server failure.
+  group('ETag revalidation', () {
+    const tag = 'W/"v1"';
+
+    test('a held ETag is sent and a 304 answers with the held body', () async {
+      serve('list', etag: tag);
+      expect(await cache.get(here, ttl: Duration.zero), 'list');
+
+      serve('', status: 304);
+      expect(await cache.get(here, ttl: Duration.zero), 'list');
+
+      expect(requests, hasLength(2));
+      expect(tagSent(0), isNull, reason: 'nothing was held yet');
+      expect(tagSent(1), tag);
+      expect(
+        cache.failureFor(here),
+        isNull,
+        reason: 'a 304 is an answer, not a failure',
+      );
+    });
+
+    test('a 304 makes the held copy fresh again, in memory and on disk',
+        () async {
+      SharedPreferences.setMockInitialValues({
+        'api_cache:$here': stored(const Duration(hours: 2), 'held'),
+        'api_etag:$here': tag,
+      });
+      serve('', status: 304);
+
+      expect(await cache.get(here, persist: true), 'held');
+      expect(tagSent(0), tag);
+      expect(await cache.get(here, persist: true), 'held');
+      expect(requests, hasLength(1), reason: 'its age restarted in memory');
+
+      cache.resetForTest(); // a restart: memory gone, prefs kept
+      serve('', status: 304);
+      expect(await cache.get(here, persist: true), 'held');
+      expect(requests, hasLength(1), reason: 'its age restarted on disk');
+    });
+
+    test('a persisted ETag survives a restart and is sent', () async {
+      serve('list', etag: tag);
+      await cache.get(here, persist: true, ttl: Duration.zero);
+
+      cache.resetForTest(); // a restart: memory gone, prefs kept
+      serve('', status: 304);
+
+      expect(await cache.get(here, persist: true, ttl: Duration.zero), 'list');
+      expect(tagSent(1), tag);
+    });
+
+    test('a background 304 does not call onRefresh', () async {
+      SharedPreferences.setMockInitialValues({
+        'api_cache:$here': stored(const Duration(seconds: 40), 'held'),
+        'api_etag:$here': tag,
+      });
+      serve('', status: 304);
+      final refreshed = <String>[];
+
+      expect(
+        await cache.get(here, persist: true, onRefresh: refreshed.add),
+        'held',
+      );
+      await pumpEventQueue();
+
+      expect(requests, hasLength(1), reason: 'past half its TTL it refreshes');
+      expect(tagSent(0), tag);
+      expect(refreshed, isEmpty, reason: 'nothing changed');
+    });
+
+    test('no ETag held, no If-None-Match', () async {
+      serve('list');
+      await cache.get(here, ttl: Duration.zero);
+      await cache.get(here, ttl: Duration.zero);
+
+      expect(requests, hasLength(2));
+      expect(tagSent(0), isNull);
+      expect(tagSent(1), isNull);
+    });
+
+    test('a 200 without an ETag forgets the previous one', () async {
+      serve('v1', etag: tag);
+      await cache.get(here, persist: true, ttl: Duration.zero);
+      serve('v2');
+      await cache.get(here, persist: true, ttl: Duration.zero);
+      await cache.get(here, persist: true, ttl: Duration.zero);
+
+      expect(tagSent(1), tag);
+      expect(tagSent(2), isNull, reason: 'the tag belonged to v1');
+      final prefs = await SharedPreferences.getInstance();
+      expect(prefs.getString('api_etag:$here'), isNull);
+    });
+
+    test('an old-format entry with no stored ETag still reads', () async {
+      SharedPreferences.setMockInitialValues({
+        'api_cache:$here': stored(const Duration(seconds: 10), 'old format'),
+      });
+      serve('fetched');
+
+      expect(await cache.get(here, persist: true), 'old format');
+      expect(requests, isEmpty);
+      expect(
+        await cache.get(here, persist: true, ttl: Duration.zero),
+        'fetched',
+      );
+      expect(tagSent(0), isNull, reason: 'there is no tag to revalidate');
+    });
+
+    test('a 304 with nothing held is a failure', () async {
+      serve('', status: 304);
+
+      expect(await cache.get(here), isNull);
+      expect(cache.failureFor(here), LoadFailure.server);
+    });
+  });
+
+  // Only background refreshes were deduplicated: two screens asking for one
+  // expired entry at once each downloaded it.
+  group('shared in-flight fetches', () {
+    test('two gets of one expired key make one request', () async {
+      SharedPreferences.setMockInitialValues({
+        'api_cache:$here': stored(const Duration(hours: 2), 'stale'),
+      });
+      final reply = Completer<http.Response>();
+      hold(reply);
+
+      final first = cache.get(here, persist: true);
+      final second = cache.get(here, persist: true);
+      await pumpEventQueue();
+      reply.complete(http.Response('fresh', 200));
+
+      expect(await first, 'fresh');
+      expect(await second, 'fresh');
+      expect(requests, hasLength(1));
+    });
+
+    test('a forced get joins a request already in flight', () async {
+      final reply = Completer<http.Response>();
+      hold(reply);
+
+      final first = cache.get(here);
+      final forced = cache.get(here, force: true);
+      reply.complete(http.Response('fresh', 200));
+
+      expect(await first, 'fresh');
+      expect(await forced, 'fresh');
+      expect(requests, hasLength(1));
+    });
+  });
+
+  // Sign-out's prefs.clear() wipes the disk copies; the previous account's
+  // answers stayed readable in memory for the rest of the process.
+  group('clearMemory', () {
+    test('a non-persisted answer is gone: peek misses, get fetches', () async {
+      serve('mine');
+      await cache.get(here);
+
+      cache.clearMemory();
+
+      expect(await cache.peek(here.toString()), isNull);
+      serve('theirs');
+      expect(await cache.get(here), 'theirs');
+      expect(requests, hasLength(2));
+    });
+
+    test('failures and held ETags are gone too', () async {
+      serve('mine', etag: 'W/"v1"');
+      await cache.get(here, ttl: Duration.zero);
+      serve('down', status: 500);
+      await cache.get(aKmAway);
+      expect(cache.failureFor(aKmAway), LoadFailure.server);
+
+      cache.clearMemory();
+
+      expect(cache.failureFor(aKmAway), isNull);
+      serve('theirs');
+      await cache.get(here, ttl: Duration.zero);
+      expect(tagSent(2), isNull);
+    });
+
+    test('a request in flight across it is not joined and stores nothing',
+        () async {
+      final before = Completer<http.Response>();
+      hold(before);
+      final early = cache.get(here);
+
+      cache.clearMemory();
+      serve('theirs');
+      expect(await cache.get(here), 'theirs');
+
+      before.complete(http.Response('mine', 200));
+      await early;
+      expect(await cache.peek(here.toString()), 'theirs');
+      expect(requests, hasLength(2));
     });
   });
 }
