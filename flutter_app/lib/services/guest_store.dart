@@ -16,7 +16,8 @@ import 'saved_spots_store.dart';
 /// mark them as device-local (server ids are positive).
 ///
 /// On login, [migrateToAccount] pushes everything to the user's account and
-/// clears the local copies the server took, so nothing saved as a guest is
+/// clears the local copies the server took; whatever it could not upload is
+/// retried on each launch while signed in, so nothing saved as a guest is
 /// lost.
 class GuestStore {
   GuestStore._();
@@ -31,10 +32,10 @@ class GuestStore {
   @visibleForTesting
   static http.Client client = http.pinnedClient;
 
-  /// The sign-in spinner waits on the whole migration, one request at a
-  /// time: at 30 s each, a dead network held it for minutes. A spot that
-  /// times out stays on the device for the next sign-in, so a long wait
-  /// buys nothing. Same deadline as SavedSpotsStore.
+  /// The sign-in spinner waits on the migration, one request at a time: at
+  /// 30 s each, a dead network held it for minutes. A spot that times out
+  /// stays on the device for the retry, so a long wait buys nothing. Same
+  /// deadline as SavedSpotsStore.
   static const _timeout = Duration(seconds: 10);
 
   // ── Saved spots ──────────────────────────────────────────────────────
@@ -137,16 +138,24 @@ class GuestStore {
 
   // ── Login migration ──────────────────────────────────────────────────
 
-  /// Pushes guest data to the freshly logged-in account; only what the
-  /// server took leaves the device. Saved spots go up one by one (the
-  /// endpoint is idempotent); history transfers oldest-first until the
-  /// server's 10-slot cap is hit — anything that doesn't fit stays on the
-  /// device.
+  /// Pushes guest data to the signed-in account; only what the server took
+  /// leaves the device. Saved spots go up one by one (the endpoint is
+  /// idempotent); history transfers oldest-first until the server's 10-slot
+  /// cap is hit — anything that doesn't fit stays on the device.
   ///
   /// The device's saved spots used to be cleared after the loop whatever the
   /// replies said, so a spot whose POST failed (offline at sign-in, a 401
-  /// race, a 500) was gone for good. Now it stays, and the next sign-in
-  /// tries it again.
+  /// race, a 500) was gone for good. Now it stays, and MainScreen's
+  /// `_checkAuth` runs this again on every launch and sign-in until the
+  /// server takes it. Waiting for the next sign-in instead retried nothing:
+  /// a signed-in traveller never sees the guest lists, and sign-out's
+  /// `prefs.clear()` wipes them first. With nothing left over it sends
+  /// nothing.
+  ///
+  /// A throw is the network (offline, or the deadline), not the one spot, so
+  /// it ends the run: on a dead network every further request held the
+  /// sign-in spinner another 10 s. A refusal is about one spot (a 500 on its
+  /// row), so the next still goes.
   static Future<void> migrateToAccount(String email) async {
     final account = Uri.encodeComponent(email);
     final key = email.trim().toLowerCase();
@@ -157,6 +166,7 @@ class GuestStore {
         (prefs.getString('user_email') ?? '').trim().toLowerCase() == key;
 
     final accepted = <int>{};
+    var networkFailed = false;
     for (final id in await savedPlaceIds()) {
       if (!stillSignedIn()) break;
       try {
@@ -167,6 +177,8 @@ class GuestStore {
         if (res.statusCode == 200) accepted.add(id);
       } catch (e) {
         debugPrint('Guest spot migration failed for $id: $e');
+        networkFailed = true;
+        break;
       }
     }
     if (accepted.isNotEmpty) {
@@ -180,10 +192,14 @@ class GuestStore {
     // Nothing taken, nothing changed — the usual sign-in, with no guest
     // spots, waits on no extra GET.
     if (accepted.isNotEmpty) await SavedSpotsStore.instance.load(force: true);
+    if (networkFailed) return;
 
-    final records = await history();
-    final remaining = List<Map<String, dynamic>>.from(records);
-    for (final rec in records.reversed) {
+    // History POSTs are not idempotent: a record the server committed just
+    // after the deadline stays here, and the retry sends it again as a
+    // duplicate. Rare, and accepted as such.
+    final taken = <Object?>{};
+    for (final rec in (await history()).reversed) {
+      if (!stillSignedIn()) break;
       try {
         final res = await client.post(
           Uri.parse('${ApiConfig.baseUrl}/api/app/users/$account/itineraries'),
@@ -195,7 +211,7 @@ class GuestStore {
           }),
         ).timeout(_timeout);
         if (res.statusCode == 200) {
-          remaining.removeWhere((r) => r['id'] == rec['id']);
+          taken.add(rec['id']);
         } else {
           break; // account history full — keep the rest on the device
         }
@@ -204,6 +220,9 @@ class GuestStore {
         break;
       }
     }
-    await _writeHistory(remaining);
+    if (taken.isEmpty) return;
+    // As for the spots: read again, so a sign-out's wipe stays wiped.
+    await _writeHistory(
+        (await history())..removeWhere((r) => taken.contains(r['id'])));
   }
 }

@@ -23,6 +23,7 @@ import 'services/app_icon_service.dart';
 import 'services/app_routing.dart';
 import 'services/auth_service.dart';
 import 'services/avatar_cache.dart';
+import 'services/guest_store.dart';
 import 'services/mesh_report_queue.dart';
 import 'services/offline_visit_queue.dart';
 import 'services/orientation_rule.dart';
@@ -329,6 +330,10 @@ class _MainScreenState extends State<MainScreen> {
       // unless the token, session or account changed; a failed attempt is
       // retried next launch. Asks for the permission the first time.
       unawaited(PushService.instance.onSignedIn());
+      // Guest saves the sign-in could not upload (offline, a 500) wait on the
+      // device, out of sight and wiped at sign-out: this is their retry, on
+      // every launch and sign-in. With nothing left over it sends nothing.
+      unawaited(GuestStore.migrateToAccount(email!));
     }
   }
 
