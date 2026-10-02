@@ -5,6 +5,7 @@ import 'secure_http.dart' as http;  // pinned client (SSL pinning + sanitizers)
 import 'package:shared_preferences/shared_preferences.dart';
 
 import '../api_config.dart';
+import 'saved_spots_store.dart';
 
 /// Device-local storage for guests (no account). Saved spots and itinerary
 /// history live in SharedPreferences: they survive app restarts but are
@@ -15,13 +16,26 @@ import '../api_config.dart';
 /// mark them as device-local (server ids are positive).
 ///
 /// On login, [migrateToAccount] pushes everything to the user's account and
-/// clears the local copies, so nothing saved as a guest is lost.
+/// clears the local copies the server took, so nothing saved as a guest is
+/// lost.
 class GuestStore {
   GuestStore._();
 
   static const _savedKey = 'guest_saved_place_ids';
   static const _historyKey = 'guest_itinerary_history';
   static const maxHistory = 10;
+
+  /// Swappable for tests; in production the one pinned client, so the
+  /// Bearer token and API telemetry still apply. A static field is built on
+  /// first read, so a test that swaps it first never builds the real one.
+  @visibleForTesting
+  static http.Client client = http.pinnedClient;
+
+  /// The sign-in spinner waits on the whole migration, one request at a
+  /// time: at 30 s each, a dead network held it for minutes. A spot that
+  /// times out stays on the device for the next sign-in, so a long wait
+  /// buys nothing. Same deadline as SavedSpotsStore.
+  static const _timeout = Duration(seconds: 10);
 
   // ── Saved spots ──────────────────────────────────────────────────────
 
@@ -123,35 +137,63 @@ class GuestStore {
 
   // ── Login migration ──────────────────────────────────────────────────
 
-  /// Pushes guest data to the freshly logged-in account, then clears the
-  /// local copies. Saved spots always transfer (the endpoint is idempotent);
-  /// history transfers oldest-first until the server's 10-slot cap is hit —
-  /// anything that doesn't fit stays on the device.
+  /// Pushes guest data to the freshly logged-in account; only what the
+  /// server took leaves the device. Saved spots go up one by one (the
+  /// endpoint is idempotent); history transfers oldest-first until the
+  /// server's 10-slot cap is hit — anything that doesn't fit stays on the
+  /// device.
+  ///
+  /// The device's saved spots used to be cleared after the loop whatever the
+  /// replies said, so a spot whose POST failed (offline at sign-in, a 401
+  /// race, a 500) was gone for good. Now it stays, and the next sign-in
+  /// tries it again.
   static Future<void> migrateToAccount(String email) async {
-    final ids = await savedPlaceIds();
-    for (final id in ids) {
+    final account = Uri.encodeComponent(email);
+    final key = email.trim().toLowerCase();
+    final prefs = await SharedPreferences.getInstance();
+    // Signed out, or into someone else, mid-migration: the session in prefs
+    // is no longer this account's, so nothing more goes out under it.
+    bool stillSignedIn() =>
+        (prefs.getString('user_email') ?? '').trim().toLowerCase() == key;
+
+    final accepted = <int>{};
+    for (final id in await savedPlaceIds()) {
+      if (!stillSignedIn()) break;
       try {
-        await http.post(Uri.parse(
-            '${ApiConfig.baseUrl}/api/app/users/$email/saved-places/$id'));
+        final res = await client
+            .post(Uri.parse('${ApiConfig.baseUrl}/api/app/users/'
+                '$account/saved-places/$id'))
+            .timeout(_timeout);
+        if (res.statusCode == 200) accepted.add(id);
       } catch (e) {
         debugPrint('Guest spot migration failed for $id: $e');
       }
     }
-    await clearSavedPlaces();
+    if (accepted.isNotEmpty) {
+      // Read again, not the list from before the loop: a sign-out meanwhile
+      // wiped prefs, and must not get the guest's spots written back.
+      await _writeSaved((await savedPlaceIds())..removeAll(accepted));
+    }
+    if (!stillSignedIn()) return;
+    // The account's set just changed, so the store asks again. Forced: a
+    // load already out was sent before the uploads and cannot show them.
+    // Nothing taken, nothing changed — the usual sign-in, with no guest
+    // spots, waits on no extra GET.
+    if (accepted.isNotEmpty) await SavedSpotsStore.instance.load(force: true);
 
     final records = await history();
     final remaining = List<Map<String, dynamic>>.from(records);
     for (final rec in records.reversed) {
       try {
-        final res = await http.post(
-          Uri.parse('${ApiConfig.baseUrl}/api/app/users/$email/itineraries'),
+        final res = await client.post(
+          Uri.parse('${ApiConfig.baseUrl}/api/app/users/$account/itineraries'),
           headers: {'Content-Type': 'application/json'},
           body: jsonEncode({
             'name': rec['name'] ?? 'My itinerary',
             'payload': rec['payload'] ?? {},
             'plan': rec['plan'] ?? {},
           }),
-        );
+        ).timeout(_timeout);
         if (res.statusCode == 200) {
           remaining.removeWhere((r) => r['id'] == rec['id']);
         } else {
