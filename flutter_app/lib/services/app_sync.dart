@@ -1,7 +1,12 @@
-import 'package:flutter/foundation.dart';
+import 'dart:convert';
 
+import 'package:flutter/foundation.dart';
+import 'package:shared_preferences/shared_preferences.dart';
+
+import '../api_config.dart';
 import 'coin_vault.dart';
 import 'offline_visit_queue.dart';
+import 'secure_http.dart' as http; // pinned client: Bearer token + telemetry
 
 /// App-wide live-update signals.
 ///
@@ -95,6 +100,11 @@ class ExploreFocus extends ChangeNotifier {
 /// Holds the latest XP / level progression and notifies on every change,
 /// so the profile bar climbs the moment a spot is completed — no refetch,
 /// the claim response already carries the new totals.
+///
+/// [refresh] is the one way to ask the server for it. Explore and Profile
+/// each sent their own `GET /progress` on every open, neither knowing the
+/// other had just asked, and Explore's pasted the email into the path
+/// unencoded.
 class ProgressSync extends ChangeNotifier {
   ProgressSync._();
   static final ProgressSync instance = ProgressSync._();
@@ -107,6 +117,30 @@ class ProgressSync extends ChangeNotifier {
   int completedCount = 0;
   final Set<int> completedPlaceIds = {};
   bool hasData = false;
+
+  /// Swappable for tests. In production the pinned client every other call
+  /// goes through; `late`, so a test swaps it before it is ever built.
+  @visibleForTesting
+  late http.Client client = http.pinnedClient;
+
+  /// As ProfileCache's: both tabs paint before this answers, so a slow
+  /// network costs freshness, not a blank screen.
+  static const _timeout = Duration(seconds: 10);
+
+  /// Running since the last [apply], a refresh's or a visit claim's. A
+  /// Stopwatch, not a DateTime: a clock set back would make an old answer
+  /// younger than any maxAge, Duration.zero included. It needs no owner:
+  /// this only ever holds the signed-in account's numbers, and [clear] runs
+  /// at every sign-out and account deletion.
+  Stopwatch? _sinceApply;
+
+  /// The request each account is waiting on.
+  final Map<String, Future<Map<String, dynamic>?>> _inFlight = {};
+
+  /// Bumped by [clear]; a reply to a request sent before it is dropped.
+  /// `_logOut` clears this before `prefs.clear()`, and in between prefs
+  /// still name the account signing out.
+  int _generation = 0;
 
   /// Apply a `/progress` or `/visit` response payload.
   void apply(Map<String, dynamic> data) {
@@ -132,7 +166,71 @@ class ProgressSync extends ChangeNotifier {
       CoinVault.store(vault);
     }
     hasData = true;
+    _sinceApply = Stopwatch()..start();
     notifyListeners();
+  }
+
+  /// Asks the server for [email]'s progress and [apply]s it, unless an
+  /// answer was applied less than [maxAge] ago: then nothing is sent. A
+  /// caller arriving while a request for the account is out joins it,
+  /// whatever its maxAge — one sent a moment ago is as fresh as a new one.
+  ///
+  /// Returns the full payload when the request (this caller's or the one it
+  /// joined) answered 200 for the account still signed in; null when nothing
+  /// was fetched — fresh enough to skip, failed, or dropped. Not the last
+  /// payload on a skip: that may be a claim response of another shape, and
+  /// keeping one would hold the raw coin vault in memory for nothing. This
+  /// object is current either way, and is what callers read.
+  Future<Map<String, dynamic>?> refresh(String email,
+      {Duration maxAge = const Duration(seconds: 60)}) {
+    final key = email.trim().toLowerCase();
+    if (key.isEmpty) return Future.value(null);
+    final since = _sinceApply;
+    if (since != null && since.elapsed < maxAge) return Future.value(null);
+    final running = _inFlight[key];
+    if (running != null) return running;
+    late final Future<Map<String, dynamic>?> flight;
+    // A block body, not `=> _inFlight.remove(key)`: that returns this very
+    // Future, and whenComplete would wait on itself forever. Removed only if
+    // still ours, as clear() may have let a newer request in since.
+    flight = _fetch(email, key, _generation).whenComplete(() {
+      if (identical(_inFlight[key], flight)) _inFlight.remove(key);
+    });
+    return _inFlight[key] = flight;
+  }
+
+  Future<Map<String, dynamic>?> _fetch(
+      String email, String key, int generation) async {
+    final Map<String, dynamic> data;
+    final SharedPreferences prefs;
+    try {
+      final res = await client
+          .get(Uri.parse('${ApiConfig.baseUrl}/api/app/users/'
+              '${Uri.encodeComponent(email.trim())}/progress'))
+          .timeout(_timeout);
+      if (res.statusCode != 200) return null;
+      final body = jsonDecode(res.body);
+      if (body is! Map) return null;
+      data = Map<String, dynamic>.from(body);
+      // Read once the reply is in: a sign-out may have landed meanwhile.
+      prefs = await SharedPreferences.getInstance();
+    } catch (_) {
+      return null; // offline, timed out or garbled: what is held stays
+    }
+    // Checked and applied with no await between, so a sign-out cannot slip
+    // into the gap and have its account's level painted for the next one.
+    final signedIn =
+        (prefs.getString('user_email') ?? '').trim().toLowerCase();
+    if (generation != _generation || signedIn != key) return null;
+    try {
+      apply(data);
+    } catch (e) {
+      // apply() is strictly typed (a non-int id throws). The server did
+      // answer, so the payload still goes back: Profile shows it on its own
+      // page, and a throw here would escape its unawaited load as a crash.
+      if (kDebugMode) debugPrint('ProgressSync: payload not applied: $e');
+    }
+    return data;
   }
 
   /// Public poke for out-of-band changes (offline queue marks/unmarks).
@@ -148,6 +246,11 @@ class ProgressSync extends ChangeNotifier {
     completedCount = 0;
     completedPlaceIds.clear();
     hasData = false;
+    _sinceApply = null;
+    // Cut loose, not cancelled: whoever awaits one gets null, and the next
+    // refresh sends its own instead of joining the old account's.
+    _inFlight.clear();
+    _generation++;
     CoinVault.clear();
     notifyListeners();
   }

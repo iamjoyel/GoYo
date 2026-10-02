@@ -1314,24 +1314,19 @@ class _ExplorePageState extends State<ExplorePage>
 
   Future<void> _fetchProgress() async {
     if (_currentUserEmail.isEmpty) return;
-    try {
-      final response = await http.get(
-        Uri.parse('${ApiConfig.baseUrl}/api/app/users/$_currentUserEmail/progress'),
-      );
-      if (response.statusCode == 200 && mounted) {
-        final data = json.decode(response.body);
-        setState(() {
-          _userLevel = data['level'] ?? 0;
-          _completedPlaceIds
-            ..clear()
-            ..addAll((data['completed_place_ids'] as List? ?? []).cast<int>());
-        });
-        // Share the fresh progression app-wide (profile bar, etc.).
-        ProgressSync.instance.apply(data);
-      }
-    } catch (e) {
-      debugPrint("Error fetching progress: $e");
-    }
+    // Through ProgressSync, which Profile's refresh shares. This sent its own
+    // GET on every open, the email pasted into the path unencoded, a second
+    // before or after Profile asked the same thing. Its answer -- or a newer
+    // one already applied by a claim or by Profile -- is read back from there.
+    await ProgressSync.instance.refresh(_currentUserEmail);
+    final progress = ProgressSync.instance;
+    if (!mounted || !progress.hasData) return;
+    setState(() {
+      _userLevel = progress.level;
+      _completedPlaceIds
+        ..clear()
+        ..addAll(progress.completedPlaceIds);
+    });
   }
 
   /// Sends raw coordinates to the server, which alone decides whether the

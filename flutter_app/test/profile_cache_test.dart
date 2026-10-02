@@ -7,6 +7,7 @@ import 'package:http/testing.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 
 import 'package:flutter_app/api_config.dart';
+import 'package:flutter_app/services/app_sync.dart';
 import 'package:flutter_app/services/profile_cache.dart';
 
 /// The Profile tab cached nothing. Every open made three SEQUENTIAL GETs --
@@ -22,6 +23,7 @@ void main() {
 
   final cache = ProfileCache.instance;
   late http.Client original;
+  late http.Client originalProgress;
 
   /// A full `/progress` payload, including the two fields that must never be
   /// written to disk.
@@ -69,14 +71,27 @@ void main() {
   void signIn(String email) =>
       SharedPreferences.setMockInitialValues({'user_email': email});
 
-  setUpAll(() => original = cache.client);
+  setUpAll(() {
+    original = cache.client;
+    originalProgress = ProgressSync.instance.client;
+  });
 
   setUp(() {
     signIn('ada@example.com');
     cache.client = MockClient((req) async => healthy(req));
+    // /progress now goes out through ProgressSync's client. Forwarded to
+    // whatever cache.client is at the time, so each test's routing still
+    // answers all three requests.
+    ProgressSync.instance.clear();
+    ProgressSync.instance.client =
+        MockClient((req) => cache.client.get(req.url, headers: req.headers));
   });
 
-  tearDown(() => cache.client = original);
+  tearDown(() {
+    cache.client = original;
+    ProgressSync.instance.client = originalProgress;
+    ProgressSync.instance.clear();
+  });
 
   group('on disk', () {
     test('write then read round-trips the six display fields', () async {
@@ -166,6 +181,8 @@ void main() {
       // Each request is held until all three have arrived. A sequential
       // implementation never sends the second, so it times out here instead
       // of hanging the suite.
+      // Signed in: ProgressSync drops a /progress reply for anyone else.
+      signIn('gate@example.com');
       final gate = Completer<void>();
       var arrived = 0;
       cache.client = MockClient((req) async {
@@ -294,8 +311,13 @@ void main() {
       gate.complete();
       final result = await pending;
 
-      expect(result.progress, isNotNull,
+      expect(result.savedCount, isNotNull,
           reason: 'the answer still reaches whoever asked');
+      expect(result.avatarPath, isNotNull);
+      // Except /progress: ProgressSync drops a reply for an account no longer
+      // signed in, so the signed-out level cannot reach the shared state the
+      // next account paints from -- through this page's apply() either.
+      expect(result.progress, isNull);
       expect(await rawStored(), isNull,
           reason: 'the signed-out account must not be written back onto a '
               'phone that was just wiped of it');
@@ -364,6 +386,44 @@ void main() {
       // Only while in flight: a later open still asks the server again.
       await cache.refresh('dup@example.com');
       expect(sent, 6);
+    });
+
+    test('/progress joins the request Explore already has in flight',
+        () async {
+      final gate = Completer<void>();
+      var progressSent = 0;
+      cache.client = MockClient((req) async {
+        if (req.url.path.endsWith('/progress')) {
+          progressSent++;
+          await gate.future;
+        }
+        return healthy(req);
+      });
+
+      final explore = ProgressSync.instance.refresh('ada@example.com');
+      final profile = cache.refresh('ada@example.com');
+      gate.complete();
+      await explore;
+      final result = await profile;
+
+      expect(progressSent, 1, reason: 'one answer serves both tabs');
+      expect(result.progress!['level'], 7);
+    });
+
+    test("/progress is asked again even just after Explore's answer",
+        () async {
+      await ProgressSync.instance.refresh('ada@example.com');
+      final paths = <String>[];
+      cache.client = MockClient((req) async {
+        paths.add(req.url.path);
+        return healthy(req);
+      });
+
+      final result = await cache.refresh('ada@example.com');
+
+      expect(paths.where((p) => p.endsWith('/progress')), hasLength(1),
+          reason: 'opening or pulling Profile wants a fresh answer');
+      expect(result.progress!['level'], 7);
     });
   });
 

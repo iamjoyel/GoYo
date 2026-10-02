@@ -5,6 +5,7 @@ import 'package:flutter/foundation.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 
 import '../api_config.dart';
+import 'app_sync.dart';
 import 'secure_http.dart' as http; // pinned client: Bearer token + telemetry
 
 /// The Profile numbers last seen for one account, read back from disk.
@@ -31,8 +32,10 @@ class ProfileRefresh {
   final String? avatarPath;
 
   /// The FULL `/progress` payload, `completed_place_ids` and `vault`
-  /// included, for `ProgressSync.instance.apply`. Only six fields of it ever
-  /// reach disk.
+  /// included, for `ProgressSync.instance.apply` — which `ProgressSync.refresh`
+  /// has already run on it; a second apply sets the same numbers. Only six
+  /// fields of it ever reach disk. Also null for a reply that landed after
+  /// its account signed out.
   final Map<String, dynamic>? progress;
 
   final int? savedCount;
@@ -148,7 +151,12 @@ class ProfileCache {
     final results = await Future.wait([
       _getJson(_url('user/${_encoded(email)}')),
       _getJson(_url('users/${_encoded(email)}/saved-places')),
-      _getJson(_url('users/${_encoded(email)}/progress')),
+      // Through ProgressSync, which Explore's open shares: each tab sent its
+      // own /progress, often a second apart. Duration.zero because opening
+      // or pulling Profile wants a fresh answer, but it still joins one
+      // already in flight. Already applied there; null if it failed or the
+      // account signed out meanwhile.
+      ProgressSync.instance.refresh(email, maxAge: Duration.zero),
     ]);
     final user = results[0];
     final saved = results[1];
