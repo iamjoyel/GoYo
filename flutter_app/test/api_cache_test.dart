@@ -257,7 +257,7 @@ void main() {
       serve('list', etag: 'W/"v1"');
       await cache.get(here, persist: true);
       final prefs = await SharedPreferences.getInstance();
-      expect(prefs.getString('api_etag:$here'), 'W/"v1"');
+      expect(prefs.getString('api_etag:$here'), 'W/"v1" $here');
 
       await cache.invalidate('/api/app/home');
 
@@ -320,7 +320,7 @@ void main() {
         () async {
       SharedPreferences.setMockInitialValues({
         'api_cache:$here': stored(const Duration(hours: 2), 'held'),
-        'api_etag:$here': tag,
+        'api_etag:$here': '$tag $here',
       });
       serve('', status: 304);
 
@@ -349,7 +349,7 @@ void main() {
     test('a background 304 does not call onRefresh', () async {
       SharedPreferences.setMockInitialValues({
         'api_cache:$here': stored(const Duration(seconds: 40), 'held'),
-        'api_etag:$here': tag,
+        'api_etag:$here': '$tag $here',
       });
       serve('', status: 304);
       final refreshed = <String>[];
@@ -363,6 +363,30 @@ void main() {
       expect(requests, hasLength(1), reason: 'past half its TTL it refreshes');
       expect(tagSent(0), tag);
       expect(refreshed, isEmpty, reason: 'nothing changed');
+    });
+
+    // Home's feed lives under one cacheKey whatever the lat/lon in its URL;
+    // a 304 for one URL says nothing about another URL's body.
+    test('a tag is sent only to the URL it came from', () async {
+      serve('feed here', etag: tag);
+      await cache.get(here, persist: true, cacheKey: homeKey);
+
+      cache.resetForTest(); // a restart: the tag comes back from disk
+      serve('', status: 304);
+      expect(
+        await cache.get(here,
+            persist: true, cacheKey: homeKey, ttl: Duration.zero),
+        'feed here',
+      );
+      expect(tagSent(1), tag);
+
+      serve('feed away');
+      expect(
+        await cache.get(aKmAway,
+            persist: true, cacheKey: homeKey, ttl: Duration.zero),
+        'feed away',
+      );
+      expect(tagSent(2), isNull);
     });
 
     test('no ETag held, no If-None-Match', () async {
@@ -431,18 +455,124 @@ void main() {
       expect(requests, hasLength(1));
     });
 
-    test('a forced get joins a request already in flight', () async {
+    // A forced get is how a caller refetches after a mutation (Explore's
+    // submitted spot, a rating): joining a request sent before the mutation
+    // returned, and stored with a fresh timestamp, the list from before it.
+    test('a forced get starts its own request; only its answer is stored',
+        () async {
+      final replies = [Completer<http.Response>(), Completer<http.Response>()];
+      cache.fetcher = (uri, {headers}) {
+        requests.add(uri);
+        sent.add(headers ?? const {});
+        return replies[requests.length - 1].future;
+      };
+
+      final early = cache.get(here, persist: true);
+      await pumpEventQueue(); // past the disk read, into the request
+      final forced = cache.get(here, persist: true, force: true);
+      await pumpEventQueue();
+      expect(requests, hasLength(2));
+
+      replies[1].complete(http.Response('after', 200));
+      expect(await forced, 'after');
+      replies[0].complete(http.Response('before', 200));
+      expect(await early, 'before', reason: 'its own caller is still answered');
+
+      expect(await cache.peek(here.toString()), 'after');
+      final prefs = await SharedPreferences.getInstance();
+      expect(prefs.getString('api_cache:$here'), endsWith('|after'));
+    });
+  });
+
+  // Cut loose only before its first write, a request could still write after
+  // it: an invalidate landing between the writes got the old body back on
+  // disk, a deleted itinerary returning for its TTL across restarts.
+  group('a detached request writes nothing', () {
+    test('when the invalidate lands before the first write', () async {
       final reply = Completer<http.Response>();
       hold(reply);
+      final early = cache.get(here, persist: true);
+      await pumpEventQueue();
 
-      final first = cache.get(here);
-      final forced = cache.get(here, force: true);
-      reply.complete(http.Response('fresh', 200));
+      final gate = Completer<void>();
+      cache.prefsForWrites = () async {
+        await gate.future;
+        return SharedPreferences.getInstance();
+      };
+      // No tag either side, so the body is the first and only write.
+      reply.complete(http.Response('old', 200));
+      await pumpEventQueue(); // landed, waiting to write
+      await cache.invalidate('/api/app/home');
+      gate.complete();
+      await early;
 
-      expect(await first, 'fresh');
-      expect(await forced, 'fresh');
-      expect(requests, hasLength(1));
+      final prefs = await SharedPreferences.getInstance();
+      expect(prefs.getString('api_cache:$here'), isNull);
+      expect(await cache.peek(here.toString()), isNull);
     });
+
+    // Each pauses after one write so the invalidate lands right behind it.
+    for (final (name, pauseAfter) in [
+      ('the old tag is removed', 'api_etag:$here'),
+      ('the body is written', 'api_cache:$here'),
+    ]) {
+      test('when the invalidate lands after $name', () async {
+        SharedPreferences.setMockInitialValues({
+          'api_cache:$here': stored(const Duration(hours: 2), 'v0'),
+          'api_etag:$here': 'W/"v0" $here',
+        });
+        final reply = Completer<http.Response>();
+        hold(reply);
+        final early = cache.get(here, persist: true);
+        await pumpEventQueue();
+
+        final gate = Completer<void>();
+        final real = await SharedPreferences.getInstance();
+        cache.prefsForWrites =
+            () async => _PausingPrefs(real, pauseAfter, gate.future);
+        reply.complete(http.Response('v1', 200, headers: {'etag': 'W/"v1"'}));
+        await pumpEventQueue(); // paused behind that write
+        await cache.invalidate('/api/app/home');
+        gate.complete();
+        await early;
+
+        expect(real.getString('api_cache:$here'), isNull);
+        expect(real.getString('api_etag:$here'), isNull);
+      });
+    }
+  });
+
+  // A refresh cut loose by a mutation, a sign-out or a pull-to-refresh
+  // brings back a body that is no longer the page's to show.
+  group('a detached background refresh', () {
+    final detachers = <String, void Function()>{
+      'invalidate': () => unawaited(cache.invalidate('/api/app/home')),
+      'clearMemory': () => cache.clearMemory(),
+      'a forced get': () =>
+          unawaited(cache.get(here, persist: true, force: true)),
+    };
+    for (final MapEntry(key: name, value: detach) in detachers.entries) {
+      test('calls no onRefresh after $name', () async {
+        SharedPreferences.setMockInitialValues({
+          'api_cache:$here': stored(const Duration(seconds: 40), 'held'),
+        });
+        final reply = Completer<http.Response>();
+        hold(reply);
+        final refreshed = <String>[];
+
+        expect(
+          await cache.get(here, persist: true, onRefresh: refreshed.add),
+          'held',
+        );
+        expect(requests, hasLength(1), reason: 'past half its TTL it refreshes');
+
+        detach();
+        reply.complete(http.Response('newer', 200));
+        await pumpEventQueue();
+
+        expect(refreshed, isEmpty);
+      });
+    }
   });
 
   // Sign-out's prefs.clear() wipes the disk copies; the previous account's
@@ -491,4 +621,35 @@ void main() {
       expect(requests, hasLength(2));
     });
   });
+}
+
+/// The real prefs, except that a write to [_pauseAfter], once made, waits for
+/// [_gate]: the window in which an invalidate or a sign-out lands between two
+/// writes.
+class _PausingPrefs implements SharedPreferences {
+  _PausingPrefs(this._real, this._pauseAfter, this._gate);
+  final SharedPreferences _real;
+  final String _pauseAfter;
+  final Future<void> _gate;
+
+  @override
+  String? getString(String key) => _real.getString(key);
+
+  @override
+  Future<bool> remove(String key) async {
+    final ok = await _real.remove(key);
+    if (key == _pauseAfter) await _gate;
+    return ok;
+  }
+
+  @override
+  Future<bool> setString(String key, String value) async {
+    final ok = await _real.setString(key, value);
+    if (key == _pauseAfter) await _gate;
+    return ok;
+  }
+
+  @override
+  Object? noSuchMethod(Invocation invocation) =>
+      throw UnimplementedError('${invocation.memberName}');
 }
