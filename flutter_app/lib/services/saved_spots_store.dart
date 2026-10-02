@@ -6,6 +6,7 @@ import 'package:shared_preferences/shared_preferences.dart';
 
 import '../api_config.dart';
 import 'guest_store.dart';
+import 'load_state.dart';
 import 'secure_http.dart' as http; // pinned client: Bearer token + telemetry
 
 /// What is known about the traveller's saved spots.
@@ -38,6 +39,16 @@ enum SavedSpotsStatus {
 ///
 /// A guest has no account to ask: [GuestStore]'s device list is the whole
 /// truth, so a guest's load reads it and sends nothing.
+///
+/// [save], [unsave] and [clearAll] show the change at once and take it back
+/// if the server refuses it. Explore and the place sheet used to fill the
+/// bookmark and then ignore a non-200 or a throw, so it showed a state the
+/// server never took; the standalone sheet dropped a guest's save outright.
+/// Each change waits in [_changes] until it is answered and replays on top
+/// of [_confirmed], in the order the taps were made: a refused one drops
+/// out and the rest stand. That one rule settles every race: a late reply
+/// to an older tap, a clear against the saves after it, a load sent before
+/// the tap.
 class SavedSpotsStore extends ChangeNotifier {
   SavedSpotsStore._();
   static final SavedSpotsStore instance = SavedSpotsStore._();
@@ -67,6 +78,27 @@ class SavedSpotsStore extends ChangeNotifier {
   /// One request per account at a time: Explore, Saved and Profile all load
   /// on open, and a bookmark used to make each of them ask again.
   final Map<String, Future<void>> _inFlight = {};
+
+  /// What the server is known to hold: the last answer (or its disk copy)
+  /// with every accepted change folded in. [ids] is this with [_changes]
+  /// replayed on top. Only this goes to disk, never a change still out.
+  Set<int> _confirmed = const {};
+
+  /// Changes on screen whose reply, or an older change's reply, is still
+  /// out — oldest first. An accepted one folds into [_confirmed] only once
+  /// everything before it has answered, so replies landing out of order
+  /// still fold in the order the taps were made.
+  final List<_Change> _changes = [];
+
+  /// Stamps every change, so a load can tell which spots changed after its
+  /// request left: its reply cannot speak for those.
+  int _seq = 0;
+  final Map<int, int> _touchedAt = {};
+  int _clearedAt = 0;
+
+  /// A guest's device writes, one at a time: each GuestStore call reads the
+  /// list and writes it back, so two side by side would lose one.
+  Future<void> _guestWrites = Future.value();
 
   /// Unmodifiable: every change goes through the store, or the pages drift
   /// apart again.
@@ -106,20 +138,7 @@ class SavedSpotsStore extends ChangeNotifier {
     final running = _inFlight[key];
     if (running != null && !force && _owner == key) return running;
 
-    // The disk copy goes on screen before the request goes out, but only
-    // when nothing real is there yet: a copy from disk is never newer than
-    // what a 200 already put in memory. Another account's IDs are replaced
-    // in the same step, so a listener never sees them on this one's screen.
-    final switched = _owner != key;
-    if (switched || _status == SavedSpotsStatus.unknown) {
-      _owner = key;
-      final disk = _stored(prefs, key);
-      if (disk != null) {
-        _apply(disk, SavedSpotsStatus.loaded, failed: false, guest: false);
-      } else if (switched) {
-        _apply(const {}, SavedSpotsStatus.unknown, failed: false, guest: false);
-      }
-    }
+    _claim(prefs, key);
 
     // Shaped like ApiCache._shared: the map entry is both the dedupe and the
     // proof a reply is still wanted. Dropped from the map by [clear] or a
@@ -136,6 +155,17 @@ class SavedSpotsStore extends ChangeNotifier {
     );
     return flight.future;
   }
+
+  /// Saves [placeId]: on screen at once, taken back if the server refuses.
+  /// The outcome lets the caller say "Couldn't save that spot".
+  Future<LoadOutcome> save(int placeId) => _change(_Change.save(placeId));
+
+  /// Unsaves [placeId]: gone at once, back if the server refuses.
+  Future<LoadOutcome> unsave(int placeId) => _change(_Change.unsave(placeId));
+
+  /// Empties the saved set at once; refused, the previous set comes back
+  /// (with any tap made since replayed on top).
+  Future<LoadOutcome> clearAll() => _change(_Change.clear());
 
   /// Forgets everything held in memory, for sign-out. Disk needs nothing:
   /// sign-out's `prefs.clear()` takes the entry, and it is scoped to its
@@ -157,24 +187,159 @@ class SavedSpotsStore extends ChangeNotifier {
 
   void _forget() {
     _ids = const {};
+    _confirmed = const {};
     _status = SavedSpotsStatus.unknown;
     _lastLoadFailed = false;
     _isGuest = false;
     _owner = null;
     _inFlight.clear();
+    _forgetChanges();
+  }
+
+  /// Changes still out are forgotten, not cancelled: their replies find
+  /// themselves gone from [_changes] and change nothing.
+  void _forgetChanges() {
+    _changes.clear();
+    _touchedAt.clear();
+    _clearedAt = 0;
+  }
+
+  /// Hands the store to [key]. The previous owner's changes go with it, so
+  /// a refusal landing later is never rolled back into this one's set.
+  void _own(String key) {
+    if (_owner == key) return;
+    _owner = key;
+    _forgetChanges();
+  }
+
+  /// The disk copy goes on screen before a request goes out, but only when
+  /// nothing real is there yet: a copy from disk is never newer than what a
+  /// 200 already put in memory. Another account's IDs are replaced in the
+  /// same step, so a listener never sees them on this one's screen.
+  void _claim(SharedPreferences prefs, String key) {
+    final switched = _owner != key;
+    if (!switched && _status != SavedSpotsStatus.unknown) return;
+    _own(key);
+    final disk = _stored(prefs, key);
+    if (disk != null) {
+      _apply(disk, SavedSpotsStatus.loaded, failed: false, guest: false);
+    } else if (switched) {
+      _apply(const {}, SavedSpotsStatus.unknown, failed: false, guest: false);
+    }
   }
 
   Future<void> _loadGuest(SharedPreferences prefs) async {
+    // A tap still being written would be missing from the list read now.
+    await _guestWrites;
     final ids = await GuestStore.savedPlaceIds();
     // Signed in while the device list was read: the account's load owns the
     // store now, and these guest IDs landing over its answer would leave
     // them on the account's screen (its reply then fails the owner check).
     if ((prefs.getString('user_email') ?? '').trim().isNotEmpty) return;
-    _owner = '';
+    _own('');
     _apply(ids, SavedSpotsStatus.loaded, failed: false, guest: true);
   }
 
+  Future<LoadOutcome> _change(_Change change) async {
+    final prefs = await SharedPreferences.getInstance();
+    final email = (prefs.getString('user_email') ?? '').trim();
+    if (email.isEmpty) return _changeAsGuest(change, prefs);
+
+    final key = _norm(email);
+    _claim(prefs, key);
+    // Nothing to change: the endpoints are idempotent ("already_saved",
+    // "not_found"), so a request could only cost a round trip.
+    if (change.isNoOp(_ids)) return const LoadOutcome.ok();
+
+    change.seq = ++_seq;
+    final id = change.id;
+    if (id == null) {
+      _clearedAt = change.seq;
+    } else {
+      _touchedAt[id] = change.seq;
+    }
+    _changes.add(change);
+    _apply(_confirmed, _status, failed: _lastLoadFailed, guest: false);
+
+    LoadFailure? failure;
+    try {
+      final uri = Uri.parse(
+        '${ApiConfig.baseUrl}/api/app/users/'
+        '${Uri.encodeComponent(email)}/saved-places/${id ?? 'clear'}',
+      );
+      final res = await (change.saved ? client.post(uri) : client.delete(uri))
+          .timeout(_timeout);
+      if (res.statusCode != 200) failure = classifyStatus(res.statusCode);
+    } catch (e) {
+      failure = classifyError(e);
+      if (kDebugMode) debugPrint('SavedSpotsStore: change failed: $e');
+    }
+    final outcome = failure == null
+        ? const LoadOutcome.ok()
+        : LoadOutcome.failed(failure);
+
+    final fresh = await SharedPreferences.getInstance();
+    // As in _fetch, checked together with no await before the write: gone
+    // from [_changes] means the store was cleared or changed hands since,
+    // and the reply belongs to nobody on screen now.
+    if (!_changes.contains(change) || _owner != key) return outcome;
+    if (_norm(fresh.getString('user_email') ?? '') != key) return outcome;
+
+    if (failure == null) {
+      change.accepted = true;
+    } else {
+      _changes.remove(change); // the rollback: the replay no longer has it
+    }
+    var confirmed = _confirmed;
+    while (_changes.isNotEmpty && _changes.first.accepted) {
+      confirmed = _changes.removeAt(0).applyTo(confirmed);
+    }
+    // Only a set that began as a real answer goes to disk: on top of
+    // nothing (unknown, or a failed first load) it is a fragment, and on
+    // the next cold start it would paint as the whole list.
+    final write =
+        _status == SavedSpotsStatus.loaded && !setEquals(confirmed, _confirmed)
+        ? _write(fresh, email, confirmed)
+        : null;
+    _apply(confirmed, _status, failed: _lastLoadFailed, guest: false);
+    await write;
+    return outcome;
+  }
+
+  /// A guest's change is the device list's: nothing to refuse it, so it is
+  /// always ok.
+  Future<LoadOutcome> _changeAsGuest(
+    _Change change,
+    SharedPreferences prefs,
+  ) async {
+    // Before any guest load (the standalone place sheet), start from the
+    // device list, never from an empty set that would hide the rest.
+    if (_owner != '') await _loadGuest(prefs);
+    // Signed in meanwhile: the account owns the store now.
+    if (_owner != '') return const LoadOutcome.ok();
+    if (change.isNoOp(_ids)) return const LoadOutcome.ok();
+
+    // Queued before listeners hear of it: one that reloads reads the device
+    // list only after this write, so it cannot paint the list from before.
+    final write = _guestWrites.then((_) => change.writeToDevice());
+    _guestWrites = write.then<void>((_) {}, onError: (Object _) {});
+    _apply(
+      change.applyTo(_confirmed),
+      SavedSpotsStatus.loaded,
+      failed: false,
+      guest: true,
+    );
+    try {
+      await write;
+    } catch (e) {
+      if (kDebugMode) debugPrint('SavedSpotsStore: guest write failed: $e');
+    }
+    return const LoadOutcome.ok();
+  }
+
   Future<void> _fetch(String email, String key, bool Function() current) async {
+    // A tap after this point is newer than anything the reply can say.
+    final since = _seq;
     Set<int>? fresh;
     try {
       final res = await client
@@ -201,7 +366,7 @@ class SavedSpotsStore extends ChangeNotifier {
       // Keep whatever is known. Only with nothing to show does the failure
       // become the status — never an empty set that reads as "no spots".
       _apply(
-        _ids,
+        _confirmed,
         _status == SavedSpotsStatus.loaded
             ? SavedSpotsStatus.loaded
             : SavedSpotsStatus.failed,
@@ -210,19 +375,48 @@ class SavedSpotsStore extends ChangeNotifier {
       );
       return;
     }
+    final confirmed = _merge(fresh, since);
     // Started before listeners hear the answer: setString stores in memory
     // at once, so a listener that signs out (prefs.clear()) wipes this entry
-    // too, instead of having it land on the phone after the wipe. Future.sync
-    // so even a synchronous throw cannot keep the answer off the screen.
-    final entry = jsonEncode({
-      'email': email,
-      'ids': fresh.toList()..sort(),
-      'at': DateTime.now().millisecondsSinceEpoch,
-    });
-    final write = Future.sync(() => prefs.setString(_prefsKey, entry));
-    _apply(fresh, SavedSpotsStatus.loaded, failed: false, guest: false);
+    // too, instead of having it land on the phone after the wipe.
+    final write = _write(prefs, email, confirmed);
+    _apply(confirmed, SavedSpotsStatus.loaded, failed: false, guest: false);
+    await write;
+  }
+
+  /// [reply] brought up to the taps made since its request left at [since].
+  /// For a spot changed since, [_confirmed] (with the change replayed on top
+  /// while it is out) is newer than the reply; a clear since outdates all of
+  /// it. Without this, a GET sent just before a save and answered just after
+  /// took the new bookmark away again.
+  Set<int> _merge(Set<int> reply, int since) {
+    if (_clearedAt > since) return _confirmed;
+    bool changedSince(int id) => (_touchedAt[id] ?? 0) > since;
+    return {
+      for (final id in reply)
+        if (!changedSince(id)) id,
+      for (final id in _confirmed)
+        if (changedSince(id)) id,
+    };
+  }
+
+  /// An async body runs up to its first await at once, so setString has
+  /// stored in memory before the caller notifies anyone, and a synchronous
+  /// throw lands in the catch instead of keeping the answer off the screen.
+  Future<void> _write(
+    SharedPreferences prefs,
+    String email,
+    Set<int> ids,
+  ) async {
     try {
-      await write;
+      await prefs.setString(
+        _prefsKey,
+        jsonEncode({
+          'email': email,
+          'ids': ids.toList()..sort(),
+          'at': DateTime.now().millisecondsSinceEpoch,
+        }),
+      );
     } catch (e) {
       // The disk copy is a convenience; the answer is already on screen.
       if (kDebugMode) debugPrint('SavedSpotsStore: write failed: $e');
@@ -253,12 +447,19 @@ class SavedSpotsStore extends ChangeNotifier {
 
   /// Sets the state and notifies only if something a page draws changed: a
   /// refresh that brings the same IDs must not rebuild every listening grid.
+  /// [confirmed] is the server's set; what shows is it with [_changes]
+  /// replayed on top.
   void _apply(
-    Set<int> ids,
+    Set<int> confirmed,
     SavedSpotsStatus status, {
     required bool failed,
     required bool guest,
   }) {
+    _confirmed = confirmed;
+    var ids = confirmed;
+    for (final change in _changes) {
+      ids = change.applyTo(ids);
+    }
     final changed =
         !setEquals(ids, _ids) ||
         status != _status ||
@@ -270,5 +471,39 @@ class SavedSpotsStore extends ChangeNotifier {
     _lastLoadFailed = failed;
     _isGuest = guest;
     notifyListeners();
+  }
+}
+
+/// One tap on a bookmark (or Clear all), on screen before it is answered.
+class _Change {
+  _Change.save(int this.id) : saved = true;
+  _Change.unsave(int this.id) : saved = false;
+  _Change.clear() : id = null, saved = false;
+
+  /// The spot, or null for every spot.
+  final int? id;
+  final bool saved;
+
+  /// Set when the server took it; it folds into the confirmed set once
+  /// every older change has answered.
+  bool accepted = false;
+
+  late final int seq;
+
+  bool isNoOp(Set<int> ids) => id != null && ids.contains(id) == saved;
+
+  /// Never mutates [ids]: the confirmed set and every replay share them.
+  Set<int> applyTo(Set<int> ids) {
+    final id = this.id;
+    if (id == null) return const {};
+    return saved ? {...ids, id} : ({...ids}..remove(id));
+  }
+
+  Future<void> writeToDevice() {
+    final id = this.id;
+    if (id == null) return GuestStore.clearSavedPlaces();
+    return saved
+        ? GuestStore.addSavedPlace(id)
+        : GuestStore.removeSavedPlace(id);
   }
 }

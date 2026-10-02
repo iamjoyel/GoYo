@@ -7,6 +7,8 @@ import 'package:http/http.dart' as http;
 import 'package:http/testing.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 
+import 'package:flutter_app/services/guest_store.dart';
+import 'package:flutter_app/services/load_state.dart';
 import 'package:flutter_app/services/saved_spots_store.dart';
 
 /// Four pages fetched `/saved-places` on their own and kept nothing, so one
@@ -635,6 +637,493 @@ void main() {
       await store.load();
 
       expect(() => store.ids.add(2), throwsUnsupportedError);
+    });
+  });
+
+  // Saving used to fill the bookmark first and, on a non-200 or a throw, do
+  // nothing: the icon then showed a state the server never took. And the
+  // standalone place sheet dropped a guest's save outright. The store's
+  // changes are optimistic, rolled back on refusal, and say how it went.
+  group('changes', () {
+    late List<String> sent;
+    late List<Completer<http.Response>> replies;
+
+    /// A network that holds every request until the test answers it.
+    void holdEach() {
+      sent = [];
+      replies = [];
+      store.client = MockClient((req) {
+        sent.add('${req.method} ${req.url}');
+        final reply = Completer<http.Response>();
+        replies.add(reply);
+        return reply.future;
+      });
+    }
+
+    /// The server's answer to the load is [ids]; every later request waits.
+    Future<void> loadedThenHeld(List<int> ids) async {
+      store.client = MockClient(
+        (_) async => http.Response(jsonEncode(ids), 200),
+      );
+      await store.load();
+      holdEach();
+    }
+
+    http.Response ok() => http.Response('{"status":"ok"}', 200);
+
+    /// Lets every queued microtask run, so a request is on the wire.
+    Future<void> settle() => Future<void>.delayed(Duration.zero);
+
+    test('save: on screen before the reply, POSTs for the encoded email, '
+        'then persists and answers ok', () async {
+      await loadedThenHeld([1]);
+
+      final saving = store.save(5);
+      await settle();
+      expect(
+        store.ids,
+        {1, 5},
+        reason: 'the bookmark fills before the server answers',
+      );
+      expect(sent, hasLength(1));
+      expect(sent.single, startsWith('POST '));
+      expect(sent.single, endsWith('/api/app/users/a%40b.com/saved-places/5'));
+
+      replies.single.complete(ok());
+      final outcome = await saving;
+
+      expect(outcome.ok, isTrue);
+      expect(store.ids, {1, 5});
+      expect((await stored())!['ids'], [1, 5]);
+    });
+
+    test('unsave: gone at once, DELETEs, then persists', () async {
+      await loadedThenHeld([1, 2]);
+
+      final unsaving = store.unsave(1);
+      await settle();
+      expect(store.ids, {2});
+      expect(sent.single, startsWith('DELETE '));
+      expect(sent.single, endsWith('/api/app/users/a%40b.com/saved-places/1'));
+
+      replies.single.complete(ok());
+      expect((await unsaving).ok, isTrue);
+      expect((await stored())!['ids'], [2]);
+    });
+
+    test('clearAll: empty at once, DELETEs /clear, then persists', () async {
+      await loadedThenHeld([1, 2]);
+
+      final clearing = store.clearAll();
+      await settle();
+      expect(store.ids, isEmpty);
+      expect(sent.single, startsWith('DELETE '));
+      expect(
+        sent.single,
+        endsWith('/api/app/users/a%40b.com/saved-places/clear'),
+      );
+
+      replies.single.complete(ok());
+      expect((await clearing).ok, isTrue);
+      expect((await stored())!['ids'], isEmpty);
+      expect(store.status, SavedSpotsStatus.loaded);
+    });
+
+    test('saving a saved spot or unsaving an absent one sends nothing',
+        () async {
+      await loadedThenHeld([1]);
+
+      expect((await store.save(1)).ok, isTrue);
+      expect((await store.unsave(9)).ok, isTrue);
+
+      expect(sent, isEmpty);
+      expect(store.ids, {1});
+    });
+
+    final refusals = <String, (Future<http.Response> Function(), LoadFailure)>{
+      'a 500': (() async => http.Response('boom', 500), LoadFailure.server),
+      'a 401': (() async => http.Response('no', 401), LoadFailure.unauthorized),
+      'a thrown SocketException': (
+        () async => throw const SocketException('Failed host lookup'),
+        LoadFailure.offline,
+      ),
+    };
+
+    for (final refusal in refusals.entries) {
+      final (reply, failure) = refusal.value;
+
+      test('${refusal.key} on save: rolled back, notified twice, failed as '
+          '${failure.name}', () async {
+        await loadedThenHeld([1]);
+        store.client = MockClient((_) => reply());
+        var notified = 0;
+        void listener() => notified++;
+        store.addListener(listener);
+        addTearDown(() => store.removeListener(listener));
+
+        final outcome = await store.save(5);
+
+        expect(store.ids, {1}, reason: 'the bookmark must not lie');
+        expect(notified, 2, reason: 'once to fill it, once to take it back');
+        expect(outcome.ok, isFalse);
+        expect(outcome.failure, failure);
+        expect((await stored())!['ids'], [1]);
+      });
+
+      test('${refusal.key} on unsave: the spot comes back', () async {
+        await loadedThenHeld([1, 2]);
+        store.client = MockClient((_) => reply());
+
+        final outcome = await store.unsave(1);
+
+        expect(store.ids, {1, 2});
+        expect(outcome.failure, failure);
+        expect((await stored())!['ids'], [1, 2]);
+      });
+
+      test('${refusal.key} on clearAll: the previous set comes back',
+          () async {
+        await loadedThenHeld([1, 2]);
+        store.client = MockClient((_) => reply());
+        var notified = 0;
+        void listener() => notified++;
+        store.addListener(listener);
+        addTearDown(() => store.removeListener(listener));
+
+        final outcome = await store.clearAll();
+
+        expect(store.ids, {1, 2});
+        expect(notified, 2);
+        expect(outcome.failure, failure);
+        expect((await stored())!['ids'], [1, 2]);
+      });
+    }
+
+    group('replies out of order', () {
+      test('save then unsave: the save\'s refusal arriving after the unsave '
+          'answered leaves it unsaved', () async {
+        await loadedThenHeld([1]);
+
+        final saving = store.save(5);
+        await settle();
+        final unsaving = store.unsave(5);
+        await settle();
+        expect(store.ids, {1});
+        expect(sent, hasLength(2));
+
+        replies[1].complete(ok());
+        expect((await unsaving).ok, isTrue);
+        replies[0].complete(http.Response('boom', 500));
+        expect((await saving).ok, isFalse);
+
+        expect(
+          store.ids,
+          {1},
+          reason: 'rolling the save back must not touch the newer unsave',
+        );
+        expect((await stored())!['ids'], [1]);
+      });
+
+      test('save then unsave: the save\'s refusal while the unsave is still '
+          'out, then the unsave accepted: unsaved', () async {
+        await loadedThenHeld([1]);
+
+        final saving = store.save(5);
+        await settle();
+        final unsaving = store.unsave(5);
+        await settle();
+
+        replies[0].complete(http.Response('boom', 500));
+        await saving;
+        expect(store.ids, {1});
+        replies[1].complete(ok());
+        await unsaving;
+
+        expect(store.ids, {1});
+        expect((await stored())!['ids'], [1]);
+      });
+
+      test('save then unsave, both accepted, replies reversed: unsaved',
+          () async {
+        await loadedThenHeld([1]);
+
+        final saving = store.save(5);
+        await settle();
+        final unsaving = store.unsave(5);
+        await settle();
+
+        replies[1].complete(ok());
+        await unsaving;
+        replies[0].complete(ok());
+        await saving;
+
+        expect(
+          store.ids,
+          {1},
+          reason: 'the late reply to the older save must not re-save it',
+        );
+        expect((await stored())!['ids'], [1]);
+      });
+
+      test('save accepted, then the unsave refused: the save stands',
+          () async {
+        await loadedThenHeld([1]);
+
+        final saving = store.save(5);
+        await settle();
+        final unsaving = store.unsave(5);
+        await settle();
+
+        replies[0].complete(ok());
+        await saving;
+        replies[1].complete(http.Response('boom', 500));
+        expect((await unsaving).ok, isFalse);
+
+        expect(store.ids, {1, 5});
+        expect((await stored())!['ids'], [1, 5]);
+      });
+
+      test('clearAll then a save, the clear refused: the previous set plus '
+          'the save', () async {
+        // The rule: changes replay in the order they were made; a refused
+        // one drops out and the rest stand.
+        await loadedThenHeld([1, 2]);
+
+        final clearing = store.clearAll();
+        await settle();
+        final saving = store.save(9);
+        await settle();
+        expect(store.ids, {9});
+
+        replies[0].complete(http.Response('boom', 500));
+        await clearing;
+        expect(store.ids, {1, 2, 9});
+
+        replies[1].complete(ok());
+        await saving;
+        expect(store.ids, {1, 2, 9});
+        expect((await stored())!['ids'], [1, 2, 9]);
+      });
+
+      test('clearAll then a save, the save refused: the clear stands',
+          () async {
+        await loadedThenHeld([1, 2]);
+
+        final clearing = store.clearAll();
+        await settle();
+        final saving = store.save(9);
+        await settle();
+
+        replies[1].complete(http.Response('boom', 500));
+        await saving;
+        replies[0].complete(ok());
+        await clearing;
+
+        expect(store.ids, isEmpty);
+        expect((await stored())!['ids'], isEmpty);
+      });
+    });
+
+    group('a load that left before the change', () {
+      test('its reply landing after the save was accepted keeps the spot',
+          () async {
+        // The GET went out before the save, so its answer cannot know of it.
+        holdEach();
+
+        final loading = store.load();
+        await settle();
+        final saving = store.save(5);
+        await settle();
+        expect(sent, hasLength(2));
+
+        replies[1].complete(ok());
+        expect((await saving).ok, isTrue);
+        replies[0].complete(http.Response('[1]', 200));
+        await loading;
+
+        expect(store.ids, {1, 5});
+        expect(store.status, SavedSpotsStatus.loaded);
+        expect((await stored())!['ids'], [1, 5]);
+      });
+
+      test('its reply landing while the save is out keeps the spot; the '
+          'save\'s refusal then takes it back', () async {
+        holdEach();
+
+        final loading = store.load();
+        await settle();
+        final saving = store.save(5);
+        await settle();
+
+        replies[0].complete(http.Response('[1]', 200));
+        await loading;
+        expect(store.ids, {1, 5});
+
+        replies[1].complete(http.Response('boom', 500));
+        await saving;
+        expect(store.ids, {1});
+        expect((await stored())!['ids'], [1]);
+      });
+
+      test('its reply landing after an accepted unsave does not bring the '
+          'spot back', () async {
+        await loadedThenHeld([1, 2]);
+
+        final loading = store.load();
+        await settle();
+        final unsaving = store.unsave(1);
+        await settle();
+
+        replies[1].complete(ok());
+        await unsaving;
+        replies[0].complete(http.Response('[1,2,3]', 200));
+        await loading;
+
+        expect(
+          store.ids,
+          {2, 3},
+          reason: 'the unsave stands; the spot saved elsewhere arrives',
+        );
+        expect((await stored())!['ids'], [2, 3]);
+      });
+
+      test('its reply landing after an accepted clearAll is not trusted',
+          () async {
+        await loadedThenHeld([1, 2]);
+
+        final loading = store.load();
+        await settle();
+        final clearing = store.clearAll();
+        await settle();
+
+        replies[1].complete(ok());
+        await clearing;
+        replies[0].complete(http.Response('[1,2,3]', 200));
+        await loading;
+
+        expect(store.ids, isEmpty);
+        expect((await stored())!['ids'], isEmpty);
+      });
+    });
+
+    group('the account changes before the reply', () {
+      test('an accepted save after sign-out is not persisted', () async {
+        await loadedThenHeld([1]);
+
+        final saving = store.save(5);
+        await settle();
+        // _logOut wipes prefs, and may clear the store, while it is out.
+        await (await SharedPreferences.getInstance()).clear();
+        store.clear();
+        replies.single.complete(ok());
+        await saving;
+
+        expect(store.ids, isEmpty);
+        expect(await stored(), isNull);
+      });
+
+      test('an accepted save after prefs alone were wiped is not persisted',
+          () async {
+        await loadedThenHeld([1]);
+
+        final saving = store.save(5);
+        await settle();
+        await (await SharedPreferences.getInstance()).clear();
+        replies.single.complete(ok());
+        await saving;
+
+        expect(await stored(), isNull);
+      });
+
+      test('a refused unsave after a switch is not rolled back into the next '
+          'account', () async {
+        await loadedThenHeld([1]);
+
+        final unsaving = store.unsave(1);
+        await settle();
+        final prefs = await SharedPreferences.getInstance();
+        await prefs.setString('user_email', 'c@d.com');
+        store.client = MockClient((req) async {
+          sent.add('${req.method} ${req.url}');
+          return http.Response('[9]', 200);
+        });
+        await store.load();
+        expect(store.ids, {9});
+
+        replies.single.complete(http.Response('boom', 500));
+        await unsaving;
+
+        expect(store.ids, {9}, reason: 'a@b.com\'s spot on c@d.com\'s screen');
+        expect((await stored())!['email'], 'c@d.com');
+        expect((await stored())!['ids'], [9]);
+      });
+    });
+
+    group('guest', () {
+      setUp(() {
+        SharedPreferences.setMockInitialValues({
+          'guest_saved_place_ids': ['1'],
+        });
+        urls = [];
+        store.client = MockClient((req) async {
+          urls.add(req.url.toString());
+          return http.Response('[]', 200);
+        });
+      });
+
+      test('save, unsave and clearAll stay on the device, with no request',
+          () async {
+        await store.load();
+        var notified = 0;
+        void listener() => notified++;
+        store.addListener(listener);
+        addTearDown(() => store.removeListener(listener));
+
+        expect((await store.save(5)).ok, isTrue);
+        expect(store.ids, {1, 5});
+        expect(await GuestStore.savedPlaceIds(), {1, 5});
+
+        expect((await store.unsave(1)).ok, isTrue);
+        expect(store.ids, {5});
+        expect(await GuestStore.savedPlaceIds(), {5});
+
+        expect((await store.clearAll()).ok, isTrue);
+        expect(store.ids, isEmpty);
+        expect(await GuestStore.savedPlaceIds(), isEmpty);
+
+        expect(notified, 3);
+        expect(urls, isEmpty, reason: 'a guest has no account to ask');
+        expect(store.isGuest, isTrue);
+      });
+
+      test('a save before any load keeps the device list and adds to it',
+          () async {
+        // The standalone place sheet used to drop a guest's save outright.
+        expect((await store.save(5)).ok, isTrue);
+
+        expect(store.ids, {1, 5});
+        expect(store.status, SavedSpotsStatus.loaded);
+        expect(await GuestStore.savedPlaceIds(), {1, 5});
+        expect(urls, isEmpty);
+      });
+
+      test('two quick saves both land on the device', () async {
+        await store.load();
+
+        await Future.wait([store.save(5), store.save(6)]);
+
+        expect(await GuestStore.savedPlaceIds(), {1, 5, 6});
+      });
+
+      test('a load right after a save still shows it', () async {
+        await store.load();
+
+        final saving = store.save(5);
+        await store.load();
+        await saving;
+
+        expect(store.ids, {1, 5});
+      });
     });
   });
 }
