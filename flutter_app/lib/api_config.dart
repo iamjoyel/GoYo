@@ -11,6 +11,23 @@ class ApiConfig {
   static String get baseUrl =>
       _override.isNotEmpty ? _override : 'https://api.goyonders.com';
 
+  /// The full places list. A signed-in caller passes their email and gets
+  /// their own pending submissions included; a guest (null or blank) gets
+  /// the shared list.
+  ///
+  /// Every reader builds it here because ApiCache keys by URL: Explore,
+  /// Home and Saved each spelt it their own way (with and without the
+  /// email), so one list sat on disk under several keys, each with its own
+  /// ETag and full download, and the wizard and itinerary map skipped the
+  /// cache altogether. Built as `Uri.parse` over the encoded email, the
+  /// string Explore and Home already stored under, so copies on disk stay
+  /// readable.
+  static Uri placesUri(String? email) {
+    final e = email?.trim() ?? '';
+    return Uri.parse('$baseUrl/api/app/places'
+        '${e.isEmpty ? '' : '?email=${Uri.encodeComponent(e)}'}');
+  }
+
   /// How GoYo identifies itself to the free mapping services it depends on:
   /// OpenStreetMap tiles, Nominatim geocoding, OSRM routing. All three have
   /// usage policies that require a User-Agent naming the app with a way to

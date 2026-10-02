@@ -12,6 +12,7 @@ import 'services/maps_launcher.dart';
 import 'api_config.dart';
 import 'app_theme.dart';
 import 'models/place_model.dart';
+import 'services/api_cache.dart';
 import 'services/app_sync.dart';
 import 'services/secure_http.dart' as http;
 import 'services/tile_cache.dart';
@@ -245,12 +246,15 @@ class _ItineraryMapPageState extends State<ItineraryMapPage> {
   Future<void> _loadPlaceData() async {
     try {
       final email = widget.userEmail;
-      final emailParam =
-          email.isEmpty ? '' : '?email=${Uri.encodeComponent(email)}';
-      final res = await http
-          .get(Uri.parse('${ApiConfig.baseUrl}/api/app/places$emailParam'));
-      if (res.statusCode == 200) {
-        for (final j in jsonDecode(res.body) as List) {
+      // Explore's cached copy, under its key: this was a raw GET of the
+      // whole list on every open of the map, and no stop sheet offline.
+      final body = await ApiCache.instance.get(
+        ApiConfig.placesUri(email),
+        ttl: const Duration(minutes: 2),
+        persist: true,
+      );
+      if (body != null) {
+        for (final j in jsonDecode(body) as List) {
           final p = PlaceModel.fromJson(j as Map<String, dynamic>);
           _placesById[p.id] = p;
         }

@@ -7,6 +7,7 @@ import 'package:flutter_map/flutter_map.dart';
 import 'package:url_launcher/url_launcher.dart';
 import 'services/secure_http.dart' as http;  // pinned client (SSL pinning + sanitizers)
 import 'package:latlong2/latlong.dart';
+import 'package:shared_preferences/shared_preferences.dart';
 
 import 'api_config.dart';
 import 'app_theme.dart';
@@ -17,6 +18,7 @@ import 'models/place_model.dart';
 import 'widgets/action_popover.dart';
 import 'services/tile_cache.dart';
 import 'services/load_state.dart';
+import 'services/api_cache.dart';
 
 /// Normal itinerary creation: a guided, multi-page questionnaire that walks
 /// the traveller through ten preference questions (where, when, who, pace,
@@ -112,11 +114,20 @@ class _ItineraryWizardPageState extends State<ItineraryWizardPage> {
 
   Future<void> _fetchAllPlaces() async {
     try {
-      final res =
-          await http.get(Uri.parse('${ApiConfig.baseUrl}/api/app/places'));
-      if (res.statusCode == 200 && mounted) {
-        _allPlaces = (jsonDecode(res.body) as List)
+      // Explore's cached copy, under its key: this was a raw GET of the
+      // whole list on every open of the wizard, and nothing offline.
+      final prefs = await SharedPreferences.getInstance();
+      final body = await ApiCache.instance.get(
+        ApiConfig.placesUri(prefs.getString('user_email')),
+        ttl: const Duration(minutes: 2),
+        persist: true,
+      );
+      if (body != null && mounted) {
+        // The signed-in list carries the traveller's own pending spots;
+        // suggestions stay approved-only, as they were.
+        _allPlaces = (jsonDecode(body) as List)
             .map((e) => PlaceModel.fromJson(e))
+            .where((p) => !p.isPending)
             .toList();
       }
     } catch (_) {}

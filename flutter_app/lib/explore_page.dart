@@ -534,14 +534,17 @@ class _ExplorePageState extends State<ExplorePage>
   Future<void> _fetchPlaces({bool force = false}) async {
     try {
       // Sending the email brings back the user's own pending submissions,
-      // which show on their map (amber pins) while awaiting review.
-      final emailParam = _currentUserEmail.isNotEmpty
-          ? '?email=${Uri.encodeComponent(_currentUserEmail)}'
-          : '';
+      // which show on their map (amber pins) while awaiting review. The
+      // first fetch runs before _loadUserData has set the email, so it is
+      // read here: it went out without one, painting the guest copy (no
+      // pending pins) from a second cache entry of the same list.
+      final email = _currentUserEmail.isNotEmpty
+          ? _currentUserEmail
+          : (await SharedPreferences.getInstance()).getString('user_email');
       // Stale-while-revalidate: the map paints from cache immediately;
       // a background refresh (past half-TTL) updates the pins in place.
       final body = await ApiCache.instance.get(
-        Uri.parse('${ApiConfig.baseUrl}/api/app/places$emailParam'),
+        ApiConfig.placesUri(email),
         ttl: const Duration(minutes: 2),
         persist: true,
         force: force,

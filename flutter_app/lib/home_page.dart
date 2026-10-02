@@ -326,7 +326,8 @@ class _HomePageState extends State<HomePage> {
       } else {
         try {
           // Same cached entry the history sheet uses — one download serves
-          // both the upcoming-trip card and the sheet.
+          // both the upcoming-trip card and the sheet. Only while both encode
+          // the email: the sheet's raw `@` against this `%40` was two keys.
           final cached = await ApiCache.instance.get(
             Uri.parse(
                 '${ApiConfig.baseUrl}/api/app/users/${Uri.encodeComponent(email)}/itineraries'),
@@ -377,7 +378,7 @@ class _HomePageState extends State<HomePage> {
   /// Finds the photo for the upcoming trip card: the best-rated stop in the
   /// plan that has one. A v2 plan's stops carry only ids, so their photos
   /// come from the spot list — the same cached copy Explore reads, under the
-  /// same key, so this is usually free.
+  /// same key ([ApiConfig.placesUri]), so this is usually free.
   Future<void> _loadTripImage(Map<String, dynamic> rec) async {
     final plan = rec['plan'];
     final days = plan is Map && plan['days'] is List
@@ -386,11 +387,8 @@ class _HomePageState extends State<HomePage> {
     var image = topSpotImage(days, const {});
     try {
       final prefs = await SharedPreferences.getInstance();
-      final email = prefs.getString('user_email') ?? '';
-      final emailParam =
-          email.isNotEmpty ? '?email=${Uri.encodeComponent(email)}' : '';
       final body = await ApiCache.instance.get(
-        Uri.parse('${ApiConfig.baseUrl}/api/app/places$emailParam'),
+        ApiConfig.placesUri(prefs.getString('user_email')),
         ttl: const Duration(minutes: 2),
         persist: true,
       );

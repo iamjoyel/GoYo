@@ -1267,10 +1267,11 @@ class _SavedPageState extends State<SavedPage> {
     } else {
       try {
         // Opened all the time — serve from the persisted cache so the sheet
-        // appears instantly; mutations below invalidate it.
+        // appears instantly; mutations below invalidate it. Encoded as Home
+        // encodes it: a raw `@` was a second entry beside Home's `%40`.
         final cached = await ApiCache.instance.get(
           Uri.parse(
-              '${ApiConfig.baseUrl}/api/app/users/$_userEmail/itineraries'),
+              '${ApiConfig.baseUrl}/api/app/users/${Uri.encodeComponent(_userEmail!)}/itineraries'),
           ttl: const Duration(minutes: 5),
           persist: true,
         );
@@ -1553,9 +1554,10 @@ class _SavedPageState extends State<SavedPage> {
       _userEmail = email;
 
       // Fetch all places — cached (shared with Explore/wizard) so revisits
-      // of the itinerary tab don't re-download the whole list.
+      // of the itinerary tab don't re-download the whole list. It used to
+      // leave the email off, so signed in it was a second copy of the list.
       final placesBody = await ApiCache.instance.get(
-        Uri.parse('${ApiConfig.baseUrl}/api/app/places'),
+        ApiConfig.placesUri(email),
         ttl: const Duration(minutes: 2),
         persist: true,
       );
@@ -1597,7 +1599,12 @@ class _SavedPageState extends State<SavedPage> {
 
         if (!mounted) return;
         setState(() {
-          _savedPlaces = allPlaces.where((p) => savedIds.contains(p.id)).toList();
+          // The signed-in list carries the traveller's own pending spots;
+          // the saved list and the trips built from it stay approved-only,
+          // as they were when this read the guest list.
+          _savedPlaces = allPlaces
+              .where((p) => savedIds.contains(p.id) && !p.isPending)
+              .toList();
           _placesById
             ..clear()
             ..addEntries(allPlaces.map((p) => MapEntry(p.id, p)));
