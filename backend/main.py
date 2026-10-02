@@ -7376,7 +7376,8 @@ class PushDevice(Base):
     token = Column(String, unique=True, index=True)
     platform = Column(String)            # android | ios
     created_at = Column(String)
-    # Refreshed every time the app registers, which it does on each launch.
+    # Refreshed every time the app registers: at most once a day since app
+    # 1.0.0+41 (sooner if the token, session or account changed).
     # An uninstalled app never says goodbye, so this is how a retention sweep
     # tells a dead install from a phone that is simply not used every day.
     last_seen_at = Column(String)

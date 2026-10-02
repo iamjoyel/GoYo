@@ -494,8 +494,9 @@ def test_a_second_account_on_the_same_phone_re_owns_the_token(devices):
 
 
 def test_re_registering_refreshes_last_seen_at_and_keeps_created_at(devices):
-    """last_seen_at is what the retention sweep reads, so every launch must
-    move it. Aged directly in the database, because _now_str() has one-second
+    """last_seen_at is what the retention sweep reads, so every registration
+    must move it -- the app's daily one (since 1.0.0+41) is what keeps a
+    phone in use alive. Aged directly in the database, because _now_str() has one-second
     resolution and a sleep would make the suite slower for nothing."""
     assert _register(_ALICE).status_code == 200
     db = main.SessionLocal()

@@ -89,13 +89,22 @@ def _account() -> tuple[str, dict]:
     return email, {"Authorization": f"Bearer {main.create_session_token(email)}"}
 
 
-def _add_place(status="approved", created_by=None) -> int:
+def _add_place(status="approved", created_by=None, categories=()) -> int:
     n = next(_seq)
     db = main.SessionLocal()
     try:
         place = main.Place(latitude=-30.0 - n * 0.01, longitude=20.0 + n * 0.01,
                            place_name=f"ETag Spot {_RUN} {n}", status=status,
                            created_by=created_by)
+        # Same get-or-create as test_app_home.py's _place: a name is unique.
+        for name in categories:
+            cat = db.query(main.Category).filter(
+                main.Category.name == name).first()
+            if cat is None:
+                cat = main.Category(name=name, icon_name=name.lower())
+                db.add(cat)
+                db.flush()
+            place.categories.append(cat)
         db.add(place)
         db.commit()
         return place.id
@@ -186,13 +195,18 @@ def test_each_page_has_its_own_etag():
 
 def test_a_caller_with_nothing_pending_gets_the_guest_body():
     """Same rows, same order, same fields as the guest list -- the signed-in
-    path builds its body the way the guest path does."""
+    path builds its body the way the guest path does. The place carries two
+    categories so the nested list is part of the byte-for-byte comparison."""
     me, auth = _account()
-    _add_place()
+    tagged = _add_place(categories=(f"ETag Beach {_RUN}",
+                                    f"ETag Castle {_RUN}"))
     mine = _mine(me, auth)
     guest = client.get("/api/app/places")
     assert mine.status_code == guest.status_code == 200
     assert mine.content == guest.content
+    by_id = {p["id"]: p for p in mine.json()}
+    assert {c["name"] for c in by_id[tagged]["categories"]} == {
+        f"ETag Beach {_RUN}", f"ETag Castle {_RUN}"}
 
 
 # ── Guest list ───────────────────────────────────────────────────────────────
