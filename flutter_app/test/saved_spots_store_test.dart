@@ -175,6 +175,38 @@ void main() {
       );
     });
 
+    test('force: an older reply arriving first is dropped, the forced one '
+        'wins', () async {
+      final gates = <Completer<http.Response>>[];
+      store.client = MockClient((req) async {
+        urls.add(req.url.toString());
+        final c = Completer<http.Response>();
+        gates.add(c);
+        return c.future;
+      });
+
+      final older = store.load();
+      await Future<void>.delayed(Duration.zero);
+      final forced = store.load(force: true);
+      await Future<void>.delayed(Duration.zero);
+      expect(gates, hasLength(2));
+
+      gates[0].complete(http.Response('[1]', 200));
+      await older;
+      expect(
+        store.ids,
+        isEmpty,
+        reason: 'sent before the forced load, so it cannot speak for after',
+      );
+      expect(store.status, SavedSpotsStatus.unknown);
+      expect(await stored(), isNull);
+
+      gates[1].complete(http.Response('[1,2]', 200));
+      await forced;
+      expect(store.ids, {1, 2});
+      expect((await stored())!['ids'], [1, 2]);
+    });
+
     test('the email is URL-encoded in the path', () async {
       store.client = MockClient((req) async {
         urls.add(req.url.toString());
@@ -372,6 +404,139 @@ void main() {
         expect(store.ids, {3});
       },
     );
+
+    test('back to an account whose older request is still out: a new '
+        'request, never the account in between', () async {
+      // A's first request hangs; c@d.com answers [9]; back on A, joining
+      // that first request would leave c's IDs on A's screen and send
+      // nothing for A.
+      final aFirst = Completer<http.Response>();
+      final aSecond = Completer<http.Response>();
+      var aCalls = 0;
+      store.client = MockClient((req) async {
+        final url = req.url.toString();
+        urls.add(url);
+        if (url.contains('c%40d.com')) return http.Response('[9]', 200);
+        aCalls++;
+        return aCalls == 1 ? aFirst.future : aSecond.future;
+      });
+      final prefs = await SharedPreferences.getInstance();
+
+      final first = store.load();
+      await Future<void>.delayed(Duration.zero);
+      await prefs.setString('user_email', 'c@d.com');
+      await store.load();
+      expect(store.ids, {9});
+
+      await prefs.setString('user_email', 'a@b.com');
+      final back = store.load();
+      await Future<void>.delayed(Duration.zero);
+      expect(
+        store.ids,
+        isEmpty,
+        reason: 'c@d.com\'s spots on a@b.com\'s screen',
+      );
+      expect(store.status, SavedSpotsStatus.unknown);
+      expect(aCalls, 2, reason: 'a@b.com must be asked again');
+
+      aSecond.complete(http.Response('[1]', 200));
+      await back;
+      expect(store.ids, {1});
+
+      aFirst.complete(http.Response('[5]', 200));
+      await first;
+      expect(store.ids, {1}, reason: 'the first request is stale');
+    });
+
+    test('back to an account after a guest load while its request is still '
+        'out: a new request, never the guest\'s IDs', () async {
+      final aFirst = Completer<http.Response>();
+      final aSecond = Completer<http.Response>();
+      var aCalls = 0;
+      store.client = MockClient((req) async {
+        urls.add(req.url.toString());
+        aCalls++;
+        return aCalls == 1 ? aFirst.future : aSecond.future;
+      });
+      final prefs = await SharedPreferences.getInstance();
+
+      final first = store.load();
+      await Future<void>.delayed(Duration.zero);
+      await prefs.remove('user_email');
+      await prefs.setStringList('guest_saved_place_ids', ['6']);
+      await store.load();
+      expect(store.ids, {6});
+      expect(store.isGuest, isTrue);
+
+      await prefs.setString('user_email', 'a@b.com');
+      final back = store.load();
+      await Future<void>.delayed(Duration.zero);
+      expect(store.ids, isEmpty, reason: 'guest spots under an account');
+      expect(store.isGuest, isFalse);
+      expect(aCalls, 2, reason: 'a@b.com must be asked again');
+
+      aSecond.complete(http.Response('[1]', 200));
+      await back;
+      expect(store.ids, {1});
+      expect(store.isGuest, isFalse);
+
+      aFirst.complete(http.Response('[5]', 200));
+      await first;
+      expect(store.ids, {1});
+    });
+
+    test('guest to signed in: the guest IDs are replaced in one step, never '
+        'shown under the account', () async {
+      SharedPreferences.setMockInitialValues({
+        'guest_saved_place_ids': ['6'],
+      });
+      store.client = MockClient((req) async {
+        fail('a guest has no account to ask: ${req.url}');
+      });
+      await store.load();
+      expect(store.ids, {6});
+
+      final seen = <String>[];
+      void listener() => seen.add('${store.ids}|${store.isGuest}');
+      store.addListener(listener);
+      addTearDown(() => store.removeListener(listener));
+      final prefs = await SharedPreferences.getInstance();
+      await prefs.setString('user_email', 'a@b.com');
+      await prefs.setString('saved_spots_v1', diskEntry('a@b.com', [2]));
+      holdNetwork();
+
+      final loading = store.load();
+      await requested.future;
+      expect(
+        seen,
+        ['{2}|false'],
+        reason: 'one change, straight from the guest list to the disk copy',
+      );
+
+      answer([2, 3]);
+      await loading;
+      expect(store.ids, {2, 3});
+      expect(seen.where((s) => s.contains('6')), isEmpty);
+    });
+
+    test('a sign-out run by a listener of the answer leaves nothing on disk',
+        () async {
+      // The write is started before listeners hear the answer: one that
+      // signs out (prefs.clear()) must not be followed by this account's
+      // entry landing on the wiped phone.
+      store.client = MockClient((_) async => http.Response('[1,2]', 200));
+      final prefs = await SharedPreferences.getInstance();
+      void listener() {
+        if (store.ids.isNotEmpty) unawaited(prefs.clear());
+      }
+
+      store.addListener(listener);
+      addTearDown(() => store.removeListener(listener));
+
+      await store.load();
+
+      expect(await stored(), isNull);
+    });
   });
 
   group('guest', () {

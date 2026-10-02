@@ -98,8 +98,13 @@ class SavedSpotsStore extends ChangeNotifier {
     if (email.isEmpty) return _loadGuest(prefs);
 
     final key = _norm(email);
+    // Joined only while the store still belongs to this account. Back on an
+    // account whose request is still out after another (or a guest) loaded
+    // in between, joining would leave the other's IDs on screen and send
+    // nothing: that reply then fails the owner check below. A new request
+    // replaces the stale one, whose reply current() drops.
     final running = _inFlight[key];
-    if (running != null && !force) return running;
+    if (running != null && !force && _owner == key) return running;
 
     // The disk copy goes on screen before the request goes out, but only
     // when nothing real is there yet: a copy from disk is never newer than
@@ -205,16 +210,19 @@ class SavedSpotsStore extends ChangeNotifier {
       );
       return;
     }
+    // Started before listeners hear the answer: setString stores in memory
+    // at once, so a listener that signs out (prefs.clear()) wipes this entry
+    // too, instead of having it land on the phone after the wipe. Future.sync
+    // so even a synchronous throw cannot keep the answer off the screen.
+    final entry = jsonEncode({
+      'email': email,
+      'ids': fresh.toList()..sort(),
+      'at': DateTime.now().millisecondsSinceEpoch,
+    });
+    final write = Future.sync(() => prefs.setString(_prefsKey, entry));
     _apply(fresh, SavedSpotsStatus.loaded, failed: false, guest: false);
     try {
-      await prefs.setString(
-        _prefsKey,
-        jsonEncode({
-          'email': email,
-          'ids': fresh.toList()..sort(),
-          'at': DateTime.now().millisecondsSinceEpoch,
-        }),
-      );
+      await write;
     } catch (e) {
       // The disk copy is a convenience; the answer is already on screen.
       if (kDebugMode) debugPrint('SavedSpotsStore: write failed: $e');
