@@ -2,6 +2,7 @@ import 'dart:convert';
 import 'dart:io';
 
 import 'package:device_info_plus/device_info_plus.dart';
+import 'package:flutter/foundation.dart' show visibleForTesting;
 import 'package:geolocator/geolocator.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 
@@ -171,12 +172,52 @@ class SettingsService {
   String _cap(String s) =>
       s.isEmpty ? s : s[0].toUpperCase() + s.substring(1);
 
+  /// The client the login event posts through, swappable for tests as
+  /// `AuthService.client` is. In production it is the one pinned client every
+  /// other call already goes through. `late` so it is built on first use, not
+  /// with [instance]: tests swap it before it is ever read.
+  @visibleForTesting
+  late http.Client client = http.pinnedClient;
+
+  /// The recording under way, if any. A sign-in records itself and then bumps
+  /// AuthSync, and `_checkAuth` asks for an app open moments later; that ask
+  /// lands here and adds nothing. Before this, every sign-in was two rows.
+  Future<void>? _recording;
+
+  /// Whose event [_recording] is. Joining is only for the same account: a
+  /// sign-out and a different sign-in can both fall inside one recording's
+  /// location lookup and post, and joining that would leave the new
+  /// account's sign-in unrecorded.
+  String? _recordingFor;
+
   /// Records the current sign-in / app open in the device history. Best
   /// effort: attaches coordinates only if location permission was already
   /// granted (never prompts here).
+  ///
+  /// Real sign-ins call this and are always recorded; launches go through
+  /// [recordAppOpen]. A call while the same account's recording is in
+  /// flight joins it.
   Future<void> recordLoginEvent() async {
     final email = await _email();
     if (email == null) return;
+    final inFlight = _recording;
+    if (inFlight != null && _recordingFor == email) return inFlight;
+    final run = _record(email);
+    _recording = run;
+    _recordingFor = email;
+    try {
+      await run;
+    } finally {
+      // By identity: an older account's recording landing late must not
+      // release the newer one that has taken its place.
+      if (identical(_recording, run)) {
+        _recording = null;
+        _recordingFor = null;
+      }
+    }
+  }
+
+  Future<void> _record(String email) async {
     double? lat, lon;
     try {
       final perm = await Geolocator.checkPermission();
@@ -184,15 +225,20 @@ class SettingsService {
           perm == LocationPermission.whileInUse) {
         final pos = await Geolocator.getLastKnownPosition() ??
             await Geolocator.getCurrentPosition(
-              locationSettings:
-                  const LocationSettings(accuracy: LocationAccuracy.low),
+              // Bounded: at launch this competes with Home's own location
+              // lookup, and with no limit a phone without a fix held the event
+              // (and now the in-flight recording a sign-in joins) until one
+              // came. Past the limit the event goes out without a place.
+              locationSettings: const LocationSettings(
+                  accuracy: LocationAccuracy.low,
+                  timeLimit: Duration(seconds: 10)),
             );
         lat = pos.latitude;
         lon = pos.longitude;
       }
     } catch (_) {}
     try {
-      await http.post(
+      final res = await client.post(
         Uri.parse('${ApiConfig.baseUrl}/api/app/login-events'),
         headers: {'Content-Type': 'application/json'},
         body: jsonEncode({
@@ -201,8 +247,49 @@ class SettingsService {
           'lat': ?lat,
           'lon': ?lon,
         }),
-      );
+      ).timeout(http.kRequestTimeout);
+      // Stamped only once the server has the row, so a failed post leaves the
+      // next launch due rather than silent for 12 hours. Sign-out's
+      // `prefs.clear()` takes the stamp with it. Only the account still
+      // signed in is stamped: a 200 landing after that clear would otherwise
+      // stamp the next account, quieting its launches for up to 12 hours
+      // even if its own sign-in event failed.
+      if (res.statusCode == 200) {
+        final prefs = await SharedPreferences.getInstance();
+        if (prefs.getString('user_email') == email) {
+          await prefs.setInt(
+              'login_event_at', DateTime.now().millisecondsSinceEpoch);
+        }
+      }
     } catch (_) {}
+  }
+
+  /// How often a plain app open is recorded. Every launch used to post one: a
+  /// row in Login & security's device history and a location lookup per open,
+  /// burying the sign-ins the history exists to show. Decided: real sign-ins
+  /// always, app opens at most once every 12 hours per phone.
+  static const Duration _appOpenEvery = Duration(hours: 12);
+
+  /// Records this launch, unless an event was recorded in the last 12 hours
+  /// or one is in flight -- after a sign-in, `_checkAuth` finds the sign-in's
+  /// own recording still under way or freshly stamped.
+  Future<void> recordAppOpen() async {
+    if (_recording != null) return;
+    final prefs = await SharedPreferences.getInstance();
+    if (!appOpenDue(prefs.getInt('login_event_at'), DateTime.now())) return;
+    await recordLoginEvent();
+  }
+
+  /// Whether a launch at [now] is due an event, given the last stamp
+  /// ([lastMs], epoch ms, null if none). A stamp more than an hour AHEAD of
+  /// [now] means the clock was moved back; trusting it would silence launches
+  /// until the clock caught up, so it counts as due. Within the hour is drift.
+  @visibleForTesting
+  static bool appOpenDue(int? lastMs, DateTime now) {
+    if (lastMs == null) return true;
+    final since = now.difference(DateTime.fromMillisecondsSinceEpoch(lastMs));
+    if (since >= _appOpenEvery) return true;
+    return -since > const Duration(hours: 1);
   }
 
   Future<List<Map<String, dynamic>>> loginEvents() async {

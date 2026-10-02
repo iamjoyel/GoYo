@@ -278,12 +278,18 @@ Pages (root of `lib/`), largest first:
 | `blocked_travellers_page.dart` | 212 | Block list |
 | `nearby_broadcast_page.dart` | 204 | Mesh broadcast |
 | `notification_settings_page.dart` | 202 | Notification toggles; says so when Android is blocking GoYo's notifications |
-| `api_config.dart` | — | Backend base URL + `mediaUrl()` |
+| `api_config.dart` | — | Backend base URL + `mediaUrl()`; `mediaPath()` canonicalises a stored media URL (own-host absolute → `/uploads/<key>`) so the thumb variant applies |
 | `coming_soon_page.dart`, `placeholder_page.dart` | — | Stubs |
 
-`lib/services/` (30 files) — the ones worth knowing:
+`lib/services/` (43 files) — the ones worth knowing:
 `secure_http.dart` (**the** HTTP client: SSL pinning, sanitizers, token
-attach) · `api_cache.dart` (TTL + stale-while-revalidate) ·
+attach) · `api_cache.dart` (TTL + stale-while-revalidate; `peek(key)` paints the
+last copy with no network, `cacheKey` names an entry independently of its URL —
+Home's feed is `home:<email>`) · `avatar_cache.dart` (seeds the shared
+`ImageCache` under `NetworkImage(thumbUrl)` from a dedicated disk cache, so the
+hash-locked nav bar, Profile hero and Explore puck all paint the avatar from
+disk; thumb → full fallback for GIFs) · `profile_cache.dart` (Profile's level /
+XP / saved count on disk, email-scoped, never the vault; one parallel refresh) ·
 `tile_cache.dart` (map tiles; PNG validation + evicts failed loads so a tile
 retries after a network change) · `offline_visit_queue.dart` (store-and-forward
 spot completion, local 150 m geofence) · `offline_router.dart` (A* over a
@@ -304,11 +310,14 @@ the bell and a push tap, returning a `NotificationTarget` tab, and `openTab`
 carries a push tap's tab to the shell) · `push_service.dart` (`PushService`:
 Firebase init from `main()`, permission + token registration on sign-in,
 sign-out unregisters the row then deletes the token at Google, push taps
-routed through `AppRouting`; inert when Firebase cannot initialise) ·
+routed through `AppRouting`; inert when Firebase cannot initialise; re-registers
+at most once per 24 h unless token/session/account changed, via
+`push_registration_memo.dart`) ·
 `guest_store.dart` (device-local saved spots + history for signed-out users,
 migrated to the account on login) · `local_itinerary_store.dart` (the manual
 **Save** — full plan JSON on disk, opens with no connection; distinct from the
-rolling 10-entry History) · `settings_service.dart`.
+rolling 10-entry History) · `settings_service.dart` (login events: sign-ins always,
+app opens at most every 12 h via `recordAppOpen`).
 
 `lib/models/`: `place_model.dart`, `itinerary_state.dart`.
 

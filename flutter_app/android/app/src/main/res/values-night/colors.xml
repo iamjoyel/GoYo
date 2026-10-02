@@ -1,0 +1,8 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <!-- GoYo.ground in dark mode (lib/app_theme.dart). The launch window
+         follows the SYSTEM dark setting, so it can only match the app when the
+         app is on its `system` theme; the light value is in values/colors.xml
+         and test/launch_colour_test.dart keeps both equal to the Dart. -->
+    <color name="goyo_ground">#11171D</color>
+</resources>
