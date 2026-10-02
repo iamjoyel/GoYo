@@ -148,9 +148,11 @@ POLICIES: list[RetentionPolicy] = [
         table="push_devices",
         age_field="last_seen_at",
         max_age_hours=PUSH_DEVICE_RETENTION_DAYS * 24,
-        why=("A phone's push address. The app refreshes last_seen_at on "
-             "every launch, so only an install that has not been opened in "
-             "two months ages out -- and an uninstalled app never says "
+        why=("A phone's push address. The app refreshes last_seen_at at "
+             "most once a day while it is in use (since 1.0.0+41; at once "
+             "when the token, session or account changes), so only an "
+             "install that has not been opened in two months ages out -- "
+             "and an uninstalled app never says "
              "goodbye, so age is the only way its row ever goes. FCM's own "
              "guidance treats a token unused for about a month as stale; two "
              "spares the traveller who simply had a quiet month."),

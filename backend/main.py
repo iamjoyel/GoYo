@@ -4204,7 +4204,9 @@ def register_push_device(data: PushRegisterSchema, request: Request,
     Bearer-only: whoever this row names receives the pushes, so a body email
     would let anyone point someone else's matches and messages at their own
     phone. OwnershipGuard only reads query strings and paths, so the check
-    lives here. Called on every launch, which is what keeps last_seen_at fresh.
+    lives here. Since app 1.0.0+41 it is called at most once a day while the
+    app is in use (sooner if the token, session or account changed); that
+    daily call is what keeps last_seen_at fresh for the retention sweep.
     """
     email = (bearer_email(request) or "").strip().lower()
     if not email:
@@ -4409,7 +4411,21 @@ def get_app_places(request: Request, response: Response,
         ).offset(offset)
         if limit is not None:
             q = q.limit(limit)
-        return q.all()
+        # Every signed-in app caller lands here, so without a validator each
+        # revalidation re-downloaded the whole list. The ETag covers exactly
+        # this page and is computed per request: a per-user server cache
+        # would need invalidating on every pending submission, and hashing a
+        # few dozen rows is cheap. `private, no-cache`: the body holds the
+        # caller's own pending spots, so no shared cache may keep it, and the
+        # app revalidates every time anyway.
+        body = [PlaceSchema.from_orm(p).dict() for p in q.all()]
+        blob = pyjson.dumps(body, sort_keys=True, default=str).encode()
+        etag = f'W/"{hashlib.md5(blob).hexdigest()}"'
+        headers = {"ETag": etag, "Cache-Control": "private, no-cache"}
+        if request.headers.get("if-none-match") == etag:
+            return Response(status_code=304, headers=headers)
+        response.headers.update(headers)
+        return body
 
     now = time.time()
     if _PLACES_CACHE["body"] is None or now - _PLACES_CACHE["ts"] > _PLACES_TTL_S:
@@ -4421,7 +4437,10 @@ def get_app_places(request: Request, response: Response,
         _PLACES_CACHE["ts"] = now
 
     if request.headers.get("if-none-match") == _PLACES_CACHE["etag"]:
-        return Response(status_code=304)
+        # A 304 repeats the validator (RFC 9110 §15.4.5): a client refreshing
+        # its stored copy from the 304 otherwise has no ETag to refresh with.
+        return Response(status_code=304,
+                        headers={"ETag": _PLACES_CACHE["etag"]})
     response.headers["ETag"] = _PLACES_CACHE["etag"]
     response.headers["Cache-Control"] = "public, max-age=30"
     body = _PLACES_CACHE["body"]
