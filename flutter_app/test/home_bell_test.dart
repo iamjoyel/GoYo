@@ -11,6 +11,7 @@ import 'package:flutter_test/flutter_test.dart';
 import 'package:geolocator/geolocator.dart';
 import 'package:google_fonts/google_fonts.dart';
 import 'package:http/http.dart' as http;
+import 'package:http/testing.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 
 /// Home's notification bell. It made two raw GETs one after the other, so a
@@ -97,21 +98,70 @@ void main() {
       );
     });
 
-    test('every change to the list drops the cached copy', () {
+    test('every change to the list fences off the replies before it', () {
       final s = source();
+      final changed = method(s, 'void _bellChanged()');
+      expect(changed, contains('_bellFloor = _bellSeq'));
+      expect(
+        changed,
+        contains("invalidate('notifs:')"),
+        reason:
+            'the offline fallback would answer with the list from before '
+            'the change',
+      );
       for (final m in [
         'Future<void> _markNotificationsViewed()',
         'Future<void> _dismissNotification(',
         'Future<void> _clearAllNotifications()',
       ]) {
         expect(
-          method(s, m),
-          contains("invalidate('notifs:')"),
+          '_bellChanged();'.allMatches(method(s, m)).length,
+          2,
           reason:
-              '$m: the cached list would answer the next fetch with '
-              'what the server has just changed',
+              '$m: once when the change is made and once when its request '
+              'returns, for the replies sent while it was on its way',
         );
       }
+    });
+
+    test('viewing clears the badge before the stamp is sent', () {
+      final m = method(source(), 'Future<void> _markNotificationsViewed()');
+      final seen = m.indexOf("n['seen'] = true");
+      final post = m.indexOf('.post(');
+      expect(seen, isNonNegative);
+      expect(post, isNonNegative);
+      expect(
+        seen,
+        lessThan(post),
+        reason: 'the badge waited on the stamp, which has a 30 s timeout',
+      );
+    });
+
+    test('every poll asks the server for the list', () {
+      expect(
+        method(source(), 'Future<void> _fetchNotifications('),
+        contains('ttl: Duration.zero'),
+        reason:
+            'inside a TTL a poll answered from the cache, and the '
+            'half-TTL refresh behind it was never painted',
+      );
+    });
+
+    test('a swiped row is removed by its id', () {
+      final s = source();
+      expect(
+        s,
+        isNot(contains('_notifications.remove(n)')),
+        reason:
+            'by identity it missed once a poll had replaced the list, and '
+            'the dismissed row stayed in the tree',
+      );
+      expect(
+        RegExp(
+          r"_notifications\s*\.removeWhere\(\(x\) => x\['id'\] == n\['id'\]\)",
+        ).hasMatch(s),
+        isTrue,
+      );
     });
 
     test('no comment says viewing deletes', () {
@@ -158,6 +208,19 @@ void main() {
       ],
     });
     final noUpdates = jsonEncode({'updates': <Object>[]});
+    final twoUnseen = jsonEncode({
+      'notifications': [
+        {
+          'id': 8,
+          'type': 'admin',
+          'payload': {'title': 'Lagoon open again', 'body': 'From today.'},
+          'created_at': '2026-10-02 09:00:00',
+          'seen': false,
+          'pinned': false,
+        },
+        ...(jsonDecode(oneUnseen)['notifications'] as List),
+      ],
+    });
 
     String hoursOld(String body) =>
         '${DateTime.now().subtract(const Duration(hours: 3)).millisecondsSinceEpoch}'
@@ -196,10 +259,18 @@ void main() {
     Future<http.Response> Function() ok(String body) =>
         () async => http.Response(body, 200);
 
+    /// What the bell sent: the stamp, swipes, Clear all.
+    late List<http.Request> sent;
+
     setUp(() {
       GeolocatorPlatform.instance = _FakeGeolocator(); // no fix
       requests = [];
       cache.resetForTest();
+      sent = [];
+      HomePage.bellClient = MockClient((req) async {
+        sent.add(req);
+        return http.Response('{"status": "ok"}', 200);
+      });
     });
 
     tearDown(() => cache.resetForTest());
@@ -210,7 +281,7 @@ void main() {
       }
     }
 
-    Future<void> pumpHome(WidgetTester tester) async {
+    Future<void> pumpHome(WidgetTester tester, {bool active = false}) async {
       tester.view.physicalSize = const Size(412, 1000);
       tester.view.devicePixelRatio = 1;
       addTearDown(tester.view.reset);
@@ -220,10 +291,34 @@ void main() {
             dark: false,
             systemBars: SystemUiOverlayStyle.dark,
           ),
-          // Not active: the 30-second poll is ForegroundPoller's own business.
-          home: const Scaffold(body: HomePage(active: false)),
+          // Not active unless a test needs the 30-second poll; the poll
+          // itself is ForegroundPoller's own business.
+          home: Scaffold(body: HomePage(active: active)),
         ),
       );
+      await settle(tester);
+    }
+
+    Future<void> pull(WidgetTester tester) async {
+      await tester.fling(
+        find.text('New places. New stories. Same you.'),
+        const Offset(0, 300),
+        1000,
+      );
+      await tester.pump();
+      await tester.pump(const Duration(seconds: 1)); // the scroll settles
+      await tester.pump(const Duration(seconds: 1)); // the indicator settles
+      await settle(tester);
+    }
+
+    Future<void> openSheet(WidgetTester tester, String label) async {
+      await tester.tap(find.byTooltip(label));
+      await settle(tester);
+    }
+
+    /// A tap on the scrim above the sheet closes it.
+    Future<void> closeSheet(WidgetTester tester) async {
+      await tester.tapAt(const Offset(200, 40));
       await settle(tester);
     }
 
@@ -349,15 +444,7 @@ void main() {
       final bells = requests.where(isNotifs).length;
       expect(feeds, 1);
 
-      await tester.fling(
-        find.text('New places. New stories. Same you.'),
-        const Offset(0, 300),
-        1000,
-      );
-      await tester.pump();
-      await tester.pump(const Duration(seconds: 1)); // the scroll settles
-      await tester.pump(const Duration(seconds: 1)); // the indicator settles
-      await settle(tester);
+      await pull(tester);
 
       expect(
         requests.where((u) => u.path == '/api/app/home').length,
@@ -370,6 +457,242 @@ void main() {
         reason: 'the pull never refreshed the bell',
       );
       expect(tester.takeException(), isNull);
+    });
+
+    testWidgets('online, a cold start shows the list on disk at once', (
+      tester,
+    ) async {
+      seed(notifs: oneUnseen);
+      serve(updates: ok(noUpdates), home: ok(lastFeed)); // notifs hang
+
+      await pumpHome(tester);
+
+      expect(requests.where(isNotifs), hasLength(1));
+      expect(
+        oneNew(),
+        findsOneWidget,
+        reason:
+            'the unseen list on disk showed no badge until the network '
+            'answered: unmeasured, shown as zero',
+      );
+      expect(tester.takeException(), isNull);
+    });
+
+    testWidgets('every 30-second poll paints what the server says', (
+      tester,
+    ) async {
+      seed();
+      var calls = 0;
+      serve(
+        notifs: () => ok(++calls == 1 ? oneUnseen : twoUnseen)(),
+        updates: ok(noUpdates),
+        home: ok(lastFeed),
+      );
+
+      await pumpHome(tester, active: true);
+      expect(oneNew(), findsOneWidget);
+
+      await tester.pump(const Duration(seconds: 30));
+      await settle(tester);
+
+      expect(
+        calls,
+        2,
+        reason: 'inside its TTL the poll answered from the cache',
+      );
+      expect(find.bySemanticsLabel('Notifications, 2 new'), findsOneWidget);
+      expect(tester.takeException(), isNull);
+    });
+
+    testWidgets('a reply sent before viewing does not bring the badge back', (
+      tester,
+    ) async {
+      seed();
+      final held = Completer<http.Response>();
+      var calls = 0;
+      serve(
+        notifs: () => ++calls == 2 ? held.future : ok(oneUnseen)(),
+        updates: ok(noUpdates),
+        home: ok(lastFeed),
+      );
+
+      await pumpHome(tester);
+      expect(oneNew(), findsOneWidget);
+
+      // A pull whose bell reply is still on its way while the sheet is
+      // opened and closed.
+      await pull(tester);
+      expect(calls, 2);
+      await openSheet(tester, 'Notifications, 1 new');
+      expect(find.text('Ridge path closed'), findsOneWidget);
+      await closeSheet(tester);
+      expect(oneNew(), findsNothing);
+
+      // The server's answer from before the viewing lands last.
+      held.complete(http.Response(oneUnseen, 200));
+      await settle(tester);
+
+      expect(
+        oneNew(),
+        findsNothing,
+        reason:
+            'a reply sent before the viewing put the cleared badge back '
+            'until the next poll',
+      );
+      expect(noneNew(), findsOneWidget);
+      expect(tester.takeException(), isNull);
+    });
+
+    testWidgets('a poll sent while the sheet was open does not either', (
+      tester,
+    ) async {
+      seed();
+      final held = Completer<http.Response>();
+      var calls = 0;
+      serve(
+        notifs: () => ++calls == 3 ? held.future : ok(oneUnseen)(),
+        updates: ok(noUpdates),
+        home: ok(lastFeed),
+      );
+
+      await pumpHome(tester, active: true);
+      await openSheet(tester, 'Notifications, 1 new');
+      // The 30-second poll asks again behind the open sheet, newer than the
+      // sheet's own list, and is still on its way when the sheet closes.
+      await tester.pump(const Duration(seconds: 30));
+      await settle(tester);
+      expect(calls, 3);
+      await closeSheet(tester);
+      expect(oneNew(), findsNothing);
+
+      held.complete(http.Response(oneUnseen, 200));
+      await settle(tester);
+
+      expect(
+        oneNew(),
+        findsNothing,
+        reason:
+            'sent before the viewing, it is the server\'s answer from '
+            'before the stamp',
+      );
+      expect(tester.takeException(), isNull);
+    });
+
+    testWidgets('an older reply does not land over a newer one', (
+      tester,
+    ) async {
+      seed();
+      final held = Completer<http.Response>();
+      var calls = 0;
+      serve(
+        notifs: () => switch (++calls) {
+          1 => ok(oneUnseen)(),
+          2 => held.future,
+          _ => ok(twoUnseen)(),
+        },
+        updates: ok(noUpdates),
+        home: ok(lastFeed),
+      );
+
+      await pumpHome(tester);
+      await pull(tester); // its bell reply is held
+      await openSheet(tester, 'Notifications, 1 new'); // the sheet's is not
+      expect(find.text('Lagoon open again'), findsOneWidget);
+
+      held.complete(http.Response(oneUnseen, 200));
+      await settle(tester);
+
+      // Behind the sheet, so the bell's route is not the current one.
+      expect(
+        find.bySemanticsLabel('Notifications, 2 new', skipOffstage: false),
+        findsOneWidget,
+        reason: 'the pull\'s reply, sent before the sheet\'s, replaced its '
+            'newer list',
+      );
+      expect(tester.takeException(), isNull);
+    });
+
+    testWidgets('the badge clears before the stamp comes back', (
+      tester,
+    ) async {
+      seed();
+      serve(notifs: ok(oneUnseen), updates: ok(noUpdates), home: ok(lastFeed));
+      final stamp = Completer<http.Response>();
+      HomePage.bellClient = MockClient((req) {
+        sent.add(req);
+        return stamp.future;
+      });
+
+      await pumpHome(tester);
+      await openSheet(tester, 'Notifications, 1 new');
+      await closeSheet(tester);
+
+      expect(
+        sent.where((r) => r.url.path.endsWith('/seen')),
+        hasLength(1),
+        reason: 'the stamp is still on its way',
+      );
+      expect(
+        oneNew(),
+        findsNothing,
+        reason: 'the badge waited on the stamp, which has a 30 s timeout',
+      );
+
+      stamp.complete(http.Response('{"status": "ok"}', 200));
+      await settle(tester);
+      expect(oneNew(), findsNothing);
+      expect(tester.takeException(), isNull);
+    });
+
+    testWidgets('a bell that could not be fetched does not claim to be empty', (
+      tester,
+    ) async {
+      seed(); // a first launch: nothing on disk for the bell
+      serve(notifs: offline, updates: offline, home: offline);
+
+      await pumpHome(tester);
+      await openSheet(tester, 'Notifications');
+
+      expect(
+        find.text("You're all caught up!"),
+        findsNothing,
+        reason: 'a network failure is not an empty list',
+      );
+      expect(find.text("Couldn't check for notifications"), findsOneWidget);
+      expect(tester.takeException(), isNull);
+    });
+
+    testWidgets('a swipe after a poll replaced the list removes the row', (
+      tester,
+    ) async {
+      seed();
+      serve(notifs: ok(oneUnseen), updates: ok(noUpdates), home: ok(lastFeed));
+
+      await pumpHome(tester, active: true);
+      await openSheet(tester, 'Notifications, 1 new');
+      // The 30-second poll lands behind the open sheet with a new copy of
+      // the same list.
+      await tester.pump(const Duration(seconds: 30));
+      await settle(tester);
+
+      await tester.drag(find.text('Ridge path closed'), const Offset(-500, 0));
+      for (var i = 0; i < 10; i++) {
+        await tester.pump(const Duration(milliseconds: 100));
+      }
+
+      expect(
+        tester.takeException(),
+        isNull,
+        reason:
+            'removed by identity, the swiped row stayed in the poll\'s '
+            'copy: "A dismissed Dismissible widget is still part of the '
+            'tree"',
+      );
+      expect(find.text('Ridge path closed'), findsNothing);
+      expect(
+        sent.where((r) => r.method == 'DELETE' && r.url.path.endsWith('/7')),
+        hasLength(1),
+      );
     });
   });
 }
