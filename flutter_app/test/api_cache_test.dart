@@ -776,6 +776,42 @@ void main() {
       expect(tagSent(2), tag);
     });
 
+    // Home's upcoming trip is kept fresh by background refreshes that mostly
+    // come back unchanged, and pull-to-refresh forces one: each carries the
+    // caller's TTL, so each must restamp disk as a foreground get does.
+    test('a TTL-bound background 304 restamps disk', () async {
+      const ttl = Duration(minutes: 2);
+      serve('list', etag: tag);
+      await cache.get(here, persist: true, ttl: ttl);
+
+      t = t.add(const Duration(seconds: 90)); // past half its TTL
+      serve('', status: 304);
+      expect(await cache.get(here, persist: true, ttl: ttl), 'list');
+      await pumpEventQueue();
+
+      expect(requests, hasLength(2));
+      expect(tagSent(1), tag);
+      expect(await onDisk('api_cache:'),
+          startsWith('${t.millisecondsSinceEpoch}|'));
+    });
+
+    test('a TTL-bound forced 304 restamps disk', () async {
+      const ttl = Duration(minutes: 2);
+      serve('list', etag: tag);
+      await cache.get(here, persist: true, ttl: ttl);
+
+      t = t.add(const Duration(minutes: 1));
+      serve('', status: 304);
+      expect(
+        await cache.get(here, persist: true, ttl: ttl, force: true),
+        'list',
+      );
+
+      expect(tagSent(1), tag);
+      expect(await onDisk('api_cache:'),
+          startsWith('${t.millisecondsSinceEpoch}|'));
+    });
+
     test('after invalidate the same body is written', () async {
       serve('list');
       await poll();
