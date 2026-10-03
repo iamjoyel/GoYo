@@ -33,7 +33,7 @@ void main() {
       return s.substring(start, s.indexOf('\n  }\n', start));
     }
 
-    String fetchData() => method(source(), 'Future<void> fetchData()');
+    String fetchData() => method(source(), 'Future<void> fetchData(');
 
     test('the last feed is read before the location is asked for', () {
       final f = fetchData();
