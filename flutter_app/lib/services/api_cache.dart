@@ -29,14 +29,18 @@ class ApiCache {
   /// only for the URL that issued it.
   static const _etagPrefix = 'api_etag:';
 
-  /// How long an unchanged answer's disk copy keeps the stamp it was written
-  /// with rather than being written again just to restamp it. Home's bell
-  /// polls every 30 s with no TTL, and on Android each prefs write rewrites
-  /// the whole prefs file, the places list and the feed with it. The disk
-  /// stamp only decides staleness after a cold start (an older one just
-  /// revalidates sooner) and [peek]'s 14-day limit, so ten minutes of lag
-  /// costs nothing; unbounded, a body unchanged for weeks would keep its
-  /// first stamp and [peek] would refuse a copy confirmed a minute ago.
+  /// How long an unchanged answer to a get with no TTL keeps the disk stamp
+  /// it was written with rather than being written again just to restamp
+  /// it. Home's bell polls every 30 s with no TTL, and on Android each prefs
+  /// write rewrites the whole prefs file, the places list and the feed with
+  /// it. With no TTL [get] never reads the stamp as fresh, so it only feeds
+  /// [peek]'s 14-day limit and ten minutes of lag costs nothing; unbounded,
+  /// a body unchanged for weeks would keep its first stamp and [peek] would
+  /// refuse a copy confirmed a minute ago.
+  ///
+  /// An entry with a TTL is restamped on every answer: after a cold start
+  /// its stamp decides whether the copy paints at once, and one lagging
+  /// behind the last 304 turned that paint into a wait on the network.
   static const _rewriteUnchangedAfter = Duration(minutes: 10);
 
   final Map<String, _Entry> _mem = {};
@@ -153,7 +157,7 @@ class ApiCache {
       // submitted spot, a rating). Joining a request sent before the
       // mutation handed back, and stored as fresh, the list from before it.
       _detachWhere((k) => k == key);
-      final fresh = await _shared(uri, key, persist).done.future;
+      final fresh = await _shared(uri, key, persist, ttl).done.future;
       return fresh?.body ?? _mem[key]?.body;
     }
 
@@ -165,19 +169,24 @@ class ApiCache {
     }
 
     final age = entry == null ? null : now().difference(entry.at);
-    if (entry != null && age! < ttl) {
-      if (age > ttl ~/ 2) _refreshInBackground(uri, key, persist, onRefresh);
+    // A stamp in the future (the clock was set back) is no proof of
+    // anything: read as fresh, it held off every get, even with no TTL,
+    // until the clock caught up.
+    if (entry != null && !age!.isNegative && age < ttl) {
+      if (age > ttl ~/ 2) {
+        _refreshInBackground(uri, key, persist, ttl, onRefresh);
+      }
       return entry.body;
     }
     // Expired or missing: fetch now, fall back to the stale copy offline.
-    final fresh = await _shared(uri, key, persist).done.future;
+    final fresh = await _shared(uri, key, persist, ttl).done.future;
     return fresh?.body ?? entry?.body;
   }
 
-  void _refreshInBackground(Uri uri, String key, bool persist,
+  void _refreshInBackground(Uri uri, String key, bool persist, Duration ttl,
       void Function(String fresh)? onRefresh) {
     if (!_refreshing.add(key)) return; // one in-flight refresh per key
-    final flight = _shared(uri, key, persist);
+    final flight = _shared(uri, key, persist, ttl);
     unawaited(flight.done.future.then((fresh) {
       // A 304 changed nothing, so there is nothing to repaint; a detached
       // request's body is no longer the page's to show.
@@ -189,10 +198,15 @@ class ApiCache {
 
   /// [_fetch] for [key], joined by every get that needs the network while it
   /// runs.
-  _Flight _shared(Uri uri, String key, bool persist) {
+  ///
+  /// A joined flight keeps the [ttl] of the get that started it, so that
+  /// get alone decides whether the disk stamp may lag. No key is asked for
+  /// both with and without a TTL today: `notifs:` only without, and
+  /// `app-updates` with ten minutes.
+  _Flight _shared(Uri uri, String key, bool persist, Duration ttl) {
     final running = _inFlight[key];
     if (running != null) return running;
-    final flight = _inFlight[key] = _Flight();
+    final flight = _inFlight[key] = _Flight(ttl == Duration.zero);
     flight.done.complete(_fetch(uri, key, persist, flight));
     unawaited(flight.done.future.whenComplete(() {
       if (identical(_inFlight[key], flight)) _inFlight.remove(key);
@@ -273,16 +287,18 @@ class ApiCache {
     final prefs = await prefsForWrites();
     final tagKey = '$_etagPrefix$key';
     final tag = entry.etag == null ? null : '${entry.etag} ${entry.uri}';
-    // A body and tag the prefs already hold, as this process wrote them
-    // less than [_rewriteUnchangedAfter] ago, are left alone: only the stamp
-    // would change. Memory above took the new stamp all the same.
+    // For a get with no TTL, a body and tag the prefs already hold, as this
+    // process wrote them less than [_rewriteUnchangedAfter] ago, are left
+    // alone: only the stamp would change. Memory above took the new stamp
+    // all the same.
     final writtenAt = _writtenAt[key];
-    if (writtenAt != null &&
+    if (flight.keepStamp &&
+        writtenAt != null &&
         !entry.at.isBefore(writtenAt) &&
         entry.at.difference(writtenAt) < _rewriteUnchangedAfter &&
         prefs.getString(tagKey) == tag &&
-        prefs.getString('$_prefsPrefix$key') ==
-            '${writtenAt.millisecondsSinceEpoch}|${entry.body}') {
+        _isLine(
+            prefs.getString('$_prefsPrefix$key'), writtenAt, entry.body)) {
       return;
     }
     // Every write re-checks first: an invalidate or a sign-out landing
@@ -305,6 +321,16 @@ class ApiCache {
     _writtenAt[key] = entry.at;
     if (tag == null || prefs.getString(tagKey) == tag) return;
     await prefs.setString(tagKey, tag);
+  }
+
+  /// Whether [raw] is exactly `"<at as epochMs>|<body>"`, checked without
+  /// building a body-sized string on every poll.
+  static bool _isLine(String? raw, DateTime at, String body) {
+    final stamp = '${at.millisecondsSinceEpoch}|';
+    return raw != null &&
+        raw.length == stamp.length + body.length &&
+        raw.startsWith(stamp) &&
+        raw.endsWith(body);
   }
 
   /// Drop every entry whose key (its URL, or its cacheKey) contains
@@ -350,6 +376,11 @@ typedef _Answer = ({String body, bool changed});
 /// One request in flight; [detached] once [ApiCache._detachWhere] cut it
 /// loose.
 class _Flight {
+  _Flight(this.keepStamp);
   final Completer<_Answer?> done = Completer();
   bool detached = false;
+
+  /// Started by a get with no TTL, so an unchanged answer may leave the
+  /// disk stamp as it is (see [ApiCache._rewriteUnchangedAfter]).
+  final bool keepStamp;
 }

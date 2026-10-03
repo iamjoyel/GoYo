@@ -696,37 +696,84 @@ void main() {
           startsWith('${t.millisecondsSinceEpoch}|'));
     });
 
-    // Kept, a stamp in the future would read as fresh after every cold
-    // start for as long as the body stayed the same. Forced, as a get
-    // already reads the future stamp in memory as fresh.
+    // Kept, a stamp in the future would outlive the clock's correction for
+    // as long as the body stayed the same.
     test('a clock set back writes the same body again', () async {
       serve('list');
       await poll();
       t = t.subtract(const Duration(hours: 1));
-      await cache.get(here, persist: true, force: true);
+      await poll();
 
+      expect(requests, hasLength(2));
       expect(bodyWrites(), 2);
       expect(await onDisk('api_cache:'),
           startsWith('${t.millisecondsSinceEpoch}|'));
     });
 
+    // A negative age read as fresh under any TTL, zero included: after the
+    // clock was set back the bell stopped asking until it caught up.
+    for (final ttl in [Duration.zero, const Duration(minutes: 1)]) {
+      test('a stamp in the future is not fresh (ttl: $ttl)', () async {
+        SharedPreferences.setMockInitialValues({
+          'api_cache:$here':
+              '${t.add(const Duration(hours: 1)).millisecondsSinceEpoch}|held',
+        });
+        serve('fresh');
+
+        expect(await cache.peek(here.toString()), 'held',
+            reason: 'peek only paints it; the fetch still follows');
+        expect(await cache.get(here, persist: true, ttl: ttl), 'fresh');
+        expect(requests, hasLength(1));
+      });
+    }
+
     test('a 304 within the window writes nothing, yet is fresh in memory',
         () async {
       serve('list', etag: tag);
-      expect(await cache.get(here, persist: true), 'list');
+      expect(await poll(), 'list');
       final first = await onDisk('api_cache:');
       final written = writes.length;
 
-      t = t.add(const Duration(minutes: 5)); // past the one-minute TTL
+      t = t.add(const Duration(minutes: 5));
       serve('', status: 304);
-      expect(await cache.get(here, persist: true), 'list');
+      expect(await poll(), 'list');
       expect(tagSent(1), tag);
       expect(writes.sublist(written), isEmpty);
       expect(await onDisk('api_cache:'), first);
 
-      expect(await cache.get(here, persist: true), 'list');
+      expect(
+        await cache.get(here,
+            persist: true, ttl: const Duration(minutes: 1)),
+        'list',
+      );
       expect(requests, hasLength(2),
           reason: 'the 304 restarted its age in memory');
+    });
+
+    // Explore's places: a 2 min TTL, revalidated by its 5 min poller. Left at
+    // the first write, the disk stamp made a cold start at 6.5 min wait on
+    // the network before a single pin.
+    test('a TTL-bound 304 still restamps disk; a cold start paints at once',
+        () async {
+      const ttl = Duration(minutes: 2);
+      serve('list', etag: tag);
+      await cache.get(here, persist: true, ttl: ttl);
+
+      t = t.add(const Duration(minutes: 5));
+      serve('', status: 304);
+      expect(await cache.get(here, persist: true, ttl: ttl), 'list');
+      expect(bodyWrites(), 2);
+      expect(await onDisk('api_cache:'),
+          startsWith('${t.millisecondsSinceEpoch}|'));
+
+      cache.clearMemory(); // a restart: memory gone, prefs kept
+      t = t.add(const Duration(seconds: 90));
+      serve('newer');
+      expect(await cache.get(here, persist: true, ttl: ttl), 'list',
+          reason: 'aged 1.5 min since the 304, not 6.5: no wait on the network');
+      await pumpEventQueue();
+      expect(requests, hasLength(3), reason: 'past half its TTL it refreshes');
+      expect(tagSent(2), tag);
     });
 
     test('after invalidate the same body is written', () async {
