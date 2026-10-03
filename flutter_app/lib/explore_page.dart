@@ -198,8 +198,10 @@ class _ExplorePageState extends State<ExplorePage>
   String _profileImageUrl = '';
   /// A mirror of [SavedSpotsStore.ids], re-synced on every notify. Mutable
   /// on purpose: the card's bookmark and the place sheet (handed this set by
-  /// reference) fill or empty it at the tap, before the store has answered;
-  /// a refusal rolls the store back, and its notify rolls this back with it.
+  /// reference) fill or empty it at the tap, before the store has answered.
+  /// A refusal rolls the store back and its notify rolls this back with it.
+  /// This page's setState redraws the cards; an open place sheet is a modal
+  /// route it does not rebuild, and redraws from its own store listener.
   final Set<int> _savedPlaceIds = {};
   // This user's own submitted ratings (place_id -> stars).
   final Map<int, double> _userRatings = {};
@@ -1451,10 +1453,12 @@ class _ExplorePageState extends State<ExplorePage>
   }
 
   /// The caller has already filled or emptied the bookmark. The store shows
-  /// the change on every page and takes it back if the server refuses, and
-  /// its notify then un-does the bookmark here. This sent its own POST or
-  /// DELETE and ignored a non-200 or a throw, so a refused save stayed
-  /// filled. A guest's change goes to the device list, inside the store.
+  /// the change on every page and takes it back if the server refuses; its
+  /// notify then un-does the card's bookmark through _onSavedSpotsChanged,
+  /// and the open place sheet's because the sheet listens to the store too.
+  /// This sent its own POST or DELETE and ignored a non-200 or a throw, so a
+  /// refused save stayed filled. A guest's change goes to the device list,
+  /// inside the store.
   Future<void> _toggleSavePlace(int placeId, bool shouldUnsave) async {
     final outcome = shouldUnsave
         ? await SavedSpotsStore.instance.unsave(placeId)

@@ -10,6 +10,7 @@ import '../app_theme.dart';
 import '../models/place_model.dart';
 import '../services/app_sync.dart';
 import '../services/offline_visit_queue.dart';
+import '../services/saved_spots_store.dart';
 import '../services/secure_http.dart' as http;
 import 'category_illustration.dart';
 import 'celebration_overlay.dart';
@@ -67,6 +68,10 @@ class PlaceSheetDeps {
     VoidCallback? onChanged,
   }) {
     void snack(String m) {
+      // Most of these land after an await (a save's refusal among them),
+      // by when the host may be gone: looking up a gone page's ancestors
+      // throws in a debug build.
+      if (!context.mounted) return;
       final messenger = ScaffoldMessenger.maybeOf(context);
       messenger?.showSnackBar(SnackBar(content: Text(m)));
     }
@@ -217,16 +222,34 @@ class PlaceSheetDeps {
           return null;
         }
       },
+      // Through the store, for a guest too: it shows the change on every
+      // page and takes it back if the server refuses. This returned at once
+      // for a guest, whose bookmark filled and whose save went nowhere, and
+      // otherwise sent its own POST or DELETE and ignored a non-200 or a
+      // throw, so a refused change kept a state the server never took.
       toggleSave: (placeId, shouldUnsave) async {
-        if (userEmail.isEmpty) return;
-        try {
-          final url =
-              '${ApiConfig.baseUrl}/api/app/users/$userEmail/saved-places/$placeId';
-          final res = shouldUnsave
-              ? await http.delete(Uri.parse(url))
-              : await http.post(Uri.parse(url));
-          if (res.statusCode == 200) SavedSpotsSync.instance.bump();
-        } catch (_) {}
+        final store = SavedSpotsStore.instance;
+        final outcome = shouldUnsave
+            ? await store.unsave(placeId)
+            : await store.save(placeId);
+        // Saved and the route map hand in a set of their own, not a mirror
+        // of the store, so it is put right here, refused or not: the sheet
+        // and the host redraw from it.
+        if (store.ids.contains(placeId)) {
+          savedPlaceIds.add(placeId);
+        } else {
+          savedPlaceIds.remove(placeId);
+        }
+        onChanged?.call();
+        if (!outcome.ok) {
+          snack(shouldUnsave
+              ? "Couldn't remove that spot. Try again."
+              : "Couldn't save that spot. Try again.");
+          return;
+        }
+        // Saved, Profile and the route map still refetch on this, until they
+        // read the store too.
+        SavedSpotsSync.instance.bump();
       },
     );
   }
@@ -304,7 +327,17 @@ void showPlaceSheet(
     context: context,
     isScrollControlled: true,
     backgroundColor: Colors.transparent,
-    builder: (ctx) => StatefulBuilder(
+    // Rebuilt whenever the saved spots change, not only on its own taps. A
+    // modal route is not rebuilt by its host's setState, so when the server
+    // refused a save, the card behind and the store went back to unsaved
+    // while this bookmark stayed filled; a second tap then sent an unsave
+    // the store ignored, and the save the traveller meant was lost. Here
+    // for every host: the rebuild lands on the next frame, by when
+    // Explore's own listener has re-synced its mirror and the standalone
+    // deps have put their set right after the reply.
+    builder: (ctx) => ListenableBuilder(
+      listenable: SavedSpotsStore.instance,
+      builder: (ctx, _) => StatefulBuilder(
       builder: (ctx, setSheetState) {
         final isSaved = deps.savedPlaceIds.contains(place.id);
         final isCompleted = deps.completedPlaceIds.contains(place.id);
@@ -859,6 +892,7 @@ void showPlaceSheet(
           ),
         );
       },
+    ),
     ),
   );
 }
