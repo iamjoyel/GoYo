@@ -129,10 +129,20 @@ class ProgressSync extends ChangeNotifier {
 
   /// Running since the last [apply], a refresh's or a visit claim's. A
   /// Stopwatch, not a DateTime: a clock set back would make an old answer
-  /// younger than any maxAge, Duration.zero included. It needs no owner:
-  /// this only ever holds the signed-in account's numbers, and [clear] runs
-  /// at every sign-out and account deletion.
+  /// younger than any maxAge, Duration.zero included.
   Stopwatch? _sinceApply;
+
+  /// Whose numbers [_sinceApply] vouches for: set only by a refresh that
+  /// applied, cleared by [clear]. A claim cannot set it, as it does not say
+  /// whose it is -- and the offline queue's sync or a late claim response
+  /// can apply the signed-out account's totals after clear(). Taken as
+  /// fresh, Explore skipped the next account's request and copied the old
+  /// level and completed spots onto its map.
+  String? _freshFor;
+
+  /// Counts every [apply]. A reply to a request sent before a claim
+  /// carries the totals from before it, and is dropped.
+  int _applies = 0;
 
   /// The request each account is waiting on.
   final Map<String, Future<Map<String, dynamic>?>> _inFlight = {};
@@ -167,40 +177,45 @@ class ProgressSync extends ChangeNotifier {
     }
     hasData = true;
     _sinceApply = Stopwatch()..start();
+    _applies++;
     notifyListeners();
   }
 
   /// Asks the server for [email]'s progress and [apply]s it, unless an
-  /// answer was applied less than [maxAge] ago: then nothing is sent. A
+  /// answer was applied less than [maxAge] ago — a claim's counts once this
+  /// account's own refresh has answered — and then nothing is sent. A
   /// caller arriving while a request for the account is out joins it,
   /// whatever its maxAge — one sent a moment ago is as fresh as a new one.
   ///
   /// Returns the full payload when the request (this caller's or the one it
-  /// joined) answered 200 for the account still signed in; null when nothing
-  /// was fetched — fresh enough to skip, failed, or dropped. Not the last
-  /// payload on a skip: that may be a claim response of another shape, and
-  /// keeping one would hold the raw coin vault in memory for nothing. This
-  /// object is current either way, and is what callers read.
+  /// joined) answered 200 for the account still signed in and no claim was
+  /// applied meanwhile; null when nothing was fetched or kept — fresh enough
+  /// to skip, failed, or dropped. Not the last payload on a skip: that may
+  /// be a claim response of another shape, and keeping one would hold the
+  /// raw coin vault in memory for nothing. This object is current either
+  /// way, and is what callers read.
   Future<Map<String, dynamic>?> refresh(String email,
       {Duration maxAge = const Duration(seconds: 60)}) {
     final key = email.trim().toLowerCase();
     if (key.isEmpty) return Future.value(null);
     final since = _sinceApply;
-    if (since != null && since.elapsed < maxAge) return Future.value(null);
+    if (since != null && _freshFor == key && since.elapsed < maxAge) {
+      return Future.value(null);
+    }
     final running = _inFlight[key];
     if (running != null) return running;
     late final Future<Map<String, dynamic>?> flight;
     // A block body, not `=> _inFlight.remove(key)`: that returns this very
     // Future, and whenComplete would wait on itself forever. Removed only if
     // still ours, as clear() may have let a newer request in since.
-    flight = _fetch(email, key, _generation).whenComplete(() {
+    flight = _fetch(email, key, _generation, _applies).whenComplete(() {
       if (identical(_inFlight[key], flight)) _inFlight.remove(key);
     });
     return _inFlight[key] = flight;
   }
 
   Future<Map<String, dynamic>?> _fetch(
-      String email, String key, int generation) async {
+      String email, String key, int generation, int applies) async {
     final Map<String, dynamic> data;
     final SharedPreferences prefs;
     try {
@@ -222,8 +237,12 @@ class ProgressSync extends ChangeNotifier {
     final signedIn =
         (prefs.getString('user_email') ?? '').trim().toLowerCase();
     if (generation != _generation || signedIn != key) return null;
+    // Null, not the payload, for one older than a claim: Profile applies
+    // whatever it is handed, and would put the older totals back itself.
+    if (applies != _applies) return null;
     try {
       apply(data);
+      _freshFor = key;
     } catch (e) {
       // apply() is strictly typed (a non-int id throws). The server did
       // answer, so the payload still goes back: Profile shows it on its own
@@ -247,6 +266,7 @@ class ProgressSync extends ChangeNotifier {
     completedPlaceIds.clear();
     hasData = false;
     _sinceApply = null;
+    _freshFor = null;
     // Cut loose, not cancelled: whoever awaits one gets null, and the next
     // refresh sends its own instead of joining the old account's.
     _inFlight.clear();

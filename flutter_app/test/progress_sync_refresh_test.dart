@@ -14,8 +14,9 @@ import 'package:flutter_app/services/app_sync.dart';
 /// and once by Profile's refresh, neither knowing about the other. Both now go
 /// through [ProgressSync.refresh]. These pin that it sends one encoded request
 /// for any number of callers, trusts an answer applied under a minute ago (a
-/// visit claim's included), keeps what it had through a failure, and never
-/// applies a reply to an account that has since signed out.
+/// visit claim's included, once this account's own request has answered),
+/// keeps what it had through a failure, and never applies a reply to an
+/// account that has since signed out, nor one older than a claim.
 void main() {
   TestWidgetsFlutterBinding.ensureInitialized();
 
@@ -116,13 +117,43 @@ void main() {
         reason: 'a request sent a moment ago is as fresh as a new one');
   });
 
-  test("a visit claim's apply counts as fresh", () async {
+  test("a visit claim's apply restarts the minute", () async {
+    await sync.refresh(email);
+    await Future<void>.delayed(const Duration(milliseconds: 200));
     sync.apply(payload(5));
+
+    // 200 ms since the refresh, a moment since the claim.
+    await sync.refresh(email, maxAge: const Duration(milliseconds: 100));
+
+    expect(urls, hasLength(1),
+        reason: 'the claim response already carried the new totals');
+    expect(sync.level, 5);
+  });
+
+  test('a claim applied after clear() is not fresh for the next account',
+      () async {
+    // The offline queue's sync and a late claim response can both apply the
+    // signed-out account's totals after clear(). Taken as fresh, Explore
+    // skipped the next account's request and painted the old level.
+    sync.clear();
+    sync.apply(payload(9));
 
     await sync.refresh(email);
 
-    expect(urls, isEmpty,
-        reason: 'the claim response already carried the new totals');
+    expect(urls, hasLength(1));
+    expect(sync.level, 4);
+  });
+
+  test('a reply sent before a claim does not overwrite it', () async {
+    final gate = Completer<void>();
+    sync.client = answering(4, gate: gate);
+    final pending = sync.refresh(email);
+
+    sync.apply(payload(5));
+    gate.complete();
+
+    expect(await pending, isNull,
+        reason: 'null, or Profile would apply the older totals itself');
     expect(sync.level, 5);
   });
 
