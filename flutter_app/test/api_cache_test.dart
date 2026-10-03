@@ -621,6 +621,151 @@ void main() {
       expect(requests, hasLength(2));
     });
   });
+
+  // Home's bell polls every 30 s with no TTL, and each answer was written
+  // back to disk even when nothing in it had changed: on Android every
+  // write rewrites the whole prefs file, the places list and feed with it.
+  group('an unchanged answer is not rewritten to disk', () {
+    const tag = 'W/"v1"';
+    late List<String> writes;
+    late DateTime t;
+
+    setUp(() {
+      writes = [];
+      t = DateTime.now();
+      cache.now = () => t;
+      cache.prefsForWrites = () async =>
+          _CountingPrefs(await SharedPreferences.getInstance(), writes);
+    });
+
+    /// One poll of Home's bell: no TTL, so every get asks the network.
+    Future<String?> poll() =>
+        cache.get(here, persist: true, ttl: Duration.zero);
+
+    int bodyWrites() => writes.where((w) => w == 'api_cache:$here').length;
+
+    Future<String?> onDisk(String prefix) async =>
+        (await SharedPreferences.getInstance()).getString('$prefix$here');
+
+    test('the same body twice within the window is written once', () async {
+      serve('list');
+      await poll();
+      final first = await onDisk('api_cache:');
+      t = t.add(const Duration(seconds: 30));
+
+      expect(await poll(), 'list');
+      expect(requests, hasLength(2));
+      expect(bodyWrites(), 1);
+      expect(await onDisk('api_cache:'), first,
+          reason: 'the disk keeps the stamp it was written with');
+    });
+
+    test('a changed body is written', () async {
+      serve('v1');
+      await poll();
+      await poll();
+      serve('v2');
+      await poll();
+
+      expect(bodyWrites(), 2);
+      expect(await onDisk('api_cache:'), endsWith('|v2'));
+    });
+
+    test('a changed tag is written, with its body', () async {
+      serve('list', etag: tag);
+      await poll();
+      await poll();
+      serve('list', etag: 'W/"v2"');
+      await poll();
+
+      expect(bodyWrites(), 2);
+      expect(await onDisk('api_etag:'), 'W/"v2" $here');
+    });
+
+    test('past the window the same body is written again', () async {
+      serve('list');
+      await poll();
+      t = t.add(const Duration(minutes: 9));
+      await poll();
+      expect(bodyWrites(), 1);
+
+      t = t.add(const Duration(minutes: 2));
+      await poll();
+      expect(bodyWrites(), 2);
+      expect(await onDisk('api_cache:'),
+          startsWith('${t.millisecondsSinceEpoch}|'));
+    });
+
+    // Kept, a stamp in the future would read as fresh after every cold
+    // start for as long as the body stayed the same. Forced, as a get
+    // already reads the future stamp in memory as fresh.
+    test('a clock set back writes the same body again', () async {
+      serve('list');
+      await poll();
+      t = t.subtract(const Duration(hours: 1));
+      await cache.get(here, persist: true, force: true);
+
+      expect(bodyWrites(), 2);
+      expect(await onDisk('api_cache:'),
+          startsWith('${t.millisecondsSinceEpoch}|'));
+    });
+
+    test('a 304 within the window writes nothing, yet is fresh in memory',
+        () async {
+      serve('list', etag: tag);
+      expect(await cache.get(here, persist: true), 'list');
+      final first = await onDisk('api_cache:');
+      final written = writes.length;
+
+      t = t.add(const Duration(minutes: 5)); // past the one-minute TTL
+      serve('', status: 304);
+      expect(await cache.get(here, persist: true), 'list');
+      expect(tagSent(1), tag);
+      expect(writes.sublist(written), isEmpty);
+      expect(await onDisk('api_cache:'), first);
+
+      expect(await cache.get(here, persist: true), 'list');
+      expect(requests, hasLength(2),
+          reason: 'the 304 restarted its age in memory');
+    });
+
+    test('after invalidate the same body is written', () async {
+      serve('list');
+      await poll();
+      await poll();
+      await cache.invalidate('/api/app/home');
+      await poll();
+
+      expect(bodyWrites(), 2);
+      expect(await onDisk('api_cache:'), endsWith('|list'));
+    });
+
+    test('after clearMemory the same body is written', () async {
+      serve('list');
+      await poll();
+      await poll();
+      cache.clearMemory();
+      await poll();
+
+      expect(bodyWrites(), 2);
+    });
+
+    // Sign-out's prefs.clear() wipes the disk without telling the cache.
+    for (final etag in [null, tag]) {
+      test('after the prefs are wiped behind its back it is written '
+          '(tag: $etag)', () async {
+        serve('list', etag: etag);
+        await poll();
+        await poll();
+        await (await SharedPreferences.getInstance()).clear();
+        await poll();
+
+        expect(bodyWrites(), 2);
+        expect(await onDisk('api_cache:'), endsWith('|list'));
+        expect(await onDisk('api_etag:'), etag == null ? null : '$tag $here');
+      });
+    }
+  });
 }
 
 /// The real prefs, except that a write to [_pauseAfter], once made, waits for
@@ -647,6 +792,33 @@ class _PausingPrefs implements SharedPreferences {
     final ok = await _real.setString(key, value);
     if (key == _pauseAfter) await _gate;
     return ok;
+  }
+
+  @override
+  Object? noSuchMethod(Invocation invocation) =>
+      throw UnimplementedError('${invocation.memberName}');
+}
+
+/// The real prefs, logging into [_writes] the key of every write: a set as
+/// the key, a removal as `-<key>`.
+class _CountingPrefs implements SharedPreferences {
+  _CountingPrefs(this._real, this._writes);
+  final SharedPreferences _real;
+  final List<String> _writes;
+
+  @override
+  String? getString(String key) => _real.getString(key);
+
+  @override
+  Future<bool> remove(String key) {
+    _writes.add('-$key');
+    return _real.remove(key);
+  }
+
+  @override
+  Future<bool> setString(String key, String value) {
+    _writes.add(key);
+    return _real.setString(key, value);
   }
 
   @override

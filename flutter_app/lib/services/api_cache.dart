@@ -28,8 +28,25 @@ class ApiCache {
   /// value is `"<etag> <url>"` (neither may contain a space): a tag vouches
   /// only for the URL that issued it.
   static const _etagPrefix = 'api_etag:';
+
+  /// How long an unchanged answer's disk copy keeps the stamp it was written
+  /// with rather than being written again just to restamp it. Home's bell
+  /// polls every 30 s with no TTL, and on Android each prefs write rewrites
+  /// the whole prefs file, the places list and the feed with it. The disk
+  /// stamp only decides staleness after a cold start (an older one just
+  /// revalidates sooner) and [peek]'s 14-day limit, so ten minutes of lag
+  /// costs nothing; unbounded, a body unchanged for weeks would keep its
+  /// first stamp and [peek] would refuse a copy confirmed a minute ago.
+  static const _rewriteUnchangedAfter = Duration(minutes: 10);
+
   final Map<String, _Entry> _mem = {};
   final Set<String> _refreshing = {};
+
+  /// The stamp this process last wrote under each persisted key. Its body
+  /// and tag are not kept: [_store] compares what the prefs hold now, so a
+  /// wipe it was never told of (sign-out's `prefs.clear()`) cannot make it
+  /// skip a write, and no second copy of a large body sits in memory.
+  final Map<String, DateTime> _writtenAt = {};
 
   /// The request each key is waiting on. Only background refreshes were
   /// deduplicated, so two screens asking for one expired entry at once each
@@ -64,6 +81,11 @@ class ApiCache {
   Future<SharedPreferences> Function() prefsForWrites =
       SharedPreferences.getInstance;
 
+  /// The clock every stamp is read from. A seam so a test can step past
+  /// [_rewriteUnchangedAfter], or age an entry, without waiting for it.
+  @visibleForTesting
+  DateTime Function() now = DateTime.now;
+
   /// Forgets everything held in memory and puts the real network back. The
   /// instance is a process-wide singleton, so one test's entries would
   /// otherwise answer the next test's gets.
@@ -72,6 +94,7 @@ class ApiCache {
     clearMemory();
     fetcher = http.get;
     prefsForWrites = SharedPreferences.getInstance;
+    now = DateTime.now;
   }
 
   /// Forgets every answer, ETag and failure held in memory, and cuts every
@@ -82,6 +105,7 @@ class ApiCache {
     _mem.clear();
     _refreshing.clear();
     _failures.clear();
+    _writtenAt.clear();
     _detachWhere((_) => true);
   }
 
@@ -97,7 +121,7 @@ class ApiCache {
   Future<String?> peek(String key,
       {Duration maxAge = const Duration(days: 14)}) async {
     final entry = _mem[key] ?? await _readDisk(key);
-    if (entry == null || DateTime.now().difference(entry.at) > maxAge) {
+    if (entry == null || now().difference(entry.at) > maxAge) {
       return null;
     }
     // Only an accepted copy is remembered: a rejected one left in memory was
@@ -140,7 +164,7 @@ class ApiCache {
       if (entry != null) _mem[key] = entry;
     }
 
-    final age = entry == null ? null : DateTime.now().difference(entry.at);
+    final age = entry == null ? null : now().difference(entry.at);
     if (entry != null && age! < ttl) {
       if (age > ttl ~/ 2) _refreshInBackground(uri, key, persist, onRefresh);
       return entry.body;
@@ -225,7 +249,7 @@ class ApiCache {
         final body = changed ? res.body : held!.body;
         await _store(
             key,
-            _Entry(DateTime.now(), body,
+            _Entry(now(), body,
                 changed ? res.headers['etag'] : tag, uri),
             persist,
             flight);
@@ -249,6 +273,18 @@ class ApiCache {
     final prefs = await prefsForWrites();
     final tagKey = '$_etagPrefix$key';
     final tag = entry.etag == null ? null : '${entry.etag} ${entry.uri}';
+    // A body and tag the prefs already hold, as this process wrote them
+    // less than [_rewriteUnchangedAfter] ago, are left alone: only the stamp
+    // would change. Memory above took the new stamp all the same.
+    final writtenAt = _writtenAt[key];
+    if (writtenAt != null &&
+        !entry.at.isBefore(writtenAt) &&
+        entry.at.difference(writtenAt) < _rewriteUnchangedAfter &&
+        prefs.getString(tagKey) == tag &&
+        prefs.getString('$_prefsPrefix$key') ==
+            '${writtenAt.millisecondsSinceEpoch}|${entry.body}') {
+      return;
+    }
     // Every write re-checks first: an invalidate or a sign-out landing
     // between two of them got the old body or tag written back. Check and
     // write are one step, as the prefs cache updates synchronously.
@@ -264,9 +300,10 @@ class ApiCache {
     }
     await prefs.setString('$_prefsPrefix$key',
         '${entry.at.millisecondsSinceEpoch}|${entry.body}');
-    if (flight.detached || tag == null || prefs.getString(tagKey) == tag) {
-      return;
-    }
+    if (flight.detached) return;
+    // Only the stamp: the skip above reads the body and tag back from prefs.
+    _writtenAt[key] = entry.at;
+    if (tag == null || prefs.getString(tagKey) == tag) return;
     await prefs.setString(tagKey, tag);
   }
 
@@ -279,6 +316,7 @@ class ApiCache {
   /// `home:<email>` alone, and a mutation that must refresh it names it.
   Future<void> invalidate(String fragment) async {
     _mem.removeWhere((k, _) => k.contains(fragment));
+    _writtenAt.removeWhere((k, _) => k.contains(fragment));
     // A request already running was sent before the mutation: the next get
     // must not join it, nor its answer land over the drop.
     _detachWhere((k) => k.contains(fragment));
