@@ -124,6 +124,31 @@ void main() {
       }
     });
 
+    test('a change on its way is always released', () {
+      final s = source();
+      for (final m in [
+        'Future<void> _markNotificationsViewed()',
+        'Future<void> _dismissNotification(',
+        'Future<void> _clearAllNotifications()',
+      ]) {
+        final body = method(s, m);
+        expect('_bellPending++'.allMatches(body).length, 1, reason: m);
+        final fin = body.indexOf('} finally {');
+        expect(
+          fin,
+          isNonNegative,
+          reason: '$m: a throw or a timeout would hold every reply forever',
+        );
+        expect(body.indexOf('_bellPending--'), greaterThan(fin), reason: m);
+      }
+      final dismiss = method(s, 'Future<void> _dismissNotification(');
+      expect(
+        dismiss.indexOf('_bellPending++'),
+        greaterThan(dismiss.indexOf('isEmpty) return;')),
+        reason: 'counted before the early return, it was never released',
+      );
+    });
+
     test('viewing clears the badge before the stamp is sent', () {
       final m = method(source(), 'Future<void> _markNotificationsViewed()');
       final seen = m.indexOf("n['seen'] = true");
@@ -262,6 +287,11 @@ void main() {
     /// What the bell sent: the stamp, swipes, Clear all.
     late List<http.Request> sent;
 
+    /// The client HomePage ships with, put back after each test so a later
+    /// HomePage test in this run cannot inherit a mock.
+    late http.Client shipped;
+    setUpAll(() => shipped = HomePage.bellClient);
+
     setUp(() {
       GeolocatorPlatform.instance = _FakeGeolocator(); // no fix
       requests = [];
@@ -273,7 +303,10 @@ void main() {
       });
     });
 
-    tearDown(() => cache.resetForTest());
+    tearDown(() {
+      cache.resetForTest();
+      HomePage.bellClient = shipped;
+    });
 
     Future<void> settle(WidgetTester tester) async {
       for (var i = 0; i < 5; i++) {
@@ -641,6 +674,64 @@ void main() {
       stamp.complete(http.Response('{"status": "ok"}', 200));
       await settle(tester);
       expect(oneNew(), findsNothing);
+      expect(tester.takeException(), isNull);
+    });
+
+    testWidgets('a poll answered while the stamp is on its way is ignored', (
+      tester,
+    ) async {
+      seed();
+      // The stamped list, plus one that arrived after it.
+      final afterStamp = jsonEncode({
+        'notifications': [
+          for (final n in (jsonDecode(twoUnseen)['notifications'] as List))
+            {...n, 'seen': n['id'] == 7},
+        ],
+      });
+      var calls = 0;
+      serve(
+        notifs: () => ok(++calls <= 3 ? oneUnseen : afterStamp)(),
+        updates: ok(noUpdates),
+        home: ok(lastFeed),
+      );
+      final stamp = Completer<http.Response>();
+      HomePage.bellClient = MockClient((req) {
+        sent.add(req);
+        return stamp.future;
+      });
+
+      await pumpHome(tester, active: true);
+      await openSheet(tester, 'Notifications, 1 new');
+      await closeSheet(tester); // the stamp goes out and is held
+      expect(oneNew(), findsNothing);
+
+      // The 30-second poll reaches the server before the stamp does and
+      // comes back unseen, all while the stamp is still out. Short of the
+      // stamp's own 30 s timeout, which would release it.
+      await tester.pump(const Duration(seconds: 29, milliseconds: 500));
+      await tester.pump();
+      expect(requests.where(isNotifs), hasLength(3));
+      expect(
+        oneNew(),
+        findsNothing,
+        reason:
+            'sent after the first fence, the poll was above the floor and '
+            'put the badge back',
+      );
+
+      stamp.complete(http.Response('{"status": "ok"}', 200));
+      await settle(tester);
+      expect(oneNew(), findsNothing);
+
+      // Once the stamp is back, the next poll paints as usual.
+      await tester.pump(const Duration(seconds: 30));
+      await tester.pump();
+      expect(requests.where(isNotifs), hasLength(4));
+      expect(
+        oneNew(),
+        findsOneWidget,
+        reason: 'the bell stopped painting after the change was released',
+      );
       expect(tester.takeException(), isNull);
     });
 

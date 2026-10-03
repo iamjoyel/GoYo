@@ -104,6 +104,11 @@ class _HomePageState extends State<HomePage> {
   /// The number of the reply on screen.
   int _bellShown = 0;
 
+  /// Changes made here whose request is still out. The floor alone let
+  /// through a poll sent after the change but answered before the server
+  /// had it, which put the badge back; while any is out, no reply lands.
+  int _bellPending = 0;
+
   /// The badge counts what has NOT been looked at yet.
   ///
   /// The list itself keeps showing items for an hour after viewing, so
@@ -221,8 +226,8 @@ class _HomePageState extends State<HomePage> {
   /// cost the bell the other.
   ///
   /// [ordered] numbers the request (see [_bellSeq]): its reply is applied
-  /// only if it was sent after the last change made here and after the reply
-  /// on screen.
+  /// only if no change made here is still on its way, and it was sent after
+  /// the last one and after the reply on screen.
   Future<void> _bellList(Uri uri, String field,
       {required Duration ttl,
       required String cacheKey,
@@ -232,7 +237,9 @@ class _HomePageState extends State<HomePage> {
       required void Function(List list) apply}) async {
     final seq = ordered ? ++_bellSeq : 0;
     bool current() =>
-        mounted && (!ordered || (seq > _bellFloor && seq > _bellShown));
+        mounted &&
+        (!ordered ||
+            (_bellPending == 0 && seq > _bellFloor && seq > _bellShown));
     void paint(String body) {
       final list = json.decode(body)[field] as List;
       setState(() => apply(list));
@@ -260,10 +267,11 @@ class _HomePageState extends State<HomePage> {
   }
 
   /// Called when the list is changed here (viewing, a swipe, Clear all) and
-  /// again when that change's request returns. Every notifications reply
-  /// sent before then may be the server's answer from before the change, so
-  /// none of them may land; and the cached copy goes too, or the offline
-  /// fallback would serve the list from before it.
+  /// again when that change's request returns, with [_bellPending] counting
+  /// the time between. Every notifications reply sent before then may be the
+  /// server's answer from before the change, so none of them may land; and
+  /// the cached copy goes too, or the offline fallback would serve the list
+  /// from before it.
   void _bellChanged() {
     _bellFloor = _bellSeq;
     unawaited(ApiCache.instance.invalidate('notifs:').catchError((Object _) {}));
@@ -275,8 +283,8 @@ class _HomePageState extends State<HomePage> {
   Future<void> _markNotificationsViewed() async {
     final update = _appUpdate;
     // Marked here first, not after the stamp: that request has a 30 s
-    // timeout, and the badge waited on it. Safe only because [_bellChanged]
-    // drops every reply sent before the stamp is back.
+    // timeout, and the badge waited on it. Safe only because no reply lands
+    // while the stamp is out, nor one sent before it is back ([_bellChanged]).
     if (mounted) {
       setState(() {
         // Not cleared: viewing no longer deletes anything. The next fetch has
@@ -289,6 +297,7 @@ class _HomePageState extends State<HomePage> {
       });
     }
     _bellChanged();
+    _bellPending++;
     try {
       final prefs = await SharedPreferences.getInstance();
       if (update != null) {
@@ -300,8 +309,11 @@ class _HomePageState extends State<HomePage> {
                 '${ApiConfig.baseUrl}/api/connect/notifications/${Uri.encodeComponent(_userEmail!)}/seen'))
             .timeout(http.kRequestTimeout);
       }
-    } catch (_) {}
-    _bellChanged();
+    } catch (_) {
+    } finally {
+      _bellPending--;
+      _bellChanged();
+    }
   }
 
   /// Best-effort live location for the automatic Top Destinations mode.
@@ -1008,13 +1020,18 @@ class _HomePageState extends State<HomePage> {
     _bellChanged();
     final id = n['id'];
     if (id == null || _userEmail == null || _userEmail!.isEmpty) return;
+    // Counted only past the return above, which has nothing to release it.
+    _bellPending++;
     try {
       await HomePage.bellClient
           .delete(Uri.parse('${ApiConfig.baseUrl}/api/connect/notifications/'
               '${Uri.encodeComponent(_userEmail!)}/$id'))
           .timeout(http.kRequestTimeout);
-    } catch (_) {}
-    _bellChanged();
+    } catch (_) {
+    } finally {
+      _bellPending--;
+      _bellChanged();
+    }
   }
 
   /// Clear the list by hand. The only thing that removes a pinned team notice,
@@ -1030,17 +1047,22 @@ class _HomePageState extends State<HomePage> {
       });
     }
     _bellChanged();
-    final prefs = await SharedPreferences.getInstance();
-    if (update != null) {
-      await prefs.setString('dismissed_update_id', update['id']);
-    }
-    if (_userEmail != null && _userEmail!.isNotEmpty) {
-      try {
-        await HomePage.bellClient
-            .delete(Uri.parse(
-                '${ApiConfig.baseUrl}/api/connect/notifications/${Uri.encodeComponent(_userEmail!)}'))
-            .timeout(http.kRequestTimeout);
-      } catch (_) {}
+    _bellPending++;
+    try {
+      final prefs = await SharedPreferences.getInstance();
+      if (update != null) {
+        await prefs.setString('dismissed_update_id', update['id']);
+      }
+      if (_userEmail != null && _userEmail!.isNotEmpty) {
+        try {
+          await HomePage.bellClient
+              .delete(Uri.parse(
+                  '${ApiConfig.baseUrl}/api/connect/notifications/${Uri.encodeComponent(_userEmail!)}'))
+              .timeout(http.kRequestTimeout);
+        } catch (_) {}
+      }
+    } finally {
+      _bellPending--;
       _bellChanged();
     }
   }
