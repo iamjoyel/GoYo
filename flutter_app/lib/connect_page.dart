@@ -21,6 +21,8 @@ import 'services/voice_note_service.dart';
 import 'widgets/message_bubble.dart';
 import 'services/connect_service.dart';
 import 'widgets/user_avatar.dart';
+import 'widgets/people_image.dart';
+import 'widgets/place_image.dart';
 import 'widgets/soft.dart';
 import 'services/location_access.dart';
 import 'services/field_limits.dart';
@@ -1753,10 +1755,18 @@ class _ProfileSetupFormState extends State<_ProfileSetupForm> {
       onTap: _uploadingMain ? null : _pickMainImage,
       builder: (context, s) => Column(
         children: [
+          // The photo is a PeopleImage under the slot's content, not a
+          // DecorationImage: that glued the path to the API host (a 302
+          // before the CDN) and decoded the full original for a 110 px slot.
+          // The border moves to the foreground so the photo cannot cover it.
           Container(
             height: 110,
+            clipBehavior: Clip.antiAlias,
             decoration: BoxDecoration(
               color: GoYo.surfaceInset,
+              borderRadius: BorderRadius.circular(GoYoRadius.control),
+            ),
+            foregroundDecoration: BoxDecoration(
               borderRadius: BorderRadius.circular(GoYoRadius.control),
               // Brass while empty: this photo is the one the card needs.
               border: Border.all(
@@ -1766,24 +1776,25 @@ class _ProfileSetupFormState extends State<_ProfileSetupForm> {
                           ? GoYo.brassInk
                           : GoYo.lineStrong),
                   width: url == null || url.isEmpty || s.focused ? 1.5 : 1),
-              image: url != null && url.isNotEmpty
-                  ? DecorationImage(
-                      image: NetworkImage('${ApiConfig.baseUrl}$url'),
-                      fit: BoxFit.cover)
-                  : null,
             ),
-            child: _uploadingMain
-                ? Center(
-                    child: SizedBox(
-                        width: 18,
-                        height: 18,
-                        child: CircularProgressIndicator(
-                            strokeWidth: 2, color: GoYo.accent)))
-                : (url == null || url.isEmpty
-                    ? Center(
-                        child: Icon(Icons.add_a_photo_rounded,
-                            size: GoYoIconSize.large, color: GoYo.textMuted))
-                    : null),
+            child: Stack(
+              fit: StackFit.expand,
+              children: [
+                if (url != null && url.isNotEmpty)
+                  PeopleImage(path: url, size: ImageVariant.medium),
+                if (_uploadingMain)
+                  Center(
+                      child: SizedBox(
+                          width: 18,
+                          height: 18,
+                          child: CircularProgressIndicator(
+                              strokeWidth: 2, color: GoYo.accent)))
+                else if (url == null || url.isEmpty)
+                  Center(
+                      child: Icon(Icons.add_a_photo_rounded,
+                          size: GoYoIconSize.large, color: GoYo.textMuted)),
+              ],
+            ),
           ),
           const SizedBox(height: 4),
           Text('Main · must show you',
@@ -1797,25 +1808,30 @@ class _ProfileSetupFormState extends State<_ProfileSetupForm> {
   /// here — "no image" simply stays empty until they set one there.
   Widget _dpPreviewSlot() {
     final resolved = ApiConfig.mediaUrl(_dpUrl);
+    final empty = Center(
+        child: Text('No image',
+            style: GoYoType.caption.copyWith(fontWeight: FontWeight.w600)));
     return Column(
       children: [
+        // As the main slot: the medium copy, kept on disk, under a border
+        // drawn in front of it.
         Container(
           height: 110,
+          clipBehavior: Clip.antiAlias,
           decoration: BoxDecoration(
             color: GoYo.surfaceInset,
             borderRadius: BorderRadius.circular(GoYoRadius.control),
+          ),
+          foregroundDecoration: BoxDecoration(
+            borderRadius: BorderRadius.circular(GoYoRadius.control),
             border: Border.all(color: GoYo.lineStrong),
-            image: resolved != null
-                ? DecorationImage(
-                    image: NetworkImage(resolved), fit: BoxFit.cover)
-                : null,
           ),
           child: resolved == null
-              ? Center(
-                  child: Text('No image',
-                      style: GoYoType.caption
-                          .copyWith(fontWeight: FontWeight.w600)))
-              : null,
+              ? empty
+              : SizedBox.expand(
+                  child: PeopleImage(
+                      path: _dpUrl, size: ImageVariant.medium),
+                ),
         ),
         const SizedBox(height: 4),
         Text('Profile picture',
@@ -3376,11 +3392,13 @@ class ProfileCard extends StatelessWidget {
       child: Stack(
         fit: StackFit.expand,
         children: [
-          ApiConfig.mediaUrl(main) != null
-              ? Image.network(ApiConfig.mediaUrl(main)!,
-                  fit: BoxFit.cover,
-                  errorBuilder: (_, _, _) => _placeholder())
-              : _placeholder(),
+          // The medium copy, kept on disk: the full original was decoded for
+          // a phone-width card and downloaded again on every launch.
+          PeopleImage(
+            path: main,
+            size: ImageVariant.medium,
+            placeholder: _placeholder(),
+          ),
           // Legibility gradient
           Positioned.fill(
             child: DecoratedBox(
@@ -3889,16 +3907,16 @@ class _ChatsViewState extends State<_ChatsView> {
                     shape: BoxShape.circle,
                     border: Border.all(color: GoYo.verdigris, width: 2.5),
                   ),
+                  // The thumb, kept on disk: this glued the path to the API
+                  // host (a 302 before the CDN) and decoded the original.
                   child: ClipOval(
-                    child: (img != null && img.isNotEmpty)
-                        ? Image.network(
-                            img.startsWith('http')
-                                ? img
-                                : '${ApiConfig.baseUrl}$img',
-                            fit: BoxFit.cover,
-                            errorBuilder: (_, _, _) => _likedYouInitial(name),
-                          )
-                        : _likedYouInitial(name),
+                    child: PeopleImage(
+                      path: img,
+                      size: ImageVariant.thumb,
+                      width: 62,
+                      height: 62,
+                      placeholder: _likedYouInitial(name),
+                    ),
                   ),
                 ),
                 if (starred)
@@ -5563,11 +5581,13 @@ class _MatchProfilePageState extends State<_MatchProfilePage> {
           ClipRRect(
             borderRadius:
                 const BorderRadius.vertical(bottom: Radius.circular(GoYoRadius.sheet)),
-            child: Image.network(ApiConfig.mediaUrl(main)!,
+            // Full size, the medium copy (on disk from the deck card) shown
+            // while it loads.
+            child: PeopleImage(
+                path: main,
+                size: ImageVariant.full,
                 height: 260,
-                width: double.infinity,
-                fit: BoxFit.cover,
-                errorBuilder: (_, _, _) => const SizedBox.shrink()),
+                width: double.infinity),
           ),
         Padding(
           padding: const EdgeInsets.fromLTRB(20, 16, 20, 0),
@@ -5647,15 +5667,13 @@ class _MatchProfilePageState extends State<_MatchProfilePage> {
                       Expanded(
                         child: ClipRRect(
                           borderRadius: BorderRadius.circular(GoYoRadius.chip),
+                          // A place photo, so PlaceImage's thumb: 120 px wide
+                          // here, and it decoded the full original.
                           child: ApiConfig.mediaUrl(img) != null
-                              ? Image.network(ApiConfig.mediaUrl(img)!,
-                                  width: 120,
-                                  fit: BoxFit.cover,
-                                  errorBuilder: (_, _, _) => Container(
-                                      color: GoYo.surfaceInset,
-                                      child: Icon(Icons.landscape_rounded,
-                                          size: GoYoIconSize.large,
-                                          color: GoYo.textMuted)))
+                              ? PlaceImage(
+                                  path: img,
+                                  size: ImageVariant.thumb,
+                                  width: 120)
                               : Container(
                                   color: GoYo.surfaceInset,
                                   child: Center(
