@@ -5169,13 +5169,34 @@ def _seal_vault(v: "GlobalVault"):
     v.signature = _vault_signature(v.coins or 0, v.total_minted or 0, v.salt)
     v.updated_at = datetime.now().isoformat()
 
+# The vault row is the coin mutex (see _lock_vault), but before the first coin
+# write on a fresh database there is no row to lock: concurrent first writes
+# each found none and each created one, and the mints split across them --
+# test_coin_races caught 2 and then 4 vaults on main's CI (2026-10-04).
+# Creating it is serialised on an advisory lock of its own instead, and the
+# row is looked for again once that lock is held.
+_VAULT_CREATE_LOCK_KEY = 0x476F5976   # "GoYv"; any constant, distinct from the schema lock's
+
+
 def _get_vault(db: Session) -> "GlobalVault":
     # Lowest id, the same row _lock_vault locks, should a stray second exist.
-    v = db.query(GlobalVault).order_by(GlobalVault.id).first()
+    def first():
+        return db.query(GlobalVault).order_by(GlobalVault.id).first()
+
+    v = first()
     if v is None:
-        v = GlobalVault(coins=0, total_minted=0)
-        _seal_vault(v)
-        db.add(v)
+        if db.get_bind().dialect.name == "postgresql":
+            # Held until the commit below; the next writer in line then finds
+            # the row this one made. Only ever on an empty vault table, so it
+            # costs nothing once a vault exists.
+            db.execute(text("SELECT pg_advisory_xact_lock(:k)"),
+                       {"k": _VAULT_CREATE_LOCK_KEY})
+            v = first()
+        if v is None:
+            v = GlobalVault(coins=0, total_minted=0)
+            _seal_vault(v)
+            db.add(v)
+        # Ends the transaction either way, so the advisory lock goes with it.
         db.commit()
     return v
 
