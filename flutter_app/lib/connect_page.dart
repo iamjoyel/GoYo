@@ -66,6 +66,9 @@ class _ConnectPageState extends State<ConnectPage> {
   bool _loading = true;
   Map<String, dynamic>? _profile;
   int _subPage = 0; // 0 = Discover, 1 = Chats
+
+  /// Chats has been shown, so its view exists. Sticky: see [build].
+  bool _chatsOpened = false;
   StreamSubscription? _eventSub;
   final GlobalKey<_ChatsViewState> _chatsKey = GlobalKey();
 
@@ -380,6 +383,12 @@ class _ConnectPageState extends State<ConnectPage> {
       );
     }
 
+    // Chats is built the first time it is shown, then kept, as the shell
+    // does for its tabs: built with the page, it sent its three GETs the
+    // moment Connect opened, for someone who may only ever swipe Discover.
+    // Read here so every way in (the tab, a match, a push tap) counts.
+    if (_subPage == 1) _chatsOpened = true;
+
     return SafeArea(
       child: Column(
         children: [
@@ -453,7 +462,10 @@ class _ConnectPageState extends State<ConnectPage> {
                     _chatsKey.currentState?.refresh();
                   },
                 ),
-                _ChatsView(key: _chatsKey, email: _email!),
+                if (_chatsOpened)
+                  _ChatsView(key: _chatsKey, email: _email!)
+                else
+                  const SizedBox.shrink(),
               ],
             ),
           ),
@@ -3663,15 +3675,22 @@ class _ChatsViewState extends State<_ChatsView> {
 
   Future<void> refresh() async {
     try {
-      final res = await http.get(Uri.parse(
-          '${ApiConfig.baseUrl}/api/connect/matches/${Uri.encodeComponent(widget.email)}'));
-      final introRes = await http.get(Uri.parse(
-          '${ApiConfig.baseUrl}/api/connect/intros/${Uri.encodeComponent(widget.email)}'));
-      final likesRes = await http.get(Uri.parse(
-          '${ApiConfig.baseUrl}/api/connect/likes/${Uri.encodeComponent(widget.email)}'));
-      if (res.statusCode == 200 && mounted) {
+      // Side by side: one after another, the list waited on the sum of all
+      // three. Each may fail on its own (a throw comes back null) — before,
+      // a dropped intros request threw the matches away with it. The
+      // matches still decide whether anything is applied.
+      Future<http.Response?> list(String what) => http
+          .get(Uri.parse('${ApiConfig.baseUrl}/api/connect/$what/'
+              '${Uri.encodeComponent(widget.email)}'))
+          .then<http.Response?>((r) => r, onError: (Object _) => null);
+      final replies = await Future.wait(
+          [list('matches'), list('intros'), list('likes')]);
+      final res = replies[0];
+      final introRes = replies[1];
+      final likesRes = replies[2];
+      if (res != null && res.statusCode == 200 && mounted) {
         final body = jsonDecode(res.body);
-        final intros = introRes.statusCode == 200
+        final intros = introRes != null && introRes.statusCode == 200
             ? (jsonDecode(introRes.body)['intros'] as List)
                 .map((e) => Map<String, dynamic>.from(e))
                 .toList()
@@ -3701,7 +3720,7 @@ class _ChatsViewState extends State<_ChatsView> {
             last['encrypted'] = false;
           }
         }
-        final likedYou = likesRes.statusCode == 200
+        final likedYou = likesRes != null && likesRes.statusCode == 200
             ? (jsonDecode(likesRes.body)['profiles'] as List)
                 .map((e) => Map<String, dynamic>.from(e))
                 .toList()
