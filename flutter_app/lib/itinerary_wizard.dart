@@ -1036,7 +1036,7 @@ class _ItineraryWizardPageState extends State<ItineraryWizardPage> {
           decoration: _dec('e.g. Edinburgh, Glasgow…').copyWith(
             suffixIcon: _areaSearching
                 ? Padding(
-                    padding: EdgeInsets.all(15),
+                    padding: const EdgeInsets.all(15),
                     child: SizedBox(
                       width: 16,
                       height: 16,

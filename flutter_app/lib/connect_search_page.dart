@@ -147,7 +147,7 @@ class _ConnectSearchPageState extends State<ConnectSearchPage> {
                     size: GoYoIconSize.regular, color: GoYo.textMuted),
                 suffixIcon: _searching
                     ? Padding(
-                        padding: EdgeInsets.all(12),
+                        padding: const EdgeInsets.all(12),
                         child: SizedBox(
                           width: 18,
                           height: 18,

@@ -2813,7 +2813,7 @@ class _DiscoverViewState extends State<_DiscoverView> {
                         hint: 'Search a city or area…',
                         suffixIcon: searching
                             ? Padding(
-                                padding: EdgeInsets.all(12),
+                                padding: const EdgeInsets.all(12),
                                 child: SizedBox(
                                     width: 16,
                                     height: 16,

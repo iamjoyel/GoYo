@@ -437,7 +437,7 @@ class _LoginPageState extends State<LoginPage> {
                     children: [
                       if (_isLoading)
                         Padding(
-                          padding: EdgeInsets.symmetric(vertical: 40),
+                          padding: const EdgeInsets.symmetric(vertical: 40),
                           child: Center(
                             child: CircularProgressIndicator(
                                 color: GoYo.accent),
