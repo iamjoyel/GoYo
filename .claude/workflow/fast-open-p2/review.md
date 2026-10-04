@@ -37,5 +37,22 @@ the full suite plus new source guards at the end (fca23e5).
   next poll.
 - The bell sheet waits on its forced fetch, up to 30 s on a stalled network.
 
+## Suite after the inline tasks
+966 passing once three tests were moved to follow renamed code (places_source_test → `_loadSaved`
+/ `_showSaved`; profile_page_test routes SavedSpotsStore's client through its held mock), with new
+source guards in `account_caches_test.dart` (fca23e5).
+
 ## Branch review (phase 6, /code-review high)
-_Filled in after the review runs._
+
+| Severity | Finding | Outcome |
+|---|---|---|
+| Correctness | Saved pruned itinerary selections against `ids` (with unanswered changes): a refused unsave / Clear all brought spots back unticked | **Fixed** — prune against `ids ∪ confirmedIds`; the store notifies when an accepted change folds in (a5884e0) |
+| Correctness | GuestStore's saved list read and written behind separate awaits: migration and a signed-in unsave could interleave and re-add the unsaved spot | **Fixed** — one `_updateSaved` with no await between read and write (a5884e0) |
+| Correctness | `AvatarCache.clear()` unawaited: a quick sign-in's avatar download landing mid-wipe was deleted under its read | **Fixed** — a load waits out a wipe in progress (a5884e0) |
+| Efficiency | `SavedSpotsStore.load` had no freshness window: Profile → Saved → route map sent three GETs | **Fixed** — `maxAge` (`SavedSpotsStore.fresh`, 30 s) on page opens; Try again / force / default always ask (a5884e0) |
+| Efficiency | Saved decoded the places list 2–3× per open on the UI thread | **Fixed** — identical body skipped (a5884e0) |
+| Simplification | N6 branch cleared every account's in-flight load | **Fixed** — `_inFlight.remove(key)` (a5884e0) |
+| Altitude | Three host mirrors of `store.ids` exist only to feed `PlaceSheetDeps.savedPlaceIds`; the sheet could read the store | **Skipped** — refactor across three hosts; follow-up |
+| Test coverage | Inline T9/T10/T15/T16/T18 have source guards but few behaviour tests | **Partly** — store tests for `maxAge` and `confirmedIds` added (mutation-checked); widget tests for Saved's states and sign-out clearing remain a follow-up |
+
+Final: 972 Flutter tests pass, analyze clean; backend CI list 841 passed / 7 skipped.
