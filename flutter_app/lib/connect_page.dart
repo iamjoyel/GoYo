@@ -20,6 +20,7 @@ import 'widgets/action_popover.dart';
 import 'services/voice_note_service.dart';
 import 'widgets/message_bubble.dart';
 import 'services/connect_service.dart';
+import 'services/people_cache.dart';
 import 'widgets/user_avatar.dart';
 import 'widgets/people_image.dart';
 import 'widgets/place_image.dart';
@@ -1933,6 +1934,7 @@ class _DiscoverViewState extends State<_DiscoverView> {
           _drag = Offset.zero;
           _fling = 0;
         });
+        _warmAhead();
       }
     } catch (_) {
     } finally {
@@ -1942,6 +1944,19 @@ class _DiscoverViewState extends State<_DiscoverView> {
 
   Map<String, dynamic>? get _top =>
       _index < _profiles.length ? _profiles[_index] : null;
+
+  /// Card photos already sent to disk this session.
+  final Set<String> _warmed = {};
+
+  /// Puts the next two cards' photos on disk ahead of them. The deck only
+  /// began a card's download when it came to the front, so every swipe
+  /// waited on the network. Same width as the card's PeopleImage, so it is
+  /// the same disk entry; no decode here, only the download.
+  void _warmAhead() {
+    for (final url in ProfileCard.aheadUrls(_profiles, _index)) {
+      if (_warmed.add(url)) unawaited(PeopleCache.warm(url, maxWidth: 800));
+    }
+  }
 
   /// Left = pass (next user), right = connect; star is a priority like that
   /// also surfaces you at the top of their deck.
@@ -2016,6 +2031,7 @@ class _DiscoverViewState extends State<_DiscoverView> {
       _fling = 0;
       _flingAction = '';
     });
+    _warmAhead();
     _resolving = false;
 
     // Mutual opt-in confirmed server-side → celebrate.
@@ -2055,6 +2071,7 @@ class _DiscoverViewState extends State<_DiscoverView> {
           _profiles.insert(_index.clamp(0, _profiles.length), last);
           _drag = Offset.zero;
         });
+        _warmAhead();
         ScaffoldMessenger.of(context).showSnackBar(SnackBar(
             content:
                 Text('${last['first_name'] ?? 'Profile'} is back in your deck.')));
@@ -2304,6 +2321,7 @@ class _DiscoverViewState extends State<_DiscoverView> {
       _cardShownAt = DateTime.now();
       _drag = Offset.zero;
     });
+    _warmAhead();
   }
 
   Future<void> _reportTop() async {
@@ -2377,6 +2395,7 @@ class _DiscoverViewState extends State<_DiscoverView> {
       _cardShownAt = DateTime.now();
       _drag = Offset.zero;
     });
+    _warmAhead();
   }
 
   void _showSnack(String m) {
@@ -3362,6 +3381,23 @@ class ProfileCard extends StatelessWidget {
     this.bottomInset = 16,
     this.borderRadius,
   });
+
+  /// The photos the two cards after [index] will paint: the medium copy, as
+  /// [build] asks for it, so warming them fills the very disk entry the card
+  /// reads. A card with no photo, or an odd payload, is skipped.
+  static List<String> aheadUrls(
+      List<Map<String, dynamic>> profiles, int index) {
+    final urls = <String>[];
+    for (var i = index + 1; i <= index + 2 && i < profiles.length; i++) {
+      final images = profiles[i]['images'];
+      final main = images is Map ? images['main'] : null;
+      final url = ApiConfig.mediaUrl(
+          ApiConfig.mediaPath(main is String ? main : null),
+          variant: ImageVariant.medium);
+      if (url != null) urls.add(url);
+    }
+    return urls;
+  }
 
   @override
   Widget build(BuildContext context) {
