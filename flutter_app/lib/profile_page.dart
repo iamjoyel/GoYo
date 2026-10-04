@@ -56,6 +56,10 @@ class _ProfilePageState extends State<ProfilePage> {
   int? _savedCount;
   bool _isUploading = false;
 
+  /// Photo uploads that have landed. A refresh that began before one may
+  /// carry the /user answer from before it; see [_loadUserData].
+  int _uploadsLanded = 0;
+
   /// False until there is a real level to show: ProgressSync's live copy,
   /// the last one on disk ([ProfileCache]), or the server's answer.
   ///
@@ -212,9 +216,13 @@ class _ProfilePageState extends State<ProfilePage> {
     // Then /user and /progress at once. /user goes out on every open even
     // with a full cache: the server reactivates a soft-deleted account there.
     // A part that failed comes back null, and what is on screen stays.
+    final uploadsBefore = _uploadsLanded;
     final r = await ProfileCache.instance.refresh(email);
     if (!mounted) return;
-    final path = r.avatarPath;
+    // A photo uploaded while /user was out: the server may have answered
+    // from before it, and painting that put the old picture back over the
+    // new one, in prefs too, until the next open.
+    final path = _uploadsLanded == uploadsBefore ? r.avatarPath : null;
     if (path != null) {
       // Canonical, never mediaUrl's absolute form: the shell reads and
       // rewrites this key too, and the two forms would keep replacing each
@@ -274,6 +282,7 @@ class _ProfilePageState extends State<ProfilePage> {
         // form defeats the thumb. Warmed so the new photo lands on disk.
         final newUrl = ApiConfig.mediaPath(data['url'] as String?);
         if (newUrl != null) {
+          _uploadsLanded++;
           await prefs.setString('profile_image_url', newUrl);
           AvatarCache.instance.warm(newUrl);
           if (mounted) {
