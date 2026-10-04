@@ -278,10 +278,29 @@ def test_deleting_a_highlight_records_what_it_held():
         f"#{hl['id']} · spot {spot['id']} · /uploads/hl-audit-delete.jpg"
 
 
-def test_a_change_to_a_missing_highlight_writes_nothing():
+def test_linking_a_bare_highlight_to_a_spot_reads_from_none():
+    hl = _new_highlight("Audit bare")
+    rows = _trail("highlight_create", "Audit bare")
+    assert [r["detail"] for r in rows] == [f"#{hl['id']} · no spot · no image"]
+
+    spot = _spot("/uploads/hl-audit-bare.jpg")
+    res = client.put(f"/api/admin/content/highlights/{hl['id']}",
+                     headers=_headers(),
+                     json={"title": "Audit bare", "place_id": spot["id"],
+                           "active": False})
+    assert res.status_code == 200, res.text
+    rows = _trail("highlight_update", "Audit bare")
+    assert [r["detail"] for r in rows] == [
+        f"#{hl['id']} · spot none -> {spot['id']}"
+        " · image none -> /uploads/hl-audit-bare.jpg · shown -> hidden"]
+
+
+def test_a_change_to_a_missing_highlight_is_refused_and_writes_nothing():
+    # The toggle used to answer "success" for an id that no longer exists, so
+    # a stale dashboard reported a change that never happened.
     missing = 987654
     assert client.delete(f"/api/admin/content/highlights/{missing}",
                          headers=_headers()).status_code == 404
-    client.post(f"/api/admin/content/highlights/{missing}/toggle",
-                headers=_headers())
+    assert client.post(f"/api/admin/content/highlights/{missing}/toggle",
+                       headers=_headers()).status_code == 404
     assert not _audit(q=f"#{missing}")

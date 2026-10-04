@@ -3368,9 +3368,9 @@ def update_highlight(hl_id: int, hl: HighlightCreateSchema,
     db_hl = db.query(Highlight).filter(Highlight.id == hl_id).first()
     if not db_hl:
         raise HTTPException(status_code=404, detail="Not found")
-    old_img = db_hl.image_url
     before = {k: getattr(db_hl, k)
               for k in ("title", "place_id", "image_url", "active")}
+    old_img = before["image_url"]
     for k, v in _apply_highlight_place(hl.model_dump(), db).items():
         setattr(db_hl, k, v)
     db.commit()
@@ -3400,11 +3400,17 @@ def delete_highlight(hl_id: int, actor: str = Depends(admin_actor),
 def toggle_highlight(hl_id: int, actor: str = Depends(admin_actor),
                      db: Session = Depends(get_db)):
     hl = db.query(Highlight).filter(Highlight.id == hl_id).first()
-    if hl:
-        hl.active = not hl.active
-        db.commit()
-        _audit(actor, "highlight_toggle", target=hl.title,
-               detail=f"#{hl.id} · {_shown(not hl.active)} -> {_shown(hl.active)}")
+    if not hl:
+        # Was a silent "success": a stale dashboard reported a change to a
+        # highlight that no longer exists. Refuse it like update and delete.
+        raise HTTPException(status_code=404, detail="Not found")
+    # Read before the commit: afterwards the row is expired and re-read, and a
+    # second admin's toggle in between would flip the direction recorded here.
+    was, title = hl.active, hl.title
+    hl.active = not was
+    db.commit()
+    _audit(actor, "highlight_toggle", target=title,
+           detail=f"#{hl_id} · {_shown(was)} -> {_shown(not was)}")
     return {"status": "success"}
 
 # Destinations CRUD
