@@ -48,25 +48,29 @@ class GuestStore {
         .toSet();
   }
 
-  static Future<void> _writeSaved(Set<int> ids) async {
+  /// Reads the list, changes it and writes it back with no await between the
+  /// read and the write: setStringList updates prefs' copy in memory at
+  /// once, so no other change can land in between. A read and a write each
+  /// behind their own await let the sign-in migration and a signed-in unsave
+  /// interleave, and one wrote back the spot the other had just removed.
+  static Future<void> _updateSaved(void Function(Set<int> ids) change) async {
     final prefs = await SharedPreferences.getInstance();
+    final ids = (prefs.getStringList(_savedKey) ?? [])
+        .map(int.tryParse)
+        .whereType<int>()
+        .toSet();
+    change(ids);
     await prefs.setStringList(
         _savedKey, ids.map((e) => e.toString()).toList());
   }
 
-  static Future<void> addSavedPlace(int id) async {
-    final ids = await savedPlaceIds();
-    ids.add(id);
-    await _writeSaved(ids);
-  }
+  static Future<void> addSavedPlace(int id) =>
+      _updateSaved((ids) => ids.add(id));
 
-  static Future<void> removeSavedPlace(int id) async {
-    final ids = await savedPlaceIds();
-    ids.remove(id);
-    await _writeSaved(ids);
-  }
+  static Future<void> removeSavedPlace(int id) =>
+      _updateSaved((ids) => ids.remove(id));
 
-  static Future<void> clearSavedPlaces() => _writeSaved({});
+  static Future<void> clearSavedPlaces() => _updateSaved((ids) => ids.clear());
 
   // ── Itinerary history ────────────────────────────────────────────────
 
@@ -183,8 +187,9 @@ class GuestStore {
     }
     if (accepted.isNotEmpty) {
       // Read again, not the list from before the loop: a sign-out meanwhile
-      // wiped prefs, and must not get the guest's spots written back.
-      await _writeSaved((await savedPlaceIds())..removeAll(accepted));
+      // wiped prefs, and must not get the guest's spots written back; and a
+      // signed-in unsave meanwhile removed its spot, which must stay gone.
+      await _updateSaved((ids) => ids.removeAll(accepted));
     }
     if (!stillSignedIn()) return;
     // The account's set just changed, so the store asks again. Forced: a

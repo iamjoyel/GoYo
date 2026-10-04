@@ -115,7 +115,7 @@ class _ItineraryMapPageState extends State<ItineraryMapPage> {
     // anywhere as it happens, and no /saved-places of this page's own.
     _savedPlaceIds.addAll(SavedSpotsStore.instance.ids);
     SavedSpotsStore.instance.addListener(_onSavedSpotsChanged);
-    SavedSpotsStore.instance.load();
+    SavedSpotsStore.instance.load(maxAge: SavedSpotsStore.fresh);
     _buildRoutes();
     _loadPlaceData();
   }

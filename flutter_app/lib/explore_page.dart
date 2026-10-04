@@ -485,7 +485,7 @@ class _ExplorePageState extends State<ExplorePage>
       // Shared with Saved, Profile and the route map, and deduped: one
       // request however many of them open together. A guest's IDs come
       // from the device list, inside the store.
-      SavedSpotsStore.instance.load();
+      SavedSpotsStore.instance.load(maxAge: SavedSpotsStore.fresh);
       _fetchUserRatings();
       _fetchProgress();
     } catch (e) {
@@ -630,8 +630,9 @@ class _ExplorePageState extends State<ExplorePage>
   void didChangeAppLifecycleState(AppLifecycleState state) {
     if (state == AppLifecycleState.resumed) {
       // Places are the poller's: it refreshes on coming back to the front, so
-      // fetching them here too would fetch them twice per resume.
-      SavedSpotsStore.instance.load();
+      // fetching them here too would fetch them twice per resume. The saved
+      // IDs skip a resume within half a minute of their last answer.
+      SavedSpotsStore.instance.load(maxAge: SavedSpotsStore.fresh);
     }
   }
 

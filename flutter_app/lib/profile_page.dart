@@ -209,7 +209,9 @@ class _ProfilePageState extends State<ProfilePage> {
     // after sign-in the store still holds the guest's IDs until a load
     // claims this account. The count is taken once it lands too, as a load
     // that answers the set already held notifies nobody.
-    unawaited(SavedSpotsStore.instance.load().then((_) {
+    unawaited(SavedSpotsStore.instance
+        .load(maxAge: SavedSpotsStore.fresh)
+        .then((_) {
       _onSavedSpots();
     }));
 

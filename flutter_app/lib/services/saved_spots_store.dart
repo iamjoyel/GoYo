@@ -1,4 +1,5 @@
 import 'dart:async';
+import 'dart:collection';
 import 'dart:convert';
 
 import 'package:flutter/foundation.dart';
@@ -79,6 +80,16 @@ class SavedSpotsStore extends ChangeNotifier {
   /// on open, and a bookmark used to make each of them ask again.
   final Map<String, Future<void>> _inFlight = {};
 
+  /// How long a page opening may take the last answer as current, rather
+  /// than ask again: Profile, then Saved, then a trip's route map, opened
+  /// within seconds of each other, each sent its own GET.
+  static const fresh = Duration(seconds: 30);
+
+  /// When the server last answered 200 for [_answeredFor], for [load]'s
+  /// maxAge. A stopwatch, not a timestamp: a clock set back is not fresh.
+  Stopwatch? _answeredAt;
+  String? _answeredFor;
+
   /// What the server is known to hold: the last answer (or its disk copy)
   /// with every accepted change folded in. [ids] is this with [_changes]
   /// replayed on top. Only this goes to disk, never a change still out.
@@ -110,6 +121,12 @@ class SavedSpotsStore extends ChangeNotifier {
   /// apart again.
   Set<int> get ids => _ids;
 
+  /// What the server is known to hold, without the changes still out. For a
+  /// page that drops state of its own for a spot no longer saved: pruned
+  /// against [ids] alone, a refused unsave took the spot's state with it
+  /// while the spot itself came back.
+  Set<int> get confirmedIds => UnmodifiableSetView(_confirmed);
+
   SavedSpotsStatus get status => _status;
 
   /// True when the most recent request failed. With [status] `loaded` it
@@ -130,12 +147,23 @@ class SavedSpotsStore extends ChangeNotifier {
   /// server (a guest migration upload): it never joins a request already
   /// running, because one sent before the change cannot speak for after it,
   /// and that older request's reply is dropped.
-  Future<void> load({bool force = false}) async {
+  ///
+  /// [maxAge]: sends nothing when this account's last answer is younger.
+  /// Zero (always ask) by default; a page opening passes [fresh].
+  Future<void> load({bool force = false, Duration maxAge = Duration.zero}) async {
     final prefs = await SharedPreferences.getInstance();
     final email = (prefs.getString('user_email') ?? '').trim();
     if (email.isEmpty) return _asGuest(() => _loadGuest(prefs));
 
     final key = _norm(email);
+    final answered = _answeredAt;
+    if (!force &&
+        _owner == key &&
+        _answeredFor == key &&
+        answered != null &&
+        answered.elapsed < maxAge) {
+      return;
+    }
     // Joined only while the store still belongs to this account. Back on an
     // account whose request is still out after another (or a guest) loaded
     // in between, joining would leave the other's IDs on screen and send
@@ -200,6 +228,8 @@ class SavedSpotsStore extends ChangeNotifier {
     _isGuest = false;
     _owner = null;
     _inFlight.clear();
+    _answeredAt = null;
+    _answeredFor = null;
     _forgetChanges();
   }
 
@@ -306,7 +336,7 @@ class SavedSpotsStore extends ChangeNotifier {
       // saved one). The requests go too, so that account's next load is a
       // fresh one rather than a join of one sent before.
       _changes.clear();
-      _inFlight.clear();
+      _inFlight.remove(key);
       return outcome;
     }
 
@@ -420,6 +450,8 @@ class SavedSpotsStore extends ChangeNotifier {
       return;
     }
     final confirmed = _merge(fresh, since);
+    _answeredFor = key;
+    _answeredAt = Stopwatch()..start();
     // Started before listeners hear the answer: setString stores in memory
     // at once, so a listener that signs out (prefs.clear()) wipes this entry
     // too, instead of having it land on the phone after the wipe.
@@ -500,12 +532,17 @@ class SavedSpotsStore extends ChangeNotifier {
     required bool failed,
     required bool guest,
   }) {
+    // An accepted change folding in moves [confirmedIds] while [ids] stays
+    // as the tap left it; a page pruning its own state against what the
+    // server holds has to hear that too.
+    final confirmedMoved = !setEquals(confirmed, _confirmed);
     _confirmed = confirmed;
     var ids = confirmed;
     for (final change in _changes) {
       ids = change.applyTo(ids);
     }
     final changed =
+        confirmedMoved ||
         !setEquals(ids, _ids) ||
         status != _status ||
         failed != _lastLoadFailed ||

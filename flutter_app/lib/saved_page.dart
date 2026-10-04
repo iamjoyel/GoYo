@@ -1567,14 +1567,27 @@ class _SavedPageState extends State<SavedPage> {
     // Spots start unselected — the user picks the ones they want. Drop
     // selections for places that are no longer saved, but only on a real
     // answer: the selections live on in ItineraryGlobalState, and an IDs set
-    // not yet loaded would have dropped every one of them.
+    // not yet loaded would have dropped every one of them. A spot goes only
+    // once the server has it unsaved too: dropped on the tap, a refused
+    // unsave (or Clear all) brought the spot back unticked.
     if (!_idsKnown) return;
-    _selectedItineraryPlaceIds.removeWhere((id) => !ids.contains(id));
-    _mustSeePlaceIds.removeWhere((id) => !ids.contains(id));
+    final confirmed = SavedSpotsStore.instance.confirmedIds;
+    bool gone(int id) => !ids.contains(id) && !confirmed.contains(id);
+    _selectedItineraryPlaceIds.removeWhere(gone);
+    _mustSeePlaceIds.removeWhere(gone);
   }
 
+  /// The places body [_placesById] was last filled from.
+  String? _placesBody;
+
   /// Puts a places body in [_placesById]. Call inside setState.
+  ///
+  /// The same body twice is skipped: an open paints the copy on disk, then
+  /// get() hands back that same list from memory or a 304, and each decode
+  /// of the whole list ran on the UI thread.
   void _applyPlaces(String body) {
+    if (body == _placesBody) return;
+    _placesBody = body;
     final List<dynamic> placesData = jsonDecode(body);
     _placesById
       ..clear()
@@ -1630,7 +1643,10 @@ class _SavedPageState extends State<SavedPage> {
         _userEmail = email;
         _showSaved();
       });
-      final storeLoad = SavedSpotsStore.instance.load();
+      // Try again always asks; an open takes an answer under half a minute
+      // old, as Profile, which opened this page, usually has one.
+      final storeLoad = SavedSpotsStore.instance
+          .load(maxAge: force ? Duration.zero : SavedSpotsStore.fresh);
       if (email != null && !force) _fetchRatings(email);
 
       // Fetch all places — cached (shared with Explore/wizard) so revisits

@@ -77,6 +77,12 @@ class AvatarCache {
   /// Every key [warm] has seeded, so [clear] can take them out again.
   final Set<NetworkImage> _warmed = {};
 
+  /// The disk wipe [clear] started, which a load waits out first: sign-out
+  /// does not wait for it, and a quick sign-in's download landing mid-wipe
+  /// was deleted under the read that followed. Null when none is running,
+  /// so a load with nothing to wait for does not take an extra async hop.
+  Future<void>? _clearing;
+
   /// For sign-out and account deletion: the signed-out account's picture off
   /// the disk and out of the image cache. The store is the avatar's alone,
   /// so emptying it costs the next account one download; kept, it left the
@@ -87,11 +93,12 @@ class AvatarCache {
       PaintingBinding.instance.imageCache.evict(key);
     }
     _warmed.clear();
-    try {
-      await emptyDisk();
-    } catch (e) {
+    final wipe = emptyDisk().catchError((Object e) {
       if (kDebugMode) debugPrint('AvatarCache: clear failed: $e');
-    }
+    });
+    _clearing = wipe;
+    await wipe;
+    if (identical(_clearing, wipe)) _clearing = null;
   }
 
   /// Seeds the shared ImageCache for the stored avatar path. Safe to call
@@ -135,6 +142,8 @@ class AvatarCache {
   }
 
   Future<ui.Codec> _codec(NetworkImage key, String thumb, String full) async {
+    final clearing = _clearing;
+    if (clearing != null) await clearing;
     // A provider avatar has no variants, so thumb == full: one URL, not two.
     final urls = {thumb, full};
     // Both disk copies before any network: last month's full image paints

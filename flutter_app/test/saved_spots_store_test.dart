@@ -1280,4 +1280,107 @@ void main() {
       });
     });
   });
+  group('fresh enough (code review)', () {
+    test('a load under maxAge after an answer sends nothing; force still asks',
+        () async {
+      store.client = MockClient((req) async {
+        urls.add(req.url.toString());
+        return http.Response('[1,2]', 200);
+      });
+
+      await store.load(maxAge: SavedSpotsStore.fresh);
+      expect(urls, hasLength(1));
+
+      await store.load(maxAge: SavedSpotsStore.fresh);
+      expect(urls, hasLength(1),
+          reason: 'Profile, Saved and the map opening within seconds of '
+              'each other each sent their own GET');
+
+      await store.load();
+      expect(urls, hasLength(2), reason: 'the default still always asks');
+
+      await store.load(force: true, maxAge: SavedSpotsStore.fresh);
+      expect(urls, hasLength(3), reason: 'force is for after a server change');
+    });
+
+    test('a failed answer is not fresh: the next open asks again', () async {
+      var status = 500;
+      store.client = MockClient((req) async {
+        urls.add(req.url.toString());
+        return http.Response('[1]', status);
+      });
+
+      await store.load(maxAge: SavedSpotsStore.fresh);
+      status = 200;
+      await store.load(maxAge: SavedSpotsStore.fresh);
+
+      expect(urls, hasLength(2));
+      expect(store.ids, {1});
+    });
+
+    test("another account is never fresh from this one's answer", () async {
+      store.client = MockClient((req) async {
+        urls.add(req.url.toString());
+        return http.Response('[1]', 200);
+      });
+      await store.load(maxAge: SavedSpotsStore.fresh);
+
+      SharedPreferences.setMockInitialValues({'user_email': 'c@d.com'});
+      await store.load(maxAge: SavedSpotsStore.fresh);
+
+      expect(urls, hasLength(2));
+      expect(urls.last, contains('c%40d.com'));
+    });
+
+    test('clear() forgets the answer, so the next account asks', () async {
+      store.client = MockClient((req) async {
+        urls.add(req.url.toString());
+        return http.Response('[1]', 200);
+      });
+      await store.load(maxAge: SavedSpotsStore.fresh);
+      store.clear();
+      await store.load(maxAge: SavedSpotsStore.fresh);
+
+      expect(urls, hasLength(2));
+    });
+  });
+
+  group('confirmedIds (code review)', () {
+    test('a pending unsave keeps the spot confirmed; refused, it stays; '
+        'accepted, it goes and listeners hear it', () async {
+      store.client = MockClient((_) async => http.Response('[1,2]', 200));
+      await store.load();
+
+      final gate = Completer<http.Response>();
+      store.client = MockClient((_) => gate.future);
+      var notified = 0;
+      void listener() => notified++;
+      store.addListener(listener);
+      addTearDown(() => store.removeListener(listener));
+
+      final unsaving = store.unsave(2);
+      await Future<void>.delayed(Duration.zero);
+      expect(store.ids, {1});
+      expect(store.confirmedIds, {1, 2},
+          reason: 'not yet answered: a page must not drop its state for 2');
+
+      final before = notified;
+      gate.complete(http.Response('{}', 200));
+      expect((await unsaving).ok, isTrue);
+      expect(store.confirmedIds, {1});
+      expect(notified, greaterThan(before),
+          reason: 'ids did not move as the change folded in, but what the '
+              'server holds did, and a pruning page has to hear it');
+    });
+
+    test('a refused clearAll leaves every spot confirmed', () async {
+      store.client = MockClient((_) async => http.Response('[1,2]', 200));
+      await store.load();
+      store.client = MockClient((_) async => http.Response('boom', 500));
+
+      expect((await store.clearAll()).ok, isFalse);
+      expect(store.confirmedIds, {1, 2});
+      expect(store.ids, {1, 2});
+    });
+  });
 }
