@@ -187,6 +187,9 @@ def test_gif_keeps_its_animation_and_gets_no_derivatives():
 # card in Explore for exactly this reason: original, _md and _th all 404.
 
 _coords = iter(range(1, 1000))
+# The routes take the acting admin before the session, as every admin route
+# does; called directly, both go by keyword.
+_ADMIN = "images_admin@test.com"
 
 
 def _keys(url):
@@ -215,7 +218,8 @@ def shared():
     db = main.SessionLocal()
     place = main.create_admin_place(main.PlaceCreateSchema(**_place_body(url)), db)
     hl = main.create_highlight(
-        main.HighlightCreateSchema(title="", place_id=place.id), db)
+        main.HighlightCreateSchema(title="", place_id=place.id),
+        actor=_ADMIN, db=db)
     assert hl.image_url == place.image_url == url, "the highlight shares the file"
     made = [url]
     yield db, place, hl, url, made
@@ -230,7 +234,7 @@ def shared():
 
 def test_deleting_a_highlight_keeps_the_photo_its_spot_still_shows(shared):
     db, _place, hl, url, _ = shared
-    main.delete_highlight(hl.id, db)
+    main.delete_highlight(hl.id, actor=_ADMIN, db=db)
     assert _on_disk(url), "the spot's photo was deleted along with the highlight"
 
 
@@ -239,7 +243,8 @@ def test_replacing_a_highlight_image_keeps_the_spots_photo(shared):
     new = main.save_upload_image(_Upload(_photo_bytes(900, 600)))
     made.append(new)
     main.update_highlight(hl.id, main.HighlightCreateSchema(
-        title="Museum", image_url=new, place_id=place.id), db)
+        title="Museum", image_url=new, place_id=place.id),
+        actor=_ADMIN, db=db)
     assert _on_disk(url), "the spot's photo went with the highlight's old image"
     assert _on_disk(new)
 
@@ -258,7 +263,7 @@ def test_the_last_row_to_let_go_of_a_shared_upload_deletes_it(shared):
     db, place, hl, url, _ = shared
     main.delete_admin_place(place.id, db)
     assert _on_disk(url), "the highlight still shows this file"
-    main.delete_highlight(hl.id, db)
+    main.delete_highlight(hl.id, actor=_ADMIN, db=db)
     assert _gone(url), "nothing references it any more, so it is an orphan"
 
 
@@ -268,7 +273,7 @@ def test_the_same_key_written_as_an_absolute_url_still_counts(shared):
     db, place, hl, url, _ = shared
     place.image_url = "https://media.goyonders.com/" + url.rsplit("/", 1)[1]
     db.commit()
-    main.delete_highlight(hl.id, db)
+    main.delete_highlight(hl.id, actor=_ADMIN, db=db)
     assert _on_disk(url), "the spot still shows this file under its CDN URL"
 
 
@@ -330,8 +335,9 @@ def test_an_unshared_highlight_image_is_still_cleaned_up():
     db = main.SessionLocal()
     try:
         hl = main.create_highlight(
-            main.HighlightCreateSchema(title="Own image", image_url=url), db)
-        main.delete_highlight(hl.id, db)
+            main.HighlightCreateSchema(title="Own image", image_url=url),
+            actor=_ADMIN, db=db)
+        main.delete_highlight(hl.id, actor=_ADMIN, db=db)
         assert _gone(url), "a file only the highlight used must not be orphaned"
     finally:
         db.close()

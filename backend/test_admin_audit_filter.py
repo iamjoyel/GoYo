@@ -24,6 +24,14 @@ for _suffix in ("", "-wal", "-shm"):
 os.environ.setdefault("GOYO_DATABASE_URL", f"sqlite:///{_SCRATCH_DB}")
 os.environ.setdefault("GOYO_SEED_SAMPLE", "0")
 
+# The highlight tests below edit images, which releases the old upload. Force
+# local disk storage so that can never reach the real bucket: main.py calls
+# load_dotenv(), and backend/.env holds production R2 credentials.
+for _r2 in ("GOYO_R2_ENDPOINT", "GOYO_R2_ACCESS_KEY_ID",
+            "GOYO_R2_SECRET_ACCESS_KEY", "GOYO_R2_BUCKET",
+            "GOYO_R2_PUBLIC_BASE"):
+    os.environ[_r2] = ""
+
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import main  # noqa: E402
 from fastapi.testclient import TestClient  # noqa: E402
@@ -165,3 +173,134 @@ def test_results_stay_newest_first_when_filtered():
     rows = _audit(q="order@test.com")
     details = [r["detail"] for r in rows]
     assert details.index("newer") < details.index("older")
+
+
+# ── Highlight changes leave a trail ──────────────────────────────────────────
+#
+# Home highlights were created, edited, hidden and deleted with no record. When
+# National Museum of Scotland's photo vanished (iamjoyel/GoYo#16), production
+# could show only that highlight 1 had been deleted -- not who, when, or which
+# spot and image it held -- so the cause could never be proven. Every change
+# now names the admin and the facts a later investigation needs.
+
+_spot_n = iter(range(1, 1000))
+
+
+def _spot(image_url):
+    n = next(_spot_n)
+    res = client.post("/api/admin/places", headers=_headers(), json={
+        "latitude": 51.5 + n / 1000, "longitude": -0.12 - n / 1000,
+        "place_name": f"Audit spot {n}", "image_url": image_url})
+    assert res.status_code == 200, res.text
+    return res.json()
+
+
+def _new_highlight(title, place_id=None, image_url=None):
+    res = client.post("/api/admin/content/highlights", headers=_headers(),
+                      json={"title": title, "place_id": place_id,
+                            "image_url": image_url})
+    assert res.status_code == 200, res.text
+    return res.json()
+
+
+def _trail(action, title):
+    return [r for r in _audit(action=action, q=title) if r["target"] == title]
+
+
+def test_creating_a_highlight_records_who_and_its_spot_and_image():
+    spot = _spot("/uploads/hl-audit-create.jpg")
+    hl = _new_highlight("Audit create", place_id=spot["id"])
+
+    rows = _trail("highlight_create", "Audit create")
+    assert len(rows) == 1
+    assert rows[0]["actor"] == _ADMIN_EMAIL
+    assert rows[0]["detail"] == \
+        f"#{hl['id']} · spot {spot['id']} · /uploads/hl-audit-create.jpg"
+
+
+def test_an_edit_records_only_what_changed():
+    spot = _spot("/uploads/hl-audit-edit-a.jpg")
+    hl = _new_highlight("Audit before", place_id=spot["id"])
+
+    res = client.put(f"/api/admin/content/highlights/{hl['id']}",
+                     headers=_headers(),
+                     json={"title": "Audit after", "place_id": spot["id"],
+                           "image_url": "/uploads/hl-audit-edit-b.jpg"})
+    assert res.status_code == 200, res.text
+
+    rows = _trail("highlight_update", "Audit after")
+    assert len(rows) == 1
+    assert rows[0]["actor"] == _ADMIN_EMAIL
+    assert rows[0]["detail"] == (
+        f"#{hl['id']} · title Audit before -> Audit after"
+        " · image /uploads/hl-audit-edit-a.jpg -> /uploads/hl-audit-edit-b.jpg")
+
+
+def test_an_edit_that_changes_nothing_says_so():
+    hl = _new_highlight("Audit same", image_url="https://picsum.photos/1")
+    res = client.put(f"/api/admin/content/highlights/{hl['id']}",
+                     headers=_headers(),
+                     json={"title": "Audit same",
+                           "image_url": "https://picsum.photos/1"})
+    assert res.status_code == 200, res.text
+    rows = _trail("highlight_update", "Audit same")
+    assert [r["detail"] for r in rows] == [f"#{hl['id']} · no changes"]
+
+
+def test_showing_and_hiding_a_highlight_is_recorded():
+    hl = _new_highlight("Audit toggle", image_url="https://picsum.photos/2")
+    for _ in range(2):
+        res = client.post(f"/api/admin/content/highlights/{hl['id']}/toggle",
+                          headers=_headers())
+        assert res.status_code == 200, res.text
+
+    rows = _trail("highlight_toggle", "Audit toggle")
+    assert [r["detail"] for r in rows] == [      # newest first
+        f"#{hl['id']} · hidden -> shown",
+        f"#{hl['id']} · shown -> hidden",
+    ]
+    assert all(r["actor"] == _ADMIN_EMAIL for r in rows)
+
+
+def test_deleting_a_highlight_records_what_it_held():
+    spot = _spot("/uploads/hl-audit-delete.jpg")
+    hl = _new_highlight("Audit delete", place_id=spot["id"])
+
+    res = client.delete(f"/api/admin/content/highlights/{hl['id']}",
+                        headers=_headers())
+    assert res.status_code == 200, res.text
+
+    rows = _trail("highlight_delete", "Audit delete")
+    assert len(rows) == 1
+    assert rows[0]["actor"] == _ADMIN_EMAIL
+    assert rows[0]["severity"] == "warning"
+    assert rows[0]["detail"] == \
+        f"#{hl['id']} · spot {spot['id']} · /uploads/hl-audit-delete.jpg"
+
+
+def test_linking_a_bare_highlight_to_a_spot_reads_from_none():
+    hl = _new_highlight("Audit bare")
+    rows = _trail("highlight_create", "Audit bare")
+    assert [r["detail"] for r in rows] == [f"#{hl['id']} · no spot · no image"]
+
+    spot = _spot("/uploads/hl-audit-bare.jpg")
+    res = client.put(f"/api/admin/content/highlights/{hl['id']}",
+                     headers=_headers(),
+                     json={"title": "Audit bare", "place_id": spot["id"],
+                           "active": False})
+    assert res.status_code == 200, res.text
+    rows = _trail("highlight_update", "Audit bare")
+    assert [r["detail"] for r in rows] == [
+        f"#{hl['id']} · spot none -> {spot['id']}"
+        " · image none -> /uploads/hl-audit-bare.jpg · shown -> hidden"]
+
+
+def test_a_change_to_a_missing_highlight_is_refused_and_writes_nothing():
+    # The toggle used to answer "success" for an id that no longer exists, so
+    # a stale dashboard reported a change that never happened.
+    missing = 987654
+    assert client.delete(f"/api/admin/content/highlights/{missing}",
+                         headers=_headers()).status_code == 404
+    assert client.post(f"/api/admin/content/highlights/{missing}/toggle",
+                       headers=_headers()).status_code == 404
+    assert not _audit(q=f"#{missing}")

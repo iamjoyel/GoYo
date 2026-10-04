@@ -3322,45 +3322,95 @@ def _apply_highlight_place(data: dict, db: Session) -> dict:
             data["image_url"] = place.image_url
     return data
 
+# Highlight changes are audited because they once went unrecorded at the worst
+# moment: when National Museum of Scotland's photo vanished (iamjoyel/GoYo#16),
+# production could show only that highlight 1 had been deleted -- not who,
+# when, or which spot and file it held -- so the cause could never be proven.
+# Each row therefore carries the id, the spot and the image path.
+
+def _shown(active) -> str:
+    return "shown" if active else "hidden"
+
+def _highlight_detail(hl: Highlight) -> str:
+    """`#id · spot N · <image>` for a highlight created or deleted."""
+    spot = f"spot {hl.place_id}" if hl.place_id is not None else "no spot"
+    return f"#{hl.id} · {spot} · {hl.image_url or 'no image'}"
+
+def _highlight_changes(before: dict, hl: Highlight) -> str:
+    """`#id · <field> old -> new · …` for an edit, naming only what changed."""
+    parts = []
+    for key, label in (("title", "title"), ("place_id", "spot"),
+                       ("image_url", "image")):
+        old, new = before[key], getattr(hl, key)
+        if old != new:
+            parts.append(f"{label} {'none' if old is None else old} -> "
+                         f"{'none' if new is None else new}")
+    if before["active"] != hl.active:
+        parts.append(f"{_shown(before['active'])} -> {_shown(hl.active)}")
+    return " · ".join([f"#{hl.id}"] + (parts or ["no changes"]))
+
 @app.post("/api/admin/content/highlights", response_model=HighlightSchema)
-def create_highlight(hl: HighlightCreateSchema, db: Session = Depends(get_db)):
+def create_highlight(hl: HighlightCreateSchema,
+                     actor: str = Depends(admin_actor),
+                     db: Session = Depends(get_db)):
     db_hl = Highlight(**_apply_highlight_place(hl.model_dump(), db))
     db.add(db_hl)
     db.commit()
     db.refresh(db_hl)
+    _audit(actor, "highlight_create", target=db_hl.title,
+           detail=_highlight_detail(db_hl))
     return db_hl
 
 @app.put("/api/admin/content/highlights/{hl_id}", response_model=HighlightSchema)
-def update_highlight(hl_id: int, hl: HighlightCreateSchema, db: Session = Depends(get_db)):
+def update_highlight(hl_id: int, hl: HighlightCreateSchema,
+                     actor: str = Depends(admin_actor),
+                     db: Session = Depends(get_db)):
     db_hl = db.query(Highlight).filter(Highlight.id == hl_id).first()
     if not db_hl:
         raise HTTPException(status_code=404, detail="Not found")
-    old_img = db_hl.image_url
+    before = {k: getattr(db_hl, k)
+              for k in ("title", "place_id", "image_url", "active")}
+    old_img = before["image_url"]
     for k, v in _apply_highlight_place(hl.model_dump(), db).items():
         setattr(db_hl, k, v)
     db.commit()
     db.refresh(db_hl)
     if old_img and old_img != db_hl.image_url:
         release_upload(old_img)   # unless its spot still shows it
+    _audit(actor, "highlight_update", target=db_hl.title,
+           detail=_highlight_changes(before, db_hl))
     return db_hl
 
 @app.delete("/api/admin/content/highlights/{hl_id}")
-def delete_highlight(hl_id: int, db: Session = Depends(get_db)):
+def delete_highlight(hl_id: int, actor: str = Depends(admin_actor),
+                     db: Session = Depends(get_db)):
     db_hl = db.query(Highlight).filter(Highlight.id == hl_id).first()
     if not db_hl:
         raise HTTPException(status_code=404, detail="Not found")
     old_img = db_hl.image_url
+    title, detail = db_hl.title, _highlight_detail(db_hl)
     db.delete(db_hl)
     db.commit()
     release_upload(old_img)
+    _audit(actor, "highlight_delete", target=title, detail=detail,
+           severity="warning")
     return {"status": "success"}
 
 @app.post("/api/admin/content/highlights/{hl_id}/toggle")
-def toggle_highlight(hl_id: int, db: Session = Depends(get_db)):
+def toggle_highlight(hl_id: int, actor: str = Depends(admin_actor),
+                     db: Session = Depends(get_db)):
     hl = db.query(Highlight).filter(Highlight.id == hl_id).first()
-    if hl:
-        hl.active = not hl.active
-        db.commit()
+    if not hl:
+        # Was a silent "success": a stale dashboard reported a change to a
+        # highlight that no longer exists. Refuse it like update and delete.
+        raise HTTPException(status_code=404, detail="Not found")
+    # Read before the commit: afterwards the row is expired and re-read, and a
+    # second admin's toggle in between would flip the direction recorded here.
+    was, title = hl.active, hl.title
+    hl.active = not was
+    db.commit()
+    _audit(actor, "highlight_toggle", target=title,
+           detail=f"#{hl_id} · {_shown(was)} -> {_shown(not was)}")
     return {"status": "success"}
 
 # Destinations CRUD
