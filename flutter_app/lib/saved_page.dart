@@ -1636,12 +1636,12 @@ class _SavedPageState extends State<SavedPage> {
       // Fetch all places — cached (shared with Explore/wizard) so revisits
       // of the itinerary tab don't re-download the whole list. It used to
       // leave the email off, so signed in it was a second copy of the list.
-      final uri = ApiConfig.placesUri(email);
       if (!_placesKnown) {
         // The copy on disk first: an expired one sent get to the network
         // before it answered, and offline that was a spinner for 30 s over
         // a list the phone already had.
-        final cached = await ApiCache.instance.peek(uri.toString());
+        final cached = await ApiCache.instance
+            .peek(ApiConfig.placesUri(email).toString());
         if (cached != null && mounted && !_placesKnown) {
           setState(() {
             _applyPlaces(cached);
@@ -1650,7 +1650,7 @@ class _SavedPageState extends State<SavedPage> {
         }
       }
       final placesBody = await ApiCache.instance.get(
-        uri,
+        ApiConfig.placesUri(email),
         ttl: const Duration(minutes: 2),
         persist: true,
         force: force,

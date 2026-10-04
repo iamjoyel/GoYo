@@ -12,6 +12,7 @@ import 'package:flutter_app/profile_page.dart';
 import 'package:flutter_app/services/app_sync.dart';
 import 'package:flutter_app/services/avatar_cache.dart';
 import 'package:flutter_app/services/profile_cache.dart';
+import 'package:flutter_app/services/saved_spots_store.dart';
 import 'package:flutter_app/widgets/soft.dart';
 
 /// Profile cached nothing and made three sequential GETs on every open. Until
@@ -84,6 +85,11 @@ void main() {
     // held and answered like the other two.
     ProgressSync.instance.client =
         MockClient((req) => cache.client.get(req.url, headers: req.headers));
+    // The count is SavedSpotsStore's now, and /saved-places goes out through
+    // its client: forwarded the same way.
+    SavedSpotsStore.instance.resetForTest();
+    SavedSpotsStore.instance.client =
+        MockClient((req) => cache.client.get(req.url, headers: req.headers));
     // No CacheManager, sqflite or path_provider: nothing on disk, and the
     // network is down.
     avatars.readDisk = (url) async {
@@ -99,6 +105,7 @@ void main() {
     avatars.readDisk = realReadDisk;
     avatars.download = realDownload;
     ProgressSync.instance.clear();
+    SavedSpotsStore.instance.resetForTest();
   });
 
   Future<void> settle(WidgetTester tester) async {

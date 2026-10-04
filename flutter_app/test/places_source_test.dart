@@ -127,7 +127,7 @@ void main() {
     const readers = {
       'lib/explore_page.dart': 'Future<void> _fetchPlaces(',
       'lib/home_page.dart': 'Future<void> _loadTripImage(',
-      'lib/saved_page.dart': 'Future<void> _fetchSavedPlaces(',
+      'lib/saved_page.dart': 'Future<void> _loadSaved(',
       'lib/itinerary_wizard.dart': 'Future<void> _fetchAllPlaces(',
       'lib/itinerary_map_page.dart': 'Future<void> _loadPlaceData(',
     };
@@ -171,7 +171,8 @@ void main() {
       // trips built from them. Sharing the signed-in entry must not change
       // what they show.
       for (final (path, marker) in [
-        ('lib/saved_page.dart', 'Future<void> _fetchSavedPlaces('),
+        // Saved works its list out from the store's IDs here.
+        ('lib/saved_page.dart', 'void _showSaved('),
         ('lib/itinerary_wizard.dart', 'Future<void> _fetchAllPlaces('),
       ]) {
         expect(
