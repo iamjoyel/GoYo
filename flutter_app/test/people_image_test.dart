@@ -101,6 +101,22 @@ void main() {
             'silently the full original');
   });
 
+  testWidgets('once every copy fails, a caller can show nothing at all',
+      (tester) async {
+    final ctx = await pump(
+        tester,
+        const PeopleImage(
+            path: '/uploads/ada.jpg',
+            size: ImageVariant.full,
+            placeholder: Text('loading'),
+            failed: SizedBox.shrink()));
+    expect(outer(tester).errorWidget!(ctx, '', Exception('404')),
+        isA<SizedBox>(),
+        reason: 'the profile hero collapses rather than leave an empty block');
+    expect(find.text('loading'), findsOneWidget,
+        reason: 'the placeholder still holds the space while it loads');
+  });
+
   testWidgets('no path paints the placeholder and asks for nothing',
       (tester) async {
     await pump(

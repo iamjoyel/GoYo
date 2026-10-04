@@ -5638,11 +5638,13 @@ class _MatchProfilePageState extends State<_MatchProfilePage> {
                 const BorderRadius.vertical(bottom: Radius.circular(GoYoRadius.sheet)),
             // Full size, the medium copy (on disk from the deck card) shown
             // while it loads.
+            // A photo that fails leaves no hero, as before, not an empty block.
             child: PeopleImage(
                 path: main,
                 size: ImageVariant.full,
                 height: 260,
-                width: double.infinity),
+                width: double.infinity,
+                failed: const SizedBox.shrink()),
           ),
         Padding(
           padding: const EdgeInsets.fromLTRB(20, 16, 20, 0),

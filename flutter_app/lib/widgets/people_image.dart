@@ -29,6 +29,7 @@ class PeopleImage extends StatelessWidget {
     this.fit = BoxFit.cover,
     this.borderRadius,
     this.placeholder,
+    this.failed,
     this.decodeWidth,
   });
 
@@ -49,8 +50,14 @@ class PeopleImage extends StatelessWidget {
   /// when not given.
   final Widget? placeholder;
 
-  /// Overrides the decode cap, for a caller that knows its box is smaller
-  /// than the variant (an avatar: its diameter at the device's pixel ratio).
+  /// Shown instead of [placeholder] once every copy has failed: the profile
+  /// hero collapses rather than leave an empty block.
+  final Widget? failed;
+
+  /// Overrides the in-memory decode width, for a caller that knows its box
+  /// is smaller than the variant (an avatar: its diameter at the device's
+  /// pixel ratio). The disk copy stays the variant's own: capped at this
+  /// too, every avatar size kept another resized copy of the same face.
   final int? decodeWidth;
 
   static int? _capFor(ImageVariant v) => switch (v) {
@@ -67,7 +74,7 @@ class PeopleImage extends StatelessWidget {
     final url = ApiConfig.mediaUrl(canonical, variant: size);
     if (url == null) return _held();
     final full = ApiConfig.mediaUrl(canonical);
-    final cap = decodeWidth ?? _capFor(size);
+    final cap = _capFor(size);
 
     final previewSize = switch (size) {
       ImageVariant.thumb => null,
@@ -90,8 +97,8 @@ class PeopleImage extends StatelessWidget {
           : (_, _) => _held(),
       error: (_, _, _) => full != null && full != url
           ? _cached(full, cap,
-              placeholder: (_, _) => _held(), error: (_, _, _) => _held())
-          : _held(),
+              placeholder: (_, _) => _held(), error: (_, _, _) => _gone())
+          : _gone(),
     );
     if (borderRadius != null) {
       image = ClipRRect(borderRadius: borderRadius!, child: image);
@@ -111,7 +118,11 @@ class PeopleImage extends StatelessWidget {
         width: width,
         height: height,
         fit: fit,
-        memCacheWidth: cap,
+        // Memory at the box's own size; disk at the variant's, one entry per
+        // URL however many sizes it is shown at.
+        memCacheWidth: decodeWidth != null && (cap == null || decodeWidth! < cap)
+            ? decodeWidth
+            : cap,
         maxWidthDiskCache: cap,
         fadeInDuration: GoYoMotion.quick,
         // The default holds the preview for a full second after the sharp
@@ -128,4 +139,6 @@ class PeopleImage extends StatelessWidget {
         height: height,
         color: GoYo.surfaceInset,
       );
+
+  Widget _gone() => failed ?? _held();
 }

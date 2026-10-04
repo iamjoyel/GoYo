@@ -33,6 +33,9 @@ void main() {
     await pump(tester, const UserAvatar(path: '/uploads/ada.jpg', radius: 24));
     expect(image(tester).imageUrl, '$cdn/ada_th.webp');
     expect(image(tester).memCacheWidth, 144, reason: '48 px at 3x');
+    expect(image(tester).maxWidthDiskCache, 320,
+        reason: "the thumb's own disk entry: capped at the diameter, every "
+            'avatar size kept another resized copy of the same face');
   });
 
   testWidgets('a large avatar asks for medium, never past its cap',
