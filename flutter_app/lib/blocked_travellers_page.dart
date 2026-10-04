@@ -7,6 +7,7 @@ import 'api_config.dart';
 import 'app_theme.dart';
 import 'services/secure_http.dart' as http;
 import 'widgets/soft.dart';
+import 'widgets/user_avatar.dart';
 
 /// The people this traveller has blocked, with a way to undo it.
 ///
@@ -203,17 +204,13 @@ class _BlockedTravellersPageState extends State<BlockedTravellersPage> {
     final busy = _busy.contains(id);
     return SoftListRow(
       title: name,
-      leading: CircleAvatar(
+      // UserAvatar, as everywhere else a face is shown: the thumb from the
+      // CDN, kept on disk, rather than the original through a 302.
+      leading: UserAvatar(
+        path: img,
         radius: 20,
-        backgroundColor: GoYo.surfaceInset,
-        backgroundImage: img.isNotEmpty
-            ? NetworkImage(
-                img.startsWith('http') ? img : '${ApiConfig.baseUrl}$img')
-            : null,
-        child: img.isEmpty
-            ? Icon(Icons.person_rounded,
-                size: GoYoIconSize.regular, color: GoYo.textMuted)
-            : null,
+        placeholder: Icon(Icons.person_rounded,
+            size: GoYoIconSize.regular, color: GoYo.textMuted),
       ),
       trailing: SoftButton.secondary(
         label: 'Unblock',
