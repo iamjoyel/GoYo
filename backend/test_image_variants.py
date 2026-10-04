@@ -175,3 +175,105 @@ def test_gif_keeps_its_animation_and_gets_no_derivatives():
                 "resizing a GIF would flatten it to one frame"
     finally:
         main.delete_upload(url)
+
+
+# ── an upload two rows share is not one owner's to delete ────────────────────
+#
+# A highlight picked from a spot stores the spot's own /uploads/ path (the
+# server copies it in _apply_highlight_place, the dashboard in its form). Every
+# content-admin edit used to call delete_upload() on the path it let go of, so
+# removing a highlight deleted the spot's photo from the bucket while the spot
+# still pointed at it. On 2026-10-04 National Museum of Scotland was a grey
+# card in Explore for exactly this reason: original, _md and _th all 404.
+
+_coords = iter(range(1, 1000))
+
+
+def _keys(url):
+    name = url.rsplit("/", 1)[1]
+    return [name] + [main.variant_key(name, s) for s in main.IMAGE_VARIANTS]
+
+
+def _on_disk(url):
+    return all(os.path.isfile(_path(k)) for k in _keys(url))
+
+
+def _gone(url):
+    return not any(os.path.isfile(_path(k)) for k in _keys(url))
+
+
+def _place_body(image_url):
+    n = next(_coords)
+    return dict(latitude=55.9 + n / 1000, longitude=-3.19 - n / 1000,
+                place_name=f"Shared spot {n}", image_url=image_url)
+
+
+@pytest.fixture
+def shared():
+    """A place and a highlight made from it, so both rows hold one upload."""
+    url = main.save_upload_image(_Upload(_photo_bytes()))
+    db = main.SessionLocal()
+    place = main.create_admin_place(main.PlaceCreateSchema(**_place_body(url)), db)
+    hl = main.create_highlight(
+        main.HighlightCreateSchema(title="", place_id=place.id), db)
+    assert hl.image_url == place.image_url == url, "the highlight shares the file"
+    made = [url]
+    yield db, place, hl, url, made
+    db.close()
+    for u in made:
+        for k in _keys(u):
+            try:
+                os.remove(_path(k))
+            except OSError:
+                pass
+
+
+def test_deleting_a_highlight_keeps_the_photo_its_spot_still_shows(shared):
+    db, _place, hl, url, _ = shared
+    main.delete_highlight(hl.id, db)
+    assert _on_disk(url), "the spot's photo was deleted along with the highlight"
+
+
+def test_replacing_a_highlight_image_keeps_the_spots_photo(shared):
+    db, place, hl, url, made = shared
+    new = main.save_upload_image(_Upload(_photo_bytes(900, 600)))
+    made.append(new)
+    main.update_highlight(hl.id, main.HighlightCreateSchema(
+        title="Museum", image_url=new, place_id=place.id), db)
+    assert _on_disk(url), "the spot's photo went with the highlight's old image"
+    assert _on_disk(new)
+
+
+def test_replacing_a_spots_photo_keeps_the_one_a_highlight_still_shows(shared):
+    db, place, _hl, url, made = shared
+    new = main.save_upload_image(_Upload(_photo_bytes(900, 600)))
+    made.append(new)
+    body = _place_body(new)
+    body.update(latitude=place.latitude, longitude=place.longitude)
+    main.update_admin_place(place.id, main.PlaceCreateSchema(**body), db)
+    assert _on_disk(url), "Home's highlight lost its image to a spot edit"
+
+
+def test_the_last_row_to_let_go_of_a_shared_upload_deletes_it(shared):
+    db, place, hl, url, _ = shared
+    main.delete_admin_place(place.id, db)
+    assert _on_disk(url), "the highlight still shows this file"
+    main.delete_highlight(hl.id, db)
+    assert _gone(url), "nothing references it any more, so it is an orphan"
+
+
+def test_an_unshared_highlight_image_is_still_cleaned_up():
+    url = main.save_upload_image(_Upload(_photo_bytes(900, 600)))
+    db = main.SessionLocal()
+    try:
+        hl = main.create_highlight(
+            main.HighlightCreateSchema(title="Own image", image_url=url), db)
+        main.delete_highlight(hl.id, db)
+        assert _gone(url), "a file only the highlight used must not be orphaned"
+    finally:
+        db.close()
+        for k in _keys(url):
+            try:
+                os.remove(_path(k))
+            except OSError:
+                pass
