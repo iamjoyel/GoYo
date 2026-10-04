@@ -18,7 +18,7 @@ from itinerary.plan import plan_trip
 from itinerary.requirements import RequirementsError, build_requirements
 from itinerary import osm_venues as itinerary_osm_venues
 from itinerary import weather as itinerary_weather
-from sqlalchemy import create_engine, Column, Integer, String, Boolean, Float, UniqueConstraint, ForeignKey, Table, Text, text, func, or_
+from sqlalchemy import create_engine, Column, Integer, String, Boolean, Float, UniqueConstraint, ForeignKey, Table, Text, text, func, or_, exists, select
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.declarative import declarative_base
 from sqlalchemy.orm import sessionmaker, Session, relationship, selectinload
@@ -397,8 +397,21 @@ def delete_upload(url: Optional[str]):
             pass
 
 
+def _upload_columns():
+    """Every column that stores an upload (app_config's hero_image aside).
+
+    A new one must be added here, or a file it shares can be deleted out from
+    under it; test_image_variants.py fails when an *image_url column is
+    missing. A function, not a constant: ConnectProfile is defined far below.
+    """
+    return (Place.image_url, Highlight.image_url, Destination.image_url,
+            User.profile_image_url, ConnectProfile.main_image_url,
+            ConnectProfile.profile_image_url,
+            ConnectProfile.traveler_image_url, VisitPhoto.image_url)
+
+
 def _upload_in_use(db: Session, url: str) -> bool:
-    """True while any row still stores this exact /uploads/ path.
+    """True while any row still points at this upload's key.
 
     One file can belong to more than one row. A Home highlight picked from a
     spot stores the spot's own path (_apply_highlight_place copies it, and so
@@ -408,37 +421,43 @@ def _upload_in_use(db: Session, url: str) -> bool:
     it. On 2026-10-04 National Museum of Scotland was a grey card in Explore
     for exactly that reason -- the original and both variants were 404.
 
-    Every column that stores an upload is listed here; a new one must be
-    added, or a file it shares can be deleted out from under it. Exact match
-    is enough because every writer stores the relative "/uploads/<key>" form.
+    Matches the key, not the whole string: the same object can also be spelt
+    "<api>/uploads/<key>" or "<cdn>/<key>" (the forms ApiConfig.mediaPath
+    undoes on the client), and a row holding either still shows the file.
+    Over-matching can only keep a file. One query, not one per column.
     """
-    for col in (Place.image_url, Highlight.image_url, Destination.image_url,
-                User.profile_image_url, ConnectProfile.main_image_url,
-                ConnectProfile.profile_image_url,
-                ConnectProfile.traveler_image_url, VisitPhoto.image_url):
-        if db.query(col).filter(col == url).first() is not None:
-            return True
-    return (db.query(AppConfig.id)
-            .filter(AppConfig.key == "hero_image", AppConfig.value == url)
-            .first() is not None)
+    tail = "/" + os.path.basename(url)
+    refs = [exists().where(col.endswith(tail, autoescape=True))
+            for col in _upload_columns()]
+    refs.append(exists().where(AppConfig.key == "hero_image",
+                               AppConfig.value.endswith(tail, autoescape=True)))
+    return bool(db.scalar(select(or_(*refs))))
 
 
-def release_upload(db: Session, url: Optional[str]):
+def release_upload(url: Optional[str]):
     """Delete an upload a row has let go of, unless another row still uses it.
 
     Call it AFTER the commit that drops the reference, so the check sees the
     final state; the last row to let go is the one that deletes the file.
     Account purge still calls delete_upload() directly: it removes files
     before their rows on purpose, so this check would find the user's own row
-    and keep everything. A failed lookup keeps the file -- an orphan in the
-    bucket costs next to nothing, a deleted photo is a broken card."""
+    and keep everything.
+
+    The lookup runs on its own session, like _audit: a failure there must not
+    roll back or expire the caller's rows, which the route still serialises
+    for an edit that is already committed. A failed lookup keeps the file --
+    an orphan in the bucket costs next to nothing, a deleted photo is a
+    broken card."""
     if not url or not isinstance(url, str) or not url.startswith("/uploads/"):
         return
     try:
-        if _upload_in_use(db, url):
-            return
+        db = SessionLocal()
+        try:
+            if _upload_in_use(db, url):
+                return
+        finally:
+            db.close()
     except Exception:
-        db.rollback()
         return
     delete_upload(url)
 
@@ -3322,7 +3341,7 @@ def update_highlight(hl_id: int, hl: HighlightCreateSchema, db: Session = Depend
     db.commit()
     db.refresh(db_hl)
     if old_img and old_img != db_hl.image_url:
-        release_upload(db, old_img)   # unless its spot still shows it
+        release_upload(old_img)   # unless its spot still shows it
     return db_hl
 
 @app.delete("/api/admin/content/highlights/{hl_id}")
@@ -3333,7 +3352,7 @@ def delete_highlight(hl_id: int, db: Session = Depends(get_db)):
     old_img = db_hl.image_url
     db.delete(db_hl)
     db.commit()
-    release_upload(db, old_img)
+    release_upload(old_img)
     return {"status": "success"}
 
 @app.post("/api/admin/content/highlights/{hl_id}/toggle")
@@ -3368,7 +3387,7 @@ def update_destination(dest_id: int, dest: DestinationCreateSchema, db: Session 
     db.commit()
     db.refresh(db_dest)
     if old_img and old_img != db_dest.image_url:
-        release_upload(db, old_img)
+        release_upload(old_img)
     return db_dest
 
 @app.delete("/api/admin/content/destinations/{dest_id}")
@@ -3379,7 +3398,7 @@ def delete_destination(dest_id: int, db: Session = Depends(get_db)):
     old_img = db_dest.image_url
     db.delete(db_dest)
     db.commit()
-    release_upload(db, old_img)
+    release_upload(old_img)
     return {"status": "success"}
 
 # App Config
@@ -6565,7 +6584,7 @@ def update_admin_place(place_id: int, place: PlaceCreateSchema, db: Session = De
     db.commit()
     db.refresh(db_place)
     if old_img and old_img != db_place.image_url:
-        release_upload(db, old_img)   # unless a highlight still shows it
+        release_upload(old_img)   # unless a highlight still shows it
     _invalidate_places_cache()
     return db_place
 
@@ -6583,9 +6602,9 @@ def delete_admin_place(place_id: int, db: Session = Depends(get_db)):
     db.query(VisitPhoto).filter(VisitPhoto.place_id == place_id).delete()
     db.delete(db_place)
     db.commit()
-    release_upload(db, old_img)
+    release_upload(old_img)
     for _img in visit_imgs:
-        release_upload(db, _img)
+        release_upload(_img)
     _invalidate_places_cache()
     return {"status": "success"}
 

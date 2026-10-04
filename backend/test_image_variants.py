@@ -262,6 +262,69 @@ def test_the_last_row_to_let_go_of_a_shared_upload_deletes_it(shared):
     assert _gone(url), "nothing references it any more, so it is an orphan"
 
 
+def test_the_same_key_written_as_an_absolute_url_still_counts(shared):
+    # The client meets three spellings of one object (ApiConfig.mediaPath
+    # exists to undo them); a row holding the CDN form still shows the file.
+    db, place, hl, url, _ = shared
+    place.image_url = "https://media.goyonders.com/" + url.rsplit("/", 1)[1]
+    db.commit()
+    main.delete_highlight(hl.id, db)
+    assert _on_disk(url), "the spot still shows this file under its CDN URL"
+
+
+def test_deleting_a_destination_keeps_a_photo_a_spot_still_shows(shared):
+    db, _place, _hl, url, _ = shared
+    dest = main.create_destination(main.DestinationCreateSchema(
+        title="Edinburgh", price="", image_url=url), db)
+    main.delete_destination(dest.id, db)
+    assert _on_disk(url)
+
+
+def test_deleting_a_spot_still_removes_its_visit_photos():
+    url = main.save_upload_image(_Upload(_photo_bytes(900, 600)))
+    db = main.SessionLocal()
+    try:
+        place = main.create_admin_place(
+            main.PlaceCreateSchema(**_place_body(None)), db)
+        db.add(main.VisitPhoto(user_email="t@example.com", place_id=place.id,
+                               image_url=url, created_at="2026-10-04"))
+        db.commit()
+        main.delete_admin_place(place.id, db)
+        assert _gone(url), "a traveller's photo of a deleted spot was orphaned"
+    finally:
+        db.close()
+        for k in _keys(url):
+            try:
+                os.remove(_path(k))
+            except OSError:
+                pass
+
+
+def test_a_failed_lookup_keeps_the_file_and_the_saved_edit(shared, monkeypatch):
+    db, place, _hl, url, made = shared
+    new = main.save_upload_image(_Upload(_photo_bytes(900, 600)))
+    made.append(new)
+
+    def boom(*_a, **_k):
+        raise RuntimeError("pooler went away")
+
+    monkeypatch.setattr(main, "_upload_in_use", boom)
+    body = _place_body(new)
+    body.update(latitude=place.latitude, longitude=place.longitude)
+    saved = main.update_admin_place(place.id, main.PlaceCreateSchema(**body), db)
+    assert saved.image_url == new, "the committed edit must still serialise"
+    assert _on_disk(url), "an unanswered lookup must keep the file"
+
+
+def test_every_image_column_is_checked_before_a_shared_file_is_deleted():
+    checked = {(c.class_.__tablename__, c.key) for c in main._upload_columns()}
+    stored = {(t.name, col.name) for t in main.Base.metadata.tables.values()
+              for col in t.columns if col.name.endswith("image_url")}
+    assert stored <= checked, \
+        f"add these to _upload_columns, or their shared files can be deleted: " \
+        f"{sorted(stored - checked)}"
+
+
 def test_an_unshared_highlight_image_is_still_cleaned_up():
     url = main.save_upload_image(_Upload(_photo_bytes(900, 600)))
     db = main.SessionLocal()
