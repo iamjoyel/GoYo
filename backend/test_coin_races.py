@@ -191,6 +191,22 @@ def test_concurrent_signup_mints_are_never_lost(S):
 
 
 @pg_only
+def test_the_first_coin_writes_on_an_empty_database_make_one_vault(S):
+    """With no vault row there was nothing for _lock_vault to lock: every
+    worker racing the first mint created a vault of its own and the coins
+    split between them. Main's CI caught it twice (2, then 4 vaults) on a
+    test that only won the race by luck before; this one runs the race on an
+    empty table again and again."""
+    for _ in range(6):
+        with S() as db:
+            db.execute(text(
+                "TRUNCATE global_vault, user_coins RESTART IDENTITY CASCADE"))
+            db.commit()
+        _race(S, 8, lambda db: main._mint_signup_coins(db))
+        assert _ledger(S) == (800, 800)
+
+
+@pg_only
 def test_concurrent_credits_to_one_wallet_conserve_coins(S):
     _seed_vault(S, 10)
     email = _email("wallet")
