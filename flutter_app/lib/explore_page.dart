@@ -988,7 +988,9 @@ class _ExplorePageState extends State<ExplorePage>
                           onTap: () async {
                             final picked = await showTimePicker(
                                 context: ctx, initialTime: TimeOfDay.now());
-                            if (picked != null) {
+                            // Swiped away while the clock was up: setSheet
+                            // would land on a disposed builder.
+                            if (picked != null && ctx.mounted) {
                               setSheet(() => openTime = fmtTime(picked));
                             }
                           },
@@ -1023,7 +1025,7 @@ class _ExplorePageState extends State<ExplorePage>
                           onTap: () async {
                             final picked = await showTimePicker(
                                 context: ctx, initialTime: TimeOfDay.now());
-                            if (picked != null) {
+                            if (picked != null && ctx.mounted) {
                               setSheet(() => closeTime = fmtTime(picked));
                             }
                           },
@@ -1073,7 +1075,9 @@ class _ExplorePageState extends State<ExplorePage>
                               source: ImageSource.gallery,
                               maxWidth: 1400,
                               imageQuality: 85);
-                          if (picked == null) return;
+                          // The sheet can be swiped away during the pick or
+                          // the upload; setSheet on it then throws.
+                          if (picked == null || !ctx.mounted) return;
                           setSheet(() => uploading = true);
                           try {
                             final req = http.MultipartRequest(
@@ -1091,7 +1095,7 @@ class _ExplorePageState extends State<ExplorePage>
                               imageUrl = json.decode(res.body)['url'];
                             }
                           } catch (_) {}
-                          setSheet(() => uploading = false);
+                          if (ctx.mounted) setSheet(() => uploading = false);
                         },
                   child: Container(
                     height: 90,
