@@ -84,7 +84,7 @@ destination-knowledge layer are separate packages.
 | 1–49 | Imports (incl. `key_service`, `knowledge_pipeline`, `place_signals`, `preferences`, `push_service`, `retention`, `itinerary.plan`) |
 | 50–91 | DB engine, `SessionLocal`, `Base` |
 | 92–214 | Sanitization & validation helpers: `sanitize_text` 111, `deep_sanitize` 124, validators |
-| 215–398 | **Media storage backend** — R2 config, `_r2_client` 233, responsive image variants 250, `save_upload_image` 315 (magic-byte check, re-encode, 1600 px downscale), `delete_upload` 370 |
+| 215–398 | **Media storage backend** — R2 config, `_r2_client` 233, responsive image variants 250, `save_upload_image` 315 (magic-byte check, re-encode, 1600 px downscale), `delete_upload` 370, `_upload_columns` 400, `_upload_in_use` 413, `release_upload` 437 (delete only when no other row holds the key) |
 | 399–469 | `OwnershipGuardMiddleware` — you must prove the email you claim to act as |
 | 470–539 | `SanitizationMiddleware` — sanitizes query/headers/cookies/JSON body; hardening headers on responses |
 | **540–1075** | **SQLAlchemy models** (see table below) |
@@ -388,8 +388,9 @@ Invoke the `apple-design` skill before any UI work.
   `Settings.tsx` 185, `Dashboard.tsx` 172 (real-time "Online Now" from WS
   presence, polls `/api/admin/stats` every 15 s), `DeletionRequests.tsx` 130.
 - `components/`: Layout, Sidebar, Topbar, Modal, ConfirmDialog, Toast.
-- Backend `delete_upload(url)` removes the replaced image on every
-  replace/delete — no orphaned uploads.
+- Backend `release_upload(url)` removes the replaced image on every
+  replace/delete once no other row holds it — no orphaned uploads, and a
+  highlight's spot keeps the photo they share.
 - Styling in `src/index.css`.
 
 ---
@@ -471,6 +472,13 @@ different HTTP package and broke CI on unchanged code.
   `key_service.py` and later the `itinerary/` package were split out, the image
   shipped without them: container up, every worker dead on import, 502s. Add
   each new package directory to the Dockerfile explicitly.
+- **One upload can belong to several rows.** A highlight picked from a spot
+  stores the spot's own `/uploads/` path, so deleting the highlight with
+  `delete_upload()` deleted the spot's photo (National Museum of Scotland,
+  2026-10-04: original, `_md` and `_th` all 404). Content edits go through
+  `release_upload(url)` after their commit; only account purge calls
+  `delete_upload()` directly. A new image column must be added to
+  `_upload_columns` (a test fails if an `*image_url` column is missing).
 - **Never run `dart format` on an existing file** — keep diffs to the lines the
   change needs.
 - **A `const` page pushed onto the Navigator can never restyle itself.** GoYo's
