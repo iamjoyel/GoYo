@@ -245,11 +245,7 @@ class PlaceSheetDeps {
           snack(shouldUnsave
               ? "Couldn't remove that spot. Try again."
               : "Couldn't save that spot. Try again.");
-          return;
         }
-        // Saved, Profile and the route map still refetch on this, until they
-        // read the store too.
-        SavedSpotsSync.instance.bump();
       },
     );
   }

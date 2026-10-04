@@ -12,17 +12,10 @@ import 'secure_http.dart' as http; // pinned client: Bearer token + telemetry
 ///
 /// The main tabs live in an [IndexedStack], so each page's `initState` runs
 /// once and its data would otherwise go stale until a manual refresh. These
-/// singletons let any page broadcast a change (spot saved, place completed)
-/// and every listening page reacts instantly.
-
-/// Fires whenever the set of saved spots changes anywhere in the app
-/// (explore bookmark, saved-grid unsave, clear-all, guest or account).
-class SavedSpotsSync extends ChangeNotifier {
-  SavedSpotsSync._();
-  static final SavedSpotsSync instance = SavedSpotsSync._();
-
-  void bump() => notifyListeners();
-}
+/// singletons let any page broadcast a change (place completed, account
+/// switched) and every listening page reacts instantly. Saved spots have no
+/// signal here: SavedSpotsStore holds the IDs themselves and notifies with
+/// them, where the old SavedSpotsSync bump made every listener refetch.
 
 /// Fires when the signed-in account changes — a sign-in, a sign-out, or an
 /// account deletion.

@@ -384,8 +384,8 @@ class _ExplorePageState extends State<ExplorePage>
   }
 
   /// Re-syncs the mirror from the store and redraws the pins and cards. This
-  /// used to refetch the whole list on every SavedSpotsSync bump, Explore's
-  /// own taps included.
+  /// used to refetch the whole list on every bookmark anywhere, Explore's own
+  /// taps included.
   void _onSavedSpotsChanged() {
     if (!mounted) return;
     setState(() {
@@ -1467,11 +1467,7 @@ class _ExplorePageState extends State<ExplorePage>
       _showSnack(shouldUnsave
           ? "Couldn't remove that spot. Try again."
           : "Couldn't save that spot. Try again.");
-      return;
     }
-    // Saved, Profile and the route map still refetch on this, until they
-    // read the store too.
-    SavedSpotsSync.instance.bump();
   }
 
   void _showPlaceSheet(PlaceModel place) {

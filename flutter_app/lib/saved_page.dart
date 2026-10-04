@@ -1695,10 +1695,7 @@ class _SavedPageState extends State<SavedPage> {
   /// back if the server refuses.
   Future<void> _clearAllSaved() async {
     final outcome = await SavedSpotsStore.instance.clearAll();
-    if (outcome.ok) {
-      SavedSpotsSync.instance.bump(); // Profile + route map, until they read the store
-      return;
-    }
+    if (outcome.ok) return;
     // Anything but 200 used to fall out of the `if` and leave the spots on
     // screen with no explanation -- the same shape as the Navigate button
     // that did nothing: the app knew it had failed and kept it to itself.
@@ -1709,11 +1706,7 @@ class _SavedPageState extends State<SavedPage> {
   /// a snack if the server refuses.
   Future<void> _unsavePlace(int placeId) async {
     final outcome = await SavedSpotsStore.instance.unsave(placeId);
-    if (outcome.ok) {
-      SavedSpotsSync.instance.bump(); // Profile + route map, until they read the store
-      return;
-    }
-    _snack("Couldn't remove that spot. Try again.");
+    if (!outcome.ok) _snack("Couldn't remove that spot. Try again.");
   }
 
   /// Never "No saved spots yet" on a failure: that is a claim about the

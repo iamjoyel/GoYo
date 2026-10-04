@@ -304,6 +304,15 @@ class SavedSpotsStore extends ChangeNotifier {
 
     if (failure == null) {
       change.accepted = true;
+      // A guest save the sign-in migration could not hand over stays on the
+      // device and is retried on a later launch. Left there, it would
+      // re-save a spot the traveller has since unsaved (or cleared) on the
+      // account; the choice they made signed in wins. Best effort: the
+      // account already took the change.
+      unawaited((id == null
+              ? GuestStore.clearSavedPlaces()
+              : GuestStore.removeSavedPlace(id))
+          .catchError((Object _) {}));
     } else {
       _changes.remove(change); // the rollback: the replay no longer has it
     }
