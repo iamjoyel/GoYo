@@ -10,6 +10,7 @@ import 'services/app_sync.dart';
 import 'services/avatar_cache.dart';
 import 'services/plurals.dart';
 import 'services/profile_cache.dart';
+import 'services/saved_spots_store.dart';
 import 'account_settings_page.dart';
 import 'travel_preferences_page.dart';
 import 'refer_friend_page.dart';
@@ -79,7 +80,7 @@ class _ProfilePageState extends State<ProfilePage> {
     // Live updates: the XP bar climbs the instant a spot is completed, and
     // the saved-spots count tracks bookmark changes — no manual refresh.
     ProgressSync.instance.addListener(_onProgressSync);
-    SavedSpotsSync.instance.addListener(_onSavedSpotsSync);
+    SavedSpotsStore.instance.addListener(_onSavedSpots);
   }
 
   void _onProgressSync() {
@@ -136,18 +137,27 @@ class _ProfilePageState extends State<ProfilePage> {
     _completedCount = n('completed_count', 0);
   }
 
-  Future<void> _onSavedSpotsSync() async {
+  /// The count from SavedSpotsStore, which already holds every bookmark made
+  /// anywhere: each one used to cost this page its own /saved-places GET.
+  /// Only a real answer for this account counts -- unknown, failed, or the
+  /// guest's IDs the store still holds right after sign-in, and the number
+  /// on screen stands. Written through, so the next cold open paints it.
+  void _onSavedSpots() {
     if (!mounted || _userEmail.isEmpty) return;
-    // Through ProfileCache, so the new count is also what the next cold open
-    // paints. Null is a failed request, not an empty list: the count stands.
-    final n = await ProfileCache.instance.refreshSavedCount(_userEmail);
-    if (n != null && mounted) setState(() => _savedCount = n);
+    final store = SavedSpotsStore.instance;
+    if (store.status != SavedSpotsStatus.loaded || store.isGuest) return;
+    final n = store.ids.length;
+    if (n == _savedCount) return;
+    setState(() => _savedCount = n);
+    unawaited(ProfileCache.instance
+        .writeSavedCount(_userEmail, n)
+        .catchError((Object _) {}));
   }
 
   @override
   void dispose() {
     ProgressSync.instance.removeListener(_onProgressSync);
-    SavedSpotsSync.instance.removeListener(_onSavedSpotsSync);
+    SavedSpotsStore.instance.removeListener(_onSavedSpots);
     super.dispose();
   }
 
@@ -190,9 +200,18 @@ class _ProfilePageState extends State<ProfilePage> {
       if (snap?.savedCount != null) _savedCount = snap!.savedCount;
     });
 
-    // Then all three at once. /user goes out on every open even with a full
-    // cache: the server reactivates a soft-deleted account there. A part that
-    // failed comes back null, and what is on screen stays.
+    // The count from the store: its copy on disk at once, then its one
+    // request, shared with Explore and Saved. load() on every open: right
+    // after sign-in the store still holds the guest's IDs until a load
+    // claims this account. The count is taken once it lands too, as a load
+    // that answers the set already held notifies nobody.
+    unawaited(SavedSpotsStore.instance.load().then((_) {
+      _onSavedSpots();
+    }));
+
+    // Then /user and /progress at once. /user goes out on every open even
+    // with a full cache: the server reactivates a soft-deleted account there.
+    // A part that failed comes back null, and what is on screen stays.
     final r = await ProfileCache.instance.refresh(email);
     if (!mounted) return;
     final path = r.avatarPath;
@@ -205,12 +224,7 @@ class _ProfilePageState extends State<ProfilePage> {
       }
       AvatarCache.instance.warm(path);
     }
-    if (path != null || r.savedCount != null) {
-      setState(() {
-        if (path != null) _profileImageUrl = path;
-        if (r.savedCount != null) _savedCount = r.savedCount;
-      });
-    }
+    if (path != null) setState(() => _profileImageUrl = path);
     // Not shown here: _onProgressSync puts it on screen for this page and
     // every other listener, and writes it through. apply() is strictly
     // typed (a non-int id throws), and the old catch-all swallowed that;
