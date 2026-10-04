@@ -14,6 +14,7 @@ import 'login_page.dart';
 import 'saved_page.dart';
 import 'connect_page.dart';
 import 'models/itinerary_state.dart';
+import 'services/account_caches.dart';
 import 'services/app_sync.dart';
 import 'services/connectivity_status.dart';
 import 'services/connect_crypto.dart';
@@ -333,7 +334,9 @@ class _MainScreenState extends State<MainScreen> {
       // Guest saves the sign-in could not upload (offline, a 500) wait on the
       // device, out of sight and wiped at sign-out: this is their retry, on
       // every launch and sign-in. With nothing left over it sends nothing.
-      unawaited(GuestStore.migrateToAccount(email!));
+      if (email != null && email.isNotEmpty) {
+        unawaited(GuestStore.migrateToAccount(email));
+      }
     }
   }
 
@@ -629,7 +632,9 @@ class _MainScreenState extends State<MainScreen> {
     final auth = await AuthService.authHeaders();
     final ownPasskey =
         passkey != null && passkey.email == prefs.getString('user_email');
+    AccountCaches.clearBeforeWipe();
     await prefs.clear();
+    AccountCaches.clearAfterWipe();
     if (passkey != null) {
       await PasskeyStore.instance.save(
         email: passkey.email,

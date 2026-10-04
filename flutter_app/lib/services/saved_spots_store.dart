@@ -298,7 +298,15 @@ class SavedSpotsStore extends ChangeNotifier {
       // change still queued is the old session's. Left there, one never
       // answered for replayed forever, and each accepted change behind it
       // waited to fold in and never reached disk.
-      _forgetChanges();
+      //
+      // The changes and the requests go, but not the stamps of changes
+      // already folded in: should the same account come back before the
+      // store is cleared, a load sent before those changes must still lose
+      // to them, or an old answer put an unsaved spot back (and dropped a
+      // saved one). The requests go too, so that account's next load is a
+      // fresh one rather than a join of one sent before.
+      _changes.clear();
+      _inFlight.clear();
       return outcome;
     }
 

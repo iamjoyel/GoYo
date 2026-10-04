@@ -68,6 +68,32 @@ class AvatarCache {
   static Future<Uint8List> _download(String url) async =>
       (await _disk.downloadFile(url)).file.readAsBytes();
 
+  /// Empties [_disk]. A seam because the real store opens sqflite.
+  @visibleForTesting
+  Future<void> Function() emptyDisk = _emptyDisk;
+
+  static Future<void> _emptyDisk() => _disk.emptyCache();
+
+  /// Every key [warm] has seeded, so [clear] can take them out again.
+  final Set<NetworkImage> _warmed = {};
+
+  /// For sign-out and account deletion: the signed-out account's picture off
+  /// the disk and out of the image cache. The store is the avatar's alone,
+  /// so emptying it costs the next account one download; kept, it left the
+  /// last person's photo on a phone that had just been handed over, ready
+  /// to paint for anyone whose stored path named it. Best effort.
+  Future<void> clear() async {
+    for (final key in _warmed) {
+      PaintingBinding.instance.imageCache.evict(key);
+    }
+    _warmed.clear();
+    try {
+      await emptyDisk();
+    } catch (e) {
+      if (kDebugMode) debugPrint('AvatarCache: clear failed: $e');
+    }
+  }
+
   /// Seeds the shared ImageCache for the stored avatar path. Safe to call
   /// often: if the key is already there — loaded, loading, or put there by a
   /// widget that built first — it is left alone.
@@ -82,6 +108,7 @@ class AvatarCache {
     final full = ApiConfig.mediaUrl(path);
     if (thumb == null || full == null) return;
     final key = NetworkImage(thumb);
+    _warmed.add(key);
 
     ImageStreamCompleter? seeded;
     PaintingBinding.instance.imageCache.putIfAbsent(

@@ -9,6 +9,7 @@ import 'widgets/biometric_auth_sheet.dart';
 import 'services/settings_service.dart';
 import 'services/auth_service.dart';
 import 'models/itinerary_state.dart';
+import 'services/account_caches.dart';
 import 'services/app_sync.dart';
 import 'services/passkey_store.dart';
 import 'services/push_service.dart';
@@ -434,7 +435,9 @@ class _LoginSecurityPageState extends State<LoginSecurityPage> {
         // the account it unlocks.
         await PasskeyStore.instance.clear();
         final prefs = await SharedPreferences.getInstance();
+        AccountCaches.clearBeforeWipe();
         await prefs.clear();
+        AccountCaches.clearAfterWipe();
         // Back to the shell, which re-checks auth and starts the tabs over.
         // This used to push a fresh MainScreen, which froze the palette — see
         // _onAuthChanged in main.dart.
