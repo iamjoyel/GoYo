@@ -50,7 +50,7 @@ jobs:
           GOYO_DATABASE_URL: sqlite:///./_ci.db
           GOYO_SEED_SAMPLE: '0'
           GOYO_TEST_POSTGRES_URL: postgresql+psycopg2://postgres:postgres@localhost:5432/postgres
-        run: pytest test_connect_limits.py test_place_hours_api.py test_itinerary_plan_api.py test_travel_prefs.py test_retention.py test_preferences.py test_learning.py test_generated_itineraries.py test_place_signals.py test_schema_migrations.py test_schema_lock.py test_coin_races.py test_startup_cost.py test_app_security.py test_auth_hardening.py test_connect_profile_fields.py test_image_variants.py test_admin_stats_trend.py test_admin_audit_filter.py test_app_home.py test_docs_gate.py test_feedback.py test_push.py itinerary/ knowledge/ -v
+        run: pytest test_connect_limits.py test_place_hours_api.py test_itinerary_plan_api.py test_travel_prefs.py test_retention.py test_preferences.py test_learning.py test_generated_itineraries.py test_place_signals.py test_schema_migrations.py test_schema_lock.py test_coin_races.py test_startup_cost.py test_app_security.py test_auth_hardening.py test_connect_profile_fields.py test_image_variants.py test_admin_stats_trend.py test_admin_audit_filter.py test_app_home.py test_docs_gate.py test_feedback.py test_push.py test_places_etag.py itinerary/ knowledge/ -v
 
       - name: Docker build
         run: docker build -t goyo-backend .

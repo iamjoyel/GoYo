@@ -173,7 +173,8 @@ def _stamp(days=0):
 
 
 def test_a_phone_unseen_for_two_months_is_forgotten(db):
-    """last_seen_at moves on every launch, and an uninstalled app never says
+    """last_seen_at moves whenever the app registers (at most once a day
+    since app 1.0.0+41), and an uninstalled app never says
     goodbye -- so a phone silent for three months is gone, and one used last
     week is still someone's phone. Both were registered long ago, so the
     sweep has to be reading last_seen_at, not created_at."""

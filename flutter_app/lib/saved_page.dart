@@ -13,6 +13,7 @@ import 'services/api_cache.dart';
 import 'services/app_sync.dart';
 import 'services/proximity_alert_service.dart';
 import 'services/guest_store.dart';
+import 'services/saved_spots_store.dart';
 import 'services/local_itinerary_store.dart';
 import 'services/plurals.dart';
 import 'itinerary_wizard.dart';
@@ -209,17 +210,34 @@ class _SavedPageState extends State<SavedPage> {
   /// Anchors the clear-all confirmation to the button that raises it.
   final GlobalKey _clearAllKey = GlobalKey();
 
+  /// The saved spots on screen: [SavedSpotsStore.ids] looked up in
+  /// [_placesById], approved only. Worked out again on every store change.
   List<PlaceModel> _savedPlaces = [];
-  // Every approved place by id, not just the saved ones. The itinerary's
+
+  /// A mirror of [SavedSpotsStore.ids] for the spot sheet, which is handed
+  /// this set by reference and fills or empties it at the tap. A copy made
+  /// at open went stale the moment the store moved on.
+  final Set<int> _savedIds = {};
+
+  // Every place in the signed-in list by id, not just the saved ones: the
+  // approved places plus this traveller's own pending spots. The itinerary's
   // legs carry no image, description or categories (the v2 planner does not
   // send them), so a spot card has to look the place up -- and the full list
   // is already fetched below and was being thrown away. Same pattern as
   // itinerary_map_page.dart's _placesById.
   final Map<int, PlaceModel> _placesById = {};
 
+  /// True once [_placesById] holds a real list: an answer, or the copy
+  /// ApiCache kept from one.
+  bool _placesKnown = false;
+
   /// Standing travel preferences, or empty until they load. See
   /// [_seedFromTravelPreferences].
   TravelPrefs _travelPrefs = const TravelPrefs();
+
+  /// The places request is out and nothing is on screen yet. Never set again
+  /// once something is: a store change used to put the full-page spinner
+  /// over the grid on every bookmark anywhere in the app.
   bool _isLoading = true;
   // The user's star ratings, shown/edited by the shared spot sheet.
   final Map<int, double> _userRatings = {};
@@ -332,9 +350,11 @@ class _SavedPageState extends State<SavedPage> {
     }
   }
 
-  /// Looks across every approved place, not just the saved ones -- an
-  /// itinerary spot the traveller never bookmarked still needs its photo and
-  /// description when they tap it.
+  /// Looks across the whole list, not just the saved spots -- an itinerary
+  /// spot the traveller never bookmarked still needs its photo and
+  /// description when they tap it. The list also holds their own pending
+  /// spots, but the lookups come from plan legs, which the planner fills
+  /// with approved places only.
   PlaceModel? _findPlace(int? placeId) {
     if (placeId == null) return null;
     return _placesById[placeId];
@@ -367,7 +387,7 @@ class _SavedPageState extends State<SavedPage> {
       PlaceSheetDeps.standalone(
         context: context,
         userEmail: _userEmail ?? '',
-        savedPlaceIds: _savedPlaces.map((p) => p.id).toSet(),
+        savedPlaceIds: _savedIds,
         userRatings: _userRatings,
         onChanged: () {
           if (day != null &&
@@ -521,7 +541,7 @@ class _SavedPageState extends State<SavedPage> {
       // dropped, while its own discovery/scoring still fills the rest of
       // the trip exactly as before. _savedPlaces already covers both a
       // signed-in account's server-side list and a guest's device-local one
-      // (see _fetchSavedPlaces), so no separate guest/account branch is
+      // (both come through SavedSpotsStore), so no separate guest/account branch is
       // needed here the way the old payload's saved_place_ids/email pair
       // needed one.
       final savedIds = _savedPlaces.map((p) => p.id).toList();
@@ -1267,10 +1287,11 @@ class _SavedPageState extends State<SavedPage> {
     } else {
       try {
         // Opened all the time — serve from the persisted cache so the sheet
-        // appears instantly; mutations below invalidate it.
+        // appears instantly; mutations below invalidate it. Encoded as Home
+        // encodes it: a raw `@` was a second entry beside Home's `%40`.
         final cached = await ApiCache.instance.get(
           Uri.parse(
-              '${ApiConfig.baseUrl}/api/app/users/$_userEmail/itineraries'),
+              '${ApiConfig.baseUrl}/api/app/users/${Uri.encodeComponent(_userEmail!)}/itineraries'),
           ttl: const Duration(minutes: 5),
           persist: true,
         );
@@ -1472,16 +1493,17 @@ class _SavedPageState extends State<SavedPage> {
   @override
   void initState() {
     super.initState();
-    _fetchSavedPlaces();
+    // Live updates: the grid and the itinerary picker follow the moment a
+    // spot is saved or unsaved anywhere in the app -- from the store, which
+    // already holds the change, not from a fresh /saved-places of our own.
+    SavedSpotsStore.instance.addListener(_onSavedSpotsChanged);
+    _loadSaved();
     _fetchCategories();
     // Per-spot "visited" marks survive restarts (device-local).
     ItineraryGlobalState.instance.loadCompletedSpots().then((_) {
       if (mounted) setState(() {});
     });
     _seedFromTravelPreferences();
-    // Live updates: refresh the grid + itinerary picker the moment a spot
-    // is saved or unsaved anywhere else in the app.
-    SavedSpotsSync.instance.addListener(_onSavedSpotsSync);
   }
 
   /// Start both builders from what the traveller already told us.
@@ -1514,8 +1536,66 @@ class _SavedPageState extends State<SavedPage> {
     });
   }
 
-  void _onSavedSpotsSync() {
-    if (mounted) _fetchSavedPlaces();
+  /// A bookmark anywhere, a load landing, or a refusal rolled back. Never the
+  /// spinner: each bookmark used to refetch everything and put it over the
+  /// grid until the answer came.
+  void _onSavedSpotsChanged() {
+    if (mounted) setState(_showSaved);
+  }
+
+  /// The store's IDs are a real answer for whoever is signed in here: right
+  /// after sign-in it still holds the guest's until its first load.
+  bool get _idsKnown {
+    final store = SavedSpotsStore.instance;
+    return store.status == SavedSpotsStatus.loaded &&
+        store.isGuest == (_userEmail ?? '').isEmpty;
+  }
+
+  /// Works out [_savedPlaces] and the sheet's mirror from the store's IDs and
+  /// the list. Call inside setState.
+  void _showSaved() {
+    final ids = SavedSpotsStore.instance.ids;
+    _savedIds
+      ..clear()
+      ..addAll(ids);
+    // The signed-in list carries the traveller's own pending spots; the saved
+    // list and the trips built from it stay approved-only, as they were when
+    // this read the guest list.
+    _savedPlaces = _placesById.values
+        .where((p) => ids.contains(p.id) && !p.isPending)
+        .toList();
+    // Spots start unselected — the user picks the ones they want. Drop
+    // selections for places that are no longer saved, but only on a real
+    // answer: the selections live on in ItineraryGlobalState, and an IDs set
+    // not yet loaded would have dropped every one of them. A spot goes only
+    // once the server has it unsaved too: dropped on the tap, a refused
+    // unsave (or Clear all) brought the spot back unticked.
+    if (!_idsKnown) return;
+    final confirmed = SavedSpotsStore.instance.confirmedIds;
+    bool gone(int id) => !ids.contains(id) && !confirmed.contains(id);
+    _selectedItineraryPlaceIds.removeWhere(gone);
+    _mustSeePlaceIds.removeWhere(gone);
+  }
+
+  /// The places body [_placesById] was last filled from.
+  String? _placesBody;
+
+  /// Puts a places body in [_placesById]. Call inside setState.
+  ///
+  /// The same body twice is skipped: an open paints the copy on disk, then
+  /// get() hands back that same list from memory or a 304, and each decode
+  /// of the whole list ran on the UI thread.
+  void _applyPlaces(String body) {
+    if (body == _placesBody) return;
+    _placesBody = body;
+    final List<dynamic> placesData = jsonDecode(body);
+    _placesById
+      ..clear()
+      ..addEntries(placesData
+          .map((e) => PlaceModel.fromJson(e))
+          .map((p) => MapEntry(p.id, p)));
+    _placesKnown = true;
+    _showSaved();
   }
 
   Future<void> _fetchCategories() async {
@@ -1540,73 +1620,64 @@ class _SavedPageState extends State<SavedPage> {
 
   @override
   void dispose() {
-    SavedSpotsSync.instance.removeListener(_onSavedSpotsSync);
+    SavedSpotsStore.instance.removeListener(_onSavedSpotsChanged);
     _savedSearchController.dispose();
     super.dispose();
   }
 
-  Future<void> _fetchSavedPlaces() async {
-    setState(() => _isLoading = true);
+  /// Saved IDs from [SavedSpotsStore], the list from ApiCache, ratings once.
+  ///
+  /// This fetched /saved-places itself (email unencoded) on every open and
+  /// on every bookmark anywhere, and on a non-200, or no list, fell through
+  /// to "No saved spots yet": a failed request shown as a fact about the
+  /// traveller. The store paints its copy on disk at once and shares one
+  /// request with Explore and Profile; the list paints from its own copy
+  /// before the network is asked. [force] is the failure state's "Try
+  /// again".
+  Future<void> _loadSaved({bool force = false}) async {
     try {
       final prefs = await SharedPreferences.getInstance();
       final email = prefs.getString('user_email');
-      _userEmail = email;
+      if (!mounted) return;
+      setState(() {
+        _userEmail = email;
+        _showSaved();
+      });
+      // Try again always asks; an open takes an answer under half a minute
+      // old, as Profile, which opened this page, usually has one.
+      final storeLoad = SavedSpotsStore.instance
+          .load(maxAge: force ? Duration.zero : SavedSpotsStore.fresh);
+      if (email != null && !force) _fetchRatings(email);
 
       // Fetch all places — cached (shared with Explore/wizard) so revisits
-      // of the itinerary tab don't re-download the whole list.
+      // of the itinerary tab don't re-download the whole list. It used to
+      // leave the email off, so signed in it was a second copy of the list.
+      if (!_placesKnown) {
+        // The copy on disk first: an expired one sent get to the network
+        // before it answered, and offline that was a spinner for 30 s over
+        // a list the phone already had.
+        final cached = await ApiCache.instance
+            .peek(ApiConfig.placesUri(email).toString());
+        if (cached != null && mounted && !_placesKnown) {
+          setState(() {
+            _applyPlaces(cached);
+            _isLoading = false;
+          });
+        }
+      }
       final placesBody = await ApiCache.instance.get(
-        Uri.parse('${ApiConfig.baseUrl}/api/app/places'),
+        ApiConfig.placesUri(email),
         ttl: const Duration(minutes: 2),
         persist: true,
+        force: force,
+        onRefresh: (fresh) {
+          if (mounted) setState(() => _applyPlaces(fresh));
+        },
       );
-
-      // Saved ids: from the account, or from the device for guests.
-      Set<int> savedIds;
-      if (email == null) {
-        savedIds = await GuestStore.savedPlaceIds();
-      } else {
-        final savedRes = await http.get(Uri.parse('${ApiConfig.baseUrl}/api/app/users/$email/saved-places'));
-        if (savedRes.statusCode != 200) {
-          if (mounted) setState(() => _isLoading = false);
-          return;
-        }
-        savedIds = (jsonDecode(savedRes.body) as List).cast<int>().toSet();
+      if (placesBody != null && mounted) {
+        setState(() => _applyPlaces(placesBody));
       }
-
-      // The user's star ratings power the shared spot sheet.
-      if (email != null) {
-        try {
-          final ratingsRes = await http.get(Uri.parse(
-              '${ApiConfig.baseUrl}/api/app/users/$email/ratings'));
-          if (ratingsRes.statusCode == 200) {
-            _userRatings
-              ..clear()
-              ..addEntries([
-                for (final r in jsonDecode(ratingsRes.body) as List)
-                  MapEntry(
-                      r['place_id'] as int, (r['rating'] as num).toDouble()),
-              ]);
-          }
-        } catch (_) {}
-      }
-
-      if (placesBody != null) {
-        final List<dynamic> placesData = jsonDecode(placesBody);
-
-        final allPlaces = placesData.map((e) => PlaceModel.fromJson(e)).toList();
-
-        if (!mounted) return;
-        setState(() {
-          _savedPlaces = allPlaces.where((p) => savedIds.contains(p.id)).toList();
-          _placesById
-            ..clear()
-            ..addEntries(allPlaces.map((p) => MapEntry(p.id, p)));
-          // Spots start unselected — the user picks the ones they want.
-          // Drop selections for places that are no longer saved.
-          _selectedItineraryPlaceIds.removeWhere((id) => !savedIds.contains(id));
-          _mustSeePlaceIds.removeWhere((id) => !savedIds.contains(id));
-        });
-      }
+      await storeLoad;
     } catch (e) {
       debugPrint('Error fetching saved places: $e');
     } finally {
@@ -1616,78 +1687,84 @@ class _SavedPageState extends State<SavedPage> {
       // Back inside that window called setState on a defunct State -- a red
       // screen in debug, and in release a null check on a null value inside
       // State.setState, which is a crash.
-      if (mounted) setState(() => _isLoading = false);
+      if (mounted && _isLoading) setState(() => _isLoading = false);
     }
   }
 
+  /// The traveller's star ratings, for the shared spot sheet. Once per open:
+  /// this went out again on every bookmark anywhere in the app.
+  Future<void> _fetchRatings(String email) async {
+    try {
+      final res = await http.get(Uri.parse('${ApiConfig.baseUrl}/api/app/users/'
+          '${Uri.encodeComponent(email)}/ratings'));
+      if (res.statusCode != 200 || !mounted) return;
+      _userRatings
+        ..clear()
+        ..addEntries([
+          for (final r in jsonDecode(res.body) as List)
+            MapEntry(r['place_id'] as int, (r['rating'] as num).toDouble()),
+        ]);
+    } catch (_) {}
+  }
+
+  /// Through the store, a guest's too: the grid empties at once and comes
+  /// back if the server refuses.
   Future<void> _clearAllSaved() async {
-    final prefs = await SharedPreferences.getInstance();
-    final email = prefs.getString('user_email');
-    if (email == null) {
-      await GuestStore.clearSavedPlaces();
-      if (!mounted) return;
-      setState(() {
-        _savedPlaces.clear();
-      });
-      SavedSpotsSync.instance.bump(); // sync explore bookmarks + profile count
-      return;
-    }
-
-    try {
-      final res = await http.delete(Uri.parse('${ApiConfig.baseUrl}/api/app/users/$email/saved-places/clear'));
-      if (!mounted) return;
-      if (res.statusCode == 200) {
-        setState(() {
-          _savedPlaces.clear();
-        });
-        SavedSpotsSync.instance.bump(); // sync explore bookmarks + profile count
-      } else {
-        // Anything but 200 used to fall out of the `if` and leave the spots on
-        // screen with no explanation -- the same shape as the Navigate button
-        // that did nothing: the app knew it had failed and kept it to itself.
-        _snack("Couldn't clear your saved spots. Try again.");
-      }
-    } catch (e) {
-      debugPrint('Error clearing saved places: $e');
-      if (mounted) _snack("Couldn't clear your saved spots. Try again.");
-    }
+    final outcome = await SavedSpotsStore.instance.clearAll();
+    if (outcome.ok) return;
+    // Anything but 200 used to fall out of the `if` and leave the spots on
+    // screen with no explanation -- the same shape as the Navigate button
+    // that did nothing: the app knew it had failed and kept it to itself.
+    _snack("Couldn't clear your saved spots. Try again.");
   }
 
+  /// Through the store, a guest's too: gone from the grid at once, back with
+  /// a snack if the server refuses.
   Future<void> _unsavePlace(int placeId) async {
-    final prefs = await SharedPreferences.getInstance();
-    final email = prefs.getString('user_email');
-    if (email == null) {
-      await GuestStore.removeSavedPlace(placeId);
-      if (!mounted) return;
-      setState(() {
-        _savedPlaces.removeWhere((p) => p.id == placeId);
-      });
-      SavedSpotsSync.instance.bump(); // sync explore bookmarks + profile count
-      return;
-    }
-    try {
-      final res = await http.delete(Uri.parse('${ApiConfig.baseUrl}/api/app/users/$email/saved-places/$placeId'));
-      if (!mounted) return;
-      if (res.statusCode == 200) {
-        setState(() {
-          _savedPlaces.removeWhere((p) => p.id == placeId);
-        });
-        SavedSpotsSync.instance.bump(); // sync explore bookmarks + profile count
-      } else {
-        _snack("Couldn't remove that spot. Try again.");
-      }
-    } catch (e) {
-      debugPrint('Error unsaving place: $e');
-      if (mounted) _snack("Couldn't remove that spot. Try again.");
-    }
+    final outcome = await SavedSpotsStore.instance.unsave(placeId);
+    if (!outcome.ok) _snack("Couldn't remove that spot. Try again.");
   }
+
+  /// Never "No saved spots yet" on a failure: that is a claim about the
+  /// traveller, and the server was never heard from. Laid out like the
+  /// empty state, so the two read as the same place saying different things.
+  Widget _savedFailed() => Center(
+        child: SoftEmptyState(
+          icon: Icons.cloud_off_rounded,
+          title: "Couldn't load your saved spots",
+          message: 'Check your connection and try again.\n'
+              'Nothing has been lost.',
+          action: SoftButton.primary(
+            label: 'Try again',
+            icon: Icons.refresh_rounded,
+            onPressed: () {
+              setState(() => _isLoading = true);
+              _loadSaved(force: true);
+            },
+          ),
+        ),
+      );
 
   Widget _buildSavedGrid() {
-    if (_isLoading) {
-      return Center(
-          child: CircularProgressIndicator(color: GoYo.accent));
-    }
     if (_savedPlaces.isEmpty) {
+      final store = SavedSpotsStore.instance;
+      // Empty is an answer: the store's IDs for this traveller, and either
+      // none of them or the list that shows none of them is still a place.
+      final empty = _idsKnown && (store.ids.isEmpty || _placesKnown);
+      if (!empty) {
+        if (_isLoading) {
+          return Center(
+              child: CircularProgressIndicator(color: GoYo.accent));
+        }
+        // Done asking, and IDs to show with no list to show them from, or
+        // no IDs at all and nothing on disk to stand in for them.
+        if (_idsKnown || store.status == SavedSpotsStatus.failed) {
+          return _savedFailed();
+        }
+        // The store's own request is still out.
+        return Center(
+            child: CircularProgressIndicator(color: GoYo.accent));
+      }
       return Center(
         child: SoftEmptyState(
           icon: Icons.bookmark_border_rounded,

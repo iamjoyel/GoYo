@@ -240,7 +240,8 @@ days.
 
 GZip (>1 KB) · WAL on SQLite / pooled Postgres · per-user indexes ·
 `/api/app/places` served from a 30 s cache with **ETag + 304** and
-`?limit=&offset=`, invalidated by `_invalidate_places_cache()` from every place
+`?limit=&offset=` (the signed-in `?email=` list too: a weak ETag of exactly what
+it returns, `Cache-Control: private, no-cache`, 304 carries the ETag), invalidated by `_invalidate_places_cache()` from every place
 mutation · `/uploads/*` `immutable, max-age=1y` (UUID filenames) · categories
 `max-age=300` · OSRM legs memoised in `_ROUTE_CACHE` (2000-entry FIFO) ·
 `WEB_CONCURRENCY=N` workers.
@@ -281,18 +282,31 @@ Pages (root of `lib/`), largest first:
 | `api_config.dart` | — | Backend base URL + `mediaUrl()`; `mediaPath()` canonicalises a stored media URL (own-host absolute → `/uploads/<key>`) so the thumb variant applies |
 | `coming_soon_page.dart`, `placeholder_page.dart` | — | Stubs |
 
-`lib/services/` (43 files) — the ones worth knowing:
+`lib/services/` (45 files) — the ones worth knowing:
 `secure_http.dart` (**the** HTTP client: SSL pinning, sanitizers, token
 attach) · `api_cache.dart` (TTL + stale-while-revalidate; `peek(key)` paints the
 last copy with no network, `cacheKey` names an entry independently of its URL —
-Home's feed is `home:<email>`) · `avatar_cache.dart` (seeds the shared
+Home's feed is `home:<email>`, the bell `notifs:<email>`; ETag/`If-None-Match`
+with 304 refreshing the stamp; concurrent gets of a key share one request,
+`force` and `invalidate` cut it loose; `clearMemory()` for sign-out; a TTL-zero
+answer that has not changed is not rewritten to disk within 10 min) ·
+`saved_spots_store.dart` (`SavedSpotsStore`: **the one owner of saved spot IDs**
+— Explore, the place sheet, Saved, Profile's count and the route map all read
+it; disk copy `saved_spots_v1` scoped to the email; one deduped load; optimistic
+save/unsave/clearAll replayed over the last confirmed set, rolled back with a
+`LoadOutcome` on refusal; guests via `GuestStore`; only it and the guest
+migration request `/saved-places`) · `account_caches.dart` (sign-out and
+account deletion: `clearBeforeWipe()` / `clearAfterWipe()` around
+`prefs.clear()` — ApiCache, offline queue, avatar, saved store) · `avatar_cache.dart` (seeds the shared
 `ImageCache` under `NetworkImage(thumbUrl)` from a dedicated disk cache, so the
 hash-locked nav bar, Profile hero and Explore puck all paint the avatar from
 disk; thumb → full fallback for GIFs) · `profile_cache.dart` (Profile's level /
-XP / saved count on disk, email-scoped, never the vault; one parallel refresh) ·
+XP / saved count on disk, email-scoped, never the vault; refresh = `/user` +
+`/progress` in parallel — the count itself comes from `SavedSpotsStore`) ·
 `tile_cache.dart` (map tiles; PNG validation + evicts failed loads so a tile
 retries after a network change) · `offline_visit_queue.dart` (store-and-forward
-spot completion, local 150 m geofence) · `offline_router.dart` (A* over a
+spot completion, local 150 m geofence; emptied on sign-out, and a sync in flight
+across it touches nothing) · `offline_router.dart` (A* over a
 downloaded road graph) · `offline_store.dart` · `connect_crypto.dart` (chat
 keys + biometric gate, **1-hour** unlock window) · `connect_service.dart` ·
 `server_time.dart` (the single place server timestamps are parsed) ·
@@ -304,7 +318,9 @@ report queue) · `auth_service.dart` · `auth_config.dart` · `passkey_store.dar
 `proximity_alert_service.dart` (buzz within 100 m of a spot scheduled for
 *today*) · `app_sync.dart` (cross-tab change signals — the tabs live in an
 `IndexedStack`, so each page's `initState` runs once and would otherwise go
-stale) · `app_routing.dart` (one-shot notification-tap intents;
+stale; `ProgressSync.refresh(email, maxAge)` is the one deduped `/progress`
+fetch Explore and Profile share; saved spots have no signal — the store
+notifies) · `app_routing.dart` (one-shot notification-tap intents;
 `openFromNotification` is the one notification → destination mapping for both
 the bell and a push tap, returning a `NotificationTarget` tab, and `openTab`
 carries a push tap's tab to the shell) · `push_service.dart` (`PushService`:
@@ -314,7 +330,8 @@ routed through `AppRouting`; inert when Firebase cannot initialise; re-registers
 at most once per 24 h unless token/session/account changed, via
 `push_registration_memo.dart`) ·
 `guest_store.dart` (device-local saved spots + history for signed-out users,
-migrated to the account on login) · `local_itinerary_store.dart` (the manual
+migrated to the account on login; a save the server refused stays and is
+retried on every launch) · `local_itinerary_store.dart` (the manual
 **Save** — full plan JSON on disk, opens with no connection; distinct from the
 rolling 10-entry History) · `settings_service.dart` (login events: sign-ins always,
 app opens at most every 12 h via `recordAppOpen`).

@@ -61,6 +61,13 @@ class PushService {
   /// for it, or `getToken()` could hand back the token that is being killed.
   Future<void>? _deleting;
 
+  /// The client [_register] and [_unregister] post through, swappable for
+  /// tests as `AuthService.client` is. In production it is the one pinned
+  /// client every other call goes through. `late` so it is built on first
+  /// use, not with [instance]: tests swap it before it is ever read.
+  @visibleForTesting
+  late http.Client client = http.pinnedClient;
+
   /// Starts Firebase and routes a push the traveller tapped. Safe to call more
   /// than once and never throws.
   ///
@@ -186,21 +193,73 @@ class PushService {
     }
   }
 
+  /// The registration in flight, with the token and the session
+  /// (Authorization header) it is for, so [_register] can join it. Cleared
+  /// by identity when it lands, and by [signOut].
+  ({String token, String auth, Future<void> done})? _registering;
+
   /// Tells the server where to send this account's pushes.
   ///
   /// Failures are silent: nothing on screen is waiting for it, and only a 200
   /// is remembered, so the next launch registers again. Without a session
   /// there is nobody to register for, so no request is made.
+  ///
+  /// A call for the token and session already being registered joins that
+  /// post rather than sending its own. Every sign-in used to post twice,
+  /// ~35 ms apart: sign-out deletes the FCM token, so the next sign-in's
+  /// getToken() mints a new one and FCM announces it through onTokenRefresh
+  /// as well. The listener _signIn had just wired posted it, and _signIn,
+  /// finding the memo not yet written (that post had not come back), posted
+  /// the same token again. The server shrugged it off; it was still a wasted
+  /// round trip on every sign-in. Another token or session posts on its own.
   Future<void> _register(String? token) async {
     if (token == null || token.isEmpty) return;
     final epoch = _epoch;
     try {
       final auth = await AuthService.authHeaders();
-      if (auth.isEmpty) return;
+      // Signed out while the session was read: a 200 would be discarded
+      // anyway, and a post started now would still be in flight after
+      // signOut() cleared _registering, for the sign-in behind it to join.
+      if (auth.isEmpty || epoch != _epoch) return;
+      final session = auth['Authorization'] ?? '';
+      final running = _registering;
+      if (running != null &&
+          running.token == token &&
+          running.auth == session) {
+        return running.done;
+      }
+      final done = _post(token, auth, epoch);
+      _registering = (token: token, auth: session, done: done);
+      // A block body that returns nothing: whenComplete waits on a Future its
+      // callback returns, and one handing back the stored `done` would wait
+      // on itself (the ProfileCache trap).
+      unawaited(done.whenComplete(() {
+        if (identical(_registering?.done, done)) _registering = null;
+      }));
+      await done;
+    } catch (_) {}
+  }
+
+  /// The post [_register] calls share. Never throws, so a joiner and the
+  /// unawaited whenComplete above have no error to leak.
+  Future<void> _post(String token, Map<String, String> auth, int epoch) async {
+    try {
       // Read with the session, before the post, so the memo names the
       // account this registration was actually made for.
       final email = await _email();
-      final res = await http.post(
+      // Registered under this session less than a day ago: FCM can raise
+      // onTokenRefresh with the token just posted after that post's 200, too
+      // late to join it. A rotated token hashes differently and still posts.
+      // Checked here, inside the shared post, rather than in _register: an
+      // await there would come between its epoch check and _registering.
+      if (await PushRegistrationMemo.isFresh(
+        token: token,
+        auth: auth['Authorization'] ?? '',
+        email: email,
+      )) {
+        return;
+      }
+      final res = await client.post(
         Uri.parse('${ApiConfig.baseUrl}/api/app/push/register'),
         headers: {'Content-Type': 'application/json', ...auth},
         body: jsonEncode({
@@ -208,8 +267,7 @@ class PushService {
           'platform':
               defaultTargetPlatform == TargetPlatform.iOS ? 'ios' : 'android',
         }),
-        timeout: const Duration(seconds: 20),
-      );
+      ).timeout(const Duration(seconds: 20));
       // Signed out while the post was out: a 200 now belongs to an account
       // that has gone. Kept, it would leave a stale _registered for the next
       // sign-out to unregister instead of the real row, and write the memo
@@ -225,6 +283,11 @@ class PushService {
       }
     } catch (_) {}
   }
+
+  /// [_register], for tests: it is otherwise reached only through Firebase
+  /// (_signIn after init(), or the onTokenRefresh listener).
+  @visibleForTesting
+  Future<void> registerForTest(String token) => _register(token);
 
   /// The signed-in account, '' when there is none. Part of the memo, so
   /// another account on this phone registers at once.
@@ -249,13 +312,13 @@ class PushService {
   /// well, so the next send gets UNREGISTERED back and the server prunes it
   /// then.
   Future<void> _unregister(({String token, Map<String, String> auth}) reg) =>
-      http
+      client
           .post(
             Uri.parse('${ApiConfig.baseUrl}/api/app/push/unregister'),
             headers: {'Content-Type': 'application/json', ...reg.auth},
             body: jsonEncode({'token': reg.token}),
-            timeout: const Duration(seconds: 10),
           )
+          .timeout(const Duration(seconds: 10))
           .then((_) {}, onError: (Object _) {});
 
   /// Stops this phone receiving the account's pushes. Fire-and-forget, and
@@ -275,6 +338,11 @@ class PushService {
   void signOut() {
     _epoch++;
     _signedIn = null;
+    // A sign-in right behind this posts for itself. Joining the old post
+    // would record nothing -- its 200 lands after this epoch -- and the same
+    // token and session can come back: a passkey sign-in after an offline
+    // sign-out reuses the session token the logout never revoked.
+    _registering = null;
     _tokenRefresh?.cancel();
     _tokenRefresh = null;
     final registered = _registered;

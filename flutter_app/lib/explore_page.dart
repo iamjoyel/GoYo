@@ -16,7 +16,7 @@ import 'widgets/soft.dart';
 import 'models/place_model.dart';
 import 'services/api_cache.dart';
 import 'services/app_sync.dart';
-import 'services/guest_store.dart';
+import 'services/saved_spots_store.dart';
 import 'services/offline_visit_queue.dart';
 import 'services/json_body.dart';
 import 'services/location_access.dart';
@@ -196,6 +196,12 @@ class _ExplorePageState extends State<ExplorePage>
   double? _myAccuracyM;
   bool _locating = false;
   String _profileImageUrl = '';
+  /// A mirror of [SavedSpotsStore.ids], re-synced on every notify. Mutable
+  /// on purpose: the card's bookmark and the place sheet (handed this set by
+  /// reference) fill or empty it at the tap, before the store has answered.
+  /// A refusal rolls the store back and its notify rolls this back with it.
+  /// This page's setState redraws the cards; an open place sheet is a modal
+  /// route it does not rebuild, and redraws from its own store listener.
   final Set<int> _savedPlaceIds = {};
   // This user's own submitted ratings (place_id -> stars).
   final Map<int, double> _userRatings = {};
@@ -351,8 +357,12 @@ class _ExplorePageState extends State<ExplorePage>
     _slideController.forward();
 
     WidgetsBinding.instance.addObserver(this);
-    // Live updates: react instantly when another page changes saved spots.
-    SavedSpotsSync.instance.addListener(_onSavedSpotsSync);
+    // Saved spots: the store's notify is the live signal, from this page or
+    // any other. Seeded from what it already holds, so a second open paints
+    // its bookmarks at once: a load that answers the same IDs announces
+    // nothing, and the mirror would stay empty until the next change.
+    _savedPlaceIds.addAll(SavedSpotsStore.instance.ids);
+    SavedSpotsStore.instance.addListener(_onSavedSpotsChanged);
     // Deep links from the home page (highlight/destination taps, chips).
     ExploreFocus.instance.addListener(_consumeExploreFocus);
     _fetchCategories();
@@ -373,8 +383,16 @@ class _ExplorePageState extends State<ExplorePage>
     _refresh.active = widget.active;
   }
 
-  void _onSavedSpotsSync() {
-    if (mounted) _fetchSavedPlaces();
+  /// Re-syncs the mirror from the store and redraws the pins and cards. This
+  /// used to refetch the whole list on every bookmark anywhere, Explore's own
+  /// taps included.
+  void _onSavedSpotsChanged() {
+    if (!mounted) return;
+    setState(() {
+      _savedPlaceIds
+        ..clear()
+        ..addAll(SavedSpotsStore.instance.ids);
+    });
   }
 
   /// Fulfil a pending home-page request: jump to a spot (map + sheet) or
@@ -440,7 +458,7 @@ class _ExplorePageState extends State<ExplorePage>
   void dispose() {
     _refresh.dispose();
     ExploreFocus.instance.removeListener(_consumeExploreFocus);
-    SavedSpotsSync.instance.removeListener(_onSavedSpotsSync);
+    SavedSpotsStore.instance.removeListener(_onSavedSpotsChanged);
     WidgetsBinding.instance.removeObserver(this);
     _slideController.dispose();
     _searchController.dispose();
@@ -464,41 +482,14 @@ class _ExplorePageState extends State<ExplorePage>
         _currentUserEmail = email;
         _profileImageUrl = avatar;
       });
-      _fetchSavedPlaces();
+      // Shared with Saved, Profile and the route map, and deduped: one
+      // request however many of them open together. A guest's IDs come
+      // from the device list, inside the store.
+      SavedSpotsStore.instance.load(maxAge: SavedSpotsStore.fresh);
       _fetchUserRatings();
       _fetchProgress();
     } catch (e) {
       debugPrint("Error loading user data: $e");
-    }
-  }
-
-  Future<void> _fetchSavedPlaces() async {
-    try {
-      if (_currentUserEmail.isEmpty) {
-        // Guest: saved spots live on this device only.
-        final ids = await GuestStore.savedPlaceIds();
-        if (!mounted) return;
-        setState(() {
-          _savedPlaceIds
-            ..clear()
-            ..addAll(ids);
-        });
-        return;
-      }
-      final response = await http.get(
-        Uri.parse(
-          '${ApiConfig.baseUrl}/api/app/users/$_currentUserEmail/saved-places',
-        ),
-      );
-      if (response.statusCode == 200 && mounted) {
-        final List<dynamic> data = json.decode(response.body);
-        setState(() {
-          _savedPlaceIds.clear();
-          _savedPlaceIds.addAll(data.cast<int>());
-        });
-      }
-    } catch (e) {
-      debugPrint("Error fetching saved places: $e");
     }
   }
 
@@ -534,14 +525,17 @@ class _ExplorePageState extends State<ExplorePage>
   Future<void> _fetchPlaces({bool force = false}) async {
     try {
       // Sending the email brings back the user's own pending submissions,
-      // which show on their map (amber pins) while awaiting review.
-      final emailParam = _currentUserEmail.isNotEmpty
-          ? '?email=${Uri.encodeComponent(_currentUserEmail)}'
-          : '';
+      // which show on their map (amber pins) while awaiting review. The
+      // first fetch runs before _loadUserData has set the email, so it is
+      // read here: it went out without one, painting the guest copy (no
+      // pending pins) from a second cache entry of the same list.
+      final email = _currentUserEmail.isNotEmpty
+          ? _currentUserEmail
+          : (await SharedPreferences.getInstance()).getString('user_email');
       // Stale-while-revalidate: the map paints from cache immediately;
       // a background refresh (past half-TTL) updates the pins in place.
       final body = await ApiCache.instance.get(
-        Uri.parse('${ApiConfig.baseUrl}/api/app/places$emailParam'),
+        ApiConfig.placesUri(email),
         ttl: const Duration(minutes: 2),
         persist: true,
         force: force,
@@ -636,8 +630,9 @@ class _ExplorePageState extends State<ExplorePage>
   void didChangeAppLifecycleState(AppLifecycleState state) {
     if (state == AppLifecycleState.resumed) {
       // Places are the poller's: it refreshes on coming back to the front, so
-      // fetching them here too would fetch them twice per resume.
-      _fetchSavedPlaces();
+      // fetching them here too would fetch them twice per resume. The saved
+      // IDs skip a resume within half a minute of their last answer.
+      SavedSpotsStore.instance.load(maxAge: SavedSpotsStore.fresh);
     }
   }
 
@@ -994,7 +989,9 @@ class _ExplorePageState extends State<ExplorePage>
                           onTap: () async {
                             final picked = await showTimePicker(
                                 context: ctx, initialTime: TimeOfDay.now());
-                            if (picked != null) {
+                            // Swiped away while the clock was up: setSheet
+                            // would land on a disposed builder.
+                            if (picked != null && ctx.mounted) {
                               setSheet(() => openTime = fmtTime(picked));
                             }
                           },
@@ -1029,7 +1026,7 @@ class _ExplorePageState extends State<ExplorePage>
                           onTap: () async {
                             final picked = await showTimePicker(
                                 context: ctx, initialTime: TimeOfDay.now());
-                            if (picked != null) {
+                            if (picked != null && ctx.mounted) {
                               setSheet(() => closeTime = fmtTime(picked));
                             }
                           },
@@ -1079,7 +1076,9 @@ class _ExplorePageState extends State<ExplorePage>
                               source: ImageSource.gallery,
                               maxWidth: 1400,
                               imageQuality: 85);
-                          if (picked == null) return;
+                          // The sheet can be swiped away during the pick or
+                          // the upload; setSheet on it then throws.
+                          if (picked == null || !ctx.mounted) return;
                           setSheet(() => uploading = true);
                           try {
                             final req = http.MultipartRequest(
@@ -1097,7 +1096,7 @@ class _ExplorePageState extends State<ExplorePage>
                               imageUrl = json.decode(res.body)['url'];
                             }
                           } catch (_) {}
-                          setSheet(() => uploading = false);
+                          if (ctx.mounted) setSheet(() => uploading = false);
                         },
                   child: Container(
                     height: 90,
@@ -1297,7 +1296,7 @@ class _ExplorePageState extends State<ExplorePage>
         ),
       );
       if (response.statusCode == 200) {
-        setState(() => _userRatings[placeId] = rating);
+        if (mounted) setState(() => _userRatings[placeId] = rating);
         _fetchPlaces(force: true);
         return PlaceModel.fromJson(json.decode(response.body));
       }
@@ -1311,24 +1310,19 @@ class _ExplorePageState extends State<ExplorePage>
 
   Future<void> _fetchProgress() async {
     if (_currentUserEmail.isEmpty) return;
-    try {
-      final response = await http.get(
-        Uri.parse('${ApiConfig.baseUrl}/api/app/users/$_currentUserEmail/progress'),
-      );
-      if (response.statusCode == 200 && mounted) {
-        final data = json.decode(response.body);
-        setState(() {
-          _userLevel = data['level'] ?? 0;
-          _completedPlaceIds
-            ..clear()
-            ..addAll((data['completed_place_ids'] as List? ?? []).cast<int>());
-        });
-        // Share the fresh progression app-wide (profile bar, etc.).
-        ProgressSync.instance.apply(data);
-      }
-    } catch (e) {
-      debugPrint("Error fetching progress: $e");
-    }
+    // Through ProgressSync, which Profile's refresh shares. This sent its own
+    // GET on every open, the email pasted into the path unencoded, a second
+    // before or after Profile asked the same thing. Its answer -- or a newer
+    // one already applied by a claim or by Profile -- is read back from there.
+    await ProgressSync.instance.refresh(_currentUserEmail);
+    final progress = ProgressSync.instance;
+    if (!mounted || !progress.hasData) return;
+    setState(() {
+      _userLevel = progress.level;
+      _completedPlaceIds
+        ..clear()
+        ..addAll(progress.completedPlaceIds);
+    });
   }
 
   /// Sends raw coordinates to the server, which alone decides whether the
@@ -1408,7 +1402,7 @@ class _ExplorePageState extends State<ExplorePage>
           place: place, email: _currentUserEmail, pos: pos);
       final status = offline['status'];
       if (status == 'queued_offline') {
-        setState(() => _completedPlaceIds.add(place.id));
+        if (mounted) setState(() => _completedPlaceIds.add(place.id));
         return offline; // sheet shows the offline confirmation
       }
       if (status == 'too_far' && mounted) {
@@ -1463,30 +1457,21 @@ class _ExplorePageState extends State<ExplorePage>
     return false;
   }
 
+  /// The caller has already filled or emptied the bookmark. The store shows
+  /// the change on every page and takes it back if the server refuses; its
+  /// notify then un-does the card's bookmark through _onSavedSpotsChanged,
+  /// and the open place sheet's because the sheet listens to the store too.
+  /// This sent its own POST or DELETE and ignored a non-200 or a throw, so a
+  /// refused save stayed filled. A guest's change goes to the device list,
+  /// inside the store.
   Future<void> _toggleSavePlace(int placeId, bool shouldUnsave) async {
-    if (_currentUserEmail.isEmpty) {
-      // Guest: keep the saved list on the device.
-      if (shouldUnsave) {
-        await GuestStore.removeSavedPlace(placeId);
-      } else {
-        await GuestStore.addSavedPlace(placeId);
-      }
-      _fetchSavedPlaces();
-      SavedSpotsSync.instance.bump(); // update Saved/Itinerary pages instantly
-      return;
-    }
-    try {
-      final url =
-          '${ApiConfig.baseUrl}/api/app/users/$_currentUserEmail/saved-places/$placeId';
-      final response = shouldUnsave
-          ? await http.delete(Uri.parse(url))
-          : await http.post(Uri.parse(url));
-      if (response.statusCode == 200) {
-        _fetchSavedPlaces();
-        SavedSpotsSync.instance.bump(); // update Saved/Itinerary pages instantly
-      }
-    } catch (e) {
-      debugPrint("Error toggling save place: $e");
+    final outcome = shouldUnsave
+        ? await SavedSpotsStore.instance.unsave(placeId)
+        : await SavedSpotsStore.instance.save(placeId);
+    if (!outcome.ok) {
+      _showSnack(shouldUnsave
+          ? "Couldn't remove that spot. Try again."
+          : "Couldn't save that spot. Try again.");
     }
   }
 

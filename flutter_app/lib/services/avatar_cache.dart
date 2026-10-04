@@ -68,6 +68,39 @@ class AvatarCache {
   static Future<Uint8List> _download(String url) async =>
       (await _disk.downloadFile(url)).file.readAsBytes();
 
+  /// Empties [_disk]. A seam because the real store opens sqflite.
+  @visibleForTesting
+  Future<void> Function() emptyDisk = _emptyDisk;
+
+  static Future<void> _emptyDisk() => _disk.emptyCache();
+
+  /// Every key [warm] has seeded, so [clear] can take them out again.
+  final Set<NetworkImage> _warmed = {};
+
+  /// The disk wipe [clear] started, which a load waits out first: sign-out
+  /// does not wait for it, and a quick sign-in's download landing mid-wipe
+  /// was deleted under the read that followed. Null when none is running,
+  /// so a load with nothing to wait for does not take an extra async hop.
+  Future<void>? _clearing;
+
+  /// For sign-out and account deletion: the signed-out account's picture off
+  /// the disk and out of the image cache. The store is the avatar's alone,
+  /// so emptying it costs the next account one download; kept, it left the
+  /// last person's photo on a phone that had just been handed over, ready
+  /// to paint for anyone whose stored path named it. Best effort.
+  Future<void> clear() async {
+    for (final key in _warmed) {
+      PaintingBinding.instance.imageCache.evict(key);
+    }
+    _warmed.clear();
+    final wipe = emptyDisk().catchError((Object e) {
+      if (kDebugMode) debugPrint('AvatarCache: clear failed: $e');
+    });
+    _clearing = wipe;
+    await wipe;
+    if (identical(_clearing, wipe)) _clearing = null;
+  }
+
   /// Seeds the shared ImageCache for the stored avatar path. Safe to call
   /// often: if the key is already there — loaded, loading, or put there by a
   /// widget that built first — it is left alone.
@@ -82,6 +115,7 @@ class AvatarCache {
     final full = ApiConfig.mediaUrl(path);
     if (thumb == null || full == null) return;
     final key = NetworkImage(thumb);
+    _warmed.add(key);
 
     ImageStreamCompleter? seeded;
     PaintingBinding.instance.imageCache.putIfAbsent(
@@ -108,6 +142,8 @@ class AvatarCache {
   }
 
   Future<ui.Codec> _codec(NetworkImage key, String thumb, String full) async {
+    final clearing = _clearing;
+    if (clearing != null) await clearing;
     // A provider avatar has no variants, so thumb == full: one URL, not two.
     final urls = {thumb, full};
     // Both disk copies before any network: last month's full image paints

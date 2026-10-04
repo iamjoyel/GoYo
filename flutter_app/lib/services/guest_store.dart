@@ -5,6 +5,7 @@ import 'secure_http.dart' as http;  // pinned client (SSL pinning + sanitizers)
 import 'package:shared_preferences/shared_preferences.dart';
 
 import '../api_config.dart';
+import 'saved_spots_store.dart';
 
 /// Device-local storage for guests (no account). Saved spots and itinerary
 /// history live in SharedPreferences: they survive app restarts but are
@@ -15,13 +16,27 @@ import '../api_config.dart';
 /// mark them as device-local (server ids are positive).
 ///
 /// On login, [migrateToAccount] pushes everything to the user's account and
-/// clears the local copies, so nothing saved as a guest is lost.
+/// clears the local copies the server took; whatever it could not upload is
+/// retried on each launch while signed in, so nothing saved as a guest is
+/// lost.
 class GuestStore {
   GuestStore._();
 
   static const _savedKey = 'guest_saved_place_ids';
   static const _historyKey = 'guest_itinerary_history';
   static const maxHistory = 10;
+
+  /// Swappable for tests; in production the one pinned client, so the
+  /// Bearer token and API telemetry still apply. A static field is built on
+  /// first read, so a test that swaps it first never builds the real one.
+  @visibleForTesting
+  static http.Client client = http.pinnedClient;
+
+  /// The sign-in spinner waits on the migration, one request at a time: at
+  /// 30 s each, a dead network held it for minutes. A spot that times out
+  /// stays on the device for the retry, so a long wait buys nothing. Same
+  /// deadline as SavedSpotsStore.
+  static const _timeout = Duration(seconds: 10);
 
   // ── Saved spots ──────────────────────────────────────────────────────
 
@@ -33,25 +48,29 @@ class GuestStore {
         .toSet();
   }
 
-  static Future<void> _writeSaved(Set<int> ids) async {
+  /// Reads the list, changes it and writes it back with no await between the
+  /// read and the write: setStringList updates prefs' copy in memory at
+  /// once, so no other change can land in between. A read and a write each
+  /// behind their own await let the sign-in migration and a signed-in unsave
+  /// interleave, and one wrote back the spot the other had just removed.
+  static Future<void> _updateSaved(void Function(Set<int> ids) change) async {
     final prefs = await SharedPreferences.getInstance();
+    final ids = (prefs.getStringList(_savedKey) ?? [])
+        .map(int.tryParse)
+        .whereType<int>()
+        .toSet();
+    change(ids);
     await prefs.setStringList(
         _savedKey, ids.map((e) => e.toString()).toList());
   }
 
-  static Future<void> addSavedPlace(int id) async {
-    final ids = await savedPlaceIds();
-    ids.add(id);
-    await _writeSaved(ids);
-  }
+  static Future<void> addSavedPlace(int id) =>
+      _updateSaved((ids) => ids.add(id));
 
-  static Future<void> removeSavedPlace(int id) async {
-    final ids = await savedPlaceIds();
-    ids.remove(id);
-    await _writeSaved(ids);
-  }
+  static Future<void> removeSavedPlace(int id) =>
+      _updateSaved((ids) => ids.remove(id));
 
-  static Future<void> clearSavedPlaces() => _writeSaved({});
+  static Future<void> clearSavedPlaces() => _updateSaved((ids) => ids.clear());
 
   // ── Itinerary history ────────────────────────────────────────────────
 
@@ -123,37 +142,81 @@ class GuestStore {
 
   // ── Login migration ──────────────────────────────────────────────────
 
-  /// Pushes guest data to the freshly logged-in account, then clears the
-  /// local copies. Saved spots always transfer (the endpoint is idempotent);
-  /// history transfers oldest-first until the server's 10-slot cap is hit —
-  /// anything that doesn't fit stays on the device.
+  /// Pushes guest data to the signed-in account; only what the server took
+  /// leaves the device. Saved spots go up one by one (the endpoint is
+  /// idempotent); history transfers oldest-first until the server's 10-slot
+  /// cap is hit — anything that doesn't fit stays on the device.
+  ///
+  /// The device's saved spots used to be cleared after the loop whatever the
+  /// replies said, so a spot whose POST failed (offline at sign-in, a 401
+  /// race, a 500) was gone for good. Now it stays, and MainScreen's
+  /// `_checkAuth` runs this again on every launch and sign-in until the
+  /// server takes it. Waiting for the next sign-in instead retried nothing:
+  /// a signed-in traveller never sees the guest lists, and sign-out's
+  /// `prefs.clear()` wipes them first. With nothing left over it sends
+  /// nothing.
+  ///
+  /// A throw is the network (offline, or the deadline), not the one spot, so
+  /// it ends the run: on a dead network every further request held the
+  /// sign-in spinner another 10 s. A refusal is about one spot (a 500 on its
+  /// row), so the next still goes.
   static Future<void> migrateToAccount(String email) async {
-    final ids = await savedPlaceIds();
-    for (final id in ids) {
+    final account = Uri.encodeComponent(email);
+    final key = email.trim().toLowerCase();
+    final prefs = await SharedPreferences.getInstance();
+    // Signed out, or into someone else, mid-migration: the session in prefs
+    // is no longer this account's, so nothing more goes out under it.
+    bool stillSignedIn() =>
+        (prefs.getString('user_email') ?? '').trim().toLowerCase() == key;
+
+    final accepted = <int>{};
+    var networkFailed = false;
+    for (final id in await savedPlaceIds()) {
+      if (!stillSignedIn()) break;
       try {
-        await http.post(Uri.parse(
-            '${ApiConfig.baseUrl}/api/app/users/$email/saved-places/$id'));
+        final res = await client
+            .post(Uri.parse('${ApiConfig.baseUrl}/api/app/users/'
+                '$account/saved-places/$id'))
+            .timeout(_timeout);
+        if (res.statusCode == 200) accepted.add(id);
       } catch (e) {
         debugPrint('Guest spot migration failed for $id: $e');
+        networkFailed = true;
+        break;
       }
     }
-    await clearSavedPlaces();
+    if (accepted.isNotEmpty) {
+      // Read again, not the list from before the loop: a sign-out meanwhile
+      // wiped prefs, and must not get the guest's spots written back; and a
+      // signed-in unsave meanwhile removed its spot, which must stay gone.
+      await _updateSaved((ids) => ids.removeAll(accepted));
+    }
+    if (!stillSignedIn()) return;
+    // The account's set just changed, so the store asks again. Forced: a
+    // load already out was sent before the uploads and cannot show them.
+    // Nothing taken, nothing changed — the usual sign-in, with no guest
+    // spots, waits on no extra GET.
+    if (accepted.isNotEmpty) await SavedSpotsStore.instance.load(force: true);
+    if (networkFailed) return;
 
-    final records = await history();
-    final remaining = List<Map<String, dynamic>>.from(records);
-    for (final rec in records.reversed) {
+    // History POSTs are not idempotent: a record the server committed just
+    // after the deadline stays here, and the retry sends it again as a
+    // duplicate. Rare, and accepted as such.
+    final taken = <Object?>{};
+    for (final rec in (await history()).reversed) {
+      if (!stillSignedIn()) break;
       try {
-        final res = await http.post(
-          Uri.parse('${ApiConfig.baseUrl}/api/app/users/$email/itineraries'),
+        final res = await client.post(
+          Uri.parse('${ApiConfig.baseUrl}/api/app/users/$account/itineraries'),
           headers: {'Content-Type': 'application/json'},
           body: jsonEncode({
             'name': rec['name'] ?? 'My itinerary',
             'payload': rec['payload'] ?? {},
             'plan': rec['plan'] ?? {},
           }),
-        );
+        ).timeout(_timeout);
         if (res.statusCode == 200) {
-          remaining.removeWhere((r) => r['id'] == rec['id']);
+          taken.add(rec['id']);
         } else {
           break; // account history full — keep the rest on the device
         }
@@ -162,6 +225,9 @@ class GuestStore {
         break;
       }
     }
-    await _writeHistory(remaining);
+    if (taken.isEmpty) return;
+    // As for the spots: read again, so a sign-out's wipe stays wiped.
+    await _writeHistory(
+        (await history())..removeWhere((r) => taken.contains(r['id'])));
   }
 }

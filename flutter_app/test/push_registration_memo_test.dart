@@ -170,17 +170,16 @@ void main() {
               'not be retried for a day.');
     });
 
-    // A source guard rather than a behavioural test: _register is private,
-    // posts through secure_http's top-level http.post (no client seam), and
-    // is reached only through Firebase (_signIn after init(), or the
-    // onTokenRefresh listener).
+    // A source guard rather than a behavioural test: what a late 200 would
+    // corrupt is _registered, which only signOut() reads. The client seam
+    // push_register_once_test.dart uses came later.
     test('_register keeps nothing from a 200 that lands after a sign-out',
         () {
       final s = slice('Future<void> _register(String? token) async {',
           '? _registered;');
       final captured = s.indexOf('final epoch = _epoch;');
       final firstAwait = s.indexOf('await ');
-      final post = s.indexOf('http.post(');
+      final post = s.indexOf('client.post(');
       expect(captured, isNonNegative,
           reason: 'Without it a 200 arriving after signOut() sets '
               '_registered and writes the memo into the wiped prefs.');

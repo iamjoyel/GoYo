@@ -42,6 +42,13 @@ class HomePage extends StatefulWidget {
   const HomePage({super.key, this.onExploreTap, this.onOpenItinerary,
       this.onOpenConnect, this.onOpenProfile, this.active = true});
 
+  /// What the bell's stamp, swipe and Clear all are sent through. Swappable
+  /// for tests; in production the one pinned client, so the Bearer token and
+  /// API telemetry still apply. A static field is built on first read, so a
+  /// test that swaps it first never builds the real one.
+  @visibleForTesting
+  static http.Client bellClient = http.pinnedClient;
+
   @override
   State<HomePage> createState() => _HomePageState();
 }
@@ -83,6 +90,25 @@ class _HomePageState extends State<HomePage> {
   String? _userEmail;
   List<Map<String, dynamic>> _notifications = [];
   Map<String, dynamic>? _appUpdate;
+
+  /// Numbers each notifications request as it is sent. A reply that lands
+  /// after a newer one, or after a change made here (viewing, a swipe, Clear
+  /// all), is the server's answer from before it: applied, it put a cleared
+  /// badge or a swiped row back until the next poll.
+  int _bellSeq = 0;
+
+  /// Replies numbered at or below this were sent before a change made here;
+  /// see [_bellChanged].
+  int _bellFloor = 0;
+
+  /// The number of the reply on screen.
+  int _bellShown = 0;
+
+  /// Changes made here whose request is still out. The floor alone let
+  /// through a poll sent after the change but answered before the server
+  /// had it, which put the badge back; while any is out, no reply lands.
+  int _bellPending = 0;
+
   /// The badge counts what has NOT been looked at yet.
   ///
   /// The list itself keeps showing items for an hour after viewing, so
@@ -109,7 +135,7 @@ class _HomePageState extends State<HomePage> {
       },
     );
     fetchData();
-    _fetchNotifications();
+    _fetchNotifications(peek: true);
   }
 
   @override
@@ -128,65 +154,165 @@ class _HomePageState extends State<HomePage> {
     widget.onExploreTap?.call();
   }
 
-  Future<void> _fetchNotifications() async {
+  /// The bell's two lists, side by side and each on its own: one after the
+  /// other, a failed or slow notifications request held back or skipped the
+  /// app-update check. Both are kept on disk, because uncached a cold start
+  /// offline showed an empty bell over notifications the phone had seen.
+  /// [force] for the sheet and pull-to-refresh, which must show the latest.
+  /// [peek] for Home's first fetch: the copies on disk paint before the
+  /// network answers, as the feed's does in [fetchData]. Without it an
+  /// unseen list the phone held showed no badge until then.
+  Future<void> _fetchNotifications(
+      {bool force = false, bool peek = false}) async {
     try {
       final prefs = await SharedPreferences.getInstance();
       _userEmail = prefs.getString('user_email');
-
-      final notifs = <Map<String, dynamic>>[];
-      if (_userEmail != null && _userEmail!.isNotEmpty) {
-        final res = await http.get(Uri.parse(
-            '${ApiConfig.baseUrl}/api/connect/notifications/${Uri.encodeComponent(_userEmail!)}?unseen_only=true'));
-        if (res.statusCode == 200) {
-          notifs.addAll((json.decode(res.body)['notifications'] as List)
-              .map((e) => Map<String, dynamic>.from(e)));
-        }
+      final email = _userEmail ?? '';
+      if (email.isEmpty && _notifications.isNotEmpty && mounted) {
+        setState(() => _notifications = []);
       }
 
-      // App update notice — shown once per device.
-      Map<String, dynamic>? update;
-      final upRes = await http
-          .get(Uri.parse('${ApiConfig.baseUrl}/api/app/app-updates'));
-      if (upRes.statusCode == 200) {
-        final updates = (json.decode(upRes.body)['updates'] as List);
-        if (updates.isNotEmpty) {
-          final u = Map<String, dynamic>.from(updates.first);
-          final dismissed = prefs.getString('dismissed_update_id');
-          if (dismissed != u['id']) update = u;
-        }
-      }
-
-      if (mounted) {
-        setState(() {
-          _notifications = notifs;
-          _appUpdate = update;
-        });
-      }
+      await Future.wait([
+        if (email.isNotEmpty)
+          _bellList(
+            _notificationsUri(email),
+            'notifications',
+            // Zero, so every poll asks the server. Under a TTL a poll inside
+            // it answered from the cache, and the half-TTL refresh behind it
+            // was never painted. The cache keeps the offline copy and one
+            // request shared between callers.
+            ttl: Duration.zero,
+            cacheKey: 'notifs:$email',
+            force: force,
+            peek: peek,
+            ordered: true,
+            apply: (list) => _notifications =
+                list.map((e) => Map<String, dynamic>.from(e)).toList(),
+          ),
+        _bellList(
+          Uri.parse('${ApiConfig.baseUrl}/api/app/app-updates'),
+          'updates',
+          // Changes with a release, not a conversation.
+          ttl: const Duration(minutes: 10),
+          cacheKey: 'app-updates',
+          force: force,
+          peek: peek,
+          // App update notice — shown once per device.
+          apply: (list) {
+            final u =
+                list.isEmpty ? null : Map<String, dynamic>.from(list.first);
+            final dismissed = prefs.getString('dismissed_update_id');
+            _appUpdate = u != null && dismissed != u['id'] ? u : null;
+          },
+        ),
+      ]);
     } catch (e) {
       debugPrint('Error fetching notifications: $e');
     }
   }
 
-  /// Viewing consumes: message notifications are deleted server-side, the
-  /// app-update notice is remembered as dismissed on this device.
-  Future<void> _markNotificationsViewed() async {
+  /// The bell's list for [email]. One place, so the fetch and the sheet's
+  /// failure check cannot name two different requests.
+  Uri _notificationsUri(String email) =>
+      Uri.parse('${ApiConfig.baseUrl}/api/connect/notifications/'
+          '${Uri.encodeComponent(email)}?unseen_only=true');
+
+  /// Hands [field] of a cached GET to [apply], inside setState, the moment it
+  /// lands: waiting for both lists held a ready app update behind a slow
+  /// notifications request. Nothing cached and no network applies nothing:
+  /// what is on screen stays, and with nothing on screen the sheet says it
+  /// could not check rather than "You're all caught up!" (see
+  /// [_showNotificationsSheet]). Never throws, so one list failing cannot
+  /// cost the bell the other.
+  ///
+  /// [ordered] numbers the request (see [_bellSeq]): its reply is applied
+  /// only if no change made here is still on its way, and it was sent after
+  /// the last one and after the reply on screen.
+  Future<void> _bellList(Uri uri, String field,
+      {required Duration ttl,
+      required String cacheKey,
+      required bool force,
+      required bool peek,
+      bool ordered = false,
+      required void Function(List list) apply}) async {
+    final seq = ordered ? ++_bellSeq : 0;
+    bool current() =>
+        mounted &&
+        (!ordered ||
+            (_bellPending == 0 && seq > _bellFloor && seq > _bellShown));
+    void paint(String body) {
+      final list = json.decode(body)[field] as List;
+      setState(() => apply(list));
+    }
+
+    if (peek) {
+      try {
+        final last = await ApiCache.instance.peek(cacheKey);
+        // Not recorded as shown: the reply to this same request follows.
+        if (last != null && current()) paint(last);
+      } catch (e) {
+        // An unreadable copy must not stop the fetch below.
+        debugPrint('Unreadable cached $field: $e');
+      }
+    }
     try {
-      final prefs = await SharedPreferences.getInstance();
-      if (_appUpdate != null) {
-        await prefs.setString('dismissed_update_id', _appUpdate!['id']);
-      }
-      if (_userEmail != null && _userEmail!.isNotEmpty) {
-        await http.post(Uri.parse(
-            '${ApiConfig.baseUrl}/api/connect/notifications/${Uri.encodeComponent(_userEmail!)}/seen'));
-      }
-    } catch (_) {}
+      final body = await ApiCache.instance.get(uri,
+          ttl: ttl, persist: true, force: force, cacheKey: cacheKey);
+      if (body == null || !current()) return;
+      paint(body);
+      if (ordered) _bellShown = seq;
+    } catch (e) {
+      debugPrint('Error fetching $field: $e');
+    }
+  }
+
+  /// Called when the list is changed here (viewing, a swipe, Clear all) and
+  /// again when that change's request returns, with [_bellPending] counting
+  /// the time between. Every notifications reply sent before then may be the
+  /// server's answer from before the change, so none of them may land; and
+  /// the cached copy goes too, or the offline fallback would serve the list
+  /// from before it.
+  void _bellChanged() {
+    _bellFloor = _bellSeq;
+    unawaited(ApiCache.instance.invalidate('notifs:').catchError((Object _) {}));
+  }
+
+  /// Viewing marks: the server stamps the notifications seen and keeps them
+  /// for an hour (pinned team notices until cleared); the app-update notice is
+  /// remembered as dismissed on this device.
+  Future<void> _markNotificationsViewed() async {
+    final update = _appUpdate;
+    // Marked here first, not after the stamp: that request has a 30 s
+    // timeout, and the badge waited on it. Safe only because no reply lands
+    // while the stamp is out, nor one sent before it is back ([_bellChanged]).
     if (mounted) {
       setState(() {
-        // Not cleared: viewing no longer deletes anything. The list is
-        // refetched on the next open, where the server decides what is still
-        // within its hour and what is pinned.
+        // Not cleared: viewing no longer deletes anything. The next fetch has
+        // the server's word on what is still within its hour and what is
+        // pinned.
+        for (final n in _notifications) {
+          n['seen'] = true;
+        }
         _appUpdate = null;
       });
+    }
+    _bellChanged();
+    _bellPending++;
+    try {
+      final prefs = await SharedPreferences.getInstance();
+      if (update != null) {
+        await prefs.setString('dismissed_update_id', update['id']);
+      }
+      if (_userEmail != null && _userEmail!.isNotEmpty) {
+        await HomePage.bellClient
+            .post(Uri.parse(
+                '${ApiConfig.baseUrl}/api/connect/notifications/${Uri.encodeComponent(_userEmail!)}/seen'))
+            .timeout(http.kRequestTimeout);
+      }
+    } catch (_) {
+    } finally {
+      _bellPending--;
+      _bellChanged();
     }
   }
 
@@ -233,7 +359,9 @@ class _HomePageState extends State<HomePage> {
     });
   }
 
-  Future<void> fetchData() async {
+  /// [force] for pull-to-refresh: inside the feed's 2-min TTL an unforced
+  /// get answers from the cache, so pulling fetched nothing.
+  Future<void> fetchData({bool force = false}) async {
     // Beside the feed, not after it: the trip card needs nothing from the
     // feed, and waiting for it held the card behind a location fix and a
     // round trip. It catches its own errors.
@@ -289,6 +417,7 @@ class _HomePageState extends State<HomePage> {
         Uri.parse('${ApiConfig.baseUrl}/api/app/home$query'),
         ttl: const Duration(minutes: 2),
         persist: true,
+        force: force,
         onRefresh: _applyHome,
         cacheKey: 'home:$email',
       );
@@ -326,7 +455,8 @@ class _HomePageState extends State<HomePage> {
       } else {
         try {
           // Same cached entry the history sheet uses — one download serves
-          // both the upcoming-trip card and the sheet.
+          // both the upcoming-trip card and the sheet. Only while both encode
+          // the email: the sheet's raw `@` against this `%40` was two keys.
           final cached = await ApiCache.instance.get(
             Uri.parse(
                 '${ApiConfig.baseUrl}/api/app/users/${Uri.encodeComponent(email)}/itineraries'),
@@ -377,7 +507,7 @@ class _HomePageState extends State<HomePage> {
   /// Finds the photo for the upcoming trip card: the best-rated stop in the
   /// plan that has one. A v2 plan's stops carry only ids, so their photos
   /// come from the spot list — the same cached copy Explore reads, under the
-  /// same key, so this is usually free.
+  /// same key ([ApiConfig.placesUri]), so this is usually free.
   Future<void> _loadTripImage(Map<String, dynamic> rec) async {
     final plan = rec['plan'];
     final days = plan is Map && plan['days'] is List
@@ -386,11 +516,8 @@ class _HomePageState extends State<HomePage> {
     var image = topSpotImage(days, const {});
     try {
       final prefs = await SharedPreferences.getInstance();
-      final email = prefs.getString('user_email') ?? '';
-      final emailParam =
-          email.isNotEmpty ? '?email=${Uri.encodeComponent(email)}' : '';
       final body = await ApiCache.instance.get(
-        Uri.parse('${ApiConfig.baseUrl}/api/app/places$emailParam'),
+        ApiConfig.placesUri(prefs.getString('user_email')),
         ttl: const Duration(minutes: 2),
         persist: true,
       );
@@ -586,7 +713,13 @@ class _HomePageState extends State<HomePage> {
         top: false,
         child: RefreshIndicator(
           color: GoYo.accent,
-          onRefresh: fetchData,
+          // The spinner stays until both are back. The bell is here because a
+          // pull is how someone asks Home for everything new, and the bell was
+          // the one part it never asked.
+          onRefresh: () => Future.wait([
+            fetchData(force: true),
+            _fetchNotifications(force: true),
+          ]),
           child: SingleChildScrollView(
             physics: const AlwaysScrollableScrollPhysics(),
             padding: const EdgeInsets.only(bottom: 110),
@@ -884,41 +1017,72 @@ class _HomePageState extends State<HomePage> {
   /// message about a notification the person has just dismissed is noise about
   /// something they no longer care about. The next fetch reconciles.
   Future<void> _dismissNotification(Map<String, dynamic> n) async {
+    _bellChanged();
     final id = n['id'];
     if (id == null || _userEmail == null || _userEmail!.isEmpty) return;
+    // Counted only past the return above, which has nothing to release it.
+    _bellPending++;
     try {
-      await http.delete(Uri.parse(
-          '${ApiConfig.baseUrl}/api/connect/notifications/'
-          '${Uri.encodeComponent(_userEmail!)}/$id'));
-    } catch (_) {}
+      await HomePage.bellClient
+          .delete(Uri.parse('${ApiConfig.baseUrl}/api/connect/notifications/'
+              '${Uri.encodeComponent(_userEmail!)}/$id'))
+          .timeout(http.kRequestTimeout);
+    } catch (_) {
+    } finally {
+      _bellPending--;
+      _bellChanged();
+    }
   }
 
   /// Clear the list by hand. The only thing that removes a pinned team notice,
   /// and the reason those can safely outlive the one-hour grace period.
   Future<void> _clearAllNotifications() async {
-    final prefs = await SharedPreferences.getInstance();
-    if (_appUpdate != null) {
-      await prefs.setString('dismissed_update_id', _appUpdate!['id']);
-    }
-    if (_userEmail != null && _userEmail!.isNotEmpty) {
-      try {
-        await http.delete(Uri.parse(
-            '${ApiConfig.baseUrl}/api/connect/notifications/${Uri.encodeComponent(_userEmail!)}'));
-      } catch (_) {}
-    }
+    // Off the list first, as a swipe is, not after the request: it has a
+    // 30 s timeout, and [_bellChanged] keeps older replies from refilling it.
+    final update = _appUpdate;
     if (mounted) {
       setState(() {
         _notifications = [];
         _appUpdate = null;
       });
     }
+    _bellChanged();
+    _bellPending++;
+    try {
+      final prefs = await SharedPreferences.getInstance();
+      if (update != null) {
+        await prefs.setString('dismissed_update_id', update['id']);
+      }
+      if (_userEmail != null && _userEmail!.isNotEmpty) {
+        try {
+          await HomePage.bellClient
+              .delete(Uri.parse(
+                  '${ApiConfig.baseUrl}/api/connect/notifications/${Uri.encodeComponent(_userEmail!)}'))
+              .timeout(http.kRequestTimeout);
+        } catch (_) {}
+      }
+    } finally {
+      _bellPending--;
+      _bellChanged();
+    }
   }
 
   Future<void> _showNotificationsSheet() async {
-    await _fetchNotifications();
+    // Forced, so it does not join a poll's request already on its way: the
+    // list someone opens is asked for now. Offline it falls back to the last
+    // copy.
+    await _fetchNotifications(force: true);
     if (!mounted) return;
 
     final hasAny = _notifications.isNotEmpty || _appUpdate != null;
+    // Empty because the list could not be fetched and none was held, not
+    // because there is nothing: "You're all caught up!" would be a guess.
+    final email = _userEmail ?? '';
+    final unchecked = !hasAny &&
+        email.isNotEmpty &&
+        ApiCache.instance.failureFor(_notificationsUri(email),
+                cacheKey: 'notifs:$email') !=
+            null;
 
     await showModalBottomSheet(
       context: context,
@@ -960,14 +1124,29 @@ class _HomePageState extends State<HomePage> {
                   child: Center(
                     child: Column(
                       children: [
-                        const SoftIconTile(
-                          icon: Icons.notifications_off_rounded,
+                        SoftIconTile(
+                          icon: unchecked
+                              ? Icons.wifi_off_rounded
+                              : Icons.notifications_off_rounded,
                           tone: SoftTone.neutral,
                           size: 56,
                         ),
                         const SizedBox(height: GoYoSpace.md),
-                        Text("You're all caught up!",
+                        Text(
+                            unchecked
+                                ? "Couldn't check for notifications"
+                                : "You're all caught up!",
                             style: GoYoType.strongSmall.copyWith(color: GoYo.textMuted)),
+                        // What to do about it, in the empty state's own
+                        // quiet voice: an error notice would be louder than a
+                        // list that will fill itself on the next poll.
+                        if (unchecked) ...[
+                          const SizedBox(height: GoYoSpace.xs),
+                          Text(
+                              'Pull down on Home to try again, or check back later.',
+                              textAlign: TextAlign.center,
+                              style: GoYoType.caption),
+                        ],
                       ],
                     ),
                   ),
@@ -1063,7 +1242,12 @@ class _HomePageState extends State<HomePage> {
                             // row is already gone visually and re-adding it on
                             // a network blip would be worse than leaving it
                             // deleted — the next refresh reconciles either way.
-                            setSheetState(() => _notifications.remove(n));
+                            // By id: a poll may have replaced the list since
+                            // the sheet was built, and removing this row's own
+                            // map then missed, leaving a dismissed Dismissible
+                            // in the tree.
+                            setSheetState(() => _notifications
+                                .removeWhere((x) => x['id'] == n['id']));
                             setState(() {});
                             _dismissNotification(n);
                           },
@@ -1144,8 +1328,9 @@ class _HomePageState extends State<HomePage> {
       ),
     );
 
-    // Sheet closed → everything counts as viewed: messages/intros are
-    // deleted server-side, the update notice won't show again.
+    // Sheet closed → everything counts as viewed: the server stamps it seen
+    // and keeps it an hour (pinned notices until cleared), and the update
+    // notice won't show again.
     if (hasAny) await _markNotificationsViewed();
   }
 

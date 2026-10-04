@@ -100,7 +100,7 @@ void main() {
       GeolocatorPlatform.instance = geo;
       cache.resetForTest();
       // Nor does the network: the feed on screen stays the peeked one.
-      cache.fetcher = (uri) => Completer<http.Response>().future;
+      cache.fetcher = (uri, {headers}) => Completer<http.Response>().future;
       SharedPreferences.setMockInitialValues({
         'user_email': email,
         'api_cache:home:$email':
@@ -189,7 +189,7 @@ void main() {
     testWidgets('a different feed replaces the carousel', (tester) async {
       final feed = Completer<http.Response>();
       geo.services = Future.value(false); // no fix: the URL is built at once
-      cache.fetcher = (uri) => uri.path == '/api/app/home'
+      cache.fetcher = (uri, {headers}) => uri.path == '/api/app/home'
           ? feed.future
           : Completer<http.Response>().future;
 

@@ -43,6 +43,10 @@ class OfflineVisitQueue {
   final List<Map<String, dynamic>> _queue = [];
   bool _loaded = false;
   bool _syncing = false;
+
+  /// Bumped by [clearForSignOut]: a sync whose request was out across a
+  /// sign-out finds it changed, and touches neither the queue nor progress.
+  int _generation = 0;
   Timer? _fallbackTimer;
   StreamSubscription? _connectivitySub;
 
@@ -50,6 +54,16 @@ class OfflineVisitQueue {
   /// completed (ProgressSync unions them in).
   Set<int> get pendingPlaceIds =>
       _queue.map((e) => e['place_id'] as int).toSet();
+
+  /// For sign-out and account deletion. Their `prefs.clear()` takes the copy
+  /// on disk, but this one in memory outlived it: the signed-out account's
+  /// pending ticks showed on the next account's map, and its queued claims
+  /// were still sent, their progress applied over the next account's.
+  void clearForSignOut() {
+    _queue.clear();
+    _loaded = true;
+    _generation++;
+  }
 
   static double completionRadiusM(PlaceModel place) {
     final names = (place.categories ?? []).map((c) => c.name).toSet();
@@ -151,6 +165,7 @@ class OfflineVisitQueue {
       while (_queue.isNotEmpty) {
         final item = _queue.first;
         final placeId = item['place_id'];
+        final generation = _generation;
         try {
           final res = await http.post(
             Uri.parse('${ApiConfig.baseUrl}/api/app/places/$placeId/visit'),
@@ -163,6 +178,10 @@ class OfflineVisitQueue {
               'captured_at': item['captured_at'],
             }),
           );
+          // Signed out while it was out: the queue is the next account's
+          // now, and this answer, its totals above all, belongs to no one
+          // on screen.
+          if (generation != _generation) break;
           if (res.statusCode == 200) {
             _queue.removeAt(0);
             await _persist();

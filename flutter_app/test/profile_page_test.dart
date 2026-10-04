@@ -12,6 +12,7 @@ import 'package:flutter_app/profile_page.dart';
 import 'package:flutter_app/services/app_sync.dart';
 import 'package:flutter_app/services/avatar_cache.dart';
 import 'package:flutter_app/services/profile_cache.dart';
+import 'package:flutter_app/services/saved_spots_store.dart';
 import 'package:flutter_app/widgets/soft.dart';
 
 /// Profile cached nothing and made three sequential GETs on every open. Until
@@ -52,6 +53,7 @@ void main() {
   final realReadDisk = avatars.readDisk;
   final realDownload = avatars.download;
   late http.Client realClient;
+  late http.Client realProgressClient;
 
   /// Every request waits on this until the test releases it. Made inside the
   /// test body, not in setUp: a Completer completes in the zone it was made
@@ -64,7 +66,10 @@ void main() {
   /// URLs the avatar warm-up asked the disk for.
   late List<String> diskReads;
 
-  setUpAll(() => realClient = cache.client);
+  setUpAll(() {
+    realClient = cache.client;
+    realProgressClient = ProgressSync.instance.client;
+  });
 
   setUp(() {
     SharedPreferences.setMockInitialValues(
@@ -76,6 +81,15 @@ void main() {
       await gate.future;
       return answers[_endpoint(req.url.path)] ?? http.Response('error', 500);
     });
+    // /progress goes out through ProgressSync's client; forwarded, so it is
+    // held and answered like the other two.
+    ProgressSync.instance.client =
+        MockClient((req) => cache.client.get(req.url, headers: req.headers));
+    // The count is SavedSpotsStore's now, and /saved-places goes out through
+    // its client: forwarded the same way.
+    SavedSpotsStore.instance.resetForTest();
+    SavedSpotsStore.instance.client =
+        MockClient((req) => cache.client.get(req.url, headers: req.headers));
     // No CacheManager, sqflite or path_provider: nothing on disk, and the
     // network is down.
     avatars.readDisk = (url) async {
@@ -87,9 +101,11 @@ void main() {
 
   tearDown(() {
     cache.client = realClient;
+    ProgressSync.instance.client = realProgressClient;
     avatars.readDisk = realReadDisk;
     avatars.download = realDownload;
     ProgressSync.instance.clear();
+    SavedSpotsStore.instance.resetForTest();
   });
 
   Future<void> settle(WidgetTester tester) async {

@@ -12,7 +12,9 @@ import 'services/maps_launcher.dart';
 import 'api_config.dart';
 import 'app_theme.dart';
 import 'models/place_model.dart';
+import 'services/api_cache.dart';
 import 'services/app_sync.dart';
+import 'services/saved_spots_store.dart';
 import 'services/secure_http.dart' as http;
 import 'services/tile_cache.dart';
 import 'widgets/action_popover.dart';
@@ -109,6 +111,11 @@ class _ItineraryMapPageState extends State<ItineraryMapPage> {
     _selectedDay = _dayIndexes.isNotEmpty ? _dayIndexes.first : 0;
     // Live ticks: completions from the popup update the markers instantly.
     ProgressSync.instance.addListener(_onProgressChanged);
+    // The saved IDs are the store's: its copy at once, a bookmark made
+    // anywhere as it happens, and no /saved-places of this page's own.
+    _savedPlaceIds.addAll(SavedSpotsStore.instance.ids);
+    SavedSpotsStore.instance.addListener(_onSavedSpotsChanged);
+    SavedSpotsStore.instance.load(maxAge: SavedSpotsStore.fresh);
     _buildRoutes();
     _loadPlaceData();
   }
@@ -117,9 +124,22 @@ class _ItineraryMapPageState extends State<ItineraryMapPage> {
     if (mounted) setState(() {});
   }
 
+  /// Keeps [_savedPlaceIds] a mirror of the store. The spot sheet is handed
+  /// it by reference and fills or empties it at the tap; a refusal rolls the
+  /// store back, and this rolls the mirror back with it.
+  void _onSavedSpotsChanged() {
+    if (!mounted) return;
+    setState(() {
+      _savedPlaceIds
+        ..clear()
+        ..addAll(SavedSpotsStore.instance.ids);
+    });
+  }
+
   @override
   void dispose() {
     ProgressSync.instance.removeListener(_onProgressChanged);
+    SavedSpotsStore.instance.removeListener(_onSavedSpotsChanged);
     super.dispose();
   }
 
@@ -240,27 +260,20 @@ class _ItineraryMapPageState extends State<ItineraryMapPage> {
                   widget.completedPlaceIds.contains(s.placeId))) ||
           widget.completedDays.contains(s.dayIndex));
 
-  /// Loads the PlaceModels (plus saved/ratings state) that the shared spot
-  /// popup needs — the same data the Explore page keeps.
+  /// Loads the PlaceModels (plus ratings) that the shared spot popup needs —
+  /// the same data the Explore page keeps. The saved IDs come from the store.
   Future<void> _loadPlaceData() async {
     try {
       final email = widget.userEmail;
-      final emailParam =
-          email.isEmpty ? '' : '?email=${Uri.encodeComponent(email)}';
-      final res = await http
-          .get(Uri.parse('${ApiConfig.baseUrl}/api/app/places$emailParam'));
-      if (res.statusCode == 200) {
-        for (final j in jsonDecode(res.body) as List) {
-          final p = PlaceModel.fromJson(j as Map<String, dynamic>);
-          _placesById[p.id] = p;
-        }
-      }
+      // Explore's cached copy, under its key: this was a raw GET of the
+      // whole list on every open of the map, and no stop sheet offline.
+      final body = await ApiCache.instance.get(
+        ApiConfig.placesUri(email),
+        ttl: const Duration(minutes: 2),
+        persist: true,
+      );
+      if (body != null) _putPlaces(body);
       if (email.isNotEmpty) {
-        final saved = await http.get(Uri.parse(
-            '${ApiConfig.baseUrl}/api/app/users/${Uri.encodeComponent(email)}/saved-places'));
-        if (saved.statusCode == 200) {
-          _savedPlaceIds.addAll((jsonDecode(saved.body) as List).cast<int>());
-        }
         final ratings = await http.get(Uri.parse(
             '${ApiConfig.baseUrl}/api/app/users/${Uri.encodeComponent(email)}/ratings'));
         if (ratings.statusCode == 200) {
@@ -274,6 +287,14 @@ class _ItineraryMapPageState extends State<ItineraryMapPage> {
     } catch (_) {}
   }
 
+  /// Puts a places body in [_placesById].
+  void _putPlaces(String body) {
+    for (final j in jsonDecode(body) as List) {
+      final p = PlaceModel.fromJson(j as Map<String, dynamic>);
+      _placesById[p.id] = p;
+    }
+  }
+
   void _snack(String m) {
     if (!mounted) return;
     ScaffoldMessenger.of(context).showSnackBar(SnackBar(content: Text(m)));
@@ -281,8 +302,25 @@ class _ItineraryMapPageState extends State<ItineraryMapPage> {
 
   /// Tapping a stop opens THE spot popup — the exact sheet from the Explore
   /// page (image header, rating, save, photos, slide-to-complete, navigate).
-  void _openStopSheet(_RouteStop s) {
-    final place = s.placeId != null ? _placesById[s.placeId] : null;
+  Future<void> _openStopSheet(_RouteStop s) async {
+    final id = s.placeId;
+    var place = id != null ? _placesById[id] : null;
+    if (id != null && place == null) {
+      // The list is Explore's copy, up to 2 min old with nothing refreshing
+      // it here: a spot added since is missing from it, not unavailable.
+      // Asked again once, fresh, before saying so.
+      try {
+        final body = await ApiCache.instance.get(
+          ApiConfig.placesUri(widget.userEmail),
+          ttl: const Duration(minutes: 2),
+          persist: true,
+          force: true,
+        );
+        if (body != null) _putPlaces(body);
+      } catch (_) {}
+      if (!mounted) return;
+      place = _placesById[id];
+    }
     if (place == null) {
       _snack('Spot details are unavailable right now');
       return;

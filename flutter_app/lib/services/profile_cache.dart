@@ -5,6 +5,7 @@ import 'package:flutter/foundation.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 
 import '../api_config.dart';
+import 'app_sync.dart';
 import 'secure_http.dart' as http; // pinned client: Bearer token + telemetry
 
 /// The Profile numbers last seen for one account, read back from disk.
@@ -23,19 +24,19 @@ class ProfileSnapshot {
 }
 
 /// What one [ProfileCache.refresh] brought back. Each field is null when its
-/// request failed (non-200, timeout, throw) — the other two still count.
+/// request failed (non-200, timeout, throw) — the other still counts.
 class ProfileRefresh {
-  const ProfileRefresh({this.avatarPath, this.progress, this.savedCount});
+  const ProfileRefresh({this.avatarPath, this.progress});
 
   /// Canonical ([ApiConfig.mediaPath]) form, or null if absent or blank.
   final String? avatarPath;
 
   /// The FULL `/progress` payload, `completed_place_ids` and `vault`
-  /// included, for `ProgressSync.instance.apply`. Only six fields of it ever
-  /// reach disk.
+  /// included, for `ProgressSync.instance.apply` — which `ProgressSync.refresh`
+  /// has already run on it; a second apply sets the same numbers. Only six
+  /// fields of it ever reach disk. Also null for a reply that landed after
+  /// its account signed out.
   final Map<String, dynamic>? progress;
-
-  final int? savedCount;
 }
 
 /// Profile's level, XP bar and saved-spots count, kept on disk so the tab can
@@ -49,7 +50,11 @@ class ProfileRefresh {
 /// This is a cache to paint from, not a reason to skip requests: `/user` must
 /// still be called on every open, because the server reactivates a
 /// soft-deleted account there (and syncs dob/gender). [refresh] therefore
-/// always asks all three — just at once, on a 10 s deadline each.
+/// always asks `/user` and `/progress` — at once, on a 10 s deadline each.
+/// The saved count is not asked for here: SavedSpotsStore owns the saved IDs
+/// and Profile counts those, so `/saved-places` went out once per open
+/// rather than once from here and again from the store. The count is still
+/// kept on disk ([writeSavedCount]) as the first paint.
 ///
 /// One prefs key, scoped to the email that wrote it. There is no clear():
 /// sign-out already wipes every pref (`prefs.clear()` in main.dart's
@@ -89,7 +94,7 @@ class ProfileCache {
   late http.Client client = http.pinnedClient;
 
   /// One refresh per account at a time. Profile can open, rebuild and be
-  /// re-entered within a second; each would otherwise send its own three.
+  /// re-entered within a second; each would otherwise send its own pair.
   final Map<String, Future<ProfileRefresh>> _inFlight = {};
 
   static String _norm(String email) => email.trim().toLowerCase();
@@ -119,7 +124,7 @@ class ProfileCache {
   Future<void> writeSavedCount(String email, int count) =>
       _write(email, savedCount: count);
 
-  /// Asks the server for all three again, concurrently. A second call for
+  /// Asks the server for both again, concurrently. A second call for
   /// the same account while one is in flight gets that same Future.
   Future<ProfileRefresh> refresh(String email) {
     final key = _norm(email);
@@ -133,39 +138,29 @@ class ProfileCache {
     });
   }
 
-  /// Just the saved-spots count, for when a save/unsave changes it. Returns
-  /// null on any failure, leaving the stored count as it was.
-  Future<int?> refreshSavedCount(String email) async {
-    if (_norm(email).isEmpty) return null;
-    final saved =
-        await _getJson(_url('users/${_encoded(email)}/saved-places'));
-    if (saved is! List) return null;
-    await _writeBestEffort(email, savedCount: saved.length);
-    return saved.length;
-  }
-
   Future<ProfileRefresh> _refresh(String email) async {
     final results = await Future.wait([
       _getJson(_url('user/${_encoded(email)}')),
-      _getJson(_url('users/${_encoded(email)}/saved-places')),
-      _getJson(_url('users/${_encoded(email)}/progress')),
+      // Through ProgressSync, which Explore's open shares: each tab sent its
+      // own /progress, often a second apart. Duration.zero because opening
+      // or pulling Profile wants a fresh answer, but it still joins one
+      // already in flight. Already applied there; null if it failed or the
+      // account signed out meanwhile.
+      ProgressSync.instance.refresh(email, maxAge: Duration.zero),
     ]);
     final user = results[0];
-    final saved = results[1];
-    final progress = results[2];
+    final progress = results[1];
 
     final avatar = user is Map ? user['profile_image_url'] : null;
     final avatarPath = ApiConfig.mediaPath(avatar is String ? avatar : null);
-    final savedCount = saved is List ? saved.length : null;
     final payload =
         progress is Map ? Map<String, dynamic>.from(progress) : null;
 
     // A part that failed writes nothing: the last known value stays on disk.
-    if (payload != null || savedCount != null) {
-      await _writeBestEffort(email, progress: payload, savedCount: savedCount);
+    if (payload != null) {
+      await _writeBestEffort(email, progress: payload);
     }
-    return ProfileRefresh(
-        avatarPath: avatarPath, progress: payload, savedCount: savedCount);
+    return ProfileRefresh(avatarPath: avatarPath, progress: payload);
   }
 
   static Uri _url(String path) =>
@@ -209,9 +204,9 @@ class ProfileCache {
   /// loses the payload `ProgressSync.apply` needs (completed ids, vault) over
   /// a cache it could have done without.
   Future<void> _writeBestEffort(String email,
-      {Map<String, dynamic>? progress, int? savedCount}) async {
+      {Map<String, dynamic>? progress}) async {
     try {
-      await _write(email, progress: progress, savedCount: savedCount);
+      await _write(email, progress: progress);
     } catch (e) {
       if (kDebugMode) debugPrint('ProfileCache: write failed: $e');
     }
