@@ -223,6 +223,21 @@ String shortPlaceLabel(String name) {
   return head.isEmpty ? text : head;
 }
 
+/// Whether the area search read [typed] as some other spelling.
+///
+/// Area search forgives typos now ("edinbrugh" finds Edinburgh), and Quick
+/// Build takes the first answer with no picker -- so when the answer is not
+/// simply what was typed, the traveller is told which place the trip is for.
+/// What was typed appearing inside a longer official name ("City of
+/// Edinburgh, Alba / Scotland") is not a correction, and neither is
+/// punctuation or spacing.
+bool areaNameWasCorrected(String typed, String resolved) {
+  String words(String s) =>
+      s.toLowerCase().replaceAll(RegExp(r'[^a-z0-9]+'), ' ').trim();
+  final t = words(typed);
+  return t.isNotEmpty && !words(resolved).contains(t);
+}
+
 
 /// The wizard's area answer, recovered from a stored request payload.
 class RestoredArea {
