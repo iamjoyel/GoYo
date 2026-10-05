@@ -29,8 +29,10 @@ their Connect profile (`contributions`), and a later rejection would notify nobo
   - name, lat, lon, image, description (edited), paid, 24 hours, opens, closes
   - seed rating and seed count
   - categories (sorted names) and contributor
-- Contributor fix: `update_admin_place` excludes `created_by` unless the request actually
-  set it (`model_fields_set`).
+- Contributor fix: `update_admin_place` writes only the fields the request sent
+  (`exclude_unset=True`, and `category_ids` only when sent). This was first done for
+  `created_by` alone, then widened in review: it's recurring bug shape 6, rebuilding from
+  defaults. The hours/seed validator always sets its four fields, so they behave as before.
 
 Rejected: auditing in a SQLAlchemy `before_flush` listener. It has no actor, and it would also
 fire for app-side writes (submissions, rating recalcs) that aren't admin actions.

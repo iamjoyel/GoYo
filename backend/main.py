@@ -3352,9 +3352,10 @@ def _audit_changes(row_id, before: dict, after: dict, fields) -> str:
     for key, label, render in fields:
         old, new = before.get(key), after.get(key)
         old, new = (None if old == "" else old), (None if new == "" else new)
-        # Equal as text counts too: a legacy NULL flag against the form's
-        # False both read "no", and that is not an edit.
-        if old == new or (render is not None and render(old) == render(new)):
+        # A legacy NULL flag against the form's False is the same "no".
+        if isinstance(old, bool) or isinstance(new, bool):
+            old, new = bool(old), bool(new)
+        if old == new:
             continue
         if render is None:
             parts.append(f"{label} edited")
@@ -6698,22 +6699,23 @@ def update_admin_place(place_id: int, place: PlaceCreateSchema,
     db_place = db.query(Place).filter(Place.id == place_id).first()
     if not db_place:
         raise HTTPException(status_code=404, detail="Not found")
-
+    
     place.latitude = round(place.latitude, 4)
     place.longitude = round(place.longitude, 4)
 
     before = _place_snapshot(db_place)
     old_img = before["image_url"]
     # rating / num_ratings are derived (seed blended with real ratings).
-    # created_by is the contributor's credit (Connect contributions, the
-    # rejection notice). The dashboard never sends it, so writing the schema
-    # default None wiped it on every admin edit; change it only when asked.
-    exclude = {"category_ids", "rating", "num_ratings"}
-    if "created_by" not in place.model_fields_set:
-        exclude.add("created_by")
-    for k, v in place.model_dump(exclude=exclude).items():
+    # Only what the request sent is written. Writing every schema field
+    # rebuilt the row from defaults: the dashboard never sends created_by, the
+    # contributor's credit (Connect contributions, the rejection notice), so
+    # every admin edit wiped it, and an omitted category_ids ([]) would clear
+    # the categories. Explicit nulls still count as sent, and the hours/seed
+    # validator always sets its four fields, so those behave as before.
+    for k, v in place.model_dump(exclude={"category_ids", "rating", "num_ratings"},
+                                 exclude_unset=True).items():
         setattr(db_place, k, v)
-    if place.category_ids is not None:
+    if "category_ids" in place.model_fields_set and place.category_ids is not None:
         db_place.categories = db.query(Category).filter(Category.id.in_(place.category_ids)).all()
     recalc_place_rating(db, db_place)   # re-blend seed with any real ratings
     db.commit()
@@ -6737,6 +6739,14 @@ def delete_admin_place(place_id: int, actor: str = Depends(admin_actor),
     # SQLite doesn't enforce FK cascades by default; clean up ratings + the
     # place's own image and any traveller visit photos of it.
     n_ratings = db.query(PlaceRating).filter(PlaceRating.place_id == place_id).delete()
+    # Postgres nulls the spot's highlight links itself (ON DELETE SET NULL);
+    # SQLite does not, so do it here for both, and name them in the trail: a
+    # highlight losing its spot is a Home change this delete caused.
+    unlinked = [h for (h,) in
+                db.query(Highlight.id).filter(Highlight.place_id == place_id)]
+    if unlinked:
+        (db.query(Highlight).filter(Highlight.place_id == place_id)
+         .update({Highlight.place_id: None}, synchronize_session=False))
     visit_imgs = [vp.image_url for vp in
                   db.query(VisitPhoto).filter(VisitPhoto.place_id == place_id).all()]
     db.query(VisitPhoto).filter(VisitPhoto.place_id == place_id).delete()
@@ -6748,7 +6758,9 @@ def delete_admin_place(place_id: int, actor: str = Depends(admin_actor),
     _invalidate_places_cache()
     _audit(actor, "place_delete", target=name,
            detail=f"{detail} · {len(visit_imgs)} visit photo(s) · "
-                  f"{n_ratings} rating(s)",
+                  f"{n_ratings} rating(s)"
+                  + (" · unlinked highlight(s) "
+                     + ", ".join(f"#{i}" for i in unlinked) if unlinked else ""),
            severity="warning")
     return {"status": "success"}
 

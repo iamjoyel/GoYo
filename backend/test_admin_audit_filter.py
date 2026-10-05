@@ -389,7 +389,7 @@ def test_an_admin_edit_keeps_the_travellers_credit_for_a_spot():
 
     db = main.SessionLocal()
     try:
-        kept = db.query(main.Place).get(place_id).created_by
+        kept = db.get(main.Place, place_id).created_by
     finally:
         db.close()
     assert kept == "traveller@test.com"
@@ -421,6 +421,76 @@ def test_deleting_a_spot_records_what_went_with_it():
     assert rows[0]["detail"] == (
         f"#{p['id']} · {p['latitude']}, {p['longitude']}"
         " · /uploads/spot-audit-delete.jpg · 1 visit photo(s) · 1 rating(s)")
+
+
+def test_deleting_a_spot_unlinks_and_names_its_highlights():
+    # A highlight losing its spot is a Home change this delete caused, and
+    # the place <-> highlight link is what #16 turned on.
+    p = _post_spot(_dashboard_spot("Audit spot linked",
+                                   "/uploads/spot-audit-linked.jpg"))
+    hl = _new_highlight("Audit linked highlight", place_id=p["id"])
+
+    res = client.delete(f"/api/admin/places/{p['id']}", headers=_headers())
+    assert res.status_code == 200, res.text
+
+    rows = _trail("place_delete", "Audit spot linked")
+    assert rows[0]["detail"].endswith(
+        f"0 visit photo(s) · 0 rating(s) · unlinked highlight(s) #{hl['id']}")
+    db = main.SessionLocal()
+    try:
+        assert db.get(main.Highlight, hl["id"]).place_id is None, \
+            "SQLite must unlink it too, as Postgres's ON DELETE SET NULL does"
+    finally:
+        db.close()
+
+
+def test_an_edit_only_writes_the_fields_it_sends():
+    # Writing every schema field rebuilt the row from defaults: anything a
+    # client left out was reset (the contributor, above, was one case).
+    res = client.post("/api/admin/categories", headers=_headers(),
+                      json={"name": "Audit Museum"})
+    assert res.status_code == 200, res.text
+    museum = res.json()["id"]
+    body = _dashboard_spot("Audit spot partial", "/uploads/spot-audit-p.jpg",
+                           description="Keep me", is_paid=True,
+                           category_ids=[museum])
+    p = _post_spot(body)
+
+    lean = {k: body[k] for k in ("place_name", "latitude", "longitude")}
+    res = client.put(f"/api/admin/places/{p['id']}", headers=_headers(), json=lean)
+    assert res.status_code == 200, res.text
+    kept = res.json()
+    assert kept["image_url"] == "/uploads/spot-audit-p.jpg"
+    assert kept["description"] == "Keep me"
+    assert kept["is_paid"] is True
+    assert [c["name"] for c in kept["categories"]] == ["Audit Museum"]
+    rows = _trail("place_update", "Audit spot partial")
+    assert [r["detail"] for r in rows] == [f"#{p['id']} · no changes"]
+
+
+def test_categories_and_an_explicit_contributor_are_diffed():
+    ids = []
+    for name in ("Audit Castle", "Audit Garden"):
+        res = client.post("/api/admin/categories", headers=_headers(),
+                          json={"name": name})
+        assert res.status_code == 200, res.text
+        ids.append(res.json()["id"])
+    body = _dashboard_spot("Audit spot cats", category_ids=list(ids))
+    p = _post_spot(body)
+
+    body["category_ids"] = list(reversed(ids))          # same set, new order
+    res = client.put(f"/api/admin/places/{p['id']}", headers=_headers(), json=body)
+    assert res.status_code == 200, res.text
+    body.update(category_ids=[ids[0]], created_by="new_owner@test.com")
+    res = client.put(f"/api/admin/places/{p['id']}", headers=_headers(), json=body)
+    assert res.status_code == 200, res.text
+
+    rows = _trail("place_update", "Audit spot cats")
+    assert [r["detail"] for r in rows] == [       # newest first
+        f"#{p['id']} · categories Audit Castle, Audit Garden -> Audit Castle"
+        " · contributor none -> new_owner@test.com",
+        f"#{p['id']} · no changes",
+    ]
 
 
 def test_top_destination_changes_are_recorded():
