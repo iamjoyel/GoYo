@@ -68,6 +68,9 @@ class PlaceImage extends StatelessWidget {
       memCacheWidth: _decodeWidth,
       maxWidthDiskCache: _decodeWidth,
       fadeInDuration: GoYoMotion.quick,
+      // The default held the soft preview for a full second after the
+      // sharp photo was ready.
+      fadeOutDuration: GoYoMotion.quick,
       // The thumbnail is ~35x smaller, so it lands almost at once and gives
       // the eye something real instead of an empty grey box.
       placeholder: hasPreview
@@ -76,7 +79,11 @@ class PlaceImage extends StatelessWidget {
                 width: width,
                 height: height,
                 fit: fit,
+                // A thumb's own caps, so this is the disk entry a list's
+                // thumb already filled, not a second download of it.
                 memCacheWidth: 320,
+                maxWidthDiskCache: 320,
+                fadeOutDuration: GoYoMotion.quick,
                 placeholder: (context, _) => _loading(),
                 errorWidget: (context, _, _) => _loading(),
               )

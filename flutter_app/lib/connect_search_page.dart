@@ -10,6 +10,7 @@ import 'services/auth_service.dart';
 import 'services/connect_service.dart';
 import 'services/secure_http.dart' as http;
 import 'widgets/soft.dart';
+import 'widgets/user_avatar.dart';
 
 /// Find a traveller by username.
 ///
@@ -146,7 +147,7 @@ class _ConnectSearchPageState extends State<ConnectSearchPage> {
                     size: GoYoIconSize.regular, color: GoYo.textMuted),
                 suffixIcon: _searching
                     ? Padding(
-                        padding: EdgeInsets.all(12),
+                        padding: const EdgeInsets.all(12),
                         child: SizedBox(
                           width: 18,
                           height: 18,
@@ -309,20 +310,16 @@ class _ConnectSearchPageState extends State<ConnectSearchPage> {
           padding: const EdgeInsets.all(12),
           child: Row(
             children: [
-              CircleAvatar(
+              // UserAvatar: the thumb from the CDN, kept on disk. This glued
+              // the path to the API host (a 302 first) and decoded the
+              // original for a 48 px circle.
+              UserAvatar(
+                path: img,
                 radius: 24,
-                backgroundColor: GoYo.surfaceInset,
-                backgroundImage: (img != null && img.isNotEmpty)
-                    ? NetworkImage(img.startsWith('http')
-                        ? img
-                        : '${ApiConfig.baseUrl}$img')
-                    : null,
-                child: (img == null || img.isEmpty)
-                    ? Text(
-                        display.isNotEmpty ? display[0].toUpperCase() : '?',
-                        style: GoYoType.strong.copyWith(color: GoYo.accent),
-                      )
-                    : null,
+                placeholder: Text(
+                  display.isNotEmpty ? display[0].toUpperCase() : '?',
+                  style: GoYoType.strong.copyWith(color: GoYo.accent),
+                ),
               ),
               const SizedBox(width: 12),
               Expanded(

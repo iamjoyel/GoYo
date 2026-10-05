@@ -886,7 +886,7 @@ class _SavedPageState extends State<SavedPage> {
                             border: InputBorder.none,
                             isCollapsed: true,
                             contentPadding:
-                                EdgeInsets.symmetric(vertical: 13),
+                                const EdgeInsets.symmetric(vertical: 13),
                           ),
                         ),
                       ),
@@ -2121,7 +2121,7 @@ class _SavedPageState extends State<SavedPage> {
             if (_builtPlan!.days.isEmpty)
               Center(
                 child: Padding(
-                  padding: EdgeInsets.all(40),
+                  padding: const EdgeInsets.all(40),
                   child: Text('No route legs generated.',
                       style: GoYoType.subtle),
                 ),

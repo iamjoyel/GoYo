@@ -3,6 +3,7 @@ import 'dart:async';
 import 'api_cache.dart';
 import 'avatar_cache.dart';
 import 'offline_visit_queue.dart';
+import 'people_cache.dart';
 import 'saved_spots_store.dart';
 
 /// Every per-account cache that outlives `prefs.clear()`, for sign-out and
@@ -26,6 +27,9 @@ class AccountCaches {
     ApiCache.instance.clearMemory();
     OfflineVisitQueue.instance.clearForSignOut();
     unawaited(AvatarCache.instance.clear());
+    // Other travellers' faces, seen in Connect from this account: on a
+    // shared phone they should not outlive it, any more than its own does.
+    unawaited(PeopleCache.clear());
   }
 
   /// Right after `prefs.clear()`.

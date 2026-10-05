@@ -63,12 +63,14 @@ void main() {
     );
   });
 
-  test('AccountCaches clears all four', () {
+  test('AccountCaches clears all five', () {
     final body = code('lib/services/account_caches.dart');
     for (final call in [
       'ApiCache.instance.clearMemory()',
       'OfflineVisitQueue.instance.clearForSignOut()',
       'AvatarCache.instance.clear()',
+      // Other travellers' faces, seen from this account (fast-open PR 3).
+      'PeopleCache.clear()',
       'SavedSpotsStore.instance.clear()',
     ]) {
       expect(body, contains(call));

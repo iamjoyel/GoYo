@@ -282,7 +282,7 @@ Pages (root of `lib/`), largest first:
 | `api_config.dart` | — | Backend base URL + `mediaUrl()`; `mediaPath()` canonicalises a stored media URL (own-host absolute → `/uploads/<key>`) so the thumb variant applies |
 | `coming_soon_page.dart`, `placeholder_page.dart` | — | Stubs |
 
-`lib/services/` (45 files) — the ones worth knowing:
+`lib/services/` (46 files) — the ones worth knowing:
 `secure_http.dart` (**the** HTTP client: SSL pinning, sanitizers, token
 attach) · `api_cache.dart` (TTL + stale-while-revalidate; `peek(key)` paints the
 last copy with no network, `cacheKey` names an entry independently of its URL —
@@ -297,7 +297,10 @@ save/unsave/clearAll replayed over the last confirmed set, rolled back with a
 `LoadOutcome` on refusal; guests via `GuestStore`; only it and the guest
 migration request `/saved-places`) · `account_caches.dart` (sign-out and
 account deletion: `clearBeforeWipe()` / `clearAfterWipe()` around
-`prefs.clear()` — ApiCache, offline queue, avatar, saved store) · `avatar_cache.dart` (seeds the shared
+`prefs.clear()` — ApiCache, offline queue, avatar, people photos, saved store) ·
+`people_cache.dart` (`goyo_people`: the disk store for photos of people, an
+`ImageCacheManager` separate from the place-photo cache; `warm()` for the deck's
+next cards, `clear()` on sign-out) · `avatar_cache.dart` (seeds the shared
 `ImageCache` under `NetworkImage(thumbUrl)` from a dedicated disk cache, so the
 hash-locked nav bar, Profile hero and Explore puck all paint the avatar from
 disk; thumb → full fallback for GIFs) · `profile_cache.dart` (Profile's level /
@@ -344,7 +347,14 @@ with a 4-line "Read more" description) · `message_bubble.dart` (528) ·
 `action_popover.dart` (374 — **the shared iOS-style context menu**;
 use this, never a new bottom sheet, for action lists) · `biometric_auth_sheet.dart`
 · `celebration_overlay.dart` · `slide_to_complete.dart` ·
-`mesh_moderation_sheet.dart` · `google_mark.dart` · `user_avatar.dart` ·
+`mesh_moderation_sheet.dart` · `google_mark.dart` · `people_image.dart`
+(**the** way a photo of a person is shown — PlaceImage's twin: the variant for
+the size painted, from the CDN via `mediaPath`+`mediaUrl`, decode capped, kept in
+`goyo_people`, the next size down as preview, and a failed variant falls back to
+the full original for pre-variant uploads and GIFs) · `user_avatar.dart`
+(circle over `PeopleImage`: thumb ≤ radius 60, medium above, decoded at its
+diameter; optional `placeholder`) · `place_image.dart` (place photos; its
+thumb preview shares a real thumb's disk key) ·
 `safe_map_camera.dart` · `time_window.dart` (the shared start/end hour control,
 used by both the wizard and Quick Build) · `trip_notes_popover.dart`.
 
