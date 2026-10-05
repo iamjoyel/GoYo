@@ -3331,6 +3331,41 @@ def _apply_highlight_place(data: dict, db: Session) -> dict:
 def _shown(active) -> str:
     return "shown" if active else "hidden"
 
+def _or_none(value) -> str:
+    return "none" if value is None else str(value)
+
+def _yes_no(value) -> str:
+    return "yes" if value else "no"
+
+def _audit_changes(row_id, before: dict, after: dict, fields) -> str:
+    """`#id · <label> old -> new · …` for an admin edit, naming only what
+    changed, or `#id · no changes`.
+
+    `fields` is (key, label, render). `render` turns a value into text; None
+    marks long text, logged as "<label> edited" rather than copied whole into
+    the trail. An empty label prints the values alone ("shown -> hidden").
+    "" and None are the same value here: the dashboard sends '' for an empty
+    description or image where the row holds None, and a save that changed
+    nothing must say so.
+    """
+    parts = []
+    for key, label, render in fields:
+        old, new = before.get(key), after.get(key)
+        old, new = (None if old == "" else old), (None if new == "" else new)
+        # A legacy NULL flag against the form's False is the same "no".
+        if isinstance(old, bool) or isinstance(new, bool):
+            old, new = bool(old), bool(new)
+        if old == new:
+            continue
+        if render is None:
+            parts.append(f"{label} edited")
+        else:
+            parts.append(" ".join(filter(None, (label, f"{render(old)} -> {render(new)}"))))
+    return " · ".join([f"#{row_id}"] + (parts or ["no changes"]))
+
+_HIGHLIGHT_FIELDS = (("title", "title", _or_none), ("place_id", "spot", _or_none),
+                     ("image_url", "image", _or_none), ("active", "", _shown))
+
 def _highlight_detail(hl: Highlight) -> str:
     """`#id · spot N · <image>` for a highlight created or deleted."""
     spot = f"spot {hl.place_id}" if hl.place_id is not None else "no spot"
@@ -3338,16 +3373,9 @@ def _highlight_detail(hl: Highlight) -> str:
 
 def _highlight_changes(before: dict, hl: Highlight) -> str:
     """`#id · <field> old -> new · …` for an edit, naming only what changed."""
-    parts = []
-    for key, label in (("title", "title"), ("place_id", "spot"),
-                       ("image_url", "image")):
-        old, new = before[key], getattr(hl, key)
-        if old != new:
-            parts.append(f"{label} {'none' if old is None else old} -> "
-                         f"{'none' if new is None else new}")
-    if before["active"] != hl.active:
-        parts.append(f"{_shown(before['active'])} -> {_shown(hl.active)}")
-    return " · ".join([f"#{hl.id}"] + (parts or ["no changes"]))
+    return _audit_changes(hl.id, before,
+                          {k: getattr(hl, k) for k, _l, _r in _HIGHLIGHT_FIELDS},
+                          _HIGHLIGHT_FIELDS)
 
 @app.post("/api/admin/content/highlights", response_model=HighlightSchema)
 def create_highlight(hl: HighlightCreateSchema,
@@ -3418,37 +3446,60 @@ def toggle_highlight(hl_id: int, actor: str = Depends(admin_actor),
 def get_destinations(db: Session = Depends(get_db)):
     return db.query(Destination).all()
 
+_DESTINATION_FIELDS = (("title", "title", _or_none), ("price", "price", _or_none),
+                       ("image_url", "image", _or_none))
+
+def _destination_detail(d: Destination) -> str:
+    """`#id · <price> · <image>` for a destination created or deleted."""
+    return f"#{d.id} · {d.price or 'no price'} · {d.image_url or 'no image'}"
+
 @app.post("/api/admin/content/destinations", response_model=DestinationSchema)
-def create_destination(dest: DestinationCreateSchema, db: Session = Depends(get_db)):
+def create_destination(dest: DestinationCreateSchema,
+                       actor: str = Depends(admin_actor),
+                       db: Session = Depends(get_db)):
     db_dest = Destination(**dest.model_dump())
     db.add(db_dest)
     db.commit()
     db.refresh(db_dest)
+    _audit(actor, "destination_create", target=db_dest.title,
+           detail=_destination_detail(db_dest))
     return db_dest
 
 @app.put("/api/admin/content/destinations/{dest_id}", response_model=DestinationSchema)
-def update_destination(dest_id: int, dest: DestinationCreateSchema, db: Session = Depends(get_db)):
+def update_destination(dest_id: int, dest: DestinationCreateSchema,
+                       actor: str = Depends(admin_actor),
+                       db: Session = Depends(get_db)):
     db_dest = db.query(Destination).filter(Destination.id == dest_id).first()
     if not db_dest:
         raise HTTPException(status_code=404, detail="Not found")
-    old_img = db_dest.image_url
+    before = {k: getattr(db_dest, k) for k, _l, _r in _DESTINATION_FIELDS}
+    old_img = before["image_url"]
     for k, v in dest.model_dump().items():
         setattr(db_dest, k, v)
     db.commit()
     db.refresh(db_dest)
     if old_img and old_img != db_dest.image_url:
         release_upload(old_img)
+    _audit(actor, "destination_update", target=db_dest.title,
+           detail=_audit_changes(
+               db_dest.id, before,
+               {k: getattr(db_dest, k) for k, _l, _r in _DESTINATION_FIELDS},
+               _DESTINATION_FIELDS))
     return db_dest
 
 @app.delete("/api/admin/content/destinations/{dest_id}")
-def delete_destination(dest_id: int, db: Session = Depends(get_db)):
+def delete_destination(dest_id: int, actor: str = Depends(admin_actor),
+                       db: Session = Depends(get_db)):
     db_dest = db.query(Destination).filter(Destination.id == dest_id).first()
     if not db_dest:
         raise HTTPException(status_code=404, detail="Not found")
     old_img = db_dest.image_url
+    title, detail = db_dest.title, _destination_detail(db_dest)
     db.delete(db_dest)
     db.commit()
     release_upload(old_img)
+    _audit(actor, "destination_delete", target=title, detail=detail,
+           severity="warning")
     return {"status": "success"}
 
 # App Config
@@ -6594,8 +6645,32 @@ def delete_category(category_id: int, actor: str = Depends(admin_actor),
 def get_admin_places(db: Session = Depends(get_db)):
     return db.query(Place).all()
 
+_PLACE_FIELDS = (
+    ("place_name", "name", _or_none), ("latitude", "lat", _or_none),
+    ("longitude", "lon", _or_none), ("image_url", "image", _or_none),
+    ("description", "description", None), ("is_paid", "paid", _yes_no),
+    ("is_24_hours", "24 hours", _yes_no), ("opening_time", "opens", _or_none),
+    ("closing_time", "closes", _or_none),
+    ("seed_rating", "seed rating", _or_none),
+    ("seed_count", "seed count", _or_none),
+    ("categories", "categories", _or_none),
+    ("created_by", "contributor", _or_none))
+
+def _place_snapshot(p: Place) -> dict:
+    """What an admin edit can change, as comparable values. Categories are
+    sorted names, so re-picking the same set in another order is no change."""
+    snap = {k: getattr(p, k) for k, _l, _r in _PLACE_FIELDS if k != "categories"}
+    snap["categories"] = ", ".join(sorted(c.name for c in p.categories)) or None
+    return snap
+
+def _place_detail(p: Place) -> str:
+    """`#id · lat, lon · <image>` for a spot created or deleted."""
+    return f"#{p.id} · {p.latitude}, {p.longitude} · {p.image_url or 'no image'}"
+
 @app.post("/api/admin/places", response_model=AdminPlaceSchema)
-def create_admin_place(place: PlaceCreateSchema, db: Session = Depends(get_db)):
+def create_admin_place(place: PlaceCreateSchema,
+                       actor: str = Depends(admin_actor),
+                       db: Session = Depends(get_db)):
     place.latitude = round(place.latitude, 4)
     place.longitude = round(place.longitude, 4)
     
@@ -6613,10 +6688,14 @@ def create_admin_place(place: PlaceCreateSchema, db: Session = Depends(get_db)):
     recalc_place_rating(db, db_place)   # reflect the seed immediately
     db.commit()
     _invalidate_places_cache()
+    _audit(actor, "place_create", target=db_place.place_name,
+           detail=_place_detail(db_place))
     return db_place
 
 @app.put("/api/admin/places/{place_id}", response_model=AdminPlaceSchema)
-def update_admin_place(place_id: int, place: PlaceCreateSchema, db: Session = Depends(get_db)):
+def update_admin_place(place_id: int, place: PlaceCreateSchema,
+                       actor: str = Depends(admin_actor),
+                       db: Session = Depends(get_db)):
     db_place = db.query(Place).filter(Place.id == place_id).first()
     if not db_place:
         raise HTTPException(status_code=404, detail="Not found")
@@ -6624,11 +6703,19 @@ def update_admin_place(place_id: int, place: PlaceCreateSchema, db: Session = De
     place.latitude = round(place.latitude, 4)
     place.longitude = round(place.longitude, 4)
 
-    old_img = db_place.image_url
-    # rating / num_ratings are derived (seed blended with real ratings)
-    for k, v in place.model_dump(exclude={"category_ids", "rating", "num_ratings"}).items():
+    before = _place_snapshot(db_place)
+    old_img = before["image_url"]
+    # rating / num_ratings are derived (seed blended with real ratings).
+    # Only what the request sent is written. Writing every schema field
+    # rebuilt the row from defaults: the dashboard never sends created_by, the
+    # contributor's credit (Connect contributions, the rejection notice), so
+    # every admin edit wiped it, and an omitted category_ids ([]) would clear
+    # the categories. Explicit nulls still count as sent, and the hours/seed
+    # validator always sets its four fields, so those behave as before.
+    for k, v in place.model_dump(exclude={"category_ids", "rating", "num_ratings"},
+                                 exclude_unset=True).items():
         setattr(db_place, k, v)
-    if place.category_ids is not None:
+    if "category_ids" in place.model_fields_set and place.category_ids is not None:
         db_place.categories = db.query(Category).filter(Category.id.in_(place.category_ids)).all()
     recalc_place_rating(db, db_place)   # re-blend seed with any real ratings
     db.commit()
@@ -6636,17 +6723,30 @@ def update_admin_place(place_id: int, place: PlaceCreateSchema, db: Session = De
     if old_img and old_img != db_place.image_url:
         release_upload(old_img)   # unless a highlight still shows it
     _invalidate_places_cache()
+    _audit(actor, "place_update", target=db_place.place_name,
+           detail=_audit_changes(db_place.id, before,
+                                 _place_snapshot(db_place), _PLACE_FIELDS))
     return db_place
 
 @app.delete("/api/admin/places/{place_id}")
-def delete_admin_place(place_id: int, db: Session = Depends(get_db)):
+def delete_admin_place(place_id: int, actor: str = Depends(admin_actor),
+                       db: Session = Depends(get_db)):
     db_place = db.query(Place).filter(Place.id == place_id).first()
     if not db_place:
         raise HTTPException(status_code=404, detail="Not found")
     old_img = db_place.image_url
+    name, detail = db_place.place_name, _place_detail(db_place)
     # SQLite doesn't enforce FK cascades by default; clean up ratings + the
     # place's own image and any traveller visit photos of it.
-    db.query(PlaceRating).filter(PlaceRating.place_id == place_id).delete()
+    n_ratings = db.query(PlaceRating).filter(PlaceRating.place_id == place_id).delete()
+    # Postgres nulls the spot's highlight links itself (ON DELETE SET NULL);
+    # SQLite does not, so do it here for both, and name them in the trail: a
+    # highlight losing its spot is a Home change this delete caused.
+    unlinked = [h for (h,) in
+                db.query(Highlight.id).filter(Highlight.place_id == place_id)]
+    if unlinked:
+        (db.query(Highlight).filter(Highlight.place_id == place_id)
+         .update({Highlight.place_id: None}, synchronize_session=False))
     visit_imgs = [vp.image_url for vp in
                   db.query(VisitPhoto).filter(VisitPhoto.place_id == place_id).all()]
     db.query(VisitPhoto).filter(VisitPhoto.place_id == place_id).delete()
@@ -6656,6 +6756,12 @@ def delete_admin_place(place_id: int, db: Session = Depends(get_db)):
     for _img in visit_imgs:
         release_upload(_img)
     _invalidate_places_cache()
+    _audit(actor, "place_delete", target=name,
+           detail=f"{detail} · {len(visit_imgs)} visit photo(s) · "
+                  f"{n_ratings} rating(s)"
+                  + (" · unlinked highlight(s) "
+                     + ", ".join(f"#{i}" for i in unlinked) if unlinked else ""),
+           severity="warning")
     return {"status": "success"}
 
 class PlaceReviewSchema(BaseModel):

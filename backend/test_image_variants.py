@@ -216,7 +216,8 @@ def shared():
     """A place and a highlight made from it, so both rows hold one upload."""
     url = main.save_upload_image(_Upload(_photo_bytes()))
     db = main.SessionLocal()
-    place = main.create_admin_place(main.PlaceCreateSchema(**_place_body(url)), db)
+    place = main.create_admin_place(
+        main.PlaceCreateSchema(**_place_body(url)), actor=_ADMIN, db=db)
     hl = main.create_highlight(
         main.HighlightCreateSchema(title="", place_id=place.id),
         actor=_ADMIN, db=db)
@@ -255,13 +256,14 @@ def test_replacing_a_spots_photo_keeps_the_one_a_highlight_still_shows(shared):
     made.append(new)
     body = _place_body(new)
     body.update(latitude=place.latitude, longitude=place.longitude)
-    main.update_admin_place(place.id, main.PlaceCreateSchema(**body), db)
+    main.update_admin_place(place.id, main.PlaceCreateSchema(**body),
+                            actor=_ADMIN, db=db)
     assert _on_disk(url), "Home's highlight lost its image to a spot edit"
 
 
 def test_the_last_row_to_let_go_of_a_shared_upload_deletes_it(shared):
     db, place, hl, url, _ = shared
-    main.delete_admin_place(place.id, db)
+    main.delete_admin_place(place.id, actor=_ADMIN, db=db)
     assert _on_disk(url), "the highlight still shows this file"
     main.delete_highlight(hl.id, actor=_ADMIN, db=db)
     assert _gone(url), "nothing references it any more, so it is an orphan"
@@ -280,8 +282,8 @@ def test_the_same_key_written_as_an_absolute_url_still_counts(shared):
 def test_deleting_a_destination_keeps_a_photo_a_spot_still_shows(shared):
     db, _place, _hl, url, _ = shared
     dest = main.create_destination(main.DestinationCreateSchema(
-        title="Edinburgh", price="", image_url=url), db)
-    main.delete_destination(dest.id, db)
+        title="Edinburgh", price="", image_url=url), actor=_ADMIN, db=db)
+    main.delete_destination(dest.id, actor=_ADMIN, db=db)
     assert _on_disk(url)
 
 
@@ -290,11 +292,11 @@ def test_deleting_a_spot_still_removes_its_visit_photos():
     db = main.SessionLocal()
     try:
         place = main.create_admin_place(
-            main.PlaceCreateSchema(**_place_body(None)), db)
+            main.PlaceCreateSchema(**_place_body(None)), actor=_ADMIN, db=db)
         db.add(main.VisitPhoto(user_email="t@example.com", place_id=place.id,
                                image_url=url, created_at="2026-10-04"))
         db.commit()
-        main.delete_admin_place(place.id, db)
+        main.delete_admin_place(place.id, actor=_ADMIN, db=db)
         assert _gone(url), "a traveller's photo of a deleted spot was orphaned"
     finally:
         db.close()
@@ -316,7 +318,8 @@ def test_a_failed_lookup_keeps_the_file_and_the_saved_edit(shared, monkeypatch):
     monkeypatch.setattr(main, "_upload_in_use", boom)
     body = _place_body(new)
     body.update(latitude=place.latitude, longitude=place.longitude)
-    saved = main.update_admin_place(place.id, main.PlaceCreateSchema(**body), db)
+    saved = main.update_admin_place(place.id, main.PlaceCreateSchema(**body),
+                                  actor=_ADMIN, db=db)
     assert saved.image_url == new, "the committed edit must still serialise"
     assert _on_disk(url), "an unanswered lookup must keep the file"
 
