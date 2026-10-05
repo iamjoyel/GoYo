@@ -10,6 +10,7 @@ void main() {
   _tripTitleTests();
   _restoredAreaTests();
   _staleAreaTests();
+  _correctedAreaTests();
   group('effectiveBaseName', () {
     test('an unset base reads as the area, which is what is actually used', () {
       expect(
@@ -42,6 +43,35 @@ void main() {
         effectiveBaseName(stayIsSet: true, stayName: '', areaName: 'Paris'),
         'Paris',
       );
+    });
+  });
+}
+
+void _correctedAreaTests() {
+  // Quick Build has no picker: when the server read a typo as some other
+  // spelling, the traveller must be told which place the trip is for.
+  group('areaNameWasCorrected', () {
+    test('a typo the geocoder fixed is a correction', () {
+      expect(areaNameWasCorrected('edinbrugh', 'Edinburgh, Scotland, United Kingdom'),
+          isTrue);
+      expect(areaNameWasCorrected('lake distrcit',
+              'Lake District National Park, England, United Kingdom'),
+          isTrue);
+    });
+
+    test('what was typed, found inside a longer official name, is not', () {
+      expect(areaNameWasCorrected('Edinburgh',
+              'City of Edinburgh, Alba / Scotland, United Kingdom'),
+          isFalse);
+      expect(areaNameWasCorrected('  lake   district ',
+              'Lake District National Park, England'),
+          isFalse);
+      expect(areaNameWasCorrected('st andrews', 'St. Andrews, Fife'), isFalse,
+          reason: 'punctuation is not a correction');
+    });
+
+    test('nothing typed is never a correction', () {
+      expect(areaNameWasCorrected('', 'Edinburgh'), isFalse);
     });
   });
 }

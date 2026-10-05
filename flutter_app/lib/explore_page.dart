@@ -1,3 +1,5 @@
+import 'dart:async';
+
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_map/flutter_map.dart';
@@ -14,6 +16,7 @@ import 'widgets/place_image.dart';
 import 'widgets/category_illustration.dart';
 import 'widgets/soft.dart';
 import 'models/place_model.dart';
+import 'models/itinerary_state.dart' show isStaleAreaResponse;
 import 'services/api_cache.dart';
 import 'services/app_sync.dart';
 import 'services/saved_spots_store.dart';
@@ -119,6 +122,66 @@ bool matchesTokenPrefixSearch(PlaceModel place, String query) {
   return queryTokens.every((qt) => placeTokens.any((pt) => pt.startsWith(qt)));
 }
 
+/// The server's typo-tolerant answer (`GET /api/app/places/fuzzy`): the query
+/// it answered and each matching spot's score, higher being closer.
+///
+/// The prefix match above finds nothing for one slip -- "musuem", "calton
+/// hlil" -- and an empty list reads as "GoYo has nothing here". The server
+/// forgives the slip. It answers only after a pause in typing, so it refines
+/// the list rather than gating it; see [matchesSearch].
+class SearchRanks {
+  const SearchRanks(this.query, this.scores);
+
+  factory SearchRanks.fromJson(Map<String, dynamic> data) {
+    final scores = <int, double>{};
+    for (final r in (data['results'] as List? ?? const [])) {
+      if (r is! Map) continue;
+      // Read defensively: a hard `as int` cast once turned a string id into
+      // "Location search failed" (see NearbySearchResult).
+      final id = int.tryParse('${r['id']}');
+      final score = (r['score'] as num?)?.toDouble();
+      if (id != null && score != null) scores[id] = score;
+    }
+    return SearchRanks((data['query'] ?? '').toString(), scores);
+  }
+
+  final String query;
+  final Map<int, double> scores;
+}
+
+/// Whether [place] belongs in the results for [query].
+///
+/// The local prefix match always counts, so the list keeps up with every
+/// keystroke and a search that could not reach the server still filters
+/// instead of reporting that nothing matches. The server's answer, once it
+/// has answered THIS query, adds what only it can find -- the typos. It never
+/// removes: a capped or differently tokenised answer must not hide a spot
+/// that plainly matches what was typed.
+bool matchesSearch(PlaceModel place, String query, SearchRanks? ranks) {
+  if (query.trim().isEmpty) return true;
+  if (matchesTokenPrefixSearch(place, query)) return true;
+  return ranks != null &&
+      !isStaleAreaResponse(ranks.query, query) &&
+      ranks.scores.containsKey(place.id);
+}
+
+/// The list's order: spots the last answer scored, best first -- kept while a
+/// newer answer is on its way, so the list does not reshuffle on every
+/// keystroke -- then the order it always had, rating and then review count.
+int compareSearchOrder(PlaceModel a, PlaceModel b, SearchRanks? ranks) {
+  final sa = ranks?.scores[a.id];
+  final sb = ranks?.scores[b.id];
+  if (sa != null || sb != null) {
+    if (sa == null) return 1;
+    if (sb == null) return -1;
+    final byScore = sb.compareTo(sa);
+    if (byScore != 0) return byScore;
+  }
+  final byRating = b.rating.compareTo(a.rating);
+  if (byRating != 0) return byRating;
+  return b.numRatings.compareTo(a.numRatings);
+}
+
 /// A spot card's photo. The card is this plus its title strip.
 const double kSpotCardPhotoHeight = 190;
 
@@ -186,6 +249,14 @@ class _ExplorePageState extends State<ExplorePage>
   late final Animation<double> _slideAnimation;
   final TextEditingController _searchController = TextEditingController();
   String _searchQuery = '';
+  /// The latest typo-tolerant answer for the search text, and the pause in
+  /// typing that triggers the next. Null when the field is empty.
+  SearchRanks? _searchRanks;
+  Timer? _searchDebounce;
+  /// The typo-tolerant request for the text on screen could not be answered,
+  /// so "no match" would only be true of the exact (prefix) search.
+  bool _fuzzyFailed = false;
+  static const _searchDebounceDelay = Duration(milliseconds: 250);
   List<PlaceModel> _places = [];
   List<CategoryModel> _categories = [];
   CategoryModel? _selectedCategory;
@@ -264,11 +335,58 @@ class _ExplorePageState extends State<ExplorePage>
           isRatingMatch &&
           isCostMatch;
     }
-    final isSearchMatch = matchesTokenPrefixSearch(place, _searchQuery);
+    final isSearchMatch = matchesSearch(place, _searchQuery, _searchRanks);
     return isSearchMatch && isCategoryMatch && isRatingMatch && isCostMatch;
   }
 
+  /// Ask the server for typo-tolerant matches once typing pauses. The local
+  /// prefix match has already updated the list for this keystroke, so the
+  /// pause costs the traveller nothing.
+  void _scheduleFuzzySearch(String value) {
+    _searchDebounce?.cancel();
+    final term = value.trim();
+    if (term.isEmpty) return;
+    _searchDebounce = Timer(_searchDebounceDelay, () => _fuzzySearch(term));
+  }
+
+  Future<void> _fuzzySearch(String term) async {
+    try {
+      final email = _currentUserEmail;
+      final res = await http
+          .get(Uri.parse('${ApiConfig.baseUrl}/api/app/places/fuzzy')
+              .replace(queryParameters: {
+            'q': term,
+            // The server's ceiling; its default (50) would cap the ranks.
+            'limit': '200',
+            if (email.isNotEmpty) 'email': email,
+          }))
+          .timeout(const Duration(seconds: 10));
+      // A reply to text that is no longer in the field answers nobody.
+      if (!mounted || isStaleAreaResponse(term, _searchController.text)) {
+        return;
+      }
+      if (res.statusCode != 200) {
+        setState(() => _fuzzyFailed = true); // the local match stands
+        return;
+      }
+      final ranks = SearchRanks.fromJson(
+          json.decode(res.body) as Map<String, dynamic>);
+      setState(() {
+        _searchRanks = SearchRanks(term, ranks.scores);
+        _fuzzyFailed = false;
+        _resetListWindow();
+      });
+    } catch (e) {
+      debugPrint('Fuzzy search error: $e'); // the local match stands
+      if (mounted && !isStaleAreaResponse(term, _searchController.text)) {
+        setState(() => _fuzzyFailed = true);
+      }
+    }
+  }
+
   Future<void> _searchNearby(String query) async {
+    // Enter searches an area; a spot search for the same text is moot.
+    _searchDebounce?.cancel();
     final trimmed = query.trim();
     if (trimmed.isEmpty) return;
     setState(() {
@@ -418,6 +536,8 @@ class _ExplorePageState extends State<ExplorePage>
         setState(() {
           // Clear filters that could hide the spot.
           _searchQuery = '';
+          _searchRanks = null;
+          _searchDebounce?.cancel();
           _searchController.clear();
           _selectedCategory = null;
           _clearNearby();
@@ -461,6 +581,7 @@ class _ExplorePageState extends State<ExplorePage>
     SavedSpotsStore.instance.removeListener(_onSavedSpotsChanged);
     WidgetsBinding.instance.removeObserver(this);
     _slideController.dispose();
+    _searchDebounce?.cancel();
     _searchController.dispose();
     super.dispose();
   }
@@ -1731,16 +1852,12 @@ class _ExplorePageState extends State<ExplorePage>
                   (BuildContext context, ScrollController scrollController) {
                 // In nearby mode the server already filtered to the radius and
                 // sorted by rating (distance tiebreak) — keep its order.
+                // Otherwise the closest search match leads, then rating.
                 final displayPlaces = _nearbyActive
                     ? _nearbyPlaces.where(_matchesFilters).toList()
                     : (_places.where(_matchesFilters).toList()
-                      ..sort((a, b) {
-                        final cmp = b.rating.compareTo(a.rating);
-                        if (cmp == 0) {
-                          return b.numRatings.compareTo(a.numRatings);
-                        }
-                        return cmp;
-                      }));
+                      ..sort((a, b) =>
+                          compareSearchOrder(a, b, _searchRanks)));
                 // Side by side on a tablet, never narrower than a phone's card.
                 final columns = GoYoLayout.spotColumns(
                     MediaQuery.sizeOf(context).width - GoYoSpace.xl * 2);
@@ -1834,7 +1951,17 @@ class _ExplorePageState extends State<ExplorePage>
                                                   ? "Couldn't load spots — "
                                                       'check your connection.'
                                                   : 'No places on the map yet.')
-                                              : 'No places match your search.'),
+                                              // Only the exact search ran: the
+                                              // typo check could not be asked,
+                                              // which is not "no match".
+                                              : (_fuzzyFailed &&
+                                                      _searchQuery
+                                                          .trim()
+                                                          .isNotEmpty
+                                                  ? 'No exact matches, and we '
+                                                      "couldn't check for typos "
+                                                      '— check your connection.'
+                                                  : 'No places match your search.')),
                                   textAlign: TextAlign.center,
                                   style: GoYoType.subtle,
                                 ),
@@ -2126,9 +2253,12 @@ class _ExplorePageState extends State<ExplorePage>
               onChanged: (value) {
                 setState(() {
                   _searchQuery = value;
+                  _fuzzyFailed = false; // a new question, not yet unanswered
+                  if (value.trim().isEmpty) _searchRanks = null;
                   _resetListWindow();
                   if (_nearbyActive) _clearNearby();
                 });
+                _scheduleFuzzySearch(value);
               },
               onSubmitted: _searchNearby,
               decoration: InputDecoration(
@@ -2208,7 +2338,11 @@ class _ExplorePageState extends State<ExplorePage>
             SoftPressable(
               onTap: () {
                 _searchController.clear();
-                setState(() => _searchQuery = '');
+                _searchDebounce?.cancel();
+                setState(() {
+                  _searchQuery = '';
+                  _searchRanks = null;
+                });
                 _clearNearby();
               },
               semanticLabel: 'Clear search',

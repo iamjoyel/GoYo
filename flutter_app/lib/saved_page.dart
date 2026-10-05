@@ -529,6 +529,13 @@ class _SavedPageState extends State<SavedPage> {
         ScaffoldMessenger.of(context).showSnackBar(SnackBar(
             content: Text(
                 '$areaName has no approved spots yet — this trip may come back empty.')));
+      } else if (areaNameWasCorrected(location, areaName)) {
+        // Area search forgives typos and Quick Build has no picker, so say
+        // which place "edinbrugh" became. (The empty-area warning above
+        // already names it.)
+        ScaffoldMessenger.of(context).showSnackBar(SnackBar(
+            content:
+                Text('Building your trip for ${shortPlaceLabel(areaName)}.')));
       }
 
       var numDays = _endDate!.difference(_startDate!).inDays + 1;

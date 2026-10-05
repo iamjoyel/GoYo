@@ -9,6 +9,7 @@ from pydantic import BaseModel, model_validator
 import key_service
 import logging
 import knowledge_pipeline
+from fuzzy_search import rank as fuzzy_rank
 import place_signals
 import preferences
 import push_service
@@ -4560,6 +4561,20 @@ def _invalidate_places_cache():
     _PLACES_CACHE["ts"] = 0.0
     _PLACES_CACHE["body"] = None
 
+def _approved_places_body(db: Session) -> list:
+    """The cached guest list (approved places as PlaceSchema dicts), refilled
+    when stale. Shared by the list itself and fuzzy search, so a search never
+    sees a different set of spots from the map it is filtering."""
+    now = time.time()
+    if _PLACES_CACHE["body"] is None or now - _PLACES_CACHE["ts"] > _PLACES_TTL_S:
+        rows = db.query(Place).filter(Place.status == "approved").all()
+        body = [PlaceSchema.from_orm(p).dict() for p in rows]
+        blob = pyjson.dumps(body, sort_keys=True, default=str).encode()
+        _PLACES_CACHE["body"] = body
+        _PLACES_CACHE["etag"] = f'W/"{hashlib.md5(blob).hexdigest()}"'
+        _PLACES_CACHE["ts"] = now
+    return _PLACES_CACHE["body"]
+
 @app.get("/api/app/places", response_model=List[PlaceSchema])
 def get_app_places(request: Request, response: Response,
                    email: Optional[str] = None,
@@ -4593,14 +4608,7 @@ def get_app_places(request: Request, response: Response,
         response.headers.update(headers)
         return body
 
-    now = time.time()
-    if _PLACES_CACHE["body"] is None or now - _PLACES_CACHE["ts"] > _PLACES_TTL_S:
-        rows = db.query(Place).filter(Place.status == "approved").all()
-        body = [PlaceSchema.from_orm(p).dict() for p in rows]
-        blob = pyjson.dumps(body, sort_keys=True, default=str).encode()
-        _PLACES_CACHE["body"] = body
-        _PLACES_CACHE["etag"] = f'W/"{hashlib.md5(blob).hexdigest()}"'
-        _PLACES_CACHE["ts"] = now
+    _approved_places_body(db)
 
     if request.headers.get("if-none-match") == _PLACES_CACHE["etag"]:
         # A 304 repeats the validator (RFC 9110 §15.4.5): a client refreshing
@@ -4613,6 +4621,42 @@ def get_app_places(request: Request, response: Response,
     if limit is not None:
         return body[offset:offset + limit]
     return body[offset:] if offset else body
+
+_FUZZY_QUERY_MAX = 100   # characters; a search box, not a document
+
+@app.get("/api/app/places/fuzzy")
+def fuzzy_search_places(q: str = "", email: Optional[str] = None,
+                        limit: int = 50, db: Session = Depends(get_db)):
+    """Typo-tolerant spot search for Explore's search bar (fuzzy_search.py).
+
+    Searches exactly what `/api/app/places` shows the same caller -- the
+    approved list, plus their own pending submissions when signed in (the
+    `email` is proven by OwnershipGuardMiddleware) -- over each spot's name
+    and category names. Ids and scores only: Explore already holds the spots.
+
+    Best match first; equal matches keep Explore's own order (rating, then
+    review count), because the list is sorted that way before ranking.
+    """
+    q = (q or "")[:_FUZZY_QUERY_MAX]
+    limit = min(max(limit, 1), 200)
+    if not q.strip():
+        return {"query": q, "results": []}
+
+    places = list(_approved_places_body(db))
+    if email:
+        places += [PlaceSchema.from_orm(p).dict() for p in db.query(Place).filter(
+            Place.status == "pending", Place.created_by == email).all()]
+    places.sort(key=lambda p: (-(p.get("rating") or 0.0),
+                               -(p.get("num_ratings") or 0)))
+
+    def fields(p):
+        return [(p.get("place_name") or "", 1.0)] + [
+            (c.get("name") or "", 0.8) for c in (p.get("categories") or [])]
+
+    ranked = fuzzy_rank(q, places, fields)[:limit]
+    return {"query": q,
+            "results": [{"id": p["id"], "score": round(score, 3)}
+                        for p, score in ranked]}
 
 @app.get("/api/app/places/in-bounds", response_model=List[PlaceSchema])
 def places_in_bounds(south: float, north: float, west: float, east: float,
@@ -4739,16 +4783,56 @@ _geocode_cache: dict = {}
 _polygon_cache: dict = {}
 
 def geocode_area_candidates(query: str):
-    """Resolve a free-text location (city/town/place name) via Nominatim,
-    returning up to 10 lightweight candidate interpretations (no polygons —
-    those are fetched lazily per candidate). Ambiguous names ("Livingston")
-    resolve to several places; the caller picks the best match."""
+    """Resolve a free-text location (city/town/place name) to up to 10
+    lightweight candidate interpretations (no polygons — those are fetched
+    lazily per candidate). Ambiguous names ("Livingston") resolve to several
+    places; the caller picks the best match.
+
+    Nominatim first. It has no typo tolerance: "edinbrugh" and "lake
+    distrcit" find nothing, and every area search in the app (the wizard,
+    Quick Build, Explore's Enter) came back empty for one slip. So when it
+    finds nothing, or is down, Photon -- an OSM geocoder that tolerates typos
+    -- is asked instead, and its answer is mapped onto the same candidate
+    shape, OSM ids included, so polygons and the planner work unchanged.
+
+    Only for text a traveller typed into a search and will see resolved.
+    Code that geocodes silently -- a profile address turned into a country --
+    uses geocode_exact_candidates: a guess nobody sees must not become a fact
+    about them.
+    """
     key = query.strip().lower()
     if not key:
         return []
-    cached = _geo_cache_get(_geocode_cache, key)
+    found = _cached_lookup(key, _nominatim_area_candidates, key)
+    if found:
+        return found
+    # Its own cache entry, so the exact path never reads a Photon guess.
+    return _cached_lookup(f"photon:{key}", _photon_area_candidates, key) or []
+
+
+def geocode_exact_candidates(query: str):
+    """Nominatim only -- no typo tolerance -- for callers that geocode
+    silently. Shares Nominatim's cache entries with geocode_area_candidates."""
+    key = query.strip().lower()
+    if not key:
+        return []
+    return _cached_lookup(key, _nominatim_area_candidates, key) or []
+
+
+def _cached_lookup(cache_key: str, fetch, key: str):
+    """`fetch(key)` through the geocode cache. An answer is kept, "nowhere"
+    included; an outage (None) is not remembered as a fact about the world."""
+    cached = _geo_cache_get(_geocode_cache, cache_key)
     if cached is not _GEO_CACHE_MISS:
         return cached
+    result = fetch(key)
+    if result is not None:
+        _geo_cache_put(_geocode_cache, cache_key, result)
+    return result
+
+
+def _nominatim_area_candidates(key: str):
+    """Nominatim's candidates for `key`, or None when it could not answer."""
     url = (
         "https://nominatim.openstreetmap.org/search?q="
         f"{urllib.parse.quote(key)}&format=json&limit=10"
@@ -4769,15 +4853,72 @@ def geocode_area_candidates(query: str):
                 candidates.append({
                     "lat": lat,
                     "lon": lon,
-                    "name": sanitize_text(str(entry.get("display_name", query)))[:200],
+                    "name": sanitize_text(str(entry.get("display_name", key)))[:200],
                     "bbox": bbox,
                     "osm_type": entry.get("osm_type"),
                     "osm_id": entry.get("osm_id"),
                 })
-            _geo_cache_put(_geocode_cache, key, candidates)
             return candidates
     except Exception:
-        return []
+        return None
+
+
+# Photon names an OSM object by a one-letter type; Nominatim, whose shape
+# every caller (fetch_area_polygon, the planner's area payload) expects,
+# spells it out.
+_PHOTON_OSM_TYPES = {"R": "relation", "W": "way", "N": "node"}
+
+def _photon_fetch(key: str):
+    """One Photon search -- the only function that talks to it."""
+    url = ("https://photon.komoot.io/api/?q="
+           f"{urllib.parse.quote(key)}&limit=10&lang=en")
+    req = urllib.request.Request(
+        url, headers={"User-Agent": "GoYo-App/1.0 (+https://goyonders.com)"})
+    with urllib.request.urlopen(req, timeout=8) as response:
+        return pyjson.loads(response.read().decode("utf-8"))
+
+def _photon_area_candidates(key: str):
+    """Photon's candidates for `key` in Nominatim's shape, or None when it
+    could not answer. Real areas (an `extent`) come before points, so a
+    station called "Edinburgh Waverley" never outranks Edinburgh itself."""
+    try:
+        data = _photon_fetch(key)
+    except Exception:
+        return None
+    features = data.get("features") if isinstance(data, dict) else None
+    areas, points = [], []
+    for feature in features if isinstance(features, list) else []:
+        if not isinstance(feature, dict):
+            continue
+        try:
+            props = feature.get("properties") or {}
+            lon, lat = (float(v) for v in feature["geometry"]["coordinates"][:2])
+        except Exception:
+            continue
+        if not (-90 <= lat <= 90 and -180 <= lon <= 180):
+            continue
+        bbox = None
+        try:
+            # extent is [west, north, east, south]; candidates carry
+            # (south, north, west, east) like Nominatim's boundingbox.
+            west, north, east, south = (float(v) for v in props.get("extent") or ())
+            if south <= north and west <= east:
+                bbox = (south, north, west, east)
+        except (TypeError, ValueError):
+            bbox = None
+        parts = []
+        for part in (props.get("name"), props.get("state"), props.get("country")):
+            if part and str(part) not in parts:
+                parts.append(str(part))
+        (areas if bbox else points).append({
+            "lat": lat,
+            "lon": lon,
+            "name": sanitize_text(", ".join(parts) or key)[:200],
+            "bbox": bbox,
+            "osm_type": _PHOTON_OSM_TYPES.get(props.get("osm_type")),
+            "osm_id": props.get("osm_id"),
+        })
+    return areas + points
 
 _neighbourhood_cache: dict = {}
 
@@ -4946,7 +5087,7 @@ def country_from_text(address: str):
     geocode the address, then reverse the hit at country zoom."""
     if not (address or "").strip():
         return None
-    candidates = geocode_area_candidates(address)
+    candidates = geocode_exact_candidates(address)
     if not candidates:
         return None
     return country_from_latlon(candidates[0]["lat"], candidates[0]["lon"])
@@ -4954,7 +5095,7 @@ def country_from_text(address: str):
 def top_spots_in_country(db: Session, country: str, limit: int = 5):
     """The best-rated approved spots inside a country's boundary — reuses
     the same Nominatim bbox+polygon containment used by location search."""
-    for geo in geocode_area_candidates(country):
+    for geo in geocode_exact_candidates(country):
         rows = [
             p for p in _places_in_bbox(db, _candidate_bounds(geo))
             if (p.status or "approved") == "approved"
@@ -8623,6 +8764,11 @@ def app_areas_search(q: str, db: Session = Depends(get_db)):
         }
         areas.append(area)
 
+    # Areas holding GoYo spots first, otherwise the geocoder's own order --
+    # the same preference search_places_in_area applies. Quick Build takes
+    # the first area with no picker, and for "lake distrcit" Photon ranks a
+    # German district above the English Lake District, where the spots are.
+    areas.sort(key=lambda a: a["spot_count"] == 0)
     return {"areas": areas}
 
 # ── Discovery: spatial radius + age + gender + interest-weighted ranking ─────
