@@ -304,3 +304,156 @@ def test_a_change_to_a_missing_highlight_is_refused_and_writes_nothing():
     assert client.post(f"/api/admin/content/highlights/{missing}/toggle",
                        headers=_headers()).status_code == 404
     assert not _audit(q=f"#{missing}")
+
+
+# ── Spot and Top Destination changes leave a trail too ───────────────────────
+#
+# They release images as well -- the path that cost the museum its photo -- so
+# they get the same record as highlights.
+
+def _dashboard_spot(name, image_url="", **over):
+    """The exact body the dashboard's Locations form sends: '' for empty text,
+    never created_by. An untouched save must therefore read 'no changes'."""
+    n = next(_spot_n)
+    body = {"place_name": name, "latitude": 52.5 + n / 1000,
+            "longitude": -1.5 - n / 1000, "description": "",
+            "image_url": image_url, "is_paid": False, "is_24_hours": False,
+            "opening_time": None, "closing_time": None, "seed_rating": None,
+            "seed_count": None, "category_ids": []}
+    body.update(over)
+    return body
+
+
+def _post_spot(body):
+    res = client.post("/api/admin/places", headers=_headers(), json=body)
+    assert res.status_code == 200, res.text
+    return res.json()
+
+
+def test_creating_a_spot_records_who_where_and_its_image():
+    p = _post_spot(_dashboard_spot("Audit spot create",
+                                   "/uploads/spot-audit-create.jpg"))
+    rows = _trail("place_create", "Audit spot create")
+    assert len(rows) == 1
+    assert rows[0]["actor"] == _ADMIN_EMAIL
+    assert rows[0]["detail"] == (f"#{p['id']} · {p['latitude']}, {p['longitude']}"
+                                 " · /uploads/spot-audit-create.jpg")
+
+
+def test_a_spot_edit_records_only_what_changed():
+    body = _dashboard_spot("Audit spot before", "/uploads/spot-audit-a.jpg")
+    p = _post_spot(body)
+    body.update(place_name="Audit spot after", description="A long new text",
+                image_url="/uploads/spot-audit-b.jpg", is_paid=True)
+    res = client.put(f"/api/admin/places/{p['id']}", headers=_headers(), json=body)
+    assert res.status_code == 200, res.text
+
+    rows = _trail("place_update", "Audit spot after")
+    assert len(rows) == 1
+    assert rows[0]["actor"] == _ADMIN_EMAIL
+    assert rows[0]["detail"] == (
+        f"#{p['id']} · name Audit spot before -> Audit spot after"
+        " · image /uploads/spot-audit-a.jpg -> /uploads/spot-audit-b.jpg"
+        " · description edited · paid no -> yes")
+
+
+def test_an_untouched_spot_save_says_no_changes():
+    body = _dashboard_spot("Audit spot same")
+    p = _post_spot(body)
+    res = client.put(f"/api/admin/places/{p['id']}", headers=_headers(), json=body)
+    assert res.status_code == 200, res.text
+    rows = _trail("place_update", "Audit spot same")
+    assert [r["detail"] for r in rows] == [f"#{p['id']} · no changes"]
+
+
+def test_an_admin_edit_keeps_the_travellers_credit_for_a_spot():
+    # The dashboard never sends created_by, and the schema default None used
+    # to overwrite it on every admin edit: the traveller lost the spot from
+    # their Connect contributions and would get no notice of a rejection.
+    body = _dashboard_spot("Audit spot credited")
+    db = main.SessionLocal()
+    try:
+        place = main.Place(place_name=body["place_name"],
+                           latitude=round(body["latitude"], 4),
+                           longitude=round(body["longitude"], 4),
+                           status="pending", created_by="traveller@test.com")
+        db.add(place)
+        db.commit()
+        place_id = place.id
+    finally:
+        db.close()
+
+    body["description"] = "Tidied up by the admin"
+    res = client.put(f"/api/admin/places/{place_id}", headers=_headers(), json=body)
+    assert res.status_code == 200, res.text
+
+    db = main.SessionLocal()
+    try:
+        kept = db.query(main.Place).get(place_id).created_by
+    finally:
+        db.close()
+    assert kept == "traveller@test.com"
+    rows = _trail("place_update", "Audit spot credited")
+    assert [r["detail"] for r in rows] == [f"#{place_id} · description edited"]
+
+
+def test_deleting_a_spot_records_what_went_with_it():
+    p = _post_spot(_dashboard_spot("Audit spot delete",
+                                   "/uploads/spot-audit-delete.jpg"))
+    db = main.SessionLocal()
+    try:
+        db.add(main.VisitPhoto(user_email="t@test.com", place_id=p["id"],
+                               image_url="/uploads/spot-audit-visit.jpg",
+                               created_at="2026-10-05"))
+        db.add(main.PlaceRating(user_email="t@test.com", place_id=p["id"],
+                                rating=5))
+        db.commit()
+    finally:
+        db.close()
+
+    res = client.delete(f"/api/admin/places/{p['id']}", headers=_headers())
+    assert res.status_code == 200, res.text
+
+    rows = _trail("place_delete", "Audit spot delete")
+    assert len(rows) == 1
+    assert rows[0]["actor"] == _ADMIN_EMAIL
+    assert rows[0]["severity"] == "warning"
+    assert rows[0]["detail"] == (
+        f"#{p['id']} · {p['latitude']}, {p['longitude']}"
+        " · /uploads/spot-audit-delete.jpg · 1 visit photo(s) · 1 rating(s)")
+
+
+def test_top_destination_changes_are_recorded():
+    res = client.post("/api/admin/content/destinations", headers=_headers(),
+                      json={"title": "Audit dest", "price": "£40",
+                            "image_url": "/uploads/dest-audit-a.jpg"})
+    assert res.status_code == 200, res.text
+    d = res.json()
+    res = client.put(f"/api/admin/content/destinations/{d['id']}",
+                     headers=_headers(),
+                     json={"title": "Audit dest", "price": "£45",
+                           "image_url": "/uploads/dest-audit-a.jpg"})
+    assert res.status_code == 200, res.text
+    res = client.delete(f"/api/admin/content/destinations/{d['id']}",
+                        headers=_headers())
+    assert res.status_code == 200, res.text
+
+    made = _trail("destination_create", "Audit dest")
+    edited = _trail("destination_update", "Audit dest")
+    gone = _trail("destination_delete", "Audit dest")
+    assert [r["detail"] for r in made] == \
+        [f"#{d['id']} · £40 · /uploads/dest-audit-a.jpg"]
+    assert [r["detail"] for r in edited] == [f"#{d['id']} · price £40 -> £45"]
+    assert [r["detail"] for r in gone] == \
+        [f"#{d['id']} · £45 · /uploads/dest-audit-a.jpg"]
+    assert gone[0]["severity"] == "warning"
+    assert all(r["actor"] == _ADMIN_EMAIL for r in made + edited + gone)
+
+
+def test_deleting_a_missing_spot_or_destination_writes_nothing():
+    missing = 876543
+    assert client.delete(f"/api/admin/places/{missing}",
+                         headers=_headers()).status_code == 404
+    assert client.delete(f"/api/admin/content/destinations/{missing}",
+                         headers=_headers()).status_code == 404
+    assert not _audit(q=f"#{missing}")
