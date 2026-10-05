@@ -253,6 +253,9 @@ class _ExplorePageState extends State<ExplorePage>
   /// typing that triggers the next. Null when the field is empty.
   SearchRanks? _searchRanks;
   Timer? _searchDebounce;
+  /// The typo-tolerant request for the text on screen could not be answered,
+  /// so "no match" would only be true of the exact (prefix) search.
+  bool _fuzzyFailed = false;
   static const _searchDebounceDelay = Duration(milliseconds: 250);
   List<PlaceModel> _places = [];
   List<CategoryModel> _categories = [];
@@ -362,15 +365,22 @@ class _ExplorePageState extends State<ExplorePage>
       if (!mounted || isStaleAreaResponse(term, _searchController.text)) {
         return;
       }
-      if (res.statusCode != 200) return; // the local match stands
+      if (res.statusCode != 200) {
+        setState(() => _fuzzyFailed = true); // the local match stands
+        return;
+      }
       final ranks = SearchRanks.fromJson(
           json.decode(res.body) as Map<String, dynamic>);
       setState(() {
         _searchRanks = SearchRanks(term, ranks.scores);
+        _fuzzyFailed = false;
         _resetListWindow();
       });
     } catch (e) {
       debugPrint('Fuzzy search error: $e'); // the local match stands
+      if (mounted && !isStaleAreaResponse(term, _searchController.text)) {
+        setState(() => _fuzzyFailed = true);
+      }
     }
   }
 
@@ -1941,7 +1951,17 @@ class _ExplorePageState extends State<ExplorePage>
                                                   ? "Couldn't load spots — "
                                                       'check your connection.'
                                                   : 'No places on the map yet.')
-                                              : 'No places match your search.'),
+                                              // Only the exact search ran: the
+                                              // typo check could not be asked,
+                                              // which is not "no match".
+                                              : (_fuzzyFailed &&
+                                                      _searchQuery
+                                                          .trim()
+                                                          .isNotEmpty
+                                                  ? 'No exact matches, and we '
+                                                      "couldn't check for typos "
+                                                      '— check your connection.'
+                                                  : 'No places match your search.')),
                                   textAlign: TextAlign.center,
                                   style: GoYoType.subtle,
                                 ),
@@ -2233,6 +2253,7 @@ class _ExplorePageState extends State<ExplorePage>
               onChanged: (value) {
                 setState(() {
                   _searchQuery = value;
+                  _fuzzyFailed = false; // a new question, not yet unanswered
                   if (value.trim().isEmpty) _searchRanks = null;
                   _resetListWindow();
                   if (_nearbyActive) _clearNearby();

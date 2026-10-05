@@ -49,6 +49,17 @@ void main() {
         reason: 'the server default (50) would cap the list and the pins');
   });
 
+  test('a failed typo check is not reported as "no match"', () {
+    // Offline, "calt hlil" found nothing by prefix and the screen said
+    // "No places match your search." -- a network failure stated as a fact
+    // about the spots (recurring bug shape 2).
+    final fetch = body('Future<void> _fuzzySearch(');
+    expect(RegExp(r'_fuzzyFailed = true').allMatches(fetch).length, 2,
+        reason: 'both a refused reply and an exception must mark it');
+    expect(s, contains("couldn't check for typos"));
+    expect(s, contains('_fuzzyFailed = false; // a new question'));
+  });
+
   test('Enter and dispose cancel a pending request', () {
     expect(body('Future<void> _searchNearby('),
         contains('_searchDebounce?.cancel()'));

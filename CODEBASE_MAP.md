@@ -101,8 +101,8 @@ destination-knowledge layer are separate packages.
 | 2513–2670 | Sign-up completion: send-code 2580, complete 2595 |
 | 2671–3321 | **Admin routes:** upload 2671, coins 2678, stats 2718, analytics 2797, audit 3034, users CRUD 3078–3149, maintenance 3150, deletion-requests 3167, content (highlights/destinations/config) 3186–3321 |
 | 3322–4326 | **App/user routes:** home feed 3330, user get/put 3437+, username change 3521, notification prefs 3558, behaviour signals + learned profile 3684, travel prefs 3802, referrals 3826, support 3871 (+ admin notices 3948), tester feedback 4041, **push devices 4127** (register 4143, unregister 4200 — Bearer-only), login/device history 4226 |
-| 4327–4448 | Places list cache (30 s in-process + **ETag/304** + pagination), `/places/in-bounds` 4376 |
-| 4449–4948 | Geocode + area containment (Nominatim, polygon fetch, point-in-polygon), `/places/search` 4803, ratings 4913 |
+| 4327–4448 | Places list cache (30 s in-process + **ETag/304** + pagination; `_approved_places_body` is the shared cache), **`/places/fuzzy`** (typo-tolerant spot search over the same set, `fuzzy_search.py`), `/places/in-bounds` |
+| 4449–4948 | Geocode + area containment (Nominatim, polygon fetch, point-in-polygon), `/places/search`, ratings. **`geocode_area_candidates` is typo-tolerant** (Photon when Nominatim finds nothing; for text a traveller typed and sees resolved); **`geocode_exact_candidates` is Nominatim only** (silent lookups, e.g. profile address → country) |
 | 4949–4988 | Gamification: XP & levels |
 | 4989–5251 | **Coin economy** — HMAC sealing 5013, global vault 5075, referral reward 5183 |
 | 5252–5712 | Account deletion lifecycle (soft delete → restore / recycle), `purge_personal_data` 5342 |
@@ -183,7 +183,9 @@ SQLAlchemy. Runs **in front of Quick Build only**; off with
 
 ### Other backend modules
 
-`key_service.py` (chat-key wrapping) · `place_signals.py` (honest derived
+`key_service.py` (chat-key wrapping) · `fuzzy_search.py` (typo-tolerant word
+matching for spot search: exact > prefix > Elasticsearch-AUTO edit budget, pure) ·
+`place_signals.py` (honest derived
 place attributes) · `preferences.py` (behaviour → profile fold; **not saving is
 neutral, never negative**) · `retention.py` (8 policies; a `push_devices` row
 goes 60 days after its `last_seen_at`) · `push_service.py` (FCM HTTP v1 message
@@ -256,7 +258,7 @@ Pages (root of `lib/`), largest first:
 |---|---|---|
 | `connect_page.dart` | 5760 | Traveller matching: discover/swipe, intros, matches, encrypted chat (largest file) |
 | `saved_page.dart` | 4085 | Itinerary tab + saved-places grid: day timeline, drag-reorder, travel badges |
-| `explore_page.dart` | 2484 | Map explore (flutter_map, OSM tiles), token-prefix search, category chips, min-rating filter, live GPS puck |
+| `explore_page.dart` | 2484 | Map explore (flutter_map, OSM tiles), token-prefix search refined by the server's typo-tolerant `/places/fuzzy` (prefix matches always shown, typos added), category chips, min-rating filter, live GPS puck |
 | `itinerary_wizard.dart` | 2238 | 8-question trip builder |
 | `home_page.dart` | 1790 | Home feed: highlights, upcoming-trip card, top destinations |
 | `personal_info_page.dart` | 1171 | Edit personal data |
