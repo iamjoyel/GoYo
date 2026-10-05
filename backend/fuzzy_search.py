@@ -31,6 +31,7 @@ from __future__ import annotations
 
 import re
 import unicodedata
+from functools import lru_cache
 from typing import Callable, Iterable, List, Optional, Sequence, Tuple, TypeVar
 
 T = TypeVar("T")
@@ -55,11 +56,19 @@ def normalize(text) -> List[str]:
     """
     if not text:
         return []
-    s = unicodedata.normalize("NFKD", str(text))
+    return list(_words(str(text)))
+
+
+# Every search re-reads the same few hundred spot names and category names,
+# once per typing pause per traveller; normalising each only once keeps the
+# per-request cost to the scoring itself.
+@lru_cache(maxsize=8192)
+def _words(text: str) -> Tuple[str, ...]:
+    s = unicodedata.normalize("NFKD", text)
     s = "".join(ch for ch in s if not unicodedata.combining(ch)).casefold()
     for mark in _APOSTROPHES:
         s = s.replace(mark, "")
-    return [t for t in _SPLIT.split(s) if t]
+    return tuple(t for t in _SPLIT.split(s) if t)
 
 
 def _edit_budget(length: int) -> int:
@@ -111,7 +120,7 @@ def token_score(q: str, t: str) -> float:
 
 def _match_tokens(q_tokens: Sequence[str],
                   fields: Iterable[Tuple[str, float]]) -> Optional[float]:
-    field_tokens = [(normalize(text), weight) for text, weight in fields if text]
+    field_tokens = [(_words(str(text)), weight) for text, weight in fields if text]
     total = 0.0
     for q in q_tokens:
         best = max((token_score(q, t) * weight

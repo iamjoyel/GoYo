@@ -121,6 +121,13 @@ void main() {
       expect(matchesSearch(hill, 'musuem', ranks), isFalse);
     });
 
+    test('the answer only ever adds to what the prefix match finds', () {
+      // A capped or differently tokenised answer must not hide a spot the
+      // traveller can see matches what they typed.
+      final ranks = SearchRanks('edi', const {});
+      expect(matchesSearch(castle, 'edi', ranks), isTrue);
+    });
+
     test('an answer to an older query is ignored for membership', () {
       // The traveller kept typing: "cal" was answered, "calt" is on screen.
       final stale = SearchRanks('cal', {2: 0.9});

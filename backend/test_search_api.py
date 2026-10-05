@@ -192,6 +192,19 @@ def _no_nominatim(monkeypatch):
     monkeypatch.setattr(main, "_nominatim_area_candidates", lambda key: [])
 
 
+def _record_photon(monkeypatch, body=None):
+    """Stub Photon with a recorder. A stub that raises would prove nothing:
+    _photon_area_candidates turns any exception into 'no answer'."""
+    asked = []
+
+    def fetch(key):
+        asked.append(key)
+        return body if body is not None else _PHOTON_EDINBURGH
+
+    monkeypatch.setattr(main, "_photon_fetch", fetch)
+    return asked
+
+
 def test_a_typo_nominatim_cannot_place_is_answered_by_photon(monkeypatch):
     _no_nominatim(monkeypatch)
     monkeypatch.setattr(main, "_photon_fetch", lambda key: _PHOTON_EDINBURGH)
@@ -213,12 +226,10 @@ def test_a_nominatim_answer_never_asks_photon(monkeypatch):
         "bbox": (55.8, 56.0, -3.4, -3.0), "osm_type": "relation",
         "osm_id": 1920901}])
 
-    def _must_not_be_called(key):
-        raise AssertionError("Photon is only the fallback")
-
-    monkeypatch.setattr(main, "_photon_fetch", _must_not_be_called)
+    asked = _record_photon(monkeypatch)
     assert main.geocode_area_candidates(f"edinburgh {_RUN}")[0]["name"] == \
         "City of Edinburgh"
+    assert asked == [], "Photon is only the fallback"
 
 
 def test_photon_failing_too_degrades_to_no_areas(monkeypatch):
@@ -231,6 +242,36 @@ def test_photon_failing_too_degrades_to_no_areas(monkeypatch):
     res = client.get("/api/app/areas/search", params={"q": f"edinbrugh x{_RUN}"})
     assert res.status_code == 200
     assert res.json() == {"areas": []}
+
+
+def test_a_silent_lookup_never_asks_photon(monkeypatch):
+    # A profile address becomes the traveller's country for Home's automatic
+    # top destinations. Nobody sees that lookup, so a fuzzy guess there would
+    # quietly become a fact about them.
+    _no_nominatim(monkeypatch)
+    asked = _record_photon(monkeypatch)
+    monkeypatch.setattr(main, "country_from_latlon", lambda lat, lon: "Scotland")
+    assert main.country_from_text(f"12 Nowhere Street {_RUN}") is None
+    assert main.geocode_exact_candidates(f"lake distrcit {_RUN}") == []
+    assert asked == []
+
+
+def test_a_cached_photon_guess_is_never_served_to_the_exact_path(monkeypatch):
+    _no_nominatim(monkeypatch)
+    _record_photon(monkeypatch)
+    key = f"edinbrugh cached {_RUN}"
+    assert main.geocode_area_candidates(key), "the typed search was answered"
+    assert main.geocode_exact_candidates(key) == []
+
+
+def test_a_photon_body_that_is_not_an_object_degrades_to_no_areas(monkeypatch):
+    _no_nominatim(monkeypatch)
+    for body in (["unexpected"], "Service Unavailable", None, {"features": "x"}):
+        monkeypatch.setattr(main, "_photon_fetch", lambda key, b=body: b)
+        res = client.get("/api/app/areas/search",
+                         params={"q": f"odd body {id(body)} {_RUN}"})
+        assert res.status_code == 200, (body, res.text)
+        assert res.json() == {"areas": []}
 
 
 def test_photon_rows_with_unusable_coordinates_are_skipped(monkeypatch):

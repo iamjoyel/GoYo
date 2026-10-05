@@ -151,16 +151,18 @@ class SearchRanks {
 
 /// Whether [place] belongs in the results for [query].
 ///
-/// The server's answer decides once it has answered THIS query. Until then --
-/// mid-typing, offline, a failed request -- the local prefix match does, so
-/// the list keeps up with every keystroke, and a search that could not reach
-/// the server still filters instead of reporting that nothing matches.
+/// The local prefix match always counts, so the list keeps up with every
+/// keystroke and a search that could not reach the server still filters
+/// instead of reporting that nothing matches. The server's answer, once it
+/// has answered THIS query, adds what only it can find -- the typos. It never
+/// removes: a capped or differently tokenised answer must not hide a spot
+/// that plainly matches what was typed.
 bool matchesSearch(PlaceModel place, String query, SearchRanks? ranks) {
   if (query.trim().isEmpty) return true;
-  if (ranks != null && !isStaleAreaResponse(ranks.query, query)) {
-    return ranks.scores.containsKey(place.id);
-  }
-  return matchesTokenPrefixSearch(place, query);
+  if (matchesTokenPrefixSearch(place, query)) return true;
+  return ranks != null &&
+      !isStaleAreaResponse(ranks.query, query) &&
+      ranks.scores.containsKey(place.id);
 }
 
 /// The list's order: spots the last answer scored, best first -- kept while a
@@ -351,6 +353,8 @@ class _ExplorePageState extends State<ExplorePage>
           .get(Uri.parse('${ApiConfig.baseUrl}/api/app/places/fuzzy')
               .replace(queryParameters: {
             'q': term,
+            // The server's ceiling; its default (50) would cap the ranks.
+            'limit': '200',
             if (email.isNotEmpty) 'email': email,
           }))
           .timeout(const Duration(seconds: 10));
@@ -371,6 +375,8 @@ class _ExplorePageState extends State<ExplorePage>
   }
 
   Future<void> _searchNearby(String query) async {
+    // Enter searches an area; a spot search for the same text is moot.
+    _searchDebounce?.cancel();
     final trimmed = query.trim();
     if (trimmed.isEmpty) return;
     setState(() {

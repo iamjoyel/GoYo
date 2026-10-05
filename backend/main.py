@@ -4744,23 +4744,40 @@ def geocode_area_candidates(query: str):
     -- is asked instead, and its answer is mapped onto the same candidate
     shape, OSM ids included, so polygons and the planner work unchanged.
 
-    An answer ("nowhere" included) is cached only when a service gave one;
-    an outage is not remembered as a fact about the world.
+    Only for text a traveller typed into a search and will see resolved.
+    Code that geocodes silently -- a profile address turned into a country --
+    uses geocode_exact_candidates: a guess nobody sees must not become a fact
+    about them.
     """
     key = query.strip().lower()
     if not key:
         return []
-    cached = _geo_cache_get(_geocode_cache, key)
+    found = _cached_lookup(key, _nominatim_area_candidates, key)
+    if found:
+        return found
+    # Its own cache entry, so the exact path never reads a Photon guess.
+    return _cached_lookup(f"photon:{key}", _photon_area_candidates, key) or []
+
+
+def geocode_exact_candidates(query: str):
+    """Nominatim only -- no typo tolerance -- for callers that geocode
+    silently. Shares Nominatim's cache entries with geocode_area_candidates."""
+    key = query.strip().lower()
+    if not key:
+        return []
+    return _cached_lookup(key, _nominatim_area_candidates, key) or []
+
+
+def _cached_lookup(cache_key: str, fetch, key: str):
+    """`fetch(key)` through the geocode cache. An answer is kept, "nowhere"
+    included; an outage (None) is not remembered as a fact about the world."""
+    cached = _geo_cache_get(_geocode_cache, cache_key)
     if cached is not _GEO_CACHE_MISS:
         return cached
-    found = _nominatim_area_candidates(key)
-    if found:
-        _geo_cache_put(_geocode_cache, key, found)
-        return found
-    fallback = _photon_area_candidates(key)
-    if fallback or (found is not None and fallback is not None):
-        _geo_cache_put(_geocode_cache, key, fallback)
-    return fallback or []
+    result = fetch(key)
+    if result is not None:
+        _geo_cache_put(_geocode_cache, cache_key, result)
+    return result
 
 
 def _nominatim_area_candidates(key: str):
@@ -4817,8 +4834,11 @@ def _photon_area_candidates(key: str):
         data = _photon_fetch(key)
     except Exception:
         return None
+    features = data.get("features") if isinstance(data, dict) else None
     areas, points = [], []
-    for feature in (data or {}).get("features") or []:
+    for feature in features if isinstance(features, list) else []:
+        if not isinstance(feature, dict):
+            continue
         try:
             props = feature.get("properties") or {}
             lon, lat = (float(v) for v in feature["geometry"]["coordinates"][:2])
@@ -5016,7 +5036,7 @@ def country_from_text(address: str):
     geocode the address, then reverse the hit at country zoom."""
     if not (address or "").strip():
         return None
-    candidates = geocode_area_candidates(address)
+    candidates = geocode_exact_candidates(address)
     if not candidates:
         return None
     return country_from_latlon(candidates[0]["lat"], candidates[0]["lon"])
@@ -5024,7 +5044,7 @@ def country_from_text(address: str):
 def top_spots_in_country(db: Session, country: str, limit: int = 5):
     """The best-rated approved spots inside a country's boundary — reuses
     the same Nominatim bbox+polygon containment used by location search."""
-    for geo in geocode_area_candidates(country):
+    for geo in geocode_exact_candidates(country):
         rows = [
             p for p in _places_in_bbox(db, _candidate_bounds(geo))
             if (p.status or "approved") == "approved"
