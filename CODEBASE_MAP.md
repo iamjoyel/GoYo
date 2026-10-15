@@ -23,7 +23,7 @@ artifact — this file is the *find-the-code* map.
 
 | Component | Path | Stack | Dev port | Entry point |
 |---|---|---|---|---|
-| Backend API | `backend/` | Python 3.13, FastAPI, SQLAlchemy 2, uvicorn | **8000** | `backend/main.py` (**10,576 lines**) + `backend/itinerary/` + `backend/knowledge/` |
+| Backend API | `backend/` | Python 3.13, FastAPI, SQLAlchemy 2, uvicorn | **8000** | `backend/main.py` (**10,555 lines**) + `backend/itinerary/` + `backend/knowledge/` |
 | Mobile app | `flutter_app/` | Flutter/Dart, 96 files in `lib/` | — (device) | `flutter_app/lib/main.dart` |
 | Admin dashboard | `admin_dashboard/` | React 19 + TypeScript + Vite, axios, lucide-react | **5173** | `admin_dashboard/src/main.tsx` |
 | Marketing website | `GoYo website/frontend/` | React 19 + Vite 8 (MPA) + Motion (`motion/react`); Three.js only in the lazy bot avatar | **5174** | `GoYo website/frontend/src/main.jsx` + 6 more HTML entries |
@@ -128,7 +128,7 @@ after a structural change. It went 640 lines stale between 09-25 and 10-15.
 | ~10066–10290 | Reports & automated moderation ~10066, block/unblock ~10094–10159, mesh reports ~10246 |
 | 10291–10390 | Notifications inbox 10294, app-update notices ~10370 |
 | ~10391–10476 | WebSocket manager ~10392 + `@app.websocket("/ws/connect/{email}")` 10434 |
-| 10477–10576 | `backfill_coin_economy` 10477, startup calls, `uvicorn.run` on 8000 |
+| 10456–10555 | `backfill_coin_economy` 10456, startup calls, `uvicorn.run` on 8000 |
 
 **Route prefixes:** `/api/auth/*` · `/api/admin/*` · `/api/app/*` ·
 `/api/connect/*` · `/ws/connect/{email}` · `/uploads/{key}`.
@@ -473,8 +473,9 @@ deploy silently fails while the site keeps serving the last good build.
 
 Six path-filtered GitHub Actions workflows in `.github/workflows/`:
 `ci-backend` (pytest over an explicit file list **plus** `itinerary/` and
-`knowledge/` — ~724 test functions; a new top-level `test_*.py` must be added
-to that list by hand or it never runs) · `ci-flutter` (analyze + ~296 tests) ·
+`knowledge/` — 923 tests, 8 of them Postgres-only; a new top-level `test_*.py`
+must be added to that list by hand or it never runs) · `ci-flutter` (analyze +
+1,095 tests + a debug APK compile) ·
 `ci-admin` (tsc + eslint + build) · `ci-website` (lint + vitest + build) ·
 `publish-backend` (multi-arch image → ghcr, on push to main and `v*` tags) ·
 `cd` (GitHub Release on `v*` tags).
@@ -549,9 +550,11 @@ different HTTP package and broke CI on unchanged code.
   certificate SHA-1 from Play Console → Setup → App integrity.
 - Signup emails need `GOYO_RESEND_API_KEY`; with no key the code is printed to
   the server console only (dev fallback).
-- `uvicorn` runs with `reload=True` locally, but module-level startup code
-  (seed/backfill/migrations) only re-runs on file save — restart fully after DB
-  surgery. Watch for an orphaned python holding port 8000.
+- `dev_sqlite.py` runs uvicorn **without reload**, bound to `127.0.0.1` only:
+  restart it after every backend edit, and reach it from a phone over USB
+  (`adb reverse`) or from the emulator (`10.0.2.2`), not over Wi-Fi. Module-level
+  startup code (seed/backfill/migrations) runs once per start. Watch for an
+  orphaned python holding port 8000.
 - **SSL pinning ships but is dormant** — no certificate fingerprint is set in
   `secure_http.dart`, so it enforces nothing.
 - **BLE mesh has never been tested on real radios** between two physical phones.

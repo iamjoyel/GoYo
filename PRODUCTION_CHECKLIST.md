@@ -10,11 +10,6 @@ isolated production infrastructure instead of the local dev setup.
 
 Ran `backend/production_init.py --yes` (backups saved first). Result:
 
-> The script was deleted on 2026-10-15 (it is in git history). It only ever
-> wiped the local SQLite `goyo.db`, so it could not reach the Postgres
-> database production now runs on, and it shipped inside the production
-> image with a hard-coded test password.
-
 | Item | Before | After |
 |---|---|---|
 | Users | 27 | **2** (admin + 1 test user) |
@@ -25,6 +20,11 @@ Ran `backend/production_init.py --yes` (backups saved first). Result:
 | Saved itineraries / ratings / visits | populated | **0** |
 | Connect profiles / matches / messages | 27 / … | **0** |
 | Categories (functional) | 11 | **11 kept** |
+
+> The script was deleted on 2026-10-15 (it is in git history). It wiped the
+> local SQLite `goyo.db` and the local `uploads/` folder, so it could not
+> reach the Postgres database or the R2 bucket production now runs on, and
+> it shipped inside the production image with a hard-coded test password.
 
 **Kept accounts**
 - `admin@goyo.com` — operator account, **required** for the admin panel. Password is still the dev default `admin` → **change immediately** (see §7).

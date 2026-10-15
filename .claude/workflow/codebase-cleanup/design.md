@@ -90,7 +90,7 @@ type checker is configured in the backend (`requirements-dev.txt` has pytest + h
 | B3 | `_ConnectWSManager.online_count` (`main.py:10425`) | Property never read. Admin stats use `online_emails`. | 0 refs | 0 callers | Low |
 | B5 | `LLM_REQUEST_RETENTION_DAYS` (`retention.py:54`) | A window for an `llm_requests` table that doesn't exist. No policy uses it. | 0 refs | grep 1 hit | Low |
 | B6 | `ExternalPlace.all_names` (`knowledge/types.py:32`) | Two-line helper. `matching.py` reads `alternative_names` itself. | 0 refs | 0 callers | Low |
-| B7 | `test_itinerary_engine.py` line in `backend/.dockerignore` | That file went with the legacy engine. `test_*.py` already excludes all tests. | — | `.dockerignore` only | Low |
+| B7 | `test_itinerary_engine.py` line in `backend/.dockerignore` | That file went with the legacy engine, and `test_*.py` already covers the top-level tests. (Correction from review: `.dockerignore` patterns match from the build-context root, so the 18 tests in `itinerary/` and `knowledge/` still ship via their `COPY` lines. That predates this branch; see follow-ups.) | — | `.dockerignore` only | Low |
 
 ### Batch 3: Admin dashboard
 
@@ -230,3 +230,27 @@ images my own baseline run wrote to `backend/uploads/`.
 
 **Not done:** the independent phase-6 review was started and stopped at the usage
 limit, so it has not run. Branch not pushed, no PR.
+
+## Phase 6 review (independent, read-only)
+
+Result: **0 critical, 0 major.** Every removed symbol, file and asset has no live
+reference left anywhere, telemetry is still purged by `retention.py`, diff hygiene is
+clean, and `flutter analyze` is clean again.
+
+Fixed on the branch:
+- **Map:** the `reload=True` claim, `main.py` line count and last anchor, and the §6 test counts.
+- **Checklist:** the note now says the script also wiped local `uploads/`, and sits below the table.
+- **Skill:** the env description now includes `GOYO_SEED_SAMPLE=0`.
+- **`run_with_usb.bat`:** checks for `dev_sqlite.py` and pins `GOYO_DEV_PORT=8000`.
+- **This record:** the B7 rationale is corrected.
+
+Left as follow-ups (outside the approved scope):
+- `cd.yml` still grants an unused `packages: write`.
+- `.dockerignore` should add `**/test_*.py`, which changes image contents.
+- `account_settings_page.dart` passes `const XPage()` into `_item`. Its builder then
+  returns one const instance: the frozen-palette case `route_rebuild_test.dart` forbids,
+  which slips past the test's regex. Behaviour is unchanged by this branch.
+
+Behaviour notes for `run_with_usb.bat` → `dev_sqlite.py`: no auto-reload, and a
+`127.0.0.1` bind means USB or the emulator only, not Wi-Fi. The local DB and dev JWT
+secrets mean a phone signs in again against the local backend.

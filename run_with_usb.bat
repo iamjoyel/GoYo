@@ -53,8 +53,8 @@ for /f "tokens=5" %%a in ('netstat -aon ^| findstr :8000 ^| findstr LISTENING') 
     taskkill /f /pid %%a >nul 2>&1
 )
 
-if not exist backend\main.py (
-    echo [ERROR] backend\main.py not found! Are you in the right directory?
+if not exist backend\dev_sqlite.py (
+    echo [ERROR] backend\dev_sqlite.py not found! Are you in the right directory?
     pause
     exit /b 1
 )
@@ -65,6 +65,8 @@ cd backend
 :: holds the REAL Supabase pooler and R2 bucket, so starting main.py here put
 :: a phone on USB in front of production data. dev_sqlite.py blanks those
 :: before importing main and refuses to start if either override failed.
+:: It honours GOYO_DEV_PORT; pin it to the port the tunnel above forwards.
+set GOYO_DEV_PORT=8000
 :: Use venv if it exists
 if exist venv\Scripts\python.exe (
     echo Using virtual environment...

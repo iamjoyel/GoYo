@@ -72,7 +72,7 @@ Then establish a **clean baseline** by running the checks for every component th
 
 | Component | Baseline commands |
 |---|---|
-| backend | `python -m py_compile main.py` · `pytest` over the file list in `.github/workflows/ci-backend.yml`, with `GOYO_DATABASE_URL` pointed at a throwaway SQLite file and the `GOYO_R2_*` / `GOYO_RESEND_API_KEY` vars blanked (as `dev_sqlite.py` does) |
+| backend | `python -m py_compile main.py` · `pytest` over the file list in `.github/workflows/ci-backend.yml`, with the env of that workflow's "Run tests" step (`GOYO_DATABASE_URL` at a throwaway SQLite file, `GOYO_SEED_SAMPLE=0`) plus the `GOYO_R2_*` and `GOYO_RESEND_API_KEY` vars blanked, since `backend/.env` holds live ones |
 | flutter_app | `flutter analyze --no-fatal-infos` · `flutter test` |
 | admin_dashboard | `npm run lint` · `npm run build` |
 | GoYo website | `npm run lint` · `npm run build` |
