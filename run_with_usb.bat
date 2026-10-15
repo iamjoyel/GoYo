@@ -61,14 +61,18 @@ if not exist backend\main.py (
 
 cd backend
 
+:: dev_sqlite.py, never main.py. main.py calls load_dotenv(), and backend\.env
+:: holds the REAL Supabase pooler and R2 bucket, so starting main.py here put
+:: a phone on USB in front of production data. dev_sqlite.py blanks those
+:: before importing main and refuses to start if either override failed.
 :: Use venv if it exists
 if exist venv\Scripts\python.exe (
     echo Using virtual environment...
-    venv\Scripts\python.exe main.py
+    venv\Scripts\python.exe dev_sqlite.py
 ) else (
     echo [WARNING] Virtual environment not found at backend\venv.
     echo Trying global python...
-    python main.py
+    python dev_sqlite.py
 )
 
 pause
