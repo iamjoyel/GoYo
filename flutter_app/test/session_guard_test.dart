@@ -226,6 +226,114 @@ void main() {
     });
   });
 
+  group('reportUnauthorized', () {
+    // secure_http reports every 401 our API gives a request carrying a token.
+    // One 401 is not proof: it is confirmed before anything ends.
+    Future<void> report(String token) async {
+      guard.reportUnauthorized(token);
+      await guard.pending;
+    }
+
+    test('a guest has no session to end', () async {
+      await report('whatever');
+      expect(sent, isEmpty);
+      expect(ended, isEmpty);
+    });
+
+    test('a 401 for a token the phone no longer holds is a race, not news',
+        () async {
+      // A sign-in replaced the token while that request was out.
+      signedIn(jwtFor(exp: t0.add(const Duration(days: 20))));
+      await report(jwtFor(exp: t0.subtract(const Duration(days: 3))));
+      expect(sent, isEmpty);
+      expect(ended, isEmpty);
+    });
+
+    test('a refused token past its own expiry ends without another request',
+        () async {
+      final dead = jwtFor(exp: t0.subtract(const Duration(days: 3)));
+      signedIn(dead);
+      await report(dead);
+      expect(sent, isEmpty, reason: 'the server already said no');
+      expect(ended, ['expired_local']);
+    });
+
+    test('a refused token that should be live is checked with the server',
+        () async {
+      final live = jwtFor(exp: t0.add(const Duration(days: 20)));
+      signedIn(live);
+
+      await report(live);
+
+      expect(sent.single.url.path, '/api/auth/refresh');
+      expect(ended, isEmpty, reason: 'the server renewed it: still live');
+      expect((await prefs()).getString('session_token'), renewed);
+    });
+
+    test('the server refusing it too ends the session', () async {
+      final live = jwtFor(exp: t0.add(const Duration(days: 20)));
+      signedIn(live);
+      server = (_) async => http.Response('{"detail":"x"}', 401);
+
+      await report(live);
+
+      expect(ended, ['server']);
+    });
+
+    test('a check that gets no verdict ends nothing', () async {
+      final live = jwtFor(exp: t0.add(const Duration(days: 20)));
+      for (final answer in <Future<http.Response> Function(http.Request)>[
+        (_) async => http.Response('slow down', 429),
+        (_) async => http.Response('oops', 502),
+        (_) async => throw const SocketException('Failed host lookup'),
+      ]) {
+        signedIn(live);
+        guard.resetForTest();
+        guard.now = () => t0;
+        guard.reportEnded = (reason, trigger, ageDays) => ended.add(reason);
+        guard.reportRenewed = (_) {};
+        guard.client = MockClient((req) async {
+          sent.add(req);
+          return answer(req);
+        });
+        await report(live);
+      }
+      expect(sent, hasLength(3));
+      expect(ended, isEmpty);
+    });
+
+    test('a launch burst of 401s is one check', () async {
+      final live = jwtFor(exp: t0.add(const Duration(days: 20)));
+      signedIn(live);
+      server = (_) async => http.Response('{"detail":"x"}', 401);
+
+      for (var i = 0; i < 5; i++) {
+        guard.reportUnauthorized(live);
+      }
+      await guard.pending;
+
+      expect(sent, hasLength(1));
+      expect(ended, ['server']);
+    });
+
+    test('at most one server check a minute', () async {
+      final live = jwtFor(exp: t0.add(const Duration(days: 20)));
+      signedIn(live);
+      server = (_) async => http.Response('down', 503);
+      var clock = t0;
+      guard.now = () => clock;
+
+      await report(live);
+      clock = t0.add(const Duration(seconds: 30));
+      await report(live);
+      expect(sent, hasLength(1));
+
+      clock = t0.add(const Duration(seconds: 61));
+      await report(live);
+      expect(sent, hasLength(2));
+    });
+  });
+
   group('readSessionClaims', () {
     test('reads who the token is for and when it ends', () {
       final exp = DateTime.utc(2026, 11, 14, 9, 30);

@@ -98,6 +98,58 @@ class SessionGuard {
     }
   }
 
+  /// How often a refused token may be checked with the server. A cold start
+  /// sends a dozen account requests at once, and with a dead token every one
+  /// of them is a 401.
+  static const serverCheckEvery = Duration(minutes: 1);
+
+  Future<void>? _verifying;
+  DateTime? _lastServerCheck;
+
+  /// The check [reportUnauthorized] started, if one is running. For tests.
+  @visibleForTesting
+  Future<void>? get pending => _verifying;
+
+  /// Our API answered 401 to a request carrying [token] (secure_http's
+  /// onSessionRejected). One 401 is not proof the session is over, so it is
+  /// confirmed first; one check at a time.
+  void reportUnauthorized(String token) {
+    if (_verifying != null) return;
+    _verifying = _verify(token).whenComplete(() => _verifying = null);
+  }
+
+  Future<void> _verify(String token) async {
+    try {
+      final prefs = await SharedPreferences.getInstance();
+      final email = prefs.getString('user_email') ?? '';
+      if (email.isEmpty) return;
+      // Not the token held now: a sign-in replaced it while that request was
+      // out, and its 401 says nothing about the new one.
+      if (prefs.getString('session_token') != token) return;
+      final claims = readSessionClaims(token);
+      if (claims != null) {
+        if (!_sameAccount(claims.sub, email)) {
+          return _end(email, 'mismatch', '401', claims);
+        }
+        // The server refused it AND it is past its own expiry: settled,
+        // without asking again.
+        if (claims.expires.isBefore(now())) {
+          return _end(email, 'expired_local', '401', claims);
+        }
+      }
+      final last = _lastServerCheck;
+      if (last != null && now().difference(last) < serverCheckEvery) return;
+      _lastServerCheck = now();
+      // Renewing is the check: 200 means live (and fresher now), 401 means
+      // over, anything else means nobody knows yet.
+      if (await _refresh(token, email) == 401) {
+        await _end(email, 'server', '401', claims);
+      }
+    } catch (e) {
+      debugPrint('SessionGuard: check skipped: $e');
+    }
+  }
+
   /// Asks the server to renew [token]; the status it answered, or null for
   /// no answer. A fresh token is stored only over [token] itself: a sign-in
   /// that landed while this was out has the token to keep.
@@ -158,6 +210,8 @@ class SessionGuard {
     reportRenewed =
         (ms) => TelemetryService.instance.recordMetric('session_renewed', ms);
     _onSessionEnded = null;
+    _verifying = null;
+    _lastServerCheck = null;
   }
 }
 
