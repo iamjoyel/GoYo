@@ -64,6 +64,10 @@ class _HomePageState extends State<HomePage> {
   /// connections worked spent a week on it while the server refused their
   /// 30-day-old session, and "Try again" re-sent the same dead token.
   LoadFailure? _failure;
+
+  /// A session SessionGuard let go, with nobody signed in since: Home says
+  /// so above the guest feed, with the way back in.
+  bool _sessionEnded = false;
   List<dynamic> highlights = [];
   List<dynamic> destinations = [];
   Map<String, dynamic> config = {};
@@ -377,6 +381,11 @@ class _HomePageState extends State<HomePage> {
     try {
       final prefs = await SharedPreferences.getInstance();
       final email = prefs.getString('user_email') ?? '';
+      final ended = email.isEmpty &&
+          prefs.getString(SessionGuard.endedEmailKey) != null;
+      if (ended != _sessionEnded && mounted) {
+        setState(() => _sessionEnded = ended);
+      }
       // The feed URL needs a location fix, up to 5 s, before it exists, so
       // the copy cached under it could not even be read until then. Paint the
       // last copy first; the fetch below replaces it. Only while nothing is
@@ -432,7 +441,24 @@ class _HomePageState extends State<HomePage> {
       );
       if (!mounted) return;
       if (body != null) {
-        _applyHome(body);
+        try {
+          _applyHome(body);
+        } on Object catch (e) {
+          if (e is! FormatException && e is! TypeError) rethrow;
+          // A saved copy that will not read. Inside its TTL the cache serves
+          // it without asking, so Home sat on a failure card over a working
+          // server until the copy aged out. Drop it and ask once; a second
+          // bad answer is the server's, and lands in the catch below.
+          await ApiCache.instance.invalidate('home:$email');
+          final fresh = await ApiCache.instance.get(uri,
+              ttl: const Duration(minutes: 2),
+              persist: true,
+              force: true,
+              cacheKey: 'home:$email');
+          if (!mounted) return;
+          if (fresh == null) rethrow;
+          _applyHome(fresh);
+        }
       } else {
         setState(() {
           isLoading = false;
@@ -765,6 +791,23 @@ class _HomePageState extends State<HomePage> {
               children: [
                 _buildTop(context),
                 const SizedBox(height: GoYoSpace.xl),
+                if (_sessionEnded) ...[
+                  Padding(
+                    padding: EdgeInsets.symmetric(horizontal: gutter),
+                    child: SoftNotice.info(
+                      icon: Icons.lock_outline_rounded,
+                      message: 'Your session ended. Sign in again to pick up '
+                          'where you left off.',
+                      action: SoftButton.secondary(
+                        label: 'Sign in',
+                        icon: Icons.login_rounded,
+                        compact: true,
+                        onPressed: widget.onOpenProfile,
+                      ),
+                    ),
+                  ),
+                  const SizedBox(height: GoYoSpace.lg),
+                ],
                 if (heroImage.isNotEmpty) ...[
                   Padding(
                     padding: EdgeInsets.symmetric(horizontal: gutter),

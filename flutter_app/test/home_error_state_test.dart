@@ -177,6 +177,69 @@ void main() {
     expect(find.text('Waterfalls'), findsOneWidget);
   });
 
+  testWidgets('a saved feed that will not read is dropped and fetched again',
+      (tester) async {
+    // Fresh by its stamp, so the cache would serve it for two minutes without
+    // asking -- and Home would show a failure over a working server.
+    SharedPreferences.setMockInitialValues({
+      'user_email': email,
+      'api_cache:home:$email':
+          '${DateTime.now().millisecondsSinceEpoch}|{not json',
+    });
+
+    await pumpHome(tester);
+
+    expect(find.text('Waterfalls'), findsOneWidget);
+    expect(find.text("GoYo isn't answering right now"), findsNothing);
+    final saved =
+        (await SharedPreferences.getInstance()).getString('api_cache:home:$email');
+    expect(saved, isNot(contains('{not json')));
+  });
+
+  group('after a session ended', () {
+    // SessionGuard let it go softly: the phone is a guest's again, with a
+    // note of whose session it was until somebody signs in.
+    late int openedProfile;
+
+    Future<void> pumpGuestHome(WidgetTester tester,
+        {required bool ended}) async {
+      SharedPreferences.setMockInitialValues(
+          {if (ended) SessionGuard.endedEmailKey: email});
+      openedProfile = 0;
+      tester.view.physicalSize = const Size(412, 1000);
+      tester.view.devicePixelRatio = 1;
+      addTearDown(tester.view.reset);
+      await tester.pumpWidget(MaterialApp(
+        theme:
+            buildGoYoTheme(dark: false, systemBars: SystemUiOverlayStyle.dark),
+        home: Scaffold(
+            body: HomePage(active: false, onOpenProfile: () => openedProfile++)),
+      ));
+      for (var i = 0; i < 6; i++) {
+        await tester.pump(const Duration(milliseconds: 50));
+      }
+    }
+
+    const note =
+        'Your session ended. Sign in again to pick up where you left off.';
+
+    testWidgets('Home says so, and Sign in leads to the sign-in page',
+        (tester) async {
+      await pumpGuestHome(tester, ended: true);
+
+      expect(find.text(note), findsOneWidget);
+      expect(find.text('Waterfalls'), findsOneWidget,
+          reason: 'the guest feed loads under the note');
+      await tester.tap(find.text('Sign in'));
+      expect(openedProfile, 1);
+    });
+
+    testWidgets('an ordinary guest sees no such note', (tester) async {
+      await pumpGuestHome(tester, ended: false);
+      expect(find.text(note), findsNothing);
+    });
+  });
+
   testWidgets('a feed that loads shows no card at all', (tester) async {
     await pumpHome(tester);
     expect(find.text('Waterfalls'), findsOneWidget);
