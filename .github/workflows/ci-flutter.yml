@@ -16,6 +16,20 @@ jobs:
     steps:
       - uses: actions/checkout@v4
 
+      # The ubuntu-24.04 image from 2026-10-12 leaves too little room for a
+      # debug APK of every ABI: three runs in a row (PR #21, its re-run, and
+      # the push of f8cd039) died with "No space left on device" in a
+      # plugin's Gradle task, after analyze and every test had passed. This
+      # job uses none of .NET, Haskell, Boost or CodeQL; the Android SDK
+      # stays. The df lines show what was left, should it happen again.
+      - name: Free disk space
+        working-directory: .
+        run: |
+          df -h /
+          sudo rm -rf /usr/share/dotnet /opt/ghc /usr/local/.ghcup \
+            /usr/local/share/boost /opt/hostedtoolcache/CodeQL
+          df -h /
+
       - uses: subosito/flutter-action@v2
         with:
           channel: stable
