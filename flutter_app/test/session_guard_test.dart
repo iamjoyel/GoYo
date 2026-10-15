@@ -2,7 +2,12 @@ import 'dart:async';
 import 'dart:convert';
 import 'dart:io';
 
+import 'package:flutter_app/services/app_sync.dart';
+import 'package:flutter_app/services/avatar_cache.dart';
 import 'package:flutter_app/services/passkey_store.dart';
+import 'package:flutter_app/services/people_cache.dart';
+import 'package:flutter_cache_manager/flutter_cache_manager.dart';
+import 'package:flutter_app/services/secure_http.dart' as sh;
 import 'package:flutter_app/services/session_guard.dart';
 import 'package:flutter_secure_storage/flutter_secure_storage.dart';
 import 'package:flutter_test/flutter_test.dart';
@@ -334,6 +339,169 @@ void main() {
     });
   });
 
+  group('when a session ends', () {
+    /// Everything a phone signed in for a while holds, beside the session.
+    final kept = <String, Object>{
+      'local_saved_itineraries': '[{"id":-1,"name":"Skye"}]',
+      'guest_saved_place_ids': '[3]',
+      'guest_itinerary_history': '[]',
+      'api_cache:home:$email': '1|{}',
+      'saved_spots_v1': '{"email":"$email","ids":[1]}',
+      'offline_visit_queue': '[{"place_id":7}]',
+      'dismissed_update_id': 'u1',
+      'theme_mode': 'dark',
+    };
+    final dead = jwtFor(exp: t0.subtract(const Duration(days: 3)));
+
+    Future<void> endIt() async {
+      guard.reportUnauthorized(dead);
+      await guard.pending;
+    }
+
+    setUp(() async {
+      signedIn(dead, {
+        'user_name': 'ada',
+        'first_name': 'Ada',
+        'profile_image_url': '/uploads/ada.jpg',
+        'session_renew_attempt_at': 1,
+        ...kept,
+      });
+      await PasskeyStore.instance.save(email: email, name: 'Ada', token: dead);
+    });
+
+    test('only the session goes; what the phone holds stays', () async {
+      // Reinstalling was the only way back in, and it took trips saved on the
+      // phone with it. Letting go of a session must not.
+      await endIt();
+
+      final p = await prefs();
+      for (final key in ['session_token', 'user_email', 'user_name',
+          'first_name', 'profile_image_url', 'session_renew_attempt_at']) {
+        expect(p.containsKey(key), isFalse, reason: '$key outlived it');
+      }
+      for (final e in kept.entries) {
+        expect(p.get(e.key), e.value, reason: '${e.key} was lost');
+      }
+      expect(p.getString(SessionGuard.endedEmailKey), email);
+      expect(await PasskeyStore.instance.read(), isNotNull);
+    });
+
+    test('the shell lets go first, then hears the account changed', () async {
+      String? atRelease = 'unset';
+      String? atBump = 'unset';
+      guard.start(onSessionEnded: (who) async {
+        expect(who, email);
+        atRelease = (await prefs()).getString('user_email');
+      });
+      void listener() async =>
+          atBump = (await prefs()).getString('user_email');
+      AuthSync.instance.addListener(listener);
+      addTearDown(() => AuthSync.instance.removeListener(listener));
+
+      await endIt();
+      await Future<void>.delayed(Duration.zero);
+
+      expect(atRelease, email,
+          reason: 'push sign-out reads the session before it goes');
+      expect(atBump, isNull,
+          reason: 'the shell re-checks auth and must find a guest');
+    });
+
+    test('it says why, how, and how old the token was -- nothing else',
+        () async {
+      final seen = <String>[];
+      guard.reportEnded =
+          (reason, trigger, ageDays) => seen.add('$reason|$trigger|$ageDays');
+      await endIt();
+      // Minted 30 days before its expiry, t0 - 3 d: 33 days old.
+      expect(seen, ['expired_local|401|33']);
+    });
+
+    test('a sign-in that landed meanwhile is left alone', () async {
+      final live = jwtFor(exp: t0.add(const Duration(days: 20)));
+      signedIn(live);
+      server = (_) async {
+        await (await prefs()).setString('user_email', 'bob@example.com');
+        return http.Response('{"detail":"x"}', 401);
+      };
+
+      guard.reportUnauthorized(live);
+      await guard.pending;
+
+      expect((await prefs()).getString('user_email'), 'bob@example.com');
+      expect((await prefs()).getString('session_token'), live);
+      expect((await prefs()).containsKey(SessionGuard.endedEmailKey), isFalse);
+      expect(ended, isEmpty);
+    });
+
+    test('asked for by the traveller, it ends and asks for the sign-in tab',
+        () async {
+      await guard.endNow(trigger: 'home');
+
+      expect((await prefs()).getString('user_email'), isNull);
+      expect(ended, ['user']);
+      expect(guard.takeSignInRequest(), isTrue);
+      expect(guard.takeSignInRequest(), isFalse, reason: 'taken once');
+    });
+
+    test('start() is what hears secure_http', () async {
+      guard.start(onSessionEnded: (_) async {});
+      sh.onSessionRejected!(dead);
+      await guard.pending;
+      expect(ended, ['expired_local']);
+    });
+  });
+
+  group('settleEndedSession', () {
+    // The wipe reaches the two photo stores, whose real disks need
+    // path_provider; their own seams stand in, as in their own tests.
+    late Future<void> Function() avatarDisk;
+    setUp(() {
+      avatarDisk = AvatarCache.instance.emptyDisk;
+      AvatarCache.instance.emptyDisk = () async {};
+      PeopleCache.override = _NoDisk();
+    });
+    tearDown(() {
+      AvatarCache.instance.emptyDisk = avatarDisk;
+      PeopleCache.override = null;
+    });
+
+    test('the same traveller signing back in finds everything', () async {
+      SharedPreferences.setMockInitialValues({
+        SessionGuard.endedEmailKey: email,
+        'local_saved_itineraries': '[{"id":-1}]',
+      });
+      await SessionGuard.settleEndedSession('ADA@example.com');
+      final p = await prefs();
+      expect(p.containsKey(SessionGuard.endedEmailKey), isFalse);
+      expect(p.getString('local_saved_itineraries'), '[{"id":-1}]');
+    });
+
+    test("someone else signing in gets the wipe a sign-out would have done",
+        () async {
+      SharedPreferences.setMockInitialValues({
+        SessionGuard.endedEmailKey: email,
+        'local_saved_itineraries': '[{"id":-1}]',
+        'offline_visit_queue': '[{"place_id":7}]',
+      });
+      await PasskeyStore.instance.save(email: email, name: 'Ada', token: 't');
+
+      await SessionGuard.settleEndedSession('bob@example.com');
+
+      final p = await prefs();
+      expect(p.getKeys().where((k) => !k.startsWith('goyo_passkey')), isEmpty,
+          reason: "Ada's trips must not be handed to Bob");
+      expect(await PasskeyStore.instance.read(), isNotNull,
+          reason: 'kept as sign-out keeps it; the sign-in decides its fate');
+    });
+
+    test('no ended session, nothing to settle', () async {
+      SharedPreferences.setMockInitialValues({'local_saved_itineraries': '[]'});
+      await SessionGuard.settleEndedSession('bob@example.com');
+      expect((await prefs()).getString('local_saved_itineraries'), '[]');
+    });
+  });
+
   group('readSessionClaims', () {
     test('reads who the token is for and when it ends', () {
       final exp = DateTime.utc(2026, 11, 14, 9, 30);
@@ -355,4 +523,10 @@ void main() {
       }
     });
   });
+}
+
+/// The people-photo store with nothing behind it.
+class _NoDisk extends Fake implements ImageCacheManager {
+  @override
+  Future<void> emptyCache() async {}
 }

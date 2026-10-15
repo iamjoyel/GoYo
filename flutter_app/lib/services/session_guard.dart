@@ -2,10 +2,14 @@ import 'dart:async';
 import 'dart:convert';
 
 import 'package:flutter/foundation.dart' show debugPrint, visibleForTesting;
+import 'package:flutter/widgets.dart' show AppLifecycleListener;
 import 'package:shared_preferences/shared_preferences.dart';
 
 import '../api_config.dart';
+import 'account_caches.dart';
+import 'app_sync.dart';
 import 'passkey_store.dart';
+import 'saved_spots_store.dart';
 import 'secure_http.dart' as http;
 import 'telemetry_service.dart';
 
@@ -31,6 +35,24 @@ class SessionGuard {
 
   /// When the last renewal was tried, epoch ms (see [renewAttemptEvery]).
   static const _attemptKey = 'session_renew_attempt_at';
+
+  /// The account whose session ended on its own, until someone signs in:
+  /// Home and the sign-in page say so, and [settleEndedSession] reads it.
+  static const endedEmailKey = 'session_ended_email';
+
+  /// What letting go of a session removes: the session and the account's
+  /// name and face, so the shell is a guest's. Nothing else -- not the trips
+  /// saved on this phone, guest saves, the visit queue, caches, settings or
+  /// the passkey. Reinstalling was the only way back in, and it took all of
+  /// those with it.
+  static const _sessionKeys = [
+    'session_token',
+    'user_email',
+    'user_name',
+    'first_name',
+    'profile_image_url',
+    _attemptKey,
+  ];
 
   /// A token is renewed once fewer than this many days are left on it: once
   /// it is a week old.
@@ -60,6 +82,62 @@ class SessionGuard {
 
   /// What the shell does when a session ends; set by [start].
   Future<void> Function(String email)? _onSessionEnded;
+
+  AppLifecycleListener? _lifecycle;
+  bool _signInRequested = false;
+
+  /// Called once by the shell. [onSessionEnded] lets go of what the shell
+  /// holds in memory for the account (MainScreen._releaseSession); it runs
+  /// while prefs still name the account, and the account-changed signal
+  /// follows once they no longer do.
+  void start({required Future<void> Function(String email) onSessionEnded}) {
+    _onSessionEnded = onSessionEnded;
+    http.onSessionRejected = reportUnauthorized;
+    _lifecycle ??= AppLifecycleListener(
+        onResume: () => unawaited(renewIfDue(trigger: 'resume')));
+  }
+
+  /// The traveller asked to sign in again (Home's "Please sign in again"):
+  /// let the session go the same soft way, and ask the shell for the
+  /// sign-in tab ([takeSignInRequest]).
+  Future<void> endNow({required String trigger}) async {
+    final prefs = await SharedPreferences.getInstance();
+    final email = prefs.getString('user_email') ?? '';
+    if (email.isEmpty) return;
+    _signInRequested = true;
+    await _end(email, 'user', trigger,
+        readSessionClaims(prefs.getString('session_token') ?? ''));
+  }
+
+  /// Whether the shell should open the sign-in tab, once.
+  bool takeSignInRequest() {
+    final asked = _signInRequested;
+    _signInRequested = false;
+    return asked;
+  }
+
+  /// At sign-in, before the new session is stored. The same account coming
+  /// back finds everything where it was. Anyone else gets the wipe a sign-out
+  /// would have done (main.dart `_logOut`), so one traveller's trips and
+  /// queue are never handed to another; the passkey is kept, as sign-out
+  /// keeps it, and the sign-in decides its fate.
+  static Future<void> settleEndedSession(String email) async {
+    final prefs = await SharedPreferences.getInstance();
+    final ended = prefs.getString(endedEmailKey);
+    if (ended == null) return;
+    if (_sameAccount(ended, email)) {
+      await prefs.remove(endedEmailKey);
+      return;
+    }
+    final passkey = await PasskeyStore.instance.read();
+    AccountCaches.clearBeforeWipe();
+    await prefs.clear();
+    AccountCaches.clearAfterWipe();
+    if (passkey != null) {
+      await PasskeyStore.instance.save(
+          email: passkey.email, name: passkey.name, token: passkey.token);
+    }
+  }
 
   /// Renew the stored token if it is a week old. Never throws.
   ///
@@ -184,9 +262,18 @@ class SessionGuard {
     }
   }
 
-  /// The session for [email] is over.
+  /// The session for [email] is over: let it go without a wipe.
+  ///
+  /// Not `prefs.clear()`, which is what sign-out does and what a reinstall
+  /// did: the account's trips saved on this phone, guest saves, the visit
+  /// queue and settings stay for the traveller to come back to. Only
+  /// [_sessionKeys] go, so the app is a guest's again and its sign-in page is
+  /// one tap away.
   Future<void> _end(String email, String reason, String trigger,
       SessionClaims? claims) async {
+    final prefs = await SharedPreferences.getInstance();
+    // Someone signed in while this was being decided: theirs is not over.
+    if (prefs.getString('user_email') != email) return;
     final minted = claims?.expires.subtract(const Duration(days: 30));
     reportEnded(reason, trigger,
         minted == null ? null : now().difference(minted).inDays);
@@ -195,6 +282,14 @@ class SessionGuard {
     } catch (e) {
       debugPrint('SessionGuard: release failed: $e');
     }
+    for (final key in _sessionKeys) {
+      await prefs.remove(key);
+    }
+    await prefs.setString(endedEmailKey, email);
+    // After the removals, as sign-out does (AccountCaches.clearAfterWipe):
+    // its clear notifies, and a page reloading on that must find a guest.
+    SavedSpotsStore.instance.clear();
+    AuthSync.instance.bump();
   }
 
   static bool _sameAccount(String a, String b) =>
@@ -212,6 +307,12 @@ class SessionGuard {
     _onSessionEnded = null;
     _verifying = null;
     _lastServerCheck = null;
+    _signInRequested = false;
+    _lifecycle?.dispose();
+    _lifecycle = null;
+    if (http.onSessionRejected == reportUnauthorized) {
+      http.onSessionRejected = null;
+    }
   }
 }
 
