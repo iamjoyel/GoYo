@@ -33,8 +33,6 @@ class ConnectService {
   /// Unread chat messages across all matches — drives the Chats tab badge.
   final ValueNotifier<int> unreadCount = ValueNotifier<int>(0);
 
-  bool get isConnected => _channel != null;
-
   /// Like a traveller. Returns the server's result, or null if the call did
   /// not get through.
   ///

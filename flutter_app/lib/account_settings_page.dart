@@ -2,7 +2,6 @@ import 'package:flutter/material.dart';
 import 'app_theme.dart';
 import 'widgets/soft.dart';
 import 'blocked_travellers_page.dart';
-import 'placeholder_page.dart';
 import 'personal_info_page.dart';
 import 'login_security_page.dart';
 import 'notification_settings_page.dart';
@@ -216,7 +215,7 @@ class _AccountSettingsPageState extends State<AccountSettingsPage> {
   }
 
   Widget _item(BuildContext context, IconData icon, String title,
-      String subtitle, Widget? targetPage) {
+      String subtitle, Widget targetPage) {
     return SoftListRow(
       icon: icon,
       title: title,
@@ -225,7 +224,7 @@ class _AccountSettingsPageState extends State<AccountSettingsPage> {
         Navigator.push(
           context,
           MaterialPageRoute(
-            builder: (context) => targetPage ?? PlaceholderPage(title: title),
+            builder: (context) => targetPage,
           ),
         );
       },
