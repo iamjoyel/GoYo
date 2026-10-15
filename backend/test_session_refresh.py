@@ -252,10 +252,19 @@ def test_a_refused_token_is_logged_with_its_reason_and_nothing_else(caplog):
         assert client.get(path, headers=_auth(token)).status_code == 401
         assert any(m.endswith(": revoked") for m in lines()), lines()
 
+        # A body-actor route (require_self): its place id is templated too,
+        # or every place would get its own line -- and its own throttle slot.
+        r = client.post("/api/app/places/4242/visit", headers=_auth(expired),
+                        json={"user_email": "refresh-logged@example.com",
+                              "lat": 0, "lon": 0})
+        assert r.status_code == 401
+        assert any("/api/app/places/{id}/visit" in m for m in lines()), lines()
+
     for m in lines():
         assert "refresh-logged@example.com" not in m
         assert "refresh-other@example.com" not in m
         assert token not in m and expired not in m
+        assert "4242" not in m
 
 
 def test_refresh_sits_behind_the_sign_in_limiter():

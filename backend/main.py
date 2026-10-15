@@ -1595,8 +1595,10 @@ def _log_session_refusal(request: Request) -> None:
                 reason = "other account"
         except jwt.PyJWTError:
             reason = "invalid"
-    path = "/".join("{email}" if ("@" in seg or "%40" in seg.lower()) else seg
-                    for seg in request.url.path.split("/"))
+    path = "/".join(
+        "{email}" if ("@" in seg or "%40" in seg.lower())
+        else "{id}" if seg.isdigit() else seg
+        for seg in request.url.path.split("/"))
     now = time.time()
     if now - _REJECTION_LOGGED.get((path, reason), 0) < 60:
         return
