@@ -4,7 +4,9 @@
 > Read this first to find any file, route, model, or feature without searching.
 > Root: `O:\GoYo App` · Git repo (`main`, remote `github.com/iamjoyel/GoYo`, **private**)
 > · Last verified: **2026-09-05** at commit `9702c65`; §2 (`main.py` anchors,
-> counts, tables, modules) refreshed **2026-10-15** on `feat/session-expiry`.
+> counts, tables, modules) refreshed **2026-10-15** on `feat/session-expiry`;
+> file lists and counts in §1, §3 and §4 corrected **2026-10-15** after the
+> codebase cleanup (`.claude/workflow/codebase-cleanup/`).
 
 GoYo is a travel app: explore places on a map, build multi-day road-trip
 itineraries, earn XP/levels/coins by visiting spots, and meet fellow
@@ -22,7 +24,7 @@ artifact — this file is the *find-the-code* map.
 | Component | Path | Stack | Dev port | Entry point |
 |---|---|---|---|---|
 | Backend API | `backend/` | Python 3.13, FastAPI, SQLAlchemy 2, uvicorn | **8000** | `backend/main.py` (**10,576 lines**) + `backend/itinerary/` + `backend/knowledge/` |
-| Mobile app | `flutter_app/` | Flutter/Dart, 72 files in `lib/` | — (device) | `flutter_app/lib/main.dart` |
+| Mobile app | `flutter_app/` | Flutter/Dart, 96 files in `lib/` | — (device) | `flutter_app/lib/main.dart` |
 | Admin dashboard | `admin_dashboard/` | React 19 + TypeScript + Vite, axios, lucide-react | **5173** | `admin_dashboard/src/main.tsx` |
 | Marketing website | `GoYo website/frontend/` | React 19 + Vite 8 (MPA) + Motion (`motion/react`); Three.js only in the lazy bot avatar | **5174** | `GoYo website/frontend/src/main.jsx` + 6 more HTML entries |
 
@@ -34,8 +36,11 @@ App ID `com.goyonders.goyo` on Android (applicationId + namespace), iOS/macOS
 **How to run**
 - Everything on device: `run_with_usb.bat` at root — locates adb, runs
   `adb reverse tcp:8000 tcp:8000`, kills anything on port 8000, then starts
-  `backend/venv/Scripts/python.exe main.py` (uvicorn, 0.0.0.0:8000, `reload=True`).
-- Backend alone: `cd backend && venv\Scripts\python.exe main.py`
+  `backend/venv/Scripts/python.exe dev_sqlite.py` (uvicorn, 127.0.0.1:8000,
+  local SQLite `dev_local.db`, R2 off).
+- Backend alone: `cd backend && venv\Scripts\python.exe dev_sqlite.py`. **Never
+  `python main.py` locally:** `main.py` calls `load_dotenv()`, and
+  `backend/.env` holds the live Supabase pooler and R2 bucket.
 - Admin: `npm run dev --prefix admin_dashboard` (5173)
 - Website: `npm run dev` inside `GoYo website/frontend` (5174)
 - Release build: **`scripts/build-release.sh`** — always passes `--obfuscate`,
@@ -194,7 +199,8 @@ goes 60 days after its `last_seen_at`) · `push_service.py` (FCM HTTP v1 message
 builder + reply classifier; pure like `retention.py`/`preferences.py` — no
 FastAPI, SQLAlchemy or Pydantic, never imports main.py, the network arrives as
 an injected `post`) · `knowledge_pipeline.py`
-· `production_init.py` · `seed_admin.py`. Tests: 40 files across
+· `seed_admin.py` · `dev_sqlite.py` (the local entry point) ·
+`backfill_image_variants.py` (re-runnable R2 variant backfill). Tests: 45 files across
 `backend/`, `backend/itinerary/` and `backend/knowledge/`.
 
 ### Auth: you must prove the email you claim to act as
@@ -272,7 +278,6 @@ Pages (root of `lib/`), largest first:
 | `login_page.dart` | 556 | Social sign-in only (Google on Android, +Apple on iOS) + passkey shortcut |
 | `login_security_page.dart` | 554 | Device/login history |
 | `legal_pages.dart` | 498 | Privacy Policy + Terms |
-| `offline_maps_page.dart` | 414 | Area download for offline use |
 | `connect_search_page.dart` | 395 | Traveller search |
 | `help_page.dart` | 389 | FAQ + support conversation |
 | `refer_friend_page.dart` | 356 | Referral codes |
@@ -284,9 +289,9 @@ Pages (root of `lib/`), largest first:
 | `nearby_broadcast_page.dart` | 204 | Mesh broadcast |
 | `notification_settings_page.dart` | 202 | Notification toggles; says so when Android is blocking GoYo's notifications |
 | `api_config.dart` | — | Backend base URL + `mediaUrl()`; `mediaPath()` canonicalises a stored media URL (own-host absolute → `/uploads/<key>`) so the thumb variant applies |
-| `coming_soon_page.dart`, `placeholder_page.dart` | — | Stubs |
+| `coming_soon_page.dart` | — | "Coming soon" stub, opened by a manual (admin-listed) Home destination card |
 
-`lib/services/` (46 files) — the ones worth knowing:
+`lib/services/` (47 files) — the ones worth knowing:
 `secure_http.dart` (**the** HTTP client: SSL pinning, sanitizers, token
 attach) · `api_cache.dart` (TTL + stale-while-revalidate; `peek(key)` paints the
 last copy with no network, `cacheKey` names an entry independently of its URL —
@@ -313,8 +318,8 @@ XP / saved count on disk, email-scoped, never the vault; refresh = `/user` +
 `tile_cache.dart` (map tiles; PNG validation + evicts failed loads so a tile
 retries after a network change) · `offline_visit_queue.dart` (store-and-forward
 spot completion, local 150 m geofence; emptied on sign-out, and a sync in flight
-across it touches nothing) · `offline_router.dart` (A* over a
-downloaded road graph) · `offline_store.dart` · `connect_crypto.dart` (chat
+across it touches nothing) · `offline_store.dart` (sqflite store for mesh
+chat history) · `connect_crypto.dart` (chat
 keys + biometric gate, **1-hour** unlock window) · `connect_service.dart` ·
 `server_time.dart` (the single place server timestamps are parsed) ·
 `app_icon_service.dart` (theme-matched launcher icon; swap deferred to
@@ -392,7 +397,7 @@ grounds and every badge to 4.5:1 against its own fill · `route_rebuild_test.dar
 fails on a `const` route builder or a second `MainScreen`.
 Invoke the `apple-design` skill before any UI work.
 
-`test/` — 37 files.
+`test/` — 105 test files plus `test/support/contrast.dart`.
 
 ---
 
@@ -400,7 +405,8 @@ Invoke the `apple-design` skill before any UI work.
 
 - `main.tsx` → `App.tsx` (55): login gate (`auth.ts`, localStorage + Bearer)
   then routes `/` Dashboard · `/analytics` · `/users` · `/coins` ·
-  `/deletion-requests` · `/content` · `/locations` · `/support` · `/settings`.
+  `/deletion-requests` · `/content` · `/locations` · `/support` · `/feedback` ·
+  `/settings`.
 - `api.ts` (356) — **all** backend calls + TS interfaces; `imageUrl()` helper;
   axios interceptor attaches the token and auto-logs-out on 401.
 - `pages/`: `Locations.tsx` 909 (place CRUD + review approve/reject),
@@ -408,8 +414,12 @@ Invoke the `apple-design` skill before any UI work.
   SVG charts, no charting dependency), `Support.tsx` 266, `Login.tsx` 203
   (emailed 6-digit code + password fallback), `Coins.tsx` 196,
   `Settings.tsx` 185, `Dashboard.tsx` 172 (real-time "Online Now" from WS
-  presence, polls `/api/admin/stats` every 15 s), `DeletionRequests.tsx` 130.
-- `components/`: Layout, Sidebar, Topbar, Modal, ConfirmDialog, Toast.
+  presence, polls `/api/admin/stats` every 15 s), `DeletionRequests.tsx` 130,
+  `Feedback.tsx` 288 (tester feedback inbox).
+- `components/`: Layout, Sidebar, Topbar, Modal, ConfirmDialog, Toast
+  (+ `toast-context.ts`), Charts (+ `chart-colors.ts`).
+- `public/`: only the GoYo favicons and the apple-touch icon that `index.html`
+  links.
 - Backend `release_upload(url)` removes the replaced image on every
   replace/delete once no other row holds it — no orphaned uploads, and a
   highlight's spot keeps the photo they share.
@@ -486,9 +496,9 @@ different HTTP package and broke CI on unchanged code.
   `CHANNEL_UPDATES`) and created in `MainActivity.kt` (the manifest's default
   channel is `connect`). Never rename one once shipped — a channel's settings
   belong to the user after creation, and a new id silently resets them.
-- **Phone push needs `google-services.json`**, which is not committed yet (plan
-  task F8). Until it is, `Firebase.initializeApp()` throws and `PushService`
-  does nothing; the server side is equally inert while
+- **Phone push needs `google-services.json`**, committed at
+  `flutter_app/android/app/`. Without it `Firebase.initializeApp()` throws and
+  `PushService` does nothing; the server side is equally inert while
   `GOYO_FCM_SERVICE_ACCOUNT_B64` is unset.
 - **The Dockerfile's `*.py` glob does not match directories.** When
   `key_service.py` and later the `itinerary/` package were split out, the image
