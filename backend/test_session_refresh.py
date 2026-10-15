@@ -212,6 +212,52 @@ def test_logout_kills_a_renewed_token():
                           headers=_auth(token)).status_code == 401
 
 
+def test_a_refused_token_is_logged_with_its_reason_and_nothing_else(caplog):
+    """The 30-day expiry stayed invisible server-side for days: the only trace
+    was client telemetry, and the server's 401 said the same words for a token
+    that expired, one that was revoked, and one for somebody else. One line
+    per path and reason now says which -- with the address templated out and
+    the token never written."""
+    main._REJECTION_LOGGED.clear()
+    _register("refresh-logged@example.com")
+    _register("refresh-other@example.com")
+    token = _token("refresh-logged@example.com")
+    path = "/api/app/users/refresh-logged@example.com/progress"
+
+    def lines():
+        return [r.getMessage() for r in caplog.records
+                if r.name == "goyo" and "[auth]" in r.getMessage()]
+
+    with caplog.at_level("WARNING", logger="goyo"):
+        expired = _with_exp(token, int(time.time()) - 3 * _DAY - 60)
+        assert client.get(path, headers=_auth(expired)).status_code == 401
+        assert any("/api/app/users/{email}/progress" in m and "expired 3d ago"
+                   in m for m in lines()), lines()
+
+        # Throttled: the same path and reason again within the minute.
+        before = len(lines())
+        client.get(path, headers=_auth(expired))
+        assert len(lines()) == before
+
+        # Somebody else's live token, naming this account.
+        other = _token("refresh-other@example.com")
+        assert client.get(path, headers=_auth(other)).status_code == 401
+        assert any("other account" in m for m in lines()), lines()
+
+        # Revoked: the row moved on.
+        row = _row("refresh-logged@example.com")
+        _set("refresh-logged@example.com",
+             token_version=int(row.token_version or 0) + 1)
+        main._TOKEN_VERSIONS.clear()
+        assert client.get(path, headers=_auth(token)).status_code == 401
+        assert any(m.endswith(": revoked") for m in lines()), lines()
+
+    for m in lines():
+        assert "refresh-logged@example.com" not in m
+        assert "refresh-other@example.com" not in m
+        assert token not in m and expired not in m
+
+
 def test_refresh_sits_behind_the_sign_in_limiter():
     """Unlike logout, refresh is not exempt: a 429 here costs nothing, since
     the app keeps the token it has and tries again later. It must never be

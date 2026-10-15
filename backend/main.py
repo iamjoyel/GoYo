@@ -528,6 +528,7 @@ class OwnershipGuardMiddleware(BaseHTTPMiddleware):
 
         caller = (bearer_email(request) or "").strip().lower()
         if not caller or claimed != {caller}:
+            _log_session_refusal(request)
             return JSONResponse(
                 status_code=401,
                 content={"detail": "Please sign in again to continue"})
@@ -1558,6 +1559,52 @@ def bearer_email(request: Request) -> Optional[str]:
         return None
     return decode_session_token(authz[7:].strip())
 
+# (path, reason) -> when it was last logged, epoch seconds.
+_REJECTION_LOGGED: dict = {}
+
+def _log_session_refusal(request: Request) -> None:
+    """Say in the server log why a request naming an account was refused.
+
+    The 401 itself says "Please sign in again to continue" whatever went wrong,
+    on purpose -- it must not confirm whose token it was. But that left the
+    30-day expiry invisible server-side for days in October 2026: three testers
+    locked out of every account screen, and the only trace was client
+    telemetry. This names the reason -- expired (and how long ago), revoked,
+    another account's token, a signup ticket, garbage, or none -- once per
+    path and reason a minute. The path is templated and neither the address
+    nor the token is ever written. WARNING because the `goyo` logger has no
+    handler: Python's last-resort one prints WARNING and up, so an info line
+    would never reach `docker compose logs`.
+    """
+    authz = request.headers.get("authorization", "")
+    reason = "no token"
+    if authz.lower().startswith("bearer "):
+        try:
+            claims = jwt.decode(authz[7:].strip(), JWT_SECRET_KEY,
+                                algorithms=[JWT_ALGORITHM],
+                                options={"verify_exp": False})
+            exp = claims.get("exp")
+            current = _current_token_version(claims.get("sub") or "")
+            if claims.get("typ") == "signup":
+                reason = "signup ticket"
+            elif exp is not None and exp < time.time():
+                reason = f"expired {int((time.time() - exp) // 86400)}d ago"
+            elif current >= 0 and int(claims.get("tv", 0) or 0) != current:
+                reason = "revoked"
+            else:
+                reason = "other account"
+        except jwt.PyJWTError:
+            reason = "invalid"
+    path = "/".join("{email}" if ("@" in seg or "%40" in seg.lower()) else seg
+                    for seg in request.url.path.split("/"))
+    now = time.time()
+    if now - _REJECTION_LOGGED.get((path, reason), 0) < 60:
+        return
+    if len(_REJECTION_LOGGED) > 1000:     # cap memory under abuse
+        _REJECTION_LOGGED.clear()
+    _REJECTION_LOGGED[(path, reason)] = now
+    log.warning("[auth] 401 %s: %s", path, reason)
+
 def require_self(request: Request, email: str) -> str:
     """Verify the caller holds a session token for `email`, or 401.
 
@@ -1569,6 +1616,7 @@ def require_self(request: Request, email: str) -> str:
     if not caller or caller != claimed:
         # Deliberately the same message whether the token is missing, invalid
         # or belongs to someone else — it should not confirm whose it is.
+        _log_session_refusal(request)
         raise HTTPException(
             status_code=401,
             detail="Please sign in again to continue")
