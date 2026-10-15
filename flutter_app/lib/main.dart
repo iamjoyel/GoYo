@@ -15,6 +15,7 @@ import 'saved_page.dart';
 import 'connect_page.dart';
 import 'models/itinerary_state.dart';
 import 'services/account_caches.dart';
+import 'services/api_cache.dart';
 import 'services/app_sync.dart';
 import 'services/connectivity_status.dart';
 import 'services/connect_crypto.dart';
@@ -32,6 +33,7 @@ import 'services/proximity_alert_service.dart';
 import 'services/push_service.dart';
 import 'services/settings_service.dart';
 import 'services/passkey_store.dart';
+import 'services/session_guard.dart';
 import 'services/telemetry_service.dart';
 import 'widgets/offline_banner.dart';
 
@@ -225,6 +227,9 @@ class _MainScreenState extends State<MainScreen> {
   void initState() {
     super.initState();
     AuthSync.instance.addListener(_onAuthChanged);
+    // Renews a live session on resume, and lets a dead one go (see
+    // _releaseSession) instead of leaving every account screen failing.
+    SessionGuard.instance.start(onSessionEnded: _releaseSession);
     // A push tapped while GoYo is running. One that cold-started it may be
     // waiting already, but there is no separate check after the first frame:
     // until _checkAuth answers there is nobody to open it for, and _checkAuth
@@ -289,7 +294,9 @@ class _MainScreenState extends State<MainScreen> {
     if (!mounted) return;
     setState(() {
       _authEpoch++;
-      _selectedIndex = 0;
+      // Home, unless the traveller let an ended session go by asking to sign
+      // in again (Home's "Please sign in again"): then the sign-in page.
+      _selectedIndex = SessionGuard.instance.takeSignInRequest() ? 3 : 0;
       _showSavedSpots = false;
       _showItinerary = false;
       // A new session starts at Home with nothing else built, exactly like a
@@ -326,6 +333,9 @@ class _MainScreenState extends State<MainScreen> {
     // A sign-in records itself in login_page.dart; this then finds that
     // recording in flight or freshly stamped, so it is not logged twice.
     if (_isAuthenticated) {
+      // A week-old token is traded for a fresh one, so a session ends after
+      // 30 days unused, not 30 days after sign-in. Resumes renew too.
+      unawaited(SessionGuard.instance.renewIfDue(trigger: 'launch'));
       SettingsService.instance.recordAppOpen();
       // Every launch as well as every sign-in, but it posts only once a day
       // unless the token, session or account changed; a failed attempt is
@@ -583,6 +593,32 @@ class _MainScreenState extends State<MainScreen> {
   /// build — nothing is torn down or refetched by switching away and back.
   Widget _lazyTab(int index, Widget Function() build) =>
       _builtTabs.contains(index) ? build() : const SizedBox.shrink();
+
+  /// A session the server no longer accepts (SessionGuard): let go of what
+  /// this shell holds for the account in memory, the way [_logOut] does.
+  ///
+  /// Only the memory half. No `prefs.clear()`: the trips saved on this
+  /// phone, guest saves, the visit queue and settings stay for the traveller
+  /// to come back to -- reinstalling was the only way back in, and it took
+  /// them all. The guard then removes the session from prefs and announces
+  /// the change, so this must not bump AuthSync itself.
+  Future<void> _releaseSession(String email) async {
+    ItineraryGlobalState.instance.clear();
+    ProgressSync.instance.clear();
+    // As at sign-out: no Connect keys or answered challenge outlive it.
+    unawaited(ConnectCrypto.forgetCachedKeys()
+        .then((_) => ConnectCrypto.bindAccount(null)));
+    ConnectService.instance.disconnect();
+    // The dead session cannot unregister this phone's push row, so this
+    // deletes the token at Google: a signed-out phone gets no account pushes.
+    PushService.instance.signOut();
+    ProximityAlertService.instance.syncWithPlan();
+    ApiCache.instance.clearMemory();
+    if (mounted) {
+      Navigator.of(context, rootNavigator: true)
+          .popUntil((route) => route.isFirst);
+    }
+  }
 
   /// Sign out, but keep this device's passkey.
   ///
