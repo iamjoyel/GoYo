@@ -11,8 +11,10 @@ it also means a crash report arrives looking like this:
 
 The `.symbols` file produced by the same build is the only thing that can turn
 that back into real names. **Lose it and every crash report from that release is
-permanently unreadable.** That is why these are committed rather than left in
-`flutter_app/build/`, which `flutter clean` deletes.
+permanently unreadable.** That is why they are written here rather than left in
+`flutter_app/build/`, which `flutter clean` deletes. Builds +1 to +13 are
+committed; from +14 this directory is gitignored (155 MB was too much for the
+repo), so each new build's directory must be archived off-machine.
 
 One directory per uploaded build, named `<versionName>+<versionCode>` — the
 versionCode is what makes it unique, because several builds can share a version

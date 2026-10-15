@@ -2,7 +2,7 @@ name: CD · Release
 
 # Deploys on version tags: `git tag v1.0.0 && git push origin v1.0.0`
 #  - Android APK + both web bundles attached to a GitHub Release
-#  - Backend Docker image pushed to GitHub Container Registry (ghcr.io)
+#  (the backend image is publish-backend.yml's job, see the note below)
 # No extra secrets needed — everything uses the built-in GITHUB_TOKEN.
 
 on:
@@ -77,21 +77,3 @@ jobs:
             admin-dashboard-dist.zip
             website-dist.zip
           generate_release_notes: true
-
-  # ── Server deploy (opt-in) ─────────────────────────────────────────────
-  # Uncomment and add DEPLOY_HOST / DEPLOY_USER / DEPLOY_SSH_KEY secrets to
-  # pull + restart the backend container on your server automatically.
-  # deploy:
-  #   needs: backend-image
-  #   runs-on: ubuntu-latest
-  #   steps:
-  #     - uses: appleboy/ssh-action@v1
-  #       with:
-  #         host: ${{ secrets.DEPLOY_HOST }}
-  #         username: ${{ secrets.DEPLOY_USER }}
-  #         key: ${{ secrets.DEPLOY_SSH_KEY }}
-  #         script: |
-  #           docker pull ghcr.io/${{ github.repository_owner }}/goyo-backend:latest
-  #           docker stop goyo-backend || true && docker rm goyo-backend || true
-  #           docker run -d --name goyo-backend --restart unless-stopped \
-  #             -p 8000:8000 -v goyo-data:/app goyo-backend:latest
