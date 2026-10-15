@@ -1584,15 +1584,18 @@ def _log_session_refusal(request: Request) -> None:
                                 algorithms=[JWT_ALGORITHM],
                                 options={"verify_exp": False})
             exp = claims.get("exp")
-            current = _current_token_version(claims.get("sub") or "")
             if claims.get("typ") == "signup":
                 reason = "signup ticket"
             elif exp is not None and exp < time.time():
                 reason = f"expired {int((time.time() - exp) // 86400)}d ago"
-            elif current >= 0 and int(claims.get("tv", 0) or 0) != current:
-                reason = "revoked"
             else:
-                reason = "other account"
+                # Only now the version, which may cost a query: a stuck client
+                # repeats an expired token every poll.
+                current = _current_token_version(claims.get("sub") or "")
+                if current >= 0 and int(claims.get("tv", 0) or 0) != current:
+                    reason = "revoked"
+                else:
+                    reason = "other account"
         except jwt.PyJWTError:
             reason = "invalid"
     path = "/".join(
