@@ -104,9 +104,9 @@ class SessionGuard {
     final prefs = await SharedPreferences.getInstance();
     final email = prefs.getString('user_email') ?? '';
     if (email.isEmpty) return;
-    _signInRequested = true;
     await _end(email, 'user', trigger,
-        readSessionClaims(prefs.getString('session_token') ?? ''));
+        readSessionClaims(prefs.getString('session_token') ?? ''),
+        openSignIn: true);
   }
 
   /// Whether the shell should open the sign-in tab, once.
@@ -168,6 +168,10 @@ class SessionGuard {
         if (!since.isNegative && since < renewAttemptEvery) return;
       }
       await prefs.setInt(_attemptKey, now().millisecondsSinceEpoch);
+      // This is the server check a 401 at the same cold start would make;
+      // counted, so it does not make a second one (the limiter allows 15 a
+      // minute per IP, and a carrier NAT shares one IP).
+      _lastServerCheck = now();
       if (await _refresh(token, email) == 401) {
         await _end(email, 'server', trigger, claims);
       }
@@ -270,15 +274,17 @@ class SessionGuard {
   /// [_sessionKeys] go, so the app is a guest's again and its sign-in page is
   /// one tap away.
   Future<void> _end(String email, String reason, String trigger,
-      SessionClaims? claims) async {
+      SessionClaims? claims, {bool openSignIn = false}) async {
     // Letting go causes 401s of its own -- push unregisters with the dead
-    // token -- and one of those landing mid-way must not end it twice.
+    // token -- and one of those landing mid-way must not end it twice; nor
+    // two ends started in one turn (Home's "Sign in" and a 401). Taken
+    // before the first await, or both get past it.
     if (_ending) return;
-    final prefs = await SharedPreferences.getInstance();
-    // Someone signed in while this was being decided: theirs is not over.
-    if (prefs.getString('user_email') != email) return;
     _ending = true;
     try {
+      final prefs = await SharedPreferences.getInstance();
+      // Someone signed in while this was being decided: theirs is not over.
+      if (prefs.getString('user_email') != email) return;
       final minted = claims?.expires.subtract(const Duration(days: 30));
       reportEnded(reason, trigger,
           minted == null ? null : now().difference(minted).inDays);
@@ -294,6 +300,10 @@ class SessionGuard {
       // After the removals, as sign-out does (AccountCaches.clearAfterWipe):
       // its clear notifies, and a page reloading on that must find a guest.
       SavedSpotsStore.instance.clear();
+      // Only for the end that actually happened: a "Sign in" that lost the
+      // race to an automatic end would otherwise leave this set, and some
+      // later sign-in would land on the sign-in tab.
+      if (openSignIn) _signInRequested = true;
       AuthSync.instance.bump();
     } finally {
       _ending = false;

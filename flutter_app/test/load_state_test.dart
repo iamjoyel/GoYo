@@ -3,6 +3,8 @@ import 'dart:io';
 
 import 'package:flutter_test/flutter_test.dart';
 import 'package:flutter_app/services/load_state.dart';
+import 'package:flutter_app/services/secure_http.dart'
+    show CertificatePinException;
 import 'package:http/http.dart' show ClientException;
 
 /// The most repeated defect in this app was a network failure presented as a
@@ -84,6 +86,11 @@ void main() {
       expect(transportFailureName(const SocketException('Network is unreachable')),
           'socket');
       expect(transportFailureName(StateError('what')), 'other');
+      // secure_http's own failure, should pinning ever be switched on.
+      expect(
+          transportFailureName(
+              const CertificatePinException('not pinned (got ab12)')),
+          'pin');
     });
   });
 

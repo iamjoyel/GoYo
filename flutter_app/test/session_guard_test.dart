@@ -321,6 +321,18 @@ void main() {
       expect(ended, ['server']);
     });
 
+    test('a launch renewal counts as the check a 401 would make', () async {
+      // Both happen at a cold start; the limiter is 15 a minute per IP.
+      final live = jwtFor(exp: t0.add(const Duration(days: 20)));
+      signedIn(live);
+      server = (_) async => http.Response('down', 503);
+
+      await guard.renewIfDue(trigger: 'launch');
+      await report(live);
+
+      expect(sent, hasLength(1));
+    });
+
     test('at most one server check a minute', () async {
       final live = jwtFor(exp: t0.add(const Duration(days: 20)));
       signedIn(live);
@@ -462,6 +474,29 @@ void main() {
 
       expect(ended, ['server']);
       expect(released, 1);
+    });
+
+    test('two ends started together end it once', () async {
+      // Home's "Sign in" and a 401 report, in the same turn.
+      var released = 0;
+      guard.start(onSessionEnded: (_) async => released++);
+      final asked = guard.endNow(trigger: 'home');
+      guard.reportUnauthorized(dead);
+      await Future.wait([asked, guard.pending ?? Future.value()]);
+
+      expect(ended, hasLength(1));
+      expect(released, 1);
+    });
+
+    test('a "Sign in" that lost the race asks for no tab later', () async {
+      // The report's end wins; endNow's bails, and its request must not
+      // linger to send some later, unrelated sign-in to the sign-in tab.
+      guard.reportUnauthorized(dead);
+      final asked = guard.endNow(trigger: 'home');
+      await Future.wait([asked, guard.pending ?? Future.value()]);
+
+      expect(ended, ['expired_local']);
+      expect(guard.takeSignInRequest(), isFalse);
     });
 
     test('start() is what hears secure_http', () async {

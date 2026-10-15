@@ -83,6 +83,8 @@ LoadFailure classifyError(Object error) {
 /// ClientException whose text still names it.
 String transportFailureName(Object error) {
   final text = error.toString();
+  // By text: secure_http defines it and imports this file.
+  if (text.startsWith('CertificatePinException')) return 'pin';
   if (text.contains('Failed host lookup')) return 'dns';
   if (error is TimeoutException || text.contains('TimeoutException')) {
     return 'timeout';

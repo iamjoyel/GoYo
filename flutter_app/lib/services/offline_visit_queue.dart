@@ -169,6 +169,11 @@ class OfflineVisitQueue {
     _syncing = true;
     try {
       await _load();
+      // Nobody signed in: claims kept from a session that ended wait for
+      // their account (a 401 defers them, below). Sending them meanwhile was
+      // a refused request a minute, for as long as the phone stayed a guest.
+      final prefs = await SharedPreferences.getInstance();
+      if ((prefs.getString('user_email') ?? '').isEmpty) return;
       while (_queue.isNotEmpty) {
         final item = _queue.first;
         final placeId = item['place_id'];
