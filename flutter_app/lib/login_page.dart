@@ -13,6 +13,7 @@ import 'services/auth_service.dart';
 import 'services/guest_store.dart';
 import 'services/settings_service.dart';
 import 'services/passkey_store.dart';
+import 'services/session_guard.dart';
 import 'signup_flow_page.dart';
 import 'widgets/google_mark.dart';
 import 'widgets/soft.dart';
@@ -44,10 +45,22 @@ class _LoginPageState extends State<LoginPage> {
   String _passkeyEmail = '';
   String _passkeyName = '';
 
+  /// A session SessionGuard let go, nobody signed in since: the panel says
+  /// so, since the traveller never signed out and may wonder why they are
+  /// here.
+  bool _sessionEnded = false;
+
   @override
   void initState() {
     super.initState();
     _checkDevicePasskey();
+    _checkSessionEnded();
+  }
+
+  Future<void> _checkSessionEnded() async {
+    final prefs = await SharedPreferences.getInstance();
+    final ended = prefs.getString(SessionGuard.endedEmailKey) != null;
+    if (ended && mounted) setState(() => _sessionEnded = true);
   }
 
   Future<void> _checkDevicePasskey() async {
@@ -91,6 +104,10 @@ class _LoginPageState extends State<LoginPage> {
     // passkey token (AuthService.revokeSession). Let it land first, or its
     // read-then-save could put back a passkey this sign-in clears below.
     await AuthService.instance.pendingRevocation;
+    // A session that ended on its own left the phone as it was. The same
+    // account picks up where it left off; anyone else gets sign-out's wipe
+    // first. Before anything below is stored, or the wipe would take it.
+    await SessionGuard.settleEndedSession(result.email);
     final prefs = await SharedPreferences.getInstance();
     // Drop any leftovers from a previous account on this device.
     await prefs.remove('profile_image_url');
@@ -212,6 +229,9 @@ class _LoginPageState extends State<LoginPage> {
       // a fresh one (AuthService.revokeSession); the old one is dead on the
       // server, or about to be, so reading the passkey now would spend it.
       await AuthService.instance.pendingRevocation;
+      // As for Google and Apple: settle an ended session first. The passkey
+      // itself survives a wipe (settleEndedSession keeps it).
+      await SessionGuard.settleEndedSession(_passkeyEmail);
       // Restore the session token BEFORE the lookup: /api/app/user/{email} is
       // token-gated now, so an unauthenticated check would 401 and look like
       // a deleted account.
@@ -444,6 +464,14 @@ class _LoginPageState extends State<LoginPage> {
                           ),
                         )
                       else ...[
+                        if (_sessionEnded) ...[
+                          const SoftNotice.info(
+                            icon: Icons.lock_outline_rounded,
+                            message: 'Your session ended. Sign in again to '
+                                'pick up where you left off.',
+                          ),
+                          const SizedBox(height: GoYoSpace.lg),
+                        ],
                         Text(
                           'Sign in or create an account',
                           textAlign: TextAlign.center,
