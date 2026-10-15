@@ -29,9 +29,6 @@ class ExternalPlace:
     # is careful never to call this a popularity rating.
     sitelink_count: int = 0
 
-    def all_names(self) -> list[str]:
-        return [self.name, *self.alternative_names]
-
 
 @dataclass
 class PlaceMatch:

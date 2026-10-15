@@ -51,7 +51,6 @@ PUSH_DEVICE_RETENTION_DAYS = 60
 # small VM's memory. Anything left over is caught by the next sweep; falling
 # behind is recoverable, running out of memory is not.
 SWEEP_BATCH_SIZE = 5000
-LLM_REQUEST_RETENTION_DAYS = 30
 
 
 @dataclass(frozen=True)
