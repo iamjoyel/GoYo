@@ -271,26 +271,36 @@ class SessionGuard {
   /// one tap away.
   Future<void> _end(String email, String reason, String trigger,
       SessionClaims? claims) async {
+    // Letting go causes 401s of its own -- push unregisters with the dead
+    // token -- and one of those landing mid-way must not end it twice.
+    if (_ending) return;
     final prefs = await SharedPreferences.getInstance();
     // Someone signed in while this was being decided: theirs is not over.
     if (prefs.getString('user_email') != email) return;
-    final minted = claims?.expires.subtract(const Duration(days: 30));
-    reportEnded(reason, trigger,
-        minted == null ? null : now().difference(minted).inDays);
+    _ending = true;
     try {
-      await _onSessionEnded?.call(email);
-    } catch (e) {
-      debugPrint('SessionGuard: release failed: $e');
+      final minted = claims?.expires.subtract(const Duration(days: 30));
+      reportEnded(reason, trigger,
+          minted == null ? null : now().difference(minted).inDays);
+      try {
+        await _onSessionEnded?.call(email);
+      } catch (e) {
+        debugPrint('SessionGuard: release failed: $e');
+      }
+      for (final key in _sessionKeys) {
+        await prefs.remove(key);
+      }
+      await prefs.setString(endedEmailKey, email);
+      // After the removals, as sign-out does (AccountCaches.clearAfterWipe):
+      // its clear notifies, and a page reloading on that must find a guest.
+      SavedSpotsStore.instance.clear();
+      AuthSync.instance.bump();
+    } finally {
+      _ending = false;
     }
-    for (final key in _sessionKeys) {
-      await prefs.remove(key);
-    }
-    await prefs.setString(endedEmailKey, email);
-    // After the removals, as sign-out does (AccountCaches.clearAfterWipe):
-    // its clear notifies, and a page reloading on that must find a guest.
-    SavedSpotsStore.instance.clear();
-    AuthSync.instance.bump();
   }
+
+  bool _ending = false;
 
   static bool _sameAccount(String a, String b) =>
       a.trim().toLowerCase() == b.trim().toLowerCase();
@@ -308,6 +318,7 @@ class SessionGuard {
     _verifying = null;
     _lastServerCheck = null;
     _signInRequested = false;
+    _ending = false;
     _lifecycle?.dispose();
     _lifecycle = null;
     if (http.onSessionRejected == reportUnauthorized) {

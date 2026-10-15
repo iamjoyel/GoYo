@@ -61,9 +61,17 @@ void main() {
         lessThan(oauth.indexOf("setString('session_token'")),
         reason: 'a wipe after storing the session would take it too');
 
+    // A passkey may be refused (its token expired too); only a sign-in that
+    // worked may settle. Settling first let a failed attempt clear the note,
+    // and a different account signing in next skipped the wipe.
     final passkey = method('Future<void> _completePasskeySignIn(');
-    expect(passkey, contains('SessionGuard.settleEndedSession(_passkeyEmail)'));
-    expect(passkey.indexOf('settleEndedSession'),
-        lessThan(passkey.indexOf('PasskeyStore.instance.read()')));
+    final settle =
+        passkey.indexOf('SessionGuard.settleEndedSession(_passkeyEmail)');
+    expect(settle, isNonNegative);
+    expect(settle, greaterThan(passkey.indexOf('res.statusCode != 200')));
+    expect(
+        passkey.indexOf("setString('session_token', record.token)", settle),
+        isNonNegative,
+        reason: 'a wipe for another account takes the session token with it');
   });
 }

@@ -229,9 +229,6 @@ class _LoginPageState extends State<LoginPage> {
       // a fresh one (AuthService.revokeSession); the old one is dead on the
       // server, or about to be, so reading the passkey now would spend it.
       await AuthService.instance.pendingRevocation;
-      // As for Google and Apple: settle an ended session first. The passkey
-      // itself survives a wipe (settleEndedSession keeps it).
-      await SessionGuard.settleEndedSession(_passkeyEmail);
       // Restore the session token BEFORE the lookup: /api/app/user/{email} is
       // token-gated now, so an unauthenticated check would 401 and look like
       // a deleted account.
@@ -257,6 +254,13 @@ class _LoginPageState extends State<LoginPage> {
             : 'That account is no longer available. Please sign in again.');
         return;
       }
+      // As for Google and Apple, settle a session that ended on its own --
+      // but only now the passkey has worked: settled first, a refused passkey
+      // cleared the note and a different account signing in next skipped the
+      // wipe. A wipe (someone else's account) keeps the passkey and takes the
+      // session token, so the token goes back after it.
+      await SessionGuard.settleEndedSession(_passkeyEmail);
+      await prefs0.setString('session_token', record.token);
       final data = jsonDecode(res.body) as Map<String, dynamic>;
       final userName = (data['user_name'] ?? '').toString();
       final first = (data['first_name'] ?? '').toString();

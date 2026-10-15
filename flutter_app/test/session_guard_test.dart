@@ -444,6 +444,26 @@ void main() {
       expect(guard.takeSignInRequest(), isFalse, reason: 'taken once');
     });
 
+    test('a session ends once, even when letting go of it causes another 401',
+        () async {
+      // Releasing the shell unregisters push with the dead token: another
+      // 401, reported while the first end is still under way.
+      final live = jwtFor(exp: t0.add(const Duration(days: 20)));
+      signedIn(live);
+      server = (_) async => http.Response('{"detail":"x"}', 401);
+      var released = 0;
+      guard.start(onSessionEnded: (_) async {
+        released++;
+        guard.reportUnauthorized(live);
+        await guard.pending;
+      });
+
+      await guard.renewIfDue(trigger: 'launch');
+
+      expect(ended, ['server']);
+      expect(released, 1);
+    });
+
     test('start() is what hears secure_http', () async {
       guard.start(onSessionEnded: (_) async {});
       sh.onSessionRejected!(dead);
