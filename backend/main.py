@@ -2568,6 +2568,48 @@ def logout(request: Request, data: Optional[LogoutSchema] = None,
                             expires=claims["exp"])}
     return {"status": "ok"}
 
+@app.post("/api/auth/refresh")
+def refresh_session(request: Request, db: Session = Depends(get_db)):
+    """Trade a live session token for one with a fresh 30 days.
+
+    Every token used to die exactly 30 days after sign-in, and nothing could
+    renew one. The app counts itself signed in while it holds an email, so a
+    dead token left every account screen failing for good: between 7 and 9
+    October 2026 the three testers who joined on 7 September found Home saying
+    "We couldn't reach GoYo" over a working connection, and only reinstalling
+    got them back in. The app now swaps its token here once it is a week old,
+    so a session ends after 30 days unused, at sign-out, or on revocation --
+    not 30 days after sign-in.
+
+    Only a live token is renewed. Expired, revoked, Suspended, unknown, a
+    signup ticket or no token at all is 401. The version is the row's, read
+    FOR UPDATE, never bearer_email's 30 s cache -- the same rule as logout's
+    re-issue -- or a token revoked on another worker would come back to life
+    here.
+
+    Unlike logout this stays behind the /api/auth/* limiter: a 429 costs
+    nothing, because the app keeps the token it has and tries again later.
+    """
+    invalid = HTTPException(status_code=401,
+                            detail="Please sign in again to continue")
+    if not bearer_email(request):
+        raise invalid
+    raw = request.headers.get("authorization", "")[7:].strip()
+    try:
+        claims = jwt.decode(raw, JWT_SECRET_KEY, algorithms=[JWT_ALGORITHM])
+    except jwt.PyJWTError:
+        raise invalid       # expired since bearer_email read it
+    # The token's own `sub`, exactly as it was minted from users.email.
+    user = (db.query(User).filter(User.email == claims.get("sub"))
+            .with_for_update().first())
+    row_tv = int(user.token_version or 0) if user else None
+    if (user is None or user.status == "Suspended"
+            or int(claims.get("tv", 0) or 0) != row_tv):
+        raise invalid
+    token = create_session_token(user.email, row_tv)
+    db.commit()     # releases the row lock; nothing was written
+    return {"token": token}
+
 class AdminEmailSchema(BaseModel):
     new_email: str
 
