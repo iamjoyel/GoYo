@@ -2042,6 +2042,9 @@ class SoftNotice extends StatelessWidget {
             const SizedBox(width: GoYoSpace.md),
             Expanded(
               child: Column(
+                // As tall as what it says. At the default (max) a notice in a
+                // Center -- Home's failure card -- filled the whole page.
+                mainAxisSize: MainAxisSize.min,
                 crossAxisAlignment: CrossAxisAlignment.start,
                 children: [
                   if (title != null) ...[

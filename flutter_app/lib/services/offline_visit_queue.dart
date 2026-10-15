@@ -50,6 +50,13 @@ class OfflineVisitQueue {
   Timer? _fallbackTimer;
   StreamSubscription? _connectivitySub;
 
+  /// The one request a sync sends per claim. A seam, so tests can give the
+  /// server's verdicts without a network.
+  @visibleForTesting
+  Future<http.Response> Function(Uri url,
+          {Map<String, String>? headers, Object? body}) post =
+      (url, {headers, body}) => http.post(url, headers: headers, body: body);
+
   /// Place ids completed offline and awaiting sync — the UI treats these as
   /// completed (ProgressSync unions them in).
   Set<int> get pendingPlaceIds =>
@@ -162,12 +169,17 @@ class OfflineVisitQueue {
     _syncing = true;
     try {
       await _load();
+      // Nobody signed in: claims kept from a session that ended wait for
+      // their account (a 401 defers them, below). Sending them meanwhile was
+      // a refused request a minute, for as long as the phone stayed a guest.
+      final prefs = await SharedPreferences.getInstance();
+      if ((prefs.getString('user_email') ?? '').isEmpty) return;
       while (_queue.isNotEmpty) {
         final item = _queue.first;
         final placeId = item['place_id'];
         final generation = _generation;
         try {
-          final res = await http.post(
+          final res = await post(
             Uri.parse('${ApiConfig.baseUrl}/api/app/places/$placeId/visit'),
             headers: {'Content-Type': 'application/json'},
             body: jsonEncode({
@@ -188,12 +200,19 @@ class OfflineVisitQueue {
             // Server verdict carries the real XP/level/coins totals.
             ProgressSync.instance.apply(jsonDecode(res.body));
             debugPrint('OfflineVisitQueue: synced place $placeId');
-          } else if (res.statusCode >= 500 || res.statusCode == 429) {
+          } else if (res.statusCode >= 500 ||
+              res.statusCode == 429 ||
+              res.statusCode == 401) {
             // NOT a rejection. A 502 during a deploy or a 429 under load says
             // nothing about whether this claim is valid, and dropping it threw
             // away XP the traveller earned at the summit -- silently, and for
             // good. Stop here and try again on the next connectivity event,
             // exactly as a transport failure does.
+            //
+            // Nor does a 401: it says the session is over (a 30-day token, in
+            // October 2026), not that the visit was wrong. The claim waits for
+            // the same account to sign in again; another account's sign-in
+            // empties the queue with the rest of the wipe.
             debugPrint('OfflineVisitQueue: place $placeId deferred '
                 '(${res.statusCode})');
             break;

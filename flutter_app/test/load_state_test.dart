@@ -3,6 +3,9 @@ import 'dart:io';
 
 import 'package:flutter_test/flutter_test.dart';
 import 'package:flutter_app/services/load_state.dart';
+import 'package:flutter_app/services/secure_http.dart'
+    show CertificatePinException;
+import 'package:http/http.dart' show ClientException;
 
 /// The most repeated defect in this app was a network failure presented as a
 /// fact about the world: "No places match your search" after a search that
@@ -50,6 +53,44 @@ void main() {
       expect(classifyStatus(500), LoadFailure.server);
       expect(classifyStatus(502), LoadFailure.server);
       expect(classifyStatus(404), LoadFailure.server);
+    });
+  });
+
+  group('transportFailureName', () {
+    // What telemetry records for a request that got no answer. Release builds
+    // obfuscate runtimeType, so production read `_dIa`, `_pJa` and `_ZIa`
+    // for 736 failed calls and none of them could be told apart.
+    test('a failed lookup is dns, bare or wrapped', () {
+      expect(
+          transportFailureName(const SocketException(
+              "Failed host lookup: 'api.goyonders.com'")),
+          'dns');
+      expect(
+          transportFailureName(ClientException(
+              "SocketException: Failed host lookup: 'api.goyonders.com' "
+              '(OS Error: No address associated with hostname, errno = 7)')),
+          'dns');
+    });
+
+    test('each other way a request dies has its own name', () {
+      expect(transportFailureName(TimeoutException('too slow')), 'timeout');
+      expect(transportFailureName(const HandshakeException('bad cert')), 'tls');
+      expect(
+          transportFailureName(
+              const SocketException('Connection refused', port: 443)),
+          'refused');
+      expect(
+          transportFailureName(ClientException(
+              'Connection closed before full header was received')),
+          'closed');
+      expect(transportFailureName(const SocketException('Network is unreachable')),
+          'socket');
+      expect(transportFailureName(StateError('what')), 'other');
+      // secure_http's own failure, should pinning ever be switched on.
+      expect(
+          transportFailureName(
+              const CertificatePinException('not pinned (got ab12)')),
+          'pin');
     });
   });
 

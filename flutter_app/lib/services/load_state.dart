@@ -72,6 +72,37 @@ LoadFailure classifyError(Object error) {
   return LoadFailure.server;
 }
 
+/// A readable name for a request that never got an answer, for telemetry.
+///
+/// Telemetry used to record the exception's runtimeType, which release builds
+/// obfuscate: production's failed calls read `_dIa`, `_pJa` and `_ZIa` -- 736
+/// rows in the month to 2026-10-15, none of which could be told from another,
+/// so "was it DNS, TLS or a timeout?" had no answer when it mattered. The
+/// message text is not obfuscated, so this matches on that; the lookup check
+/// comes first because package:http wraps a SocketException in a
+/// ClientException whose text still names it.
+String transportFailureName(Object error) {
+  final text = error.toString();
+  // By text: secure_http defines it and imports this file.
+  if (text.startsWith('CertificatePinException')) return 'pin';
+  if (text.contains('Failed host lookup')) return 'dns';
+  if (error is TimeoutException || text.contains('TimeoutException')) {
+    return 'timeout';
+  }
+  if (error is TlsException || text.contains('HandshakeException')) {
+    return 'tls';
+  }
+  if (text.contains('Connection refused')) return 'refused';
+  if (text.contains('Connection closed') ||
+      text.contains('Connection reset')) {
+    return 'closed';
+  }
+  if (error is SocketException || text.contains('SocketException')) {
+    return 'socket';
+  }
+  return 'other';
+}
+
 /// Classify a response the server did answer.
 LoadFailure classifyStatus(int statusCode) {
   if (statusCode == 401 || statusCode == 403) return LoadFailure.unauthorized;

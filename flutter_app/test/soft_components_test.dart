@@ -661,4 +661,27 @@ void main() {
       expect(tester.takeException(), isNull);
     }
   });
+
+  testWidgets('a notice is as tall as what it says, even on a whole page',
+      (tester) async {
+    // Home's failure card sits in a Center on an otherwise empty page, and a
+    // tester's screenshot showed it as a pink slab from the top of the screen
+    // to the nav bar, its words and button stranded at the top.
+    tester.view.physicalSize = const Size(412, 900);
+    tester.view.devicePixelRatio = 1;
+    addTearDown(tester.view.reset);
+    await tester.pumpWidget(host(
+      SoftNotice.error(
+        icon: Icons.wifi_off_rounded,
+        title: "You're offline",
+        message: 'Connect to the internet and try again.',
+        action: SoftButton.primary(
+            label: 'Try again', compact: true, onPressed: () {}),
+      ),
+    ));
+    await tester.pumpAndSettle();
+
+    final height = tester.getSize(find.byType(SoftNotice)).height;
+    expect(height, lessThan(300), reason: 'it filled the page: $height dp');
+  });
 }

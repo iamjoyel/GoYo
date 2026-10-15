@@ -21,12 +21,14 @@ import 'dart:convert';
 import 'dart:io';
 
 import 'package:crypto/crypto.dart';
+import 'package:flutter/foundation.dart' show visibleForTesting;
 import 'package:flutter/services.dart';
 import 'package:http/http.dart' as http;
 import 'package:http/io_client.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 
 import '../api_config.dart';
+import 'load_state.dart';
 import 'telemetry_service.dart';
 
 // Re-export the http API so call sites keep `http.Response`,
@@ -111,12 +113,24 @@ class _PinningClient extends http.BaseClient {
     // The backend refuses any request that names an email it cannot tie to a
     // session, so the token rides along automatically rather than each of the
     // ~100 call sites remembering to attach it. An explicit header wins.
-    if (_isOwnApi(request.url) &&
-        !request.headers.keys.any((k) => k.toLowerCase() == 'authorization')) {
-      final prefs = await SharedPreferences.getInstance();
-      final token = prefs.getString('session_token') ?? '';
-      if (token.isNotEmpty) {
-        request.headers['Authorization'] = 'Bearer $token';
+    //
+    // [used] is the token this request carries, attached here or explicitly,
+    // so a 401 can name which token was refused (see reportRejectedSession).
+    String? used;
+    if (_isOwnApi(request.url)) {
+      final explicit = request.headers.entries
+          .where((h) => h.key.toLowerCase() == 'authorization')
+          .map((h) => h.value)
+          .firstOrNull;
+      if (explicit == null) {
+        final prefs = await SharedPreferences.getInstance();
+        final token = prefs.getString('session_token') ?? '';
+        if (token.isNotEmpty) {
+          request.headers['Authorization'] = 'Bearer $token';
+          used = token;
+        }
+      } else if (explicit.toLowerCase().startsWith('bearer ')) {
+        used = explicit.substring(7).trim();
       }
     }
     if (_isPinnedHost(request.url)) {
@@ -131,11 +145,14 @@ class _PinningClient extends http.BaseClient {
       final response = await _inner.send(request);
       TelemetryService.instance
           .recordApiCall(request.url, watch.elapsedMilliseconds, response.statusCode);
+      reportRejectedSession(request.url, response.statusCode, used);
       return response;
     } catch (e) {
+      // By cause, not type: release builds obfuscate type names, and a
+      // month of production failures read `_dIa`, `_pJa`, `_ZIa`.
       TelemetryService.instance.recordApiCall(
           request.url, watch.elapsedMilliseconds, null,
-          error: e.runtimeType.toString());
+          error: transportFailureName(e));
       rethrow;
     }
   }
@@ -178,6 +195,28 @@ class _PinningClient extends http.BaseClient {
 
   @override
   void close() => _inner.close();
+}
+
+/// Told when our own API refuses a session token, with that token.
+///
+/// The app counts itself signed in while it holds an email and never looked
+/// at the token, so a token the server had stopped accepting -- 30 days old,
+/// with nothing to renew it -- left every account screen failing for good.
+/// Home called it a connection problem, and only a reinstall got three
+/// testers back in (October 2026). SessionGuard sets this; secure_http only
+/// reports, because one 401 is not proof the session is over.
+void Function(String token)? onSessionRejected;
+
+/// Passes a 401 from our own API to [onSessionRejected], if the request
+/// carried a token. Not the auth routes' own answers: a refresh's 401 is how
+/// SessionGuard learns the verdict, and a logout of a dead token is already
+/// the end, so reporting either would loop. Public for tests.
+@visibleForTesting
+void reportRejectedSession(Uri url, int status, String? token) {
+  if (status != 401 || token == null || token.isEmpty) return;
+  if (url.host != _PinningClient._apiHost) return;
+  if (url.path.startsWith('/api/auth/')) return;
+  onSessionRejected?.call(token);
 }
 
 /// Thrown when a pinned host presents a certificate we don't recognise —

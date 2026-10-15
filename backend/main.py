@@ -528,6 +528,7 @@ class OwnershipGuardMiddleware(BaseHTTPMiddleware):
 
         caller = (bearer_email(request) or "").strip().lower()
         if not caller or claimed != {caller}:
+            _log_session_refusal(request)
             return JSONResponse(
                 status_code=401,
                 content={"detail": "Please sign in again to continue"})
@@ -1558,6 +1559,57 @@ def bearer_email(request: Request) -> Optional[str]:
         return None
     return decode_session_token(authz[7:].strip())
 
+# (path, reason) -> when it was last logged, epoch seconds.
+_REJECTION_LOGGED: dict = {}
+
+def _log_session_refusal(request: Request) -> None:
+    """Say in the server log why a request naming an account was refused.
+
+    The 401 itself says "Please sign in again to continue" whatever went wrong,
+    on purpose -- it must not confirm whose token it was. But that left the
+    30-day expiry invisible server-side for days in October 2026: three testers
+    locked out of every account screen, and the only trace was client
+    telemetry. This names the reason -- expired (and how long ago), revoked,
+    another account's token, a signup ticket, garbage, or none -- once per
+    path and reason a minute. The path is templated and neither the address
+    nor the token is ever written. WARNING because the `goyo` logger has no
+    handler: Python's last-resort one prints WARNING and up, so an info line
+    would never reach `docker compose logs`.
+    """
+    authz = request.headers.get("authorization", "")
+    reason = "no token"
+    if authz.lower().startswith("bearer "):
+        try:
+            claims = jwt.decode(authz[7:].strip(), JWT_SECRET_KEY,
+                                algorithms=[JWT_ALGORITHM],
+                                options={"verify_exp": False})
+            exp = claims.get("exp")
+            if claims.get("typ") == "signup":
+                reason = "signup ticket"
+            elif exp is not None and exp < time.time():
+                reason = f"expired {int((time.time() - exp) // 86400)}d ago"
+            else:
+                # Only now the version, which may cost a query: a stuck client
+                # repeats an expired token every poll.
+                current = _current_token_version(claims.get("sub") or "")
+                if current >= 0 and int(claims.get("tv", 0) or 0) != current:
+                    reason = "revoked"
+                else:
+                    reason = "other account"
+        except jwt.PyJWTError:
+            reason = "invalid"
+    path = "/".join(
+        "{email}" if ("@" in seg or "%40" in seg.lower())
+        else "{id}" if seg.isdigit() else seg
+        for seg in request.url.path.split("/"))
+    now = time.time()
+    if now - _REJECTION_LOGGED.get((path, reason), 0) < 60:
+        return
+    if len(_REJECTION_LOGGED) > 1000:     # cap memory under abuse
+        _REJECTION_LOGGED.clear()
+    _REJECTION_LOGGED[(path, reason)] = now
+    log.warning("[auth] 401 %s: %s", path, reason)
+
 def require_self(request: Request, email: str) -> str:
     """Verify the caller holds a session token for `email`, or 401.
 
@@ -1569,6 +1621,7 @@ def require_self(request: Request, email: str) -> str:
     if not caller or caller != claimed:
         # Deliberately the same message whether the token is missing, invalid
         # or belongs to someone else — it should not confirm whose it is.
+        _log_session_refusal(request)
         raise HTTPException(
             status_code=401,
             detail="Please sign in again to continue")
@@ -2567,6 +2620,48 @@ def logout(request: Request, data: Optional[LogoutSchema] = None,
                             user.email, row_tv + 1,
                             expires=claims["exp"])}
     return {"status": "ok"}
+
+@app.post("/api/auth/refresh")
+def refresh_session(request: Request, db: Session = Depends(get_db)):
+    """Trade a live session token for one with a fresh 30 days.
+
+    Every token used to die exactly 30 days after sign-in, and nothing could
+    renew one. The app counts itself signed in while it holds an email, so a
+    dead token left every account screen failing for good: between 7 and 9
+    October 2026 the three testers who joined on 7 September found Home saying
+    "We couldn't reach GoYo" over a working connection, and only reinstalling
+    got them back in. The app now swaps its token here once it is a week old,
+    so a session ends after 30 days unused, at sign-out, or on revocation --
+    not 30 days after sign-in.
+
+    Only a live token is renewed. Expired, revoked, Suspended, unknown, a
+    signup ticket or no token at all is 401. The version is the row's, read
+    FOR UPDATE, never bearer_email's 30 s cache -- the same rule as logout's
+    re-issue -- or a token revoked on another worker would come back to life
+    here.
+
+    Unlike logout this stays behind the /api/auth/* limiter: a 429 costs
+    nothing, because the app keeps the token it has and tries again later.
+    """
+    invalid = HTTPException(status_code=401,
+                            detail="Please sign in again to continue")
+    if not bearer_email(request):
+        raise invalid
+    raw = request.headers.get("authorization", "")[7:].strip()
+    try:
+        claims = jwt.decode(raw, JWT_SECRET_KEY, algorithms=[JWT_ALGORITHM])
+    except jwt.PyJWTError:
+        raise invalid       # expired since bearer_email read it
+    # The token's own `sub`, exactly as it was minted from users.email.
+    user = (db.query(User).filter(User.email == claims.get("sub"))
+            .with_for_update().first())
+    row_tv = int(user.token_version or 0) if user else None
+    if (user is None or user.status == "Suspended"
+            or int(claims.get("tv", 0) or 0) != row_tv):
+        raise invalid
+    token = create_session_token(user.email, row_tv)
+    db.commit()     # releases the row lock; nothing was written
+    return {"token": token}
 
 class AdminEmailSchema(BaseModel):
     new_email: str

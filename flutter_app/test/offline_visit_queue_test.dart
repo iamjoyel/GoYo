@@ -1,5 +1,6 @@
 import 'package:flutter_test/flutter_test.dart';
 import 'package:geolocator/geolocator.dart';
+import 'package:http/http.dart' as http;
 import 'package:shared_preferences/shared_preferences.dart';
 
 import 'package:flutter_app/models/place_model.dart';
@@ -79,6 +80,69 @@ void main() {
     expect(res['status'], 'too_far');
     expect(res['distance_m'], greaterThan(1000));
     expect(OfflineVisitQueue.instance.pendingPlaceIds, isNot(contains(7)));
+  });
+
+  group('sync', () {
+    final q = OfflineVisitQueue.instance;
+    late Future<http.Response> Function(Uri url,
+        {Map<String, String>? headers, Object? body}) realPost;
+    late int status;
+    late int posts;
+
+    setUp(() async {
+      SharedPreferences.setMockInitialValues({'user_email': 't@t.com'});
+      posts = 0;
+      realPost = q.post;
+      q.post = (url, {headers, body}) async {
+        posts++;
+        return http.Response(status == 200 ? '{}' : '{"detail":"no"}', status);
+      };
+      q.clearForSignOut(); // an empty queue, whatever earlier tests left
+      await q.handleOffline(
+        place: _place(50, 51.5000, -0.1200),
+        email: 't@t.com',
+        pos: _pos(51.5009, -0.1200),
+      );
+    });
+
+    tearDown(() {
+      q.post = realPost;
+      q.clearForSignOut();
+    });
+
+    test('a refused session keeps the claim for when it signs back in',
+        () async {
+      // A 401 says the session is over, nothing about the claim. Dropping
+      // it threw away a spot the traveller had climbed to, for good.
+      status = 401;
+      await q.syncNow();
+      expect(q.pendingPlaceIds, contains(50));
+      final saved =
+          (await SharedPreferences.getInstance()).getString('offline_visit_queue');
+      expect(saved, contains('"place_id":50'));
+    });
+
+    test('nobody signed in, nothing is sent', () async {
+      // After a session ended the claims wait for their account; sending
+      // them meanwhile was a refused request every minute, for ever.
+      status = 401;
+      await (await SharedPreferences.getInstance()).remove('user_email');
+      await q.syncNow();
+      expect(posts, 0);
+      expect(q.pendingPlaceIds, contains(50));
+    });
+
+    test("the server's own verdict on a claim still drops it", () async {
+      status = 422;
+      await q.syncNow();
+      expect(q.pendingPlaceIds, isNot(contains(50)));
+    });
+
+    test('an accepted claim leaves the queue', () async {
+      status = 200;
+      await q.syncNow();
+      expect(q.pendingPlaceIds, isEmpty);
+    });
   });
 
   test('weak GPS fix cannot fake presence', () async {

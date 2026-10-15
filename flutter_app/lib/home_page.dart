@@ -19,9 +19,11 @@ import 'models/place_model.dart';
 import 'services/api_cache.dart';
 import 'services/app_sync.dart';
 import 'services/guest_store.dart';
+import 'services/load_state.dart';
 import 'services/local_itinerary_store.dart';
 import 'services/proximity_alert_service.dart';
 import 'services/foreground_poller.dart';
+import 'services/session_guard.dart';
 
 class HomePage extends StatefulWidget {
   final VoidCallback? onExploreTap;
@@ -56,6 +58,16 @@ class HomePage extends StatefulWidget {
 class _HomePageState extends State<HomePage> {
   bool isLoading = true;
   bool hasError = false;
+
+  /// Why the feed failed, when [hasError]. It was one card for everything --
+  /// "We couldn't reach GoYo, check your connection" -- so two testers whose
+  /// connections worked spent a week on it while the server refused their
+  /// 30-day-old session, and "Try again" re-sent the same dead token.
+  LoadFailure? _failure;
+
+  /// A session SessionGuard let go, with nobody signed in since: Home says
+  /// so above the guest feed, with the way back in.
+  bool _sessionEnded = false;
   List<dynamic> highlights = [];
   List<dynamic> destinations = [];
   Map<String, dynamic> config = {};
@@ -369,6 +381,11 @@ class _HomePageState extends State<HomePage> {
     try {
       final prefs = await SharedPreferences.getInstance();
       final email = prefs.getString('user_email') ?? '';
+      final ended = email.isEmpty &&
+          prefs.getString(SessionGuard.endedEmailKey) != null;
+      if (ended != _sessionEnded && mounted) {
+        setState(() => _sessionEnded = ended);
+      }
       // The feed URL needs a location fix, up to 5 s, before it exists, so
       // the copy cached under it could not even be read until then. Paint the
       // last copy first; the fetch below replaces it. Only while nothing is
@@ -413,8 +430,9 @@ class _HomePageState extends State<HomePage> {
       // minute); past it, it fetches and falls back to that copy offline.
       // On a cold start the peek above has usually painted it already (not on
       // a first launch, nor past the peek's 14-day maxAge).
+      final uri = Uri.parse('${ApiConfig.baseUrl}/api/app/home$query');
       final body = await ApiCache.instance.get(
-        Uri.parse('${ApiConfig.baseUrl}/api/app/home$query'),
+        uri,
         ttl: const Duration(minutes: 2),
         persist: true,
         force: force,
@@ -423,11 +441,30 @@ class _HomePageState extends State<HomePage> {
       );
       if (!mounted) return;
       if (body != null) {
-        _applyHome(body);
+        try {
+          _applyHome(body);
+        } on Object catch (e) {
+          if (e is! FormatException && e is! TypeError) rethrow;
+          // A saved copy that will not read. Inside its TTL the cache serves
+          // it without asking, so Home sat on a failure card over a working
+          // server until the copy aged out. Drop it and ask once; a second
+          // bad answer is the server's, and lands in the catch below.
+          await ApiCache.instance.invalidate('home:$email');
+          final fresh = await ApiCache.instance.get(uri,
+              ttl: const Duration(minutes: 2),
+              persist: true,
+              force: true,
+              cacheKey: 'home:$email');
+          if (!mounted) return;
+          if (fresh == null) rethrow;
+          _applyHome(fresh);
+        }
       } else {
         setState(() {
           isLoading = false;
           hasError = highlights.isEmpty && destinations.isEmpty;
+          _failure = ApiCache.instance
+              .failureFor(uri, cacheKey: 'home:$email');
         });
       }
     } catch (e) {
@@ -436,6 +473,7 @@ class _HomePageState extends State<HomePage> {
       setState(() {
         isLoading = false;
         hasError = highlights.isEmpty && destinations.isEmpty;
+        _failure = LoadFailure.server;
       });
     }
   }
@@ -674,6 +712,29 @@ class _HomePageState extends State<HomePage> {
     }
 
     if (hasError) {
+      // Three problems, three ways out. Only offline is the connection; the
+      // server is told apart so nobody resets a working phone over it; and a
+      // refused session is let go (softly, see SessionGuard) for a sign-in,
+      // since trying again would only send the same dead token.
+      final failure = _failure ?? LoadFailure.server;
+      final signIn = failure == LoadFailure.unauthorized;
+      final (icon, title, message) = switch (failure) {
+        LoadFailure.offline => (
+            Icons.wifi_off_rounded,
+            "You're offline",
+            'Connect to the internet and try again.',
+          ),
+        LoadFailure.server => (
+            Icons.cloud_off_rounded,
+            "GoYo isn't answering right now",
+            'Try again in a moment.',
+          ),
+        LoadFailure.unauthorized => (
+            Icons.lock_outline_rounded,
+            'Please sign in again',
+            'Your session has ended. Sign in to pick up where you left off.',
+          ),
+      };
       return Container(
         color: GoYo.ground,
         child: SafeArea(
@@ -681,17 +742,19 @@ class _HomePageState extends State<HomePage> {
             child: Padding(
               padding: EdgeInsets.symmetric(horizontal: gutter),
               child: SoftNotice.error(
-                icon: Icons.wifi_off_rounded,
-                title: "We couldn't reach GoYo",
-                message: 'Check your connection and try again.',
+                icon: icon,
+                title: title,
+                message: message,
                 action: SoftButton.primary(
-                  label: 'Try again',
-                  icon: Icons.refresh_rounded,
+                  label: signIn ? 'Sign in' : 'Try again',
+                  icon: signIn ? Icons.login_rounded : Icons.refresh_rounded,
                   compact: true,
-                  onPressed: () {
-                    setState(() => isLoading = true);
-                    fetchData();
-                  },
+                  onPressed: signIn
+                      ? () => SessionGuard.instance.endNow(trigger: 'home')
+                      : () {
+                          setState(() => isLoading = true);
+                          fetchData();
+                        },
                 ),
               ),
             ),
@@ -728,6 +791,23 @@ class _HomePageState extends State<HomePage> {
               children: [
                 _buildTop(context),
                 const SizedBox(height: GoYoSpace.xl),
+                if (_sessionEnded) ...[
+                  Padding(
+                    padding: EdgeInsets.symmetric(horizontal: gutter),
+                    child: SoftNotice.info(
+                      icon: Icons.lock_outline_rounded,
+                      message: 'Your session ended. Sign in again to pick up '
+                          'where you left off.',
+                      action: SoftButton.secondary(
+                        label: 'Sign in',
+                        icon: Icons.login_rounded,
+                        compact: true,
+                        onPressed: widget.onOpenProfile,
+                      ),
+                    ),
+                  ),
+                  const SizedBox(height: GoYoSpace.lg),
+                ],
                 if (heroImage.isNotEmpty) ...[
                   Padding(
                     padding: EdgeInsets.symmetric(horizontal: gutter),
