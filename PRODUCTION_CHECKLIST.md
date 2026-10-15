@@ -10,6 +10,11 @@ isolated production infrastructure instead of the local dev setup.
 
 Ran `backend/production_init.py --yes` (backups saved first). Result:
 
+> The script was deleted on 2026-10-15 (it is in git history). It only ever
+> wiped the local SQLite `goyo.db`, so it could not reach the Postgres
+> database production now runs on, and it shipped inside the production
+> image with a hard-coded test password.
+
 | Item | Before | After |
 |---|---|---|
 | Users | 27 | **2** (admin + 1 test user) |
