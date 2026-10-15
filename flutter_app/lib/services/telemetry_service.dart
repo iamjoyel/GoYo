@@ -261,6 +261,24 @@ class TelemetryService {
     });
   }
 
+  /// A session the app had to let go (SessionGuard), and why.
+  ///
+  /// Filed with sign-in failures on purpose: the traveller now has to sign in
+  /// again, and that is where admin Analytics shows it. Three testers spent
+  /// a week locked out in October 2026 with nothing on that page to say so.
+  /// [reason] is `expired_local`, `server`, `missing`, `mismatch` or `user`;
+  /// [trigger] `launch`, `resume`, `401` or the screen that asked. Never the
+  /// token, never the address.
+  void recordSessionEnded(String reason, String trigger, int? ageDays) {
+    if (!_enabled) return;
+    _enqueue({
+      'kind': 'signin',
+      'name': 'session/ended',
+      'message': 'reason=$reason trigger=$trigger '
+          'age_days=${ageDays ?? '?'}',
+    });
+  }
+
   /// A named duration, e.g. cold start.
   void recordMetric(String name, int ms) {
     if (!_enabled) return;

@@ -1,4 +1,165 @@
+import 'dart:async';
 import 'dart:convert';
+
+import 'package:flutter/foundation.dart' show debugPrint, visibleForTesting;
+import 'package:shared_preferences/shared_preferences.dart';
+
+import '../api_config.dart';
+import 'passkey_store.dart';
+import 'secure_http.dart' as http;
+import 'telemetry_service.dart';
+
+/// Keeps a live session alive, and notices a dead one.
+///
+/// A session token dies 30 days after it was minted. Nothing used to renew
+/// one, and the app counted itself signed in while it held an email -- it
+/// never looked at the token. So from 7 to 9 October 2026 the three testers
+/// who joined on 7 September found every account screen refusing them: Home
+/// said "We couldn't reach GoYo" over a working connection, "Try again" sent
+/// the same dead token, and only a reinstall got them back in.
+///
+/// Two jobs. [renewIfDue] (launch and resume) trades a token a week old for a
+/// fresh one at POST /api/auth/refresh, so a session ends after 30 days
+/// unused rather than 30 days after sign-in. And when the server does refuse
+/// a session, the app lets it go -- softly: what the phone holds stays.
+///
+/// Only the server ends a session. A 429, a 5xx, a timeout or no connection
+/// is no verdict, and a session is never ended over one.
+class SessionGuard {
+  SessionGuard._();
+  static final SessionGuard instance = SessionGuard._();
+
+  /// When the last renewal was tried, epoch ms (see [renewAttemptEvery]).
+  static const _attemptKey = 'session_renew_attempt_at';
+
+  /// A token is renewed once fewer than this many days are left on it: once
+  /// it is a week old.
+  static const renewWhenLeft = Duration(days: 23);
+
+  /// At most one renewal attempt per this long, whatever came of it, or
+  /// every resume of a phone that cannot reach the server would ask again.
+  static const renewAttemptEvery = Duration(hours: 12);
+
+  /// The client every refresh goes through: in production the one pinned
+  /// client, so TLS validation applies. `late` so a test swaps it first.
+  @visibleForTesting
+  late http.Client client = http.pinnedClient;
+
+  /// The clock token expiry is read against. A seam for tests.
+  @visibleForTesting
+  DateTime Function() now = DateTime.now;
+
+  /// Telemetry for a session that ended, and for a renewal. Seams, so tests
+  /// can count them without the telemetry queue.
+  @visibleForTesting
+  void Function(String reason, String trigger, int? ageDays) reportEnded =
+      TelemetryService.instance.recordSessionEnded;
+  @visibleForTesting
+  void Function(int ms) reportRenewed =
+      (ms) => TelemetryService.instance.recordMetric('session_renewed', ms);
+
+  /// What the shell does when a session ends; set by [start].
+  Future<void> Function(String email)? _onSessionEnded;
+
+  /// Renew the stored token if it is a week old. Never throws.
+  ///
+  /// A token the phone reads as expired still goes to the server rather than
+  /// ending the session here: a phone whose clock runs ahead would otherwise
+  /// sign out a session the server still accepts. Only the server's 401 ends
+  /// it.
+  Future<void> renewIfDue({required String trigger}) async {
+    try {
+      final prefs = await SharedPreferences.getInstance();
+      final email = prefs.getString('user_email') ?? '';
+      if (email.isEmpty) return;
+      final token = prefs.getString('session_token') ?? '';
+      // Signed in with no token, or with another account's: every request
+      // naming this account is refused, so there is no session to keep.
+      if (token.isEmpty) return _end(email, 'missing', trigger, null);
+      final claims = readSessionClaims(token);
+      if (claims != null) {
+        if (!_sameAccount(claims.sub, email)) {
+          return _end(email, 'mismatch', trigger, claims);
+        }
+        if (claims.expires.difference(now()) > renewWhenLeft) return;
+      }
+      final last = prefs.getInt(_attemptKey);
+      if (last != null) {
+        final since =
+            now().difference(DateTime.fromMillisecondsSinceEpoch(last));
+        if (!since.isNegative && since < renewAttemptEvery) return;
+      }
+      await prefs.setInt(_attemptKey, now().millisecondsSinceEpoch);
+      if (await _refresh(token, email) == 401) {
+        await _end(email, 'server', trigger, claims);
+      }
+    } catch (e) {
+      debugPrint('SessionGuard: renewal skipped: $e');
+    }
+  }
+
+  /// Asks the server to renew [token]; the status it answered, or null for
+  /// no answer. A fresh token is stored only over [token] itself: a sign-in
+  /// that landed while this was out has the token to keep.
+  Future<int?> _refresh(String token, String email) async {
+    final watch = Stopwatch()..start();
+    try {
+      final res = await client
+          .post(Uri.parse('${ApiConfig.baseUrl}/api/auth/refresh'),
+              headers: {'Authorization': 'Bearer $token'})
+          .timeout(http.kRequestTimeout);
+      if (res.statusCode == 200) {
+        final fresh = jsonDecode(res.body)['token'];
+        final prefs = await SharedPreferences.getInstance();
+        if (fresh is String &&
+            fresh.isNotEmpty &&
+            prefs.getString('session_token') == token &&
+            prefs.getString('user_email') == email) {
+          await prefs.setString('session_token', fresh);
+          // The passkey is a copy of the session token. Left behind, it
+          // would die on the old token's day 30.
+          final passkey = await PasskeyStore.instance.read();
+          if (passkey != null && _sameAccount(passkey.email, email)) {
+            await PasskeyStore.instance.save(
+                email: passkey.email, name: passkey.name, token: fresh);
+          }
+          reportRenewed(watch.elapsedMilliseconds);
+        }
+      }
+      return res.statusCode;
+    } catch (_) {
+      return null; // offline, timed out, or an unreadable answer
+    }
+  }
+
+  /// The session for [email] is over.
+  Future<void> _end(String email, String reason, String trigger,
+      SessionClaims? claims) async {
+    final minted = claims?.expires.subtract(const Duration(days: 30));
+    reportEnded(reason, trigger,
+        minted == null ? null : now().difference(minted).inDays);
+    try {
+      await _onSessionEnded?.call(email);
+    } catch (e) {
+      debugPrint('SessionGuard: release failed: $e');
+    }
+  }
+
+  static bool _sameAccount(String a, String b) =>
+      a.trim().toLowerCase() == b.trim().toLowerCase();
+
+  /// Back to launch state, with the real network and clock. A process-wide
+  /// singleton, so one test's state would otherwise reach the next.
+  @visibleForTesting
+  void resetForTest() {
+    client = http.pinnedClient;
+    now = DateTime.now;
+    reportEnded = TelemetryService.instance.recordSessionEnded;
+    reportRenewed =
+        (ms) => TelemetryService.instance.recordMetric('session_renewed', ms);
+    _onSessionEnded = null;
+  }
+}
 
 /// What a session token says about itself: whose it is, at which version,
 /// and when it ends.
