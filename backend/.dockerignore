@@ -11,3 +11,6 @@ test_itinerary_engine.py
 # The Dockerfile now copies *.py, so keep tests out of the image: they are
 # not runtime code and they pull in pytest, which is not installed there.
 test_*.py
+# ...but a pattern here is anchored to the context root, so the tests inside
+# itinerary/ and knowledge/ still shipped with their packages. ** reaches them.
+**/test_*.py
