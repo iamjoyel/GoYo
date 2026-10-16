@@ -116,28 +116,28 @@ class _AccountSettingsPageState extends State<AccountSettingsPage> {
                     Icons.person_rounded,
                     'Personal information',
                     'Name, address and phone number',
-                    const PersonalInfoPage(),
+                    (_) => PersonalInfoPage(),
                   ),
                   _item(
                     context,
                     Icons.lock_rounded,
                     'Login and security',
                     'Password and account protection',
-                    const LoginSecurityPage(),
+                    (_) => LoginSecurityPage(),
                   ),
                   _item(
                     context,
                     Icons.block_rounded,
                     'Blocked travellers',
                     'People you\'ve blocked in Connect',
-                    const BlockedTravellersPage(),
+                    (_) => BlockedTravellersPage(),
                   ),
                   _item(
                     context,
                     Icons.notifications_rounded,
                     'Notifications',
                     'In-app, device, email and offers',
-                    const NotificationSettingsPage(),
+                    (_) => NotificationSettingsPage(),
                   ),
                   // The only way to clear map tiles used to be the offline-maps
                   // screen, which is gone. Without a control here a cache that
@@ -215,7 +215,7 @@ class _AccountSettingsPageState extends State<AccountSettingsPage> {
   }
 
   Widget _item(BuildContext context, IconData icon, String title,
-      String subtitle, Widget targetPage) {
+      String subtitle, WidgetBuilder targetPage) {
     return SoftListRow(
       icon: icon,
       title: title,
@@ -224,7 +224,11 @@ class _AccountSettingsPageState extends State<AccountSettingsPage> {
         Navigator.push(
           context,
           MaterialPageRoute(
-            builder: (context) => targetPage,
+            // A builder, not a ready-made page: the route calls it again on a
+            // theme flip, and only a freshly built page picks up the new
+            // palette. A const page handed in here never rebuilt at all (see
+            // test/route_rebuild_test.dart).
+            builder: targetPage,
           ),
         );
       },

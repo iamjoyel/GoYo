@@ -18,8 +18,9 @@ import 'package:flutter_test/flutter_test.dart';
 /// above `ExplorePage()` in main.dart, left by the first time.
 ///
 /// So this reads the source and fails on a route builder that returns a const
-/// widget. It is a blunt rule, and deliberately so: the subtlety of the actual
-/// failure is the reason it keeps coming back.
+/// widget, or one that returns a page built somewhere else. It is a blunt
+/// rule, and deliberately so: the subtlety of the actual failure is the reason
+/// it keeps coming back.
 void main() {
   final lib = Directory('lib');
 
@@ -40,12 +41,15 @@ void main() {
   test('no page is pushed as const', () {
     final offenders = <String>[];
 
-    // Single-parameter `builder:` — what MaterialPageRoute, PageRouteBuilder
-    // and showModalBottomSheet take. `pageBuilder:`/`itemBuilder:` and the
-    // multi-parameter builders carry a capital B or extra parameters and are
-    // deliberately not matched.
+    // Any single-parameter arrow, not only one labelled `builder:` — what
+    // MaterialPageRoute, PageRouteBuilder and showModalBottomSheet take, and
+    // also a WidgetBuilder handed positionally to a helper that pushes it,
+    // `_item(..., (_) => const PersonalInfoPage())`, which a `builder:` anchor
+    // cannot see. Only the parameter count excludes anything: `pageBuilder:`,
+    // `itemBuilder:` and the other multi-parameter builders are not matched. A
+    // private page (`const _ChatScreen(...)`) counts as much as a public one.
     final constChild = RegExp(
-      r'builder:\s*\(\s*[A-Za-z_][A-Za-z0-9_]*\s*\)\s*=>\s*const\s+([A-Z][A-Za-z0-9_]*)',
+      r'\(\s*[A-Za-z_][A-Za-z0-9_]*\s*\)\s*=>\s*const\s+(_?[A-Z][A-Za-z0-9_]*)',
       dotAll: true,
     );
 
@@ -65,6 +69,40 @@ void main() {
             'built with. Drop the const. If this widget really cannot show a '
             'stale colour, add it to allowedConstChildren above with the '
             'reason.\n${offenders.join('\n')}');
+  });
+
+  test('no route builder returns a page built elsewhere', () {
+    // The rule above reads the builder's own body, so a const page built
+    // somewhere else and handed in slips straight past it. That is how four
+    // account settings screens froze: `_item(..., const PersonalInfoPage())`
+    // fed `builder: (context) => targetPage`. A builder that returns a
+    // variable re-uses whatever instance it was given, const or not, so the
+    // page has to be constructed inside the builder.
+    final offenders = <String>[];
+
+    // A single-parameter `builder:` whose body is a bare variable or field —
+    // `page`, `widget.page!`, `page ?? Fallback()` — rather than a
+    // constructor or a call.
+    final returnsVariable = RegExp(
+      r'builder:\s*\(\s*[A-Za-z_][A-Za-z0-9_]*\s*\)\s*=>\s*'
+      r'((?:[a-z_][A-Za-z0-9_]*\.)*[a-z_][A-Za-z0-9_]*)'
+      r'(?=\s*(?:[,);]|\?\?|!(?!=)))',
+    );
+
+    for (final file in dartFiles()) {
+      final source = file.readAsStringSync();
+      for (final m in returnsVariable.allMatches(source)) {
+        final line = '\n'.allMatches(source.substring(0, m.start)).length + 1;
+        offenders.add('${file.path}:$line  => ${m.group(1)}');
+      }
+    }
+
+    expect(offenders, isEmpty,
+        reason: 'These builders return a widget built outside them, so every '
+            'push and every rebuild re-uses one instance, and a const one '
+            'never restyles. Construct the page inside the builder; a helper '
+            'that pushes pages should take a WidgetBuilder, not a Widget.\n'
+            '${offenders.join('\n')}');
   });
 
   test('the app shell is hosted once, by MaterialApp', () {
