@@ -2035,15 +2035,6 @@ class DeletionCreateSchema(BaseModel):
     email: str
     reason: str
 
-class DeletionRequestSchema(BaseModel):
-    id: int
-    user: str
-    email: str
-    reason: str
-    date: str
-    status: str
-    class Config:
-        from_attributes = True
 
 class HighlightSchema(BaseModel):
     id: int
@@ -6671,9 +6662,6 @@ class TelemetryBatchSchema(BaseModel):
     events: List[TelemetryEventSchema] = []
 
 TELEMETRY_MAX_BATCH = 200
-# Kept for the admin analytics copy that quotes it. The sweep itself is
-# retention.py's now, at its (shorter) window -- one number, one owner.
-from retention import TELEMETRY_RETENTION_DAYS  # noqa: E402
 
 def redact_telemetry_text(value: str) -> str:
     """Strip addresses out of a telemetry field, server-side.
@@ -6763,16 +6751,6 @@ def ingest_telemetry(batch: TelemetryBatchSchema, request: Request,
         accepted += 1
     db.commit()
     return {"status": "ok", "accepted": accepted}
-
-def purge_old_telemetry(db: Session) -> int:
-    """Diagnostics are only useful while they describe the build people are
-    running, so they expire — 90 days, matching what the Privacy Policy says."""
-    cutoff = (datetime.now() - timedelta(days=TELEMETRY_RETENTION_DAYS)).isoformat()
-    n = (db.query(TelemetryEvent)
-         .filter(TelemetryEvent.created_at < cutoff)
-         .delete(synchronize_session=False))
-    db.commit()
-    return n
 
 @app.get("/api/app/categories", response_model=List[CategorySchema])
 def get_categories(response: Response, db: Session = Depends(get_db)):
@@ -10420,10 +10398,6 @@ class _ConnectWSManager:
         (Per-process: with multiple workers, sum across them for a global
         count, or move presence to Redis.)"""
         return [e for e, conns in self._sockets.items() if conns]
-
-    @property
-    def online_count(self) -> int:
-        return len(self.online_emails)
 
     async def send(self, email: str, payload: dict):
         for ws in list(self._sockets.get(email, [])):

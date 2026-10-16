@@ -5,7 +5,9 @@
 # builds are obfuscated, so a crash report is unreadable without the .symbols
 # file from the SAME build — and `--split-debug-info` defaulting into
 # flutter_app/build/ would put them somewhere `flutter clean` deletes. This
-# writes them to release-symbols/<version>+<code>/ instead, which is committed.
+# writes them to release-symbols/<version>+<code>/ instead. Builds +1..+13 are
+# committed; from +14 the directory is gitignored (too large for git), so each
+# new one has to be archived off-machine.
 #
 # Usage:  scripts/build-release.sh [--clean]
 set -euo pipefail
@@ -66,4 +68,5 @@ ls -la "$AAB"
 echo "Symbols written to: $SYMBOLS"
 ls -la "$SYMBOLS"
 echo
-echo "Commit release-symbols/${VERSION_NAME}+${VERSION_CODE}/ before uploading."
+echo "Archive release-symbols/${VERSION_NAME}+${VERSION_CODE}/ off-machine before uploading"
+echo "(it is gitignored, so committing it does nothing)."
