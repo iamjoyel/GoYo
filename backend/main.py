@@ -1,11 +1,11 @@
-from fastapi import FastAPI, Depends, HTTPException, File, UploadFile, Form, WebSocket, WebSocketDisconnect, Request, Response
-from fastapi.responses import RedirectResponse, JSONResponse
+from fastapi import FastAPI, Depends, HTTPException, File, UploadFile, Form, WebSocket, WebSocketDisconnect, Query, Request, Response
+from fastapi.responses import RedirectResponse, JSONResponse, StreamingResponse
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.middleware.gzip import GZipMiddleware
 from fastapi.staticfiles import StaticFiles
 from starlette.middleware.base import BaseHTTPMiddleware
 import re
-from pydantic import BaseModel, model_validator
+from pydantic import BaseModel, Field, model_validator
 import key_service
 import logging
 import knowledge_pipeline
@@ -19,7 +19,7 @@ from itinerary.plan import plan_trip
 from itinerary.requirements import RequirementsError, build_requirements
 from itinerary import osm_venues as itinerary_osm_venues
 from itinerary import weather as itinerary_weather
-from sqlalchemy import create_engine, Column, Integer, String, Boolean, Float, UniqueConstraint, ForeignKey, Table, Text, text, func, or_, exists, select
+from sqlalchemy import create_engine, Column, Integer, String, Boolean, Float, UniqueConstraint, ForeignKey, Table, Text, case, text, func, or_, exists, select
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.declarative import declarative_base
 from sqlalchemy.orm import sessionmaker, Session, relationship, selectinload
@@ -27,8 +27,10 @@ from typing import List, Optional
 import asyncio
 import base64
 import bcrypt
+import csv
 import hashlib
 import hmac
+import io
 import os
 import uuid
 import math
@@ -862,15 +864,46 @@ class AppFeedback(Base):
     user_email = Column(String, nullable=True, index=True)
     kind = Column(String, index=True)            # bug | idea | praise | other
     text = Column(String)
-    screen = Column(String, nullable=True)       # where the tester was
+    # platform/device_model/screen carry index=True only so a freshly created
+    # table matches a migrated one -- they are filtered and faceted on by the
+    # triage board, and _ADDITIVE_INDEXES gives them to every database that
+    # already existed.
+    screen = Column(String, nullable=True, index=True)   # where the tester was
     app_version = Column(String, index=True)
-    platform = Column(String)
+    platform = Column(String, index=True)
     os_version = Column(String)
-    device_model = Column(String)
+    device_model = Column(String, index=True)
     created_at = Column(String, index=True)
     status = Column(String, index=True, default="New")  # New | Planned | Fixed | Won't fix
     fixed_in = Column(String, nullable=True)     # the build that fixed it
     admin_note = Column(String, nullable=True)
+    # Triage fields, all added long after the table shipped -- which is why
+    # they also appear in _ADDITIVE_COLUMNS and _ADDITIVE_INDEXES below.
+    priority = Column(String, nullable=True, index=True)        # FEEDBACK_PRIORITIES
+    severity = Column(String, nullable=True, index=True)        # FEEDBACK_SEVERITIES
+    assignee_email = Column(String, nullable=True, index=True)  # an admin's address, never a tester's
+    resolution = Column(String, nullable=True)   # what was actually done about it
+    # Response/resolution stamps. Null on every row that predates triage and on
+    # anything nobody has touched yet: unmeasured, which is not zero.
+    first_response_at = Column(String, nullable=True)
+    resolved_at = Column(String, nullable=True)
+    updated_at = Column(String, nullable=True)
+
+class FeedbackEvent(Base):
+    """The per-item history behind a feedback record's status and assignment
+    changes: one row per field an admin actually changed.
+
+    The audit log answers "what did this admin do today"; this answers "how did
+    this one report get here", which is the question a tester's follow-up asks.
+    """
+    __tablename__ = "feedback_events"
+    id = Column(Integer, primary_key=True, index=True)
+    feedback_id = Column(Integer, index=True)
+    at = Column(String)
+    actor = Column(String)
+    field = Column(String)
+    from_value = Column(String, nullable=True)
+    to_value = Column(String, nullable=True)
 
 class Place(Base):
     __tablename__ = "places"
@@ -1198,6 +1231,116 @@ def _end_schema_lock(conn):
         conn.close()
 
 
+# Columns added to tables that ALREADY EXIST, on BOTH backends.
+#
+# create_all() creates missing tables; it never adds a column to a table
+# that is already there. That gap took production down: pref_interests and
+# pref_dietary were added to `users`, the in-place migrations below ran
+# only on SQLite, and every Postgres worker died on the first query with
+# "column users.pref_interests does not exist" -- a 502 for the whole API
+# from an entirely additive change.
+#
+# So additive columns are declared once, here, and applied to whichever
+# backend is running. Nullable and additive only: this must never move or
+# rewrite data, which is what a real migration tool would be for.
+_ADDITIVE_COLUMNS = [
+    # (table, column, sqlite type, postgres type)
+    ("users", "pref_interests", "VARCHAR", "VARCHAR"),
+    ("users", "token_version", "INTEGER", "INTEGER"),
+    ("users", "pref_dietary", "VARCHAR", "VARCHAR"),
+    ("places", "popularity_score", "FLOAT", "DOUBLE PRECISION"),
+    ("places", "hidden_gem_score", "FLOAT", "DOUBLE PRECISION"),
+    ("places", "tourist_level", "VARCHAR", "VARCHAR"),
+    ("places", "avg_visit_minutes", "INTEGER", "INTEGER"),
+    ("places", "subcategory", "VARCHAR", "VARCHAR"),
+    ("places", "price_level", "INTEGER", "INTEGER"),
+    ("app_feedback", "priority", "VARCHAR", "VARCHAR"),
+    ("app_feedback", "severity", "VARCHAR", "VARCHAR"),
+    ("app_feedback", "assignee_email", "VARCHAR", "VARCHAR"),
+    ("app_feedback", "resolution", "VARCHAR", "VARCHAR"),
+    ("app_feedback", "first_response_at", "VARCHAR", "VARCHAR"),
+    ("app_feedback", "resolved_at", "VARCHAR", "VARCHAR"),
+    ("app_feedback", "updated_at", "VARCHAR", "VARCHAR"),
+]
+
+# Indexes on tables that ALREADY EXIST, on BOTH backends.
+#
+# The same gap one level down: `index=True` on a model column is only acted
+# on when create_all() CREATES the table, so it buys nothing on a table
+# that already shipped -- and app_feedback predates every triage column
+# above. Without this the admin filters scan the whole table instead. One
+# CREATE INDEX IF NOT EXISTS covers both backends.
+_ADDITIVE_INDEXES = [
+    # (index name, table, column) -- named the way SQLAlchemy would, so a
+    # freshly created table and a migrated one end up with the same index.
+    ("ix_app_feedback_platform", "app_feedback", "platform"),
+    ("ix_app_feedback_device_model", "app_feedback", "device_model"),
+    ("ix_app_feedback_screen", "app_feedback", "screen"),
+    ("ix_app_feedback_priority", "app_feedback", "priority"),
+    ("ix_app_feedback_severity", "app_feedback", "severity"),
+    ("ix_app_feedback_assignee_email", "app_feedback", "assignee_email"),
+]
+
+
+def _run_additive_migrations(conn, is_sqlite):
+    """Apply the two lists above to `conn` -- the whole in-place migration.
+
+    A function rather than inline startup code so a test can run the real
+    thing against a database built to look old, instead of re-implementing
+    it and proving only that the lists are spelt right.
+
+    Columns before indexes, and not the other way round: an index on a column
+    this run is about to add would raise, be printed, be swallowed, and the API
+    would boot with three triage filters unindexed until the next restart.
+    """
+    for _table, _col, _sqlite_type, _pg_type in _ADDITIVE_COLUMNS:
+        try:
+            if is_sqlite:
+                _existing = [r[1] for r in conn.execute(
+                    text(f"PRAGMA table_info({_table})"))]
+                if _col not in _existing:
+                    conn.execute(text(
+                        f"ALTER TABLE {_table} ADD COLUMN {_col} {_sqlite_type}"))
+            else:
+                # Postgres has IF NOT EXISTS, so this is idempotent on its own.
+                conn.execute(text(
+                    f"ALTER TABLE {_table} ADD COLUMN IF NOT EXISTS {_col} {_pg_type}"))
+            # Commit each column on its own. A deploy that recreates the
+            # container while the old one is still up runs this block twice at
+            # once, and the two race for the same ALTER: on 2026-09-12 one side
+            # took a Postgres deadlock on the FIRST column, which aborted its
+            # transaction, and every column after it failed with "current
+            # transaction is aborted, commands ignored". The other process
+            # happened to win and add them all, so it was invisible -- but had
+            # the loser been the only writer, the API would have come up
+            # missing columns and 502d on the first query, which is exactly the
+            # failure this whole block exists to prevent. One column per
+            # transaction means a loss costs that column, not the rest of the
+            # list.
+            conn.commit()
+        except Exception as _exc:  # noqa: BLE001
+            # A column that cannot be added is worth shouting about, but not
+            # worth refusing to boot over -- the API failing to start is a
+            # worse outcome than one feature being unavailable.
+            print(f"[schema] could not add {_table}.{_col}: {_exc}")
+            try:
+                conn.rollback()   # clear the aborted transaction for the next
+            except Exception:      # noqa: BLE001
+                pass
+
+    for _name, _table, _col in _ADDITIVE_INDEXES:
+        try:
+            conn.execute(text(
+                f"CREATE INDEX IF NOT EXISTS {_name} ON {_table}({_col})"))
+            conn.commit()   # one per transaction, for the reason spelled out above
+        except Exception as _exc:  # noqa: BLE001
+            print(f"[schema] could not create {_name}: {_exc}")
+            try:
+                conn.rollback()
+            except Exception:  # noqa: BLE001
+                pass
+
+
 # Create tables
 _schema_lock = _begin_schema_lock(engine)
 Base.metadata.create_all(bind=engine)
@@ -1224,64 +1367,7 @@ with engine.connect() as _conn:
         "CREATE INDEX IF NOT EXISTS ix_place_visits_user ON place_visits (user_email)"))
     _conn.execute(text(
         "CREATE INDEX IF NOT EXISTS ix_saved_itineraries_user ON saved_itineraries (user_email)"))
-    # Columns added to tables that ALREADY EXIST, on BOTH backends.
-    #
-    # create_all() creates missing tables; it never adds a column to a table
-    # that is already there. That gap took production down: pref_interests and
-    # pref_dietary were added to `users`, the in-place migrations below ran
-    # only on SQLite, and every Postgres worker died on the first query with
-    # "column users.pref_interests does not exist" -- a 502 for the whole API
-    # from an entirely additive change.
-    #
-    # So additive columns are declared once, here, and applied to whichever
-    # backend is running. Nullable and additive only: this must never move or
-    # rewrite data, which is what a real migration tool would be for.
-    _ADDITIVE_COLUMNS = [
-        # (table, column, sqlite type, postgres type)
-        ("users", "pref_interests", "VARCHAR", "VARCHAR"),
-        ("users", "token_version", "INTEGER", "INTEGER"),
-        ("users", "pref_dietary", "VARCHAR", "VARCHAR"),
-        ("places", "popularity_score", "FLOAT", "DOUBLE PRECISION"),
-        ("places", "hidden_gem_score", "FLOAT", "DOUBLE PRECISION"),
-        ("places", "tourist_level", "VARCHAR", "VARCHAR"),
-        ("places", "avg_visit_minutes", "INTEGER", "INTEGER"),
-        ("places", "subcategory", "VARCHAR", "VARCHAR"),
-        ("places", "price_level", "INTEGER", "INTEGER"),
-    ]
-    for _table, _col, _sqlite_type, _pg_type in _ADDITIVE_COLUMNS:
-        try:
-            if _IS_SQLITE:
-                _existing = [r[1] for r in _conn.execute(
-                    text(f"PRAGMA table_info({_table})"))]
-                if _col not in _existing:
-                    _conn.execute(text(
-                        f"ALTER TABLE {_table} ADD COLUMN {_col} {_sqlite_type}"))
-            else:
-                # Postgres has IF NOT EXISTS, so this is idempotent on its own.
-                _conn.execute(text(
-                    f"ALTER TABLE {_table} ADD COLUMN IF NOT EXISTS {_col} {_pg_type}"))
-            # Commit each column on its own. A deploy that recreates the
-            # container while the old one is still up runs this block twice at
-            # once, and the two race for the same ALTER: on 2026-09-12 one side
-            # took a Postgres deadlock on the FIRST column, which aborted its
-            # transaction, and every column after it failed with "current
-            # transaction is aborted, commands ignored". The other process
-            # happened to win and add them all, so it was invisible -- but had
-            # the loser been the only writer, the API would have come up
-            # missing columns and 502d on the first query, which is exactly the
-            # failure this whole block exists to prevent. One column per
-            # transaction means a loss costs that column, not the rest of the
-            # list.
-            _conn.commit()
-        except Exception as _exc:  # noqa: BLE001
-            # A column that cannot be added is worth shouting about, but not
-            # worth refusing to boot over -- the API failing to start is a
-            # worse outcome than one feature being unavailable.
-            print(f"[schema] could not add {_table}.{_col}: {_exc}")
-            try:
-                _conn.rollback()   # clear the aborted transaction for the next
-            except Exception:      # noqa: BLE001
-                pass
+    _run_additive_migrations(_conn, _IS_SQLITE)
 
     # In-place column migrations for pre-existing SQLite databases only
     # (Postgres schemas come fully-formed from create_all / Alembic).
@@ -4328,6 +4414,11 @@ def admin_support_reply(data: SupportReplySchema,
 # ── Tester feedback ──────────────────────────────────────────────────────────
 FEEDBACK_KINDS = ("bug", "idea", "praise", "other")
 FEEDBACK_STATUSES = ("New", "Planned", "Fixed", "Won't fix")
+# Triage vocabularies. Priority is "when will we do it", severity is "how bad
+# is it when it happens" -- kept separate because a cosmetic bug on the sign-up
+# screen can still be urgent, and a critical one in a hidden corner may not be.
+FEEDBACK_PRIORITIES = ("Low", "Normal", "High", "Urgent")
+FEEDBACK_SEVERITIES = ("Cosmetic", "Minor", "Major", "Critical")
 FEEDBACK_MAX_LEN = 2000
 
 class FeedbackSendSchema(BaseModel):
@@ -4399,30 +4490,589 @@ def send_feedback(data: FeedbackSendSchema, request: Request,
 def _feedback_row(r: AppFeedback) -> dict:
     # `from_account` rather than the address: triage needs to know a reply is
     # possible, not who it is -- the dashboard has no reason to hold emails.
+    # `install_id` carries per-device history in its place, pseudonymously, and
+    # is passed through as-is: it is nullable and "" is not a device.
+    # `assignee_email` is an admin's own address, never a tester's.
     return {
         "id": r.id, "kind": r.kind, "text": r.text, "screen": r.screen,
         "app_version": r.app_version, "platform": r.platform,
         "os_version": r.os_version, "device_model": r.device_model,
         "from_account": bool(r.user_email), "created_at": r.created_at,
         "status": r.status, "fixed_in": r.fixed_in, "admin_note": r.admin_note,
+        "install_id": r.install_id, "priority": r.priority,
+        "severity": r.severity, "assignee_email": r.assignee_email,
+        "resolution": r.resolution,
+        # Null on every row nobody has actioned, and it stays null all the way
+        # to the UI: a response time of 0 would claim a measurement that was
+        # never taken.
+        "first_response_at": r.first_response_at, "resolved_at": r.resolved_at,
+        "updated_at": r.updated_at,
     }
 
+FEEDBACK_PAGE_SIZE_DEFAULT = 50
+# There is no "all": the 500-row cap this replaced was removed by adding
+# pagination, not by letting a caller ask for the whole table in one request.
+FEEDBACK_PAGE_SIZE_MAX = 100
+# Distinct values offered per filter select. device_model alone can reach the
+# hundreds, and an uncapped DISTINCT would make the filter bar the largest part
+# of the payload; `q` still reaches anything past the cap.
+FEEDBACK_FACET_MAX = 200
+FEEDBACK_INSTALL_HISTORY_MAX = 20
+
+def _feedback_rank(column, values):
+    """An ORDER BY expression ranking `values` in the order given.
+
+    Priority and severity are words whose alphabet disagrees with their
+    meaning -- "High" sorts above "Urgent", "Cosmetic" above "Critical". A
+    board asked for "most urgent first" means the meaning, so the sort runs on
+    a rank rather than on the string. Anything unset ranks below every real
+    value: not triaged yet is not the same as low.
+    """
+    return case({v: i for i, v in enumerate(values, start=1)},
+                value=column, else_=0)
+
+# The only sort keys the list endpoint honours, mapped to what to ORDER BY. An
+# allow-list, not a column lookup: `sort` arrives from the browser, and
+# anything built into SQL out of it is an injection. An unknown key falls back
+# to the default rather than 400-ing, so a stale dashboard still renders.
+#
+# The default is id, not created_at: insertion order is the one "newest first"
+# that a null or an out-of-order timestamp cannot contradict, it is what this
+# endpoint has always returned, and it is the primary key. created_at is one
+# click away for anyone who wants the stamp itself.
+FEEDBACK_SORT_DEFAULT = "id"
+_FEEDBACK_SORTS = {
+    "id": AppFeedback.id,
+    "created_at": AppFeedback.created_at,
+    "status": AppFeedback.status,
+    "kind": AppFeedback.kind,
+    "priority": _feedback_rank(AppFeedback.priority, FEEDBACK_PRIORITIES),
+    "severity": _feedback_rank(AppFeedback.severity, FEEDBACK_SEVERITIES),
+    "platform": AppFeedback.platform,
+    "app_version": AppFeedback.app_version,
+    "device_model": AppFeedback.device_model,
+    "screen": AppFeedback.screen,
+    "assignee": AppFeedback.assignee_email,
+    "updated_at": AppFeedback.updated_at,
+}
+
+# Equality filters: query parameter -> column. Every one of these columns is
+# indexed (see _ADDITIVE_INDEXES).
+_FEEDBACK_FILTERS = {
+    "status": AppFeedback.status,
+    "kind": AppFeedback.kind,
+    "priority": AppFeedback.priority,
+    "severity": AppFeedback.severity,
+    "platform": AppFeedback.platform,
+    "app_version": AppFeedback.app_version,
+    "device_model": AppFeedback.device_model,
+    "screen": AppFeedback.screen,
+    "assignee": AppFeedback.assignee_email,
+}
+
+_FEEDBACK_FACETS = {
+    "platform": AppFeedback.platform,
+    "app_version": AppFeedback.app_version,
+    "device_model": AppFeedback.device_model,
+    "screen": AppFeedback.screen,
+}
+
+def _feedback_filter_params(
+        q: str = "", status: str = "", kind: str = "", priority: str = "",
+        severity: str = "", platform: str = "", app_version: str = "",
+        device_model: str = "", screen: str = "", assignee: str = "",
+        date_from: str = Query("", alias="from"),
+        date_to: str = Query("", alias="to"),
+        sort: str = FEEDBACK_SORT_DEFAULT, order: str = "desc") -> dict:
+    """The filter query parameters, declared once for the list and the export.
+
+    One declaration rather than two: a filter added to the list and forgotten
+    on the export would hand someone a file that quietly does not match the
+    page they exported it from, and nothing would say so.
+    """
+    return {"q": q, "status": status, "kind": kind, "priority": priority,
+            "severity": severity, "platform": platform,
+            "app_version": app_version, "device_model": device_model,
+            "screen": screen, "assignee": assignee,
+            "from": date_from, "to": date_to, "sort": sort, "order": order}
+
+def _like_escape(term: str) -> str:
+    """Neutralise the LIKE wildcards in a user's search term.
+
+    The backslash goes first, or escaping the other two would then escape the
+    backslashes this function just added. Callers must pass escape="\\\\" to
+    ilike() for these to be read as literals.
+    """
+    return term.replace("\\", "\\\\").replace("%", "\\%").replace("_", "\\_")
+
+def _feedback_bound(value: Optional[str], name: str) -> str:
+    """A validated `from`/`to` bound, or "" when none was asked for.
+
+    created_at is an ISO string and these are compared as strings, so an
+    unreadable date does not error -- it quietly filters. Anything sorting
+    above "9" (a `2026/10/01` typo, or a UK-format `01-10-2026`) excluded
+    every row, and the operator saw an empty triage queue and concluded there
+    was no work. A 400 says which field was wrong instead.
+    """
+    text_value = (value or "").strip()
+    if not text_value:
+        return ""
+    try:
+        datetime.fromisoformat(text_value)
+    except ValueError:
+        raise HTTPException(
+            status_code=400,
+            detail=f"'{name}' must be a date (YYYY-MM-DD) or an ISO timestamp")
+    return text_value
+
+def _feedback_filtered(db: Session, asked: dict):
+    """The query behind both the list and the CSV export: every filter
+    applied, nothing ordered, paged or counted yet.
+
+    Raises 400 on a date it cannot read, rather than filtering with it.
+    """
+    query = db.query(AppFeedback)
+    for name, column in _FEEDBACK_FILTERS.items():
+        value = (asked.get(name) or "").strip()
+        if value:   # "" is the select's "any", not a search for ""
+            query = query.filter(column == value)
+
+    term = (asked.get("q") or "").strip()
+    if term:
+        # % and _ are LIKE wildcards, so an unescaped term silently searches
+        # for something else: "100%" matched every row, and a snake_case
+        # screen name matched any character where the underscore was. The
+        # value was always parameterised -- this is a wrong-results bug, not
+        # an injection -- but a filter that lies is worse than one that fails.
+        like = f"%{_like_escape(term)}%"
+        # Screen as well as body: "everything reported on the planner" is a
+        # question people ask of this table, and a tester rarely names the
+        # screen in the sentence.
+        query = query.filter(or_(AppFeedback.text.ilike(like, escape="\\"),
+                                 AppFeedback.screen.ilike(like, escape="\\")))
+
+    start = _feedback_bound(asked.get("from"), "from")
+    end = _feedback_bound(asked.get("to"), "to")
+    if start:
+        query = query.filter(AppFeedback.created_at >= start)
+    if end:
+        # created_at is a full ISO timestamp, so a bare date as the upper bound
+        # has to cover the whole day -- otherwise "to 1 May" drops 1 May.
+        upper = end if len(end) > 10 else f"{end}T23:59:59.999999"
+        query = query.filter(AppFeedback.created_at <= upper)
+    return query
+
+def _feedback_order_by(sort: str, order: str) -> list:
+    """The ORDER BY for a `sort`/`order` pair, from the allow-list above."""
+    descending = (order or "").strip().lower() != "asc"
+    key = sort if sort in _FEEDBACK_SORTS else FEEDBACK_SORT_DEFAULT
+    sort_by = _FEEDBACK_SORTS[key]
+    order_by = [sort_by.desc() if descending else sort_by.asc()]
+    if key != "id":
+        # id breaks ties in the same direction as the sort, so rows sharing a
+        # priority or a timestamp keep a stable order and none of them can
+        # slip between two pages or land on both.
+        order_by.append(AppFeedback.id.desc() if descending
+                        else AppFeedback.id.asc())
+    return order_by
+
 @app.get("/api/admin/feedback")
-def admin_list_feedback(db: Session = Depends(get_db)):
-    rows = db.query(AppFeedback).order_by(AppFeedback.id.desc()).limit(500).all()
+def admin_list_feedback(
+        page: int = 1, page_size: int = FEEDBACK_PAGE_SIZE_DEFAULT,
+        filters: dict = Depends(_feedback_filter_params),
+        db: Session = Depends(get_db)):
+    """One page of feedback matching a filter set, with the counts and the
+    filter vocabulary the panel needs to draw itself.
+
+    The database filters, sorts, counts and pages. The browser used to hold up
+    to 500 rows and filter them itself, which meant the list quietly stopped at
+    row 500 while the status counts -- taken over the whole table -- kept
+    counting past it, so the chips and the list disagreed and neither was
+    wrong. Paging here is what makes those two numbers describe the same thing:
+    `total` is the size of the match, `counts` is the table.
+    """
+    query = _feedback_filtered(db, filters)
+    total = query.count()
+    query = query.order_by(*_feedback_order_by(filters["sort"],
+                                               filters["order"]))
+
+    page_size = max(1, min(page_size, FEEDBACK_PAGE_SIZE_MAX))
+    page = max(1, page)
+    rows = query.limit(page_size).offset((page - 1) * page_size).all()
+
     # Counted over the whole table, not the page, and every status present
     # even at zero, so a missing key never has to be read as "none".
     counts = {s: 0 for s in FEEDBACK_STATUSES}
-    for status, n in (db.query(AppFeedback.status, func.count(AppFeedback.id))
-                      .group_by(AppFeedback.status).all()):
-        if status in counts:
-            counts[status] = n
-    return {"items": [_feedback_row(r) for r in rows], "counts": counts}
+    for status_value, n in (db.query(AppFeedback.status,
+                                     func.count(AppFeedback.id))
+                            .group_by(AppFeedback.status).all()):
+        if status_value in counts:
+            counts[status_value] = n
+
+    # Whole-table as well, and for a reason the counts share: these populate
+    # the filter selects, and a select that drops its own other options as soon
+    # as one is chosen leaves no way back to "any".
+    facets = {name: [v for (v,) in db.query(column).filter(
+                         column.isnot(None), column != "")
+                     .distinct().order_by(column.asc())
+                     .limit(FEEDBACK_FACET_MAX).all()]
+              for name, column in _FEEDBACK_FACETS.items()}
+
+    return {"items": [_feedback_row(r) for r in rows], "total": total,
+            "page": page, "page_size": page_size, "counts": counts,
+            "facets": facets}
+
+# ── Triage workflow ─────────────────────────────────────────────────────────
+# Reaching one of these is what "resolved" means here, and leaving one is what
+# reopening means. resolved_at follows both ways: a row that kept its
+# resolution time after being reopened reads as closed to everything that
+# counts resolutions, including the SLA numbers stage 2 will compute.
+FEEDBACK_RESOLVED_STATUSES = ("Fixed", "Won't fix")
 
 class FeedbackUpdateSchema(BaseModel):
     status: Optional[str] = None
     fixed_in: Optional[str] = None
     admin_note: Optional[str] = None
+    priority: Optional[str] = None
+    severity: Optional[str] = None
+    assignee_email: Optional[str] = None
+    resolution: Optional[str] = None
+
+def _active_admin_addresses(db: Session) -> dict:
+    """lowercased address -> the address as the account stores it, for every
+    Active Admin. The stored spelling is what gets written to a row, so an
+    assignee always matches an entry in the picker the list below builds."""
+    return {(email or "").lower(): email
+            for (email,) in db.query(User.email).filter(
+                User.role == "Admin", User.status == "Active",
+                User.email.isnot(None)).all()}
+
+def _feedback_patch_values(data: FeedbackUpdateSchema, db: Session) -> dict:
+    """The {column: new value} a patch asks for, validated and cleaned.
+
+    Validation happens here, before anything is written, so the bulk endpoint
+    cannot half-apply a bad patch across 200 rows and then 400.
+
+    A field left out means "leave it alone": the dashboard sends what it
+    edited, and setting a status must never wipe a note. A field sent as ""
+    clears it, which is the convention this PATCH has always used (see
+    test_feedback.py). `assignee_email` is the one field where an explicit
+    null clears as well, because the picker's "nobody" has no sensible string
+    -- which is why its presence is read from the request body rather than
+    from "is not None" like the rest.
+    """
+    values: dict = {}
+    if data.status is not None:
+        if data.status not in FEEDBACK_STATUSES:
+            raise HTTPException(status_code=400, detail="Unknown status")
+        values["status"] = data.status
+    for field, vocabulary in (("priority", FEEDBACK_PRIORITIES),
+                              ("severity", FEEDBACK_SEVERITIES)):
+        asked = getattr(data, field)
+        if asked is None:
+            continue
+        asked = asked.strip()
+        if asked and asked not in vocabulary:
+            raise HTTPException(status_code=400, detail=f"Unknown {field}")
+        values[field] = asked or None
+    if data.fixed_in is not None:
+        values["fixed_in"] = sanitize_text(data.fixed_in).strip()[:20] or None
+    if data.admin_note is not None:
+        values["admin_note"] = (sanitize_text(data.admin_note).strip()[:500]
+                                or None)
+    if data.resolution is not None:
+        values["resolution"] = (sanitize_text(data.resolution).strip()[:500]
+                                or None)
+    if "assignee_email" in data.model_fields_set:
+        asked = sanitize_text(data.assignee_email or "").strip()
+        assignee = None
+        if asked:
+            assignee = _active_admin_addresses(db).get(asked.lower())
+            if assignee is None:
+                # 400 rather than 404: the picker is built from the Active
+                # Admin list, so anything else is a stale page or a hand-made
+                # request -- and an assignment to someone who cannot sign in
+                # is a report nobody owns.
+                raise HTTPException(status_code=400,
+                                    detail="Assignee must be an active admin")
+        values["assignee_email"] = assignee
+    return values
+
+def _apply_feedback_patch(r: AppFeedback, values: dict, actor: str,
+                          now: str) -> list:
+    """Write `values` onto `r` and return one unsaved FeedbackEvent per field
+    that actually moved, maintaining the SLA stamps. Does not commit.
+
+    Shared by the single PATCH and the bulk endpoint, so the two cannot drift
+    on what counts as a change or on when a stamp is written.
+    """
+    events = []
+    for field, new in values.items():
+        old = getattr(r, field)
+        if old == new:
+            # A form that posts all of its fields resaves most of them
+            # unchanged; an event for each would bury the real changes in
+            # "status: New -> New".
+            continue
+        setattr(r, field, new)
+        events.append(FeedbackEvent(feedback_id=r.id, at=now, actor=actor,
+                                    field=field, from_value=old, to_value=new))
+    if not events:
+        return events
+
+    r.updated_at = now
+    if r.first_response_at is None:
+        # How long a tester waited for anyone to react, so it is written once
+        # and never again: rewriting it on every later edit would quietly turn
+        # it into "time since the last edit", a number nobody asked for that
+        # always looks good.
+        r.first_response_at = now
+    if any(e.field == "status" for e in events):
+        r.resolved_at = (now if r.status in FEEDBACK_RESOLVED_STATUSES
+                         else None)
+    return events
+
+# ROUTE ORDER: the three literal /api/admin/feedback/<word> routes below are
+# declared ABOVE /api/admin/feedback/{feedback_id:int}, which is where FastAPI
+# would otherwise try to match them.
+FEEDBACK_BULK_MAX = 200
+
+class FeedbackBulkSchema(BaseModel):
+    # The cap is max_length on the list rather than a hand-written check, so
+    # 201 ids is refused by the schema (422) before a session is opened, and
+    # the limit is visible in the OpenAPI the dashboard is typed from.
+    ids: List[int] = Field(default_factory=list, max_length=FEEDBACK_BULK_MAX)
+    patch: FeedbackUpdateSchema = Field(default_factory=FeedbackUpdateSchema)
+
+@app.post("/api/admin/feedback/bulk")
+def admin_bulk_update_feedback(data: FeedbackBulkSchema,
+                               actor: str = Depends(admin_actor),
+                               db: Session = Depends(get_db)):
+    """One patch across many ids -- the bulk bar's status, priority or
+    assignee change as a single request rather than one per row.
+
+    An id that no longer exists is skipped rather than refused: the selection
+    was made in a browser against a list that may be seconds old, and one row
+    purged in between must not throw away the other 199 changes. `updated`
+    counts the rows that actually moved, which is what the page reports and
+    can legitimately be fewer than the ids asked for.
+    """
+    values = _feedback_patch_values(data.patch, db)
+    ids = list(dict.fromkeys(data.ids))
+    rows = (db.query(AppFeedback).filter(AppFeedback.id.in_(ids)).all()
+            if ids and values else [])
+
+    now = datetime.now().isoformat()
+    updated = 0
+    for r in rows:
+        events = _apply_feedback_patch(r, values, actor, now)
+        if not events:
+            continue
+        updated += 1
+        for event in events:
+            db.add(event)
+    db.commit()
+    # Once, with the count: one audit row per feedback row would bury every
+    # other action of the day under a single click.
+    _audit(actor, "feedback_bulk_update", target=str(updated),
+           detail=f"{', '.join(sorted(values))} across {len(ids)} ids")
+    return {"updated": updated}
+
+@app.get("/api/admin/feedback/assignees")
+def admin_feedback_assignees(db: Session = Depends(get_db)):
+    """The accounts a report can be assigned to: Active Admins.
+
+    The one endpoint in this surface that returns an email address, and it is
+    an admin's own rather than a tester's -- assignment has to name someone
+    the dashboard can show and the next admin can recognise. Suspended admins
+    are left out: assigning work to an account that can no longer sign in is
+    the same as assigning it to nobody, except that it looks owned.
+    """
+    rows = (db.query(User.email, User.user_name)
+            .filter(User.role == "Admin", User.status == "Active")
+            .order_by(User.user_name.asc(), User.email.asc()).all())
+    return [{"email": email, "user_name": user_name}
+            for email, user_name in rows]
+
+# The export is the one unbounded read in this surface. The cap stops a single
+# click asking for a table-sized response, and the chunking means neither the
+# rows nor their text ever all sit in memory at once.
+FEEDBACK_EXPORT_MAX = 50000
+FEEDBACK_EXPORT_CHUNK = 500
+# Triage-relevant columns only, and no tester address: `from_account` answers
+# "can this be replied to" without the file carrying anyone's email out of the
+# backend, which is the line _feedback_row draws. `assignee_email` is an
+# admin's own.
+_FEEDBACK_EXPORT_COLUMNS = (
+    "id", "created_at", "kind", "status", "priority", "severity",
+    "assignee_email", "screen", "platform", "app_version", "os_version",
+    "device_model", "install_id", "from_account", "fixed_in", "resolution",
+    "admin_note", "first_response_at", "resolved_at", "updated_at", "text")
+
+def _feedback_export_row(r: AppFeedback) -> list:
+    return [r.id, r.created_at, r.kind, r.status, r.priority, r.severity,
+            r.assignee_email, r.screen, r.platform, r.app_version,
+            r.os_version, r.device_model, r.install_id,
+            "yes" if r.user_email else "no", r.fixed_in, r.resolution,
+            r.admin_note, r.first_response_at, r.resolved_at, r.updated_at,
+            r.text]
+
+@app.get("/api/admin/feedback/export.csv")
+def admin_export_feedback(actor: str = Depends(admin_actor),
+                          filters: dict = Depends(_feedback_filter_params)):
+    """The filtered list as a CSV file.
+
+    The same filters as the list endpoint, from the same dependency, so what
+    downloads is what the page was showing rather than a second, slightly
+    different query.
+
+    Audited, unlike the other reads here. This is the one request that can
+    carry the whole table -- up to FEEDBACK_EXPORT_MAX rows of tester
+    free-text, admin notes, device models and install ids -- out of the
+    backend in one go, and the Security panel is built on the audit trail. A
+    bulk extraction that leaves no record is the gap that trail exists to
+    close. Written before the stream starts: what is worth recording is that
+    an admin asked for the export, and a row that stopped halfway was still
+    asked for.
+
+    A session of its own rather than Depends(get_db): FastAPI closes a yield
+    dependency before the response body is streamed, so a shared session would
+    already be shut by the time the generator ran.
+
+    Still an ordinary authenticated GET, which is why the dashboard fetches it
+    with its Authorization header instead of opening it as a link.
+    """
+    # The filters go in the detail, so the record says what was taken, not
+    # merely that something was. An unfiltered export is the whole table.
+    applied = ", ".join(f"{k}={v}" for k, v in sorted(filters.items())
+                        if v and k not in ("sort", "order")) or "no filter"
+    _audit(actor, "feedback_export", target=applied, severity="warning")
+
+    def rows():
+        db = SessionLocal()
+        try:
+            query = (_feedback_filtered(db, filters)
+                     .order_by(*_feedback_order_by(filters["sort"],
+                                                   filters["order"]))
+                     .limit(FEEDBACK_EXPORT_MAX))
+            buffer = io.StringIO()
+            writer = csv.writer(buffer)
+            writer.writerow(_FEEDBACK_EXPORT_COLUMNS)
+            for n, r in enumerate(query.yield_per(FEEDBACK_EXPORT_CHUNK), 1):
+                writer.writerow(_feedback_export_row(r))
+                if n % FEEDBACK_EXPORT_CHUNK == 0:
+                    yield buffer.getvalue()
+                    buffer.seek(0)
+                    buffer.truncate(0)
+            if buffer.tell():          # the last partial chunk, or the header
+                yield buffer.getvalue()
+        finally:
+            db.close()
+
+    stamp = datetime.now().strftime("%Y%m%d")
+    return StreamingResponse(
+        rows(), media_type="text/csv",
+        headers={"Content-Disposition":
+                 f'attachment; filename="goyo-feedback-{stamp}.csv"'})
+
+# How many reports on one screen, recently, stop being one person's bad
+# afternoon and start being a pattern. Two thresholds, so a screen everyone is
+# complaining about can lift a bug twice.
+FEEDBACK_SCREEN_WINDOW_DAYS = 30
+FEEDBACK_SCREEN_CLUSTERS = (5, 15)
+# A bug's severity is the floor its suggested priority starts from.
+_FEEDBACK_SEVERITY_FLOOR = {"Critical": "Urgent", "Major": "High",
+                            "Minor": "Normal", "Cosmetic": "Low"}
+
+def suggest_priority(kind: str, severity: Optional[str],
+                     same_screen_count: int = 0) -> str:
+    """An advisory priority from the three things already known about a report.
+    Always one of FEEDBACK_PRIORITIES.
+
+    Deterministic and offline by decision: advice that needed an API call
+    would cost money per page view, could not be tested in CI, and could give
+    two admins different answers about the same row.
+
+    It is never written to the row. A stored priority is somebody's decision
+    and always wins; this is only what to show next to it, so an untriaged
+    queue has an order before anyone has read it.
+    """
+    if kind == "bug":
+        base = _FEEDBACK_SEVERITY_FLOOR.get(severity or "", "Normal")
+        ceiling = "Urgent"
+    else:
+        # An idea or a note is work to schedule rather than something broken,
+        # and praise is nothing to fix at all -- neither can out-rank a real
+        # bug on a queue sorted by this.
+        base, ceiling = ("Low" if kind == "praise" else "Normal"), "Normal"
+    steps = sum(1 for threshold in FEEDBACK_SCREEN_CLUSTERS
+                if same_screen_count >= threshold)
+    return FEEDBACK_PRIORITIES[min(FEEDBACK_PRIORITIES.index(base) + steps,
+                                   FEEDBACK_PRIORITIES.index(ceiling))]
+
+def _recent_screen_count(db: Session, screen: Optional[str]) -> int:
+    """How many reports the same screen has collected lately, this one
+    included.
+
+    Zero when the screen is unknown: a blank is not a screen, and counting
+    blanks together would make every screenless report look like a cluster.
+    """
+    name = (screen or "").strip()
+    if not name:
+        return 0
+    since = (datetime.now()
+             - timedelta(days=FEEDBACK_SCREEN_WINDOW_DAYS)).isoformat()
+    return (db.query(func.count(AppFeedback.id))
+            .filter(AppFeedback.screen == name,
+                    AppFeedback.created_at >= since).scalar() or 0)
+
+# ROUTE ORDER: FastAPI matches in declaration order, so any literal
+# /api/admin/feedback/<word> route -- /bulk, /assignees, /export.csv -- must be
+# declared ABOVE this one. The `:int` converter means a mistake there fails
+# loudly rather than silently: the path only matches digits, so a literal
+# segment falls through to its own route instead of arriving here as an
+# unparseable id.
+@app.get("/api/admin/feedback/{feedback_id:int}")
+def admin_feedback_detail(feedback_id: int,
+                          db: Session = Depends(get_db)):
+    """One report with everything triage needs about it in one request: what it
+    says, what has been done to it, and what else the same device has sent."""
+    r = db.query(AppFeedback).filter(AppFeedback.id == feedback_id).first()
+    if r is None:
+        raise HTTPException(status_code=404, detail="Feedback not found")
+
+    events = (db.query(FeedbackEvent)
+              .filter(FeedbackEvent.feedback_id == feedback_id)
+              .order_by(FeedbackEvent.at.asc(), FeedbackEvent.id.asc()).all())
+
+    # Other feedback from the same install, newest first and capped.
+    #
+    # Only when there IS an install: the column is nullable and the app's
+    # submit schema defaults it to "", so a blank value is "we don't know which
+    # device", not a device. Matching on blank would hand an admin every other
+    # anonymous report as "this device's history" -- strangers grouped together
+    # on the one page whose whole identity model is pseudonymous-per-device.
+    install_history = []
+    if (r.install_id or "").strip():
+        install_history = (db.query(AppFeedback)
+                           .filter(AppFeedback.install_id == r.install_id,
+                                   AppFeedback.id != feedback_id)
+                           .order_by(AppFeedback.created_at.desc(),
+                                     AppFeedback.id.desc())
+                           .limit(FEEDBACK_INSTALL_HISTORY_MAX).all())
+
+    return {
+        "item": _feedback_row(r),
+        "events": [{"id": e.id, "at": e.at, "actor": e.actor, "field": e.field,
+                    "from_value": e.from_value, "to_value": e.to_value}
+                   for e in events],
+        "install_history": [_feedback_row(h) for h in install_history],
+        # Advisory, and computed rather than read back: a stored priority is a
+        # decision and always wins, so this is what to put beside it. Reading
+        # a report never writes it -- see suggest_priority.
+        "suggested_priority": suggest_priority(
+            r.kind, r.severity, _recent_screen_count(db, r.screen)),
+    }
 
 @app.patch("/api/admin/feedback/{feedback_id}")
 def admin_update_feedback(feedback_id: int, data: FeedbackUpdateSchema,
@@ -4431,15 +5081,9 @@ def admin_update_feedback(feedback_id: int, data: FeedbackUpdateSchema,
     r = db.query(AppFeedback).filter(AppFeedback.id == feedback_id).first()
     if r is None:
         raise HTTPException(status_code=404, detail="Feedback not found")
-    if data.status is not None and data.status not in FEEDBACK_STATUSES:
-        raise HTTPException(status_code=400, detail="Unknown status")
-    # Only the fields sent are touched, so setting a status never wipes a note.
-    if data.status is not None:
-        r.status = data.status
-    if data.fixed_in is not None:
-        r.fixed_in = sanitize_text(data.fixed_in).strip()[:20] or None
-    if data.admin_note is not None:
-        r.admin_note = sanitize_text(data.admin_note).strip()[:500] or None
+    for event in _apply_feedback_patch(r, _feedback_patch_values(data, db),
+                                       actor, datetime.now().isoformat()):
+        db.add(event)
     db.commit()
     db.refresh(r)
     _audit(actor, "feedback_update", target=str(feedback_id), detail=r.status)
