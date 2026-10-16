@@ -59,6 +59,10 @@ export interface SupportThreads {
 
 export type FeedbackKind = 'bug' | 'idea' | 'praise' | 'other';
 export type FeedbackStatus = 'New' | 'Planned' | 'Fixed' | "Won't fix";
+export type FeedbackPriority = 'Low' | 'Normal' | 'High' | 'Urgent';
+export type FeedbackSeverity = 'Cosmetic' | 'Minor' | 'Major' | 'Critical';
+export const FEEDBACK_PRIORITIES: FeedbackPriority[] = ['Low', 'Normal', 'High', 'Urgent'];
+export const FEEDBACK_SEVERITIES: FeedbackSeverity[] = ['Cosmetic', 'Minor', 'Major', 'Critical'];
 
 export interface FeedbackItem {
   id: number;
@@ -77,11 +81,91 @@ export interface FeedbackItem {
   /** The app version the fix shipped in, if any. */
   fixed_in: string | null;
   admin_note: string | null;
+  // Triage fields, all null until an admin sets one. Typed as plain strings
+  // rather than the unions above so an unrecognised value from an older or
+  // newer backend still parses; the unions are for the pickers.
+  priority: string | null;
+  severity: string | null;
+  assignee_email: string | null;
+  /** What was actually done about it, in the admin's words. */
+  resolution: string | null;
+  // SLA timestamps (ISO). Null means *not measured* -- every row that predates
+  // these columns has none -- so it must render as "—" and never as 0.
+  first_response_at: string | null;
+  resolved_at: string | null;
+  updated_at: string | null;
+  // Pseudonymous device id, and the only identifier for grouping or history:
+  // no feedback response carries the tester's email. Nullable, and the app's
+  // submit schema defaults it to "", so neither means a device -- "unknown
+  // device" has no history and must not be grouped with the next one.
+  install_id: string | null;
+}
+
+/** Every filter the list endpoint understands; all of them optional. */
+export interface FeedbackQuery {
+  page?: number;
+  page_size?: number;
+  q?: string;
+  status?: string;
+  kind?: string;
+  priority?: string;
+  severity?: string;
+  platform?: string;
+  app_version?: string;
+  device_model?: string;
+  screen?: string;
+  assignee?: string;
+  from?: string;
+  to?: string;
+  sort?: string;
+  order?: 'asc' | 'desc';
+}
+
+/** The values actually present in the data, for the filter selects. */
+export interface FeedbackFacets {
+  platform: string[];
+  app_version: string[];
+  device_model: string[];
+  screen: string[];
 }
 
 export interface FeedbackResponse {
   items: FeedbackItem[];
   counts: Record<string, number>;
+  /** Rows matching the filters, not rows in `items` -- `items` is one page. */
+  total: number;
+  page: number;
+  page_size: number;
+  facets: FeedbackFacets;
+}
+
+/** The list response under the name the dashboard tasks refer to it by. */
+export type FeedbackListResponse = FeedbackResponse;
+
+/** One recorded field change, newest last. */
+export interface FeedbackEvent {
+  id: number;
+  at: string;
+  actor: string;
+  field: string;
+  from_value: string | null;
+  to_value: string | null;
+}
+
+export interface FeedbackDetail {
+  item: FeedbackItem;
+  events: FeedbackEvent[];
+  /** Everything else sent from the same install, so repeat reports show up. */
+  install_history: FeedbackItem[];
+  // Computed from kind, severity and how many reports share the install or
+  // screen. Only a suggestion: item.priority wins whenever it is set.
+  suggested_priority: string;
+}
+
+/** An Active Admin who can be assigned an item. */
+export interface FeedbackAssignee {
+  email: string;
+  user_name: string;
 }
 
 export interface AdminUser {
@@ -284,6 +368,22 @@ export interface Analytics {
   };
 }
 
+// Shared by the list call and the CSV link, so an export always carries
+// exactly the filters on screen. Unset and blank values are left out rather
+// than sent empty, which the backend would have to tell apart from a filter.
+const feedbackQueryString = (query: FeedbackQuery) => {
+  const params = new URLSearchParams();
+  for (const [key, value] of Object.entries(query)) {
+    if (value === undefined || value === null) continue;
+    const text = String(value).trim();
+    if (text) params.set(key, text);
+  }
+  // Includes the "?" so an empty query yields a bare path. A trailing "?" is
+  // a different string to caches, logs and ETag comparisons, for no filter.
+  const serialised = params.toString();
+  return serialised ? `?${serialised}` : '';
+};
+
 export const api = {
   // Auth
   login: (email: string, password: string) =>
@@ -383,11 +483,47 @@ export const api = {
   supportReply: (email: string, text: string) =>
     axios.post<{ status: string }>(`${ADMIN}/support/reply`, { email, text }).then(res => res.data),
 
-  // Closed-test feedback sent from the app's feedback form
-  feedback: () =>
-    axios.get<FeedbackResponse>(`${ADMIN}/feedback`).then(res => res.data),
-  updateFeedback: (id: number, patch: Partial<Pick<FeedbackItem, 'status' | 'fixed_in' | 'admin_note'>>) =>
+  // Closed-test feedback sent from the app's feedback form. Filtering, sorting
+  // and paging are the server's job -- the panel holds one page. The query is
+  // optional so the page can keep calling feedback() until it is rebuilt.
+  feedback: (query: FeedbackQuery = {}) =>
+    axios.get<FeedbackResponse>(`${ADMIN}/feedback${feedbackQueryString(query)}`).then(res => res.data),
+  feedbackDetail: (id: number) =>
+    axios.get<FeedbackDetail>(`${ADMIN}/feedback/${id}`).then(res => res.data),
+  updateFeedback: (
+    id: number,
+    patch: Partial<Pick<FeedbackItem,
+      'status' | 'fixed_in' | 'admin_note' | 'priority' | 'severity' | 'assignee_email' | 'resolution'>>,
+  ) =>
     axios.patch<{ item: FeedbackItem }>(`${ADMIN}/feedback/${id}`, patch).then(res => res.data.item),
+  // One patch across many ids; the server caps how many. Returns how many rows
+  // it actually changed, which can be fewer than ids.length.
+  bulkFeedback: (
+    ids: number[],
+    patch: Partial<Pick<FeedbackItem, 'status' | 'priority' | 'assignee_email'>>,
+  ) =>
+    axios.post<{ updated: number }>(`${ADMIN}/feedback/bulk`, { ids, patch }).then(res => res.data),
+  feedbackAssignees: () =>
+    axios.get<FeedbackAssignee[]>(`${ADMIN}/feedback/assignees`).then(res => res.data),
+  // Builds the URL; it is NOT usable as a plain <a href>. An href carries no
+  // Authorization header, and AccessGuard rejects /api/admin/* without one, so
+  // a link would simply 401. The caller fetches this URL through axios (which
+  // the request interceptor does attach the token to) and saves the blob. A
+  // token in the query string was the alternative and was rejected: it would
+  // put a 30-day admin credential into browser history, access logs and
+  // Referer headers.
+  feedbackExportUrl: (query: FeedbackQuery = {}) =>
+    `${ADMIN}/feedback/export.csv${feedbackQueryString(query)}`,
+  /**
+   * The export as a Blob, with the Bearer token attached by the interceptor.
+   * Paging is dropped deliberately: an export is the whole match, not the page
+   * you happen to be looking at.
+   */
+  feedbackExportBlob: (query: FeedbackQuery = {}) =>
+    axios
+      .get(api.feedbackExportUrl({ ...query, page: undefined, page_size: undefined }),
+           { responseType: 'blob' })
+      .then(res => res.data as Blob),
 
   // Notices pushed into the app's notification centre. Unlike a match or a
   // message these are pinned: they survive being viewed and only leave when
@@ -408,6 +544,24 @@ export const api = {
 /** True when the request never reached the server (down, offline, CORS, DNS). */
 export const isOffline = (err: unknown) =>
   axios.isAxiosError(err) && !err.response;
+
+/**
+ * `errorMessage` for a request made with `responseType: 'blob'`.
+ *
+ * A blob request gets a Blob back on failure too, so the server's `{detail}`
+ * envelope is inside it and `errorMessage` alone would only ever say
+ * "Request failed with status code 400".
+ */
+export const blobErrorMessage = async (err: unknown, fallback: string) => {
+  const body = axios.isAxiosError(err) ? err.response?.data : null;
+  if (body instanceof Blob) {
+    try {
+      const detail = JSON.parse(await body.text())?.detail;
+      if (typeof detail === 'string') return detail;
+    } catch { /* not the JSON error envelope — fall back to the usual read */ }
+  }
+  return errorMessage(err, fallback);
+};
 
 /** Extract a readable message from an unknown (usually axios) error. */
 export const errorMessage = (err: unknown, fallback = 'Something went wrong') => {
