@@ -188,10 +188,18 @@ export default function Support() {
                 style={{
                   display: 'block', width: '100%', textAlign: 'left',
                   padding: '12px 14px', border: 'none', cursor: 'pointer',
+                  // A <button> does not inherit the page's colour: it falls
+                  // back to the UA default, which is black. Without this the
+                  // thread names were black on the near-black panel — 1.15:1,
+                  // i.e. invisible — and this list is how the page is
+                  // navigated. The fallbacks below were also wrong: neither
+                  // --panel-hover nor the teal exist as tokens here.
+                  color: 'var(--text)',
+                  font: 'inherit',
                   borderLeft: t.email === selected
-                    ? '3px solid var(--accent, #14b8a6)' : '3px solid transparent',
+                    ? '3px solid var(--accent)' : '3px solid transparent',
                   background: t.email === selected
-                    ? 'var(--panel-hover, rgba(0,0,0,0.04))' : 'transparent',
+                    ? 'var(--surface-3)' : 'transparent',
                 }}
               >
                 <div style={{ display: 'flex', justifyContent: 'space-between', gap: 8 }}>
@@ -235,9 +243,17 @@ export default function Support() {
                         style={{
                           maxWidth: '78%', padding: '9px 13px', borderRadius: 14,
                           fontSize: 13, whiteSpace: 'pre-wrap',
+                          // The dark teal text was picked for the #14b8a6
+                          // fallback, but --accent is defined (and blue), so
+                          // the fallback never applied and the real pairing
+                          // was 3.8:1 at 13px. --accent is a mid blue: white
+                          // on it is 3.68:1, still under AA, so the outgoing
+                          // bubble takes the near-black page colour instead
+                          // (5.25:1). --panel-hover is not a token either;
+                          // --surface-3 is the panel's own raised surface.
                           background: m.sender === 'support'
-                            ? 'var(--accent, #14b8a6)' : 'var(--panel-hover, rgba(0,0,0,0.05))',
-                          color: m.sender === 'support' ? '#08312c' : 'inherit',
+                            ? 'var(--accent)' : 'var(--surface-3)',
+                          color: m.sender === 'support' ? 'var(--bg)' : 'var(--text)',
                         }}
                       >
                         {m.text}

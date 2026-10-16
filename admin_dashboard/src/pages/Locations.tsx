@@ -889,7 +889,10 @@ export function Locations() {
           it from the map and voids its completion points. The reason below is sent to the submitter
           inside the app.
         </p>
-        <div className="form-group">
+        {/* .form-group is not defined in index.css — this label/field pair
+            was getting none of the spacing every other form in the panel has.
+            .field is the real class. */}
+        <div className="field">
           <label>Reason for rejection</label>
           <textarea
             className="input"

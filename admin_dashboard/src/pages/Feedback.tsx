@@ -178,7 +178,9 @@ export function Feedback() {
         </div>
       ) : (
         <div className="panel">
-          <div className="table-wrap">
+          {/* Capped like the audit and issues tables: without it the list
+              grows without limit and pushes Release notes off the page. */}
+          <div className="table-wrap panel-scroll">
             <table>
               <thead>
                 <tr>

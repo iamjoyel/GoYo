@@ -230,7 +230,13 @@ export function Users() {
 
         <div className="pagination">
           <span>
-            Showing {filtered.length === 0 ? 0 : (safePage - 1) * PAGE_SIZE + 1}–{Math.min(safePage * PAGE_SIZE, filtered.length)} of {filtered.length} users
+            {/* "Showing 0–0 of 0 users" and "1–1 of 1 users" both read badly;
+                the range is only meaningful once there is more than one. */}
+            {filtered.length === 0
+              ? 'No users to show'
+              : filtered.length === 1
+                ? '1 user'
+                : `Showing ${(safePage - 1) * PAGE_SIZE + 1}–${Math.min(safePage * PAGE_SIZE, filtered.length)} of ${filtered.length} users`}
           </span>
           <div className="pages">
             <button className="btn btn-ghost btn-sm" disabled={safePage <= 1} onClick={() => setPage(p => p - 1)}>

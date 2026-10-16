@@ -3211,6 +3211,18 @@ def get_analytics(db: Session = Depends(get_db)):
         "critical_events_24h": db.query(AuditLog).filter(
             AuditLog.severity == "critical",
             AuditLog.created_at >= cutoff_24h).count(),
+        # The panel used to show connect["reports"] here under the label "Open
+        # user reports". That count is the lifetime total and ConnectReport has
+        # no "open" state (it defaults to "auto-processed"), so the number
+        # never fell as reports were dealt with, and a lifetime figure sat in a
+        # panel headed "last 24h". Both report sources, same window as its
+        # neighbours.
+        "user_reports_24h": (
+            db.query(ConnectReport).filter(
+                ConnectReport.created_at >= cutoff_24h).count()
+            + db.query(MeshReport).filter(
+                MeshReport.captured_at >= cutoff_24h).count()
+        ),
     }
 
     return {

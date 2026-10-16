@@ -359,11 +359,19 @@ textarea.input { resize: vertical; }
 /* The dividers are a 1px grid gap showing the border colour through, so a row
    reads as one surface with internal rules rather than as four separate cards
    all competing to be looked at first. */
+/* The row's own background is the SURFACE colour, not the border colour, and
+   each tile paints its own left and top hairline into the 1px gap.
+
+   Showing the border colour through the gap was simpler, but it meant any
+   grid cell without a tile in it painted as a solid slab — and Analytics now
+   has five tiles, so one wraps and leaves an empty cell beside it that looked
+   like a broken panel. Painting left/top only also means nothing paints
+   *toward* the empty space at the end of a wrapped row. */
 .metric-row {
   display: grid;
   grid-template-columns: minmax(240px, 1.6fr) repeat(auto-fit, minmax(130px, 1fr));
   gap: 1px;
-  background: var(--border);
+  background: var(--surface);
   border: 1px solid var(--border);
   border-radius: var(--radius);
   overflow: hidden;
@@ -380,6 +388,9 @@ textarea.input { resize: vertical; }
   flex-direction: column;
   gap: 4px;
   min-width: 0;
+  /* Left and top only — see .metric-row. The outermost of these land on the
+     container's own border and are clipped by its overflow. */
+  box-shadow: -1px 0 0 var(--border), 0 -1px 0 var(--border);
 }
 .metric-hero { padding: 22px 24px; gap: 8px; }
 

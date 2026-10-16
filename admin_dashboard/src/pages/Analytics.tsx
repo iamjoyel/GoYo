@@ -11,6 +11,17 @@ const SERIES_LABEL: Record<Series, string> = {
   visits_by_day: 'Places completed',
   active_installs_by_day: 'Active tester devices',
 };
+/**
+ * The buttons used to show the label's first word. That was readable with
+ * three series, but the fourth made it ambiguous: "Daily" (active users) and
+ * "Active" (tester devices) are different things and neither word says which.
+ */
+const SERIES_TAB: Record<Series, string> = {
+  sessions_by_day: 'Opens',
+  dau_by_day: 'Users',
+  visits_by_day: 'Places',
+  active_installs_by_day: 'Devices',
+};
 
 function fmtUptime(s: number) {
   const d = Math.floor(s / 86400), h = Math.floor((s % 86400) / 3600), m = Math.floor((s % 3600) / 60);
@@ -125,7 +136,7 @@ export function Analytics() {
             {(Object.keys(SERIES_LABEL) as Series[]).map(s => (
               <button key={s} onClick={() => setSeries(s)}
                 className={`btn btn-sm ${series === s ? 'btn-primary' : 'btn-ghost'}`}>
-                {SERIES_LABEL[s].split(' ')[0]}
+                {SERIES_TAB[s]}
               </button>
             ))}
           </div>
@@ -181,7 +192,9 @@ export function Analytics() {
               <Metric label="Failed admin logins" value={String(data.security.admin_login_failed_24h)} tone={data.security.admin_login_failed_24h > 0 ? 'warn' : 'good'} />
               <Metric label="Blocked admin calls" value={String(data.security.auth_denied_24h)} tone={data.security.auth_denied_24h > 0 ? 'warn' : 'good'} />
               <Metric label="Critical events" value={String(data.security.critical_events_24h)} tone={data.security.critical_events_24h > 0 ? 'bad' : 'good'} />
-              <Metric label="Open user reports" value={String(data.connect.reports)} />
+              {/* 24h like the three beside it. It used to read the lifetime
+                  Connect total under an "Open" label, so it never went down. */}
+              <Metric label="User reports (24h)" value={String(data.security.user_reports_24h ?? 0)} />
             </div>
           </div>
         </div>
