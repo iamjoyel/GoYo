@@ -116,10 +116,10 @@ class SettingsService {
     //
     // It never was. notification_settings_page flips the Switch back and says
     // "Could not save", but the stored value stayed at the new setting -- and
-    // isEnabledCached, which is what proximity_alert_service actually reads,
-    // reads the stored value. So the app told the traveller their change had
-    // failed and then behaved as though it had worked: nearby-spot alerts went
-    // silently dead while the screen said they were on.
+    // the stored value is what proximity_alert_service actually reads. So the
+    // app told the traveller their change had failed and then behaved as
+    // though it had worked: nearby-spot alerts went silently dead while the
+    // screen said they were on.
     Future<void> rollBack() async {
       if (previous == null) {
         await prefs.remove(_prefKeys[key]!);
@@ -142,12 +142,6 @@ class SettingsService {
       await rollBack();
       return false;
     }
-  }
-
-  /// Synchronous-friendly cached read (used by proximity/in-app gates).
-  static Future<bool> isEnabledCached(String key) async {
-    final prefs = await SharedPreferences.getInstance();
-    return prefs.getBool(_prefKeys[key]!) ?? true;
   }
 
   // ── Device / login history ─────────────────────────────────────────────

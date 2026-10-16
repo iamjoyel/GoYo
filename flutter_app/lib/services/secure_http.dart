@@ -289,31 +289,13 @@ Future<http.Response> patch(Uri url,
 
 // ── Client-side input sanitization / validation ─────────────────────────────
 
-/// Cleans and validates user input before it is sent to the backend (which
-/// sanitizes again — defence in depth).
+/// Validates user input before it is sent to the backend (which sanitizes
+/// again — defence in depth).
 class InputSanitizer {
-  static final RegExp _scriptTag =
-      RegExp(r'<\s*/?\s*script\b[^>]*>?', caseSensitive: false, dotAll: true);
-  static final RegExp _control = RegExp(r'[\x00-\x08\x0b\x0c\x0e-\x1f\x7f]');
   static final RegExp _username = RegExp(r'^[A-Za-z0-9_]{3,30}$');
-  static final RegExp _email =
-      RegExp(r'^[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\.[A-Za-z]{2,}$');
-
-  /// Strip `<script>` tags and control characters from free text.
-  static String clean(String value) {
-    var out = value.replaceAll(_control, '');
-    while (true) {
-      final stripped = out.replaceAll(_scriptTag, '');
-      if (stripped == out) return out;
-      out = stripped;
-    }
-  }
 
   /// username: letters, numbers and `_` only (3–30 chars).
   static bool isValidUsername(String value) => _username.hasMatch(value.trim());
-
-  static bool isValidEmail(String value) =>
-      _email.hasMatch(value.trim().toLowerCase());
 }
 
 /// TextField formatter that only lets a username's allowed characters

@@ -36,17 +36,6 @@ class BiometricAvailability {
       return false;
     }
   }
-
-  /// True when a biometric specifically (not just a PIN) is enrolled — used
-  /// only to word the UI accurately.
-  static Future<bool> hasEnrolledBiometrics() async {
-    try {
-      if (!await _auth.canCheckBiometrics) return false;
-      return (await _auth.getAvailableBiometrics()).isNotEmpty;
-    } on PlatformException {
-      return false;
-    }
-  }
 }
 
 /// Branded wrapper around a REAL OS biometric challenge.
