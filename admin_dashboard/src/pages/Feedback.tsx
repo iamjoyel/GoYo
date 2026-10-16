@@ -3,6 +3,7 @@ import { Copy, Inbox } from 'lucide-react';
 import { api, errorMessage } from '../api';
 import type { FeedbackItem, FeedbackKind, FeedbackStatus } from '../api';
 import { useToast } from '../components/toast-context';
+import { LoadError } from '../components/LoadError';
 
 const STATUSES: FeedbackStatus[] = ['New', 'Planned', 'Fixed', "Won't fix"];
 
@@ -71,14 +72,21 @@ export function Feedback() {
   const [loading, setLoading] = useState(true);
   const [filter, setFilter] = useState<'All' | FeedbackStatus>('All');
   const [version, setVersion] = useState('');
+  const [loadError, setLoadError] = useState('');
 
   const load = useCallback(() => {
     api.feedback()
       .then(data => {
         setItems(data.items);
         setCounts(data.counts);
+        setLoadError('');
       })
-      .catch(err => toast.error(errorMessage(err, 'Could not load feedback')))
+      .catch(err => {
+        // Remembered so the page does not claim "No feedback yet." when the
+        // request simply failed.
+        setLoadError(errorMessage(err, 'Could not load feedback'));
+        toast.error(errorMessage(err, 'Could not load feedback'));
+      })
       .finally(() => setLoading(false));
   }, [toast]);
 
@@ -169,6 +177,10 @@ export function Feedback() {
 
       {loading ? (
         <div className="spinner" />
+      ) : loadError ? (
+        <div className="panel">
+          <LoadError message={loadError} onRetry={() => { setLoading(true); load(); }} />
+        </div>
       ) : visible.length === 0 ? (
         <div className="panel">
           <div className="empty-state">
@@ -178,7 +190,9 @@ export function Feedback() {
         </div>
       ) : (
         <div className="panel">
-          <div className="table-wrap">
+          {/* Capped like the audit and issues tables: without it the list
+              grows without limit and pushes Release notes off the page. */}
+          <div className="table-wrap panel-scroll">
             <table>
               <thead>
                 <tr>

@@ -4,19 +4,11 @@ import { useLocation, useNavigate } from 'react-router-dom';
 import { api } from '../api';
 import type { DeletionRequest } from '../api';
 import { auth } from '../auth';
+import { titleFor } from '../nav';
 
 interface TopbarProps {
   toggleSidebar: () => void;
 }
-
-const TITLES: Record<string, string> = {
-  '/': 'Dashboard',
-  '/users': 'User Management',
-  '/deletion-requests': 'Deletion Requests',
-  '/content': 'Content Manager',
-  '/locations': 'Map Locations',
-  '/settings': 'Settings',
-};
 
 export function Topbar({ toggleSidebar }: TopbarProps) {
   const location = useLocation();
@@ -44,7 +36,7 @@ export function Topbar({ toggleSidebar }: TopbarProps) {
     return () => document.removeEventListener('mousedown', onClick);
   }, []);
 
-  const title = TITLES[location.pathname] || 'Dashboard';
+  const title = titleFor(location.pathname);
   const initial = (session?.user_name || 'A').charAt(0).toUpperCase();
 
   return (

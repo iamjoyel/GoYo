@@ -1,27 +1,13 @@
-import {
-  MessageSquare, LayoutDashboard, BarChart3, Users, UserX, FileText, MapPin, Settings, LogOut, X, Coins, Inbox } from 'lucide-react';
+import { Fragment } from 'react';
+import { LogOut, X } from 'lucide-react';
 import { NavLink } from 'react-router-dom';
 import { auth } from '../auth';
+import { NAV, NAV_GROUPS } from '../nav';
 
 interface SidebarProps {
   isOpen: boolean;
   onClose: () => void;
 }
-
-const mainNav = [
-  { name: 'Dashboard', icon: <LayoutDashboard size={18} />, path: '/' },
-  { name: 'Analytics', icon: <BarChart3 size={18} />, path: '/analytics' },
-  { name: 'Users', icon: <Users size={18} />, path: '/users' },
-  { name: 'GoYo Coins', icon: <Coins size={18} />, path: '/coins' },
-  { name: 'Deletion Requests', icon: <UserX size={18} />, path: '/deletion-requests' },
-];
-
-const contentNav = [
-  { name: 'Content Manager', icon: <FileText size={18} />, path: '/content' },
-  { name: 'Locations', icon: <MapPin size={18} />, path: '/locations' },
-  { name: 'Support', icon: <MessageSquare size={18} />, path: '/support' },
-  { name: 'Feedback', icon: <Inbox size={18} />, path: '/feedback' },
-];
 
 export function Sidebar({ isOpen, onClose }: SidebarProps) {
   const session = auth.get();
@@ -41,41 +27,28 @@ export function Sidebar({ isOpen, onClose }: SidebarProps) {
       </div>
 
       <nav className="sidebar-nav">
-        <div className="nav-section">Overview</div>
-        {mainNav.map(item => (
-          <NavLink
-            key={item.path}
-            to={item.path}
-            onClick={onClose}
-            className={({ isActive }) => `nav-item ${isActive ? 'active' : ''}`}
-          >
-            {item.icon}
-            <span>{item.name}</span>
-          </NavLink>
+        {/* A keyed Fragment, not a wrapper element: .sidebar-nav is a flex
+            column with a 2px gap, and wrapping each group in a div would make
+            the group the flex child and collapse the gap between its items. */}
+        {NAV_GROUPS.map(group => (
+          <Fragment key={group}>
+            <div className="nav-section">{group}</div>
+            {NAV.filter(item => item.group === group).map(item => (
+              <NavLink
+                key={item.path}
+                to={item.path}
+                onClick={onClose}
+                // `end` on the index route only, or "/" would stay highlighted
+                // on every page, since every path starts with it.
+                end={item.path === '/'}
+                className={({ isActive }) => `nav-item ${isActive ? 'active' : ''}`}
+              >
+                {item.icon}
+                <span>{item.name}</span>
+              </NavLink>
+            ))}
+          </Fragment>
         ))}
-
-        <div className="nav-section">Content</div>
-        {contentNav.map(item => (
-          <NavLink
-            key={item.path}
-            to={item.path}
-            onClick={onClose}
-            className={({ isActive }) => `nav-item ${isActive ? 'active' : ''}`}
-          >
-            {item.icon}
-            <span>{item.name}</span>
-          </NavLink>
-        ))}
-
-        <div className="nav-section">System</div>
-        <NavLink
-          to="/settings"
-          onClick={onClose}
-          className={({ isActive }) => `nav-item ${isActive ? 'active' : ''}`}
-        >
-          <Settings size={18} />
-          <span>Settings</span>
-        </NavLink>
       </nav>
 
       <div className="sidebar-footer">

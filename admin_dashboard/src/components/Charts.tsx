@@ -120,7 +120,9 @@ export function BarList({ data, color = CHART_COLORS[1] }: { data: Slice[]; colo
       {data.map(d => (
         <div key={d.label} style={{ display: 'grid', gridTemplateColumns: 'minmax(64px, 110px) minmax(0, 1fr) 36px', alignItems: 'center', gap: 10, fontSize: 12.5 }}>
           <span style={{ color: 'var(--text)', overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }} title={d.label}>{d.label}</span>
-          <span style={{ background: 'var(--bg-elev, rgba(255,255,255,0.05))', borderRadius: 6, height: 10, overflow: 'hidden' }}>
+          {/* --bg-elev is not a token in this stylesheet, so this always fell
+              through to the literal. --surface-3 is the real raised surface. */}
+          <span style={{ background: 'var(--surface-3)', borderRadius: 6, height: 10, overflow: 'hidden' }}>
             <span style={{ display: 'block', height: '100%', width: `${(d.value / max) * 100}%`, background: color, borderRadius: 6 }} />
           </span>
           <span style={{ color: 'var(--muted)', fontWeight: 700, textAlign: 'right' }}>{d.value}</span>

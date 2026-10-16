@@ -3,6 +3,7 @@ import { Search } from 'lucide-react';
 import { api, errorMessage } from '../api';
 import type { CoinsResponse } from '../api';
 import { useToast } from '../components/toast-context';
+import { LoadError } from '../components/LoadError';
 
 const EMPTY: CoinsResponse = {
   coins: [], vault: 0, total_minted: 0, vault_verified: true,
@@ -41,11 +42,17 @@ export function Coins() {
   const [data, setData] = useState<CoinsResponse>(EMPTY);
   const [loading, setLoading] = useState(true);
   const [query, setQuery] = useState('');
+  const [loadError, setLoadError] = useState('');
 
   const fetchCoins = useCallback(() => {
     api.getCoins()
-      .then(setData)
-      .catch(err => toast.error(errorMessage(err, 'Failed to load coins')))
+      .then(d => { setData(d); setLoadError(''); })
+      .catch(err => {
+        // Kept in state: an unreachable backend would otherwise show a vault
+        // of 0 and "No wallets yet", which reads as a real ledger reading.
+        setLoadError(errorMessage(err, 'Failed to load coins'));
+        toast.error(errorMessage(err, 'Failed to load coins'));
+      })
       .finally(() => setLoading(false));
   }, [toast]);
 
@@ -130,6 +137,8 @@ export function Coins() {
 
         {loading ? (
           <div className="spinner" />
+        ) : loadError ? (
+          <LoadError message={loadError} onRetry={() => { setLoading(true); fetchCoins(); }} />
         ) : filtered.length === 0 ? (
           <div className="empty-state">
             <GoldCoin size={32} />

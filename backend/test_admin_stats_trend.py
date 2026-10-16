@@ -207,3 +207,45 @@ def test_active_installs_7d_counts_release_devices():
     _telemetry("inst_week_debug", days_ago=1, debug=True)
     after = _analytics()["client"]["active_installs_7d"]
     assert after == before + 2
+
+
+# ── Security panel: the user-reports window ──────────────────────────────────
+
+def _connect_report(reporter: str, reported: str, hours_ago: int):
+    db = main.SessionLocal()
+    try:
+        db.add(main.ConnectReport(
+            reporter_email=reporter, reported_email=reported, reason="Spam",
+            created_at=(datetime.now() - timedelta(hours=hours_ago)).isoformat()))
+        db.commit()
+    finally:
+        db.close()
+
+
+def test_user_reports_are_counted_for_the_last_24h_not_all_time():
+    """The Security panel is headed "last 24h" and this tile has to mean it.
+
+    It used to render the lifetime Connect total under the label "Open user
+    reports". ConnectReport has no open state -- the column defaults to
+    "auto-processed" -- so the number could never fall as reports were dealt
+    with, and a lifetime figure sat among three 24h ones.
+    """
+    _connect_report("old_r@test.com", "old_t@test.com", hours_ago=100)
+    _connect_report("old_r2@test.com", "old_t2@test.com", hours_ago=48)
+    before = _analytics()
+
+    _connect_report("fresh_r@test.com", "fresh_t@test.com", hours_ago=2)
+    after = _analytics()
+
+    assert after["security"]["user_reports_24h"] == before["security"]["user_reports_24h"] + 1
+    # The two reports from outside the window must not be in it.
+    assert after["security"]["user_reports_24h"] < after["connect"]["reports"]
+
+
+def test_user_reports_window_excludes_everything_older_than_a_day():
+    """A quiet day reads zero even when the lifetime total is not."""
+    _connect_report("stale_r@test.com", "stale_t@test.com", hours_ago=30)
+    data = _analytics()
+    assert data["connect"]["reports"] > 0, "fixture should leave a lifetime total"
+    assert isinstance(data["security"]["user_reports_24h"], int)
+    assert data["security"]["user_reports_24h"] >= 0

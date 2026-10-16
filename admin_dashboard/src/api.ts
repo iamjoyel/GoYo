@@ -277,7 +277,11 @@ export interface Analytics {
     uptime_seconds: number; requests: number; errors: number; error_rate: number;
     avg_latency_ms: number; requests_per_min: number; requests_by_hour: { hour: string; count: number }[];
   };
-  security: { auth_denied_24h: number; admin_login_failed_24h: number; critical_events_24h: number };
+  security: {
+    auth_denied_24h: number; admin_login_failed_24h: number; critical_events_24h: number;
+    /** Connect + mesh reports filed in the last 24h, matching its neighbours. */
+    user_reports_24h: number;
+  };
 }
 
 export const api = {
@@ -401,11 +405,18 @@ export const api = {
   },
 };
 
+/** True when the request never reached the server (down, offline, CORS, DNS). */
+export const isOffline = (err: unknown) =>
+  axios.isAxiosError(err) && !err.response;
+
 /** Extract a readable message from an unknown (usually axios) error. */
 export const errorMessage = (err: unknown, fallback = 'Something went wrong') => {
   if (axios.isAxiosError(err)) {
     const detail = err.response?.data?.detail;
     if (typeof detail === 'string') return detail;
+    // A request that never got a response used to surface axios's own
+    // "Network Error", which tells an admin nothing about what to do.
+    if (!err.response) return 'Could not reach the server. It may be down, or your connection dropped.';
     return err.message || fallback;
   }
   if (err instanceof Error) return err.message;

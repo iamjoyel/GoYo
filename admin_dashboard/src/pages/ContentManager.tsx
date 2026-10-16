@@ -324,7 +324,8 @@ export function ContentManager() {
           {(config.dest_mode ?? 'manual') === 'auto' && (
             <div style={{
               margin: '0 16px 12px', padding: '10px 12px', fontSize: '0.8rem',
-              background: 'var(--accent-soft, rgba(99,102,241,0.08))',
+              // --accent-soft is not a token here; --accent-tint is.
+              background: 'var(--accent-tint)',
               border: '1px solid var(--border)', borderRadius: 8, color: 'var(--muted)',
             }}>
               <strong style={{ color: 'var(--text)' }}>Automatic mode is on.</strong>{' '}

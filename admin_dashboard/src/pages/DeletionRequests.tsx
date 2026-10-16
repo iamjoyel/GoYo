@@ -3,6 +3,7 @@ import { CheckCircle, XCircle, Inbox } from 'lucide-react';
 import { api, errorMessage } from '../api';
 import type { DeletionRequest } from '../api';
 import { useToast } from '../components/toast-context';
+import { LoadError } from '../components/LoadError';
 import { ConfirmDialog } from '../components/ConfirmDialog';
 
 const FILTERS = ['All', 'Pending', 'Approved', 'Rejected'];
@@ -12,12 +13,18 @@ export function DeletionRequests() {
   const [requests, setRequests] = useState<DeletionRequest[]>([]);
   const [loading, setLoading] = useState(true);
   const [filter, setFilter] = useState('All');
+  const [loadError, setLoadError] = useState('');
   const [approveTarget, setApproveTarget] = useState<DeletionRequest | null>(null);
 
   const fetchRequests = useCallback(() => {
     api.getDeletionRequests()
-      .then(setRequests)
-      .catch(err => toast.error(errorMessage(err, 'Failed to load requests')))
+      .then(list => { setRequests(list); setLoadError(''); })
+      .catch(err => {
+        // A deletion queue that looks empty because the request failed is the
+        // worst version of this bug: these have a legal clock on them.
+        setLoadError(errorMessage(err, 'Failed to load requests'));
+        toast.error(errorMessage(err, 'Failed to load requests'));
+      })
       .finally(() => setLoading(false));
   }, [toast]);
 
@@ -55,6 +62,10 @@ export function DeletionRequests() {
 
       {loading ? (
         <div className="spinner" />
+      ) : loadError ? (
+        <div className="panel">
+          <LoadError message={loadError} onRetry={() => { setLoading(true); fetchRequests(); }} />
+        </div>
       ) : visible.length === 0 ? (
         <div className="panel">
           <div className="empty-state">

@@ -1,0 +1,52 @@
+import {
+  MessageSquare, LayoutDashboard, BarChart3, Users, UserX, FileText,
+  MapPin, Settings, Coins, Inbox,
+} from 'lucide-react';
+import type { ReactNode } from 'react';
+
+/**
+ * The one place the panel's navigation is described.
+ *
+ * It used to live in three: the routes in App.tsx, two arrays in Sidebar.tsx,
+ * and a TITLES map in Topbar.tsx. Nothing tied them together, so the title map
+ * drifted twice — first missing Analytics, Coins and Support, then Feedback as
+ * well, leaving four pages all headed "Dashboard". Adding a route here now
+ * feeds the sidebar and the topbar heading at once, and App.tsx reads the same
+ * list, so a new page cannot be half-registered.
+ */
+export interface NavItem {
+  /** Route path, exactly as App.tsx registers it. */
+  path: string;
+  /** Label in the sidebar. */
+  name: string;
+  /** Heading in the topbar. Defaults to `name` where the two should match. */
+  title?: string;
+  icon: ReactNode;
+  group: 'Overview' | 'Content' | 'System';
+}
+
+export const NAV: NavItem[] = [
+  { path: '/', name: 'Dashboard', icon: <LayoutDashboard size={18} />, group: 'Overview' },
+  { path: '/analytics', name: 'Analytics', title: 'Analytics & Reports', icon: <BarChart3 size={18} />, group: 'Overview' },
+  { path: '/users', name: 'Users', title: 'User Management', icon: <Users size={18} />, group: 'Overview' },
+  { path: '/coins', name: 'GoYo Coins', icon: <Coins size={18} />, group: 'Overview' },
+  { path: '/deletion-requests', name: 'Deletion Requests', icon: <UserX size={18} />, group: 'Overview' },
+  { path: '/content', name: 'Content Manager', icon: <FileText size={18} />, group: 'Content' },
+  { path: '/locations', name: 'Locations', title: 'Map Locations', icon: <MapPin size={18} />, group: 'Content' },
+  { path: '/support', name: 'Support', icon: <MessageSquare size={18} />, group: 'Content' },
+  { path: '/feedback', name: 'Feedback', title: 'Tester feedback', icon: <Inbox size={18} />, group: 'Content' },
+  { path: '/settings', name: 'Settings', icon: <Settings size={18} />, group: 'System' },
+];
+
+export const NAV_GROUPS: NavItem['group'][] = ['Overview', 'Content', 'System'];
+
+/**
+ * The topbar heading for a path. An unknown path gets "Not found" rather than
+ * falling back to "Dashboard", which is what made the drift invisible: a page
+ * with no entry looked like a working Dashboard instead of a missing title.
+ */
+export const titleFor = (pathname: string): string => {
+  const item = NAV.find(n => n.path === pathname);
+  if (!item) return 'Not found';
+  return item.title ?? item.name;
+};
