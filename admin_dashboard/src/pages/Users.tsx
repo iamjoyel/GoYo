@@ -5,6 +5,7 @@ import type { AdminUser } from '../api';
 import { Modal } from '../components/Modal';
 import { ConfirmDialog } from '../components/ConfirmDialog';
 import { useToast } from '../components/toast-context';
+import { LoadError } from '../components/LoadError';
 import { auth } from '../auth';
 
 const PAGE_SIZE = 8;
@@ -26,11 +27,20 @@ export function Users() {
   const [addOpen, setAddOpen] = useState(false);
   const [addForm, setAddForm] = useState({ user_name: '', email: '', password: '' });
   const [saving, setSaving] = useState(false);
+  const [loadError, setLoadError] = useState('');
 
   const fetchUsers = useCallback(() => {
+    // No setState before the request: this runs straight from an effect, and
+    // a synchronous set there cascades renders (react-hooks/set-state-in-effect).
+    // Both outcomes settle the flag in their own callback instead.
     api.getUsers()
-      .then(setUsers)
-      .catch(err => toast.error(errorMessage(err, 'Failed to load users')))
+      .then(list => { setUsers(list); setLoadError(''); })
+      .catch(err => {
+        // Remembered, not just toasted: the toast fades and the page would
+        // then claim there are no users when the list simply never arrived.
+        setLoadError(errorMessage(err, 'Failed to load users'));
+        toast.error(errorMessage(err, 'Failed to load users'));
+      })
       .finally(() => setLoading(false));
   }, [toast]);
 
@@ -141,6 +151,8 @@ export function Users() {
 
         {loading ? (
           <div className="spinner" />
+        ) : loadError ? (
+          <LoadError message={loadError} onRetry={() => { setLoading(true); fetchUsers(); }} />
         ) : pageRows.length === 0 ? (
           <div className="empty-state">No users match your search.</div>
         ) : (
@@ -228,7 +240,8 @@ export function Users() {
           </div>
         )}
 
-        <div className="pagination">
+        {/* Hidden on a failed load: the count is unknown, not zero. */}
+        {!loadError && <div className="pagination">
           <span>
             {/* "Showing 0–0 of 0 users" and "1–1 of 1 users" both read badly;
                 the range is only meaningful once there is more than one. */}
@@ -246,7 +259,7 @@ export function Users() {
               Next
             </button>
           </div>
-        </div>
+        </div>}
       </div>
 
       <Modal

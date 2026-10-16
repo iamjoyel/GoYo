@@ -6,6 +6,7 @@ import type { Place, Category, PlaceHourEntry } from '../api';
 import { Modal } from '../components/Modal';
 import { ConfirmDialog } from '../components/ConfirmDialog';
 import { useToast } from '../components/toast-context';
+import { LoadError } from '../components/LoadError';
 
 interface PlaceForm {
   id?: number;
@@ -75,6 +76,7 @@ export function Locations() {
   const [catConfirmDel, setCatConfirmDel] = useState<number | null>(null);
 
   const [deleteTarget, setDeleteTarget] = useState<Place | null>(null);
+  const [loadError, setLoadError] = useState('');
 
   // Rejection flow: reject requires a written reason (sent to the submitter).
   const [rejectTarget, setRejectTarget] = useState<Place | null>(null);
@@ -83,8 +85,14 @@ export function Locations() {
 
   const fetchPlaces = useCallback(() => {
     api.getPlaces()
-      .then(setPlaces)
-      .catch(err => toast.error(errorMessage(err, 'Failed to load locations')))
+      .then(list => { setPlaces(list); setLoadError(''); })
+      .catch(err => {
+        // Held in state, not only toasted. Once the toast faded this page
+        // said "No locations yet. Add one..." while the backend was simply
+        // unreachable -- an invitation to re-add places that already exist.
+        setLoadError(errorMessage(err, 'Failed to load locations'));
+        toast.error(errorMessage(err, 'Failed to load locations'));
+      })
       .finally(() => setLoading(false));
   }, [toast]);
 
@@ -425,6 +433,8 @@ export function Locations() {
 
         {loading ? (
           <div className="spinner" />
+        ) : loadError ? (
+          <LoadError message={loadError} onRetry={() => { setLoading(true); fetchPlaces(); }} />
         ) : listedPlaces.length === 0 ? (
           <div className="empty-state">
             <MapPin size={32} />
