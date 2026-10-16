@@ -45,8 +45,8 @@ void main() {
     // MaterialPageRoute, PageRouteBuilder and showModalBottomSheet take, and
     // also a WidgetBuilder handed positionally to a helper that pushes it,
     // `_item(..., (_) => const PersonalInfoPage())`, which a `builder:` anchor
-    // cannot see. `pageBuilder:`/`itemBuilder:` and the multi-parameter
-    // builders take extra parameters and are deliberately not matched. A
+    // cannot see. Only the parameter count excludes anything: `pageBuilder:`,
+    // `itemBuilder:` and the other multi-parameter builders are not matched. A
     // private page (`const _ChatScreen(...)`) counts as much as a public one.
     final constChild = RegExp(
       r'\(\s*[A-Za-z_][A-Za-z0-9_]*\s*\)\s*=>\s*const\s+(_?[A-Z][A-Za-z0-9_]*)',
