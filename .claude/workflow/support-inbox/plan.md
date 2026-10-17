@@ -114,6 +114,14 @@ GOYO_R2_BUCKET= GOYO_R2_PUBLIC_BASE= GOYO_RESEND_API_KEY= \
 - **Change:** get-or-create the `SupportThread`, apply status/assignee, keep
   the stamps, `_audit(actor, "support_thread_update", target=email,
   detail=status)`. Return the updated thread.
+  **Amended 2026-10-17, after the task shipped.** Plain get-or-create means
+  any address creates a row, so a typo in the URL writes a stranger's email
+  into `support_threads` — a personal-data row for someone who was never in
+  support, in the table the purge sweep now has to clean. PATCH therefore
+  404s on **the detail GET's exact condition**: no messages *and* no row.
+  Not "has messages", so a thread whose messages were purged can still be
+  resolved from the list that is still showing it. Every pre-existing PATCH
+  test targets an address with messages, so none of them changed.
 - **Verify:** task 6 green; full suite.
 
 ### Task 7b — Purge the thread row with the traveller's data
