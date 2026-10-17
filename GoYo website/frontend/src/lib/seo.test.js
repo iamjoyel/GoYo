@@ -7,6 +7,13 @@ import { PLAY_STORE_URL } from '../components/StoreBadges.jsx'
 // heads unchanged), and every image it names must be a file the site serves.
 const SITE = 'https://goyonders.com'
 const PAGES = readdirSync('.').filter((file) => file.endsWith('.html'))
+// The pages people share get the large photo card; the legal ones keep the
+// small icon card, which suits a document.
+const LARGE_CARD = ['index.html', 'how-it-works.html', 'faq.html', 'about.html']
+
+it('finds all seven pages', () => {
+  expect(PAGES).toHaveLength(7)
+})
 
 const read = (html) => readFileSync(html, 'utf8')
 const meta = (src, attr, key) =>
@@ -35,6 +42,7 @@ describe.each(PAGES)('%s head', (html) => {
   })
 
   it('gives a large card a large image, with its size and a description', () => {
+    if (LARGE_CARD.includes(html)) expect(meta(src, 'name', 'twitter:card')).toBe('summary_large_image')
     if (meta(src, 'name', 'twitter:card') !== 'summary_large_image') return
     expect(Number(meta(src, 'property', 'og:image:width'))).toBeGreaterThanOrEqual(1200)
     expect(Number(meta(src, 'property', 'og:image:height'))).toBeGreaterThanOrEqual(630)
@@ -52,6 +60,7 @@ describe('index.html structured data', () => {
     expect(app).toBeDefined()
     expect(app.operatingSystem).toBe('Android')
     expect(app.installUrl).toBe(PLAY_STORE_URL)
+    expect(app.downloadUrl).toBe(PLAY_STORE_URL)
     expect(app.offers).toMatchObject({ '@type': 'Offer', price: '0' })
   })
 

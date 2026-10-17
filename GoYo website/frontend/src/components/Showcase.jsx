@@ -11,7 +11,7 @@ const CHAPTERS = [
     body: 'Famous sights and the spots travellers add, on one map. Every spot is checked by a review team before it goes live.',
     points: [
       'Filter by category and minimum rating',
-      'Opening hours, entry cost and ratings on every spot',
+      'Ratings, entry cost and opening hours where known',
       'Save the keepers for later',
     ],
     screen: 'explore',
@@ -58,7 +58,7 @@ const CHAPTERS = [
     title: 'Company, if you want it.',
     body: 'Find GoYo travellers heading your way, filtered by interests, languages and distance. Say hello, and chat once you’ve both connected.',
     points: [
-      'Chats and voice notes encrypted with a key unique to each conversation',
+      'Messages encrypted in transit and in storage',
       'Report or block anyone, any time',
     ],
     screen: 'connect',

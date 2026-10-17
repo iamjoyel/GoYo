@@ -1726,6 +1726,13 @@ dd {
   text-underline-offset: 3px;
 }
 
+/* A standalone link, not one inside a sentence, so it gets a full target. */
+.footer-contact a {
+  display: inline-flex;
+  align-items: center;
+  min-height: 44px;
+}
+
 @media (min-width: 768px) {
   .footer-inner {
     grid-template-columns: auto 1fr;
@@ -1740,15 +1747,17 @@ dd {
 
   .footer-meta {
     display: flex;
+    flex-wrap: wrap;
     grid-column: 1 / -1;
     justify-content: space-between;
-    gap: 16px;
+    align-items: center;
+    gap: 4px 16px;
   }
 }
 
 @media (min-width: 1280px) {
   .footer-links {
-    grid-template-columns: repeat(7, auto);
+    grid-template-columns: repeat(8, auto);
   }
 }
 

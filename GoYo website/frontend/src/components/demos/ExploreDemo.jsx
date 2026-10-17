@@ -43,7 +43,7 @@ const BROWSE = [
   ['.demo-clock', { opacity: 0 }, { duration: 0.01, at: 5.6 }],
 ]
 
-/** Explore map: open a place from its pin, then slide to complete it. */
+/** Explore map: open a place from its pin, then (unless `browse`) slide to complete it. */
 export default function ExploreDemo({ alt, playing, sizes, browse = false }) {
   const scope = useDemoLoop(browse ? BROWSE : SEQUENCE, playing)
   return (

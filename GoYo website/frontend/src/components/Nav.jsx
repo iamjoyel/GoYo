@@ -6,13 +6,13 @@ import Logo from './Logo.jsx'
 import { PLAY_STORE_URL } from './StoreBadges.jsx'
 import { SPRING } from '../lib/motion.js'
 
-// Inline links (≥768px). The home page leads with its own sections; content
+// Inline links (≥768px). The home page links to its own sections; content
 // pages link to each other.
 const INLINE = {
   home: [
-    ['#experience', 'Features'],
-    ['/how-it-works', 'How it works'],
-    ['#faq', 'FAQ'],
+    ['#experience', 'Experience'],
+    ['#features', 'Features'],
+    ['#download', 'Download'],
   ],
   page: [
     ['/how-it-works', 'How it works'],
@@ -22,7 +22,9 @@ const INLINE = {
 }
 
 const menuLinks = (home) => [
-  [home ? '#experience' : '/#experience', 'Features'],
+  [home ? '#experience' : '/#experience', 'Experience'],
+  [home ? '#features' : '/#features', 'Features'],
+  [home ? '#download' : '/#download', 'Download'],
   ['/how-it-works', 'How it works'],
   [home ? '#faq' : '/faq', 'FAQ'],
   ['/about', 'About'],

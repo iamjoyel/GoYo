@@ -10,7 +10,8 @@ export default function Footer() {
           <p>Explore. Plan. Connect.</p>
         </div>
         <nav className="footer-links" aria-label="Footer">
-          <a href="/#experience">Features</a>
+          <a href="/#experience">Experience</a>
+          <a href="/#features">Features</a>
           <a href="/how-it-works">How it works</a>
           <a href="/faq">FAQ</a>
           <a href="/about">About</a>
@@ -36,6 +37,7 @@ export default function Footer() {
             </a>{' '}
             contributors
           </p>
+          <p className="footer-trademark">Google Play and the Google Play logo are trademarks of Google LLC.</p>
         </div>
       </div>
     </footer>

@@ -29,7 +29,7 @@ export const FAQS = [
     id: 'where',
     group: 'About GoYo',
     q: 'Where does GoYo work?',
-    a: 'The trip planner, the map and offline mode work anywhere in the world. GoYo’s own collection of hand-picked spots is still growing: it is strongest around Edinburgh and central Scotland, with a few in the Lake District and north Wales. Wherever you are, you can add the places you find.',
+    a: 'The map, offline mode and route-finding work anywhere in the world. Plans are built around GoYo’s own collection of places, which is still growing: it is strongest around Edinburgh and central Scotland, with a few in the Lake District and north Wales, so that is where itineraries are fullest today. Wherever you are, you can add the places you find.',
   },
   {
     id: 'features',
