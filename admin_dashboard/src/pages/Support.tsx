@@ -282,14 +282,21 @@ export default function Support() {
   const allCount = Object.values(counts).reduce((sum, n) => sum + n, 0);
   const pageCount = Math.max(1, Math.ceil(shown.total / shown.page_size));
 
+  // The server echoes back the page it was ASKED for and never clamps it
+  // down, so between a match shrinking and the clamp in load() landing,
+  // `shown.page` can point past the end — and the raw arithmetic then reads
+  // "Showing 26–7 of 7", a range whose start is past its end. Everything the
+  // footer says is said about the page that actually exists.
+  const shownPage = Math.min(shown.page, pageCount);
+
   // "Showing 0–0 of 0" states a range that does not exist and "1–1 of 1" reads
   // badly, the same two cases Users.tsx spells out.
   const rangeLabel = shown.total === 0
     ? 'No conversations to show'
     : shown.total === 1
       ? '1 conversation'
-      : `Showing ${(shown.page - 1) * shown.page_size + 1}–${
-          Math.min(shown.page * shown.page_size, shown.total)} of ${shown.total} conversations`;
+      : `Showing ${(shownPage - 1) * shown.page_size + 1}–${
+          Math.min(shownPage * shown.page_size, shown.total)} of ${shown.total} conversations`;
 
   // "No one has asked anything yet" is a claim about the whole table, so it
   // comes from the whole-table counts; a zero `total` only means this filter
@@ -490,17 +497,24 @@ export default function Support() {
             <div className="pagination">
               <span>{rangeLabel}</span>
               <div className="pages">
+                {/* Both the disabled state and the step come from the page
+                    the server last reported, never from the pending `query`.
+                    Reading one from each made a second click before the first
+                    answer arrived step twice: Next, Next on two pages asked
+                    for page 3, got an empty list, and bounced back off the
+                    clamp. Stepping from `shownPage` makes that second click
+                    idempotent instead. */}
                 <button
                   className="btn btn-ghost btn-sm"
-                  disabled={shown.page <= 1}
-                  onClick={() => setQuery(q => ({ ...q, page: q.page - 1 }))}
+                  disabled={shownPage <= 1}
+                  onClick={() => setQuery(q => ({ ...q, page: shownPage - 1 }))}
                 >
                   Previous
                 </button>
                 <button
                   className="btn btn-ghost btn-sm"
-                  disabled={shown.page >= pageCount}
-                  onClick={() => setQuery(q => ({ ...q, page: q.page + 1 }))}
+                  disabled={shownPage >= pageCount}
+                  onClick={() => setQuery(q => ({ ...q, page: shownPage + 1 }))}
                 >
                   Next
                 </button>

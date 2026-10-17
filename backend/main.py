@@ -4448,6 +4448,13 @@ def admin_support_threads(page: int = 1,
 
     wanted = (status or "").strip()
     if wanted:   # "" is the segment's "All", not a search for a blank status
+        if wanted not in SUPPORT_STATUSES:
+            # 400, not an empty page. An impossible status matches nothing,
+            # and a 200 with total 0 -- sitting beside `counts` that say 39
+            # are Open -- cannot be told apart from a filter that genuinely
+            # matched nothing. The feedback endpoint answers an impossible
+            # filter the same way, after the same thing was found there.
+            raise HTTPException(status_code=400, detail="Unknown status")
         query = query.filter(status_expr == wanted)
     who = (assignee or "").strip()
     if who:

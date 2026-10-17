@@ -763,6 +763,28 @@ def test_the_thread_row_is_created_on_first_write():
     assert _thread_record(address) is not None
 
 
+def test_a_status_filter_outside_the_vocabulary_is_rejected():
+    """An impossible status must not answer like an empty match.
+
+    `status=Resolve` cannot match anything, so without this it returns 200
+    with `total: 0` -- in the same payload whose `counts` say 39 are Open.
+    A caller cannot tell the typo from a filter that genuinely matched
+    nothing. The sibling feedback endpoint was changed to 400 for exactly
+    this reason; the two answer an impossible filter the same way.
+    """
+    _cohort()
+    get = lambda s: client.get("/api/admin/support",  # noqa: E731
+                               params={"status": s, "page_size": 100},
+                               headers=_headers())
+    res = get("Resolve")
+    assert res.status_code == 400, res.text
+    assert "status" in res.json()["detail"].lower()
+    # The real ones still work, and "" is still All rather than a search for
+    # a blank status.
+    assert get("Open").status_code == 200
+    assert get("").json()["total"] == _list()["total"]
+
+
 def test_patching_an_address_that_was_never_in_support_is_a_404():
     """The same rule the detail GET uses: no messages and no row is not a
     conversation. Without this, a typo in the address writes a stranger's
