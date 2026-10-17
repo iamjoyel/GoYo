@@ -1,0 +1,62 @@
+import { existsSync, readdirSync, readFileSync } from 'node:fs'
+import { describe, expect, it } from 'vitest'
+import { PLAY_STORE_URL } from '../components/StoreBadges.jsx'
+
+// What a search engine or a chat app reads before anyone opens the page.
+// Each page's head is checked as written in its HTML file (the build copies
+// heads unchanged), and every image it names must be a file the site serves.
+const SITE = 'https://goyonders.com'
+const PAGES = readdirSync('.').filter((file) => file.endsWith('.html'))
+
+const read = (html) => readFileSync(html, 'utf8')
+const meta = (src, attr, key) =>
+  src.match(new RegExp(`<meta\\s+${attr}="${key}"\\s+content="([^"]*)"`))?.[1]
+const canonical = (src) => src.match(/<link rel="canonical" href="([^"]+)"/)?.[1]
+const served = (url) => url.startsWith(`${SITE}/`) && existsSync(`public/${url.slice(SITE.length + 1)}`)
+
+describe.each(PAGES)('%s head', (html) => {
+  const src = read(html)
+
+  it('has a title, a description and a canonical on the site', () => {
+    expect(src).toMatch(/<title>[^<]{10,}<\/title>/)
+    expect(meta(src, 'name', 'description')?.length).toBeGreaterThan(50)
+    expect(canonical(src)?.startsWith(`${SITE}/`)).toBe(true)
+  })
+
+  it('shares the same address it declares canonical', () => {
+    expect(meta(src, 'property', 'og:url')).toBe(canonical(src))
+  })
+
+  it('names images the site actually serves', () => {
+    const og = meta(src, 'property', 'og:image')
+    const tw = meta(src, 'name', 'twitter:image')
+    expect(served(og), og).toBe(true)
+    expect(served(tw), tw).toBe(true)
+  })
+
+  it('gives a large card a large image, with its size and a description', () => {
+    if (meta(src, 'name', 'twitter:card') !== 'summary_large_image') return
+    expect(Number(meta(src, 'property', 'og:image:width'))).toBeGreaterThanOrEqual(1200)
+    expect(Number(meta(src, 'property', 'og:image:height'))).toBeGreaterThanOrEqual(630)
+    expect(meta(src, 'property', 'og:image:alt')?.length).toBeGreaterThan(20)
+  })
+})
+
+describe('index.html structured data', () => {
+  const blocks = [...read('index.html').matchAll(/<script type="application\/ld\+json">([\s\S]*?)<\/script>/g)].map((m) =>
+    JSON.parse(m[1]),
+  )
+  const app = blocks.find((b) => b['@type'] === 'MobileApplication')
+
+  it('describes the app as it is on Google Play', () => {
+    expect(app).toBeDefined()
+    expect(app.operatingSystem).toBe('Android')
+    expect(app.installUrl).toBe(PLAY_STORE_URL)
+    expect(app.offers).toMatchObject({ '@type': 'Offer', price: '0' })
+  })
+
+  it('claims no rating or review it cannot show', () => {
+    expect(app).not.toHaveProperty('aggregateRating')
+    expect(app).not.toHaveProperty('review')
+  })
+})
