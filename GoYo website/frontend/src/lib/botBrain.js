@@ -87,14 +87,14 @@ const TOPICS = [
     id: 'price',
     keys: ['free', 'price', 'cost', 'pay', 'paid', 'subscription', 'premium', 'money'],
     gesture: 'nod',
-    reply: 'GoYo is free to download and use, on both iOS and Android.',
+    reply: 'GoYo is free to download and use, with no subscriptions and no adverts. It’s on Android now, and the iPhone version is on its way.',
   },
   {
     id: 'download',
     keys: ['download', 'install', 'ios', 'android', 'iphone', 'app store', 'play store', 'google play', 'available', 'get the app'],
     gesture: 'hop',
     reply:
-      'Grab it from the App Store or Google Play. The buttons are right on this page: in the hero, or on the boarding pass at the bottom.',
+      'GoYo is on Google Play now: tap the Google Play badge at the top of this page or on the boarding pass at the bottom. On a computer, scan the QR code there with your phone. The iPhone version is on its way.',
   },
   {
     id: 'notifications',
@@ -108,7 +108,7 @@ const TOPICS = [
     keys: ['account', 'sign in', 'sign up', 'login', 'log in', 'google', 'apple', 'password', 'username', 'profile'],
     gesture: 'nod',
     reply:
-      'Sign in with Google or Apple, with no passwords to remember. Settings give you a device history you can audit, notification controls, and a username you can change once a month.',
+      'Sign in with Google, with no password to remember (Apple sign-in comes with the iPhone version). Settings give you a device history you can audit, notification controls, and a username you can change once a month.',
   },
   {
     id: 'darkmode',
@@ -130,7 +130,7 @@ const TOPICS = [
     weak: ['what', 'does'],
     gesture: 'wave',
     reply:
-      'GoYo is a travel companion app: a map of traveller-added, reviewed spots to explore, an itinerary builder that drafts your days, and Connect, a way to meet travellers heading the same way. Free on iOS and Android.',
+      'GoYo is a travel companion app: a map of traveller-added, reviewed spots to explore, an itinerary builder that drafts your days, and Connect, a way to meet travellers heading the same way. Free on Android, with iPhone on its way.',
   },
 ]
 

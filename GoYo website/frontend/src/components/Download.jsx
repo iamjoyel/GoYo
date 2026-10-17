@@ -92,7 +92,7 @@ export default function Download() {
       <div className="wrap download-inner">
         <WordReveal text="Pack GoYo before you pack anything else." className="section-heading" />
         <Reveal as="p" index={1} className="download-sub">
-          Free on iOS and Android. Your first itinerary takes about a minute.
+          Free on Android. Your first itinerary takes about a minute.
         </Reveal>
         <BoardingPass />
       </div>

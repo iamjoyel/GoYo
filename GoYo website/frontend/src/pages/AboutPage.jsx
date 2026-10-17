@@ -1,6 +1,7 @@
 import PageLayout from './PageLayout.jsx'
 import PageHeader from '../components/PageHeader.jsx'
 import Reveal from '../components/Reveal.jsx'
+import { IosNote, PlayBadge } from '../components/StoreBadges.jsx'
 
 const SECTIONS = [
   {
@@ -13,7 +14,7 @@ const SECTIONS = [
   },
   {
     title: 'Privacy and safety, built in',
-    body: 'GoYo only collects what it needs to run the service, stores passwords securely, and never sells your personal data. The Connect community uses automated photo checks and reporting to stay safe. You can read the full Privacy Policy and Terms of Service from the footer of any page.',
+    body: 'GoYo only collects what it needs to run the service, never sells your personal data, and uses no adverts, third-party trackers or third-party analytics. Connect chats are encrypted with a key unique to each conversation, and the community uses automated photo checks and reporting to stay safe. You can read the full Privacy Policy and Terms of Service from the footer of any page.',
   },
 ]
 
@@ -38,13 +39,15 @@ export default function AboutPage() {
 
       <div className="wrap">
         <Reveal className="cta-row">
-          <p>Built for iOS and Android. Coming soon.</p>
-          <a className="btn btn--primary" href="/how-it-works">
+          <p>Free on Android.</p>
+          <PlayBadge />
+          <a className="btn btn--ghost" href="/how-it-works">
             See how it works
           </a>
           <a className="btn btn--ghost" href="/">
             Back to home
           </a>
+          <IosNote />
         </Reveal>
       </div>
     </PageLayout>
