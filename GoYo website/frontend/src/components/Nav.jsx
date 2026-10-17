@@ -12,7 +12,7 @@ const INLINE = {
   home: [
     ['#experience', 'Features'],
     ['/how-it-works', 'How it works'],
-    ['/faq', 'FAQ'],
+    ['#faq', 'FAQ'],
   ],
   page: [
     ['/how-it-works', 'How it works'],
@@ -24,7 +24,7 @@ const INLINE = {
 const menuLinks = (home) => [
   [home ? '#experience' : '/#experience', 'Features'],
   ['/how-it-works', 'How it works'],
-  ['/faq', 'FAQ'],
+  [home ? '#faq' : '/faq', 'FAQ'],
   ['/about', 'About'],
 ]
 

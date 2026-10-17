@@ -28,9 +28,19 @@ const SEQUENCE = [
   ['.demo-clock', { opacity: 0 }, { duration: 0.01, at: 7.6 }],
 ]
 
+// The same opening without the check-in, for a story that gives checking in
+// its own chapter: tap, the sheet rises, a beat to read it, and it closes.
+const BROWSE = [
+  ...SEQUENCE.slice(0, 6),
+  ['.demo-sheet', { y: '88%' }, { duration: 0.5, ease: [0.4, 0, 1, 1], at: 4.6 }],
+  ['.demo-dim', { opacity: 0 }, { duration: 0.35, at: 4.7 }],
+  ['.demo-scrim', { opacity: 0 }, { duration: 0.35, at: 4.7 }],
+  ['.demo-clock', { opacity: 0 }, { duration: 0.01, at: 5.6 }],
+]
+
 /** Explore map: open a place from its pin, then slide to complete it. */
-export default function ExploreDemo({ alt, playing, sizes }) {
-  const scope = useDemoLoop(SEQUENCE, playing)
+export default function ExploreDemo({ alt, playing, sizes, browse = false }) {
+  const scope = useDemoLoop(browse ? BROWSE : SEQUENCE, playing)
   return (
     <DemoStage w={W} h={H} scope={scope}>
       <Layer screen="explore" alt={alt} sizes={sizes} />

@@ -2,7 +2,7 @@ import { useRef } from 'react'
 import cx from 'classnames'
 import { m, useTransform } from 'motion/react'
 import usePrefersReducedMotion from '../hooks/usePrefersReducedMotion.js'
-import { Trophy, BellRing, MapPinPlus, BookmarkCheck, Fingerprint, MoonStar } from 'lucide-react'
+import { BellRing, MapPinPlus, BookmarkCheck, MoonStar } from 'lucide-react'
 import LivePhone from './LivePhone.jsx'
 import ParallaxMedia from './ParallaxMedia.jsx'
 import Photo from './Photo.jsx'
@@ -65,27 +65,6 @@ function CategoryMarquee() {
 
 const DETAILS = [
   {
-    id: 'level',
-    Icon: Trophy,
-    title: 'Earn your explorer level',
-    body: 'Check in when you actually arrive, add photos, and level up with every real visit. No armchair points.',
-    visual: (
-      <LivePhone
-        screen="checkin"
-        alt="A GoYo spot card for Salisbury Crags, showing +15 XP for checking in"
-        sizes="(min-width: 1024px) 260px, 60vw"
-        tilt={10}
-        lift={30}
-      />
-    ),
-  },
-  {
-    id: 'inbox',
-    Icon: BellRing,
-    title: 'One inbox for the road',
-    body: 'Matches, messages and spot updates land live in a single notification centre, with toggles for each.',
-  },
-  {
     id: 'submit',
     Icon: MapPinPlus,
     title: 'Put your spot on the map',
@@ -96,7 +75,7 @@ const DETAILS = [
     id: 'saved',
     Icon: BookmarkCheck,
     title: 'Your trips, remembered',
-    body: 'Saved places and itineraries stay in sync, and your next trip waits for you right on the home screen.',
+    body: 'Saved places and itineraries sync to your account, and a saved itinerary stays on your phone for offline use.',
     visual: (
       <ParallaxMedia>
         <Photo
@@ -106,12 +85,6 @@ const DETAILS = [
         />
       </ParallaxMedia>
     ),
-  },
-  {
-    id: 'signin',
-    Icon: Fingerprint,
-    title: 'Sign in, skip passwords',
-    body: 'Google and Apple sign-in, a device history you can audit, and control over exactly what pings you.',
   },
   {
     id: 'night',
@@ -127,6 +100,12 @@ const DETAILS = [
         lift={30}
       />
     ),
+  },
+  {
+    id: 'inbox',
+    Icon: BellRing,
+    title: 'One inbox for the road',
+    body: 'Matches, messages and spot updates arrive as phone notifications and in one in-app inbox, with a toggle for each.',
   },
 ]
 

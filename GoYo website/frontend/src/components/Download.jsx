@@ -2,7 +2,7 @@ import { useRef } from 'react'
 import { m, useMotionValue, useSpring, useTransform } from 'motion/react'
 import usePrefersReducedMotion from '../hooks/usePrefersReducedMotion.js'
 import { Plane } from 'lucide-react'
-import StoreBadges from './StoreBadges.jsx'
+import StoreBadges, { IosNote } from './StoreBadges.jsx'
 import Reveal from './Reveal.jsx'
 import WordReveal from './WordReveal.jsx'
 import { LogoMark } from './Logo.jsx'
@@ -94,7 +94,16 @@ export default function Download() {
         <Reveal as="p" index={1} className="download-sub">
           Free on Android. Your first itinerary takes about a minute.
         </Reveal>
-        <BoardingPass />
+        <div className="download-actions">
+          <BoardingPass />
+          {/* At a desk the app is a phone away: the code opens the listing on
+              the phone in hand. Below 1024px the badge itself is the way. */}
+          <Reveal index={2} className="download-qr">
+            <img src="/badges/google-play-qr.svg" alt="QR code for GoYo on Google Play" width={148} height={148} />
+            <p>Scan with your Android phone to open GoYo on Google Play.</p>
+          </Reveal>
+        </div>
+        <IosNote className="download-ios" />
       </div>
     </section>
   )

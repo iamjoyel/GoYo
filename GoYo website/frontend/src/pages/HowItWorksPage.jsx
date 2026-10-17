@@ -11,6 +11,7 @@ const STEPS = [
     body: 'Browse curated spots on a live map. Filter by category and minimum rating to surface the places actually worth the detour, and save the ones you like for later.',
     screen: 'explore',
     demo: 'explore',
+    demoProps: { browse: true },
     alt: 'The GoYo Explore map of Scotland, with category filters and top places to visit',
   },
   {
@@ -28,6 +29,13 @@ const STEPS = [
     screen: 'checkin',
     demo: 'checkin',
     alt: 'A GoYo spot card for Salisbury Crags, with +15 XP for checking in when you get there',
+  },
+  {
+    id: 'offline',
+    title: 'Keep going without signal',
+    body: 'Download an area before you set off, and the map, its spots and route-finding keep working offline. Check-ins made out of range sync when you’re back, and you can message nearby GoYo users over Bluetooth.',
+    screen: 'offline',
+    alt: 'GoYo’s Offline maps screen, with an area around Edinburgh and Dundee framed to save for offline use',
   },
   {
     id: 'connect',

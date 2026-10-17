@@ -1,4 +1,5 @@
 import Logo from './Logo.jsx'
+import { PLAY_STORE_URL } from './StoreBadges.jsx'
 
 export default function Footer() {
   return (
@@ -9,16 +10,21 @@ export default function Footer() {
           <p>Explore. Plan. Connect.</p>
         </div>
         <nav className="footer-links" aria-label="Footer">
-          <a href="/#experience">Experience</a>
-          <a href="/#features">Features</a>
+          <a href="/#experience">Features</a>
           <a href="/how-it-works">How it works</a>
           <a href="/faq">FAQ</a>
           <a href="/about">About</a>
           <a href="/privacy">Privacy Policy</a>
           <a href="/terms">Terms of Service</a>
+          <a href={PLAY_STORE_URL} target="_blank" rel="noopener">
+            Get the app
+          </a>
         </nav>
         <div className="footer-meta">
           <p className="footer-note">© 2026 GoYo · Made for the road.</p>
+          <p className="footer-contact">
+            <a href="mailto:contact@goyonders.com">contact@goyonders.com</a>
+          </p>
           <p className="footer-attribution">
             Map data ©{' '}
             <a

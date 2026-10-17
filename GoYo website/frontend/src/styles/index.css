@@ -909,6 +909,95 @@ dd {
   }
 }
 
+/* Over the scrim the muted grey would vanish; the photo's own white, quieter. */
+.hero .ios-note {
+  margin-top: 14px;
+  color: rgb(252 253 254 / 0.8);
+}
+
+/* ─── Why GoYo: four facts right under the hero ───
+   Rows divided by hairlines, not cards: nothing here is pressable. One column
+   on phones, two from 768px, four in a row from 1024px. */
+
+/* No padding below: the story's own top padding is the gap between them. */
+.why {
+  padding-top: clamp(56px, 9vw, 112px);
+}
+
+.why-title {
+  font-size: var(--fs-h2);
+  letter-spacing: var(--track-h2);
+}
+
+.why-list {
+  display: grid;
+  margin-top: 24px;
+  list-style: none;
+}
+
+.why-item {
+  display: grid;
+  grid-template-columns: 48px minmax(0, 1fr);
+  column-gap: 16px;
+  row-gap: 4px;
+  align-content: start;
+  padding-block: 20px;
+  border-top: 1px solid var(--line);
+}
+
+.why-icon {
+  display: grid;
+  grid-row: span 2;
+  place-items: center;
+  width: 48px;
+  height: 48px;
+  border-radius: var(--r-pill);
+  background: var(--accent-soft);
+  color: var(--accent);
+}
+
+.why-icon svg {
+  width: 22px;
+  height: 22px;
+  stroke-width: 1.75;
+}
+
+.why-item h3 {
+  align-self: end;
+  font-size: 1.125rem;
+  line-height: 1.25;
+  letter-spacing: var(--track-h3);
+}
+
+.why-item p {
+  color: var(--muted);
+}
+
+@media (min-width: 768px) {
+  .why-list {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+    column-gap: 40px;
+  }
+}
+
+@media (min-width: 1024px) {
+  .why-list {
+    grid-template-columns: repeat(4, minmax(0, 1fr));
+    column-gap: 32px;
+    margin-top: 40px;
+  }
+
+  .why-item {
+    grid-template-columns: minmax(0, 1fr);
+    padding-top: 28px;
+  }
+
+  .why-icon {
+    grid-row: auto;
+    margin-bottom: 16px;
+  }
+}
+
 /* ─── Story scroll (home showcase, How it works) ─── */
 
 .story {
@@ -990,6 +1079,32 @@ dd {
   color: var(--muted);
 }
 
+/* The specifics under a chapter, each led by a short teal dash: a piece of
+   the route the chapters hang on. */
+.story-points {
+  display: grid;
+  gap: 10px;
+  max-width: 42ch;
+  margin-top: 20px;
+  list-style: none;
+}
+
+.story-points li {
+  position: relative;
+  padding-left: 26px;
+}
+
+.story-points li::before {
+  content: '';
+  position: absolute;
+  top: 0.72em;
+  left: 0;
+  width: 14px;
+  height: 2px;
+  border-radius: var(--r-pill);
+  background: var(--accent);
+}
+
 @media (min-width: 1024px) {
   .story-inner {
     display: grid;
@@ -1017,11 +1132,13 @@ dd {
     gap: 0;
   }
 
+  /* Five chapters now, each carrying its specifics, so a little less height
+     apiece keeps the pinned phone beside words rather than empty page. */
   .story-ch {
     display: flex;
     flex-direction: column;
     justify-content: center;
-    min-height: 78svh;
+    min-height: 70svh;
   }
 
   .story-ch-device {
@@ -1101,12 +1218,6 @@ dd {
   transition: scale 0.6s var(--ease-out);
 }
 
-/* Larger and lifted, so the check-in card and its +15 XP sit mid-frame. */
-.detail--level .detail-visual .live-phone {
-  top: -64px;
-  width: min(70%, 260px);
-}
-
 .detail--saved .detail-visual {
   background: var(--line);
 }
@@ -1119,6 +1230,18 @@ dd {
   display: flex;
   align-items: center;
   background: var(--page);
+}
+
+/* The one card without a picture: a quiet teal panel, its words at the foot
+   like the marquee card's, so a tall cell reads as a panel, not a gap. */
+.detail--inbox {
+  justify-content: flex-end;
+  border-color: transparent;
+  background: var(--accent-soft);
+}
+
+.detail--inbox .detail-icon {
+  background: var(--surface);
 }
 
 .detail-text {
@@ -1233,15 +1356,13 @@ dd {
 @media (min-width: 1024px) {
   .details-grid {
     grid-template-columns: repeat(4, minmax(0, 1fr));
+    /* Four cells, four areas: the night phone stands the full height, the
+       photo runs wide over the one text-only card, and the marquee gets the
+       long bottom row it scrolls along. */
     grid-template-areas:
-      'level level inbox saved'
-      'level level signin saved'
-      'submit submit night night';
+      'saved saved inbox night'
+      'submit submit submit night';
     grid-auto-rows: minmax(260px, auto);
-  }
-
-  .detail--level {
-    grid-area: level;
   }
 
   .detail--inbox {
@@ -1250,10 +1371,6 @@ dd {
 
   .detail--saved {
     grid-area: saved;
-  }
-
-  .detail--signin {
-    grid-area: signin;
   }
 
   .detail--submit {
@@ -1270,31 +1387,24 @@ dd {
     min-height: 180px;
   }
 
-  .detail--level .detail-visual .live-phone {
-    top: 44px;
-    width: min(44%, 280px);
-  }
-
-  /* The two wide, short cells put their text beside the picture. */
-  .detail--submit,
-  .detail--night {
+  /* The wide, short cell puts its text beside the picture. */
+  .detail--submit {
     flex-direction: row-reverse;
     align-items: stretch;
   }
 
-  .detail--submit .detail-text,
-  .detail--night .detail-text {
+  .detail--submit .detail-text {
     flex: 1;
     justify-content: flex-end;
   }
 
-  .detail--submit .detail-visual,
-  .detail--night .detail-visual {
+  .detail--submit .detail-visual {
     flex: 1.2;
   }
 
   .detail--night .detail-visual .live-phone {
-    width: min(52%, 200px);
+    top: 36px;
+    width: min(72%, 220px);
   }
 }
 
@@ -1310,6 +1420,38 @@ dd {
 
   .marquee:hover .marquee-track {
     animation-play-state: paused;
+  }
+}
+
+/* ─── Home FAQ: the doubts between a visitor and the download ───
+   Stacked on phones; from 1024px the heading holds still beside the list. */
+
+.home-faq {
+  padding-block: var(--section-y) 0;
+}
+
+.home-faq-head {
+  display: grid;
+  gap: 8px;
+  margin-bottom: 24px;
+}
+
+.home-faq-list {
+  border-top: 1px solid var(--line);
+}
+
+@media (min-width: 1024px) {
+  .home-faq-inner {
+    display: grid;
+    grid-template-columns: minmax(0, 5fr) minmax(0, 7fr);
+    gap: clamp(48px, 7vw, 120px);
+    align-items: start;
+  }
+
+  .home-faq-head {
+    position: sticky;
+    top: calc(var(--nav-top) + var(--nav-h) + 40px);
+    margin-bottom: 0;
   }
 }
 
@@ -1338,12 +1480,56 @@ dd {
   color: var(--muted);
 }
 
+.download-actions {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  width: 100%;
+}
+
+/* The QR card only exists where there is no phone in hand already. */
+.download-qr {
+  display: none;
+}
+
+.download-ios {
+  margin-top: 28px;
+}
+
 .pass-wrap {
   width: 100%;
   max-width: 420px;
   margin-top: 44px;
   perspective: 900px;
   text-align: left;
+}
+
+@media (min-width: 1024px) {
+  .download-actions {
+    flex-direction: row;
+    justify-content: center;
+    gap: 32px;
+  }
+
+  .download-qr {
+    display: grid;
+    justify-items: center;
+    gap: 12px;
+    width: 204px;
+    margin-top: 44px;
+    padding: 24px 20px 20px;
+    border: 1px solid var(--line);
+    border-radius: var(--r-card);
+    background: var(--surface);
+    box-shadow: var(--shadow-sm);
+    font-size: var(--fs-small);
+    color: var(--muted);
+  }
+
+  .download-qr img {
+    width: 148px;
+    height: 148px;
+  }
 }
 
 .pass {
@@ -1522,6 +1708,7 @@ dd {
 .footer-links a {
   display: flex;
   align-items: center;
+  min-width: 44px;
   min-height: 44px;
   font-weight: 500;
 }
@@ -1533,7 +1720,8 @@ dd {
   color: var(--muted);
 }
 
-.footer-attribution a {
+.footer-attribution a,
+.footer-contact a {
   text-decoration: underline;
   text-underline-offset: 3px;
 }
