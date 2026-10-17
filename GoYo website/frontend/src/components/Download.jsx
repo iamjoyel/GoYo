@@ -98,10 +98,10 @@ export default function Download() {
           <BoardingPass />
           {/* At a desk the app is a phone away: the code opens the listing on
               the phone in hand. Below 1024px the badge itself is the way. */}
-          <Reveal index={2} className="download-qr">
+          <div className="download-qr">
             <img src="/badges/google-play-qr.svg" alt="QR code for GoYo on Google Play" width={148} height={148} />
             <p>Scan with your Android phone to open GoYo on Google Play.</p>
-          </Reveal>
+          </div>
         </div>
         <IosNote className="download-ios" />
       </div>

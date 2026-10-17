@@ -9,8 +9,9 @@ const H = 1449
 const SHEET_TOP = 'inset(19.46% 0% 0% 0% round 5.9% 5.9% 0% 0% / 2.76% 2.76% 0% 0%)'
 const ABOVE_SHEET = 'inset(0% 0% 80.54% 0%)'
 
-const SEQUENCE = [
-  // Tap a photo pin on the map (at 140, 757): press, then the ripple.
+// Tap a photo pin on the map (at 140, 757), and the place opens: shared by
+// both loops below.
+const OPEN = [
   ['.demo-touch--tap', { opacity: [0, 1], scale: [1.4, 1] }, { duration: 0.25, at: 1 }],
   ['.demo-ripple', { opacity: [0.7, 0], scale: [0.6, 2.4] }, { duration: 0.6, at: 1.2 }],
   ['.demo-touch--tap', { opacity: 0, scale: 0.9 }, { duration: 0.25, at: 1.45 }],
@@ -18,6 +19,10 @@ const SEQUENCE = [
   ['.demo-scrim', { opacity: [0, 1] }, { duration: 0.45, at: 1.5 }],
   ['.demo-dim', { opacity: [0, 1] }, { duration: 0.45, at: 1.5 }],
   ['.demo-sheet', { y: ['88%', '0%'] }, { type: 'spring', bounce: 0, duration: 0.7, at: 1.5 }],
+]
+
+const SEQUENCE = [
+  ...OPEN,
   // A beat to take the place in, then slide to complete.
   ...slideSegments(3),
   // Close the sheet the way it came, and reset the slider out of sight.
@@ -31,7 +36,7 @@ const SEQUENCE = [
 // The same opening without the check-in, for a story that gives checking in
 // its own chapter: tap, the sheet rises, a beat to read it, and it closes.
 const BROWSE = [
-  ...SEQUENCE.slice(0, 6),
+  ...OPEN,
   ['.demo-sheet', { y: '88%' }, { duration: 0.5, ease: [0.4, 0, 1, 1], at: 4.6 }],
   ['.demo-dim', { opacity: 0 }, { duration: 0.35, at: 4.7 }],
   ['.demo-scrim', { opacity: 0 }, { duration: 0.35, at: 4.7 }],

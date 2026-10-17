@@ -12,7 +12,7 @@ import SkipLink from './components/SkipLink.jsx'
 export default function App() {
   return (
     <>
-      <SkipLink target="experience" />
+      <SkipLink target="why" />
       <Nav />
       <main>
         <Hero />
