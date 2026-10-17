@@ -227,52 +227,27 @@ dd {
   gap: 8px;
 }
 
-.store-badge {
-  display: inline-flex;
-  align-items: center;
-  gap: 10px;
-  min-height: 52px;
-  padding: 8px 16px 8px 12px;
-  border: 1px solid transparent;
+/* Google's badge artwork, drawn at its 56px. It is a picture of a button, so
+   the press feedback is the only styling it takes. */
+.play-badge {
+  display: inline-block;
   border-radius: var(--r-badge);
-  background: var(--ink);
-  color: var(--surface);
   transition: transform var(--dur-press) ease-out;
 }
 
-.store-badge svg {
-  width: 24px;
-  height: 24px;
-  flex-shrink: 0;
+.play-badge img {
+  display: block;
+  width: auto;
+  height: 56px;
 }
 
-.store-badge:not(.store-badge--soon):active {
+.play-badge:active {
   transform: scale(0.97);
 }
 
-.store-badge-text {
-  display: flex;
-  flex-direction: column;
-  line-height: 1.15;
-}
-
-.store-badge-text small {
-  font-size: 0.6875rem;
-  color: rgb(252 253 254 / 0.78);
-}
-
-.store-badge-text strong {
-  font-size: 1rem;
-  font-weight: 600;
-  letter-spacing: -0.01em;
-}
-
-/* Over the hero photograph: a smoked-glass badge that keeps the scene. */
-.store-badges--hero .store-badge {
-  background: rgb(var(--navy-rgb) / 0.5);
-  border-color: rgb(255 255 255 / 0.28);
-  -webkit-backdrop-filter: blur(12px) saturate(140%);
-  backdrop-filter: blur(12px) saturate(140%);
+.ios-note {
+  font-size: var(--fs-small);
+  color: var(--muted);
 }
 
 /* ─── Nav ─── */
@@ -1978,12 +1953,6 @@ dd {
   .nav-bar,
   .nav--scrolled .nav-bar {
     background: var(--surface);
-    -webkit-backdrop-filter: none;
-    backdrop-filter: none;
-  }
-
-  .store-badges--hero .store-badge {
-    background: var(--ink);
     -webkit-backdrop-filter: none;
     backdrop-filter: none;
   }

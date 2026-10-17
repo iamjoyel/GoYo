@@ -3,15 +3,16 @@ import cx from 'classnames'
 import { m, useMotionValueEvent, useScroll } from 'motion/react'
 import { Menu, X } from 'lucide-react'
 import Logo from './Logo.jsx'
+import { PLAY_STORE_URL } from './StoreBadges.jsx'
 import { SPRING } from '../lib/motion.js'
 
-// Inline links (≥768px). The home page links to its own sections; content
+// Inline links (≥768px). The home page leads with its own sections; content
 // pages link to each other.
 const INLINE = {
   home: [
-    ['#experience', 'Experience'],
-    ['#features', 'Features'],
-    ['#download', 'Download'],
+    ['#experience', 'Features'],
+    ['/how-it-works', 'How it works'],
+    ['/faq', 'FAQ'],
   ],
   page: [
     ['/how-it-works', 'How it works'],
@@ -21,9 +22,7 @@ const INLINE = {
 }
 
 const menuLinks = (home) => [
-  [home ? '#experience' : '/#experience', 'Experience'],
-  [home ? '#features' : '/#features', 'Features'],
-  [home ? '#download' : '/#download', 'Download'],
+  [home ? '#experience' : '/#experience', 'Features'],
   ['/how-it-works', 'How it works'],
   ['/faq', 'FAQ'],
   ['/about', 'About'],
@@ -136,7 +135,8 @@ export default function Nav({ variant = 'home' }) {
             </a>
           ))}
         </nav>
-        <a className="btn btn--primary nav-cta" href={home ? '#download' : '/#download'}>
+        {/* Straight to the listing: the one thing every visitor can do here. */}
+        <a className="btn btn--primary nav-cta" href={PLAY_STORE_URL} target="_blank" rel="noopener">
           Get the app
         </a>
         <button
