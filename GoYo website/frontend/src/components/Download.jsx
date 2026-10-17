@@ -1,5 +1,6 @@
 import { useRef } from 'react'
-import { m, useMotionValue, useReducedMotion, useSpring, useTransform } from 'motion/react'
+import { m, useMotionValue, useSpring, useTransform } from 'motion/react'
+import usePrefersReducedMotion from '../hooks/usePrefersReducedMotion.js'
 import { Plane } from 'lucide-react'
 import StoreBadges from './StoreBadges.jsx'
 import Reveal from './Reveal.jsx'
@@ -21,7 +22,7 @@ const MAX_TILT = 6 // degrees
 
 function BoardingPass() {
   const finePointer = useMediaQuery('(hover: hover) and (pointer: fine)')
-  const reduce = useReducedMotion()
+  const reduce = usePrefersReducedMotion()
   const tilt = finePointer && !reduce
   const rotateX = useSpring(useMotionValue(0), TILT_SPRING)
   const rotateY = useSpring(useMotionValue(0), TILT_SPRING)

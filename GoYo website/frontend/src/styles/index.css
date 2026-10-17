@@ -1997,6 +1997,7 @@ dd {
 @media (scripting: none) {
   [data-reveal],
   .hero-line > span,
+  .words .word > span,
   .pass-wrap {
     opacity: 1 !important;
     transform: none !important;

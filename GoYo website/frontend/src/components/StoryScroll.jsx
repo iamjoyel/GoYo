@@ -1,6 +1,7 @@
 import { useEffect, useRef, useState } from 'react'
 import cx from 'classnames'
-import { m, useInView, useMotionTemplate, useReducedMotion, useTransform } from 'motion/react'
+import { m, useInView, useMotionTemplate, useTransform } from 'motion/react'
+import usePrefersReducedMotion from '../hooks/usePrefersReducedMotion.js'
 import DeviceFrame, { Screen } from './DeviceFrame.jsx'
 import { DEMOS } from './demos/index.js'
 import LivePhone from './LivePhone.jsx'
@@ -83,7 +84,7 @@ export default function StoryScroll({ id, className, chapters, headingLevel = 2 
   const Heading = `h${headingLevel}`
   const trackRef = useRef(null)
   const [active, setActive] = useState(0)
-  const still = useReducedMotion()
+  const still = usePrefersReducedMotion()
   // The stage only exists from 1024px; below that its drift would animate an
   // invisible element every frame.
   const staged = useMediaQuery('(min-width: 1024px)')

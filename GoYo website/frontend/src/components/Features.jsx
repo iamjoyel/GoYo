@@ -1,6 +1,7 @@
 import { useRef } from 'react'
 import cx from 'classnames'
-import { m, useReducedMotion, useTransform } from 'motion/react'
+import { m, useTransform } from 'motion/react'
+import usePrefersReducedMotion from '../hooks/usePrefersReducedMotion.js'
 import { Trophy, BellRing, MapPinPlus, BookmarkCheck, Fingerprint, MoonStar } from 'lucide-react'
 import LivePhone from './LivePhone.jsx'
 import ParallaxMedia from './ParallaxMedia.jsx'
@@ -133,7 +134,7 @@ const DETAILS = [
 // eases back as it leaves, so the swipe itself has weight.
 function RailCard({ rail, className, children }) {
   const ref = useRef(null)
-  const still = useReducedMotion()
+  const still = usePrefersReducedMotion()
   const progress = useScrollProgress(ref, { container: rail, axis: 'x' })
   const scale = useTransform(progress, [0, 0.4, 0.6, 1], [0.9, 1, 1, 0.9])
   return (
