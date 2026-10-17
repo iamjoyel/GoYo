@@ -443,8 +443,26 @@ duration is a token in `styles/tokens.css`. Every entry renders inside
 `LazyMotion strict` + `MotionConfig reducedMotion="user"`. Use `m.*`, never
 `motion.*`; eslint's `varsIgnorePattern` allows `m`.
 
-The home page is `App.jsx`: Nav → Hero → Showcase → Features (the Details
-rail/bento) → Download (boarding pass) → Footer → ChatBot.
+**Prerendered, then hydrated** (2026-10-17, `.claude/workflow/website-premium/`).
+- `npm run build` = `vite build && node scripts/prerender.mjs`. The script SSR-builds
+  each page's own entry into `dist-ssr/` (deleted afterwards), `renderToString`s its
+  default export into the empty `#root` of `dist/*.html`, and leaves heads untouched.
+- Every entry is `export default mount(<Root>…</Root>)` (`lib/mount.js`): it hydrates
+  when `#root` has markup and calls `createRoot` when it is empty (the dev server).
+- **Render must be server-safe.** Browser globals belong only in effects, handlers and
+  ref callbacks, and the first render must equal the server's. `useMediaQuery` and
+  `usePrefersReducedMotion` are `false` until hydrated: never Motion's
+  `useReducedMotion` for anything that changes rendered style. Size visible things
+  from CSS, as Reveal does with `--reveal-travel`. `src/entries/server-render.test.js`
+  renders all seven pages.
+- `m.*` entrances ship at their `initial` pose. A `(scripting: none)` rule in
+  `index.css` shows `[data-reveal]`, the hero lines, word reveals and the boarding
+  pass to no-JS visitors.
+
+The home page is `App.jsx`: Nav → Hero → WhyGoyo (four facts) → Showcase (five
+chapters: explore, plan, XP, offline, Connect) → Features (four-card rail/bento) →
+HomeFaq (five questions, picked by id from `lib/faq.js`) → Download (boarding pass,
+plus a QR card from 1024px) → Footer → ChatBot.
 - `components/StoryScroll.jsx` powers the Showcase and How it works: stacked
   chapters on phones, a pinned phone ≥1024.
 - `Photo.jsx` / `DeviceFrame.jsx` (`Screen`) serve AVIF/WebP from
@@ -458,8 +476,14 @@ Bot "Yondr": `components/bot/` with rule-based `lib/botBrain.js`. Its Three.js
 avatar loads after the first interaction plus idle. Legal copy lives in
 `lib/legalContent.js` as structured blocks, kept in wording-sync with the app's
 `legal_pages.dart`.
-`components/StoreBadges.jsx` — **store links are placeholders** behind a
-`LAUNCHED` flag. Tests: vitest, configured in its **own `vitest.config.js`**.
+`components/StoreBadges.jsx` holds the one `PLAY_STORE_URL` (GoYo is **live on Google
+Play**; there is no App Store listing). It renders Google's official badge
+(`public/badges/google-play.png`) and `IosNote` ("the iOS version is on its way").
+The QR code `public/badges/google-play-qr.svg` encodes the same URL. **Copy rule:**
+every claim must match the Play listing, and chat is "encrypted per conversation",
+**never end-to-end**. The sharing card `public/og/goyo-card.jpg` is rendered by
+`scripts/social-card.mjs`. `src/lib/seo.test.js` checks every head. Tests: vitest,
+configured in its **own `vitest.config.js`**.
 Docs: the design, plan and review records in `.claude/workflow/website-journal/`
 (the redesign) and `.claude/workflow/website-motion/` (motion and in-phone demos).
 
