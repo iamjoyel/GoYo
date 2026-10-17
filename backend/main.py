@@ -19,7 +19,7 @@ from itinerary.plan import plan_trip
 from itinerary.requirements import RequirementsError, build_requirements
 from itinerary import osm_venues as itinerary_osm_venues
 from itinerary import weather as itinerary_weather
-from sqlalchemy import create_engine, Column, Integer, String, Boolean, Float, UniqueConstraint, ForeignKey, Table, Text, case, text, func, or_, exists, select
+from sqlalchemy import create_engine, Column, Integer, String, Boolean, Float, UniqueConstraint, ForeignKey, Table, Text, case, text, func, and_, or_, exists, select
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.declarative import declarative_base
 from sqlalchemy.orm import sessionmaker, Session, relationship, selectinload
@@ -848,6 +848,35 @@ class SupportMessage(Base):
     # Read by the OTHER side: a user message is unread until support opens it,
     # and vice versa. Drives the unread badge at both ends.
     read = Column(Boolean, default=False)
+
+class SupportThread(Base):
+    """The admin side of one traveller's conversation: is it finished, and who
+    is handling it. Everything else about a thread stays derived from its
+    messages.
+
+    Keyed on the address because there is one open-ended thread per person --
+    the same assumption SupportMessage already makes.
+
+    LAZY, AND NEVER BACKFILLED: a conversation with no row here is Open and
+    unassigned, and the row appears only when someone first resolves or assigns
+    it. So every read of `status` or `assignee_email` goes through a LEFT JOIN
+    with `func.coalesce(SupportThread.status, "Open")` -- filter on the column
+    itself and "Open" silently excludes every conversation nobody has touched,
+    which is most of them. Backfilling a row per existing conversation was the
+    alternative and was rejected: the additive migration block is nullable-and-
+    additive only and must never rewrite data.
+
+    A brand-new TABLE, which create_all does create, so it must NOT appear in
+    _ADDITIVE_COLUMNS -- an entry there would ALTER a table that does not exist.
+    """
+    __tablename__ = "support_threads"
+    user_email = Column(String, primary_key=True, index=True)
+    status = Column(String, default="Open")        # SUPPORT_STATUSES
+    assignee_email = Column(String, nullable=True, index=True)  # an admin's
+    # Null unless Resolved: cleared again on reopening, or a reopened thread
+    # still reads as closed to anything counting resolutions.
+    resolved_at = Column(String, nullable=True)
+    updated_at = Column(String, nullable=True)
 
 class AppFeedback(Base):
     """One piece of feedback sent from the app during testing.
@@ -4270,6 +4299,11 @@ def get_referral_info(email: str, db: Session = Depends(get_db)):
 
 # ── Support conversation ─────────────────────────────────────────────────────
 SUPPORT_MAX_LEN = 2000
+# The whole vocabulary of SupportThread.status. Two states on purpose: a
+# conversation is either still someone's problem or it is not, and anything
+# finer would be a workflow nobody asked for. "Open" is also what an absent
+# thread row means, so it must stay the first entry and the default.
+SUPPORT_STATUSES = ("Open", "Resolved")
 
 class SupportSendSchema(BaseModel):
     email: str
@@ -4319,28 +4353,149 @@ def get_support_unread(email: str, request: Request,
                  SupportMessage.read == False).count())
     return {"unread": n}
 
+SUPPORT_PAGE_SIZE_DEFAULT = 25
+# There is no "all". The endpoint this replaced had no limit of any kind --
+# every message ever sent, assembled into every conversation's full history --
+# and a page_size the caller can open up would put that straight back.
+SUPPORT_PAGE_SIZE_MAX = 100
+
+def _support_status_expr():
+    """`COALESCE(status, 'Open')`, which is the ONLY safe way to read a
+    thread's status.
+
+    support_threads rows are lazy: most conversations have no row at all, so
+    `SupportThread.status == "Open"` excludes every conversation nobody has
+    touched -- and an operator reads the resulting empty list as "no work".
+    """
+    return func.coalesce(SupportThread.status, "Open")
+
+def _support_unread_case():
+    """1 for a question still waiting on a reply, 0 for anything else.
+
+    COALESCE on `read` because the Python loop this replaces counted a NULL as
+    unread (`not None` is True) and `read = false` would not -- the number in
+    the page header has to keep meaning exactly what it meant before.
+    """
+    return case(
+        (and_(SupportMessage.sender == "user",
+              func.coalesce(SupportMessage.read, False) == False), 1),  # noqa: E712
+        else_=0)
+
+def _support_previews(db: Session, addresses: list) -> dict:
+    """{address: the newest message's text} for one page, in ONE query.
+
+    The window does the picking inside the database, so this returns one row
+    per address instead of one per message. A correlated subquery per row, or
+    a lookup inside the loop that renders the page, would reinstate the
+    per-thread query this rebuild exists to remove -- and would still produce
+    the right previews, which is why the test counts statements.
+    """
+    if not addresses:
+        return {}
+    ranked = (db.query(
+                  SupportMessage.user_email.label("email"),
+                  SupportMessage.text.label("text"),
+                  func.row_number().over(
+                      partition_by=SupportMessage.user_email,
+                      # Same ordering as the MAX(created_at) the list sorts
+                      # on, or the preview could belong to a different message
+                      # than last_at reports.
+                      order_by=[SupportMessage.created_at.desc(),
+                                SupportMessage.id.desc()]).label("row_no"))
+              .filter(SupportMessage.user_email.in_(addresses)).subquery())
+    return {r.email: r.text for r in
+            db.query(ranked.c.email, ranked.c.text)
+              .filter(ranked.c.row_no == 1).all()}
+
 @app.get("/api/admin/support")
-def admin_support_threads(db: Session = Depends(get_db)):
-    """Every conversation, most recently active first, with the unread count
-    of questions waiting on a reply."""
-    rows = db.query(SupportMessage).order_by(SupportMessage.id.asc()).all()
-    threads: dict = {}
-    for r in rows:
-        t = threads.setdefault(r.user_email, {
-            "email": r.user_email, "messages": [], "unread": 0,
-            "last_at": r.created_at,
-        })
-        t["messages"].append({"sender": r.sender, "text": r.text,
-                              "created_at": r.created_at})
-        t["last_at"] = r.created_at
-        if r.sender == "user" and not r.read:
-            t["unread"] += 1
-    for t in threads.values():
-        u = db.query(User).filter(User.email == t["email"]).first()
-        t["user_name"] = u.user_name if u else t["email"]
-    out = sorted(threads.values(), key=lambda t: t["last_at"], reverse=True)
-    return {"threads": out,
-            "waiting": sum(1 for t in out if t["unread"] > 0)}
+def admin_support_threads(page: int = 1,
+                          page_size: int = SUPPORT_PAGE_SIZE_DEFAULT,
+                          status: str = "", assignee: str = "",
+                          db: Session = Depends(get_db)):
+    """One page of conversation SUMMARIES, most recently active first.
+
+    No messages: the history of a conversation arrives from
+    GET /api/admin/support/{email} when one is opened. What this endpoint used
+    to do -- load every message ever sent, build every conversation complete
+    with its transcript, then run one `users` lookup per thread, all of it
+    polled every 30 seconds -- made the response scale with total message
+    volume. It now scales with the page.
+
+    Five statements, whatever the page holds: the page, its previews, the
+    total, `waiting` and the counts. `waiting` and `counts` are over the whole
+    table on purpose -- the header has always said how many conversations are
+    waiting, and a number that quietly became "waiting on this page" would
+    shrink as the admin paged forward with nothing to say so.
+    """
+    status_expr = _support_status_expr()
+    # A thread is still whatever you get by grouping the messages; the row in
+    # support_threads only decorates it, which is why the grouping comes first
+    # and the two LEFT JOINs hang off it.
+    grouped = (db.query(SupportMessage.user_email.label("email"),
+                        func.max(SupportMessage.created_at).label("last_at"),
+                        func.sum(_support_unread_case()).label("unread"))
+               .group_by(SupportMessage.user_email)
+               .subquery())
+    query = (db.query(grouped.c.email, grouped.c.last_at, grouped.c.unread,
+                      status_expr.label("status"),
+                      SupportThread.assignee_email, User.user_name)
+             .select_from(grouped)
+             .outerjoin(SupportThread,
+                        SupportThread.user_email == grouped.c.email)
+             # The join that kills the N+1: the traveller's name arrives with
+             # the page instead of one query per thread.
+             .outerjoin(User, User.email == grouped.c.email))
+
+    wanted = (status or "").strip()
+    if wanted:   # "" is the segment's "All", not a search for a blank status
+        query = query.filter(status_expr == wanted)
+    who = (assignee or "").strip()
+    if who:
+        query = query.filter(SupportThread.assignee_email == who)
+
+    total = query.count()
+    page_size = max(1, min(page_size, SUPPORT_PAGE_SIZE_MAX))
+    page = max(1, page)
+    # email breaks ties, so two conversations whose newest messages share a
+    # timestamp keep a stable order and neither slips between two pages.
+    rows = (query.order_by(grouped.c.last_at.desc(), grouped.c.email.asc())
+            .limit(page_size).offset((page - 1) * page_size).all())
+
+    previews = _support_previews(db, [r.email for r in rows])
+    threads = [{"email": r.email,
+                # Falls back to the address: a null here renders as a blank
+                # line, and support conversations outlive accounts.
+                "user_name": r.user_name or r.email,
+                "last_at": r.last_at,
+                "preview": previews.get(r.email, ""),
+                "unread": int(r.unread or 0),
+                "status": r.status,
+                "assignee_email": r.assignee_email} for r in rows]
+
+    waiting = (db.query(func.count(func.distinct(SupportMessage.user_email)))
+               .filter(SupportMessage.sender == "user",
+                       func.coalesce(SupportMessage.read, False) == False)  # noqa: E712
+               .scalar() or 0)
+
+    # Every status present even at zero, so a missing key never has to be read
+    # as "none". Counted over conversations rather than messages, and through
+    # the same COALESCE as the filter -- group by the raw column instead and
+    # every untouched conversation lands under a null key, so the chips and
+    # the list disagree and neither is wrong.
+    counts = {s: 0 for s in SUPPORT_STATUSES}
+    for value, n in (db.query(status_expr,
+                              func.count(func.distinct(
+                                  SupportMessage.user_email)))
+                     .select_from(SupportMessage)
+                     .outerjoin(SupportThread,
+                                SupportThread.user_email ==
+                                SupportMessage.user_email)
+                     .group_by(status_expr).all()):
+        if value in counts:
+            counts[value] = n
+
+    return {"threads": threads, "total": total, "page": page,
+            "page_size": page_size, "waiting": waiting, "counts": counts}
 
 class SupportReplySchema(BaseModel):
     email: str
@@ -4407,9 +4562,167 @@ def admin_support_reply(data: SupportReplySchema,
        .filter(SupportMessage.user_email == email,
                SupportMessage.sender == "user")
        .update({SupportMessage.read: True}, synchronize_session=False))
+    # Touch the thread record, get-or-create: rows are lazy, so for most
+    # conversations a reply is the first thing that ever happens to one.
+    # The status is deliberately NOT changed -- answering someone is not
+    # closing them out, and resolving here would silently shut threads an
+    # admin meant to keep open, with nothing in the audit log that they
+    # chose to.
+    thread = (db.query(SupportThread)
+              .filter(SupportThread.user_email == email).first())
+    if thread is None:
+        thread = SupportThread(user_email=email, status="Open")
+        db.add(thread)
+    thread.updated_at = datetime.now().isoformat()
     db.commit()
     _audit(actor, "support_reply", target=email)
     return {"status": "sent"}
+
+# ROUTE ORDER: FastAPI matches in declaration order, and an address is just a
+# path segment -- /api/admin/support/{email} matches "reply", "export.csv" or
+# anything else somebody adds later. Every literal /api/admin/support/<word>
+# route must therefore be declared ABOVE the one below, as the feedback routes
+# are. (The reply route above survives today only because it is a POST; a
+# literal GET added below this line would be swallowed silently.)
+SUPPORT_MESSAGE_MAX = 200
+
+def _support_thread_payload(db: Session, address: str, row) -> dict:
+    """One thread record: the shape BOTH the detail GET and the PATCH return,
+    so the page keeps a single type for the two and a resolve can drop its
+    response straight into the state the fetch filled.
+
+    One function rather than two dict literals, because the second literal is
+    where a field gets added to one response and quietly missed from the
+    other. `row` may be None -- that is the lazy rule, not an error.
+    """
+    u = db.query(User).filter(User.email == address).first()
+    return {
+        "email": address,
+        "user_name": u.user_name if u else address,
+        # The same COALESCE the list uses, in Python: an absent row -- and
+        # a row whose status was never set -- both mean Open.
+        "status": (row.status if row and row.status else "Open"),
+        "assignee_email": row.assignee_email if row else None,
+        "resolved_at": row.resolved_at if row else None,
+        "updated_at": row.updated_at if row else None,
+    }
+
+@app.get("/api/admin/support/{email}")
+def admin_support_thread(email: str, db: Session = Depends(get_db)):
+    """One conversation: its thread record and its messages.
+
+    The newest SUPPORT_MESSAGE_MAX messages, handed back oldest first -- a
+    transcript reads top to bottom, and the question being answered is at the
+    bottom. So the cap takes the newest and then reverses them; ordering
+    ascending and limiting would return the right number of messages and hide
+    everything recent, which is the opposite of what the cap is for.
+
+    Reading changes nothing: no thread row is created, and no message is
+    marked read. Sending a reply remains the only thing that clears the
+    unread count.
+    """
+    address = (email or "").strip().lower()
+    rows = (db.query(SupportMessage)
+            .filter(SupportMessage.user_email == address)
+            .order_by(SupportMessage.created_at.desc(),
+                      SupportMessage.id.desc())
+            .limit(SUPPORT_MESSAGE_MAX).all())
+    rows.reverse()
+    row = (db.query(SupportThread)
+           .filter(SupportThread.user_email == address).first())
+    if not rows and row is None:
+        # Both, not either: a conversation whose messages were purged still
+        # has a thread record the list may be showing, and 404ing on it would
+        # leave the admin unable to open something they can see.
+        raise HTTPException(status_code=404, detail="No such conversation")
+
+    return {
+        "thread": _support_thread_payload(db, address, row),
+        "messages": [{"id": r.id, "sender": r.sender, "text": r.text,
+                      "created_at": r.created_at, "read": bool(r.read)}
+                     for r in rows],
+    }
+
+class SupportThreadUpdateSchema(BaseModel):
+    status: Optional[str] = None
+    assignee_email: Optional[str] = None
+
+# ROUTE ORDER: this is a second /api/admin/support/{email} route and is bound
+# by exactly the same rule as the GET above -- a literal
+# /api/admin/support/<word> added later must go ABOVE both, or the address
+# parameter swallows it.
+@app.patch("/api/admin/support/{email}")
+def admin_update_support_thread(email: str, data: SupportThreadUpdateSchema,
+                                actor: str = Depends(admin_actor),
+                                db: Session = Depends(get_db)):
+    """Resolve, reopen or assign one conversation.
+
+    Get-or-create: support_threads rows are lazy and never backfilled, so
+    most conversations have no row and this is what brings one into being --
+    but only for an address that is actually in support, on the same test the
+    detail GET uses. 404 otherwise.
+
+    A field left out means leave it alone -- the page sends what it edited,
+    and assigning someone must not also reopen a thread. `assignee_email` is
+    the one field where an explicit null clears, because the picker's
+    "nobody" has no sensible string, which is why its presence is read from
+    the request body rather than from "is not None" like the status. Both
+    follow the Feedback patch, down to reusing its Active-Admin lookup.
+
+    Everything is validated BEFORE the row is fetched, so a rejected patch
+    cannot leave a freshly created thread record behind as its only trace.
+    """
+    address = (email or "").strip().lower()
+    status = None
+    if data.status is not None:
+        if data.status not in SUPPORT_STATUSES:
+            raise HTTPException(status_code=400, detail="Unknown status")
+        status = data.status
+
+    sets_assignee = "assignee_email" in data.model_fields_set
+    assignee = None
+    if sets_assignee:
+        asked = sanitize_text(data.assignee_email or "").strip()
+        if asked:
+            assignee = _active_admin_addresses(db).get(asked.lower())
+            if assignee is None:
+                # 400 rather than 404, as Feedback does: the picker holds
+                # Active Admins only, so anything else is a stale page or a
+                # hand-made request -- and a conversation handed to someone
+                # who cannot sign in looks owned while nobody owns it.
+                raise HTTPException(status_code=400,
+                                    detail="Assignee must be an active admin")
+
+    row = (db.query(SupportThread)
+           .filter(SupportThread.user_email == address).first())
+    if row is None:
+        has_messages = (db.query(SupportMessage.id)
+                        .filter(SupportMessage.user_email == address)
+                        .first() is not None)
+        if not has_messages:
+            # The detail GET's rule exactly: no messages and no row is not a
+            # conversation. Without this, a typo in the address writes a
+            # stranger's email into support_threads -- a personal-data row
+            # for someone who never contacted support.
+            raise HTTPException(status_code=404,
+                                detail="No such conversation")
+        row = SupportThread(user_email=address, status="Open")
+        db.add(row)
+
+    now = datetime.now().isoformat()
+    if status is not None:
+        row.status = status
+        # Cleared on reopening rather than merely ignored: a reopened thread
+        # that kept its stamp still reads as closed to anything counting
+        # resolutions.
+        row.resolved_at = now if status == "Resolved" else None
+    if sets_assignee:
+        row.assignee_email = assignee
+    row.updated_at = now
+    db.commit()
+    db.refresh(row)
+    _audit(actor, "support_thread_update", target=address, detail=row.status)
+    return {"thread": _support_thread_payload(db, address, row)}
 
 # ── Tester feedback ──────────────────────────────────────────────────────────
 FEEDBACK_KINDS = ("bug", "idea", "praise", "other")
@@ -6704,6 +7017,16 @@ def purge_personal_data(db: Session, email: str) -> dict:
     # table this sweep had missed.
     _n("support_messages", db.query(SupportMessage)
        .filter(SupportMessage.user_email == email)
+       .delete(synchronize_session=False))
+    # The admin side of that same conversation, keyed on the TRAVELLER's
+    # address as well. Deleted, not anonymised like the reports and feedback
+    # above: there is no substance to preserve -- a status, an assignee and
+    # two timestamps describing the messages the line above just removed --
+    # and `user_email` is the primary key, so anonymising would collide on
+    # the second purged traveller and raise in the middle of a sweep that
+    # has already deleted half of someone's data.
+    _n("support_threads", db.query(SupportThread)
+       .filter(SupportThread.user_email == email)
        .delete(synchronize_session=False))
     _n("visit_photos", db.query(VisitPhoto)
        .filter(VisitPhoto.user_email == email)
