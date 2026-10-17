@@ -43,18 +43,76 @@ export interface SupportMessage {
   created_at: string;
 }
 
-export interface SupportThread {
+export type SupportStatus = 'Open' | 'Resolved';
+export const SUPPORT_STATUSES: SupportStatus[] = ['Open', 'Resolved'];
+
+/**
+ * One row of the thread list.
+ *
+ * Deliberately carries **no messages**. The list used to return every message
+ * ever sent, in every conversation, to a page that polls -- so the response
+ * grew with total message volume. Messages now come from `supportThread()`,
+ * for the one conversation actually opened.
+ *
+ * `email` is the *traveller's* address. Unlike the Feedback surface, Support
+ * legitimately holds it: replying to them is the point of the page.
+ * `assignee_email` below is an *admin's* address -- who is handling this.
+ */
+export interface SupportThreadSummary {
   email: string;
   user_name: string;
-  messages: SupportMessage[];
   /** Questions from this traveller still awaiting a reply. */
   unread: number;
   last_at: string;
+  /** The newest message's text, for the list row. */
+  preview: string;
+  status: SupportStatus;
+  assignee_email: string | null;
 }
 
-export interface SupportThreads {
-  threads: SupportThread[];
+/**
+ * A thread's own record. Rows are created lazily and never backfilled: a
+ * conversation nobody has resolved or assigned has no row at all, and the
+ * backend reports it as Open and unassigned rather than inventing one.
+ */
+export interface SupportThreadRecord {
+  /** The traveller's address, which is also the thread's key. */
+  email: string;
+  /** Their name, or the address again once the account is gone -- support
+   *  conversations outlive accounts, and the server falls back the same way
+   *  the list does. */
+  user_name: string;
+  status: SupportStatus;
+  /** An Active Admin's address, or null while nobody has taken it. */
+  assignee_email: string | null;
+  resolved_at: string | null;
+  updated_at: string | null;
+}
+
+/** One conversation: its record, plus the messages the list no longer carries. */
+export interface SupportThreadDetail {
+  thread: SupportThreadRecord;
+  messages: SupportMessage[];
+}
+
+/** Every filter the thread list understands; all of them optional. */
+export interface SupportQuery {
+  page?: number;
+  page_size?: number;
+  status?: string;
+  assignee?: string;
+}
+
+export interface SupportListResponse {
+  threads: SupportThreadSummary[];
+  /** Threads matching the filters, not rows in `threads` -- that is one page. */
+  total: number;
+  page: number;
+  page_size: number;
+  /** Conversations awaiting a reply across the whole table, not this page. */
   waiting: number;
+  /** Threads per status, also whole-table, for the filter segment. */
+  counts: Record<string, number>;
 }
 
 export type FeedbackKind = 'bug' | 'idea' | 'praise' | 'other';
@@ -368,10 +426,13 @@ export interface Analytics {
   };
 }
 
-// Shared by the list call and the CSV link, so an export always carries
-// exactly the filters on screen. Unset and blank values are left out rather
-// than sent empty, which the backend would have to tell apart from a filter.
-const feedbackQueryString = (query: FeedbackQuery) => {
+// Shared by the feedback list call, the CSV link and the support thread list,
+// so an export always carries exactly the filters on screen. Unset and blank
+// values are left out rather than sent empty, which the backend would have to
+// tell apart from a filter. Takes any query object rather than one surface's
+// shape -- the serialisation is identical for all of them, and a second copy
+// is how the two would drift.
+const queryString = (query: object) => {
   const params = new URLSearchParams();
   for (const [key, value] of Object.entries(query)) {
     if (value === undefined || value === null) continue;
@@ -477,9 +538,27 @@ export const api = {
   deleteCategory: (id: number) =>
     axios.delete<{ status: string; unlinked_places: number }>(`${ADMIN}/categories/${id}`).then(res => res.data),
 
-  // Support conversations
-  supportThreads: () =>
-    axios.get<SupportThreads>(`${ADMIN}/support`).then(res => res.data),
+  // Support conversations. The list is one page of summaries and carries no
+  // messages at all; a conversation's messages arrive from supportThread()
+  // when that conversation is opened.
+  supportThreads: (query: SupportQuery = {}) =>
+    axios.get<SupportListResponse>(`${ADMIN}/support${queryString(query)}`).then(res => res.data),
+  // The traveller's address is a path segment here, so it has to be encoded:
+  // a "+" or "#" in a local part would otherwise change which route is hit.
+  supportThread: (email: string) =>
+    axios.get<SupportThreadDetail>(`${ADMIN}/support/${encodeURIComponent(email)}`).then(res => res.data),
+  // Resolve/reopen and assign. `assignee_email` is an Active Admin's address
+  // (validated server-side), not the traveller's; null unassigns.
+  updateSupportThread: (
+    email: string,
+    patch: Partial<Pick<SupportThreadRecord, 'status' | 'assignee_email'>>,
+  ) =>
+    axios
+      // The server wraps the record in `{thread}`, exactly as the detail GET
+      // does, so the two responses stay one shape; unwrapped here so callers
+      // hold a record either way.
+      .patch<{ thread: SupportThreadRecord }>(`${ADMIN}/support/${encodeURIComponent(email)}`, patch)
+      .then(res => res.data.thread),
   supportReply: (email: string, text: string) =>
     axios.post<{ status: string }>(`${ADMIN}/support/reply`, { email, text }).then(res => res.data),
 
@@ -487,7 +566,7 @@ export const api = {
   // and paging are the server's job -- the panel holds one page. The query is
   // optional so the page can keep calling feedback() until it is rebuilt.
   feedback: (query: FeedbackQuery = {}) =>
-    axios.get<FeedbackResponse>(`${ADMIN}/feedback${feedbackQueryString(query)}`).then(res => res.data),
+    axios.get<FeedbackResponse>(`${ADMIN}/feedback${queryString(query)}`).then(res => res.data),
   feedbackDetail: (id: number) =>
     axios.get<FeedbackDetail>(`${ADMIN}/feedback/${id}`).then(res => res.data),
   updateFeedback: (
@@ -513,7 +592,7 @@ export const api = {
   // put a 30-day admin credential into browser history, access logs and
   // Referer headers.
   feedbackExportUrl: (query: FeedbackQuery = {}) =>
-    `${ADMIN}/feedback/export.csv${feedbackQueryString(query)}`,
+    `${ADMIN}/feedback/export.csv${queryString(query)}`,
   /**
    * The export as a Blob, with the Bearer token attached by the interceptor.
    * Paging is dropped deliberately: an export is the whole match, not the page
