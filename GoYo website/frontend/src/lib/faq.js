@@ -29,13 +29,13 @@ export const FAQS = [
     id: 'where',
     group: 'About GoYo',
     q: 'Where does GoYo work?',
-    a: 'The map, offline mode and route-finding work anywhere in the world. Plans are built around GoYo’s own collection of places, which is still growing: it is strongest around Edinburgh and central Scotland, with a few in the Lake District and north Wales, so that is where itineraries are fullest today. Wherever you are, you can add the places you find.',
+    a: 'The map and route-finding work anywhere in the world. Plans are built around GoYo’s own collection of places, which is still growing: it is strongest around Edinburgh and central Scotland, with a few in the Lake District and north Wales, so that is where itineraries are fullest today. Wherever you are, you can add the places you find.',
   },
   {
     id: 'features',
     group: 'Using the app',
     q: 'What can I do with GoYo?',
-    a: 'Explore a map of spots and filter by category and rating, plan a single day or a multi-day road trip with real routes, save places, check in when you arrive to earn XP and levels, keep going offline, and meet other travellers through Connect.',
+    a: 'Explore a map of spots and filter by category and rating, plan a single day or a multi-day road trip with real routes, save places, check in when you arrive to earn XP and levels, open saved trips with no signal, and meet other travellers through Connect.',
   },
   {
     id: 'planner',
@@ -47,7 +47,7 @@ export const FAQS = [
     id: 'offline',
     group: 'Using the app',
     q: 'Does GoYo work without signal?',
-    a: 'Yes. Download an area before you set off and the map, its spots and route-finding keep working offline. Check-ins made out of range are saved on your phone and sync when you’re back online. GoYo can also find and message other GoYo users nearby over Bluetooth, with no internet at all.',
+    a: 'Partly. Map areas you’ve already looked at, and the spots you last loaded, keep showing with no connection, and a trip you’ve saved opens offline. Check-ins made out of range are saved on your phone and sync when you’re back online. GoYo can also find and message other GoYo users nearby over Bluetooth, with no internet at all. Planning a new trip and route-finding need a connection.',
   },
   {
     id: 'checkins',

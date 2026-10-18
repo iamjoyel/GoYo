@@ -12,8 +12,8 @@ const REASONS = [
   },
   {
     Icon: WifiOff,
-    title: 'Works with no signal',
-    body: 'Download an area and the map, its spots and routing keep working offline.',
+    title: 'Made for patchy signal',
+    body: 'Maps you’ve already seen and trips you’ve saved open offline, and check-ins sync when you’re back.',
   },
   {
     Icon: MapPinCheck,

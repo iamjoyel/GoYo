@@ -49,6 +49,19 @@ describe('faqsById', () => {
   })
 })
 
+describe('what works without signal', () => {
+  // The offline-area download and offline route-finding left the app in
+  // fd0b158 (1.0.0+34). What still works is the tile and place cache, saved
+  // trips, queued check-ins and Bluetooth Nearby Chat.
+  it('never offers the offline-area download the app removed', () => {
+    for (const { q, a } of FAQS) expect(a, q).not.toMatch(/download an area|offline (maps|mode)/i)
+  })
+
+  it('says route-finding needs a connection', () => {
+    expect(faqsById(['offline'])[0].a).toMatch(/route-finding need a connection/)
+  })
+})
+
 describe('faq.html structured data', () => {
   it('only claims questions the page shows, with the same answers', () => {
     const byQuestion = new Map(FAQS.map((f) => [plain(f.q), plain(f.a)]))

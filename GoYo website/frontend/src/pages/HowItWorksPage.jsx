@@ -32,10 +32,10 @@ const STEPS = [
   },
   {
     id: 'offline',
-    title: 'Keep going without signal',
-    body: 'Download an area before you set off, and the map, its spots and route-finding keep working offline. Check-ins made out of range sync when you’re back, and you can message nearby GoYo users over Bluetooth.',
-    screen: 'offline',
-    alt: 'GoYo’s Offline maps screen, with an area around Edinburgh and Dundee framed to save for offline use',
+    title: 'Go where the signal doesn’t',
+    body: 'Map areas you’ve already looked at, and the spots you last loaded, stay on your phone, and a trip you’ve saved opens with no connection. Check-ins made out of range sync when you’re back, and you can message nearby GoYo users over Bluetooth.',
+    screen: 'explore-dark',
+    alt: 'The GoYo Explore map of Edinburgh in dark mode',
   },
   {
     id: 'connect',
