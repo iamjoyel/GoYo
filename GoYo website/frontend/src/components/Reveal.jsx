@@ -1,5 +1,4 @@
 import { m } from 'motion/react'
-import useMediaQuery from '../hooks/useMediaQuery.js'
 import { reveal } from '../lib/motion.js'
 
 /**
@@ -8,17 +7,23 @@ import { reveal } from '../lib/motion.js'
  * travel half the distance, so a quick thumb scroll never outruns the text.
  * Under reduced motion MotionConfig drops the travel and only opacity moves.
  *
+ * The distance is the --reveal-travel token, not a media-query read: pages
+ * are prerendered, and neither the server nor the hydrating render (which has
+ * to match it) knows the viewport, but CSS sizes the travel before any script
+ * runs. Motion resolves the var() when the reveal starts.
+ *
  * `fade={false}` keeps the travel but not the fade, for content that is on
  * screen at load: anything starting transparent is not yet "painted", and
- * would hold back the page's largest-paint time.
+ * would hold back the page's largest-paint time. `data-reveal` is what the
+ * no-JS rule in index.css shows, since nothing else would ever end the reveal.
  */
 export default function Reveal({ as = 'div', index = 0, fade = true, className, children, ...rest }) {
-  const wide = useMediaQuery('(min-width: 1024px)')
   const Tag = m[as]
   return (
     <Tag
       className={className}
-      initial={{ opacity: fade ? 0 : 1, y: wide ? 24 : 12 }}
+      data-reveal=""
+      initial={{ opacity: fade ? 0 : 1, y: 'var(--reveal-travel)' }}
       whileInView={{ opacity: 1, y: 0 }}
       viewport={{ once: true, amount: 0.25 }}
       transition={reveal(index)}

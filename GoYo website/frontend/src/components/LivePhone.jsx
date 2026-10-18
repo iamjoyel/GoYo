@@ -1,6 +1,7 @@
 import { useRef } from 'react'
 import cx from 'classnames'
-import { m, useReducedMotion, useTransform } from 'motion/react'
+import { m, useTransform } from 'motion/react'
+import usePrefersReducedMotion from '../hooks/usePrefersReducedMotion.js'
 import DeviceFrame, { Screen } from './DeviceFrame.jsx'
 import useScrollProgress from '../hooks/useScrollProgress.js'
 
@@ -18,7 +19,7 @@ import useScrollProgress from '../hooks/useScrollProgress.js'
  */
 export default function LivePhone({ screen, alt, sizes, priority, tilt = 18, lift = 60, className, children }) {
   const ref = useRef(null)
-  const still = useReducedMotion()
+  const still = usePrefersReducedMotion()
   const progress = useScrollProgress(ref)
   const rotateX = useTransform(progress, [0, 0.4, 0.6, 1], [tilt, 0, 0, -6])
   const scale = useTransform(progress, [0, 0.4, 0.6, 1], [0.92, 1, 1, 0.97])

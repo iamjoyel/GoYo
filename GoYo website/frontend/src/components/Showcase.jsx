@@ -1,26 +1,66 @@
 import StoryScroll from './StoryScroll.jsx'
 
+// The visitor's own journey: find a place, plan around it, go and check in,
+// keep going without signal, and meet people on the way. Every line is a
+// claim the Play listing or the app's code makes; `points` are the specifics
+// a reader at a desk wants beside the phone.
 const CHAPTERS = [
   {
     id: 'explore',
     title: 'A map of places worth the detour.',
-    body: 'Every spot is added by travellers and checked by a review team before it goes live. Filter by what you’re into and save the keepers.',
+    body: 'Famous sights and the spots travellers add, on one map. Every spot is checked by a review team before it goes live.',
+    points: [
+      'Filter by category and minimum rating',
+      'Ratings, entry cost and opening hours where known',
+      'Save the keepers for later',
+    ],
     screen: 'explore',
     demo: 'explore',
+    // Opening a place is this chapter's story; checking in is chapter three's.
+    demoProps: { browse: true },
     alt: 'The GoYo Explore map of Scotland, with category filters and top places to visit',
   },
   {
     id: 'plan',
-    title: 'Five days, planned in five taps.',
-    body: 'Tell the builder where you’re going and how you travel. It drafts every day; reshuffle spots, then slide a day complete as you go.',
+    title: 'Plan your next adventure.',
+    body: 'Name a place for a one-tap day out, or let the trip builder draft a multi-day road trip around your dates and pace.',
+    points: [
+      'Real roads and travel times between every stop',
+      'Drag to reorder, swap anything, hand off to your maps app',
+      'Your next trip waits on the home screen',
+    ],
     screen: 'itinerary',
     demo: 'itinerary',
     alt: 'A GoYo itinerary for Edinburgh, with walking times between Scott Monument, the Royal Mile and the National Museum',
   },
   {
+    id: 'xp',
+    title: 'Travel, and earn XP.',
+    body: 'When you reach a spot, slide to complete. GPS confirms you’re within 150 metres, so every level is earned on the ground.',
+    points: ['XP and levels for real visits only', 'Add your photos to the places you’ve been'],
+    screen: 'checkin',
+    demo: 'checkin',
+    alt: 'A GoYo spot card for Salisbury Crags, with +15 XP for checking in when you get there',
+  },
+  {
+    id: 'offline',
+    title: 'For when the signal drops.',
+    body: 'Map areas you’ve already looked at, and the spots you last loaded, stay on your phone. A trip you’ve saved opens with no connection at all.',
+    points: [
+      'Check-ins made out of range sync when you’re back online',
+      'Message nearby GoYo users over Bluetooth, no internet needed',
+    ],
+    screen: 'explore-dark',
+    alt: 'The GoYo Explore map of Edinburgh in dark mode',
+  },
+  {
     id: 'connect',
     title: 'Company, if you want it.',
-    body: 'Swipe through travellers heading the same way. Match, break the ice with an intro, and keep chatting in-app. Reporting and photo checks keep it honest.',
+    body: 'Find GoYo travellers heading your way, filtered by interests, languages and distance. Say hello, and chat once you’ve both connected.',
+    points: [
+      'Messages encrypted in transit and in storage',
+      'Report or block anyone, any time',
+    ],
     screen: 'connect',
     demo: 'connect',
     alt: 'A traveller card in GoYo Connect, with interests, languages and distance',

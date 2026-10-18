@@ -34,14 +34,18 @@ export function LogoMark({ size = 30 }) {
 // artwork (teal "GoYo" whose final letter is the pin+sparkle). `size` is the
 // rendered height in px. It is the deep-teal cut of that artwork (#0C7268,
 // the site's --accent, 5.4:1 on the page); the app's pale original (1.8:1)
-// all but vanished on the light nav.
+// all but vanished on the light nav. It is drawn 24-26px tall, so the page
+// loads a 200×84 copy (3x of that) rather than the 909×382 master, which
+// stays in public/ as the source for this and the sharing card.
 export default function Logo({ size = 26 }) {
   return (
     <span className="logo">
       <img
-        src="/goyo-wordmark-deep.png"
+        src="/goyo-wordmark-deep-200.png"
         alt="GoYo"
         className="logo-wordmark"
+        width={Math.round((size * 200) / 84)}
+        height={size}
         style={{ height: size }}
       />
     </span>

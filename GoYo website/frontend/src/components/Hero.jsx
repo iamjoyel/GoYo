@@ -1,10 +1,11 @@
 import { useRef } from 'react'
-import { m, useReducedMotion, useScroll, useSpring, useTransform } from 'motion/react'
+import { m, useScroll, useSpring, useTransform } from 'motion/react'
+import usePrefersReducedMotion from '../hooks/usePrefersReducedMotion.js'
 import { ArrowRight } from 'lucide-react'
 import Photo from './Photo.jsx'
 import LivePhone from './LivePhone.jsx'
 import CheckinDemo from './demos/CheckinDemo.jsx'
-import StoreBadges from './StoreBadges.jsx'
+import StoreBadges, { IosNote } from './StoreBadges.jsx'
 import useMediaQuery from '../hooks/useMediaQuery.js'
 import { EASE_OUT, SCROLL_SPRING, SPRING_SLOW } from '../lib/motion.js'
 
@@ -22,7 +23,7 @@ const rise = (delay) => ({
 export default function Hero() {
   const ref = useRef(null)
   const wide = useMediaQuery('(min-width: 1024px)')
-  const reduce = useReducedMotion()
+  const reduce = usePrefersReducedMotion()
   const { scrollYProgress } = useScroll({ target: ref, offset: ['start start', 'end start'] })
   const progress = useSpring(scrollYProgress, SCROLL_SPRING)
   // Depth on scroll: the landscape drifts slower than the page, the phone
@@ -77,6 +78,9 @@ export default function Hero() {
             See how it works
             <ArrowRight aria-hidden="true" />
           </a>
+        </m.div>
+        <m.div {...rise(0.55)}>
+          <IosNote className="hero-ios" />
         </m.div>
       </m.div>
 

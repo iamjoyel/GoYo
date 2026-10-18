@@ -2,6 +2,7 @@ import PageLayout from './PageLayout.jsx'
 import PageHeader from '../components/PageHeader.jsx'
 import Reveal from '../components/Reveal.jsx'
 import StoryScroll from '../components/StoryScroll.jsx'
+import { IosNote, PlayBadge } from '../components/StoreBadges.jsx'
 
 const STEPS = [
   {
@@ -10,6 +11,7 @@ const STEPS = [
     body: 'Browse curated spots on a live map. Filter by category and minimum rating to surface the places actually worth the detour, and save the ones you like for later.',
     screen: 'explore',
     demo: 'explore',
+    demoProps: { browse: true },
     alt: 'The GoYo Explore map of Scotland, with category filters and top places to visit',
   },
   {
@@ -27,6 +29,13 @@ const STEPS = [
     screen: 'checkin',
     demo: 'checkin',
     alt: 'A GoYo spot card for Salisbury Crags, with +15 XP for checking in when you get there',
+  },
+  {
+    id: 'offline',
+    title: 'Go where the signal doesn’t',
+    body: 'Map areas you’ve already looked at, and the spots you last loaded, stay on your phone, and a trip you’ve saved opens with no connection. Check-ins made out of range sync when you’re back, and you can message nearby GoYo users over Bluetooth.',
+    screen: 'explore-dark',
+    alt: 'The GoYo Explore map of Edinburgh in dark mode',
   },
   {
     id: 'connect',
@@ -52,13 +61,12 @@ export default function HowItWorksPage() {
 
       <div className="wrap">
         <Reveal className="cta-row">
-          <p>GoYo is free on iOS and Android. Coming soon.</p>
-          <a className="btn btn--primary" href="/#download">
-            Get the app
-          </a>
+          <p>GoYo is free on Android.</p>
+          <PlayBadge />
           <a className="btn btn--ghost" href="/faq">
             Read the FAQ
           </a>
+          <IosNote />
         </Reveal>
       </div>
     </PageLayout>

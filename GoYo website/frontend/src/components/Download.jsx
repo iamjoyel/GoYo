@@ -1,7 +1,8 @@
 import { useRef } from 'react'
-import { m, useMotionValue, useReducedMotion, useSpring, useTransform } from 'motion/react'
+import { m, useMotionValue, useSpring, useTransform } from 'motion/react'
+import usePrefersReducedMotion from '../hooks/usePrefersReducedMotion.js'
 import { Plane } from 'lucide-react'
-import StoreBadges from './StoreBadges.jsx'
+import StoreBadges, { IosNote } from './StoreBadges.jsx'
 import Reveal from './Reveal.jsx'
 import WordReveal from './WordReveal.jsx'
 import { LogoMark } from './Logo.jsx'
@@ -21,7 +22,7 @@ const MAX_TILT = 6 // degrees
 
 function BoardingPass() {
   const finePointer = useMediaQuery('(hover: hover) and (pointer: fine)')
-  const reduce = useReducedMotion()
+  const reduce = usePrefersReducedMotion()
   const tilt = finePointer && !reduce
   const rotateX = useSpring(useMotionValue(0), TILT_SPRING)
   const rotateY = useSpring(useMotionValue(0), TILT_SPRING)
@@ -91,9 +92,18 @@ export default function Download() {
       <div className="wrap download-inner">
         <WordReveal text="Pack GoYo before you pack anything else." className="section-heading" />
         <Reveal as="p" index={1} className="download-sub">
-          Free on iOS and Android. Your first itinerary takes about a minute.
+          Free on Android. Your first itinerary takes about a minute.
         </Reveal>
-        <BoardingPass />
+        <div className="download-actions">
+          <BoardingPass />
+          {/* At a desk the app is a phone away: the code opens the listing on
+              the phone in hand. Below 1024px the badge itself is the way. */}
+          <div className="download-qr">
+            <img src="/badges/google-play-qr.svg" alt="QR code for GoYo on Google Play" width={168} height={168} />
+            <p>Scan with your Android phone to open GoYo on Google Play.</p>
+          </div>
+        </div>
+        <IosNote className="download-ios" />
       </div>
     </section>
   )

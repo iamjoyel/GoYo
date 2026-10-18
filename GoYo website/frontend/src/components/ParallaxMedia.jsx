@@ -1,6 +1,7 @@
 import { useRef } from 'react'
 import cx from 'classnames'
-import { m, useReducedMotion, useTransform } from 'motion/react'
+import { m, useTransform } from 'motion/react'
+import usePrefersReducedMotion from '../hooks/usePrefersReducedMotion.js'
 import useScrollProgress from '../hooks/useScrollProgress.js'
 
 /**
@@ -11,7 +12,7 @@ import useScrollProgress from '../hooks/useScrollProgress.js'
  */
 export default function ParallaxMedia({ children, className, travel = 4, zoom = 1.14 }) {
   const ref = useRef(null)
-  const still = useReducedMotion()
+  const still = usePrefersReducedMotion()
   const progress = useScrollProgress(ref)
   // The photo must always overhang the frame by at least its travel, or an
   // edge would slide into view: `cover` is the smallest scale that does.

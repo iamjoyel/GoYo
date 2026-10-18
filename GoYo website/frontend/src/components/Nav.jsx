@@ -3,6 +3,7 @@ import cx from 'classnames'
 import { m, useMotionValueEvent, useScroll } from 'motion/react'
 import { Menu, X } from 'lucide-react'
 import Logo from './Logo.jsx'
+import { PlayLink } from './StoreBadges.jsx'
 import { SPRING } from '../lib/motion.js'
 
 // Inline links (≥768px). The home page links to its own sections; content
@@ -25,7 +26,7 @@ const menuLinks = (home) => [
   [home ? '#features' : '/#features', 'Features'],
   [home ? '#download' : '/#download', 'Download'],
   ['/how-it-works', 'How it works'],
-  ['/faq', 'FAQ'],
+  [home ? '#faq' : '/faq', 'FAQ'],
   ['/about', 'About'],
 ]
 
@@ -37,7 +38,10 @@ const MENU_VARIANTS = {
 
 export default function Nav({ variant = 'home' }) {
   const home = variant === 'home'
-  const [scrolled, setScrolled] = useState(() => window.scrollY > 24)
+  // Unscrolled on the server, and so for the hydrating render that has to
+  // match it. useScroll measures the page as it mounts, so a page restored
+  // mid-scroll, or opened at a #section, still firms up on its first frame.
+  const [scrolled, setScrolled] = useState(false)
   const [menuOpen, setMenuOpen] = useState(false)
   const headerRef = useRef(null)
   const menuBtnRef = useRef(null)
@@ -133,9 +137,9 @@ export default function Nav({ variant = 'home' }) {
             </a>
           ))}
         </nav>
-        <a className="btn btn--primary nav-cta" href={home ? '#download' : '/#download'}>
-          Get the app
-        </a>
+        {/* The one thing every visitor can do here: the listing on a phone or
+            tablet, the QR code on a computer. */}
+        <PlayLink className="btn btn--primary nav-cta">Get the app</PlayLink>
         <button
           type="button"
           className="nav-menu-btn"

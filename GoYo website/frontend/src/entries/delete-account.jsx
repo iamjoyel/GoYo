@@ -1,8 +1,8 @@
-import { createRoot } from 'react-dom/client'
+import { mount } from '../lib/mount.js'
 import Root from '../components/Root.jsx'
 import LegalPage from '../pages/LegalPage.jsx'
 
-createRoot(document.getElementById('root')).render(
+export default mount(
   <Root>
     <LegalPage docId="delete-account" />
   </Root>

@@ -1,6 +1,7 @@
 import { useEffect, useRef, useState } from 'react'
 import cx from 'classnames'
-import { m, useInView, useMotionTemplate, useReducedMotion, useTransform } from 'motion/react'
+import { m, useInView, useMotionTemplate, useTransform } from 'motion/react'
+import usePrefersReducedMotion from '../hooks/usePrefersReducedMotion.js'
 import DeviceFrame, { Screen } from './DeviceFrame.jsx'
 import { DEMOS } from './demos/index.js'
 import LivePhone from './LivePhone.jsx'
@@ -36,7 +37,7 @@ const DRIFT = { y: [0, -8, 0], transition: { duration: 9, ease: 'easeInOut', rep
 function ChapterScreen({ chapter, playing, sizes }) {
   const Demo = DEMOS[chapter.demo]
   return Demo ? (
-    <Demo alt={chapter.alt} playing={playing} sizes={sizes} />
+    <Demo alt={chapter.alt} playing={playing} sizes={sizes} {...chapter.demoProps} />
   ) : (
     <Screen name={chapter.screen} alt={chapter.alt} sizes={sizes} />
   )
@@ -67,6 +68,13 @@ function Chapter({ chapter, index, onCurrent, Heading }) {
         <span ref={stopRef} className={cx('story-stop', { 'is-reached': reached })} aria-hidden="true" />
         <WordReveal as={Heading} text={chapter.title} className="story-title" />
         <p className="story-body">{chapter.body}</p>
+        {chapter.points && (
+          <ul className="story-points">
+            {chapter.points.map((point) => (
+              <li key={point}>{point}</li>
+            ))}
+          </ul>
+        )}
       </Reveal>
     </li>
   )
@@ -83,7 +91,7 @@ export default function StoryScroll({ id, className, chapters, headingLevel = 2 
   const Heading = `h${headingLevel}`
   const trackRef = useRef(null)
   const [active, setActive] = useState(0)
-  const still = useReducedMotion()
+  const still = usePrefersReducedMotion()
   // The stage only exists from 1024px; below that its drift would animate an
   // invisible element every frame.
   const staged = useMediaQuery('(min-width: 1024px)')

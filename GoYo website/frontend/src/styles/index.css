@@ -227,52 +227,94 @@ dd {
   gap: 8px;
 }
 
-.store-badge {
-  display: inline-flex;
-  align-items: center;
-  gap: 10px;
-  min-height: 52px;
-  padding: 8px 16px 8px 12px;
-  border: 1px solid transparent;
+/* Google's badge artwork, drawn at its 56px. It is a picture of a button, so
+   the press feedback is the only styling it takes. */
+.play-badge {
+  display: inline-block;
   border-radius: var(--r-badge);
-  background: var(--ink);
-  color: var(--surface);
   transition: transform var(--dur-press) ease-out;
 }
 
-.store-badge svg {
-  width: 24px;
-  height: 24px;
-  flex-shrink: 0;
+.play-badge img {
+  display: block;
+  width: auto;
+  height: 56px;
 }
 
-.store-badge:not(.store-badge--soon):active {
+.play-badge:active {
   transform: scale(0.97);
 }
 
-.store-badge-text {
-  display: flex;
-  flex-direction: column;
-  line-height: 1.15;
+.ios-note {
+  font-size: var(--fs-small);
+  color: var(--muted);
 }
 
-.store-badge-text small {
-  font-size: 0.6875rem;
-  color: rgb(252 253 254 / 0.78);
+/* The install card a Google Play button raises on a computer. It unfolds from
+   the button (transform-origin is set from the button as it is placed) and
+   folds back into it, like the phone menu. */
+.install-qr {
+  position: absolute; /* placed by InstallQr from its button; fixed under the nav */
+  top: 0;
+  left: 0;
+  z-index: var(--z-popover);
+  display: grid;
+  justify-items: center;
+  gap: 10px;
+  width: min(300px, calc(100vw - 32px));
+  padding: 28px 24px 22px;
+  border: 1px solid var(--line);
+  border-radius: var(--r-card);
+  background: var(--surface);
+  box-shadow: var(--shadow-lg);
+  text-align: center;
 }
 
-.store-badge-text strong {
-  font-size: 1rem;
-  font-weight: 600;
-  letter-spacing: -0.01em;
+.install-qr:focus-visible {
+  outline-offset: 3px;
 }
 
-/* Over the hero photograph: a smoked-glass badge that keeps the scene. */
-.store-badges--hero .store-badge {
-  background: rgb(var(--navy-rgb) / 0.5);
-  border-color: rgb(255 255 255 / 0.28);
-  -webkit-backdrop-filter: blur(12px) saturate(140%);
-  backdrop-filter: blur(12px) saturate(140%);
+.install-qr img {
+  width: 168px;
+  height: 168px;
+}
+
+.install-qr-title {
+  margin-top: 4px;
+  font-family: var(--font-display);
+  font-size: var(--fs-h3);
+  font-weight: 700;
+  letter-spacing: var(--track-h3);
+}
+
+.install-qr-body {
+  max-width: 26ch;
+  color: var(--muted);
+}
+
+/* 44px to press; the glyph itself stays small and quiet in the corner. */
+.install-qr-close {
+  position: absolute;
+  top: 4px;
+  right: 4px;
+  display: grid;
+  place-items: center;
+  width: 44px;
+  height: 44px;
+  border: 0;
+  border-radius: var(--r-pill);
+  background: transparent;
+  color: var(--muted);
+  cursor: pointer;
+}
+
+.install-qr-close svg {
+  width: 18px;
+  height: 18px;
+}
+
+.install-qr-close:active {
+  background: var(--accent-soft);
 }
 
 /* ─── Nav ─── */
@@ -934,6 +976,95 @@ dd {
   }
 }
 
+/* Over the scrim the muted grey would vanish; the photo's own white, quieter. */
+.hero .ios-note {
+  margin-top: 14px;
+  color: rgb(252 253 254 / 0.8);
+}
+
+/* ─── Why GoYo: four facts right under the hero ───
+   Rows divided by hairlines, not cards: nothing here is pressable. One column
+   on phones, two from 768px, four in a row from 1024px. */
+
+/* No padding below: the story's own top padding is the gap between them. */
+.why {
+  padding-top: clamp(56px, 9vw, 112px);
+}
+
+.why-title {
+  font-size: var(--fs-h2);
+  letter-spacing: var(--track-h2);
+}
+
+.why-list {
+  display: grid;
+  margin-top: 24px;
+  list-style: none;
+}
+
+.why-item {
+  display: grid;
+  grid-template-columns: 48px minmax(0, 1fr);
+  column-gap: 16px;
+  row-gap: 4px;
+  align-content: start;
+  padding-block: 20px;
+  border-top: 1px solid var(--line);
+}
+
+.why-icon {
+  display: grid;
+  grid-row: span 2;
+  place-items: center;
+  width: 48px;
+  height: 48px;
+  border-radius: var(--r-pill);
+  background: var(--accent-soft);
+  color: var(--accent);
+}
+
+.why-icon svg {
+  width: 22px;
+  height: 22px;
+  stroke-width: 1.75;
+}
+
+.why-item h3 {
+  align-self: end;
+  font-size: 1.125rem;
+  line-height: 1.25;
+  letter-spacing: var(--track-h3);
+}
+
+.why-item p {
+  color: var(--muted);
+}
+
+@media (min-width: 768px) {
+  .why-list {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+    column-gap: 40px;
+  }
+}
+
+@media (min-width: 1024px) {
+  .why-list {
+    grid-template-columns: repeat(4, minmax(0, 1fr));
+    column-gap: 32px;
+    margin-top: 40px;
+  }
+
+  .why-item {
+    grid-template-columns: minmax(0, 1fr);
+    padding-top: 28px;
+  }
+
+  .why-icon {
+    grid-row: auto;
+    margin-bottom: 16px;
+  }
+}
+
 /* ─── Story scroll (home showcase, How it works) ─── */
 
 .story {
@@ -1015,6 +1146,32 @@ dd {
   color: var(--muted);
 }
 
+/* The specifics under a chapter, each led by a short teal dash: a piece of
+   the route the chapters hang on. */
+.story-points {
+  display: grid;
+  gap: 10px;
+  max-width: 42ch;
+  margin-top: 20px;
+  list-style: none;
+}
+
+.story-points li {
+  position: relative;
+  padding-left: 26px;
+}
+
+.story-points li::before {
+  content: '';
+  position: absolute;
+  top: 0.72em;
+  left: 0;
+  width: 14px;
+  height: 2px;
+  border-radius: var(--r-pill);
+  background: var(--accent);
+}
+
 @media (min-width: 1024px) {
   .story-inner {
     display: grid;
@@ -1042,11 +1199,13 @@ dd {
     gap: 0;
   }
 
+  /* Five chapters now, each carrying its specifics, so a little less height
+     apiece keeps the pinned phone beside words rather than empty page. */
   .story-ch {
     display: flex;
     flex-direction: column;
     justify-content: center;
-    min-height: 78svh;
+    min-height: 70svh;
   }
 
   .story-ch-device {
@@ -1126,12 +1285,6 @@ dd {
   transition: scale 0.6s var(--ease-out);
 }
 
-/* Larger and lifted, so the check-in card and its +15 XP sit mid-frame. */
-.detail--level .detail-visual .live-phone {
-  top: -64px;
-  width: min(70%, 260px);
-}
-
 .detail--saved .detail-visual {
   background: var(--line);
 }
@@ -1144,6 +1297,18 @@ dd {
   display: flex;
   align-items: center;
   background: var(--page);
+}
+
+/* The one card without a picture: a quiet teal panel, its words at the foot
+   like the marquee card's, so a tall cell reads as a panel, not a gap. */
+.detail--inbox {
+  justify-content: flex-end;
+  border-color: transparent;
+  background: var(--accent-soft);
+}
+
+.detail--inbox .detail-icon {
+  background: var(--surface);
 }
 
 .detail-text {
@@ -1258,15 +1423,13 @@ dd {
 @media (min-width: 1024px) {
   .details-grid {
     grid-template-columns: repeat(4, minmax(0, 1fr));
+    /* Four cells, four areas: the night phone stands the full height, the
+       photo runs wide over the one text-only card, and the marquee gets the
+       long bottom row it scrolls along. */
     grid-template-areas:
-      'level level inbox saved'
-      'level level signin saved'
-      'submit submit night night';
+      'saved saved inbox night'
+      'submit submit submit night';
     grid-auto-rows: minmax(260px, auto);
-  }
-
-  .detail--level {
-    grid-area: level;
   }
 
   .detail--inbox {
@@ -1275,10 +1438,6 @@ dd {
 
   .detail--saved {
     grid-area: saved;
-  }
-
-  .detail--signin {
-    grid-area: signin;
   }
 
   .detail--submit {
@@ -1295,31 +1454,24 @@ dd {
     min-height: 180px;
   }
 
-  .detail--level .detail-visual .live-phone {
-    top: 44px;
-    width: min(44%, 280px);
-  }
-
-  /* The two wide, short cells put their text beside the picture. */
-  .detail--submit,
-  .detail--night {
+  /* The wide, short cell puts its text beside the picture. */
+  .detail--submit {
     flex-direction: row-reverse;
     align-items: stretch;
   }
 
-  .detail--submit .detail-text,
-  .detail--night .detail-text {
+  .detail--submit .detail-text {
     flex: 1;
     justify-content: flex-end;
   }
 
-  .detail--submit .detail-visual,
-  .detail--night .detail-visual {
+  .detail--submit .detail-visual {
     flex: 1.2;
   }
 
   .detail--night .detail-visual .live-phone {
-    width: min(52%, 200px);
+    top: 36px;
+    width: min(72%, 220px);
   }
 }
 
@@ -1335,6 +1487,38 @@ dd {
 
   .marquee:hover .marquee-track {
     animation-play-state: paused;
+  }
+}
+
+/* ─── Home FAQ: the doubts between a visitor and the download ───
+   Stacked on phones; from 1024px the heading holds still beside the list. */
+
+.home-faq {
+  padding-block: var(--section-y) 0;
+}
+
+.home-faq-head {
+  display: grid;
+  gap: 8px;
+  margin-bottom: 24px;
+}
+
+.home-faq-list {
+  border-top: 1px solid var(--line);
+}
+
+@media (min-width: 1024px) {
+  .home-faq-inner {
+    display: grid;
+    grid-template-columns: minmax(0, 5fr) minmax(0, 7fr);
+    gap: clamp(48px, 7vw, 120px);
+    align-items: start;
+  }
+
+  .home-faq-head {
+    position: sticky;
+    top: calc(var(--nav-top) + var(--nav-h) + 40px);
+    margin-bottom: 0;
   }
 }
 
@@ -1363,12 +1547,56 @@ dd {
   color: var(--muted);
 }
 
+.download-actions {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  width: 100%;
+}
+
+/* The QR card only exists on a computer, where there is no phone in hand. */
+.download-qr {
+  display: none;
+}
+
+.download-ios {
+  margin-top: 28px;
+}
+
 .pass-wrap {
   width: 100%;
   max-width: 420px;
   margin-top: 44px;
   perspective: 900px;
   text-align: left;
+}
+
+@media (min-width: 1024px) and (hover: hover) and (pointer: fine) {
+  .download-actions {
+    flex-direction: row;
+    justify-content: center;
+    gap: 32px;
+  }
+
+  .download-qr {
+    display: grid;
+    justify-items: center;
+    gap: 12px;
+    width: 224px;
+    margin-top: 44px;
+    padding: 24px 20px 20px;
+    border: 1px solid var(--line);
+    border-radius: var(--r-card);
+    background: var(--surface);
+    box-shadow: var(--shadow-sm);
+    font-size: var(--fs-small);
+    color: var(--muted);
+  }
+
+  .download-qr img {
+    width: 168px;
+    height: 168px;
+  }
 }
 
 .pass {
@@ -1547,6 +1775,7 @@ dd {
 .footer-links a {
   display: flex;
   align-items: center;
+  min-width: 44px;
   min-height: 44px;
   font-weight: 500;
 }
@@ -1558,9 +1787,17 @@ dd {
   color: var(--muted);
 }
 
-.footer-attribution a {
+.footer-attribution a,
+.footer-contact a {
   text-decoration: underline;
   text-underline-offset: 3px;
+}
+
+/* A standalone link, not one inside a sentence, so it gets a full target. */
+.footer-contact a {
+  display: inline-flex;
+  align-items: center;
+  min-height: 44px;
 }
 
 @media (min-width: 768px) {
@@ -1577,15 +1814,17 @@ dd {
 
   .footer-meta {
     display: flex;
+    flex-wrap: wrap;
     grid-column: 1 / -1;
     justify-content: space-between;
-    gap: 16px;
+    align-items: center;
+    gap: 4px 16px;
   }
 }
 
 @media (min-width: 1280px) {
   .footer-links {
-    grid-template-columns: repeat(7, auto);
+    grid-template-columns: repeat(8, auto);
   }
 }
 
@@ -1981,10 +2220,19 @@ dd {
     -webkit-backdrop-filter: none;
     backdrop-filter: none;
   }
+}
 
-  .store-badges--hero .store-badge {
-    background: var(--ink);
-    -webkit-backdrop-filter: none;
-    backdrop-filter: none;
+/* Pages are prerendered with each entrance at its starting pose (Motion's
+   `initial`), so hydration picks the animation up from what is already on
+   screen. Without JavaScript nothing ever runs those entrances, so the ones
+   that start hidden are put in place instead. Only entrances: the closed
+   phone menu and the story screens that aren't current are meant to be hidden. */
+@media (scripting: none) {
+  [data-reveal],
+  .hero-line > span,
+  .words .word > span,
+  .pass-wrap {
+    opacity: 1 !important;
+    transform: none !important;
   }
 }

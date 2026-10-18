@@ -1,6 +1,6 @@
 import { readFileSync } from 'node:fs'
 import { describe, expect, it } from 'vitest'
-import { FAQS, FAQ_GROUPS, groupFaqs } from './faq.js'
+import { FAQS, FAQ_GROUPS, faqsById, groupFaqs } from './faq.js'
 
 // Search engines read the FAQPage JSON-LD in faq.html; people read FaqPage.
 // They must never tell two different stories.
@@ -33,6 +33,35 @@ describe('groupFaqs', () => {
   })
 })
 
+describe('faqsById', () => {
+  it('gives every question its own id', () => {
+    const ids = FAQS.map((f) => f.id)
+    expect(ids.every(Boolean)).toBe(true)
+    expect(new Set(ids).size).toBe(ids.length)
+  })
+
+  it('returns the questions asked for, in the order asked', () => {
+    expect(faqsById(['offline', 'free']).map((f) => f.id)).toEqual(['offline', 'free'])
+  })
+
+  it('refuses an id that does not exist', () => {
+    expect(() => faqsById(['nope'])).toThrow(/nope/)
+  })
+})
+
+describe('what works without signal', () => {
+  // The offline-area download and offline route-finding left the app in
+  // fd0b158 (1.0.0+34). What still works is the tile and place cache, saved
+  // trips, queued check-ins and Bluetooth Nearby Chat.
+  it('never offers the offline-area download the app removed', () => {
+    for (const { q, a } of FAQS) expect(a, q).not.toMatch(/download an area|offline (maps|mode)/i)
+  })
+
+  it('says route-finding needs a connection', () => {
+    expect(faqsById(['offline'])[0].a).toMatch(/route-finding need a connection/)
+  })
+})
+
 describe('faq.html structured data', () => {
   it('only claims questions the page shows, with the same answers', () => {
     const byQuestion = new Map(FAQS.map((f) => [plain(f.q), plain(f.a)]))
@@ -40,5 +69,9 @@ describe('faq.html structured data', () => {
       expect(byQuestion.has(plain(entry.name)), entry.name).toBe(true)
       expect(byQuestion.get(plain(entry.name))).toBe(plain(entry.acceptedAnswer.text))
     }
+  })
+
+  it('covers every question the page shows', () => {
+    expect(jsonLd.mainEntity.map((e) => plain(e.name))).toEqual(FAQS.map((f) => plain(f.q)))
   })
 })
