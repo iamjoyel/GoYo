@@ -109,8 +109,8 @@ Default **simulated** throttling:
   - FAQ beside a sticky heading
   - centred pass with the QR card
 - **Bento diversity:** a photo, a marquee, a phone screen and a teal panel.
-- **Only real material:** real screens (the offline one cut from the Play capture) and real
-  photos. No invented numbers; the only figures are 150 m and the free price.
+- **Only real material:** real screens and real
+  photos. (The offline one cut from the Play capture was dropped in §6: it shows a deleted screen.) No invented numbers; the only figures are 150 m and the free price.
 - **One marquee.** Motion reuses existing primitives, and reduced motion is honoured.
 
 ## 5. Known risks for the merge decision
@@ -125,3 +125,29 @@ Default **simulated** throttling:
   if that changes.
 - **Copy accuracy is checked against the Play listing as of 2026-10-17.** If the listing
   changes, `lib/faq.js`, `Showcase.jsx` and `WhyGoyo.jsx` change with it.
+
+## 6. Correction after review (2026-10-18): the offline claims
+
+The copy for the offline chapter, the Why GoYo fact and the `where`/`features`/`offline` FAQ
+answers came from the Play listing, and the listing is out of date. The offline-area downloader
+and offline A* routing were deleted in `fd0b158` (2026-09-12, from 1.0.0+34), so "download an
+area… route-finding keeps working offline" promised a feature the app no longer has. Here the
+site follows the code, not the listing.
+
+What the copy says now, each item checked in `flutter_app/lib`:
+- map areas already viewed still paint (`TileCache` / `DiskCacheTileProvider`)
+- the last place list still paints (`ApiCache`, persisted)
+- a saved trip opens with no connection (`LocalItineraryStore`)
+- out-of-range check-ins queue and sync later (`OfflineVisitQueue`)
+- Nearby Chat messages GoYo users over Bluetooth, with no internet (`mesh_service.dart`)
+- planning a new trip and route-finding need a connection (the app's own Help FAQ says the same)
+
+The `offline` screen (cut from `goyo_screenshot_4_offline.png`) showed the deleted Offline maps
+screen. It is removed from `public/screens` and `screens.json`; both story chapters now show the
+real `explore-dark` capture. `faq.test.js` now fails if an FAQ answer offers an area download
+or "offline maps/mode" again.
+
+Still open, for the owner: the Play listing's offline paragraph and its three offline
+screenshots (`goyo_screenshot_4_offline.png`, `goyo_tablet10_3_offline.png`,
+`goyo_tablet7_4_offline.png`) show the deleted feature. Until the listing changes, the site and
+the listing disagree on this one point, and the site is the one that is right.
