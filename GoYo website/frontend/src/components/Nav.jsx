@@ -3,7 +3,7 @@ import cx from 'classnames'
 import { m, useMotionValueEvent, useScroll } from 'motion/react'
 import { Menu, X } from 'lucide-react'
 import Logo from './Logo.jsx'
-import { PLAY_STORE_URL } from './StoreBadges.jsx'
+import { PlayLink } from './StoreBadges.jsx'
 import { SPRING } from '../lib/motion.js'
 
 // Inline links (≥768px). The home page links to its own sections; content
@@ -137,10 +137,9 @@ export default function Nav({ variant = 'home' }) {
             </a>
           ))}
         </nav>
-        {/* Straight to the listing: the one thing every visitor can do here. */}
-        <a className="btn btn--primary nav-cta" href={PLAY_STORE_URL} target="_blank" rel="noopener">
-          Get the app
-        </a>
+        {/* The one thing every visitor can do here: the listing on a phone or
+            tablet, the QR code on a computer. */}
+        <PlayLink className="btn btn--primary nav-cta">Get the app</PlayLink>
         <button
           type="button"
           className="nav-menu-btn"

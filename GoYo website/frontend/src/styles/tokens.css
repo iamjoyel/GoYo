@@ -71,6 +71,7 @@
   --z-raised: 2; /* the hero's device overlapping the next section */
   --z-bot: 90; /* Yondr chat bot: under the nav, so the open menu dims it too */
   --z-nav: 100; /* nav capsule, its menu card and the menu's backdrop */
+  --z-popover: 200; /* the install QR card, over the nav that may have raised it */
   --z-skip: 300; /* skip link, above everything when focused */
 
   /* Motion: CSS-side presets; spring presets live in src/lib/motion.js. */

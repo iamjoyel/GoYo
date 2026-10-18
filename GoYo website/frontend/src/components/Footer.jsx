@@ -1,5 +1,5 @@
 import Logo from './Logo.jsx'
-import { PLAY_STORE_URL } from './StoreBadges.jsx'
+import { PlayLink } from './StoreBadges.jsx'
 
 export default function Footer() {
   return (
@@ -17,9 +17,7 @@ export default function Footer() {
           <a href="/about">About</a>
           <a href="/privacy">Privacy Policy</a>
           <a href="/terms">Terms of Service</a>
-          <a href={PLAY_STORE_URL} target="_blank" rel="noopener">
-            Get the app
-          </a>
+          <PlayLink>Get the app</PlayLink>
         </nav>
         <div className="footer-meta">
           <p className="footer-note">© 2026 GoYo · Made for the road.</p>

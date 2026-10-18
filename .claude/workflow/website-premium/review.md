@@ -151,3 +151,33 @@ Still open, for the owner: the Play listing's offline paragraph and its three of
 screenshots (`goyo_screenshot_4_offline.png`, `goyo_tablet10_3_offline.png`,
 `goyo_tablet7_4_offline.png`) show the deleted feature. Until the listing changes, the site and
 the listing disagree on this one point, and the site is the one that is right.
+
+## 7. Follow-up (2026-10-18): the owner's Play link, and a QR code on computers
+
+The owner asked for their share link on every Google Play button for phones and tablets, and a
+QR code for downloading on Windows.
+
+- `PLAY_STORE_URL` is now `…?id=com.goyonders.goyo&pcampaignid=web_share`.
+  `StoreBadges.test.js` pins it and checks that no other file spells out a Play address. The
+  JSON-LD follows it (`seo.test.js`). The QR SVG was regenerated, and jsQR reads it back
+  exactly at 180 and 400px.
+- **`PlayLink`** is now every Google Play button: the badges, the nav's "Get the app" and the
+  footer's "Get the app".
+  - It is a real link, which is all phones, tablets and no-JS visitors get.
+  - On a computer (`(hover: hover) and (pointer: fine)`: Windows, and Mac or Linux alike) it
+    raises **`InstallQr`** instead. That is a card with the QR code, "Open Google Play here"
+    (for Play's own install-to-device) and the iPhone note.
+- **The card:**
+  - It lives in `<body>`, out of reach of the transformed and clipping ancestors.
+  - It sits below the button, or above it, or beside it when there is room for neither, and is
+    clamped on screen. It unfolds from the button's side.
+  - Escape, a press outside, or a resize closes it. Tab past its end, or Shift+Tab before its
+    start, closes it and returns focus to the button.
+- **The static QR card by the boarding pass** now shows only on computers (pointer-based), and
+  at 168px.
+
+| Check | Result |
+|---|---|
+| lint · `npm test` · build · `wrangler --dry-run` | clean · **74 passed** · 7 prerendered · OK |
+| Install paths: 6 buttons on a 1440px computer, plus phone (390) and tablet (820, 1180) taps | **21/21, twice.** Computers: card in view, QR loaded, focus inside, no new tab, `aria-expanded`, Escape / outside / Tab / Shift+Tab / toggle. Touch: no `preventDefault`, and the new tab opens the new URL. |
+| Hydration, development React, 7 pages × phone + desktop | Motion on: clean. Reduced motion: clean in 5 of 7 sweeps. Twice, desktop home left 2 reveals at opacity 0 after the scripted scroll, with no console messages and no re-render. **Not reproduced** in 6 dedicated runs, so the elements could not be named. It looks like an observer race under load, not this change (reveals are untouched), but that is unproven. |

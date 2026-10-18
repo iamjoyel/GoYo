@@ -1,10 +1,61 @@
+import { useCallback, useState } from 'react'
 import cx from 'classnames'
+import InstallQr from './InstallQr.jsx'
+import useMediaQuery from '../hooks/useMediaQuery.js'
 
 // GoYo is live on Google Play. There is no App Store listing yet, so iPhone
 // visitors get a plain note (IosNote) instead of a badge that leads nowhere.
-// The site has no other copy of this URL: the nav, the JSON-LD test and the
-// QR code (public/badges/google-play-qr.svg) all mean this one.
-export const PLAY_STORE_URL = 'https://play.google.com/store/apps/details?id=com.goyonders.goyo'
+// This is the owner's own share link for the listing; the site has no other
+// copy of it. The nav, the footer and the JSON-LD (seo.test.js) read it, and
+// public/badges/google-play-qr.svg encodes it (regenerate that if it changes).
+export const PLAY_STORE_URL = 'https://play.google.com/store/apps/details?id=com.goyonders.goyo&pcampaignid=web_share'
+
+// A mouse or trackpad as the main pointer: a computer, where an Android app
+// cannot be installed. Phones and tablets, touch first, go to the store.
+const COMPUTER = '(hover: hover) and (pointer: fine)'
+
+/**
+ * Every Google Play link on the site. It is a real link to the listing, which
+ * is all a phone, a tablet or a visitor without JavaScript gets. On a
+ * computer it raises the QR card instead, so the app lands on the phone that
+ * can run it.
+ */
+export function PlayLink({ className, children }) {
+  const computer = useMediaQuery(COMPUTER)
+  const [anchor, setAnchor] = useState(null)
+  const close = useCallback(
+    (restoreFocus) => {
+      setAnchor(null)
+      if (restoreFocus) anchor?.focus()
+    },
+    [anchor],
+  )
+  const onClick = (e) => {
+    // Read at the moment of the click, not from the last render.
+    if (!window.matchMedia(COMPUTER).matches) return
+    e.preventDefault()
+    const button = e.currentTarget
+    setAnchor((open) => (open ? null : button))
+  }
+  return (
+    <>
+      <a
+        className={className}
+        href={PLAY_STORE_URL}
+        target="_blank"
+        rel="noopener"
+        onClick={onClick}
+        aria-haspopup={computer ? 'dialog' : undefined}
+        aria-expanded={computer ? anchor !== null : undefined}
+      >
+        {children}
+      </a>
+      <InstallQr anchor={anchor} url={PLAY_STORE_URL} onClose={close}>
+        <IosNote />
+      </InstallQr>
+    </>
+  )
+}
 
 /**
  * Google's own "Get it on Google Play" badge. Google's brand rules ask for the
@@ -14,9 +65,9 @@ export const PLAY_STORE_URL = 'https://play.google.com/store/apps/details?id=com
  */
 export function PlayBadge({ className }) {
   return (
-    <a className={cx('play-badge', className)} href={PLAY_STORE_URL} target="_blank" rel="noopener">
+    <PlayLink className={cx('play-badge', className)}>
       <img src="/badges/google-play.png" alt="Get it on Google Play" width={188} height={56} />
-    </a>
+    </PlayLink>
   )
 }
 
