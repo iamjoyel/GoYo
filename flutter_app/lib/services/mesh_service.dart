@@ -32,6 +32,22 @@ MeshPower meshPowerFor(int level, bool charging,
   return MeshPower.normal;
 }
 
+/// The Bluetooth permissions [MeshService.enable] needs on [platform].
+/// Scan, advertise and connect exist only on Android 12+: on iOS,
+/// permission_handler has no strategy for them and answers
+/// permanentlyDenied without asking, so Nearby Chat could never start on
+/// an iPhone. iOS has one Bluetooth permission covering both radio roles,
+/// and it is compiled in only because ios/Podfile sets
+/// PERMISSION_BLUETOOTH=1.
+List<Permission> meshPermissionsFor(TargetPlatform platform) =>
+    platform == TargetPlatform.iOS
+        ? const [Permission.bluetooth]
+        : const [
+            Permission.bluetoothScan,
+            Permission.bluetoothAdvertise,
+            Permission.bluetoothConnect,
+          ];
+
 /// A GoYo device seen nearby over Bluetooth.
 class NearbyPeer {
   final String id; // the peer's BLE UUID
@@ -243,11 +259,7 @@ class MeshService {
     _myName = displayName.trim().isEmpty ? 'GoYo traveller' : displayName.trim();
 
     // Always request Bluetooth permission when enabling.
-    final results = await [
-      Permission.bluetoothScan,
-      Permission.bluetoothAdvertise,
-      Permission.bluetoothConnect,
-    ].request();
+    final results = await meshPermissionsFor(defaultTargetPlatform).request();
     if (!results.values.every((s) => s.isGranted)) {
       status.value = results.values.any((s) => s.isPermanentlyDenied)
           ? 'Bluetooth blocked — enable it in Settings'
