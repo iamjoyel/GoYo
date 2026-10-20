@@ -49,6 +49,12 @@ App ID `com.goyonders.goyo` on Android (applicationId + namespace), iOS/macOS
 - Release build: **`scripts/build-release.sh`** — always passes `--obfuscate`,
   `--split-debug-info` and the version, so a build cannot silently ship without
   recoverable symbols. Do not call `flutter build` directly.
+- iOS release build: **`codemagic.yaml`** (repo root), workflow `ios-release`,
+  started by hand in Codemagic: it builds on Codemagic's Macs with the same
+  `--obfuscate`, `--split-debug-info` and version flags, and uploads to
+  TestFlight only. The iOS-only settings live in `flutter_app/ios/Podfile`
+  (permission_handler macros) and `flutter_app/ios/Runner/Runner.entitlements`
+  (Sign in with Apple).
 - Dev-server configs for the Claude Code browser pane: `.claude/launch.json`.
 
 **Cross-component wiring**

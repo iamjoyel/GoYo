@@ -30,6 +30,15 @@ jobs:
             /usr/local/share/boost /opt/hostedtoolcache/CodeQL
           df -h /
 
+      # The ubuntu-24.04 image's default JDK moved to 25 (seen on PR #27,
+      # 2026-10-20), which Gradle 8.14 cannot run on: the APK step died with
+      # nothing but "What went wrong: 25.0.4.1". Pin the JDK local builds use
+      # (Flutter's jdk-dir is JBR 21) so an image update can't move it again.
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '21'
+
       - uses: subosito/flutter-action@v2
         with:
           channel: stable

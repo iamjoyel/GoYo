@@ -32,6 +32,47 @@ MeshPower meshPowerFor(int level, bool charging,
   return MeshPower.normal;
 }
 
+/// The Bluetooth permissions [MeshService.enable] needs on [platform].
+/// Scan, advertise and connect exist only on Android 12+: on iOS,
+/// permission_handler has no strategy for them and answers
+/// permanentlyDenied without asking, so Nearby Chat could never start on
+/// an iPhone. iOS has one Bluetooth permission covering both radio roles,
+/// and it is compiled in only because ios/Podfile sets
+/// PERMISSION_BLUETOOTH=1.
+List<Permission> meshPermissionsFor(TargetPlatform platform) =>
+    platform == TargetPlatform.iOS
+        ? const [Permission.bluetooth]
+        : const [
+            Permission.bluetoothScan,
+            Permission.bluetoothAdvertise,
+            Permission.bluetoothConnect,
+          ];
+
+/// The radio state [MeshService.enable] should act on. On iOS the central
+/// manager reports `unknown` until CoreBluetooth answers, which can be after
+/// the first tap; deciding on `unknown` told users with Bluetooth on to turn it
+/// on. So an `unknown` waits briefly for the first real state. A timeout
+/// re-reads instead of trusting the stale value, because the answer can land
+/// between the first read and the subscription, and then no event follows.
+Future<BluetoothLowEnergyState> settledBleState(
+  BluetoothLowEnergyState Function() read,
+  Stream<BluetoothLowEnergyState> changes, {
+  Duration timeout = const Duration(seconds: 2),
+}) async {
+  final now = read();
+  if (now != BluetoothLowEnergyState.unknown) return now;
+  try {
+    return await changes
+        .firstWhere((s) => s != BluetoothLowEnergyState.unknown)
+        .timeout(timeout);
+  } on TimeoutException {
+    return read();
+  } on StateError {
+    // The stream closed without ever reporting a real state.
+    return read();
+  }
+}
+
 /// A GoYo device seen nearby over Bluetooth.
 class NearbyPeer {
   final String id; // the peer's BLE UUID
@@ -243,11 +284,7 @@ class MeshService {
     _myName = displayName.trim().isEmpty ? 'GoYo traveller' : displayName.trim();
 
     // Always request Bluetooth permission when enabling.
-    final results = await [
-      Permission.bluetoothScan,
-      Permission.bluetoothAdvertise,
-      Permission.bluetoothConnect,
-    ].request();
+    final results = await meshPermissionsFor(defaultTargetPlatform).request();
     if (!results.values.every((s) => s.isGranted)) {
       status.value = results.values.any((s) => s.isPermanentlyDenied)
           ? 'Bluetooth blocked — enable it in Settings'
@@ -259,7 +296,9 @@ class MeshService {
       await _central.authorize();
       await _peripheral.authorize();
     } catch (_) {}
-    if (_central.state != BluetoothLowEnergyState.poweredOn) {
+    final radio = await settledBleState(
+        () => _central.state, _central.stateChanged.map((e) => e.state));
+    if (radio != BluetoothLowEnergyState.poweredOn) {
       status.value = 'Turn on Bluetooth to continue';
       return false;
     }
