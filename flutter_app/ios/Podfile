@@ -45,11 +45,12 @@ post_install do |installer|
     # asked for through it on iOS (MeshService, Nearby Chat). Notifications
     # are not: firebase_messaging asks iOS itself, and the one
     # Permission.notification read is reached only on Android.
+    # Appended rather than assigned with ||=, so a pod that already sets
+    # preprocessor definitions can't silently drop it.
     target.build_configurations.each do |config|
-      config.build_settings['GCC_PREPROCESSOR_DEFINITIONS'] ||= [
-        '$(inherited)',
-        'PERMISSION_BLUETOOTH=1',
-      ]
+      defs = config.build_settings['GCC_PREPROCESSOR_DEFINITIONS'] ||= ['$(inherited)']
+      defs = config.build_settings['GCC_PREPROCESSOR_DEFINITIONS'] = [defs] if defs.is_a?(String)
+      defs << 'PERMISSION_BLUETOOTH=1' unless defs.include?('PERMISSION_BLUETOOTH=1')
     end
   end
 end
