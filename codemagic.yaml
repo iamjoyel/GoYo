@@ -1,0 +1,66 @@
+# Codemagic builds GoYo for iOS on its cloud Macs: nothing in this project's
+# toolchain is a Mac. Codemagic reads this file only from the repo root.
+#
+# Builds are manual (no `triggering` section). The free plan is 500 Mac
+# minutes a month, and a push to main should not spend them. Analyze and tests
+# don't run here either: ci-flutter.yml runs both on every push to main on
+# free Linux runners, so every Mac minute goes to the build itself.
+#
+# One-time setup lives in Codemagic and App Store Connect, not in this file:
+#   - an App Store Connect API key, added under Integrations as "GoYo ASC"
+#   - an Apple Distribution certificate and an App Store provisioning profile
+#     for com.goyonders.goyo, under Code signing identities
+workflows:
+  ios-release:
+    name: iOS release to TestFlight
+    instance_type: mac_mini_m2
+    # A hung build stops here instead of eating the month's free minutes.
+    max_build_duration: 60
+    working_directory: flutter_app
+    integrations:
+      app_store_connect: GoYo ASC
+    environment:
+      # Same Flutter as local dev and ci-flutter.yml; `stable` would drift.
+      flutter: 3.41.6
+      xcode: latest
+      cocoapods: default
+      ios_signing:
+        distribution_type: app_store
+        bundle_identifier: com.goyonders.goyo
+    scripts:
+      - name: Get packages
+        script: flutter pub get
+      - name: Apply the App Store signing profile
+        script: xcode-project use-profiles
+      - name: Build the signed IPA
+        script: |
+          # Version and build number come from pubspec.yaml, read exactly as
+          # scripts/build-release.sh reads them for Android, so iOS +43 and
+          # Android +43 are the same code. Apple refuses a second upload under
+          # one number: bump pubspec to re-ship, as for Play.
+          VERSION_LINE="$(grep -E '^version:' pubspec.yaml | awk '{print $2}')"
+          VERSION_NAME="${VERSION_LINE%%+*}"
+          VERSION_CODE="${VERSION_LINE##*+}"
+          echo "GoYo iOS $VERSION_NAME (build $VERSION_CODE)"
+          # Obfuscated like the Android release. The .symbols files are the
+          # only way to read a stack trace from this build: download them
+          # from the build's artifacts and archive them with release-symbols/.
+          flutter build ipa --release \
+            --build-name="$VERSION_NAME" \
+            --build-number="$VERSION_CODE" \
+            --obfuscate \
+            --split-debug-info=build/ios/symbols \
+            --dart-define=GOYO_APP_VERSION="${VERSION_NAME}+${VERSION_CODE}" \
+            --export-options-plist=/Users/builder/export_options.plist
+    # Artifact paths are relative to the clone, not to working_directory.
+    artifacts:
+      - flutter_app/build/ios/ipa/*.ipa
+      - flutter_app/build/ios/symbols/*.symbols
+      - /tmp/xcodebuild_logs/*.log
+    publishing:
+      app_store_connect:
+        auth: integration
+        # TestFlight only: sending a build to App Review stays a deliberate
+        # click in App Store Connect.
+        submit_to_testflight: true
+        submit_to_app_store: false
