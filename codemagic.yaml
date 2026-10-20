@@ -31,7 +31,9 @@ workflows:
       - name: Get packages
         script: flutter pub get
       - name: Apply the App Store signing profile
-        script: xcode-project use-profiles
+        # Only the iOS project: the default searches every *.xcodeproj, and
+        # macos/Runner shares the com.goyonders.goyo bundle id.
+        script: xcode-project use-profiles --project ios/Runner.xcodeproj
       - name: Build the signed IPA
         script: |
           # Version and build number come from pubspec.yaml, read exactly as
