@@ -36,6 +36,10 @@
 	<string>GoYo uses Bluetooth to let nearby travellers reach you when you're offline.</string>
 	<key>NSFaceIDUsageDescription</key>
 	<string>GoYo uses Face ID to confirm it's you when signing in with your device passkey.</string>
+	<key>NSCameraUsageDescription</key>
+	<string>GoYo uses the camera only when you choose to take a new profile photo.</string>
+	<key>NSPhotoLibraryUsageDescription</key>
+	<string>GoYo opens your photos only when you pick one to add to your profile, your Connect profile, or a place.</string>
 	<!-- Google Sign-In callback: the iOS OAuth client ID with its dot-separated
 	     parts reversed. Must stay in sync with AuthConfig.googleIosClientId. -->
 	<key>CFBundleURLTypes</key>
