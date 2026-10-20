@@ -48,6 +48,31 @@ List<Permission> meshPermissionsFor(TargetPlatform platform) =>
             Permission.bluetoothConnect,
           ];
 
+/// The radio state [MeshService.enable] should act on. On iOS the central
+/// manager reports `unknown` until CoreBluetooth answers, which can be after
+/// the first tap; deciding on `unknown` told users with Bluetooth on to turn it
+/// on. So an `unknown` waits briefly for the first real state. A timeout
+/// re-reads instead of trusting the stale value, because the answer can land
+/// between the first read and the subscription, and then no event follows.
+Future<BluetoothLowEnergyState> settledBleState(
+  BluetoothLowEnergyState Function() read,
+  Stream<BluetoothLowEnergyState> changes, {
+  Duration timeout = const Duration(seconds: 2),
+}) async {
+  final now = read();
+  if (now != BluetoothLowEnergyState.unknown) return now;
+  try {
+    return await changes
+        .firstWhere((s) => s != BluetoothLowEnergyState.unknown)
+        .timeout(timeout);
+  } on TimeoutException {
+    return read();
+  } on StateError {
+    // The stream closed without ever reporting a real state.
+    return read();
+  }
+}
+
 /// A GoYo device seen nearby over Bluetooth.
 class NearbyPeer {
   final String id; // the peer's BLE UUID
@@ -271,7 +296,9 @@ class MeshService {
       await _central.authorize();
       await _peripheral.authorize();
     } catch (_) {}
-    if (_central.state != BluetoothLowEnergyState.poweredOn) {
+    final radio = await settledBleState(
+        () => _central.state, _central.stateChanged.map((e) => e.state));
+    if (radio != BluetoothLowEnergyState.poweredOn) {
       status.value = 'Turn on Bluetooth to continue';
       return false;
     }
