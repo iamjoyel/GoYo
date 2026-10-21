@@ -212,10 +212,19 @@ class _ConnectPageState extends State<ConnectPage> {
         // identity, and a stale key on the server would mean messages arriving
         // that this phone cannot open.
         unawaited(_ensureKeys());
+        // A card exists, so a lock this phone never stored an answer for
+        // stays on, as it always was, and is asked for once here -- the
+        // door in main skips an undecided gate.
+        if (await ConnectCrypto.settleGateDefault(hasProfile: true)) {
+          unawaited(
+              ConnectCrypto.unlock(reason: 'Unlock your Connect messages'));
+        }
       } else if (res.statusCode == 404) {
         // The one answer that genuinely means "you have no traveller card".
         _profile = null;
         _profileLoadFailed = false;
+        // Nothing to lock yet, so a new traveller starts with it off.
+        await ConnectCrypto.settleGateDefault(hasProfile: false);
       } else {
         _profileLoadFailed = true;
       }
@@ -1224,39 +1233,45 @@ class _ProfileSetupFormState extends State<_ProfileSetupForm> {
         // phone itself with a fingerprint and do not want a second one in
         // front of their messages. The subtitle says what does NOT change,
         // because "off" must not read as "unencrypted".
-        Row(
-          crossAxisAlignment: CrossAxisAlignment.start,
-          children: [
-            Padding(
-              padding: const EdgeInsets.only(top: 2),
-              child: Icon(Icons.lock_rounded, size: GoYoIconSize.regular, color: GoYo.accent),
-            ),
-            const SizedBox(width: 8),
-            Expanded(
-              child: Column(
-                crossAxisAlignment: CrossAxisAlignment.start,
-                children: [
-                  Text('Lock my messages',
-                      style: GoYoType.strongSmall.inheritsColour),
-                  const SizedBox(height: 2),
-                  Text(
-                    _lockMessages
-                        ? 'Asked once a day when you open Connect.'
-                        : 'Off. Messages stay encrypted either way — this '
-                            'only turns off the check.',
-                    style: GoYoType.caption,
-                  ),
-                ],
+        //
+        // Not on the create form: there are no messages to lock before the
+        // card exists, and a new traveller's lock starts off (see
+        // ConnectCrypto.settleGateDefault). It is here to turn on once
+        // there is something behind it.
+        if (widget.existing != null)
+          Row(
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: [
+              Padding(
+                padding: const EdgeInsets.only(top: 2),
+                child: Icon(Icons.lock_rounded, size: GoYoIconSize.regular, color: GoYo.accent),
               ),
-            ),
-            Switch(
-              value: _lockMessages,
-              onChanged: _setLockMessages,
-              activeTrackColor: GoYo.accent,
-              activeThumbColor: GoYo.onCta,
-            ),
-          ],
-        ),
+              const SizedBox(width: 8),
+              Expanded(
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: [
+                    Text('Lock my messages',
+                        style: GoYoType.strongSmall.inheritsColour),
+                    const SizedBox(height: 2),
+                    Text(
+                      _lockMessages
+                          ? 'Asked once a day when you open Connect.'
+                          : 'Off. Messages stay encrypted either way — this '
+                              'only turns off the check.',
+                      style: GoYoType.caption,
+                    ),
+                  ],
+                ),
+              ),
+              Switch(
+                value: _lockMessages,
+                onChanged: _setLockMessages,
+                activeTrackColor: GoYo.accent,
+                activeThumbColor: GoYo.onCta,
+              ),
+            ],
+          ),
         const SizedBox(height: 8),
         Divider(height: 24, color: GoYo.line),
         

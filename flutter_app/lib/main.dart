@@ -271,6 +271,11 @@ class _MainScreenState extends State<MainScreen> {
       final email = prefs.getString('user_email');
       if (email == null || email.isEmpty) return;
       await ConnectCrypto.bindAccount(email);
+      // Undecided means this phone has never stored a choice for the
+      // account, and asking then is what met people with a fingerprint
+      // prompt before they had a traveller card. ConnectPage's profile
+      // lookup decides it, and asks once itself if the lock stays on.
+      if (!ConnectCrypto.gateDecided) return;
       await ConnectCrypto.unlock(reason: 'Unlock your Connect messages');
     }());
   }
