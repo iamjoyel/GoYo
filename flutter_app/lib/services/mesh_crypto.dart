@@ -28,8 +28,13 @@ class MeshCrypto {
       seed = List<int>.generate(32, (_) => r.nextInt(256));
       await prefs.setString('mesh_identity_seed', base64Encode(seed));
     }
-    return _pair = await _x.newKeyPairFromSeed(seed);
+    return _pair = await keyPairFromSeed(seed);
   }
+
+  /// The identity a 32-byte [seed] produces. Public so the mesh tests can stand
+  /// up several phones in one process with the production derivation.
+  static Future<SimpleKeyPair> keyPairFromSeed(List<int> seed) =>
+      _x.newKeyPairFromSeed(seed);
 
   /// Our public key bytes, sent in the handshake / identity announce.
   static Future<Uint8List> publicKey() async {
@@ -52,9 +57,15 @@ class MeshCrypto {
       _nodeId ??= await nodeIdFor(await publicKey());
 
   /// Derive the shared session key from the peer's public key.
-  static Future<SecretKey> sessionKey(Uint8List peerPublicKey) async {
+  static Future<SecretKey> sessionKey(Uint8List peerPublicKey) async =>
+      sessionKeyWith(await _keyPair(), peerPublicKey);
+
+  /// [sessionKey] for an explicit identity — the one derivation both the app
+  /// and the multi-phone tests use.
+  static Future<SecretKey> sessionKeyWith(
+      SimpleKeyPair mine, List<int> peerPublicKey) async {
     final shared = await _x.sharedSecretKey(
-      keyPair: await _keyPair(),
+      keyPair: mine,
       remotePublicKey:
           SimplePublicKey(peerPublicKey, type: KeyPairType.x25519),
     );
