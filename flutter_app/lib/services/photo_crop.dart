@@ -111,6 +111,13 @@ class PhotoCrop {
         // A grid helps square up a card; inside a circle it is only noise.
         showCropGrid: !s.circle,
         lockAspectRatio: true,
+        // uCrop's scale/rotate strip sits on a white panel no option here
+        // can recolour, so the accent read 2.5:1 on it (measured on the
+        // emulator) and any accent dark enough for white vanished on the
+        // dark tab bar below. Without it the screen is the photo, the frame,
+        // cancel and done -- iOS's "Move and Scale" -- and pinch and twist
+        // still zoom and rotate; EXIF rotation needs no button.
+        hideBottomControls: true,
         cropStyle: style,
       ),
       IOSUiSettings(

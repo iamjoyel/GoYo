@@ -236,6 +236,8 @@ void main() {
       expect(ios(PhotoShape.card).cropStyle, CropStyle.rectangle);
       for (final shape in PhotoShape.values) {
         expect(android(shape).lockAspectRatio, isTrue);
+        // Its white control strip cannot be themed (see photo_crop.dart).
+        expect(android(shape).hideBottomControls, isTrue);
         expect(ios(shape).aspectRatioLockEnabled, isTrue);
         expect(ios(shape).resetAspectRatioEnabled, isFalse);
         expect(ios(shape).aspectRatioPickerButtonHidden, isTrue);
