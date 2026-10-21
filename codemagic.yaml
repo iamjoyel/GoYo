@@ -54,10 +54,21 @@ workflows:
             --split-debug-info=build/ios/symbols \
             --dart-define=GOYO_APP_VERSION="${VERSION_NAME}+${VERSION_CODE}" \
             --export-options-plist=/Users/builder/export_options.plist
-    # Artifact paths are relative to the clone, not to working_directory.
+          # `flutter build ipa` still exits 0 when the archive builds but the
+          # IPA export fails ("Encountered error while creating the IPA"), so
+          # a signing problem would end green with nothing to upload.
+          ls build/ios/ipa/*.ipa > /dev/null 2>&1 || {
+            echo "No IPA was produced: see 'Encountered error while creating the IPA' above." >&2
+            exit 1
+          }
+          echo "IPA for the artifacts step: $(ls "$PWD"/build/ios/ipa/*.ipa) (CM_BUILD_DIR=$CM_BUILD_DIR)"
+    # Absolute paths. The docs say artifact globs are relative to the clone,
+    # but on the first build (2026-10-21) `flutter_app/build/ios/ipa/*.ipa`
+    # matched nothing although the IPA was built there, so nothing uploaded.
+    # $CM_BUILD_DIR is the clone directory, whatever working_directory says.
     artifacts:
-      - flutter_app/build/ios/ipa/*.ipa
-      - flutter_app/build/ios/symbols/*.symbols
+      - $CM_BUILD_DIR/flutter_app/build/ios/ipa/*.ipa
+      - $CM_BUILD_DIR/flutter_app/build/ios/symbols/*.symbols
       - /tmp/xcodebuild_logs/*.log
     publishing:
       app_store_connect:
