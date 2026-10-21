@@ -106,11 +106,10 @@ void main() {
         expect(style.statusBarBrightness, Brightness.dark,
             reason: "iOS reads the bar's own brightness, the opposite");
         // The system navigation bar sits on the panel, which does follow
-        // the theme, so that half stays the theme's.
+        // the theme: the theme's icons, on the panel's colour.
         expect(style.systemNavigationBarIconBrightness,
             themeBars(dark).systemNavigationBarIconBrightness);
-        expect(style.systemNavigationBarColor,
-            themeBars(dark).systemNavigationBarColor);
+        expect(style.systemNavigationBarColor, GoYo.floatSurface);
       });
 
       for (final size in [phone, tablet]) {

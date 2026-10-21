@@ -315,14 +315,16 @@ class _LoginPageState extends State<LoginPage> {
     // Light status-bar icons in BOTH themes. The app-wide style follows the
     // theme, which is right everywhere else and wrong here: this page is the
     // brand dark in both, so in light mode the clock and battery were dark
-    // icons on navy. The navigation-bar half stays the theme's, because the
-    // panel under it does follow the theme.
+    // icons on navy. The navigation-bar icons stay the theme's, because the
+    // panel under them does follow the theme; its colour is the panel's, so
+    // a phone that still paints that bar shows no strip below the sheet.
     final systemBars = (Theme.of(context).appBarTheme.systemOverlayStyle ??
             const SystemUiOverlayStyle())
         .copyWith(
       statusBarColor: Colors.transparent,
       statusBarIconBrightness: Brightness.light,
       statusBarBrightness: Brightness.dark,
+      systemNavigationBarColor: GoYo.floatSurface,
     );
     return AnnotatedRegion<SystemUiOverlayStyle>(
       value: systemBars,
@@ -479,10 +481,15 @@ class _LoginPageState extends State<LoginPage> {
                 // where its ink measured 1.1:1 in light mode. It also retires
                 // the tablet's floating card, which existed only because the
                 // panel stopped short of the bar.
+                //
+                // Never taller than most of the screen, scrolling inside
+                // itself past that: the Hide My Email steps on a small phone
+                // with larger text overran the screen by hundreds of pixels.
                 Container(
                   key: const Key('login_panel'),
-                  constraints:
-                      const BoxConstraints(maxWidth: GoYoLayout.formMaxWidth),
+                  constraints: BoxConstraints(
+                      maxWidth: GoYoLayout.formMaxWidth,
+                      maxHeight: MediaQuery.sizeOf(context).height * 0.8),
                   padding: EdgeInsets.fromLTRB(
                       24, 26, 24, 28 + MediaQuery.paddingOf(context).bottom),
                   decoration: BoxDecoration(
@@ -500,6 +507,7 @@ class _LoginPageState extends State<LoginPage> {
                   ),
                   child: SoftGround(
                   floating: true,
+                  child: SingleChildScrollView(
                   child: Column(
                     crossAxisAlignment: CrossAxisAlignment.stretch,
                     children: [
@@ -559,14 +567,19 @@ class _LoginPageState extends State<LoginPage> {
                           _authButton(
                             onTap: _loginWithApple,
                             background: GoYo.dark ? Colors.white : Colors.black,
-                            leading: SizedBox(
-                              width: GoYoIconSize.regular * 25 / 31,
-                              height: GoYoIconSize.regular,
-                              child: CustomPaint(
-                                painter: AppleLogoPainter(
-                                    color: GoYo.dark
-                                        ? Colors.black
-                                        : Colors.white),
+                            // Lifted 2 px, as the plugin lifts it, so the
+                            // mark sits on the text rather than below it.
+                            leading: Padding(
+                              padding: const EdgeInsets.only(bottom: 4),
+                              child: SizedBox(
+                                width: GoYoIconSize.regular * 25 / 31,
+                                height: GoYoIconSize.regular,
+                                child: CustomPaint(
+                                  painter: AppleLogoPainter(
+                                      color: GoYo.dark
+                                          ? Colors.black
+                                          : Colors.white),
+                                ),
                               ),
                             ),
                             label: 'Continue with Apple',
@@ -649,6 +662,7 @@ class _LoginPageState extends State<LoginPage> {
                     ],
                   ),
                   ),
+                  ),
                 ),
               ],
             ),
@@ -711,10 +725,14 @@ class _LoginPageState extends State<LoginPage> {
           children: [
             leading,
             const SizedBox(width: 10),
-            Text(
-              label,
-              style: GoYoType.strong
-                  .copyWith(color: labelColor, fontFamily: labelFamily),
+            // Wraps rather than overflowing at the largest text sizes.
+            Flexible(
+              child: Text(
+                label,
+                textAlign: TextAlign.center,
+                style: GoYoType.strong
+                    .copyWith(color: labelColor, fontFamily: labelFamily),
+              ),
             ),
           ],
         ),

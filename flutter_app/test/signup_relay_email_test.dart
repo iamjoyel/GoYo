@@ -149,13 +149,15 @@ void main() {
     });
   });
 
-  testWidgets('back on the sign-in page, the iPhone steps to reset it',
-      (tester) async {
-    debugDefaultTargetPlatformOverride = TargetPlatform.iOS;
-    addTearDown(() => debugDefaultTargetPlatformOverride = null);
-    tester.view.physicalSize = const Size(412, 900);
+  /// Apple → sign-up → "Use my real email instead" → Cancel sign-up, on an
+  /// iPhone of [size] at [textScale].
+  Future<void> cancelFromLogin(WidgetTester tester,
+      {Size size = const Size(412, 900), double textScale = 1}) async {
+    tester.view.physicalSize = size;
     tester.view.devicePixelRatio = 1;
+    tester.platformDispatcher.textScaleFactorTestValue = textScale;
     addTearDown(tester.view.reset);
+    addTearDown(tester.platformDispatcher.clearTextScaleFactorTestValue);
     await tester.pumpWidget(MaterialApp(
       home: LoginPage(
         // What the server answers for an Apple ID it has not seen.
@@ -169,6 +171,8 @@ void main() {
     await tester.pumpAndSettle();
     expect(find.textContaining('Stop Using Apple ID'), findsNothing);
 
+    await tester.ensureVisible(find.text('Continue with Apple'));
+    await tester.pumpAndSettle();
     await tester.tap(find.text('Continue with Apple'));
     await tester.pumpAndSettle();
     await tester.ensureVisible(find.text('Use my real email instead'));
@@ -177,6 +181,13 @@ void main() {
     await tester.pumpAndSettle();
     await tester.tap(find.text('Cancel sign-up'));
     await tester.pumpAndSettle();
+  }
+
+  testWidgets('back on the sign-in page, the iPhone steps to reset it',
+      (tester) async {
+    debugDefaultTargetPlatformOverride = TargetPlatform.iOS;
+    addTearDown(() => debugDefaultTargetPlatformOverride = null);
+    await cancelFromLogin(tester);
 
     expect(find.text('Continue with Apple'), findsOneWidget);
     // Both versions of Settings, then what to pick next time.
@@ -185,6 +196,21 @@ void main() {
     expect(find.textContaining('Sign-In & Security'), findsOneWidget);
     expect(find.textContaining('Stop Using Apple ID'), findsOneWidget);
     expect(find.textContaining('Share My Email'), findsOneWidget);
+    debugDefaultTargetPlatformOverride = null;
+  });
+
+  testWidgets('the steps fit a small iPhone with larger text', (tester) async {
+    // An iPhone SE at 130%: the steps are the longest thing the panel ever
+    // holds, and the panel used not to scroll.
+    debugDefaultTargetPlatformOverride = TargetPlatform.iOS;
+    addTearDown(() => debugDefaultTargetPlatformOverride = null);
+    await cancelFromLogin(tester,
+        size: const Size(375, 667), textScale: 1.3);
+
+    expect(tester.takeException(), isNull);
+    await tester.ensureVisible(find.text('Continue with Apple'));
+    await tester.pumpAndSettle();
+    expect(find.text('Continue with Apple').hitTestable(), findsOneWidget);
     debugDefaultTargetPlatformOverride = null;
   });
 }
