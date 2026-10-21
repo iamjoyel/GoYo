@@ -229,8 +229,14 @@ class ConnectCrypto {
   /// After a read that FAILED it changes memory and writes nothing, because
   /// the keystore may still hold an answer the read could not see. Losing a
   /// write costs only that the next launch decides again.
-  static Future<bool> settleGateDefault({required bool hasProfile}) async {
+  ///
+  /// [email] is the account the lookup was about. A lookup still in flight
+  /// across a sign-out and a sign-in as someone else would otherwise decide
+  /// the NEXT account's lock from the previous account's profile.
+  static Future<bool> settleGateDefault(
+      {required String email, required bool hasProfile}) async {
     await _gateLoad;
+    if (email.trim().toLowerCase() != (_account ?? '')) return false;
     if (_gateDecided) return false;
     final key = _gateKey;
     final was = _gateEnabled;

@@ -39,15 +39,16 @@ class CropSpec {
 
 /// The plugin's crop call, as a type, so a test can stand in for it and see
 /// exactly what the cropper was asked for.
-typedef CropCall = Future<CroppedFile?> Function({
-  required String sourcePath,
-  int? maxWidth,
-  int? maxHeight,
-  CropAspectRatio? aspectRatio,
-  ImageCompressFormat compressFormat,
-  int compressQuality,
-  List<PlatformUiSettings>? uiSettings,
-});
+typedef CropCall =
+    Future<CroppedFile?> Function({
+      required String sourcePath,
+      int? maxWidth,
+      int? maxHeight,
+      CropAspectRatio? aspectRatio,
+      ImageCompressFormat compressFormat,
+      int compressQuality,
+      List<PlatformUiSettings>? uiSettings,
+    });
 
 /// Pick a photo, then crop it to where it will be shown.
 ///
@@ -68,21 +69,23 @@ class PhotoCrop {
   /// 260 px strip of the same photo; 3:4 sits inside the first and keeps a
   /// face in the second. 1600 is also the server's own long-edge cap.
   static CropSpec spec(PhotoShape shape) => switch (shape) {
-        PhotoShape.avatar => const CropSpec(
-            ratioX: 1,
-            ratioY: 1,
-            maxWidth: 1080,
-            maxHeight: 1080,
-            quality: 90,
-            circle: true),
-        PhotoShape.card => const CropSpec(
-            ratioX: 3,
-            ratioY: 4,
-            maxWidth: 1200,
-            maxHeight: 1600,
-            quality: 85,
-            circle: false),
-      };
+    PhotoShape.avatar => const CropSpec(
+      ratioX: 1,
+      ratioY: 1,
+      maxWidth: 1080,
+      maxHeight: 1080,
+      quality: 90,
+      circle: true,
+    ),
+    PhotoShape.card => const CropSpec(
+      ratioX: 3,
+      ratioY: 4,
+      maxWidth: 1200,
+      maxHeight: 1600,
+      quality: 85,
+      circle: false,
+    ),
+  };
 
   /// The cropper's own screens, in GoYo's colours.
   ///
@@ -148,8 +151,10 @@ class PhotoCrop {
   /// A failure in either plugin is thrown, not returned as null: null means
   /// the traveller changed their mind, and must stay silent, while a failure
   /// has to be said.
-  static Future<Uint8List?> pick(
-      {required ImageSource source, required PhotoShape shape}) async {
+  static Future<Uint8List?> pick({
+    required ImageSource source,
+    required PhotoShape shape,
+  }) async {
     final picked = await pickSeam(source: source);
     if (picked == null) return null;
     // No native cropper on web; the server still downscales what it gets.
@@ -169,8 +174,9 @@ class PhotoCrop {
     // The cropper writes each result into the cache folder and never
     // removes it; the bytes are in hand, so the file can go. Not awaited:
     // the upload has no reason to wait on housekeeping.
-    unawaited(File(cropped.path).delete().then<void>((_) {},
-        onError: (Object _) {}));
+    unawaited(
+      File(cropped.path).delete().then<void>((_) {}, onError: (Object _) {}),
+    );
     return bytes;
   }
 }

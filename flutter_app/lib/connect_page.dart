@@ -215,8 +215,14 @@ class _ConnectPageState extends State<ConnectPage> {
         unawaited(_ensureKeys());
         // A card exists, so a lock this phone never stored an answer for
         // stays on, as it always was, and is asked for once here -- the
-        // door in main skips an undecided gate.
-        if (await ConnectCrypto.settleGateDefault(hasProfile: true)) {
+        // door in main skips an undecided gate. Only while Connect is the
+        // tab on screen (a hidden IndexedStack child has tickers off): a
+        // slow answer must not raise the prompt over Home, and once this
+        // has stored '1' the door asks on the next open anyway.
+        if (await ConnectCrypto.settleGateDefault(
+                email: _email!, hasProfile: true) &&
+            mounted &&
+            TickerMode.valuesOf(context).enabled) {
           unawaited(
               ConnectCrypto.unlock(reason: 'Unlock your Connect messages'));
         }
@@ -225,7 +231,8 @@ class _ConnectPageState extends State<ConnectPage> {
         _profile = null;
         _profileLoadFailed = false;
         // Nothing to lock yet, so a new traveller starts with it off.
-        await ConnectCrypto.settleGateDefault(hasProfile: false);
+        await ConnectCrypto.settleGateDefault(
+            email: _email!, hasProfile: false);
       } else {
         _profileLoadFailed = true;
       }

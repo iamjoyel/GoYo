@@ -53,38 +53,40 @@ void main() {
   /// with the file at [cropped], or [croppedBytes] held in memory -- real
   /// file I/O never completes inside a widget test's fake clock -- or with
   /// nothing (cancelled) when both are null.
-  void fakeSteps(
-      {String? picked = '/photos/IMG_0001.HEIC',
-      String? cropped,
-      List<int>? croppedBytes}) {
+  void fakeSteps({
+    String? picked = '/photos/IMG_0001.HEIC',
+    String? cropped,
+    List<int>? croppedBytes,
+  }) {
     steps = [];
     asked = {};
     PhotoCrop.pickSeam = ({required ImageSource source}) async {
       steps.add('pick ${source.name}');
       return picked == null ? null : XFile(picked);
     };
-    PhotoCrop.cropSeam = ({
-      required String sourcePath,
-      int? maxWidth,
-      int? maxHeight,
-      CropAspectRatio? aspectRatio,
-      ImageCompressFormat compressFormat = ImageCompressFormat.jpg,
-      int compressQuality = 90,
-      List<PlatformUiSettings>? uiSettings,
-    }) async {
-      steps.add('crop');
-      asked = {
-        'sourcePath': sourcePath,
-        'maxWidth': maxWidth,
-        'maxHeight': maxHeight,
-        'aspectRatio': aspectRatio,
-        'compressFormat': compressFormat,
-        'compressQuality': compressQuality,
-        'uiSettings': uiSettings,
-      };
-      if (croppedBytes != null) return _InMemoryCrop(croppedBytes);
-      return cropped == null ? null : CroppedFile(cropped);
-    };
+    PhotoCrop.cropSeam =
+        ({
+          required String sourcePath,
+          int? maxWidth,
+          int? maxHeight,
+          CropAspectRatio? aspectRatio,
+          ImageCompressFormat compressFormat = ImageCompressFormat.jpg,
+          int compressQuality = 90,
+          List<PlatformUiSettings>? uiSettings,
+        }) async {
+          steps.add('crop');
+          asked = {
+            'sourcePath': sourcePath,
+            'maxWidth': maxWidth,
+            'maxHeight': maxHeight,
+            'aspectRatio': aspectRatio,
+            'compressFormat': compressFormat,
+            'compressQuality': compressQuality,
+            'uiSettings': uiSettings,
+          };
+          if (croppedBytes != null) return _InMemoryCrop(croppedBytes);
+          return cropped == null ? null : CroppedFile(cropped);
+        };
   }
 
   tearDown(() {
@@ -116,19 +118,25 @@ void main() {
   });
 
   group('pick', () {
-    test('cancelling the picker returns nothing and never opens the cropper',
-        () async {
-      fakeSteps(picked: null);
-      final bytes = await PhotoCrop.pick(
-          source: ImageSource.gallery, shape: PhotoShape.avatar);
-      expect(bytes, isNull);
-      expect(steps, ['pick gallery']);
-    });
+    test(
+      'cancelling the picker returns nothing and never opens the cropper',
+      () async {
+        fakeSteps(picked: null);
+        final bytes = await PhotoCrop.pick(
+          source: ImageSource.gallery,
+          shape: PhotoShape.avatar,
+        );
+        expect(bytes, isNull);
+        expect(steps, ['pick gallery']);
+      },
+    );
 
     test('cancelling the cropper returns nothing', () async {
       fakeSteps(cropped: null);
       final bytes = await PhotoCrop.pick(
-          source: ImageSource.camera, shape: PhotoShape.card);
+        source: ImageSource.camera,
+        shape: PhotoShape.card,
+      );
       expect(bytes, isNull);
       expect(steps, ['pick camera', 'crop']);
     });
@@ -137,12 +145,13 @@ void main() {
       final out = List<int>.generate(64, (i) => (i * 37) % 256);
       fakeSteps(cropped: await fileWith(out));
       final bytes = await PhotoCrop.pick(
-          source: ImageSource.gallery, shape: PhotoShape.avatar);
+        source: ImageSource.gallery,
+        shape: PhotoShape.avatar,
+      );
       expect(bytes, out);
     });
 
-    test('the cropper gets the picked file and the shape, as a JPEG',
-        () async {
+    test('the cropper gets the picked file and the shape, as a JPEG', () async {
       // JPEG whatever went in: re-encoding is what turns a HEIC or a GIF
       // into something the server takes, and what applies EXIF rotation.
       fakeSteps(cropped: await fileWith([1, 2, 3]));
@@ -151,39 +160,47 @@ void main() {
       expect(asked['sourcePath'], '/photos/IMG_0001.HEIC');
       expect(asked['maxWidth'], s.maxWidth);
       expect(asked['maxHeight'], s.maxHeight);
-      expect(asked['aspectRatio'],
-          CropAspectRatio(ratioX: s.ratioX, ratioY: s.ratioY));
+      expect(
+        asked['aspectRatio'],
+        CropAspectRatio(ratioX: s.ratioX, ratioY: s.ratioY),
+      );
       expect(asked['compressFormat'], ImageCompressFormat.jpg);
       expect(asked['compressQuality'], s.quality);
     });
 
-    test('a cropper that fails says so rather than returning nothing',
-        () async {
-      fakeSteps();
-      PhotoCrop.cropSeam = ({
-        required String sourcePath,
-        int? maxWidth,
-        int? maxHeight,
-        CropAspectRatio? aspectRatio,
-        ImageCompressFormat compressFormat = ImageCompressFormat.jpg,
-        int compressQuality = 90,
-        List<PlatformUiSettings>? uiSettings,
-      }) async =>
-          throw StateError('uCrop failed');
-      expect(
+    test(
+      'a cropper that fails says so rather than returning nothing',
+      () async {
+        fakeSteps();
+        PhotoCrop.cropSeam =
+            ({
+              required String sourcePath,
+              int? maxWidth,
+              int? maxHeight,
+              CropAspectRatio? aspectRatio,
+              ImageCompressFormat compressFormat = ImageCompressFormat.jpg,
+              int compressQuality = 90,
+              List<PlatformUiSettings>? uiSettings,
+            }) async => throw StateError('uCrop failed');
+        expect(
           PhotoCrop.pick(source: ImageSource.gallery, shape: PhotoShape.card),
           throwsStateError,
-          reason: 'null means cancelled; a failure must not look like one');
-    });
+          reason: 'null means cancelled; a failure must not look like one',
+        );
+      },
+    );
 
-    test('a refused permission points at Settings, not at another photo',
-        () {
+    test('a refused permission points at Settings, not at another photo', () {
       for (final code in ['camera_access_denied', 'photo_access_denied']) {
-        expect(PhotoCrop.failureMessage(PlatformException(code: code)),
-            contains('Settings'));
+        expect(
+          PhotoCrop.failureMessage(PlatformException(code: code)),
+          contains('Settings'),
+        );
       }
-      expect(PhotoCrop.failureMessage(StateError('uCrop failed')),
-          "Couldn't open that photo. Try another one.");
+      expect(
+        PhotoCrop.failureMessage(StateError('uCrop failed')),
+        "Couldn't open that photo. Try another one.",
+      );
     });
   });
 
@@ -199,9 +216,11 @@ void main() {
         GoYo.dark = dark;
         for (final shape in PhotoShape.values) {
           final a = android(shape);
-          expect(contrast(a.toolbarWidgetColor!, a.toolbarColor!),
-              greaterThanOrEqualTo(4.5),
-              reason: '$shape: the title and the done tick sit on this');
+          expect(
+            contrast(a.toolbarWidgetColor!, a.toolbarColor!),
+            greaterThanOrEqualTo(4.5),
+            reason: '$shape: the title and the done tick sit on this',
+          );
           // Edge to edge, the status bar sits on the toolbar: its icons
           // have to be the opposite of it, or the clock vanishes.
           final lightToolbar = luminance(a.toolbarColor!) > 0.5;
@@ -254,8 +273,10 @@ void main() {
     });
 
     setUp(() {
-      SharedPreferences.setMockInitialValues(
-          {'user_email': email, 'user_name': 'Ada'});
+      SharedPreferences.setMockInitialValues({
+        'user_email': email,
+        'user_name': 'Ada',
+      });
       ProgressSync.instance.clear();
       // Everything Profile loads on open fails at once: only the upload is
       // under test here.
@@ -267,8 +288,8 @@ void main() {
       avatars.readDisk = (_) async => null;
       avatars.download = (url) async => throw StateError('offline: $url');
       uploads = [];
-      answer = () async => http.Response(
-          jsonEncode({'url': '/uploads/new-avatar.jpg'}), 200);
+      answer = () async =>
+          http.Response(jsonEncode({'url': '/uploads/new-avatar.jpg'}), 200);
       ProfilePage.uploadClient = MockClient((req) async {
         uploads.add(req);
         return answer();
@@ -297,9 +318,11 @@ void main() {
       tester.view.physicalSize = const Size(2400, 6000);
       tester.view.devicePixelRatio = 3;
       addTearDown(tester.view.reset);
-      await tester.pumpWidget(MaterialApp(
-        home: Scaffold(body: ProfilePage(onLogout: () {})),
-      ));
+      await tester.pumpWidget(
+        MaterialApp(
+          home: Scaffold(body: ProfilePage(onLogout: () {})),
+        ),
+      );
       await pumpFrames(tester);
       await tester.tap(find.byTooltip('Change profile photo'));
       await pumpFrames(tester);
@@ -314,8 +337,9 @@ void main() {
       return (tester.widget<SnackBar>(bars).content as Text).data!;
     }
 
-    testWidgets('cancelling the picker uploads nothing, and says nothing',
-        (tester) async {
+    testWidgets('cancelling the picker uploads nothing, and says nothing', (
+      tester,
+    ) async {
       fakeSteps(picked: null);
       await chooseFromGallery(tester);
       expect(steps, ['pick gallery']);
@@ -323,8 +347,9 @@ void main() {
       expect(find.byType(SnackBar), findsNothing);
     });
 
-    testWidgets('cancelling the cropper uploads nothing, and says nothing',
-        (tester) async {
+    testWidgets('cancelling the cropper uploads nothing, and says nothing', (
+      tester,
+    ) async {
       fakeSteps(cropped: null);
       await chooseFromGallery(tester);
       expect(steps, ['pick gallery', 'crop']);
@@ -332,8 +357,9 @@ void main() {
       expect(find.byType(SnackBar), findsNothing);
     });
 
-    testWidgets('the cropped JPEG is what goes up, as a round avatar',
-        (tester) async {
+    testWidgets('the cropped JPEG is what goes up, as a round avatar', (
+      tester,
+    ) async {
       fakeSteps(croppedBytes: utf8.encode('cropped-avatar-jpeg-bytes'));
       await chooseFromGallery(tester);
 
@@ -353,14 +379,17 @@ void main() {
     testWidgets("a refused photo shows the server's reason", (tester) async {
       fakeSteps(croppedBytes: [1, 2, 3]);
       answer = () async => http.Response(
-          jsonEncode({'detail': 'Image too large (8 MB max)'}), 400);
+        jsonEncode({'detail': 'Image too large (8 MB max)'}),
+        400,
+      );
       await chooseFromGallery(tester);
       expect(uploads, hasLength(1));
       expect(snack(tester), 'Image too large (8 MB max)');
     });
 
-    testWidgets('a refusal with no reason still says it failed',
-        (tester) async {
+    testWidgets('a refusal with no reason still says it failed', (
+      tester,
+    ) async {
       fakeSteps(croppedBytes: [1, 2, 3]);
       answer = () async => http.Response('<html>Bad gateway</html>', 502);
       await chooseFromGallery(tester);
@@ -389,6 +418,5 @@ class _InMemoryCrop implements CroppedFile {
   Future<Uint8List> readAsBytes() async => _bytes;
 
   @override
-  dynamic noSuchMethod(Invocation invocation) =>
-      super.noSuchMethod(invocation);
+  dynamic noSuchMethod(Invocation invocation) => super.noSuchMethod(invocation);
 }

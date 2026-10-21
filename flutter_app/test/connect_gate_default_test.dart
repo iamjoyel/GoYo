@@ -19,6 +19,7 @@ import 'package:flutter_test/flutter_test.dart';
 void main() {
   TestWidgetsFlutterBinding.ensureInitialized();
 
+  const ada = 'ada@example.com';
   const gateKey = 'goyo_connect_gate_ada@example.com';
   final realStore = ConnectCrypto.store;
 
@@ -42,8 +43,11 @@ void main() {
     test('a missing key stays locked, and is not a decision', () async {
       await bindWith({});
       expect(ConnectCrypto.gateDecided, isFalse);
-      expect(ConnectCrypto.gateEnabled, isTrue,
-          reason: 'undecided is locked in memory, the safe answer');
+      expect(
+        ConnectCrypto.gateEnabled,
+        isTrue,
+        reason: 'undecided is locked in memory, the safe answer',
+      );
       expect(ConnectCrypto.isUnlocked, isFalse);
       expect(await stored(), isNull, reason: 'binding writes nothing');
     });
@@ -77,8 +81,10 @@ void main() {
   group('settleGateDefault', () {
     test('no profile: the lock starts off, and nobody is asked', () async {
       await bindWith({});
-      final prompt =
-          await ConnectCrypto.settleGateDefault(hasProfile: false);
+      final prompt = await ConnectCrypto.settleGateDefault(
+        email: ada,
+        hasProfile: false,
+      );
       expect(prompt, isFalse);
       expect(await stored(), '0');
       expect(ConnectCrypto.gateDecided, isTrue);
@@ -88,25 +94,37 @@ void main() {
 
     test('a profile: the lock it always had stays on, asked once', () async {
       await bindWith({});
-      final prompt = await ConnectCrypto.settleGateDefault(hasProfile: true);
+      final prompt = await ConnectCrypto.settleGateDefault(
+        email: ada,
+        hasProfile: true,
+      );
       expect(prompt, isTrue, reason: 'the caller asks, once');
       expect(await stored(), '1');
       expect(ConnectCrypto.gateDecided, isTrue);
       expect(ConnectCrypto.gateEnabled, isTrue);
-      expect(await ConnectCrypto.settleGateDefault(hasProfile: true), isFalse,
-          reason: 'decided now, so a second lookup asks nobody');
+      expect(
+        await ConnectCrypto.settleGateDefault(email: ada, hasProfile: true),
+        isFalse,
+        reason: 'decided now, so a second lookup asks nobody',
+      );
     });
 
     test('a stored "off" is never overwritten', () async {
       await bindWith({gateKey: '0'});
-      expect(await ConnectCrypto.settleGateDefault(hasProfile: true), isFalse);
+      expect(
+        await ConnectCrypto.settleGateDefault(email: ada, hasProfile: true),
+        isFalse,
+      );
       expect(await stored(), '0');
       expect(ConnectCrypto.gateEnabled, isFalse);
     });
 
     test('a stored "on" is never overwritten', () async {
       await bindWith({gateKey: '1'});
-      expect(await ConnectCrypto.settleGateDefault(hasProfile: false), isFalse);
+      expect(
+        await ConnectCrypto.settleGateDefault(email: ada, hasProfile: false),
+        isFalse,
+      );
       expect(await stored(), '1');
       expect(ConnectCrypto.gateEnabled, isTrue);
     });
@@ -119,12 +137,18 @@ void main() {
       expect(ConnectCrypto.gateDecided, isFalse);
       expect(ConnectCrypto.gateEnabled, isTrue);
 
-      await ConnectCrypto.settleGateDefault(hasProfile: true);
-      expect(ConnectCrypto.gateEnabled, isTrue,
-          reason: 'what is stored may be either answer: stay locked');
+      await ConnectCrypto.settleGateDefault(email: ada, hasProfile: true);
+      expect(
+        ConnectCrypto.gateEnabled,
+        isTrue,
+        reason: 'what is stored may be either answer: stay locked',
+      );
       expect(ConnectCrypto.isUnlocked, isFalse);
-      expect(store.writes, isEmpty,
-          reason: 'a real stored choice may sit behind the failed read');
+      expect(
+        store.writes,
+        isEmpty,
+        reason: 'a real stored choice may sit behind the failed read',
+      );
     });
 
     test('nor is it written over for an account with no profile', () async {
@@ -133,10 +157,32 @@ void main() {
       await ConnectCrypto.bindAccount(null);
       await ConnectCrypto.bindAccount('ada@example.com');
 
-      expect(await ConnectCrypto.settleGateDefault(hasProfile: false), isFalse);
-      expect(ConnectCrypto.gateEnabled, isFalse,
-          reason: 'memory only: no profile means nothing to lock');
+      expect(
+        await ConnectCrypto.settleGateDefault(email: ada, hasProfile: false),
+        isFalse,
+      );
+      expect(
+        ConnectCrypto.gateEnabled,
+        isFalse,
+        reason: 'memory only: no profile means nothing to lock',
+      );
       expect(store.writes, isEmpty);
+    });
+    test("a lookup about another account decides nothing", () async {
+      // Ada's lookup, still in flight across a sign-out and Grace's sign-in.
+      await bindWith({});
+      await ConnectCrypto.bindAccount('grace@example.com');
+      expect(
+        await ConnectCrypto.settleGateDefault(email: ada, hasProfile: false),
+        isFalse,
+      );
+      expect(ConnectCrypto.gateDecided, isFalse);
+      expect(
+        await const FlutterSecureStorage().read(
+          key: 'goyo_connect_gate_grace@example.com',
+        ),
+        isNull,
+      );
     });
   });
 
@@ -153,30 +199,45 @@ void main() {
     }
 
     test('the Connect door asks nobody while the gate is undecided', () {
-      final body = slice(source('lib/main.dart'),
-          'void _challengeForConnect() {', '\n  }\n');
+      final body = slice(
+        source('lib/main.dart'),
+        'void _challengeForConnect() {',
+        '\n  }\n',
+      );
       final bind = body.indexOf('ConnectCrypto.bindAccount(');
       final decided = body.indexOf('ConnectCrypto.gateDecided');
       final unlock = body.indexOf('ConnectCrypto.unlock(');
       expect(bind, isNonNegative);
-      expect(decided, greaterThan(bind),
-          reason: 'only the bind can tell whether it is decided');
-      expect(unlock, greaterThan(decided),
-          reason: 'checked before anything prompts');
+      expect(
+        decided,
+        greaterThan(bind),
+        reason: 'only the bind can tell whether it is decided',
+      );
+      expect(
+        unlock,
+        greaterThan(decided),
+        reason: 'checked before anything prompts',
+      );
     });
 
     test('the profile lookup settles the gate on a real answer only', () {
-      final body = slice(source('lib/connect_page.dart'),
-          'Future<void> _fetchMyProfile() async {', '\n  }\n');
+      final body = slice(
+        source('lib/connect_page.dart'),
+        'Future<void> _fetchMyProfile() async {',
+        '\n  }\n',
+      );
       final ok = body.indexOf('res.statusCode == 200');
       final missing = body.indexOf('res.statusCode == 404');
-      final yes = body.indexOf('settleGateDefault(hasProfile: true)');
-      final no = body.indexOf('settleGateDefault(hasProfile: false)');
+      final yes = body.indexOf('hasProfile: true)');
+      final no = body.indexOf('hasProfile: false)');
       expect(yes, greaterThan(ok));
       expect(yes, lessThan(missing), reason: 'in the 200 branch');
       expect(no, greaterThan(missing), reason: 'in the 404 branch');
-      expect('settleGateDefault'.allMatches(body).length, 2,
-          reason: 'a failed lookup decides nothing');
+      expect(
+        'settleGateDefault'.allMatches(body).length,
+        2,
+        reason: 'a failed lookup decides nothing',
+      );
     });
 
     test('the create form has no lock switch', () {
@@ -184,8 +245,11 @@ void main() {
       final row = src.indexOf("Text('Lock my messages'");
       expect(row, isNonNegative);
       final before = src.substring(row - 900, row);
-      expect(before, contains('if (widget.existing != null)'),
-          reason: 'nothing to lock until the card exists');
+      expect(
+        before,
+        contains('if (widget.existing != null)'),
+        reason: 'nothing to lock until the card exists',
+      );
     });
   });
 }
@@ -203,7 +267,8 @@ class _ThrowingReads implements FlutterSecureStorage {
     switch (invocation.memberName) {
       case #read:
         return Future<String?>.error(
-            PlatformException(code: 'keystore', message: 'unreadable'));
+          PlatformException(code: 'keystore', message: 'unreadable'),
+        );
       case #write:
         writes.add('$key=${invocation.namedArguments[#value]}');
         return Future<void>.value();
