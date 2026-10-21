@@ -22,7 +22,10 @@ workflows:
     environment:
       # Same Flutter as local dev and ci-flutter.yml; `stable` would drift.
       flutter: 3.41.6
-      xcode: latest
+      # The Xcode of the first build that reached TestFlight (2026-10-21);
+      # `latest` would move on Codemagic's schedule, not ours. Quoted so YAML
+      # keeps it a version string rather than the number 26.6.
+      xcode: "26.6"
       cocoapods: default
       ios_signing:
         distribution_type: app_store
