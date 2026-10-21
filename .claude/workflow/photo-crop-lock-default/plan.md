@@ -77,3 +77,25 @@ four generated plugin files restored):
 
 - `flutter analyze --no-fatal-infos`: **No issues found!**
 - `flutter test`: **All tests passed!** (1102 tests)
+
+## Verification (2026-10-21, `Medium_Phone_API_36.1`, Android 16)
+
+Debug x64 build against local `dev_sqlite.py` (`GOYO_API_BASE=http://127.0.0.1:8000`,
+`adb reverse tcp:8000 tcp:8000`), two throwaway local accounts whose sessions were put
+into the debug build's prefs with `run-as`. Test photo: a 1200×1600 portrait stored
+sideways with EXIF Orientation 6. Screenshots in `screens/`.
+
+- Avatar: circle crop over a square frame; stored file JPEG 1080×1080, no EXIF tag,
+  upright; Profile shows it upright.
+- Backend stopped: "You're offline — connect and try again." (was silent).
+- Card: 3:4 frame; stored JPEG 1200×1600, upright; shows on another traveller's deck
+  and on the match profile's 260 px hero.
+- New account: no prompt opening Connect, create form has no lock switch; after the
+  card exists the editor's switch is OFF.
+- Existing profile with no stored choice: the editor's switch is ON. The one-time
+  prompt itself could not be seen: the emulator has no screen lock, so `unlock`
+  answers without UI (covered by `connect_gate_default_test`).
+- Found here and fixed (1a47324): uCrop's untintable white control strip; controls hidden.
+- Release (R8) x64 build with a throwaway `-t` entry (deleted): both shapes crop and
+  return bytes, both cancels return null, no FATAL/ClassNotFound in logcat. No keep
+  rules needed.
