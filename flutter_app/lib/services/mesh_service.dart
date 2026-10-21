@@ -814,8 +814,13 @@ class MeshService {
 
   Future<void> _persist(String? node, String name, ChatMessage m) async {
     if (node == null || node.isEmpty) return;
-    await OfflineStore.instance
-        .saveMeshMessage(node, name, m.text, m.mine, m.at.toIso8601String());
+    await OfflineStore.instance.saveMeshMessage(
+        peerNode: node,
+        peerName: name,
+        msgId: _newId(),
+        text: m.text,
+        mine: m.mine,
+        at: m.at.toIso8601String());
     unawaited(_refreshThreads());
   }
 
