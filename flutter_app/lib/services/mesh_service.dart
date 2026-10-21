@@ -73,6 +73,45 @@ Future<BluetoothLowEnergyState> settledBleState(
   }
 }
 
+/// What the mesh does about a Bluetooth state change.
+enum RadioAction { none, suspend, resume }
+
+/// Decide from both radio roles. The phone is a central (it scans and
+/// connects) and a peripheral (it advertises and hosts the service) at once,
+/// and either role going off breaks the mesh.
+///
+/// Resume needs the central on and the peripheral not definitely off. Android
+/// reports its peripheral on only after the GATT server has reopened, and
+/// hosting the service before that adds it to a closed server. An iPhone's
+/// peripheral can still say `unknown` when the central is already on;
+/// `unknown` neither blocks a resume nor tears a working mesh down.
+RadioAction radioActionFor({
+  required bool wanted,
+  required bool running,
+  required BluetoothLowEnergyState central,
+  required BluetoothLowEnergyState peripheral,
+}) {
+  if (!wanted) return RadioAction.none;
+  bool down(BluetoothLowEnergyState s) =>
+      s == BluetoothLowEnergyState.poweredOff ||
+      s == BluetoothLowEnergyState.unauthorized ||
+      s == BluetoothLowEnergyState.unsupported;
+  if (running) {
+    return down(central) || down(peripheral)
+        ? RadioAction.suspend
+        : RadioAction.none;
+  }
+  return central == BluetoothLowEnergyState.poweredOn && !down(peripheral)
+      ? RadioAction.resume
+      : RadioAction.none;
+}
+
+/// Whether the peripheral role reports its links coming and going. On iOS the
+/// plugin throws `UnsupportedError` the moment `connectionStateChanged` is
+/// read, so there the notify-state stream is the only signal.
+bool peripheralLinkEventsSupported(TargetPlatform platform) =>
+    platform == TargetPlatform.android;
+
 /// A GoYo device seen nearby over Bluetooth.
 class NearbyPeer {
   final String id; // the peer's BLE UUID
