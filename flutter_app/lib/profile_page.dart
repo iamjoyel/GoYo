@@ -4,10 +4,13 @@ import 'package:image_picker/image_picker.dart';
 import 'services/secure_http.dart' as http;  // pinned client (SSL pinning + sanitizers)
 import 'dart:async';
 import 'dart:convert';
+import 'dart:typed_data';
 import 'api_config.dart';
 import 'app_theme.dart';
 import 'services/app_sync.dart';
 import 'services/avatar_cache.dart';
+import 'services/load_state.dart';
+import 'services/photo_crop.dart';
 import 'services/plurals.dart';
 import 'services/profile_cache.dart';
 import 'services/saved_spots_store.dart';
@@ -27,6 +30,11 @@ class ProfilePage extends StatefulWidget {
 
   const ProfilePage(
       {super.key, required this.onLogout, this.onOpenSaved, this.onOpenItinerary});
+
+  /// Swappable for tests. In production the pinned client every other call
+  /// goes through; static, so it is built on first use.
+  @visibleForTesting
+  static http.Client uploadClient = http.pinnedClient;
 
   @override
   State<ProfilePage> createState() => _ProfilePageState();
@@ -249,15 +257,27 @@ class _ProfilePageState extends State<ProfilePage> {
     }
   }
 
+  /// Cropped round first. A cancel at the picker or the cropper is a change
+  /// of mind and says nothing; a plugin that fails is said.
   Future<void> _pickImage(ImageSource source) async {
-    final picker = ImagePicker();
-    final pickedFile = await picker.pickImage(source: source);
-    if (pickedFile != null) {
-      await _uploadImage(pickedFile);
+    Uint8List? bytes;
+    try {
+      bytes = await PhotoCrop.pick(source: source, shape: PhotoShape.avatar);
+    } catch (e) {
+      _snack(PhotoCrop.failureMessage(e));
+      return;
+    }
+    if (bytes != null) {
+      await _uploadImage(bytes);
     }
   }
 
-  Future<void> _uploadImage(XFile file) async {
+  void _snack(String msg) {
+    if (!mounted) return;
+    ScaffoldMessenger.of(context).showSnackBar(SnackBar(content: Text(msg)));
+  }
+
+  Future<void> _uploadImage(Uint8List bytes) async {
     final prefs = await SharedPreferences.getInstance();
     final email = prefs.getString('user_email');
     if (email == null || !mounted) return;
@@ -271,11 +291,11 @@ class _ProfilePageState extends State<ProfilePage> {
       );
       request.fields['email'] = email;
 
-      final bytes = await file.readAsBytes();
-      request.files
-          .add(http.MultipartFile.fromBytes('file', bytes, filename: file.name));
+      // Always a JPEG now, whatever was picked: the cropper re-encodes it.
+      request.files.add(
+          http.MultipartFile.fromBytes('file', bytes, filename: 'avatar.jpg'));
 
-      final streamedResponse = await http.pinnedClient.send(request);
+      final streamedResponse = await ProfilePage.uploadClient.send(request);
       final response = await http.Response.fromStream(streamedResponse);
 
       if (response.statusCode == 200) {
@@ -291,8 +311,17 @@ class _ProfilePageState extends State<ProfilePage> {
             setState(() => _profileImageUrl = newUrl);
           }
         }
+      } else {
+        // Both of these used to be swallowed, so a refused photo simply
+        // never appeared. The server's reason is written for people.
+        String detail = 'Upload failed (${response.statusCode}).';
+        try {
+          detail = jsonDecode(response.body)['detail'] ?? detail;
+        } catch (_) {}
+        _snack(detail);
       }
-    } catch (_) {
+    } catch (e) {
+      _snack(LoadOutcome.failed(classifyError(e)).message);
     } finally {
       if (mounted) {
         setState(() => _isUploading = false);

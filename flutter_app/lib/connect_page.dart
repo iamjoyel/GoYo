@@ -28,6 +28,7 @@ import 'widgets/soft.dart';
 import 'services/location_access.dart';
 import 'services/field_limits.dart';
 import 'services/load_state.dart';
+import 'services/photo_crop.dart';
 
 /// Ethnicity options — shared by the profile editor and the discovery filter,
 /// so a selected filter reliably matches what profiles store.
@@ -1009,10 +1010,18 @@ class _ProfileSetupFormState extends State<_ProfileSetupForm> {
       _snack('Save your profile first, then add your photo.');
       return;
     }
-    final picker = ImagePicker();
-    final file = await picker.pickImage(
-        source: ImageSource.gallery, maxWidth: 1400, imageQuality: 85);
-    if (file == null) return;
+    // Cropped to the 3:4 card it is shown in. The cropper also does what
+    // maxWidth and imageQuality did here, and makes the result an upright
+    // JPEG; a cancel at either step says nothing.
+    Uint8List? bytes;
+    try {
+      bytes = await PhotoCrop.pick(
+          source: ImageSource.gallery, shape: PhotoShape.card);
+    } catch (e) {
+      _snack(PhotoCrop.failureMessage(e));
+      return;
+    }
+    if (bytes == null || !mounted) return;
     setState(() => _uploadingMain = true);
     try {
       final request = http.MultipartRequest(
@@ -1023,9 +1032,8 @@ class _ProfileSetupFormState extends State<_ProfileSetupForm> {
       // Replacing a photo is owner-only and deletes the old file, so the
       // server requires the session token.
       request.headers.addAll(await AuthService.authHeaders());
-      final bytes = await file.readAsBytes();
       request.files.add(
-          http.MultipartFile.fromBytes('file', bytes, filename: file.name));
+          http.MultipartFile.fromBytes('file', bytes, filename: 'main.jpg'));
       final streamed = await http.pinnedClient.send(request);
       final res = await http.Response.fromStream(streamed);
       if (!mounted) return;

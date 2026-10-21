@@ -91,6 +91,16 @@
             </intent-filter>
         </activity-alias>
 
+        <!-- The crop step for profile and Connect photos (image_cropper, which
+             runs uCrop as its own activity; services/photo_crop.dart). The
+             plugin's own manifest is empty and its README asks the app to
+             declare it, so this entry is copied from there; the colours are
+             set from Dart. -->
+        <activity
+            android:name="com.yalantis.ucrop.UCropActivity"
+            android:screenOrientation="portrait"
+            android:theme="@style/Theme.AppCompat.Light.NoActionBar"/>
+
         <!-- Style for the notifications the Firebase SDK posts on its own
              while the app is closed or in the background: the channel for any
              message that names none, or names one the app has not created, a
