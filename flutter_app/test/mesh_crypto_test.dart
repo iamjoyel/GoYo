@@ -66,6 +66,24 @@ void main() {
     await expectLater(MeshCrypto.open(key, blob), throwsA(anything));
   });
 
+  test('identities from seeds derive the production session key both ways',
+      () async {
+    // The mesh tests build several phones in one process from fixed seeds, so
+    // the derivation they use must be the production one, not a copy of it.
+    final a = await MeshCrypto.keyPairFromSeed(List<int>.filled(32, 1));
+    final b = await MeshCrypto.keyPairFromSeed(List<int>.filled(32, 2));
+    final aPub = (await a.extractPublicKey()).bytes;
+    final bPub = (await b.extractPublicKey()).bytes;
+    final kAB = await MeshCrypto.sessionKeyWith(a, bPub);
+    final kBA = await MeshCrypto.sessionKeyWith(b, aPub);
+    expect(await kAB.extractBytes(), await kBA.extractBytes());
+    expect(await kAB.extractBytes(),
+        await (await sessionKey(a, await b.extractPublicKey())).extractBytes(),
+        reason: 'same ECDH + HKDF as the handshake has always used');
+    expect(await MeshCrypto.nodeIdFor(aPub),
+        isNot(await MeshCrypto.nodeIdFor(bPub)));
+  });
+
   test('identity is persisted so the node id is stable across restarts',
       () async {
     final id = await MeshCrypto.nodeId();

@@ -12,10 +12,13 @@ import 'package:permission_handler/permission_handler.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 
 import 'mesh_blocks.dart';
+import 'mesh_conversations.dart';
 import 'mesh_crypto.dart';
 import 'mesh_frames.dart';
 import 'mesh_routes.dart';
 import 'offline_store.dart';
+
+export 'mesh_conversations.dart';
 
 /// How the mesh should behave at a given battery reading. Pure so the policy is
 /// unit-testable. While charging we never throttle; off charge, a low battery
@@ -73,28 +76,44 @@ Future<BluetoothLowEnergyState> settledBleState(
   }
 }
 
-/// A GoYo device seen nearby over Bluetooth.
-class NearbyPeer {
-  final String id; // the peer's BLE UUID
-  final String name;
-  final int rssi;
-  final DateTime seen;
-  NearbyPeer(this.id, this.name, this.rssi, this.seen);
+/// What the mesh does about a Bluetooth state change.
+enum RadioAction { none, suspend, resume }
 
-  String get proximity {
-    if (rssi >= -60) return 'Very close';
-    if (rssi >= -75) return 'Nearby';
-    return 'In range';
+/// Decide from both radio roles. The phone is a central (it scans and
+/// connects) and a peripheral (it advertises and hosts the service) at once,
+/// and either role going off breaks the mesh.
+///
+/// Resume needs the central on and the peripheral not definitely off. Android
+/// reports its peripheral on only after the GATT server has reopened, and
+/// hosting the service before that adds it to a closed server. An iPhone's
+/// peripheral can still say `unknown` when the central is already on;
+/// `unknown` neither blocks a resume nor tears a working mesh down.
+RadioAction radioActionFor({
+  required bool wanted,
+  required bool running,
+  required BluetoothLowEnergyState central,
+  required BluetoothLowEnergyState peripheral,
+}) {
+  if (!wanted) return RadioAction.none;
+  bool down(BluetoothLowEnergyState s) =>
+      s == BluetoothLowEnergyState.poweredOff ||
+      s == BluetoothLowEnergyState.unauthorized ||
+      s == BluetoothLowEnergyState.unsupported;
+  if (running) {
+    return down(central) || down(peripheral)
+        ? RadioAction.suspend
+        : RadioAction.none;
   }
+  return central == BluetoothLowEnergyState.poweredOn && !down(peripheral)
+      ? RadioAction.resume
+      : RadioAction.none;
 }
 
-/// One message in an offline nearby chat.
-class ChatMessage {
-  final String text;
-  final bool mine;
-  final DateTime at;
-  ChatMessage(this.text, this.mine, this.at);
-}
+/// Whether the peripheral role reports its links coming and going. On iOS the
+/// plugin throws `UnsupportedError` the moment `connectionStateChanged` is
+/// read, so there the notify-state stream is the only signal.
+bool peripheralLinkEventsSupported(TargetPlatform platform) =>
+    platform == TargetPlatform.android;
 
 /// A broadcast that floods the mesh (Phase 2): reaches everyone nearby, relayed
 /// hop-by-hop beyond direct Bluetooth range.
@@ -108,26 +127,16 @@ class BroadcastMsg {
   final String text;
   final DateTime at;
   final bool mine;
-  BroadcastMsg(this.id, this.from, this.fromNode, this.text, this.at, this.mine);
-}
 
-/// Anything the chat screen can talk to — a direct BLE link (MeshChat) or a
-/// routed, multi-hop conversation with a person by node id (RoutedChat).
-abstract class ChatTarget {
-  String get name;
-  bool get encrypted;
-  bool get routed;
-  ValueNotifier<List<ChatMessage>> get messages;
-  void send(String text);
-}
+  /// For our own broadcasts: how many links it was handed to. Zero means no one
+  /// was in range to hear it, which the feed says rather than implying it went
+  /// out. Null while sending, and for everyone else's.
+  final int? reached;
+  BroadcastMsg(this.id, this.from, this.fromNode, this.text, this.at, this.mine,
+      {this.reached});
 
-/// A person known on the mesh (learned from a flooded identity announce). They
-/// may be a direct neighbour or several hops away.
-class MeshPerson {
-  final String nodeId;
-  final String name;
-  final bool direct; // a directly-adjacent BLE peer (vs multi-hop only)
-  MeshPerson(this.nodeId, this.name, this.direct);
+  BroadcastMsg withReached(int n) =>
+      BroadcastMsg(id, from, fromNode, text, at, mine, reached: n);
 }
 
 /// A saved conversation (durable) — its latest message, for a recent-chats list.
@@ -139,52 +148,38 @@ class MeshThread {
   MeshThread(this.nodeId, this.name, this.lastText, this.lastAt);
 }
 
-/// A routed (multi-hop) conversation addressed to a person's node id. Messages
-/// are end-to-end encrypted to that person and flooded across the mesh, so they
-/// work even when the person isn't in direct Bluetooth range.
-class RoutedChat implements ChatTarget {
-  final String nodeId;
-  @override
-  String name;
-  @override
-  final ValueNotifier<List<ChatMessage>> messages = ValueNotifier(const []);
-  RoutedChat(this.nodeId, this.name);
-  @override
-  bool get encrypted => true;
-  @override
-  bool get routed => true;
-  @override
-  void send(String text) => MeshService.instance.sendRouted(nodeId, text);
-  void add(ChatMessage m) => messages.value = [...messages.value, m];
-}
+/// One Bluetooth link to another phone. Plumbing only: nothing a traveller
+/// sees is keyed by it, because its id rotates with the phone's private
+/// address and differs between the two radio roles.
+///
+/// [id] is `c:<scan id>` for a link we opened (we are the central) and
+/// `p:<central id>` for one opened to us (we are the peripheral). The prefix
+/// keeps the two from ever colliding: on an iPhone a phone's id can be the same
+/// in both roles, and a collision once made us treat an inbound handshake as
+/// the answer to our own and never reply.
+@visibleForTesting
+class MeshLink {
+  MeshLink(this.id, this.name, this.weInitiated, this.handle);
 
-/// A live 1:1 offline chat over a single Bluetooth link. Either we connected to
-/// them (we're the BLE "central") or they connected to us (we're the
-/// "peripheral") — each side plays one role for the link, so no cross-role
-/// identity matching is needed.
-class MeshChat implements ChatTarget {
   final String id;
-  @override
   String name;
-  final bool weInitiated; // true: we're central; false: we're peripheral
-  Object peerHandle; // Peripheral (central role) or Central (peripheral role)
-  GATTCharacteristic? remoteChar; // the peer's message char (central role)
+  final bool weInitiated;
+  Object handle; // Peripheral (we opened it) or Central (opened to us)
+  GATTCharacteristic? remote; // the peer's message characteristic (we opened it)
   SecretKey? key;
-  String? peerNodeId; // the peer's stable identity (from the handshake key)
-  int mtu = 23; // negotiated ATT MTU for this link (drives fragment size)
+  String? peerNodeId; // the person, once the handshake has named them
+  int mtu = 23; // negotiated ATT MTU (drives fragment size)
   bool ready = false; // handshake finished → messages can flow
-  @override
-  final ValueNotifier<List<ChatMessage>> messages = ValueNotifier(const []);
-  final List<String> outbox = []; // texts queued until the handshake completes
-  MeshChat(this.id, this.name, this.weInitiated, this.peerHandle);
+  final DateTime openedAt = DateTime.now();
 
-  @override
-  bool get encrypted => true;
-  @override
-  bool get routed => false;
-  @override
-  void send(String text) => MeshService.instance.sendMessage(this, text);
-  void add(ChatMessage m) => messages.value = [...messages.value, m];
+  /// Completes with the peer's node id when the handshake lands, or null if
+  /// the link goes first.
+  final Completer<String?> handshake = Completer<String?>();
+
+  /// Packets from this link are handled strictly in order. They used to be
+  /// handled concurrently, so a message arriving right after a handshake could
+  /// be checked before the key was set and silently dropped.
+  Future<void> inbox = Future<void>.value();
 }
 
 /// Reassembly buffer for a fragmented packet arriving over a link.
@@ -196,20 +191,299 @@ class _Reasm {
   _Reasm(this.count) : parts = List<Uint8List?>.filled(count, null);
 }
 
-/// Phase 1b of the offline BLE mesh: discover nearby GoYo phones (Phase 1a) AND
-/// exchange **end-to-end encrypted** text with them over a direct Bluetooth
-/// link — no internet. Multi-hop relay is Phase 2. Packets larger than a link's
-/// MTU are fragmented on send and reassembled on receive.
-///
-/// NOTE: peer-to-peer BLE can only be validated with two physical devices.
-class MeshService {
-  MeshService._();
-  static final MeshService instance = MeshService._();
+/// This phone's identity operations, behind a seam so tests can run several
+/// phones in one process. The default is the persisted identity.
+@visibleForTesting
+class MeshKeys {
+  const MeshKeys();
+  Future<Uint8List> publicKey() => MeshCrypto.publicKey();
+  Future<String> nodeId() => MeshCrypto.nodeId();
+  Future<SecretKey> sessionKey(Uint8List peerPublicKey) =>
+      MeshCrypto.sessionKey(peerPublicKey);
+  Future<String> nodeIdFor(List<int> publicKey) =>
+      MeshCrypto.nodeIdFor(publicKey);
+}
 
+/// What the radio tells the service.
+@visibleForTesting
+class MeshRadioEvents {
+  const MeshRadioEvents({
+    required this.discovered,
+    required this.frame,
+    required this.inbound,
+    required this.adapter,
+    required this.linkGone,
+  });
+
+  /// A GoYo phone advertising nearby.
+  final void Function(String scanId, String name, int rssi, Object peripheral)
+      discovered;
+
+  /// A frame on a link we opened.
+  final void Function(String linkId, Uint8List frame) frame;
+
+  /// A frame written to us; it may be the first on a new link.
+  final void Function(String linkId, Object central, Uint8List frame) inbound;
+
+  /// Either radio role changed state.
+  final void Function(
+          BluetoothLowEnergyState central, BluetoothLowEnergyState peripheral)
+      adapter;
+
+  /// A link closed.
+  final void Function(String linkId) linkGone;
+}
+
+/// The radio, behind a seam so the mesh logic can be tested with fake phones.
+/// [_PluginLinkIO] is the real one.
+@visibleForTesting
+abstract class MeshLinkIO {
+  /// Ask for the radio and return the central's settled state.
+  Future<BluetoothLowEnergyState> prepare();
+  BluetoothLowEnergyState get peripheralState;
+
+  /// Subscribe [on] to radio events for as long as the mesh is enabled.
+  List<StreamSubscription<dynamic>> listen(MeshRadioEvents on);
+
+  /// Host the message service, advertise as [name] and start scanning.
+  Future<void> startRadio(String name);
+  Future<void> stopRadio();
+  Future<void> setScanning(bool on);
+
+  /// Connect to the phone behind a link we opened; false if it could not.
+  Future<bool> connect(MeshLink link);
+  Future<void> disconnect(MeshLink link);
+
+  /// Usable bytes in one write or notify on [link].
+  Future<int> payloadFor(MeshLink link);
+
+  /// Write one frame; false if it failed or timed out.
+  Future<bool> writeFrame(MeshLink link, Uint8List frame);
+}
+
+/// The real radio, over the bluetooth_low_energy plugin.
+class _PluginLinkIO implements MeshLinkIO {
   static final UUID _serviceUuid =
       UUID.fromString('8f2a5b10-9c3d-4e6f-b1a2-7c8d9e0f1a2b');
   static final UUID _charUuid =
       UUID.fromString('8f2a5b11-9c3d-4e6f-b1a2-7c8d9e0f1a2b');
+
+  /// One frame's write budget. On iOS a notify waits for the central to be
+  /// ready again, and a central that has gone never is: without a limit one
+  /// dead link stalls every write queued behind it.
+  static const Duration _writeTimeout = Duration(seconds: 6);
+
+  // Created on first use, so building the singleton touches no platform code.
+  late final CentralManager _central = CentralManager();
+  late final PeripheralManager _peripheral = PeripheralManager();
+  GATTCharacteristic? _localChar; // our hosted message characteristic
+
+  @override
+  Future<BluetoothLowEnergyState> prepare() async {
+    try {
+      await _central.authorize();
+      await _peripheral.authorize();
+    } catch (_) {}
+    return settledBleState(
+        () => _central.state, _central.stateChanged.map((e) => e.state));
+  }
+
+  @override
+  BluetoothLowEnergyState get peripheralState => _peripheral.state;
+
+  @override
+  List<StreamSubscription<dynamic>> listen(MeshRadioEvents on) => [
+        _central.discovered.listen((e) {
+          final name = e.advertisement.name;
+          if (name == null || name.isEmpty) return;
+          on.discovered(e.peripheral.uuid.toString(), name, e.rssi, e.peripheral);
+        }),
+        _central.characteristicNotified.listen((e) {
+          if (e.characteristic.uuid != _charUuid) return;
+          on.frame('c:${e.peripheral.uuid}', e.value);
+        }),
+        _peripheral.characteristicWriteRequested.listen((e) {
+          if (e.characteristic.uuid != _charUuid) return;
+          on.inbound('p:${e.central.uuid}', e.central, e.request.value);
+          _peripheral.respondWriteRequest(e.request).catchError((_) {});
+        }),
+        _central.stateChanged
+            .listen((e) => on.adapter(e.state, _peripheral.state)),
+        _peripheral.stateChanged
+            .listen((e) => on.adapter(_central.state, e.state)),
+        _central.connectionStateChanged.listen((e) {
+          if (e.state == ConnectionState.disconnected) {
+            on.linkGone('c:${e.peripheral.uuid}');
+          }
+        }),
+        // Every platform: a central that unsubscribes has gone. This is the
+        // only peripheral-side signal on iOS.
+        _peripheral.characteristicNotifyStateChanged.listen((e) {
+          if (e.characteristic.uuid == _charUuid && !e.state) {
+            on.linkGone('p:${e.central.uuid}');
+          }
+        }),
+        if (peripheralLinkEventsSupported(defaultTargetPlatform))
+          _peripheral.connectionStateChanged.listen((e) {
+            if (e.state == ConnectionState.disconnected) {
+              on.linkGone('p:${e.central.uuid}');
+            }
+          }),
+      ];
+
+  @override
+  Future<void> startRadio(String name) async {
+    // A fresh characteristic every time: after Bluetooth restarts, Android
+    // opens a new, empty GATT server and iOS has dropped the service, so the
+    // old one belongs to nothing.
+    _localChar = GATTCharacteristic.mutable(
+      uuid: _charUuid,
+      properties: [
+        GATTCharacteristicProperty.write,
+        GATTCharacteristicProperty.writeWithoutResponse,
+        GATTCharacteristicProperty.notify,
+      ],
+      permissions: [
+        GATTCharacteristicPermission.read,
+        GATTCharacteristicPermission.write,
+      ],
+      descriptors: [],
+    );
+    await _peripheral.removeAllServices();
+    await _peripheral.addService(GATTService(
+      uuid: _serviceUuid,
+      isPrimary: true,
+      includedServices: [],
+      characteristics: [_localChar!],
+    ));
+    await _peripheral.startAdvertising(
+      Advertisement(name: name, serviceUUIDs: [_serviceUuid]),
+    );
+    await _central.startDiscovery(serviceUUIDs: [_serviceUuid]);
+  }
+
+  @override
+  Future<void> stopRadio() async {
+    try {
+      await _central.stopDiscovery();
+    } catch (_) {}
+    try {
+      await _peripheral.stopAdvertising();
+      await _peripheral.removeAllServices();
+    } catch (_) {}
+    _localChar = null;
+  }
+
+  @override
+  Future<void> setScanning(bool on) async {
+    try {
+      if (on) {
+        await _central.startDiscovery(serviceUUIDs: [_serviceUuid]);
+      } else {
+        await _central.stopDiscovery();
+      }
+    } catch (_) {}
+  }
+
+  @override
+  Future<bool> connect(MeshLink link) async {
+    final peripheral = link.handle as Peripheral;
+    try {
+      await _central.connect(peripheral);
+      final services = await _central.discoverGATT(peripheral);
+      final svc = services.firstWhere((s) => s.uuid == _serviceUuid);
+      link.remote = svc.characteristics.firstWhere((c) => c.uuid == _charUuid);
+      try {
+        link.mtu = await _central.requestMTU(peripheral, mtu: 512);
+      } catch (_) {}
+      await _central.setCharacteristicNotifyState(peripheral, link.remote!,
+          state: true);
+      return true;
+    } catch (_) {
+      await disconnect(link);
+      return false;
+    }
+  }
+
+  @override
+  Future<void> disconnect(MeshLink link) async {
+    try {
+      if (link.weInitiated) {
+        await _central.disconnect(link.handle as Peripheral);
+      } else {
+        await _peripheral.disconnect(link.handle as Central);
+      }
+    } catch (_) {/* already gone, or not supported on this platform */}
+  }
+
+  @override
+  Future<int> payloadFor(MeshLink link) async {
+    if (link.weInitiated) {
+      return (link.mtu - 3).clamp(20, 512); // minus the 3-byte ATT header
+    }
+    try {
+      final n = await _peripheral.getMaximumNotifyLength(link.handle as Central);
+      return n.clamp(20, 512);
+    } catch (_) {
+      return 20;
+    }
+  }
+
+  @override
+  Future<bool> writeFrame(MeshLink link, Uint8List frame) async {
+    try {
+      if (link.weInitiated) {
+        final ch = link.remote;
+        if (ch == null) return false;
+        await _central
+            .writeCharacteristic(
+              link.handle as Peripheral,
+              ch,
+              value: frame,
+              type: GATTCharacteristicWriteType.withResponse,
+            )
+            .timeout(_writeTimeout);
+      } else {
+        final ch = _localChar;
+        if (ch == null) return false;
+        await _peripheral
+            .notifyCharacteristic(link.handle as Central, ch, value: frame)
+            .timeout(_writeTimeout);
+      }
+      return true;
+    } catch (_) {
+      return false;
+    }
+  }
+}
+
+/// Offline Nearby: discover nearby GoYo phones and talk to them over
+/// Bluetooth with no internet — **end-to-end encrypted** 1:1 messages, direct
+/// or relayed hop by hop, and broadcasts that flood the mesh. Packets larger
+/// than a link's MTU are fragmented on send and reassembled on receive.
+///
+/// People and conversations are keyed by node id (see
+/// `mesh_conversations.dart`); links are internal.
+///
+/// NOTE: peer-to-peer BLE can only be validated with two physical devices; the
+/// logic is covered by `test/mesh_service_harness_test.dart` over fake links.
+class MeshService {
+  MeshService._(this._io, this._keys, this._history);
+  static final MeshService instance =
+      MeshService._(_PluginLinkIO(), const MeshKeys(), OfflineStore.instance);
+
+  /// A service with no singleton state, for tests that run several phones.
+  @visibleForTesting
+  factory MeshService.forTest({
+    required MeshLinkIO io,
+    required MeshKeys keys,
+    required MeshHistory history,
+  }) =>
+      MeshService._(io, keys, history);
+
+  final MeshLinkIO _io;
+  final MeshKeys _keys;
+  final MeshHistory _history;
 
   static const int _pktHandshake = 0;
   static const int _pktMessage = 1;
@@ -219,20 +493,25 @@ class MeshService {
   static const int _broadcastTtl = 5; // max hops a flooded packet travels
   static const int _maxLinks = 4; // relay links to hold at once (BLE limit)
 
-  final CentralManager _central = CentralManager();
-  final PeripheralManager _peripheral = PeripheralManager();
+  @visibleForTesting
+  static const int debugAnnounceType = _pktAnnounce;
+  @visibleForTesting
+  static const int debugAddressedType = _pktAddressed;
 
+  /// The traveller has switched Nearby on.
   final ValueNotifier<bool> enabled = ValueNotifier(false);
+
+  /// The radio is actually running. False while Nearby is on but Bluetooth is
+  /// off, so the page never says "On" for a phone nobody can see.
+  final ValueNotifier<bool> active = ValueNotifier(false);
   final ValueNotifier<String> status = ValueNotifier('Off');
-  final ValueNotifier<List<NearbyPeer>> peers = ValueNotifier(const []);
-  final ValueNotifier<List<MeshChat>> chats = ValueNotifier(const []);
 
-  /// The flooded broadcast feed (Phase 2), newest last.
+  /// Who can be reached right now, one row per person ([nearbyNow]).
+  final ValueNotifier<List<NearbyPerson>> nearby = ValueNotifier(const []);
+
+  /// The flooded broadcast feed (Phase 2), newest last. Kept when Nearby is
+  /// switched off and on, for the rest of the app session.
   final ValueNotifier<List<BroadcastMsg>> broadcasts = ValueNotifier(const []);
-
-  /// People known on the mesh (adjacent or multi-hop) and routed chats.
-  final ValueNotifier<List<MeshPerson>> people = ValueNotifier(const []);
-  final ValueNotifier<List<RoutedChat>> routedChats = ValueNotifier(const []);
 
   /// Durable past conversations (from on-device history), newest first.
   final ValueNotifier<List<MeshThread>> recentThreads = ValueNotifier(const []);
@@ -240,11 +519,12 @@ class MeshService {
   /// True while the mesh is throttled to save a low battery (reduced-radio).
   final ValueNotifier<bool> powerSaver = ValueNotifier(false);
 
-  /// A rolling diagnostics log so a field test with real devices is observable.
+  /// A rolling diagnostics log so a field test with real devices is
+  /// observable. Shown only in debug builds, and never holds message text.
   final ValueNotifier<List<String>> log = ValueNotifier(const []);
 
   // Battery-aware power saving.
-  final Battery _battery = Battery();
+  late final Battery _battery = Battery();
   StreamSubscription? _batterySub;
   Timer? _batteryTimer;
   Timer? _scanTimer; // duty-cycles discovery in saver mode
@@ -253,18 +533,27 @@ class MeshService {
   int _announceCount = 0;
 
   String _myNodeId = '';
-  final Map<String, MeshPerson> _directory = {}; // nodeId → person
-  final Map<String, Uint8List> _pubKeys = {}; // nodeId → identity public key
-  final Map<String, RoutedChat> _routed = {}; // nodeId → routed chat
+  Uint8List? _myPub;
+  final Map<String, HeardPerson> _heard = {}; // nodeId → last announce/handshake
+  final Map<String, Uint8List> _pubKeys = {}; // nodeId → verified public key
+  final Map<String, MeshConversation> _conversations = {}; // nodeId → thread
   final RouteTable _routes = RouteTable(); // destNodeId → next-hop link
   int _announceSeq = 0; // our persisted, ever-climbing announce sequence
   Timer? _announceTimer;
 
   String _myName = 'GoYo traveller';
-  GATTCharacteristic? _localChar; // our hosted message characteristic
-  final Map<String, NearbyPeer> _peers = {};
-  final Map<String, Peripheral> _discovered = {}; // peer uuid → Peripheral
-  final Map<String, MeshChat> _chats = {}; // active links (also used for relay)
+  final Map<String, NearbyPeer> _peers = {}; // scan id → advertising phone
+  final Map<String, Object> _discovered = {}; // scan id → Peripheral
+  final Map<String, MeshLink> _links = {}; // live links (also used for relay)
+  bool _resuming = false;
+  BluetoothLowEnergyState _centralState = BluetoothLowEnergyState.unknown;
+  BluetoothLowEnergyState _peripheralState = BluetoothLowEnergyState.unknown;
+  Timer? _suspendTimer;
+  String? _nearbySignature; // what "Nearby now" last published
+
+  /// How long a radio role must stay off before the mesh suspends.
+  @visibleForTesting
+  Duration suspendDebounce = const Duration(milliseconds: 1500);
 
   // Relay dedup: remember recently-seen broadcast ids (bounded LRU).
   final Set<String> _seen = {};
@@ -275,9 +564,21 @@ class MeshService {
   int _txSeq = 0;
   final Map<String, _Reasm> _reasm = {};
 
+  // Sending what is pending: one pass at a time, and one more if asked mid-pass.
+  Future<void>? _flushing;
+  bool _flushAgain = false;
+
   final List<StreamSubscription> _subs = [];
   Timer? _pruneTimer;
   Timer? _meshTimer;
+
+  late final MeshRadioEvents _events = MeshRadioEvents(
+    discovered: _onDiscovered,
+    frame: _onLinkFrame,
+    inbound: _onInbound,
+    adapter: _onAdapter,
+    linkGone: _dropLink,
+  );
 
   // ── Lifecycle ──────────────────────────────────────────────────────────────
   Future<bool> enable(String displayName) async {
@@ -292,12 +593,7 @@ class MeshService {
       return false;
     }
 
-    try {
-      await _central.authorize();
-      await _peripheral.authorize();
-    } catch (_) {}
-    final radio = await settledBleState(
-        () => _central.state, _central.stateChanged.map((e) => e.state));
+    final radio = await _io.prepare();
     if (radio != BluetoothLowEnergyState.poweredOn) {
       status.value = 'Turn on Bluetooth to continue';
       return false;
@@ -306,57 +602,30 @@ class MeshService {
     // Load the block list BEFORE the radio starts, so the very first packet
     // that arrives is already filtered.
     await MeshBlocks.instance.load();
+    // Identity too: our own announce echoing back has to be recognised as
+    // ours, and a broadcast sent at once has to carry our node id.
+    await _loadIdentity();
 
     try {
-      // Host a message service others can connect to and write to us on.
-      _localChar = GATTCharacteristic.mutable(
-        uuid: _charUuid,
-        properties: [
-          GATTCharacteristicProperty.write,
-          GATTCharacteristicProperty.writeWithoutResponse,
-          GATTCharacteristicProperty.notify,
-        ],
-        permissions: [
-          GATTCharacteristicPermission.read,
-          GATTCharacteristicPermission.write,
-        ],
-        descriptors: [],
-      );
-      await _peripheral.removeAllServices();
-      await _peripheral.addService(GATTService(
-        uuid: _serviceUuid,
-        isPrimary: true,
-        includedServices: [],
-        characteristics: [_localChar!],
-      ));
-
-      _subs.add(_central.discovered.listen(_onDiscovered));
-      _subs.add(_central.characteristicNotified.listen(_onNotified));
-      _subs.add(_peripheral.characteristicWriteRequested.listen(_onWritten));
-
-      await _peripheral.startAdvertising(
-        Advertisement(name: _myName, serviceUUIDs: [_serviceUuid]),
-      );
-      await _central.startDiscovery(serviceUUIDs: [_serviceUuid]);
+      _subs.addAll(_io.listen(_events));
+      enabled.value = true;
+      // Held while starting: an iPhone's peripheral reports poweredOn shortly
+      // after authorize, and that event must not start the radio a second
+      // time underneath this one.
+      _resuming = true;
+      try {
+        await _startRadio();
+      } finally {
+        _resuming = false;
+      }
       _pruneTimer =
           Timer.periodic(const Duration(seconds: 5), (_) => _prune());
       // Hold relay links to nearby peers so broadcasts can multi-hop.
       _meshTimer =
           Timer.periodic(const Duration(seconds: 8), (_) => _ensureLinks());
-
-      // Identity + directory: announce ourselves so others can address us.
-      _myNodeId = await MeshCrypto.nodeId();
-      _pubKeys[_myNodeId] = await MeshCrypto.publicKey();
-      _directory[_myNodeId] = MeshPerson(_myNodeId, _myName, true);
-      final prefs = await SharedPreferences.getInstance();
-      _announceSeq = prefs.getInt('mesh_announce_seq') ?? 0;
+      // Identity + directory: re-announce so others can keep addressing us.
       _announceTimer =
           Timer.periodic(const Duration(seconds: 15), (_) => _tickAnnounce());
-      unawaited(_announce());
-
-      enabled.value = true;
-      status.value = 'On — visible to nearby GoYo travellers';
-      _log('ON as "$_myName" · node $_myNodeId');
 
       // Battery-aware power saving: react to charging changes + poll the level.
       _batterySub = _battery.onBatteryStateChanged.listen((_) => _evalPower());
@@ -365,19 +634,120 @@ class MeshService {
       unawaited(_evalPower(initial: true));
       return true;
     } catch (_) {
-      status.value = "Couldn't start Bluetooth";
       await disable();
+      status.value = "Couldn't start Bluetooth";
       return false;
     }
   }
 
+  Future<void> _loadIdentity() async {
+    _myNodeId = await _keys.nodeId();
+    _myPub = await _keys.publicKey();
+    final prefs = await SharedPreferences.getInstance();
+    _announceSeq = prefs.getInt('mesh_announce_seq') ?? 0;
+  }
+
+  /// Host, advertise, scan and announce — on enable, and again after Bluetooth
+  /// comes back.
+  Future<void> _startRadio() async {
+    await _io.startRadio(_myName);
+    active.value = true;
+    status.value = _saver
+        ? 'Battery saver on — reduced range to save power'
+        : 'On — visible to nearby GoYo travellers';
+    if (_saver) _applyScanMode();
+    _log('ON as "$_myName" · node $_myNodeId');
+    unawaited(_announce());
+    _publishNearby();
+    unawaited(_flushPending());
+  }
+
+  /// Bluetooth went off (or was taken away) while Nearby was on. Every link,
+  /// route and sighting is now false, so drop them all and say so; the
+  /// conversations, the broadcast feed and the switch stay as they are.
+  void _suspend({required bool unauthorized}) {
+    active.value = false;
+    _scanTimer?.cancel();
+    _scanTimer = null;
+    for (final link in _links.values.toList()) {
+      unawaited(_io.disconnect(link)); // frees Android's GATT slots if it can
+    }
+    _links.clear();
+    _routes.clear();
+    _peers.clear();
+    _discovered.clear();
+    _heard.clear();
+    _reasm.clear();
+    status.value = unauthorized
+        ? 'Bluetooth blocked — enable it in Settings'
+        : 'Bluetooth is off — Nearby will resume when you turn it on';
+    _log('radio suspended');
+    _publishNearby();
+  }
+
+  void _onAdapter(
+      BluetoothLowEnergyState central, BluetoothLowEnergyState peripheral) {
+    _centralState = central;
+    _peripheralState = peripheral;
+    switch (radioActionFor(
+        wanted: enabled.value,
+        running: active.value,
+        central: central,
+        peripheral: peripheral)) {
+      case RadioAction.suspend:
+        // Confirmed after a moment rather than at once: a radio role can
+        // report off for an instant while it reopens (Android's peripheral
+        // around its GATT server), and tearing the mesh down for that would
+        // flash "Bluetooth is off" and drop every link. A real power-off is
+        // still off when the timer fires; writes fail meanwhile anyway.
+        _suspendTimer ??= Timer(suspendDebounce, () {
+          _suspendTimer = null;
+          if (radioActionFor(
+                  wanted: enabled.value,
+                  running: active.value,
+                  central: _centralState,
+                  peripheral: _peripheralState) !=
+              RadioAction.suspend) {
+            return;
+          }
+          _suspend(
+              unauthorized:
+                  _centralState == BluetoothLowEnergyState.unauthorized ||
+                      _peripheralState == BluetoothLowEnergyState.unauthorized);
+        });
+      case RadioAction.resume:
+        _suspendTimer?.cancel();
+        _suspendTimer = null;
+        unawaited(_resume());
+      case RadioAction.none:
+        _suspendTimer?.cancel();
+        _suspendTimer = null;
+    }
+  }
+
+  Future<void> _resume() async {
+    if (_resuming) return;
+    _resuming = true;
+    try {
+      await _startRadio();
+    } catch (_) {
+      status.value = "Couldn't restart Bluetooth — switch Nearby off and on";
+    } finally {
+      _resuming = false;
+    }
+  }
+
+  /// Switch Nearby off. The radio, links and sightings go; the conversations
+  /// (so an open chat keeps working), the broadcast feed, the seen-packet ids
+  /// and the verified keys stay for the rest of the app session. Wiping them
+  /// used to empty the feed and leave open chat screens talking to nothing.
   Future<void> disable() async {
+    enabled.value = false; // first, so a late adapter event cannot resume
+    for (final link in _links.values.toList()) {
+      unawaited(_io.disconnect(link));
+    }
     try {
-      await _central.stopDiscovery();
-    } catch (_) {}
-    try {
-      await _peripheral.stopAdvertising();
-      await _peripheral.removeAllServices();
+      await _io.stopRadio();
     } catch (_) {}
     for (final s in _subs) {
       await s.cancel();
@@ -395,29 +765,22 @@ class MeshService {
     _batteryTimer = null;
     _scanTimer?.cancel();
     _scanTimer = null;
+    _suspendTimer?.cancel();
+    _suspendTimer = null;
     _saver = false;
     _scanOn = true;
     _announceCount = 0;
     powerSaver.value = false;
     _peers.clear();
     _discovered.clear();
-    _chats.clear();
-    _seen.clear();
-    _seenOrder.clear();
+    _links.clear();
     _reasm.clear();
-    _directory.clear();
-    _pubKeys.clear();
-    _routed.clear();
+    _heard.clear();
     _routes.clear();
-    _myNodeId = '';
-    peers.value = const [];
-    chats.value = const [];
-    broadcasts.value = const [];
-    people.value = const [];
-    routedChats.value = const [];
-    _localChar = null;
-    enabled.value = false;
+    log.value = const [];
+    active.value = false;
     status.value = 'Off';
+    _publishNearby();
   }
 
   Future<void> openSettings() => openAppSettings();
@@ -458,9 +821,12 @@ class MeshService {
     powerSaver.value = saver;
     _log('power ${saver ? "saver" : "normal"} · $level%'
         '${charging ? " charging" : ""}');
-    status.value = saver
-        ? 'Battery saver on ($level%) — reduced range to save power'
-        : 'On — visible to nearby GoYo travellers';
+    // While Bluetooth is off the status says so; the battery has no say.
+    if (active.value) {
+      status.value = saver
+          ? 'Battery saver on ($level%) — reduced range to save power'
+          : 'On — visible to nearby GoYo travellers';
+    }
     _applyScanMode();
   }
 
@@ -469,22 +835,16 @@ class MeshService {
   void _applyScanMode() {
     _scanTimer?.cancel();
     _scanTimer = null;
-    if (!enabled.value) return;
+    if (!active.value) return;
     if (_saver) {
       _scanTimer = Timer.periodic(const Duration(seconds: 10), (_) async {
-        if (!enabled.value || !_saver) return;
+        if (!active.value || !_saver) return;
         _scanOn = !_scanOn;
-        try {
-          if (_scanOn) {
-            await _central.startDiscovery(serviceUUIDs: [_serviceUuid]);
-          } else {
-            await _central.stopDiscovery();
-          }
-        } catch (_) {}
+        await _io.setScanning(_scanOn);
       });
     } else {
       _scanOn = true;
-      _central.startDiscovery(serviceUUIDs: [_serviceUuid]).catchError((_) {});
+      unawaited(_io.setScanning(true));
     }
   }
 
@@ -495,81 +855,257 @@ class MeshService {
     unawaited(_announce());
   }
 
-  // ── Discovery ───────────────────────────────────────────────────────────────
-  void _onDiscovered(DiscoveredEventArgs e) {
-    final name = e.advertisement.name;
-    if (name == null || name.isEmpty) return;
-    final id = e.peripheral.uuid.toString();
-    _peers[id] = NearbyPeer(id, name, e.rssi, DateTime.now());
-    _discovered[id] = e.peripheral;
-    _publishPeers();
+  // ── Discovery and presence ───────────────────────────────────────────────────
+  void _onDiscovered(String scanId, String name, int rssi, Object peripheral) {
+    if (!active.value) return;
+    _peers[scanId] = NearbyPeer(scanId, name, rssi, DateTime.now());
+    _discovered[scanId] = peripheral;
+    _publishNearby();
   }
 
   void _prune() {
-    final cutoff = DateTime.now().subtract(const Duration(seconds: 15));
-    final before = _peers.length;
+    final now = DateTime.now();
+    final cutoff = now.subtract(const Duration(seconds: 15));
     _peers.removeWhere((_, p) => p.seen.isBefore(cutoff));
-    if (_peers.length != before) _publishPeers();
+    _discovered.removeWhere((id, _) => !_peers.containsKey(id));
+    // A link that has not finished its handshake in 15s never will: an
+    // outbound link to a phone that restarted its Bluetooth sits there
+    // "connecting" otherwise, holding one of the few link slots.
+    for (final link in _links.values.toList()) {
+      if (!link.ready && link.openedAt.isBefore(cutoff)) {
+        _dropLink(link.id, disconnect: true);
+      }
+    }
     // Drop half-assembled packets whose fragments stopped arriving.
-    final rcut = DateTime.now().subtract(const Duration(seconds: 12));
+    final rcut = now.subtract(const Duration(seconds: 12));
     _reasm.removeWhere((_, r) => r.at.isBefore(rcut));
     // Age out routes we haven't re-heard (announces re-flood every 15s).
-    _routes.expire(DateTime.now(), const Duration(seconds: 60));
+    _routes.expire(now, const Duration(seconds: 60));
+    _heard.removeWhere(
+        (_, h) => h.at.isBefore(now.subtract(const Duration(minutes: 5))));
+    _publishNearby();
   }
 
-  void _publishPeers() {
-    final list = _peers.values.toList()
-      ..sort((a, b) => b.rssi.compareTo(a.rssi));
-    peers.value = list;
+  /// Recompute "Nearby now" and every conversation's reach.
+  void _publishNearby() {
+    final list = nearbyNow(
+      links: [
+        for (final l in _links.values)
+          LinkSnapshot(l.id, l.peerNodeId, l.name, l.ready),
+      ],
+      heard: _heard,
+      scanned: _peers.values,
+      myNode: _myNodeId,
+      isBlocked: MeshBlocks.instance.isBlocked,
+      now: DateTime.now(),
+    );
+    // Advertisements arrive several times a second; republish only when what
+    // a row shows changes, not on every signal-strength wobble.
+    final signature = [
+      for (final p in list)
+        '${p.nodeId ?? 's:${p.scanId}'}|${p.name}|${p.reach.name}|${p.proximity}',
+    ].join('\n');
+    if (signature != _nearbySignature) {
+      _nearbySignature = signature;
+      nearby.value = list;
+    }
+    final reach = {
+      for (final p in list)
+        if (p.nodeId != null) p.nodeId!: p.reach,
+    };
+    for (final c in _conversations.values) {
+      c.reach.value = reach[c.nodeId] ?? MeshReach.away;
+    }
+  }
+
+  MeshReach _reachOf(String nodeId) {
+    for (final p in nearby.value) {
+      if (p.nodeId == nodeId) return p.reach;
+    }
+    return MeshReach.away;
   }
 
   // ── Links (we are the central / initiator) ───────────────────────────────────
-  /// Ensure a live encrypted link to a peer (connect + discover + handshake).
-  /// Used both to open a chat and to hold background relay links for broadcasts.
-  Future<MeshChat?> _ensureLink(NearbyPeer peer) async {
-    final existing = _chats[peer.id];
+  /// Ensure a live encrypted link to a scanned phone (connect + discover +
+  /// handshake). Used both to open a conversation and to hold background relay
+  /// links for broadcasts.
+  Future<MeshLink?> _ensureLink(String scanId) async {
+    final id = 'c:$scanId';
+    final existing = _links[id];
     if (existing != null) return existing;
-    final peripheral = _discovered[peer.id];
-    if (peripheral == null) return null;
-    final chat = MeshChat(peer.id, peer.name, true, peripheral);
-    _chats[peer.id] = chat;
-    _publishChats();
-    try {
-      await _central.connect(peripheral);
-      final services = await _central.discoverGATT(peripheral);
-      final svc = services.firstWhere((s) => s.uuid == _serviceUuid);
-      final ch = svc.characteristics.firstWhere((c) => c.uuid == _charUuid);
-      chat.remoteChar = ch;
-      try {
-        chat.mtu = await _central.requestMTU(peripheral, mtu: 512);
-      } catch (_) {}
-      await _central.setCharacteristicNotifyState(peripheral, ch, state: true);
-      await _sendPacket(chat, await _handshakeBytes()); // start the handshake
-    } catch (_) {
-      _chats.remove(peer.id); // linking failed — let it retry later
-      _routes.dropLink(peer.id); // routes via this link fall back to flooding
-      _publishChats();
+    final peripheral = _discovered[scanId];
+    if (peripheral == null || !active.value) return null;
+    final link =
+        MeshLink(id, _peers[scanId]?.name ?? 'Nearby traveller', true, peripheral);
+    _links[id] = link;
+    if (!await _io.connect(link)) {
+      _dropLink(id); // linking failed — let it retry later
       return null;
     }
-    return chat;
-  }
-
-  /// Open (or reuse) a 1:1 chat with a nearby peer.
-  Future<MeshChat?> startChat(NearbyPeer peer) async {
-    final chat = await _ensureLink(peer);
-    if (chat == null) status.value = 'Could not connect to ${peer.name}';
-    return chat;
+    // Dropped while connecting (Bluetooth went off, or the prune gave up).
+    // The connection did open, so close it rather than leave it holding one
+    // of the few GATT slots with nothing tracking it.
+    if (!identical(_links[id], link)) {
+      unawaited(_io.disconnect(link));
+      return null;
+    }
+    if (!await _sendPacket(link, await _handshakeBytes())) return null;
+    return link;
   }
 
   /// Keep relay links open to nearby peers so broadcasts can multi-hop. Paused
   /// in battery-saver mode — holding several BLE connections is a real drain.
   Future<void> _ensureLinks() async {
-    if (!enabled.value || _saver) return;
-    for (final peer in _peers.values.toList()) {
-      if (_chats.length >= _maxLinks) break;
-      if (_chats.containsKey(peer.id)) continue;
-      await _ensureLink(peer);
+    if (!active.value || _saver) return;
+    for (final scanId in _peers.keys.toList()) {
+      if (_links.length >= _maxLinks) break;
+      if (_links.containsKey('c:$scanId')) continue;
+      await _ensureLink(scanId);
     }
+  }
+
+  /// Forget a link: it closed, a write to it failed, or it never finished its
+  /// handshake. Routes through it fall back to flooding.
+  void _dropLink(String id, {bool disconnect = false}) {
+    final link = _links.remove(id);
+    if (link == null) return;
+    _routes.dropLink(id);
+    _reasm.removeWhere((key, _) => key.startsWith('$id:'));
+    if (!link.handshake.isCompleted) link.handshake.complete(null);
+    if (disconnect) unawaited(_io.disconnect(link));
+    _log('link $id closed');
+    _publishNearby();
+  }
+
+  /// A ready link straight to [nodeId], preferring one we opened (its writes
+  /// are acknowledged).
+  MeshLink? _directLink(String nodeId) {
+    MeshLink? found;
+    for (final l in _links.values) {
+      if (!l.ready || l.key == null || l.peerNodeId != nodeId) continue;
+      if (l.weInitiated) return l;
+      found ??= l;
+    }
+    return found;
+  }
+
+  // ── Conversations ────────────────────────────────────────────────────────────
+  /// The one conversation with [nodeId], created (and its history loaded) on
+  /// first use.
+  MeshConversation conversationFor(String nodeId, {String? nameHint}) {
+    final known = _conversations[nodeId];
+    if (known != null) return known;
+    final c = MeshConversation(
+        nodeId,
+        _heard[nodeId]?.name ??
+            nameHint ??
+            _threadName(nodeId) ??
+            'Traveller');
+    _conversations[nodeId] = c;
+    c.reach.value = _reachOf(nodeId);
+    c.loading = _loadHistory(c);
+    return c;
+  }
+
+  /// Open the conversation behind a "Nearby now" row. A phone that has not
+  /// identified itself yet is linked first and named by its handshake; null
+  /// if it could not be reached.
+  Future<MeshConversation?> openNearby(NearbyPerson person) async {
+    final node = person.nodeId;
+    if (node != null) return conversationFor(node, nameHint: person.name);
+    final scanId = person.scanId;
+    if (scanId == null) return null;
+    final link = await _ensureLink(scanId);
+    if (link == null) return null;
+    final named = link.peerNodeId ??
+        await link.handshake.future
+            .timeout(const Duration(seconds: 10), onTimeout: () => null);
+    if (named == null) return null;
+    return conversationFor(named, nameHint: link.name);
+  }
+
+  /// Send [text] to a person. It is saved straight away as pending, then goes
+  /// over a direct link if there is one, else routed through other phones,
+  /// else it waits until one of those appears.
+  Future<void> sendTo(String nodeId, String text) async {
+    final t = text.trim();
+    if (t.isEmpty || nodeId.isEmpty) return;
+    final c = conversationFor(nodeId);
+    await c.loading;
+    final m = ChatMessage(_newId(), t, true, DateTime.now(), pending: true);
+    c.add(m);
+    await _save(c, m);
+    await _deliver(c, m);
+  }
+
+  /// Hand [m] to the mesh. True if it left this phone.
+  Future<bool> _deliver(MeshConversation c, ChatMessage m) async {
+    if (!active.value || MeshBlocks.instance.isBlocked(c.nodeId)) return false;
+    final direct = _directLink(c.nodeId);
+    if (direct != null && await _sendSealed(direct, _pktMessage, m.text)) {
+      await _markSent(c, m.id);
+      return true;
+    }
+    // No direct link, or its write just failed (and dropped it): route it —
+    // but only to someone heard on the mesh lately. Flooding to whoever is
+    // linked would count as "sent" for a person who has walked off, and the
+    // message would die at its last hop with nothing left to say it never
+    // arrived. It stays pending and goes when they are heard again.
+    final pub = _pubKeys[c.nodeId];
+    if (pub == null || _reachOf(c.nodeId) != MeshReach.relayed) return false;
+    final key = await _keys.sessionKey(pub);
+    final blob = await MeshCrypto.seal(key, m.text);
+    _markSeen(m.id);
+    final reached = await _forwardAddressed({
+      'id': m.id,
+      'ttl': _broadcastTtl,
+      'from': _myNodeId,
+      'to': c.nodeId,
+      'blob': base64Encode(blob),
+    });
+    if (reached == 0) return false;
+    _log('routed → ${c.nodeId}');
+    await _markSent(c, m.id);
+    return true;
+  }
+
+  Future<void> _markSent(MeshConversation c, String id) async {
+    if (!c.markSent(id)) return;
+    try {
+      await _history.markMeshMessageSent(c.nodeId, id);
+    } catch (_) {/* the next load re-queues it; a second send is deduped */}
+  }
+
+  /// Try every pending message again, oldest first per person. Runs after a
+  /// handshake, after learning someone's key, and after Bluetooth comes back.
+  Future<void> _flushPending() {
+    if (_flushing != null) {
+      _flushAgain = true;
+      return _flushing!;
+    }
+    return _flushing = _runFlush().whenComplete(() => _flushing = null);
+  }
+
+  Future<void> _runFlush() async {
+    do {
+      _flushAgain = false;
+      if (!active.value) return;
+      for (final c in _conversations.values.toList()) {
+        await c.loading;
+        for (final m in c.pending) {
+          // Stop at the first that cannot go, so they arrive in order.
+          if (!await _deliver(c, m)) break;
+        }
+      }
+    } while (_flushAgain);
+  }
+
+  /// A message from [nodeId] arrived, by whichever route.
+  Future<void> _receive(String nodeId, String nameHint, ChatMessage m) async {
+    final c = conversationFor(nodeId, nameHint: nameHint);
+    await c.loading;
+    if (!c.add(m)) return; // already have it
+    await _save(c, m);
   }
 
   // ── Broadcast, routing + relay (Phase 2 mesh) ────────────────────────────────
@@ -580,67 +1116,31 @@ class MeshService {
     final id = _newId();
     _markSeen(id);
     _addBroadcast(BroadcastMsg(id, _myName, _myNodeId, t, DateTime.now(), true));
-    _log('broadcast "$t"');
-    await _floodPacket(_pktBroadcast, {
+    _log('broadcast $id'); // never the text: the log is a debugging aid
+    final reached = await _floodPacket(_pktBroadcast, {
       'id': id,
       'ttl': _broadcastTtl,
       'from': _myName,
       'node': _myNodeId, // so recipients can block or report the sender
       'text': t,
     });
-  }
-
-  /// Open (or reuse) a routed, multi-hop chat with a person by node id.
-  RoutedChat startRoutedChat(String nodeId) {
-    final existing = _routed[nodeId];
-    if (existing != null) return existing;
-    final chat = RoutedChat(nodeId, _directory[nodeId]?.name ?? 'Traveller');
-    _routed[nodeId] = chat;
-    _publishRouted();
-    unawaited(_hydrate(chat, nodeId)); // pull past history for this person
-    return chat;
-  }
-
-  /// Send an end-to-end encrypted message to a person, routed across the mesh
-  /// (works beyond direct range as long as a relay path exists).
-  Future<void> sendRouted(String nodeId, String text) async {
-    final t = text.trim();
-    if (t.isEmpty) return;
-    final chat = _routed[nodeId] ?? startRoutedChat(nodeId);
-    final mine = ChatMessage(t, true, DateTime.now());
-    chat.add(mine);
-    unawaited(_persist(nodeId, chat.name, mine));
-    final pub = _pubKeys[nodeId];
-    if (pub == null) {
-      _log('no key for $nodeId yet — waiting on their announce');
-      return;
-    }
-    final key = await MeshCrypto.sessionKey(pub);
-    final blob = await MeshCrypto.seal(key, t);
-    final id = _newId();
-    _markSeen(id);
-    _log('routed → $nodeId');
-    await _forwardAddressed({
-      'id': id,
-      'ttl': _broadcastTtl,
-      'from': _myNodeId,
-      'to': nodeId,
-      'blob': base64Encode(blob),
-    });
+    broadcasts.value = [
+      for (final b in broadcasts.value) b.id == id ? b.withReached(reached) : b,
+    ];
   }
 
   /// Announce our identity so the mesh learns how to address + encrypt to us —
   /// and, via the link it arrives on, how to *route* to us. Carries a
   /// monotonic sequence so peers can tell a fresh route from a stale one.
   Future<void> _announce() async {
-    if (!enabled.value) return;
+    if (!active.value || _myNodeId.isEmpty) return;
     await _floodPacket(_pktAnnounce, {
       'id': _newId(),
       'ttl': _broadcastTtl,
       'node': _myNodeId,
       'name': _myName,
       'seq': await _nextAnnounceSeq(),
-      'pub': base64Encode(_pubKeys[_myNodeId] ?? await MeshCrypto.publicKey()),
+      'pub': base64Encode(_myPub ?? await _keys.publicKey()),
     });
   }
 
@@ -655,44 +1155,46 @@ class MeshService {
   }
 
   /// Forward a flooded packet over every ready link except its source. Each hop
-  /// is sealed with that link's session key.
-  Future<void> _floodPacket(int type, Map<String, dynamic> json,
+  /// is sealed with that link's session key. Returns how many links took it.
+  Future<int> _floodPacket(int type, Map<String, dynamic> json,
       {String? exclude}) async {
     final payload = jsonEncode(json);
-    for (final chat in _chats.values.toList()) {
-      if (chat.id == exclude) continue;
-      await _sendSealed(chat, type, payload);
+    var reached = 0;
+    for (final link in _links.values.toList()) {
+      if (link.id == exclude) continue;
+      if (await _sendSealed(link, type, payload)) reached++;
     }
+    return reached;
   }
 
   /// Seal one already-encoded payload for a single link and send it.
-  Future<void> _sendSealed(MeshChat chat, int type, String payload) async {
-    if (!chat.ready || chat.key == null) return;
-    final sealed = await MeshCrypto.seal(chat.key!, payload);
+  Future<bool> _sendSealed(MeshLink link, int type, String payload) async {
+    if (!link.ready || link.key == null) return false;
+    final sealed = await MeshCrypto.seal(link.key!, payload);
     final pkt = Uint8List(1 + sealed.length)
       ..[0] = type
       ..setRange(1, 1 + sealed.length, sealed);
-    await _sendPacket(chat, pkt);
+    return _sendPacket(link, pkt);
   }
 
   /// Route an addressed packet toward its target: unicast on the next-hop link
   /// from the routing table if we have a live one, else fall back to flooding.
   /// Delivery never depends on the route being right — a wrong/missing route
   /// just floods, exactly like before directed routing existed.
-  Future<void> _forwardAddressed(Map<String, dynamic> j,
+  Future<int> _forwardAddressed(Map<String, dynamic> j,
       {String? exclude}) async {
     final dest = j['to'] as String;
     final via = _routes.nextHop(dest);
     if (via != null && via != exclude) {
-      final chat = _chats[via];
-      if (chat != null && chat.ready && chat.key != null) {
-        await _sendSealed(chat, _pktAddressed, jsonEncode(j));
+      final link = _links[via];
+      if (link != null &&
+          await _sendSealed(link, _pktAddressed, jsonEncode(j))) {
         _log('unicast → $dest via $via');
-        return;
+        return 1;
       }
     }
     _log('no route → flooding $dest');
-    await _floodPacket(_pktAddressed, j, exclude: exclude);
+    return _floodPacket(_pktAddressed, j, exclude: exclude);
   }
 
   String _newId() => List.generate(
@@ -710,88 +1212,108 @@ class MeshService {
     broadcasts.value = list;
   }
 
-  void _publishPeople() {
-    final list = _directory.values
-        .where((p) =>
-            p.nodeId != _myNodeId && !MeshBlocks.instance.isBlocked(p.nodeId))
-        .toList()
-      ..sort((a, b) => a.name.compareTo(b.name));
-    people.value = list;
-  }
-
-  void _publishRouted() => routedChats.value = _routed.values
-      .where((c) => !MeshBlocks.instance.isBlocked(c.nodeId))
-      .toList();
-
   // ── Blocking + reporting ─────────────────────────────────────────────────────
   /// Block a person on the mesh: they leave every list, their traffic stops
   /// being shown, and any open conversation with them is closed. Enforced
   /// entirely on-device, so it works with no internet — see [MeshBlocks].
+  ///
+  /// Their links stay up: this phone keeps relaying their packets for everyone
+  /// else, which is the [MeshBlocks] policy. Tearing the links down used to
+  /// contradict it, and leaked the connections besides.
   Future<void> blockPerson(String nodeId, String name) async {
     if (nodeId.isEmpty) return;
     await MeshBlocks.instance.block(nodeId, name);
-    // Drop them from anything already on screen.
-    _directory.remove(nodeId);
-    _routed.remove(nodeId);
+    _heard.remove(nodeId);
+    _conversations.remove(nodeId);
     broadcasts.value =
         broadcasts.value.where((b) => b.fromNode != nodeId).toList();
-    for (final entry in _chats.entries.toList()) {
-      if (entry.value.peerNodeId == nodeId) _chats.remove(entry.key);
-    }
     _log('blocked $nodeId');
-    _publishPeople();
-    _publishRouted();
-    _publishChats();
+    _publishNearby();
     await _refreshThreads();
   }
 
-  /// Undo a block. Their next announce puts them back in the directory.
+  /// Undo a block. Their next announce or handshake lists them again.
   Future<void> unblockPerson(String nodeId) async {
     await MeshBlocks.instance.unblock(nodeId);
     _log('unblocked $nodeId');
-    _publishPeople();
-    _publishRouted();
-    _publishChats();
+    _publishNearby();
     await _refreshThreads();
   }
 
   // ── Durable history ──────────────────────────────────────────────────────────
-  /// Load saved conversations (call on open, even before enabling Bluetooth).
-  Future<void> loadThreads() => _refreshThreads();
+  /// Load saved conversations (call on open, even before enabling Bluetooth),
+  /// and bring back any message a previous session left waiting to send.
+  Future<void> loadThreads() async {
+    await _refreshThreads();
+    try {
+      for (final node in await _history.meshPendingNodes()) {
+        conversationFor(node);
+      }
+    } catch (_) {/* nothing re-queued; each conversation still loads it */}
+  }
 
   Future<void> _refreshThreads() async {
-    final rows = await OfflineStore.instance.meshThreads();
-    recentThreads.value = rows
-        .where((r) =>
-            !MeshBlocks.instance.isBlocked(r['peer_node'] as String?))
-        .map((r) => MeshThread(
-              r['peer_node'] as String,
-              (r['peer_name'] as String?) ?? 'Traveller',
-              (r['last_text'] as String?) ?? '',
-              (r['last_at'] as String?) ?? '',
-            ))
-        .toList();
+    final List<Map<String, dynamic>> rows;
+    try {
+      rows = await _history.meshThreads();
+    } catch (_) {
+      return;
+    }
+    recentThreads.value = [
+      for (final r in rows)
+        if (!MeshBlocks.instance.isBlocked(r['peer_node'] as String?))
+          MeshThread(
+            r['peer_node'] as String,
+            // The name they go by now, if we know it, over the one on their
+            // last saved message.
+            _conversations[r['peer_node']]?.name.value ??
+                _heard[r['peer_node']]?.name ??
+                (r['peer_name'] as String?) ??
+                'Traveller',
+            (r['last_text'] as String?) ?? '',
+            (r['last_at'] as String?) ?? '',
+          ),
+    ];
   }
 
-  Future<void> _persist(String? node, String name, ChatMessage m) async {
-    if (node == null || node.isEmpty) return;
-    await OfflineStore.instance
-        .saveMeshMessage(node, name, m.text, m.mine, m.at.toIso8601String());
+  String? _threadName(String nodeId) {
+    for (final t in recentThreads.value) {
+      if (t.nodeId == nodeId) return t.name;
+    }
+    return null;
+  }
+
+  Future<void> _loadHistory(MeshConversation c) async {
+    try {
+      final rows = await _history.meshHistory(c.nodeId);
+      c.mergeHistory([
+        for (final r in rows)
+          ChatMessage(
+            (r['msg_id'] as String?) ?? 'legacy-${r['id']}',
+            (r['text'] as String?) ?? '',
+            (r['mine'] as int? ?? 0) == 1,
+            DateTime.tryParse(r['at'] as String? ?? '') ??
+                DateTime.fromMillisecondsSinceEpoch(0),
+            pending: (r['pending'] as int? ?? 0) == 1,
+          ),
+      ]);
+    } catch (_) {/* no history is still a conversation */}
+    if (c.pending.isNotEmpty) scheduleMicrotask(() => _flushPending());
+  }
+
+  Future<void> _save(MeshConversation c, ChatMessage m) async {
+    try {
+      await _history.saveMeshMessage(
+        peerNode: c.nodeId,
+        peerName: c.name.value,
+        msgId: m.id,
+        text: m.text,
+        mine: m.mine,
+        at: m.at.toIso8601String(),
+        pending: m.pending,
+      );
+    } catch (_) {/* still shown; it just won't survive a restart */}
     unawaited(_refreshThreads());
-  }
-
-  Future<void> _hydrate(ChatTarget target, String node) async {
-    final rows = await OfflineStore.instance.meshHistory(node);
-    if (rows.isEmpty) return;
-    final history = rows
-        .map((r) => ChatMessage(
-              r['text'] as String,
-              (r['mine'] as int) == 1,
-              DateTime.tryParse(r['at'] as String? ?? '') ?? DateTime.now(),
-            ))
-        .toList();
-    // Prepend stored history before anything already shown this session.
-    target.messages.value = [...history, ...target.messages.value];
   }
 
   void _log(String line) {
@@ -801,30 +1323,9 @@ class MeshService {
     log.value = list;
   }
 
-  // ── Sending a message ────────────────────────────────────────────────────────
-  Future<void> sendMessage(MeshChat chat, String text) async {
-    final t = text.trim();
-    if (t.isEmpty) return;
-    final m = ChatMessage(t, true, DateTime.now());
-    chat.add(m);
-    unawaited(_persist(chat.peerNodeId, chat.name, m));
-    if (!chat.ready || chat.key == null) {
-      chat.outbox.add(t); // send once the handshake finishes
-      return;
-    }
-    await _sendMessagePacket(chat, t);
-  }
-
-  Future<void> _sendMessagePacket(MeshChat chat, String text) async {
-    final sealed = await MeshCrypto.seal(chat.key!, text);
-    final pkt = Uint8List(1 + sealed.length)
-      ..[0] = _pktMessage
-      ..setRange(1, 1 + sealed.length, sealed);
-    await _sendPacket(chat, pkt);
-  }
-
+  // ── Sending packets ──────────────────────────────────────────────────────────
   Future<Uint8List> _handshakeBytes() async {
-    final pub = await MeshCrypto.publicKey();
+    final pub = _myPub ?? await _keys.publicKey();
     final nameBytes = utf8.encode(_myName);
     final b = BytesBuilder()
       ..addByte(_pktHandshake)
@@ -834,67 +1335,52 @@ class MeshService {
     return b.toBytes();
   }
 
-  /// Send a packet on the chat's link, fragmenting it to fit the link's MTU.
-  Future<void> _sendPacket(MeshChat chat, Uint8List bytes) async {
-    final available = await _linkPayload(chat);
+  /// Send a packet on a link, fragmenting it to fit the link's MTU. A failed
+  /// write means the link is gone: it is dropped, and false lets the caller
+  /// try another way.
+  Future<bool> _sendPacket(MeshLink link, Uint8List bytes) async {
+    if (!identical(_links[link.id], link)) return false;
+    final available = await _io.payloadFor(link);
     final fragData = (available - MeshFrames.headerLen).clamp(16, 500);
     for (final frame in MeshFrames.split(bytes, fragData, _nextSeq())) {
-      await _writeFrame(chat, frame);
+      if (!await _io.writeFrame(link, frame)) {
+        _dropLink(link.id, disconnect: true);
+        return false;
+      }
     }
+    return true;
   }
 
   int _nextSeq() => _txSeq = (_txSeq + 1) & 0xFFFF;
 
-  /// Usable bytes we can put in one BLE write/notify on this link.
-  Future<int> _linkPayload(MeshChat chat) async {
-    if (chat.weInitiated) {
-      return (chat.mtu - 3).clamp(20, 512); // minus the 3-byte ATT header
-    }
-    try {
-      final n =
-          await _peripheral.getMaximumNotifyLength(chat.peerHandle as Central);
-      return n.clamp(20, 512);
-    } catch (_) {
-      return 20;
-    }
+  // ── Receiving ────────────────────────────────────────────────────────────────
+  // As central: the peer notified us on a link we opened.
+  void _onLinkFrame(String linkId, Uint8List frame) {
+    final link = _links[linkId];
+    if (link != null) _onFrame(link, frame);
   }
 
-  /// Write one raw frame over the link, using the right BLE role.
-  Future<void> _writeFrame(MeshChat chat, Uint8List frame) async {
-    try {
-      if (chat.weInitiated) {
-        final ch = chat.remoteChar;
-        if (ch == null) return;
-        await _central.writeCharacteristic(
-          chat.peerHandle as Peripheral,
-          ch,
-          value: frame,
-          type: GATTCharacteristicWriteType.withResponse,
-        );
-      } else {
-        final ch = _localChar;
-        if (ch == null) return;
-        await _peripheral.notifyCharacteristic(
-          chat.peerHandle as Central,
-          ch,
-          value: frame,
-        );
-      }
-    } catch (_) {}
+  // As peripheral: a central wrote to us (maybe a new link).
+  void _onInbound(String linkId, Object central, Uint8List frame) {
+    if (!active.value) return;
+    final link = _links[linkId] ??=
+        MeshLink(linkId, 'Nearby traveller', false, central);
+    link.handle = central;
+    _onFrame(link, frame);
   }
 
-  /// Reassemble fragments, then hand the complete packet to _handlePacket.
-  void _onFrame(MeshChat chat, Uint8List frame) {
+  /// Reassemble fragments, then queue the complete packet on its link.
+  void _onFrame(MeshLink link, Uint8List frame) {
     if (frame.length < MeshFrames.headerLen) return;
     final seq = MeshFrames.seqOf(frame);
     final idx = MeshFrames.indexOf(frame);
     final count = MeshFrames.countOf(frame);
     final data = MeshFrames.dataOf(frame);
     if (count <= 1) {
-      _handlePacket(chat, data);
+      _queuePacket(link, data);
       return;
     }
-    final key = '${chat.id}:$seq';
+    final key = '${link.id}:$seq';
     final r = _reasm.putIfAbsent(key, () => _Reasm(count));
     if (idx < r.parts.length && r.parts[idx] == null) {
       r.parts[idx] = data;
@@ -908,77 +1394,78 @@ class MeshService {
         if (p == null) return; // missing fragment — drop the whole packet
         b.add(p);
       }
-      _handlePacket(chat, b.toBytes());
+      _queuePacket(link, b.toBytes());
     }
   }
 
-  // ── Receiving ────────────────────────────────────────────────────────────────
-  // As central: the peer notified us.
-  void _onNotified(GATTCharacteristicNotifiedEventArgs e) {
-    if (e.characteristic.uuid != _charUuid) return;
-    final id = e.peripheral.uuid.toString();
-    final chat = _chats[id];
-    if (chat != null) _onFrame(chat, e.value);
+  void _queuePacket(MeshLink link, Uint8List data) {
+    link.inbox = link.inbox.then((_) async {
+      if (!identical(_links[link.id], link)) return; // dropped meanwhile
+      try {
+        await _handlePacket(link, data);
+      } catch (_) {/* malformed or undecryptable — ignore */}
+    });
   }
 
-  // As peripheral: a central wrote to us (maybe a new chat).
-  void _onWritten(GATTCharacteristicWriteRequestedEventArgs e) {
-    if (e.characteristic.uuid != _charUuid) return;
-    final id = e.central.uuid.toString();
-    var chat = _chats[id];
-    chat ??= _chats[id] = MeshChat(id, 'Nearby traveller', false, e.central);
-    _publishChats();
-    _onFrame(chat, e.request.value);
-    // Acknowledge the write.
-    _peripheral.respondWriteRequest(e.request).catchError((_) {});
-  }
-
-  Future<void> _handlePacket(MeshChat chat, Uint8List data) async {
+  Future<void> _handlePacket(MeshLink link, Uint8List data) async {
     if (data.isEmpty) return;
     final type = data[0];
     final payload = Uint8List.sublistView(data, 1);
+    if (type != _pktHandshake && !link.ready) {
+      // A link opened to us that never handshook: the other phone thinks it
+      // is still on an older connection (our app restarted, or a late
+      // disconnect event dropped the live record). Without its key nothing
+      // on it can be read, and it will never send its handshake again, so
+      // close it; it reconnects and handshakes afresh.
+      if (!link.weInitiated) _dropLink(link.id, disconnect: true);
+      return;
+    }
     if (type == _pktHandshake) {
-      // [nameLen][name][pubkey]
-      final nameLen = payload[0];
-      final name = utf8.decode(payload.sublist(1, 1 + nameLen));
-      final pub = payload.sublist(1 + nameLen);
-      chat.name = name;
-      chat.key = await MeshCrypto.sessionKey(Uint8List.fromList(pub));
-      chat.peerNodeId = await MeshCrypto.nodeIdFor(pub);
-      chat.ready = true;
-      await _hydrate(chat, chat.peerNodeId!); // pull past history for this person
-      // If they initiated, reply with our handshake so they can derive the key.
-      if (!chat.weInitiated) {
-        await _sendPacket(chat, await _handshakeBytes());
-      }
-      // Flush anything queued before the handshake completed.
-      final pending = List<String>.from(chat.outbox);
-      chat.outbox.clear();
-      for (final t in pending) {
-        await _sendMessagePacket(chat, t);
-      }
-      _publishChats();
-    } else if (type == _pktMessage && chat.key != null) {
+      await _onHandshake(link, payload);
+    } else if (type == _pktMessage) {
+      final node = link.peerNodeId;
       // Blocked: drop it unread and unsaved. They get no error, so a block is
       // not detectable from the other side.
-      if (MeshBlocks.instance.isBlocked(chat.peerNodeId)) return;
-      try {
-        final text = await MeshCrypto.open(chat.key!, payload);
-        final m = ChatMessage(text, false, DateTime.now());
-        chat.add(m);
-        unawaited(_persist(chat.peerNodeId, chat.name, m));
-      } catch (_) {/* undecryptable — ignore */}
+      if (link.key == null || node == null) return;
+      if (MeshBlocks.instance.isBlocked(node)) return;
+      final text = await MeshCrypto.open(link.key!, payload);
+      // A direct message carries no id on the wire, so it gets a local one.
+      await _receive(
+          node, link.name, ChatMessage(_newId(), text, false, DateTime.now()));
     } else if ((type == _pktBroadcast ||
             type == _pktAddressed ||
             type == _pktAnnounce) &&
-        chat.key != null) {
+        link.key != null) {
       // Flooded packet: open the link seal, then dedup / deliver / relay.
-      try {
-        final j = jsonDecode(await MeshCrypto.open(chat.key!, payload))
-            as Map<String, dynamic>;
-        await _handleFlood(type, j, chat.id);
-      } catch (_) {/* undecryptable — ignore */}
+      final j = jsonDecode(await MeshCrypto.open(link.key!, payload))
+          as Map<String, dynamic>;
+      await _handleFlood(type, j, link.id);
     }
+  }
+
+  /// [nameLen][name][pubkey]. The handshake names the person behind the link,
+  /// so it also teaches us their key (routed messages need it) and puts them
+  /// in "Nearby now" at once rather than at their next announce.
+  Future<void> _onHandshake(MeshLink link, Uint8List payload) async {
+    final nameLen = payload[0];
+    final name = utf8.decode(payload.sublist(1, 1 + nameLen));
+    final pub = Uint8List.fromList(payload.sublist(1 + nameLen));
+    final node = await _keys.nodeIdFor(pub);
+    link.name = name;
+    link.key = await _keys.sessionKey(pub);
+    link.peerNodeId = node;
+    link.ready = true;
+    if (!MeshBlocks.instance.isBlocked(node)) {
+      _pubKeys[node] = pub;
+      _heard[node] = HeardPerson(name, DateTime.now(), 0);
+      _conversations[node]?.name.value = name;
+    }
+    // They opened this link: answer so they can derive the key too. A link we
+    // opened already carried ours, and answering on it would ping-pong.
+    if (!link.weInitiated) await _sendPacket(link, await _handshakeBytes());
+    if (!link.handshake.isCompleted) link.handshake.complete(node);
+    _publishNearby();
+    unawaited(_flushPending());
   }
 
   Future<void> _handleFlood(
@@ -1003,6 +1490,11 @@ class MeshService {
       }
     } else if (type == _pktAnnounce) {
       final node = j['node'] as String;
+      final pub = base64Decode(j['pub'] as String);
+      // An announce teaches routes and keys, so it has to be who it says it
+      // is: a node id is the hash of its key. A forged one is dropped and not
+      // relayed, or anyone could take over someone else's messages.
+      if (await _keys.nodeIdFor(pub) != node) return;
       if (node != _myNodeId) {
         final hops = _broadcastTtl - ttl; // 0 = heard undecremented = adjacent
         // Learn the route even for a blocked node — this device still relays
@@ -1011,12 +1503,19 @@ class MeshService {
         if (_routes.observe(node, seq, hops, fromLinkId, DateTime.now())) {
           _log('route: $node via $fromLinkId (${hops}h)');
         }
-        // But a blocked node never enters the directory, so they cannot appear
-        // in the people list or be opened as a chat.
+        // But a blocked node is never listed, so they cannot appear in
+        // "Nearby now" or be opened as a chat.
         if (!blocks.isBlocked(node)) {
-          _pubKeys[node] = base64Decode(j['pub'] as String);
-          _directory[node] = MeshPerson(node, j['name'] as String, hops == 0);
-          _publishPeople();
+          final learned = !_pubKeys.containsKey(node);
+          final name = j['name'] as String;
+          _pubKeys[node] = pub;
+          _heard[node] = HeardPerson(name, DateTime.now(), hops);
+          _conversations[node]?.name.value = name;
+          _publishNearby();
+          // A new key, or someone with messages waiting who is back in reach.
+          if (learned || (_conversations[node]?.pending.isNotEmpty ?? false)) {
+            unawaited(_flushPending());
+          }
         }
       }
     } else if (type == _pktAddressed) {
@@ -1026,13 +1525,11 @@ class MeshService {
         final pub = _pubKeys[from];
         if (pub != null && !blocks.isBlocked(from)) {
           try {
-            final key = await MeshCrypto.sessionKey(pub);
+            final key = await _keys.sessionKey(pub);
             final text =
                 await MeshCrypto.open(key, base64Decode(j['blob'] as String));
-            final rc = startRoutedChat(from);
-            final m = ChatMessage(text, false, DateTime.now());
-            rc.add(m);
-            unawaited(_persist(from, rc.name, m));
+            await _receive(from, _heard[from]?.name ?? 'Traveller',
+                ChatMessage(id, text, false, DateTime.now()));
             _log('routed msg from $from');
           } catch (_) {/* can't decrypt — not really for us */}
         }
@@ -1049,7 +1546,63 @@ class MeshService {
     }
   }
 
-  void _publishChats() => chats.value = _chats.values
-      .where((c) => !MeshBlocks.instance.isBlocked(c.peerNodeId))
-      .toList();
+  // ── Test hooks ───────────────────────────────────────────────────────────────
+  // Drive the service without a radio. Each one enters through the same
+  // method a radio event would.
+
+  /// Switch on as [name] with no permissions, radio, timers or battery.
+  @visibleForTesting
+  Future<void> debugStart(String name) async {
+    _myName = name;
+    await MeshBlocks.instance.load();
+    await _loadIdentity();
+    enabled.value = true;
+    active.value = true;
+    status.value = 'On — visible to nearby GoYo travellers';
+  }
+
+  /// A phone advertising as [name] was scanned, and we link to it.
+  @visibleForTesting
+  Future<MeshLink?> debugLinkUp(String scanId, {String name = 'Nearby traveller'}) {
+    _onDiscovered(scanId, name, -60, scanId);
+    return _ensureLink(scanId);
+  }
+
+  /// A frame arrives on [linkId] (`p:` ids open a link, as a write to us does).
+  @visibleForTesting
+  void debugFrameIn(String linkId, Uint8List frame) => linkId.startsWith('p:')
+      ? _onInbound(linkId, linkId, frame)
+      : _onLinkFrame(linkId, frame);
+
+  @visibleForTesting
+  void debugLinkDown(String linkId) => _dropLink(linkId);
+
+  @visibleForTesting
+  void debugAdapter(
+          BluetoothLowEnergyState central, BluetoothLowEnergyState peripheral) =>
+      _onAdapter(central, peripheral);
+
+  @visibleForTesting
+  Future<void> debugAnnounce() => _announce();
+
+  /// Hand a raw announce to the flood handler, as if it arrived on [linkId].
+  @visibleForTesting
+  Future<void> debugFlood(int type, Map<String, dynamic> j, String linkId) =>
+      _handleFlood(type, j, linkId);
+
+  /// Let every queued packet and pending send finish.
+  @visibleForTesting
+  Future<void> debugIdle() async {
+    await Future.wait([for (final l in _links.values.toList()) l.inbox]);
+    await (_flushing ?? Future<void>.value());
+  }
+
+  @visibleForTesting
+  MeshConversation? debugConversation(String nodeId) => _conversations[nodeId];
+
+  @visibleForTesting
+  Iterable<String> get debugLinkIds => _links.keys;
+
+  @visibleForTesting
+  String get debugNodeId => _myNodeId;
 }

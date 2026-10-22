@@ -291,14 +291,14 @@ Pages (root of `lib/`), largest first:
 | `itinerary_map_page.dart` | 833 | "Full" view: OSRM polylines, start/end pins, Google Maps hand-off |
 | `profile_page.dart` | 808 | Profile hub, XP/level |
 | `login_page.dart` | 638 | Social sign-in only (Google on Android, +Apple on iOS) + passkey shortcut |
-| `nearby_mesh_page.dart` | 552 | BLE mesh peer list |
+| `nearby_mesh_page.dart` | 532 | Offline Nearby: Conversations + Nearby now (one row per person), Blocked; Diagnostics in debug builds only |
 | `login_security_page.dart` | 468 | Device/login history |
 | `legal_pages.dart` | 462 | Privacy Policy + Terms |
 | `help_page.dart` | 390 | FAQ + support conversation |
 | `connect_search_page.dart` | 366 | Traveller search |
 | `refer_friend_page.dart` | 286 | Referral codes |
 | `travel_preferences_page.dart` | 258 | Pace/interest preferences feeding the planner |
-| `nearby_chat_page.dart` | 241 | 1:1 offline mesh chat |
+| `nearby_chat_page.dart` | 261 | 1:1 offline chat with one person (a `MeshConversation`), reach subtitle, "Waiting to send" |
 | `account_settings_page.dart` | 237 | Username change, deletion request, "Clear map cache" |
 | `blocked_travellers_page.dart` | 223 | Block list |
 | `notification_settings_page.dart` | 213 | Notification toggles; says so when Android is blocking GoYo's notifications |
@@ -334,12 +334,20 @@ XP / saved count on disk, email-scoped, never the vault; refresh = `/user` +
 retries after a network change) · `offline_visit_queue.dart` (store-and-forward
 spot completion, local 150 m geofence; emptied on sign-out, and a sync in flight
 across it touches nothing) · `offline_store.dart` (sqflite store for mesh
-chat history) · `connect_crypto.dart` (chat
+chat history; v5 gives every message a `msg_id` + `pending` flag, unique per
+person, and implements the `MeshHistory` seam) · `connect_crypto.dart` (chat
 keys + biometric gate, **1-hour** unlock window) · `connect_service.dart` ·
 `server_time.dart` (the single place server timestamps are parsed) ·
 `app_icon_service.dart` (theme-matched launcher icon; swap deferred to
-`paused`) · `mesh_*.dart` (6 files: service, crypto, frames, routes, blocks,
-report queue) · `auth_service.dart` · `auth_config.dart` · `passkey_store.dart`
+`paused`) · `mesh_*.dart` (7 files: service, conversations, crypto, frames,
+routes, blocks, report queue). **Nearby keys a person by node id** (the hash of
+the persisted X25519 key), never a Bluetooth id: `mesh_conversations.dart`
+holds `MeshConversation` (one per person, direct and routed messages merged by
+id, pending until they can go) and `nearbyNow()` (one row per person).
+`mesh_service.dart` keeps links internal (`c:`/`p:` by radio role, ordered
+inbox per link), suspends on Bluetooth off and resumes on on, and drops a link
+whose write fails or times out; its radio sits behind `MeshLinkIO` so
+`test/mesh_service_harness_test.dart` runs fake phones · `auth_service.dart` · `auth_config.dart` · `passkey_store.dart`
 · `coin_vault.dart` · `telemetry_service.dart` · `travel_prefs.dart` ·
 `voice_note_service.dart` · `message_filter.dart` ·
 `proximity_alert_service.dart` (buzz within 100 m of a spot scheduled for
@@ -629,7 +637,10 @@ different HTTP package and broke CI on unchanged code.
   orphaned python holding port 8000.
 - **SSL pinning ships but is dormant** — no certificate fingerprint is set in
   `secure_http.dart`, so it enforces nothing.
-- **BLE mesh has never been tested on real radios** between two physical phones.
+- **Nearby on real radios:** iPhone ↔ Android chat worked on 2026-10-21 (owner,
+  side by side). The 2026-10-22 rework (one conversation per person, Bluetooth
+  off/on) is proven on fake links and the emulator only until the owner runs
+  the two-phone checklist in `.claude/workflow/nearby-identity/`.
 - **The offline-area downloader is gone** (`fd0b158`, 2026-09-12, shipped from
   +34): no area download and no offline route-finding (an unreachable OSRM
   falls back to a straight line). What works offline is narrower: map tiles
