@@ -364,9 +364,13 @@ class _NearbyMeshPageState extends State<NearbyMeshPage> {
           Text('Nearby now',
               style: GoYoType.strongSmall.copyWith(color: GoYo.ink, fontWeight: FontWeight.w800)),
           const SizedBox(height: 8),
-          ValueListenableBuilder<List<NearbyPerson>>(
-            valueListenable: _mesh.nearby,
-            builder: (_, people, _) {
+          // Also rebuilt by the switch and the radio: the empty state says
+          // which of off, Bluetooth off or still looking it is.
+          ListenableBuilder(
+            listenable:
+                Listenable.merge([_mesh.nearby, _mesh.enabled, _mesh.active]),
+            builder: (_, _) {
+              final people = _mesh.nearby.value;
               if (people.isEmpty) {
                 return Center(
                   child: SoftEmptyState(
@@ -486,11 +490,12 @@ class _NearbyMeshPageState extends State<NearbyMeshPage> {
 
           // Diagnostics log — makes a real two/three-phone field test observable.
           // Debug builds only: raw node and link ids mean nothing to a traveller.
-          if (NearbyMeshPage.debugShowDiagnostics)
           ValueListenableBuilder<List<String>>(
             valueListenable: _mesh.log,
             builder: (_, lines, _) {
-              if (lines.isEmpty) return const SizedBox.shrink();
+              if (lines.isEmpty || !NearbyMeshPage.debugShowDiagnostics) {
+                return const SizedBox.shrink();
+              }
               return Theme(
                 data: Theme.of(context)
                     .copyWith(dividerColor: Colors.transparent),

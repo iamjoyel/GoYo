@@ -72,10 +72,43 @@ void main() {
     a.io.broken.add('c:B'); // B walked off on that link
     await a.svc.sendTo(b.node, 'via C');
     await settle(all());
-
     expect(a.svc.debugLinkIds, isNot(contains('c:B')));
+    expect(a.svc.debugConversation(b.node)!.pending.map((m) => m.text),
+        ['via C'],
+        reason: 'not heard through anyone yet, so it waits');
+
+    await b.svc.debugAnnounce(); // reaches A through C, one hop
+    await settle(all());
     expect(b.textsWith(a), ['via C']);
     expect(a.svc.debugConversation(b.node)!.pending, isEmpty);
+  });
+
+  test('a message to someone out of reach waits, rather than flood to strangers',
+      () async {
+    await link(a, b, all());
+    await link(a, c, all());
+    a.io.broken.add('c:B');
+    final framesBefore = a.io.frames;
+    await a.svc.sendTo(b.node, 'later');
+    await settle(all());
+    // Only the failed attempt on the dead link; nothing flooded to C.
+    expect(a.io.frames, framesBefore);
+    expect(a.svc.debugConversation(b.node)!.pending.map((m) => m.text),
+        ['later']);
+    expect(c.svc.log.value.where((l) => l.contains(b.node)), isEmpty);
+  });
+
+  test('a link opened to us that skipped its handshake is closed', () async {
+    await link(a, b, all());
+    // B restarts its app while A stays connected: B forgets the link, and
+    // A's next message arrives on what B sees as a brand-new connection.
+    await b.svc.disable();
+    await b.svc.debugStart('B');
+    await a.svc.sendTo(b.node, 'after restart');
+    await settle(all());
+    expect(b.svc.debugLinkIds, isEmpty, reason: 'closed, so A reconnects');
+    expect(a.svc.debugLinkIds, isNot(contains('c:B')),
+        reason: 'A saw the close and dropped its side');
   });
 
   test('a routed packet delivered twice is shown and stored once', () async {
@@ -108,8 +141,20 @@ void main() {
     await settle(all());
     final chat = a.svc.debugConversation(b.node)!;
 
+    // A blip that recovers before the debounce does nothing.
+    a.svc.suspendDebounce = const Duration(milliseconds: 50);
+    a.svc.debugAdapter(
+        BluetoothLowEnergyState.poweredOn, BluetoothLowEnergyState.poweredOff);
+    a.svc.debugAdapter(
+        BluetoothLowEnergyState.poweredOn, BluetoothLowEnergyState.poweredOn);
+    await Future<void>.delayed(const Duration(milliseconds: 80));
+    expect(a.svc.active.value, isTrue);
+    expect(a.svc.debugLinkIds, contains('c:B'));
+
+    a.svc.suspendDebounce = Duration.zero;
     a.svc.debugAdapter(
         BluetoothLowEnergyState.poweredOff, BluetoothLowEnergyState.poweredOn);
+    await settle(all());
     expect(a.svc.active.value, isFalse);
     expect(a.svc.enabled.value, isTrue, reason: 'the switch is still on');
     expect(a.svc.status.value, contains('Bluetooth is off'));

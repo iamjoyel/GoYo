@@ -546,6 +546,14 @@ class MeshService {
   final Map<String, Object> _discovered = {}; // scan id → Peripheral
   final Map<String, MeshLink> _links = {}; // live links (also used for relay)
   bool _resuming = false;
+  BluetoothLowEnergyState _centralState = BluetoothLowEnergyState.unknown;
+  BluetoothLowEnergyState _peripheralState = BluetoothLowEnergyState.unknown;
+  Timer? _suspendTimer;
+  String? _nearbySignature; // what "Nearby now" last published
+
+  /// How long a radio role must stay off before the mesh suspends.
+  @visibleForTesting
+  Duration suspendDebounce = const Duration(milliseconds: 1500);
 
   // Relay dedup: remember recently-seen broadcast ids (bounded LRU).
   final Set<String> _seen = {};
@@ -601,7 +609,15 @@ class MeshService {
     try {
       _subs.addAll(_io.listen(_events));
       enabled.value = true;
-      await _startRadio();
+      // Held while starting: an iPhone's peripheral reports poweredOn shortly
+      // after authorize, and that event must not start the radio a second
+      // time underneath this one.
+      _resuming = true;
+      try {
+        await _startRadio();
+      } finally {
+        _resuming = false;
+      }
       _pruneTimer =
           Timer.periodic(const Duration(seconds: 5), (_) => _prune());
       // Hold relay links to nearby peers so broadcasts can multi-hop.
@@ -671,19 +687,41 @@ class MeshService {
 
   void _onAdapter(
       BluetoothLowEnergyState central, BluetoothLowEnergyState peripheral) {
+    _centralState = central;
+    _peripheralState = peripheral;
     switch (radioActionFor(
         wanted: enabled.value,
         running: active.value,
         central: central,
         peripheral: peripheral)) {
       case RadioAction.suspend:
-        _suspend(
-            unauthorized: central == BluetoothLowEnergyState.unauthorized ||
-                peripheral == BluetoothLowEnergyState.unauthorized);
+        // Confirmed after a moment rather than at once: a radio role can
+        // report off for an instant while it reopens (Android's peripheral
+        // around its GATT server), and tearing the mesh down for that would
+        // flash "Bluetooth is off" and drop every link. A real power-off is
+        // still off when the timer fires; writes fail meanwhile anyway.
+        _suspendTimer ??= Timer(suspendDebounce, () {
+          _suspendTimer = null;
+          if (radioActionFor(
+                  wanted: enabled.value,
+                  running: active.value,
+                  central: _centralState,
+                  peripheral: _peripheralState) !=
+              RadioAction.suspend) {
+            return;
+          }
+          _suspend(
+              unauthorized:
+                  _centralState == BluetoothLowEnergyState.unauthorized ||
+                      _peripheralState == BluetoothLowEnergyState.unauthorized);
+        });
       case RadioAction.resume:
+        _suspendTimer?.cancel();
+        _suspendTimer = null;
         unawaited(_resume());
       case RadioAction.none:
-        break;
+        _suspendTimer?.cancel();
+        _suspendTimer = null;
     }
   }
 
@@ -727,6 +765,8 @@ class MeshService {
     _batteryTimer = null;
     _scanTimer?.cancel();
     _scanTimer = null;
+    _suspendTimer?.cancel();
+    _suspendTimer = null;
     _saver = false;
     _scanOn = true;
     _announceCount = 0;
@@ -859,7 +899,16 @@ class MeshService {
       isBlocked: MeshBlocks.instance.isBlocked,
       now: DateTime.now(),
     );
-    nearby.value = list;
+    // Advertisements arrive several times a second; republish only when what
+    // a row shows changes, not on every signal-strength wobble.
+    final signature = [
+      for (final p in list)
+        '${p.nodeId ?? 's:${p.scanId}'}|${p.name}|${p.reach.name}|${p.proximity}',
+    ].join('\n');
+    if (signature != _nearbySignature) {
+      _nearbySignature = signature;
+      nearby.value = list;
+    }
     final reach = {
       for (final p in list)
         if (p.nodeId != null) p.nodeId!: p.reach,
@@ -894,7 +943,12 @@ class MeshService {
       return null;
     }
     // Dropped while connecting (Bluetooth went off, or the prune gave up).
-    if (!identical(_links[id], link)) return null;
+    // The connection did open, so close it rather than leave it holding one
+    // of the few GATT slots with nothing tracking it.
+    if (!identical(_links[id], link)) {
+      unawaited(_io.disconnect(link));
+      return null;
+    }
     if (!await _sendPacket(link, await _handshakeBytes())) return null;
     return link;
   }
@@ -992,9 +1046,13 @@ class MeshService {
       await _markSent(c, m.id);
       return true;
     }
-    // No direct link, or its write just failed (and dropped it): route it.
+    // No direct link, or its write just failed (and dropped it): route it —
+    // but only to someone heard on the mesh lately. Flooding to whoever is
+    // linked would count as "sent" for a person who has walked off, and the
+    // message would die at its last hop with nothing left to say it never
+    // arrived. It stays pending and goes when they are heard again.
     final pub = _pubKeys[c.nodeId];
-    if (pub == null) return false;
+    if (pub == null || _reachOf(c.nodeId) != MeshReach.relayed) return false;
     final key = await _keys.sessionKey(pub);
     final blob = await MeshCrypto.seal(key, m.text);
     _markSeen(m.id);
@@ -1353,6 +1411,15 @@ class MeshService {
     if (data.isEmpty) return;
     final type = data[0];
     final payload = Uint8List.sublistView(data, 1);
+    if (type != _pktHandshake && !link.ready) {
+      // A link opened to us that never handshook: the other phone thinks it
+      // is still on an older connection (our app restarted, or a late
+      // disconnect event dropped the live record). Without its key nothing
+      // on it can be read, and it will never send its handshake again, so
+      // close it; it reconnects and handshakes afresh.
+      if (!link.weInitiated) _dropLink(link.id, disconnect: true);
+      return;
+    }
     if (type == _pktHandshake) {
       await _onHandshake(link, payload);
     } else if (type == _pktMessage) {
@@ -1445,7 +1512,10 @@ class MeshService {
           _heard[node] = HeardPerson(name, DateTime.now(), hops);
           _conversations[node]?.name.value = name;
           _publishNearby();
-          if (learned) unawaited(_flushPending());
+          // A new key, or someone with messages waiting who is back in reach.
+          if (learned || (_conversations[node]?.pending.isNotEmpty ?? false)) {
+            unawaited(_flushPending());
+          }
         }
       }
     } else if (type == _pktAddressed) {
