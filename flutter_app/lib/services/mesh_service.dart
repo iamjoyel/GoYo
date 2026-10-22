@@ -495,6 +495,8 @@ class MeshService {
 
   @visibleForTesting
   static const int debugAnnounceType = _pktAnnounce;
+  @visibleForTesting
+  static const int debugAddressedType = _pktAddressed;
 
   /// The traveller has switched Nearby on.
   final ValueNotifier<bool> enabled = ValueNotifier(false);
