@@ -55,12 +55,18 @@ class ConnectCrypto {
   /// This is now a cache rather than the only copy: everything here can be
   /// fetched again from the server after a sign-in, which is what makes losing
   /// it survivable instead of fatal.
-  static const _store = FlutterSecureStorage(
+  ///
+  /// Swappable for tests, which need a keystore whose reads fail: the mock
+  /// storage cannot throw, and a failed read is the one case where writing
+  /// a default would destroy a real choice the read never saw.
+  @visibleForTesting
+  static FlutterSecureStorage store = const FlutterSecureStorage(
     aOptions: AndroidOptions(),
     iOptions: IOSOptions(
       accessibility: KeychainAccessibility.first_unlock_this_device,
     ),
   );
+  static FlutterSecureStorage get _store => store;
 
   static String? _account;
   static Uint8List? _master;
@@ -96,6 +102,25 @@ class ConnectCrypto {
   static bool _gateEnabled = true;
   static bool get gateEnabled => _gateEnabled;
 
+  /// Whether this account has an answer for the gate at all.
+  ///
+  /// The gate used to be two-state, with a missing key read as ON -- so every
+  /// new account started locked, and opening Connect asked for a fingerprint
+  /// from people who had not made a traveller card yet and had nothing to
+  /// protect. Missing is now its own state. Undecided is still LOCKED in
+  /// memory, because that is the safe answer for a lock while nothing is
+  /// known, but it never prompts: `_challengeForConnect` in main returns
+  /// early, and [settleGateDefault] decides it on the first profile lookup.
+  static bool _gateDecided = false;
+  static bool get gateDecided => _gateDecided;
+
+  /// The last read of the choice threw rather than finding nothing.
+  ///
+  /// Kept apart from "missing" because the answer differs: a keystore that
+  /// cannot be read may still HOLD a real choice, and writing a default over
+  /// it would silently undo what someone set.
+  static bool _gateReadFailed = false;
+
   /// Bumped whenever the gate opens or closes.
   ///
   /// Screens hold decrypted content, so they have to hear about the boundary
@@ -129,6 +154,7 @@ class ConnectCrypto {
     _gateEnabled = on;
     try {
       await _store.write(key: _gateKey, value: on ? '1' : '0');
+      _gateDecided = true;
       // Turning it back ON must not inherit a grace period earned before it
       // was switched off, or the first thing the new setting does is nothing.
       if (on) {
@@ -176,13 +202,53 @@ class ConnectCrypto {
   /// Read the per-account choice and any unexpired grace back from disk.
   static Future<void> _loadGateState() async {
     try {
-      _gateEnabled = (await _store.read(key: _gateKey)) != '0';
+      final choice = await _store.read(key: _gateKey);
+      _gateDecided = choice != null;
+      _gateEnabled = choice != '0';
+      _gateReadFailed = false;
       final raw = await _store.read(key: _unlockedAtKey);
       _unlockedAt = raw == null ? null : DateTime.tryParse(raw);
     } catch (_) {
       _gateEnabled = true;
+      _gateDecided = false;
+      _gateReadFailed = true;
       _unlockedAt = null;
     }
+  }
+
+  /// Decide the gate for an account that has never decided it, once.
+  ///
+  /// Called with the answer to the profile lookup. An account that already
+  /// has a traveller card has been living with the lock ON, since that was
+  /// the default, so it keeps it; one with no card has nothing to lock yet
+  /// and starts with it OFF. Returns true when the caller should ask now --
+  /// once, for the account that keeps its lock -- and false otherwise,
+  /// including whenever the gate was already decided.
+  ///
+  /// A stored choice always wins: this writes only where nothing was stored.
+  /// After a read that FAILED it changes memory and writes nothing, because
+  /// the keystore may still hold an answer the read could not see. Losing a
+  /// write costs only that the next launch decides again.
+  ///
+  /// [email] is the account the lookup was about. A lookup still in flight
+  /// across a sign-out and a sign-in as someone else would otherwise decide
+  /// the NEXT account's lock from the previous account's profile.
+  static Future<bool> settleGateDefault(
+      {required String email, required bool hasProfile}) async {
+    await _gateLoad;
+    if (email.trim().toLowerCase() != (_account ?? '')) return false;
+    if (_gateDecided) return false;
+    final key = _gateKey;
+    final was = _gateEnabled;
+    _gateEnabled = hasProfile;
+    _gateDecided = true;
+    if (_gateEnabled != was) _announce();
+    if (!_gateReadFailed) {
+      try {
+        await _store.write(key: key, value: hasProfile ? '1' : '0');
+      } catch (_) {}
+    }
+    return hasProfile;
   }
 
   static bool get isUnlocked {
@@ -297,8 +363,11 @@ class ConnectCrypto {
     // `_gateEnabled` is static: without this, signing in as someone who
     // locks their messages, on a phone where the previous person had the
     // lock switched off, left `isUnlocked` answering true until storage came
-    // back — and a fast tap on Connect got in during that gap.
+    // back — and a fast tap on Connect got in during that gap. Undecided
+    // too, so nothing prompts on the placeholder either.
     _gateEnabled = true;
+    _gateDecided = false;
+    _gateReadFailed = false;
     // The choice and any unexpired grace belong to the account and outlive
     // the process, so they are read back rather than defaulted.
     final load = _loadGateState();
