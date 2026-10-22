@@ -29,3 +29,24 @@ No critical findings. Every one was fixed or answered in the same branch.
 - `flutter analyze --no-fatal-infos`: no issues.
 - `flutter test`: **1,198 passed** (baseline 1,102 at `c2852fe`; main had 1,134
   after #30/#31).
+
+## Emulator check (2026-10-22, Medium_Phone_API_36.1, debug build, temporary `-t` entry deleted after)
+
+- A v4 `goyo_offline.db` (Asha ×3 messages, Tom ×1, `user_version` 4) was put
+  under the app, and this build installed over it in place.
+- The page showed **Conversations**: Asha once (her latest message, "2m") and
+  Tom once; **Nearby now** with "Turn it on to see who is nearby"; no
+  Diagnostics. Light and dark both render correctly.
+- The database after launch: `user_version` 5, `msg_id` + `pending` columns,
+  `ux_mesh_messages_msg`, rows `legacy-1..4`.
+- Asha's chat: her three messages once each; subtitle "Not in range ·
+  messages send when they are". A message sent with Nearby off showed
+  "Waiting to send" and was still saved `pending = 1` after a force-stop and
+  relaunch.
+- The thread list orders by save order (row id), which is time order in real
+  use; the seeded rows were inserted out of time order, which is why Tom first
+  showed above Asha.
+- Restored afterwards: the seeded database deleted (none existed before),
+  night mode back to off. The emulator keeps this debug build in place of the
+  throwaway +43 build, data otherwise untouched.
+- Real radios (items 6 and 7) still need the owner's two phones.
