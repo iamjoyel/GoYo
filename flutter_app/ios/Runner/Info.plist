@@ -47,6 +47,12 @@
 	<string>GoYo uses the camera only when you choose to take a new profile photo.</string>
 	<key>NSPhotoLibraryUsageDescription</key>
 	<string>GoYo opens your photos only when you pick one to add to your profile, your Connect profile, or a place.</string>
+	<!-- Export compliance, as the owner declared it in App Store Connect on
+	     2026-10-21: standard algorithms (X25519, ChaCha20-Poly1305), not sold
+	     in France, recorded there as "App Uses Non-Exempt Encryption: No".
+	     It is a legal declaration: change it only with a new answer there. -->
+	<key>ITSAppUsesNonExemptEncryption</key>
+	<false/>
 	<!-- Google Sign-In callback: the iOS OAuth client ID with its dot-separated
 	     parts reversed. Must stay in sync with AuthConfig.googleIosClientId. -->
 	<key>CFBundleURLTypes</key>
