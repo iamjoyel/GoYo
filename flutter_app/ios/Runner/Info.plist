@@ -29,7 +29,14 @@
 	<key>LSRequiresIPhoneOS</key>
 	<true/>
 	<key>NSLocationWhenInUseUsageDescription</key>
-	<string>GoYo uses your location to alert you when you arrive near a spot on today's itinerary.</string>
+	<string>GoYo uses your location while you use the app to show spots near you, confirm a check-in when you arrive at a spot, and alert you near a spot on today's itinerary.</string>
+	<!-- Apple requires this key whenever the binary references the "always"
+	     location API, which the geolocator plugin does (ITMS-90683 on build 44).
+	     GoYo never asks for it: geolocator_apple requests When-In-Use whenever
+	     the key above is present (PermissionHandler.m), and there is no
+	     location background mode, so iOS only ever offers "While Using". -->
+	<key>NSLocationAlwaysAndWhenInUseUsageDescription</key>
+	<string>GoYo uses your location only while you use the app, to show spots near you, confirm check-ins and alert you near a spot on today's itinerary. It does not track you in the background.</string>
 		<key>NSBluetoothAlwaysUsageDescription</key>
 	<string>GoYo uses Bluetooth to find and message nearby travellers when you're offline.</string>
 	<key>NSBluetoothPeripheralUsageDescription</key>
