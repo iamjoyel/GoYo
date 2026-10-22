@@ -50,3 +50,28 @@ No critical findings. Every one was fixed or answered in the same branch.
   night mode back to off. The emulator keeps this debug build in place of the
   throwaway +43 build, data otherwise untouched.
 - Real radios (items 6 and 7) still need the owner's two phones.
+
+## Two-phone checklist (owner, both phones on the new build)
+
+Different nicknames, Nearby on. If a step fails, note the phone, the time and a
+screenshot (release builds have no Diagnostics).
+
+**One person, one conversation (report 6)**
+1. Each phone shows the other exactly once under Nearby now.
+2. A messages B; B's Conversations shows A once.
+3. B replies from the conversation, then from the Nearby now row; both land in
+   one thread on both phones.
+4. Force-quit and relaunch both; nothing duplicated.
+5. B changes nickname and toggles Nearby; A sees the new name on the same thread.
+6. History from before the update is still there.
+
+**Bluetooth off and on (report 7)**
+1. A broadcasts; B receives it once.
+2. B turns system Bluetooth off: "Bluetooth is off…" within ~2 s; B leaves A's
+   Nearby now within ~60 s.
+3. A messages B meanwhile: "Waiting to send".
+4. B turns Bluetooth on: each reappears within ~20 s and the queued message
+   arrives once.
+5. New broadcasts each way arrive once; the earlier feed is still there.
+6. Repeat with the other phone toggling; then the in-app switch with a chat
+   open; then airplane mode on/off; then walk ~30 m apart and back.
