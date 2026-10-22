@@ -99,7 +99,7 @@ class _NearbyBroadcastPageState extends State<NearbyBroadcastPage> {
                   itemCount: msgs.length,
                   itemBuilder: (_, i) {
                     final m = msgs[i];
-                    return Align(
+                    final bubble = Align(
                       alignment:
                           m.mine ? Alignment.centerRight : Alignment.centerLeft,
                       child: GestureDetector(
@@ -145,6 +145,22 @@ class _NearbyBroadcastPageState extends State<NearbyBroadcastPage> {
                         ),
                       ),
                     );
+                    // Ours, and no phone was in range to take it: say so
+                    // rather than let it look delivered.
+                    if (m.mine && m.reached == 0) {
+                      return Column(
+                        crossAxisAlignment: CrossAxisAlignment.end,
+                        children: [
+                          bubble,
+                          Padding(
+                            padding: const EdgeInsets.only(bottom: 8),
+                            child: Text('No one in range',
+                                style: GoYoType.caption.copyWith(color: GoYo.textMuted)),
+                          ),
+                        ],
+                      );
+                    }
+                    return bubble;
                   },
                 );
               },

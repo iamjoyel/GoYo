@@ -6,10 +6,12 @@ import 'widgets/action_popover.dart';
 import 'widgets/mesh_moderation_sheet.dart';
 import 'widgets/soft.dart';
 
-/// A 1:1 offline nearby chat (end-to-end encrypted) — works for both a direct
-/// Bluetooth link and a routed, multi-hop conversation.
+/// A 1:1 offline nearby chat (end-to-end encrypted) with one person, whichever
+/// way each message travels: a direct Bluetooth link either way round, or
+/// routed through other phones. It is keyed by the person, so a reply never
+/// lands on a different screen from the one that is open.
 class NearbyChatPage extends StatefulWidget {
-  final ChatTarget chat;
+  final MeshConversation chat;
   const NearbyChatPage({super.key, required this.chat});
 
   @override
@@ -24,12 +26,12 @@ class _NearbyChatPageState extends State<NearbyChatPage> {
   /// control that summoned it.
   final GlobalKey _moreKey = GlobalKey();
 
-  ChatTarget get chat => widget.chat;
+  MeshConversation get chat => widget.chat;
 
   void _send() {
     final t = _input.text.trim();
     if (t.isEmpty) return;
-    chat.send(t);
+    MeshService.instance.sendTo(chat.nodeId, t);
     _input.clear();
     WidgetsBinding.instance.addPostFrameCallback((_) {
       if (_scroll.hasClients) {
@@ -46,18 +48,12 @@ class _NearbyChatPageState extends State<NearbyChatPage> {
     super.dispose();
   }
 
-  /// The node id of the person on the other end. A routed chat is keyed by it;
-  /// a direct BLE chat learns it from the encrypted handshake.
-  String get _peerNodeId => chat is RoutedChat
-      ? (chat as RoutedChat).nodeId
-      : ((chat as MeshChat).peerNodeId ?? '');
-
   /// Report or block them. Blocking pops the chat — it no longer exists.
   Future<void> _openModeration({String? messageText}) async {
     await showMeshModerationSheet(
       context,
-      nodeId: _peerNodeId,
-      name: chat.name,
+      nodeId: chat.nodeId,
+      name: chat.name.value,
       surface: 'chat',
       messageText: messageText ?? _lastReceivedText(),
       onBlocked: () {
@@ -70,7 +66,7 @@ class _NearbyChatPageState extends State<NearbyChatPage> {
   Future<void> _blockAndClose() async {
     final navigator = Navigator.of(context);
     final blocked = await confirmBlockMeshPerson(context,
-        nodeId: _peerNodeId, name: chat.name);
+        nodeId: chat.nodeId, name: chat.name.value);
     if (blocked && mounted) navigator.pop();
   }
 
@@ -99,17 +95,25 @@ class _NearbyChatPageState extends State<NearbyChatPage> {
         title: Column(
           crossAxisAlignment: CrossAxisAlignment.start,
           children: [
-            Text(chat.name, style: GoYoType.heading),
-            Row(
-              children: [
-                Icon(Icons.lock_rounded, size: GoYoIconSize.small, color: GoYo.accent),
-                const SizedBox(width: 3),
-                Text(
-                    chat.routed
-                        ? 'Offline · encrypted · via mesh relay'
-                        : 'Offline · end-to-end encrypted',
-                    style: TextStyle(fontSize: 11, color: GoYo.textMuted)),
-              ],
+            ValueListenableBuilder<String>(
+              valueListenable: chat.name,
+              builder: (_, name, _) => Text(name, style: GoYoType.heading),
+            ),
+            ValueListenableBuilder<MeshReach>(
+              valueListenable: chat.reach,
+              builder: (_, reach, _) => Row(
+                children: [
+                  Icon(Icons.lock_rounded, size: GoYoIconSize.small, color: GoYo.accent),
+                  const SizedBox(width: 3),
+                  Text(
+                      switch (reach) {
+                        MeshReach.direct => 'Offline · end-to-end encrypted',
+                        MeshReach.relayed => 'Offline · encrypted · via mesh relay',
+                        MeshReach.away => 'Not in range · messages send when they are',
+                      },
+                      style: TextStyle(fontSize: 11, color: GoYo.textMuted)),
+                ],
+              ),
             ),
           ],
         ),
@@ -151,7 +155,7 @@ class _NearbyChatPageState extends State<NearbyChatPage> {
                   return Center(
                     child: SoftEmptyState(
                       icon: Icons.bluetooth_connected_rounded,
-                      title: 'Say hi to ${chat.name}',
+                      title: 'Say hi to ${chat.name.value}',
                       message: 'Over Bluetooth — no signal needed.',
                     ),
                   );
@@ -162,7 +166,7 @@ class _NearbyChatPageState extends State<NearbyChatPage> {
                   itemCount: msgs.length,
                   itemBuilder: (_, i) {
                     final m = msgs[i];
-                    return Align(
+                    final bubble = Align(
                       alignment:
                           m.mine ? Alignment.centerRight : Alignment.centerLeft,
                       // Long-press a message they sent to report that exact
@@ -194,6 +198,22 @@ class _NearbyChatPageState extends State<NearbyChatPage> {
                         ),
                       ),
                     );
+                    // Status, not an error: it goes as soon as they are in
+                    // reach, directly or through another phone.
+                    if (m.pending) {
+                      return Column(
+                        crossAxisAlignment: CrossAxisAlignment.end,
+                        children: [
+                          bubble,
+                          Padding(
+                            padding: const EdgeInsets.only(bottom: 8),
+                            child: Text('Waiting to send',
+                                style: GoYoType.caption.copyWith(color: GoYo.textMuted)),
+                          ),
+                        ],
+                      );
+                    }
+                    return bubble;
                   },
                 );
               },
