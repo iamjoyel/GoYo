@@ -51,6 +51,10 @@ dependencies:
   device_info_plus: ^13.2.0  # real device name for login/device history
   shared_preferences: ^2.5.5
   image_picker: ^1.2.2
+  # Crop step for profile and Connect photos (services/photo_crop.dart): uCrop
+  # on Android, TOCropViewController on iOS. Re-encoding through it is also
+  # what makes the upload an upright JPEG. Held at 12.x: 13.0.0 is too new.
+  image_cropper: ^12.2.1
   url_launcher: ^6.3.2
   geolocator: ^14.0.3
   web_socket_channel: ^3.0.3

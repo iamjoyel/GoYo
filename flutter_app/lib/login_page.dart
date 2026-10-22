@@ -2,8 +2,11 @@ import 'dart:convert';
 import 'package:flutter/foundation.dart'
     show defaultTargetPlatform, kIsWeb, TargetPlatform;
 import 'package:flutter/material.dart';
+import 'package:flutter/services.dart';
 import 'services/secure_http.dart' as http;  // pinned client (SSL pinning + sanitizers)
 import 'package:shared_preferences/shared_preferences.dart';
+import 'package:sign_in_with_apple/sign_in_with_apple.dart'
+    show AppleLogoPainter;
 import 'api_config.dart';
 import 'app_theme.dart';
 import 'widgets/biometric_auth_sheet.dart';
@@ -30,7 +33,10 @@ bool get _showAppleSignIn =>
         defaultTargetPlatform == TargetPlatform.macOS);
 
 class LoginPage extends StatefulWidget {
-  const LoginPage({super.key});
+  /// [signInWithApple] is the Apple round trip; tests pass a fake.
+  const LoginPage({super.key, this.signInWithApple});
+
+  final Future<AuthOutcome> Function()? signInWithApple;
 
   @override
   State<LoginPage> createState() => _LoginPageState();
@@ -49,6 +55,11 @@ class _LoginPageState extends State<LoginPage> {
   /// so, since the traveller never signed out and may wonder why they are
   /// here.
   bool _sessionEnded = false;
+
+  /// The traveller left sign-up to share their real email instead of Apple's
+  /// relay address. Apple only asks once per app, so the panel says where on
+  /// the iPhone to make it ask again.
+  bool _showAppleReset = false;
 
   @override
   void initState() {
@@ -147,7 +158,12 @@ class _LoginPageState extends State<LoginPage> {
     final result = await Navigator.push<AuthResult>(
       context,
       MaterialPageRoute(
-        builder: (_) => SignupFlowPage(ticket: outcome.signupRequired!),
+        builder: (_) => SignupFlowPage(
+          ticket: outcome.signupRequired!,
+          onUseRealEmail: () {
+            if (mounted) setState(() => _showAppleReset = true);
+          },
+        ),
       ),
     );
     if (result != null) {
@@ -189,7 +205,9 @@ class _LoginPageState extends State<LoginPage> {
   Future<void> _loginWithApple() async {
     setState(() => _isLoading = true);
     try {
-      await _handleOutcome(await AuthService.instance.signInWithApple());
+      final signIn =
+          widget.signInWithApple ?? AuthService.instance.signInWithApple;
+      await _handleOutcome(await signIn());
     } on AuthException catch (e) {
       // Silent only for a real cancellation. Matching on the message text used
       // to hide genuine configuration failures, which Credential Manager
@@ -294,13 +312,23 @@ class _LoginPageState extends State<LoginPage> {
 
   @override
   Widget build(BuildContext context) {
-    // Wider than the sign-in panel, it floats as a card: capped, its square
-    // bottom edge would stop short above the narrower nav bar like a slab
-    // cut off. Measured inside the side insets, where the panel is laid out.
-    final panelFloats = MediaQuery.sizeOf(context).width -
-            MediaQuery.paddingOf(context).horizontal >
-        GoYoLayout.formMaxWidth;
-    return Scaffold(
+    // Light status-bar icons in BOTH themes. The app-wide style follows the
+    // theme, which is right everywhere else and wrong here: this page is the
+    // brand dark in both, so in light mode the clock and battery were dark
+    // icons on navy. The navigation-bar icons stay the theme's, because the
+    // panel under them does follow the theme; its colour is the panel's, so
+    // a phone that still paints that bar shows no strip below the sheet.
+    final systemBars = (Theme.of(context).appBarTheme.systemOverlayStyle ??
+            const SystemUiOverlayStyle())
+        .copyWith(
+      statusBarColor: Colors.transparent,
+      statusBarIconBrightness: Brightness.light,
+      statusBarBrightness: Brightness.dark,
+      systemNavigationBarColor: GoYo.floatSurface,
+    );
+    return AnnotatedRegion<SystemUiOverlayStyle>(
+      value: systemBars,
+      child: Scaffold(
       backgroundColor: GoYo.abyss,
       body: Stack(
         children: [
@@ -338,7 +366,10 @@ class _LoginPageState extends State<LoginPage> {
               // soft surfaces are made of the page, and this page is abyss.
               // It still presses like every other control.
               child: SoftPressable(
-                semanticLabel: 'Toggle dark theme',
+                // What it will do, as on the Profile page.
+                semanticLabel: GoYo.dark
+                    ? 'Switch to light mode'
+                    : 'Switch to dark mode',
                 onTap: () => ThemeController.instance.toggle(),
                 builder: (context, s) => AnimatedContainer(
                     duration: GoYoMotion.press,
@@ -367,7 +398,10 @@ class _LoginPageState extends State<LoginPage> {
               ),
             ),
           ),
+          // Open at the bottom: the panel runs to the screen's edge and pads
+          // itself clear of the nav bar instead.
           SafeArea(
+            bottom: false,
             child: Column(
               children: [
                 // ── Brand hero ──
@@ -435,27 +469,45 @@ class _LoginPageState extends State<LoginPage> {
                 ),
 
                 // ── Sign-in panel ──
-                // A floating sheet over the brand ground. Its top radius was
+                // A sheet over the brand ground. Its top radius was
                 // GoYoRadius.pill, which rounded the whole top edge into an arc.
-                // On a tablet it is a centred card as wide as the app's
-                // sheets, not a 1019 dp button; a phone is narrower than the
-                // cap and keeps its sheet.
+                // On a tablet it is as wide as the app's sheets, not a
+                // 1019 dp button.
+                //
+                // It runs to the bottom edge, under the nav bar, and pads
+                // itself clear of it: the shell extends its body under the
+                // bar, so the bottom padding already includes the bar. Ending
+                // above the bar left it floating on a strip of the brand dark,
+                // where its ink measured 1.1:1 in light mode. It also retires
+                // the tablet's floating card, which existed only because the
+                // panel stopped short of the bar.
+                //
+                // Never taller than most of the screen, scrolling inside
+                // itself past that: the Hide My Email steps on a small phone
+                // with larger text overran the screen by hundreds of pixels.
                 Container(
-                  constraints:
-                      const BoxConstraints(maxWidth: GoYoLayout.formMaxWidth),
-                  margin: panelFloats
-                      ? const EdgeInsets.only(bottom: GoYoSpace.lg)
-                      : null,
-                  padding: const EdgeInsets.fromLTRB(24, 26, 24, 28),
+                  key: const Key('login_panel'),
+                  constraints: BoxConstraints(
+                      maxWidth: GoYoLayout.formMaxWidth,
+                      maxHeight: MediaQuery.sizeOf(context).height * 0.8),
+                  padding: EdgeInsets.fromLTRB(
+                      24, 26, 24, 28 + MediaQuery.paddingOf(context).bottom),
                   decoration: BoxDecoration(
                     color: GoYo.floatSurface,
-                    borderRadius: panelFloats
-                        ? BorderRadius.circular(GoYoRadius.sheet)
-                        : const BorderRadius.vertical(
-                            top: Radius.circular(GoYoRadius.sheet)),
+                    borderRadius: const BorderRadius.vertical(
+                        top: Radius.circular(GoYoRadius.sheet)),
+                    // The dark panel meets abyss at 1.06:1, so it had no top
+                    // edge at all. A lit hairline, the way the nav bar's glass
+                    // has a rim.
+                    border: GoYo.dark
+                        ? Border(
+                            top: BorderSide(
+                                color: Colors.white.withValues(alpha: 0.12)))
+                        : null,
                   ),
                   child: SoftGround(
                   floating: true,
+                  child: SingleChildScrollView(
                   child: Column(
                     crossAxisAlignment: CrossAxisAlignment.stretch,
                     children: [
@@ -468,7 +520,24 @@ class _LoginPageState extends State<LoginPage> {
                           ),
                         )
                       else ...[
-                        if (_sessionEnded) ...[
+                        // In place of the session note rather than beside it:
+                        // both at once would crowd the hero off a small phone,
+                        // and anyone reading this one has just been through
+                        // Apple's sign-in.
+                        if (_showAppleReset) ...[
+                          const SoftNotice.info(
+                            icon: Icons.settings_rounded,
+                            title: 'To share your real email',
+                            message: 'On your iPhone, open Settings → your '
+                                'name → Sign in with Apple → GoYo → Delete.\n'
+                                'On older iOS: Settings → your name → '
+                                'Sign-In & Security → Sign in with Apple → '
+                                'GoYo → Stop Using Apple ID.\n'
+                                'Then tap Continue with Apple and choose '
+                                'Share My Email.',
+                          ),
+                          const SizedBox(height: GoYoSpace.lg),
+                        ] else if (_sessionEnded) ...[
                           const SoftNotice.info(
                             icon: Icons.lock_outline_rounded,
                             message: 'Your session ended. Sign in again to '
@@ -490,27 +559,55 @@ class _LoginPageState extends State<LoginPage> {
                         const SizedBox(height: 20),
                         // Apple leads on iOS/macOS; Android sees Google only.
                         if (_showAppleSignIn) ...[
+                          // Apple's own logo and the system font, as its button
+                          // guidelines ask; a Material glyph standing in for
+                          // the mark is an App Review finding. The painter is
+                          // the one the plugin's own button draws, in the
+                          // proportions it draws it.
                           _authButton(
                             onTap: _loginWithApple,
                             background: GoYo.dark ? Colors.white : Colors.black,
-                            leading: Icon(Icons.apple,
-                                color: GoYo.dark ? Colors.black : Colors.white,
-                                size: GoYoIconSize.large),
+                            // Lifted 2 px, as the plugin lifts it, so the
+                            // mark sits on the text rather than below it.
+                            leading: Padding(
+                              padding: const EdgeInsets.only(bottom: 4),
+                              child: SizedBox(
+                                width: GoYoIconSize.regular * 25 / 31,
+                                height: GoYoIconSize.regular,
+                                child: CustomPaint(
+                                  painter: AppleLogoPainter(
+                                      color: GoYo.dark
+                                          ? Colors.black
+                                          : Colors.white),
+                                ),
+                              ),
+                            ),
                             label: 'Continue with Apple',
                             labelColor:
                                 GoYo.dark ? Colors.black : Colors.white,
+                            labelFamily: 'CupertinoSystemText',
                           ),
                           const SizedBox(height: 12),
                         ],
                         _authButton(
                           onTap: _loginWithGoogle,
-                          // Google's own button is a white face with an edge,
-                          // in both themes.
-                          background: Colors.white,
-                          border: GoYo.lineStrong,
+                          // Google's own button, in the variant for the
+                          // theme: a white face with an edge in light, and in
+                          // dark its dark face (#131314, a 1 px #8E918F edge,
+                          // #E3E3E3 text). The white one was the brightest
+                          // thing on a dark screen.
+                          background: GoYo.dark
+                              ? const Color(0xFF131314)
+                              : Colors.white,
+                          border: GoYo.dark
+                              ? const Color(0xFF8E918F)
+                              : GoYo.lineStrong,
+                          borderWidth: GoYo.dark ? 1 : 1.5,
                           leading: _buildGoogleIcon(size: 20),
                           label: 'Continue with Google',
-                          labelColor: GoYo.abyss,
+                          labelColor: GoYo.dark
+                              ? const Color(0xFFE3E3E3)
+                              : GoYo.abyss,
                         ),
                         if (_hasPasskey) ...[
                           const SizedBox(height: GoYoSpace.md),
@@ -565,11 +662,13 @@ class _LoginPageState extends State<LoginPage> {
                     ],
                   ),
                   ),
+                  ),
                 ),
               ],
             ),
           ),
         ],
+      ),
       ),
     );
   }
@@ -603,9 +702,11 @@ class _LoginPageState extends State<LoginPage> {
     required VoidCallback onTap,
     required Color background,
     Color? border,
+    double borderWidth = 1.5,
     required Widget leading,
     required String label,
     required Color labelColor,
+    String? labelFamily,
   }) {
     // Raised faces made of the panel, pressing like every other soft control.
     // The faces keep their provider colours: those are the providers' marks.
@@ -617,16 +718,21 @@ class _LoginPageState extends State<LoginPage> {
         radius: GoYoRadius.control,
         pressed: s.pressed,
         ring: s.focused ? GoYo.accent : border,
-        ringWidth: s.focused ? 2 : 1.5,
+        ringWidth: s.focused ? 2 : borderWidth,
         padding: const EdgeInsets.symmetric(vertical: 14),
         child: Row(
           mainAxisAlignment: MainAxisAlignment.center,
           children: [
             leading,
             const SizedBox(width: 10),
-            Text(
-              label,
-              style: GoYoType.strong.copyWith(color: labelColor),
+            // Wraps rather than overflowing at the largest text sizes.
+            Flexible(
+              child: Text(
+                label,
+                textAlign: TextAlign.center,
+                style: GoYoType.strong
+                    .copyWith(color: labelColor, fontFamily: labelFamily),
+              ),
             ),
           ],
         ),

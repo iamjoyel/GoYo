@@ -6,7 +6,15 @@ import 'package:flutter/services.dart';
 import 'app_theme.dart';
 import 'legal_pages.dart';
 import 'services/auth_service.dart';
+import 'widgets/action_popover.dart';
 import 'widgets/soft.dart';
+
+/// Whether [email] is an address Apple's Hide My Email made up for GoYo.
+///
+/// The domain exactly, after the `@`: a suffix match alone would also take
+/// `x@privaterelay.appleid.com.evil.com`.
+bool isApplePrivateRelay(String email) =>
+    email.trim().toLowerCase().endsWith('@privaterelay.appleid.com');
 
 /// Sign-up onboarding, shown right after Google / Apple verified an email that
 /// has no GoYo account yet.
@@ -21,7 +29,21 @@ import 'widgets/soft.dart';
 class SignupFlowPage extends StatefulWidget {
   final SignupTicket ticket;
 
-  const SignupFlowPage({super.key, required this.ticket});
+  /// Called just before the page pops, when the traveller leaves sign-up to
+  /// share their real email instead of Apple's relay address. Apple only asks
+  /// once per app, so the sign-in page shows how to make it ask again.
+  final VoidCallback? onUseRealEmail;
+
+  /// Mails the confirmation code; tests pass a fake. False means the address
+  /// already has an account.
+  final Future<bool> Function(SignupTicket ticket)? sendCode;
+
+  const SignupFlowPage({
+    super.key,
+    required this.ticket,
+    this.onUseRealEmail,
+    this.sendCode,
+  });
 
   @override
   State<SignupFlowPage> createState() => _SignupFlowPageState();
@@ -142,7 +164,8 @@ class _SignupFlowPageState extends State<SignupFlowPage> {
       _codeRejected = false;
     });
     try {
-      final ok = await AuthService.instance.sendSignupCode(widget.ticket);
+      final send = widget.sendCode ?? AuthService.instance.sendSignupCode;
+      final ok = await send(widget.ticket);
       if (!mounted) return;
       if (!ok) {
         // Someone finished signing up with this address on another device.
@@ -407,6 +430,25 @@ class _SignupFlowPageState extends State<SignupFlowPage> {
             ],
           ),
         ),
+        // Hide My Email. A first-class choice, so this explains rather than
+        // warns -- but Apple never asks again, and this is the last moment
+        // nothing has been created, so it is also where to change one's mind.
+        if (isApplePrivateRelay(widget.ticket.email)) ...[
+          const SizedBox(height: GoYoSpace.md),
+          SoftNotice.info(
+            icon: Icons.alternate_email_rounded,
+            message: "This is Apple's private relay address. Mail from GoYo "
+                'still reaches your inbox, and GoYo never sees your real '
+                'address.',
+            action: Builder(
+              builder: (anchor) => SoftButton.tertiary(
+                label: 'Use my real email instead',
+                compact: true,
+                onPressed: () => _offerRealEmail(anchor),
+              ),
+            ),
+          ),
+        ],
         const SizedBox(height: GoYoSpace.lg),
         // Optional referral code, tucked away until asked for.
         if (!_showReferral)
@@ -434,6 +476,54 @@ class _SignupFlowPageState extends State<SignupFlowPage> {
           ),
       ],
     );
+  }
+
+  /// Leaving sign-up to start again with the real address. Nothing exists
+  /// yet, so there is nothing to undo; the cost is the steps already done,
+  /// which is why it asks first. The choice is read after the card has
+  /// closed, so the page pops with nothing on top of it.
+  ///
+  /// The card grows from the button, found through [anchor] (its own
+  /// context) rather than a GlobalKey: the step switcher holds two copies of
+  /// this step for a moment when Back follows Continue inside its cross-fade,
+  /// and one GlobalKey in both is a crash.
+  Future<void> _offerRealEmail(BuildContext anchor) async {
+    final box = anchor.findRenderObject() as RenderBox?;
+    var cancel = false;
+    await ActionPopover.show(
+      context: context,
+      anchorPoint: box != null && box.hasSize
+          ? box.localToGlobal(box.size.center(Offset.zero))
+          : null,
+      header: Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        mainAxisSize: MainAxisSize.min,
+        children: [
+          Text('Use your real email?', style: GoYoType.heading),
+          const SizedBox(height: GoYoSpace.xs),
+          Text(
+            "Apple only asks once. We'll cancel this sign-up — nothing is "
+            "saved — and show you how to reset it on your iPhone.",
+            style: GoYoType.caption,
+          ),
+        ],
+      ),
+      actions: [
+        PopoverAction(
+          icon: Icons.close_rounded,
+          label: 'Cancel sign-up',
+          onSelected: () => cancel = true,
+        ),
+        PopoverAction(
+          icon: Icons.lock_outline_rounded,
+          label: 'Keep private address',
+          onSelected: () {},
+        ),
+      ],
+    );
+    if (!cancel || !mounted) return;
+    widget.onUseRealEmail?.call();
+    Navigator.pop(context);
   }
 
   // ── Step 2: date of birth ───────────────────────────────────────────────
@@ -863,6 +953,12 @@ class _SignupFlowPageState extends State<SignupFlowPage> {
             onPressed: (_canContinue && !_busy) ? _next : null,
             style: FilledButton.styleFrom(
               padding: const EdgeInsets.symmetric(vertical: 16),
+              // Busy is disabled to the framework (no second tap), but it is
+              // the button working, not one that can't be pressed. The
+              // theme's disabled fill is the line colour, on which the
+              // spinner, in the CTA's own ink, could not be seen.
+              disabledBackgroundColor: _busy ? GoYo.ctaFill : null,
+              disabledForegroundColor: _busy ? GoYo.onCta : null,
             ),
             child: _busy
                 ? SizedBox(
