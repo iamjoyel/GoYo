@@ -9019,6 +9019,202 @@ class IntroMessage(Base):
     dismissed = Column(Boolean, default=False)
     __table_args__ = (UniqueConstraint('sender_email', 'target_email', name='_intro_pair_uc'),)
 
+# ── Secure Nearby & safety: models ───────────────────────────────────────────
+# Keys are stored and exchanged as lowercase hex (64 characters); binary blobs
+# -- certificates, envelopes, signatures -- travel as standard base64. Times are
+# ISO strings, as AuditLog writes them. The routes are in the "Secure Nearby &
+# safety" section near the end of this file.
+
+class NearbyDeviceKey(Base):
+    """One phone's Nearby keys, registered against its account.
+
+    The account link never leaves the server: peers see only the certificate
+    (nearby_ca.py), which names keys and times. The link exists so a report or
+    a block on a key can reach the person behind it. A revoked key is kept a
+    year (retention.py), because reports filed against it arrive late.
+    """
+    __tablename__ = "nearby_device_keys"
+    id = Column(Integer, primary_key=True, index=True)
+    user_id = Column(Integer, index=True)
+    user_email = Column(String, index=True)
+    ed_pub = Column(String, unique=True, index=True)
+    x_pub = Column(String, unique=True, index=True)
+    platform = Column(String)
+    created_at = Column(String)
+    last_cert_at = Column(String, nullable=True)
+    revoked_at = Column(String, nullable=True, index=True)
+
+class NearbyKeyChallenge(Base):
+    """A single-use nonce a phone must sign to register keys (10 minutes)."""
+    __tablename__ = "nearby_key_challenges"
+    id = Column(Integer, primary_key=True, index=True)
+    user_email = Column(String, index=True)
+    nonce = Column(String, unique=True, index=True)
+    created_at = Column(String)
+    used = Column(Boolean, default=False)
+
+class NearbyPreference(Base):
+    """Whether this person's Connect matches may recognise them nearby.
+
+    On by default (owner decision, 2026-10-23): Nearby itself starts
+    Invisible, so turning a mode on is the consent, and this is the way out.
+    """
+    __tablename__ = "nearby_preferences"
+    id = Column(Integer, primary_key=True, index=True)
+    user_email = Column(String, unique=True, index=True)
+    share_with_matches = Column(Boolean, default=True)
+    excluded_match_ids = Column(Text, default="[]")
+    updated_at = Column(String)
+
+class NearbyBlock(Base):
+    """A block made offline on a Nearby key, synced when the phone was online.
+
+    `blocked_email` is the account the key resolved to, if any. It is never
+    returned to the blocker -- they blocked a person they met, not an account
+    name -- but it is how the block also reaches Connect and the person's
+    other phones.
+    """
+    __tablename__ = "nearby_blocks"
+    id = Column(Integer, primary_key=True, index=True)
+    blocker_email = Column(String, index=True)
+    blocked_key = Column(String, index=True)
+    blocked_email = Column(String, nullable=True, index=True)
+    created_at = Column(String)
+    __table_args__ = (UniqueConstraint('blocker_email', 'blocked_key',
+                                       name='_nearby_block_uc'),)
+
+class ConnectMute(Base):
+    """Silence one conversation's notifications without blocking anyone."""
+    __tablename__ = "connect_mutes"
+    id = Column(Integer, primary_key=True, index=True)
+    user_email = Column(String, index=True)
+    match_id = Column(Integer, index=True)
+    until = Column(String, nullable=True)      # None = until unmuted
+    created_at = Column(String)
+    __table_args__ = (UniqueConstraint('user_email', 'match_id',
+                                       name='_connect_mute_uc'),)
+
+class NearbyLinkConsent(Base):
+    """An "Add on Connect" both people signed offline, as uploaded."""
+    __tablename__ = "nearby_link_consents"
+    id = Column(Integer, primary_key=True, index=True)
+    consent_id = Column(String, unique=True, index=True)
+    key_lo = Column(String)
+    key_hi = Column(String)
+    statement = Column(Text)
+    sig_lo = Column(String)
+    sig_hi = Column(String)
+    uploaded_by = Column(String, index=True)
+    status = Column(String)              # linked | pending | not_linked
+    match_id = Column(Integer, nullable=True)
+    expires_at = Column(String)
+    created_at = Column(String)
+
+class SafetyReport(Base):
+    """An allegation: someone says another person did something.
+
+    Kept apart from what a machine noticed (RiskSignal) and from what a
+    moderator decided (ModerationAction). A report is a claim until a human
+    acts on it, however many there are -- repeated reports raise its priority,
+    never its verdict. `source` says where it came from: `nearby` (this
+    system, with signed evidence), `nearby_legacy` (/api/app/mesh-reports from
+    builds before it, unverifiable) or `connect`.
+    """
+    __tablename__ = "safety_reports"
+    id = Column(Integer, primary_key=True, index=True)
+    client_report_id = Column(String)
+    source = Column(String, index=True)
+    reporter_email = Column(String, index=True)
+    reported_email = Column(String, nullable=True, index=True)
+    reported_key = Column(String, nullable=True, index=True)
+    reason = Column(String)
+    note = Column(Text, nullable=True)
+    context = Column(String, nullable=True)
+    captured_at = Column(String)
+    created_at = Column(String)
+    status = Column(String, default="Open", index=True)
+    assigned_to = Column(String, nullable=True)
+    resolution = Column(Text, nullable=True)
+    resolved_at = Column(String, nullable=True)
+    evidence_count = Column(Integer, default=0)
+    evidence_verified = Column(Boolean, default=False)
+    __table_args__ = (UniqueConstraint('reporter_email', 'client_report_id',
+                                       name='_safety_report_client_uc'),)
+
+class SafetyEvidence(Base):
+    """One reported message, wrapped at rest (key_service.wrap_evidence).
+
+    `sig_valid`: the reported key signed exactly this. `recipient_bound`: it
+    was addressed to one of the reporter's own keys, so it was said TO them,
+    not forwarded from someone else's conversation. `purge_after` is set when
+    the case closes; the retention sweep deletes the row once it passes.
+    """
+    __tablename__ = "safety_evidence"
+    id = Column(Integer, primary_key=True, index=True)
+    report_id = Column(Integer, index=True)
+    kind = Column(String)          # message | request | legacy_text | quote
+    wrapped = Column(Text)
+    sig_valid = Column(Boolean, default=False)
+    recipient_bound = Column(Boolean, default=False)
+    sha256 = Column(String)
+    sent_at = Column(String, nullable=True)
+    created_at = Column(String)
+    purge_after = Column(String, nullable=True, index=True)
+
+class RiskSignal(Base):
+    """Something a rule noticed, never a verdict: a count with a kind.
+
+    Phones only send these attached to a block or a report the person made,
+    so the server never learns who simply met whom.
+    """
+    __tablename__ = "risk_signals"
+    id = Column(Integer, primary_key=True, index=True)
+    subject_email = Column(String, nullable=True, index=True)
+    subject_key = Column(String, nullable=True, index=True)
+    kind = Column(String)
+    count = Column(Integer, default=1)
+    weight = Column(Float, default=1.0)
+    source = Column(String)        # block | report | server
+    report_id = Column(Integer, nullable=True)
+    created_at = Column(String)
+
+class ModerationAction(Base):
+    """A moderator's decision: a confirmed violation and what follows from it.
+
+    `kind` is proportionate, smallest first: warning, nearby_restricted (no
+    new Nearby certificates, no linking), connect_restricted (no sending on
+    Connect), suspended (no sign-in). `reason` is shown to the person;
+    `internal_note` never is. An action ends when it expires or is revoked,
+    and each may be appealed once (ModerationAppeal).
+    """
+    __tablename__ = "moderation_actions"
+    id = Column(Integer, primary_key=True, index=True)
+    subject_email = Column(String, index=True)
+    kind = Column(String, index=True)
+    category = Column(String)
+    reason = Column(Text)
+    internal_note = Column(Text, nullable=True)
+    report_ids = Column(Text, default="[]")
+    actor = Column(String)
+    created_at = Column(String)
+    expires_at = Column(String, nullable=True)
+    revoked_at = Column(String, nullable=True)
+    revoked_by = Column(String, nullable=True)
+    revoke_reason = Column(Text, nullable=True)
+
+class ModerationAppeal(Base):
+    """One appeal against one action -- unique, so a decision is final."""
+    __tablename__ = "moderation_appeals"
+    id = Column(Integer, primary_key=True, index=True)
+    action_id = Column(Integer, unique=True, index=True)
+    user_email = Column(String, index=True)
+    text = Column(Text)
+    status = Column(String, default="Open", index=True)
+    created_at = Column(String)
+    decided_by = Column(String, nullable=True)
+    decided_at = Column(String, nullable=True)
+    decision_note = Column(Text, nullable=True)
+
 _schema_lock = _begin_schema_lock(engine)   # see _SCHEMA_LOCK_KEY
 Base.metadata.create_all(bind=engine)
 
@@ -11258,6 +11454,315 @@ def create_mesh_report(data: MeshReportSchema, request: Request,
            detail=f"{data.reason} (via {data.context})", severity="warning")
     # Deliberately opaque, like the Connect report: outcomes are never revealed.
     return {"status": "received"}
+
+# ── Secure Nearby & safety ───────────────────────────────────────────────────
+# The server's half of Offline Nearby (Bluetooth chat), and the moderation
+# system every report now feeds. Nearby itself runs phone to phone with no
+# server in the loop; what happens here is everything that needs one:
+#
+#   * device keys and their certificates (nearby_ca.py), which are how a
+#     phone shows peers it belongs to an account in good standing, without
+#     saying which account;
+#   * the keys of Connect matches, so two matched people recognise each
+#     other offline and their Bluetooth messages join the Connect thread;
+#   * blocks, mutes and "Add on Connect" consents made offline, synced late;
+#   * reports with signed evidence (safety_evidence.py), the admin queue that
+#     reviews them, moderation actions, and appeals.
+#
+# Three kinds of record, kept apart on purpose: a SafetyReport is an
+# allegation, a RiskSignal is something a rule noticed, a ModerationAction is
+# a decision a person made. Only the last restricts anyone.
+#
+# What cannot be promised, and is never claimed in copy: a restriction cannot
+# reach a phone that stays offline. It applies when that phone next connects,
+# and other phones stop trusting its certificate within CERT_DAYS.
+#
+# Every limit here is a database count, like DAILY_LIKE_LIMIT -- the in-memory
+# windows elsewhere in this file count per uvicorn worker.
+
+import nearby_ca  # noqa: E402
+import safety_evidence  # noqa: E402
+
+_ca = nearby_ca.load_ca()
+
+ACTION_KINDS = ("warning", "nearby_restricted", "connect_restricted",
+                "suspended")
+
+
+def _iso_now() -> str:
+    return datetime.now().isoformat()
+
+
+def _caller(request: Request) -> str:
+    """The account proven by the Bearer token, lower-cased, or 401.
+
+    These routes take the account from the token alone, never from a body or
+    path, so there is no field to forge. Same message as require_self.
+    """
+    email = (bearer_email(request) or "").strip().lower()
+    if not email:
+        _log_session_refusal(request)
+        raise HTTPException(status_code=401,
+                            detail="Please sign in again to continue")
+    return email
+
+
+def _live_action(db: Session, email: str, kind: str) -> Optional["ModerationAction"]:
+    """The action of `kind` in force on `email`, if any: unrevoked, unexpired."""
+    now = _iso_now()
+    return (db.query(ModerationAction)
+              .filter(func.lower(ModerationAction.subject_email)
+                      == (email or "").strip().lower(),
+                      ModerationAction.kind == kind,
+                      ModerationAction.revoked_at.is_(None),
+                      or_(ModerationAction.expires_at.is_(None),
+                          ModerationAction.expires_at > now))
+              .order_by(ModerationAction.id.desc())
+              .first())
+
+
+def _nearby_eligible(db: Session, email: str) -> tuple:
+    """(True, "") when `email` may hold a Nearby certificate, else (False, why).
+
+    `why` is one of: ineligible (no Active account), needs_card (no Connect
+    profile -- Nearby lives inside Connect), restricted (a live
+    nearby_restricted or suspended action).
+    """
+    email = (email or "").strip().lower()
+    u = db.query(User).filter(func.lower(User.email) == email).first()
+    if u is None or u.status != "Active":
+        return False, "ineligible"
+    if not db.query(ConnectProfile.id).filter(
+            func.lower(ConnectProfile.user_email) == email).first():
+        return False, "needs_card"
+    if (_live_action(db, email, "nearby_restricted")
+            or _live_action(db, email, "suspended")):
+        return False, "restricted"
+    return True, ""
+
+
+def _count_since(db: Session, owner_col, owner: str, time_col,
+                 since: datetime) -> int:
+    """Rows owned by `owner` with `time_col` after `since` -- a DB rate limit."""
+    return (db.query(func.count())
+              .filter(owner_col == owner, time_col > since.isoformat())
+              .scalar() or 0)
+
+
+_HEX_KEY = re.compile(r"^[0-9a-f]{64}$")
+
+
+def _key_hex(value: str) -> str:
+    """A key in its one canonical form -- 64 lowercase hex -- or 422.
+
+    One form only, because keys are compared as strings everywhere (uniqueness,
+    blocks, reports); accepting upper case too would let one key be two rows.
+    """
+    if not isinstance(value, str) or not _HEX_KEY.match(value):
+        raise HTTPException(status_code=422, detail="Malformed key")
+    return value
+
+
+def _unb64(value: str, max_bytes: int, exact: Optional[int] = None) -> bytes:
+    try:
+        raw = base64.b64decode(value or "", validate=True)
+    except (ValueError, TypeError):
+        raise HTTPException(status_code=422, detail="Malformed field")
+    if len(raw) > max_bytes or (exact is not None and len(raw) != exact):
+        raise HTTPException(status_code=422, detail="Malformed field")
+    return raw
+
+
+def _refusal(status: int, detail: str, reason: str) -> JSONResponse:
+    """A refusal the app can act on: `reason` is a fixed word it switches on."""
+    return JSONResponse(status_code=status,
+                        content={"detail": detail, "reason": reason})
+
+
+_ELIGIBILITY_COPY = {
+    "ineligible": "Nearby isn't available on this account.",
+    "needs_card": "Make your traveller card first -- Nearby is part of Connect.",
+    "restricted": ("Nearby is restricted on this account. "
+                   "Open Account → Safety for details."),
+}
+
+NEARBY_CHALLENGE_TTL = timedelta(minutes=10)
+NEARBY_CHALLENGES_PER_HOUR = 10
+NEARBY_MAX_ACTIVE_KEYS = 3
+NEARBY_NEW_KEYS_PER_WEEK = 3
+
+
+def _certificate_response(db: Session, key: "NearbyDeviceKey") -> dict:
+    now_s = int(time.time())
+    cert = _ca.issue(bytes.fromhex(key.ed_pub), bytes.fromhex(key.x_pub),
+                     now_s=now_s)
+    key.last_cert_at = _iso_now()
+    db.commit()
+    expires = datetime.fromtimestamp(now_s + nearby_ca.CERT_DAYS * 86400)
+    return {"key_id": key.id, "certificate": base64.b64encode(cert).decode(),
+            "expires_at": expires.isoformat()}
+
+
+@app.post("/api/nearby/device-keys/challenge")
+def nearby_key_challenge(request: Request, db: Session = Depends(get_db)):
+    """A single-use nonce for registering keys, and the key the MAC is under."""
+    email = _caller(request)
+    if _ca is None:
+        raise HTTPException(status_code=503,
+                            detail="Nearby verification isn't set up yet.")
+    if _count_since(db, NearbyKeyChallenge.user_email, email,
+                    NearbyKeyChallenge.created_at,
+                    datetime.now() - timedelta(hours=1)) \
+            >= NEARBY_CHALLENGES_PER_HOUR:
+        raise HTTPException(status_code=429,
+                            detail="Too many attempts. Try again in an hour.")
+    nonce = base64.b64encode(secrets.token_bytes(nearby_ca.NONCE_LEN)).decode()
+    db.add(NearbyKeyChallenge(user_email=email, nonce=nonce,
+                              created_at=_iso_now(), used=False))
+    db.commit()
+    return {"nonce": nonce,
+            "pop_pub": base64.b64encode(_ca.pop_pub).decode()}
+
+
+class DeviceKeySchema(BaseModel):
+    ed_pub: str
+    x_pub: str
+    platform: str = ""
+    nonce: str
+    ed_sig: str
+    x_mac: str
+
+
+@app.post("/api/nearby/device-keys")
+def nearby_register_key(data: DeviceKeySchema, request: Request,
+                        db: Session = Depends(get_db)):
+    """Register this phone's Nearby keys and get its first certificate.
+
+    The nonce is spent before anything is checked, so a failed attempt cannot
+    be retried with the same one. A key already held by another account is a
+    409: proof of possession means that can only be the same phone under a
+    different account, and the app answers it by making new keys -- one key,
+    one account, or a block on the key would land on the wrong person.
+    """
+    email = _caller(request)
+    if _ca is None:
+        raise HTTPException(status_code=503,
+                            detail="Nearby verification isn't set up yet.")
+    ed_hex, x_hex = _key_hex(data.ed_pub), _key_hex(data.x_pub)
+    nonce = _unb64(data.nonce, nearby_ca.NONCE_LEN, exact=nearby_ca.NONCE_LEN)
+    ed_sig = _unb64(data.ed_sig, 64)
+    x_mac = _unb64(data.x_mac, 32)
+
+    challenge = (db.query(NearbyKeyChallenge)
+                   .filter(NearbyKeyChallenge.nonce == data.nonce,
+                           NearbyKeyChallenge.user_email == email,
+                           NearbyKeyChallenge.used == False)  # noqa: E712
+                   .first())
+    if challenge is None or challenge.created_at < \
+            (datetime.now() - NEARBY_CHALLENGE_TTL).isoformat():
+        raise HTTPException(status_code=400,
+                            detail="That step expired. Please try again.")
+    challenge.used = True
+    db.commit()
+    if not _ca.verify_pop(bytes.fromhex(ed_hex), bytes.fromhex(x_hex), nonce,
+                          ed_sig, x_mac):
+        raise HTTPException(status_code=400,
+                            detail="These keys could not be verified.")
+
+    ok, why = _nearby_eligible(db, email)
+    if not ok:
+        return _refusal(403, _ELIGIBILITY_COPY[why], why)
+
+    existing = (db.query(NearbyDeviceKey)
+                  .filter(or_(NearbyDeviceKey.ed_pub == ed_hex,
+                              NearbyDeviceKey.x_pub == x_hex))
+                  .first())
+    if existing is not None:
+        if (existing.user_email != email or existing.ed_pub != ed_hex
+                or existing.x_pub != x_hex or existing.revoked_at):
+            # Revoked keys stay revoked: re-registering one would quietly undo
+            # the retirement that a fourth phone, or the person, asked for.
+            raise HTTPException(status_code=409,
+                                detail="These keys can't be used. "
+                                       "Make new ones and try again.")
+        return _certificate_response(db, existing)
+
+    week_ago = datetime.now() - timedelta(days=7)
+    recent = (db.query(NearbyDeviceKey)
+                .filter(NearbyDeviceKey.user_email == email,
+                        NearbyDeviceKey.created_at > week_ago.isoformat())
+                .order_by(NearbyDeviceKey.created_at).all())
+    if len(recent) >= NEARBY_NEW_KEYS_PER_WEEK:
+        # Bounds how fast a blocked person can come back as a "new" phone:
+        # every key is one more identity a blocker would have to block again.
+        when = datetime.fromisoformat(recent[0].created_at) + timedelta(days=7)
+        raise HTTPException(
+            status_code=429,
+            detail=f"You can add another phone on {when:%d %b %Y}.")
+
+    u = db.query(User).filter(func.lower(User.email) == email).first()
+    key = NearbyDeviceKey(
+        user_id=u.id if u else None, user_email=email, ed_pub=ed_hex,
+        x_pub=x_hex,
+        platform=data.platform if data.platform in ("android", "ios") else "",
+        created_at=_iso_now())
+    db.add(key)
+    db.flush()
+    active = (db.query(NearbyDeviceKey)
+                .filter(NearbyDeviceKey.user_email == email,
+                        NearbyDeviceKey.revoked_at.is_(None))
+                .order_by(NearbyDeviceKey.created_at, NearbyDeviceKey.id).all())
+    for old in active[:max(0, len(active) - NEARBY_MAX_ACTIVE_KEYS)]:
+        old.revoked_at = _iso_now()
+    db.commit()
+    db.refresh(key)
+    _audit(email, "nearby_key_register", target=email, detail=ed_hex[:8])
+    return _certificate_response(db, key)
+
+
+@app.get("/api/nearby/certificate")
+def nearby_renew_certificate(key_id: int, request: Request,
+                             db: Session = Depends(get_db)):
+    """A fresh certificate for one of the caller's active keys.
+
+    The phone renews when fewer than 7 days remain. A restricted account is
+    refused here, and that refusal is the whole offline reach of a
+    restriction: the old certificate lapses on everyone's phone in days.
+    """
+    email = _caller(request)
+    if _ca is None:
+        raise HTTPException(status_code=503,
+                            detail="Nearby verification isn't set up yet.")
+    key = (db.query(NearbyDeviceKey)
+             .filter(NearbyDeviceKey.id == key_id,
+                     NearbyDeviceKey.user_email == email).first())
+    if key is None:
+        raise HTTPException(status_code=404, detail="Not found")
+    if key.revoked_at:
+        return _refusal(403, "This phone's Nearby keys were retired.",
+                        "revoked")
+    ok, why = _nearby_eligible(db, email)
+    if not ok:
+        return _refusal(403, _ELIGIBILITY_COPY[why], why)
+    return _certificate_response(db, key)
+
+
+@app.delete("/api/nearby/device-keys/{key_id}")
+def nearby_revoke_key(key_id: int, request: Request,
+                      db: Session = Depends(get_db)):
+    """Retire one of the caller's keys (sign-out, a lost phone). Idempotent."""
+    email = _caller(request)
+    key = (db.query(NearbyDeviceKey)
+             .filter(NearbyDeviceKey.id == key_id,
+                     NearbyDeviceKey.user_email == email).first())
+    if key is None:
+        raise HTTPException(status_code=404, detail="Not found")
+    if not key.revoked_at:
+        key.revoked_at = _iso_now()
+        db.commit()
+        _audit(email, "nearby_key_revoke", target=email,
+               detail=key.ed_pub[:8])
+    return {"status": "revoked"}
 
 # ── Notifications (offline inbox behind the live WS push) ────────────────────
 @app.get("/api/connect/notifications/{email}")
