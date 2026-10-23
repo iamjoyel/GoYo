@@ -10438,6 +10438,38 @@ class SwipeSchema(BaseModel):
     source: str = "deck"                  # deck | nearby | search
     dwell_ms: Optional[int] = None        # time the profile was on screen
 
+async def _create_match(db: Session, email_x: str, prof_x: "ConnectProfile",
+                        email_y: str, prof_y: "ConnectProfile") -> "ConnectMatch":
+    """The match between two travellers, created with its bell rows, phone
+    pushes and live events if it does not exist yet; an existing one is
+    returned untouched. A mutual like and an offline "Add on Connect" both come
+    through here, so a match announces itself the same way whichever made it.
+    """
+    a, b = sorted([email_x, email_y])
+    match = db.query(ConnectMatch).filter(ConnectMatch.user_a == a, ConnectMatch.user_b == b).first()
+    if not match:
+        match = ConnectMatch(user_a=a, user_b=b, created_at=_now_str())
+        db.add(match)
+        db.commit()
+        db.refresh(match)
+        for who, other in ((email_x, prof_y), (email_y, prof_x)):
+            payload = pyjson.dumps({
+                "match_id": match.id,
+                "other": _discovery_profile(db, other),
+            })
+            db.add(ConnectNotification(user_email=who, type="match",
+                                       payload=payload, created_at=_now_str()))
+        db.commit()
+        _push_to_devices(db, [email_x, email_y], "match",
+                         {"match_id": match.id})
+        for who, other in ((email_x, prof_y), (email_y, prof_x)):
+            await _connect_ws.send(who, {
+                "type": "match",
+                "match_id": match.id,
+                "other": _discovery_profile(db, other),
+            })
+    return match
+
 @app.post("/api/connect/swipe")
 async def connect_swipe(data: SwipeSchema, request: Request,
                         db: Session = Depends(get_db)):
@@ -10504,29 +10536,8 @@ async def connect_swipe(data: SwipeSchema, request: Request,
     if not reciprocal or swiper.shadowbanned or target.shadowbanned:
         return {"matched": False, "budget": budget}
 
-    a, b = sorted([data.swiper_email, target_email])
-    match = db.query(ConnectMatch).filter(ConnectMatch.user_a == a, ConnectMatch.user_b == b).first()
-    if not match:
-        match = ConnectMatch(user_a=a, user_b=b, created_at=_now_str())
-        db.add(match)
-        db.commit()
-        db.refresh(match)
-        for who, other in ((data.swiper_email, target), (target_email, swiper)):
-            payload = pyjson.dumps({
-                "match_id": match.id,
-                "other": _discovery_profile(db, other),
-            })
-            db.add(ConnectNotification(user_email=who, type="match",
-                                       payload=payload, created_at=_now_str()))
-        db.commit()
-        _push_to_devices(db, [data.swiper_email, target_email], "match",
-                         {"match_id": match.id})
-        for who, other in ((data.swiper_email, target), (target_email, swiper)):
-            await _connect_ws.send(who, {
-                "type": "match",
-                "match_id": match.id,
-                "other": _discovery_profile(db, other),
-            })
+    match = await _create_match(db, data.swiper_email, swiper,
+                                target_email, target)
 
     return {"matched": True, "match_id": match.id,
             "other": _discovery_profile(db, target), "budget": budget}
@@ -12301,6 +12312,119 @@ def nearby_my_reports(request: Request, db: Session = Depends(get_db)):
                          "source": r.source, "created_at": r.created_at,
                          "status": _REPORTER_STATUS.get(r.status, "Received")}
                         for r in rows]}
+
+
+# ── "Add on Connect" ────────────────────────────────────────────────────────
+LINK_CONSENT_MAX_S = 72 * 3600
+
+
+class LinkConsentSchema(BaseModel):
+    statement: str
+    sig_lo: str
+    sig_hi: str
+
+
+def _link_answer(db: Session, row: "NearbyLinkConsent", email: str) -> dict:
+    if row.status != "linked" or row.match_id is None:
+        return {"status": row.status}
+    m = db.query(ConnectMatch).get(row.match_id)
+    other = m.user_b if m.user_a == email else m.user_a
+    prof = (db.query(ConnectProfile)
+              .filter(ConnectProfile.user_email == other).first())
+    return {"status": "linked", "match_id": m.id,
+            "public_id": _public_id_for(db, prof)}
+
+
+@app.post("/api/nearby/link-consents")
+async def nearby_link_consent(data: LinkConsentSchema, request: Request,
+                              db: Session = Depends(get_db)):
+    """Turn an "Add on Connect" both people signed offline into a match.
+
+    Either phone may upload it; the uploader must be one of the two signers,
+    through a key they still hold. Accounts are never revealed over Bluetooth,
+    so this is the first moment either side's account is involved -- and what
+    the answer reveals is only the other person's public id.
+
+    `not_linked` is the one answer for a block either way, a restriction or a
+    shadowban, so it tells nobody which. `pending` means it may still work:
+    the other phone has not registered its keys yet, or someone has no
+    traveller card. The phone resends a pending consent until it expires.
+    """
+    email = _caller(request)
+    statement = _unb64(data.statement, 1024)
+    sig_lo = _unb64(data.sig_lo, 64, exact=64)
+    sig_hi = _unb64(data.sig_hi, 64, exact=64)
+    try:
+        lc = safety_evidence.parse_link_consent(statement)
+    except safety_evidence.EvidenceError:
+        raise HTTPException(status_code=422, detail="Malformed consent")
+    if not safety_evidence.verify_link_consent(lc, sig_lo, sig_hi):
+        raise HTTPException(status_code=422,
+                            detail="Both of you need to agree to this.")
+    now_s = int(time.time())
+    if (lc.expires_at < now_s
+            or lc.expires_at - lc.created_at > LINK_CONSENT_MAX_S):
+        raise HTTPException(status_code=400,
+                            detail="This request expired. Ask again nearby.")
+
+    lo_hex, hi_hex = lc.key_lo.hex(), lc.key_hi.hex()
+    mine = {k for (k,) in db.query(NearbyDeviceKey.ed_pub)
+            .filter(NearbyDeviceKey.user_email == email,
+                    NearbyDeviceKey.revoked_at.is_(None),
+                    NearbyDeviceKey.ed_pub.in_([lo_hex, hi_hex]))}
+    if not mine:
+        raise HTTPException(status_code=403,
+                            detail="Only the two people who agreed can do this.")
+
+    cid = lc.consent_id.hex()
+    row = (db.query(NearbyLinkConsent)
+             .filter(NearbyLinkConsent.consent_id == cid).first())
+    stmt_b64 = base64.b64encode(statement).decode()
+    if row is not None and row.statement != stmt_b64:
+        raise HTTPException(status_code=409, detail="Conflicting request")
+    if row is not None and row.status != "pending":
+        return _link_answer(db, row, email)
+    if row is None:
+        row = NearbyLinkConsent(
+            consent_id=cid, key_lo=lo_hex, key_hi=hi_hex, statement=stmt_b64,
+            sig_lo=base64.b64encode(sig_lo).decode(),
+            sig_hi=base64.b64encode(sig_hi).decode(), uploaded_by=email,
+            status="pending",
+            expires_at=datetime.fromtimestamp(lc.expires_at).isoformat(),
+            created_at=_iso_now())
+        db.add(row)
+        db.flush()
+
+    owner_lo, owner_hi = _key_owner(db, lo_hex), _key_owner(db, hi_hex)
+    if owner_lo is None or owner_hi is None:
+        db.commit()
+        return {"status": "pending"}
+    other = owner_hi if owner_lo == email else owner_lo
+    prof_me = (db.query(ConnectProfile)
+                 .filter(ConnectProfile.user_email == email).first())
+    prof_other = (db.query(ConnectProfile)
+                    .filter(ConnectProfile.user_email == other).first())
+    refused = (owner_lo == owner_hi
+               or other in _blocked_emails(db, email)
+               or any(_live_action(db, who, kind)
+                      for who in (email, other)
+                      for kind in ("nearby_restricted", "connect_restricted",
+                                   "suspended"))
+               or (prof_me is not None and prof_me.shadowbanned)
+               or (prof_other is not None and prof_other.shadowbanned))
+    if refused:
+        row.status = "not_linked"
+        db.commit()
+        return {"status": "not_linked"}
+    if prof_me is None or prof_other is None:
+        db.commit()
+        return {"status": "pending", "detail": "Needs a traveller card"}
+
+    match = await _create_match(db, email, prof_me, other, prof_other)
+    row.status, row.match_id = "linked", match.id
+    db.commit()
+    _audit(email, "nearby_link", target=f"match:{match.id}")
+    return _link_answer(db, row, email)
 
 # ── Notifications (offline inbox behind the live WS push) ────────────────────
 @app.get("/api/connect/notifications/{email}")
