@@ -17,8 +17,8 @@ enum NearbyWarning { link, money, code }
 const int nearbyMessageMaxChars = 1000;
 
 final RegExp _controls = RegExp('[\u0000-\u0008\u000B\u000C\u000E-\u001F\u007F]');
-final RegExp _bidi = RegExp('[‪-‮⁦-⁩‎‏]');
-final RegExp _zeroWidthRun = RegExp('[​-‍⁠﻿]{2,}');
+final RegExp _bidi = RegExp('[\u202A-\u202E\u2066-\u2069\u200E\u200F]');
+final RegExp _zeroWidthRun = RegExp('[\u200B-\u200D\u2060\uFEFF]{2,}');
 
 /// [s] without the characters that let text misrepresent itself, capped at
 /// [nearbyMessageMaxChars].

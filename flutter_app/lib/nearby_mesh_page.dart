@@ -3,7 +3,6 @@ import 'package:flutter/material.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 
 import 'app_theme.dart';
-import 'nearby_broadcast_page.dart';
 import 'nearby_chat_page.dart';
 import 'services/mesh_blocks.dart';
 import 'services/mesh_service.dart';
@@ -253,42 +252,6 @@ class _NearbyMeshPageState extends State<NearbyMeshPage> {
             ),
           ),
           const SizedBox(height: 16),
-
-          // Nearby Broadcast — flood a message to everyone in the mesh.
-          SoftPressable(
-            onTap: () => Navigator.push(
-              context,
-              // Not const: a const page is never rebuilt, so it keeps the
-              // palette it was built with (see test/route_rebuild_test.dart).
-              MaterialPageRoute(builder: (_) => NearbyBroadcastPage()),
-            ),
-            builder: (context, s) => SoftSurface(
-              radius: GoYoRadius.control,
-              pressed: s.pressed,
-              ring: s.focused ? GoYo.accent : null,
-              ringWidth: 2,
-              padding: const EdgeInsets.all(14),
-              child: Row(
-                children: [
-                  Icon(Icons.campaign_rounded, color: GoYo.accent),
-                  const SizedBox(width: 12),
-                  Expanded(
-                    child: Column(
-                      crossAxisAlignment: CrossAxisAlignment.start,
-                      children: [
-                        Text('Nearby Broadcast', style: GoYoType.strong),
-                        const SizedBox(height: 2),
-                        Text('Message everyone nearby — relayed beyond direct range',
-                            style: GoYoType.caption.copyWith(color: GoYo.textMuted)),
-                      ],
-                    ),
-                  ),
-                  Icon(Icons.chevron_right_rounded, color: GoYo.textMuted),
-                ],
-              ),
-            ),
-          ),
-          const SizedBox(height: 20),
 
           // Conversations — one per person, durable, reopen anytime (even
           // offline). Whichever way a message travelled, it is in here once.

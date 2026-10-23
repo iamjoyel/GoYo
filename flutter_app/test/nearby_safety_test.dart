@@ -7,7 +7,7 @@ import 'package:flutter_test/flutter_test.dart';
 void main() {
   group('cleanText', () {
     test('removes bidi overrides that reorder what is displayed', () {
-      expect(cleanText('invoice‮txt.exe'), 'invoicetxt.exe');
+      expect(cleanText('invoice\u202Etxt.exe'), 'invoicetxt.exe');
     });
 
     test('removes control characters but keeps newlines', () {
@@ -15,8 +15,8 @@ void main() {
     });
 
     test('removes runs of invisible characters, keeps a single joiner', () {
-      expect(cleanText('he​​​llo'), 'hello');
-      expect(cleanText('👨‍👩'), '👨‍👩');
+      expect(cleanText('he\u200B\u200B\u200Bllo'), 'hello');
+      expect(cleanText('👨\u200D👩'), '👨\u200D👩');
     });
 
     test('caps the length', () {

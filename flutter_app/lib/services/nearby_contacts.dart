@@ -15,11 +15,17 @@ import 'nearby_rules.dart';
 /// A person is their node id (see [MeshConversation]), never a Bluetooth id
 /// and never a nickname, which anyone can copy.
 class NearbyContacts {
-  NearbyContacts._();
-  static final NearbyContacts instance = NearbyContacts._();
+  NearbyContacts._(this._key, this._modeKey);
+  static final NearbyContacts instance =
+      NearbyContacts._('nearby_contacts_v1', 'nearby_mode');
 
-  static const _key = 'nearby_contacts_v1';
-  static const _modeKey = 'nearby_mode';
+  /// A separate store, for tests that run several phones in one process.
+  @visibleForTesting
+  factory NearbyContacts.forTest(String name) =>
+      NearbyContacts._('nearby_contacts_test_$name', 'nearby_mode_test_$name');
+
+  final String _key;
+  final String _modeKey;
 
   /// Invisible until the traveller says otherwise.
   final ValueNotifier<NearbyMode> mode = ValueNotifier(NearbyMode.invisible);
@@ -255,6 +261,16 @@ class NearbyContacts {
       incoming.value = keep;
       _persist();
     }
+  }
+
+  /// Make [node] a connection directly -- tests, and (later) a Connect match
+  /// both sides already accepted online.
+  Future<void> connect(String node, String name, {DateTime? now}) async {
+    connections.value = {
+      ...connections.value,
+      node: NearbyConnection(node, name, now ?? DateTime.now()),
+    };
+    await _persist();
   }
 
   /// A new name for a known person (a rename on their side).
