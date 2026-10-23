@@ -193,7 +193,7 @@ function ReportsTab() {
               </thead>
               <tbody>
                 {list.items.map(r => (
-                  <tr key={r.id} className="list-row" style={{ cursor: 'pointer' }} onClick={() => setOpenId(r.id)}>
+                  <tr key={r.id} style={{ cursor: 'pointer' }} onClick={() => setOpenId(r.id)}>
                     <td title={r.created_at}>{timeAgo(r.created_at)}</td>
                     <td>{SOURCE_LABEL[r.source] ?? r.source}</td>
                     <td>{r.reason}</td>
@@ -527,7 +527,7 @@ function AppealsTab() {
               <thead><tr><th>Filed</th><th>Person</th><th>Action</th><th>Status</th><th>Decided by</th></tr></thead>
               <tbody>
                 {rows.map(a => (
-                  <tr key={a.id} className="list-row" style={{ cursor: 'pointer' }} onClick={() => setOpen(a)}>
+                  <tr key={a.id} style={{ cursor: 'pointer' }} onClick={() => setOpen(a)}>
                     <td>{timeAgo(a.created_at)}</td>
                     <td>{a.user_email}</td>
                     <td>{a.action ? `${KIND_LABEL[a.action.kind]} · ${a.action.category}` : '—'}</td>
