@@ -8940,6 +8940,15 @@ def _push_to_devices(db: Session, emails, kind: str, payload: dict) -> None:
         # found them, and a place with no contributor passes None.
         wanted = sorted({e.strip().lower() for e in (emails or ())
                          if isinstance(e, str) and e.strip()})
+        if kind == "message" and wanted and payload.get("match_id"):
+            # A muted conversation reaches the bell and the live socket, never
+            # the phone. ConnectMute is defined further down; this runs later.
+            now = datetime.now().isoformat()
+            muted = {e for (e,) in db.query(ConnectMute.user_email).filter(
+                ConnectMute.match_id == payload["match_id"],
+                ConnectMute.user_email.in_(wanted),
+                or_(ConnectMute.until.is_(None), ConnectMute.until > now))}
+            wanted = [e for e in wanted if e not in muted]
         if not wanted:
             return
         tokens = []
@@ -11763,6 +11772,278 @@ def nearby_revoke_key(key_id: int, request: Request,
         _audit(email, "nearby_key_revoke", target=email,
                detail=key.ed_pub[:8])
     return {"status": "revoked"}
+
+
+def _excluded_ids(pref: Optional["NearbyPreference"]) -> set:
+    try:
+        return {int(i) for i in pyjson.loads(pref.excluded_match_ids or "[]")}
+    except (ValueError, TypeError, AttributeError):
+        return set()
+
+
+def _shares_with_matches(pref: Optional["NearbyPreference"]) -> bool:
+    # No row is the default, and the default is on.
+    return pref is None or pref.share_with_matches is not False
+
+
+def _match_ids_of(db: Session, email: str) -> dict:
+    """{match_id: the other person's email} for every match of `email`."""
+    rows = (db.query(ConnectMatch)
+              .filter(or_(ConnectMatch.user_a == email,
+                          ConnectMatch.user_b == email)).all())
+    return {m.id: (m.user_b if m.user_a == email else m.user_a) for m in rows}
+
+
+@app.get("/api/nearby/preferences")
+def nearby_get_preferences(request: Request, db: Session = Depends(get_db)):
+    email = _caller(request)
+    pref = (db.query(NearbyPreference)
+              .filter(NearbyPreference.user_email == email).first())
+    return {"share_with_matches": _shares_with_matches(pref),
+            "excluded_match_ids": sorted(_excluded_ids(pref))}
+
+
+class NearbyPreferenceSchema(BaseModel):
+    share_with_matches: bool = True
+    excluded_match_ids: List[int] = []
+
+
+@app.put("/api/nearby/preferences")
+def nearby_put_preferences(data: NearbyPreferenceSchema, request: Request,
+                           db: Session = Depends(get_db)):
+    """Whether matches may recognise you nearby: all of them, or all but some."""
+    email = _caller(request)
+    wanted = set(data.excluded_match_ids)
+    if len(wanted) > 500 or not wanted <= set(_match_ids_of(db, email)):
+        raise HTTPException(status_code=422,
+                            detail="Those aren't your conversations.")
+    pref = (db.query(NearbyPreference)
+              .filter(NearbyPreference.user_email == email).first())
+    if pref is None:
+        pref = NearbyPreference(user_email=email)
+        db.add(pref)
+    pref.share_with_matches = data.share_with_matches
+    pref.excluded_match_ids = pyjson.dumps(sorted(wanted))
+    pref.updated_at = _iso_now()
+    db.commit()
+    return {"share_with_matches": pref.share_with_matches,
+            "excluded_match_ids": sorted(wanted)}
+
+
+@app.get("/api/nearby/match-keys")
+def nearby_match_keys(request: Request, db: Session = Depends(get_db)):
+    """The Nearby keys of the caller's matches, so their phones recognise each
+    other offline and file Bluetooth messages under the right Connect thread.
+
+    This tells a match when you are near them, so it is as narrow as it can
+    be: no one blocked either way; no one who switched sharing off or excluded
+    this match; nobody at all for a caller who switched it off (recognition
+    needs both phones, so they could not use the list); no shadowbanned or
+    Nearby-restricted account; active keys only; public ids, never emails.
+    """
+    email = _caller(request)
+    mine = (db.query(NearbyPreference)
+              .filter(NearbyPreference.user_email == email).first())
+    if (not _shares_with_matches(mine)
+            or _live_action(db, email, "nearby_restricted")):
+        return {"matches": []}
+    others = _match_ids_of(db, email)
+    my_excluded = _excluded_ids(mine)
+    blocked = _blocked_emails(db, email)
+    candidates = {mid: o for mid, o in others.items()
+                  if o not in blocked and mid not in my_excluded}
+    if not candidates:
+        return {"matches": []}
+    emails = set(candidates.values())
+    prefs = {p.user_email: p for p in db.query(NearbyPreference)
+             .filter(NearbyPreference.user_email.in_(emails))}
+    profiles = {p.user_email: p for p in db.query(ConnectProfile)
+                .filter(ConnectProfile.user_email.in_(emails))}
+    keys_by: dict = {}
+    for k in (db.query(NearbyDeviceKey)
+                .filter(NearbyDeviceKey.user_email.in_(emails),
+                        NearbyDeviceKey.revoked_at.is_(None))
+                .order_by(NearbyDeviceKey.id)):
+        keys_by.setdefault(k.user_email, []).append(
+            {"ed_pub": k.ed_pub, "x_pub": k.x_pub})
+    out = []
+    for mid, other in sorted(candidates.items()):
+        prof, pref = profiles.get(other), prefs.get(other)
+        if (prof is None or prof.shadowbanned or not keys_by.get(other)
+                or not _shares_with_matches(pref)
+                or mid in _excluded_ids(pref)
+                or _live_action(db, other, "nearby_restricted")):
+            continue
+        out.append({"match_id": mid, "public_id": _public_id_for(db, prof),
+                    "keys": keys_by[other]})
+    return {"matches": out}
+
+
+# What a phone may say about someone it blocked, beyond the block itself:
+# counts of what its local safety rules saw, never the content.
+SIGNAL_KINDS = ("duplicate_messages", "rate_limited", "link_warning",
+                "money_request", "code_request", "malformed_packets")
+NEARBY_BLOCKS_PER_CALL = 50
+NEARBY_SIGNAL_COUNT_CAP = 1000
+
+
+class NearbyBlockItem(BaseModel):
+    key: str
+    created_at: str = ""
+
+
+class NearbySignalItem(BaseModel):
+    key: str
+    kind: str
+    count: int = 1
+
+
+class NearbyBlocksSchema(BaseModel):
+    blocks: List[NearbyBlockItem] = []
+    signals: List[NearbySignalItem] = []
+
+
+def _key_owner(db: Session, key_hex: str) -> Optional[str]:
+    """The account a key was registered to, revoked or not."""
+    row = (db.query(NearbyDeviceKey.user_email)
+             .filter(NearbyDeviceKey.ed_pub == key_hex).first())
+    return row[0] if row else None
+
+
+def _store_signals(db: Session, signals, allowed_keys: set, source: str,
+                   report_id: Optional[int] = None) -> None:
+    for s in signals[:NEARBY_BLOCKS_PER_CALL]:
+        if (s.kind not in SIGNAL_KINDS or not _HEX_KEY.match(s.key or "")
+                or s.key not in allowed_keys):
+            continue
+        db.add(RiskSignal(subject_key=s.key,
+                          subject_email=_key_owner(db, s.key),
+                          kind=s.kind,
+                          count=max(1, min(int(s.count),
+                                           NEARBY_SIGNAL_COUNT_CAP)),
+                          source=source, report_id=report_id,
+                          created_at=_iso_now()))
+
+
+@app.post("/api/nearby/blocks")
+def nearby_sync_blocks(data: NearbyBlocksSchema, request: Request,
+                       db: Session = Depends(get_db)):
+    """Store blocks made offline. Idempotent: the phone resends until it hears
+    back, so a replay must change nothing.
+
+    A key registered to an account also blocks that account on Connect. A
+    block is a boundary from a PERSON, and leaving Connect open would let them
+    carry on there the moment both phones were online.
+    """
+    email = _caller(request)
+    if len(data.blocks) > NEARBY_BLOCKS_PER_CALL:
+        raise HTTPException(status_code=422, detail="Too many at once")
+    own = {k for (k,) in db.query(NearbyDeviceKey.ed_pub)
+           .filter(NearbyDeviceKey.user_email == email)}
+    stored = 0
+    for item in data.blocks:
+        key = _key_hex(item.key)
+        if key in own:
+            continue
+        owner = _key_owner(db, key)
+        row = (db.query(NearbyBlock)
+                 .filter(NearbyBlock.blocker_email == email,
+                         NearbyBlock.blocked_key == key).first())
+        if row is None:
+            db.add(NearbyBlock(blocker_email=email, blocked_key=key,
+                               blocked_email=owner, created_at=_iso_now()))
+            stored += 1
+        if owner and owner != email and not (
+                db.query(ConnectBlock.id)
+                  .filter(ConnectBlock.blocker_email == email,
+                          ConnectBlock.blocked_email == owner).first()):
+            db.add(ConnectBlock(blocker_email=email, blocked_email=owner,
+                                created_at=_now_str()))
+        db.flush()
+    mine = {k for (k,) in db.query(NearbyBlock.blocked_key)
+            .filter(NearbyBlock.blocker_email == email)}
+    _store_signals(db, data.signals, mine, "block")
+    db.commit()
+    if stored:
+        _audit(email, "nearby_block_sync", target=email,
+               detail=f"{stored} new")
+    return {"status": "ok"}
+
+
+@app.delete("/api/nearby/blocks/{key}")
+def nearby_unblock(key: str, request: Request, db: Session = Depends(get_db)):
+    """Lift a Nearby block. A Connect block it made stays until it is lifted in
+    Connect (Account settings): undoing one should not silently undo both."""
+    email = _caller(request)
+    key = _key_hex(key)
+    (db.query(NearbyBlock)
+       .filter(NearbyBlock.blocker_email == email,
+               NearbyBlock.blocked_key == key)
+       .delete(synchronize_session=False))
+    db.commit()
+    return {"status": "ok"}
+
+
+@app.get("/api/nearby/blocks")
+def nearby_blocked_keys(request: Request, db: Session = Depends(get_db)):
+    """Every key this phone should refuse: the keys the caller blocked, plus
+    every active key of every account they blocked here or on Connect -- so a
+    blocked person's new phone is blocked too. Only the caller's own blocks:
+    being blocked never hands you the blocker's keys."""
+    email = _caller(request)
+    keys = {k for (k,) in db.query(NearbyBlock.blocked_key)
+            .filter(NearbyBlock.blocker_email == email)}
+    accounts = {e for (e,) in db.query(NearbyBlock.blocked_email)
+                .filter(NearbyBlock.blocker_email == email,
+                        NearbyBlock.blocked_email.isnot(None))}
+    accounts |= {e for (e,) in db.query(ConnectBlock.blocked_email)
+                 .filter(ConnectBlock.blocker_email == email)}
+    if accounts:
+        keys |= {k for (k,) in db.query(NearbyDeviceKey.ed_pub)
+                 .filter(NearbyDeviceKey.user_email.in_(accounts),
+                         NearbyDeviceKey.revoked_at.is_(None))}
+    return {"keys": sorted(keys)[:2000]}
+
+
+class ConnectMuteSchema(BaseModel):
+    until: Optional[str] = None
+
+
+@app.put("/api/connect/mutes/{match_id}")
+def connect_mute(match_id: int, data: ConnectMuteSchema, request: Request,
+                 db: Session = Depends(get_db)):
+    """Silence this conversation's phone notifications. Nothing else changes:
+    no block, the bell and the live socket still carry it."""
+    email = _caller(request)
+    _match_or_403(db, match_id, email)
+    until = None
+    if data.until:
+        try:
+            until = datetime.fromisoformat(data.until.replace("Z", "")).isoformat()
+        except ValueError:
+            raise HTTPException(status_code=422, detail="Malformed time")
+    row = (db.query(ConnectMute)
+             .filter(ConnectMute.user_email == email,
+                     ConnectMute.match_id == match_id).first())
+    if row is None:
+        row = ConnectMute(user_email=email, match_id=match_id,
+                          created_at=_iso_now())
+        db.add(row)
+    row.until = until
+    db.commit()
+    return {"match_id": match_id, "until": until}
+
+
+@app.delete("/api/connect/mutes/{match_id}")
+def connect_unmute(match_id: int, request: Request,
+                   db: Session = Depends(get_db)):
+    email = _caller(request)
+    (db.query(ConnectMute)
+       .filter(ConnectMute.user_email == email,
+               ConnectMute.match_id == match_id)
+       .delete(synchronize_session=False))
+    db.commit()
+    return {"match_id": match_id, "until": None}
 
 # ── Notifications (offline inbox behind the live WS push) ────────────────────
 @app.get("/api/connect/notifications/{email}")
