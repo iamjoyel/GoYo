@@ -10405,6 +10405,12 @@ def connect_report_message(data: MessageReportSchema, request: Request,
     reason = sanitize_text(data.reason).strip()[:200]
     quoted = sanitize_text(data.message_text).strip()[:500]
     detail = f'{reason} — "{quoted}"' if quoted else reason
+    # The reporter's copy of the message: unverifiable (Connect messages are
+    # not signed), so it joins the queue as a quote, never as verified.
+    _feed_safety_queue_quietly(
+        db, source="connect", reporter=data.reporter_email.strip().lower(),
+        reason=reason, reported_email=other, note=reason,
+        quote=quoted or None)
     if existing:
         # Keep the newest evidence rather than silently dropping it.
         existing.reason = detail[:500]
@@ -11405,6 +11411,10 @@ def connect_report(data: ReportSchema, request: Request,
                          reported_email=reported_email,
                          reason=data.reason.strip()[:500], created_at=_now_str()))
     db.commit()
+    _feed_safety_queue_quietly(
+        db, source="connect", reporter=data.reporter_email.strip().lower(),
+        reason=data.reason, reported_email=reported_email,
+        note=sanitize_text(data.reason).strip()[:500])
     if _has_interacted(db, data.reporter_email, reported_email):
         _apply_trust_penalty(db, reported, TRUST_REPORT_PENALTY)
     # Deliberately opaque: moderation outcomes are never revealed.
@@ -11459,6 +11469,12 @@ def create_mesh_report(data: MeshReportSchema, request: Request,
         status="Pending",
     ))
     db.commit()
+    _feed_safety_queue_quietly(
+        db, source="nearby_legacy",
+        reporter=data.reporter_email.strip().lower(), reason=data.reason,
+        reported_key=node_id, context=sanitize_text(data.context).strip()[:20],
+        quote=sanitize_text(data.message_text).strip()[:1000] or None,
+        quote_kind="legacy_text")
     _audit("system", "mesh_report", target=node_id,
            detail=f"{data.reason} (via {data.context})", severity="warning")
     # Deliberately opaque, like the Connect report: outcomes are never revealed.
@@ -12044,6 +12060,247 @@ def connect_unmute(match_id: int, request: Request,
        .delete(synchronize_session=False))
     db.commit()
     return {"match_id": match_id, "until": None}
+
+
+# ── Safety reports ──────────────────────────────────────────────────────────
+REPORT_REASONS = ("harassment", "spam", "impersonation", "suspicious",
+                  "threats", "other")
+REPORT_CONTEXTS = ("request", "chat", "profile")
+REPORT_STATUSES = ("Open", "Under review", "Actioned", "Dismissed")
+_OPEN_STATUSES = ("Open", "Under review")
+NEARBY_REPORTS_PER_DAY = 10
+NEARBY_OPEN_REPORTS_PER_SUBJECT = 3
+REPORT_EVIDENCE_MAX = 10
+EVIDENCE_PER_REPORT_CAP = 30
+_CLIENT_ID = re.compile(r"^[A-Za-z0-9_-]{1,64}$")
+
+# What the reporter sees. Deliberately coarse: the outcome is theirs to know
+# happened, but what was done to someone else is not.
+_REPORTER_STATUS = {"Open": "Received", "Under review": "Under review",
+                    "Actioned": "Reviewed — action taken",
+                    "Dismissed": "Reviewed — no action"}
+
+_EVIDENCE_KIND = {safety_evidence.KIND_MESSAGE: "message",
+                  safety_evidence.KIND_REQUEST: "request",
+                  safety_evidence.KIND_ACCEPT: "accept"}
+
+
+def _reason_word(text: str) -> str:
+    """The queue's vocabulary for a free-text reason from an older client."""
+    t = (text or "").lower()
+    for needle, word in (("harass", "harassment"), ("abuse", "harassment"),
+                         ("spam", "spam"), ("scam", "spam"),
+                         ("impersonat", "impersonation"), ("fake", "impersonation"),
+                         ("threat", "threats"), ("violen", "threats"),
+                         ("suspicious", "suspicious")):
+        if needle in t:
+            return word
+    return "other"
+
+
+def _clamped_capture(value: str) -> str:
+    """The client's 'when I saw it', held to the last 30 days and now.
+
+    Reports filed offline arrive late, so the client's time is the right
+    one -- but only within reason, as offline visit claims are (7486-7497).
+    """
+    now = datetime.now()
+    try:
+        seen = datetime.fromisoformat((value or "").strip().replace("Z", ""))
+    except ValueError:
+        return now.isoformat()
+    return max(now - timedelta(days=30),
+               min(seen, now + timedelta(minutes=5))).isoformat()
+
+
+def _add_evidence(db: Session, report: "SafetyReport", raw: bytes, kind: str,
+                  sig_valid: bool = False, recipient_bound: bool = False,
+                  sent_at: Optional[str] = None) -> None:
+    db.add(SafetyEvidence(report_id=report.id, kind=kind,
+                          wrapped=key_service.wrap_evidence(report.id, raw),
+                          sig_valid=sig_valid, recipient_bound=recipient_bound,
+                          sha256=hashlib.sha256(raw).hexdigest(),
+                          sent_at=sent_at, created_at=_iso_now()))
+    report.evidence_count = (report.evidence_count or 0) + 1
+    if sig_valid and recipient_bound:
+        report.evidence_verified = True
+
+
+def _feed_safety_queue(db: Session, *, source: str, reporter: str,
+                       reason: str, reported_email: Optional[str] = None,
+                       reported_key: Optional[str] = None,
+                       note: Optional[str] = None,
+                       context: Optional[str] = None,
+                       quote: Optional[str] = None,
+                       quote_kind: str = "quote") -> None:
+    """Put a report from one of the older routes into the review queue.
+
+    Those routes keep their own tables and answers (older builds depend on
+    both); this adds the queue row moderators work from. A second report on
+    the same person while the first is still open adds its quote to it
+    rather than a new case, the same rule those routes follow.
+    """
+    q = db.query(SafetyReport).filter(SafetyReport.source == source,
+                                      SafetyReport.reporter_email == reporter,
+                                      SafetyReport.status.in_(_OPEN_STATUSES))
+    q = (q.filter(SafetyReport.reported_email == reported_email)
+         if reported_email else
+         q.filter(SafetyReport.reported_key == reported_key))
+    report = q.first()
+    if report is None:
+        report = SafetyReport(
+            client_report_id=f"{source}-{uuid.uuid4().hex}", source=source,
+            reporter_email=reporter, reported_email=reported_email,
+            reported_key=reported_key, reason=_reason_word(reason),
+            note=(note or None), context=context, captured_at=_iso_now(),
+            created_at=_iso_now(), status="Open", evidence_count=0,
+            evidence_verified=False)
+        db.add(report)
+        db.flush()
+    if quote and (report.evidence_count or 0) < EVIDENCE_PER_REPORT_CAP:
+        _add_evidence(db, report, quote.encode("utf-8"), quote_kind)
+    db.commit()
+
+
+def _feed_safety_queue_quietly(db: Session, **kw) -> None:
+    """_feed_safety_queue for routes whose answer must not change: a queue
+    problem costs the queue row, never the report the older route stored."""
+    try:
+        _feed_safety_queue(db, **kw)
+    except Exception as exc:  # noqa: BLE001 -- the report itself is saved
+        db.rollback()
+        log.error("[safety] queue row not written: %s", type(exc).__name__)
+
+
+class NearbyReportSchema(BaseModel):
+    client_report_id: str
+    reason: str
+    note: str = ""
+    context: str = "chat"
+    reported_key: str
+    captured_at: str = ""
+    evidence: List[str] = []
+    signals: List[NearbySignalItem] = []
+
+
+@app.post("/api/nearby/reports")
+def nearby_report(data: NearbyReportSchema, request: Request,
+                  db: Session = Depends(get_db)):
+    """A report filed offline, with the reported messages as evidence.
+
+    Each piece of evidence is the sender's signed envelope as it arrived. It
+    is checked twice: `sig_valid`, the reported key signed it; and
+    `recipient_bound`, it was addressed to one of the reporter's own keys. A
+    report whose evidence fails either check is still stored -- it is still
+    an allegation -- but is never shown to a moderator as verified.
+
+    No automatic penalty follows. A report is a claim; only a moderator's
+    action restricts anyone (the Connect routes' trust score is unchanged).
+    """
+    email = _caller(request)
+    if not _CLIENT_ID.match(data.client_report_id or ""):
+        raise HTTPException(status_code=422, detail="Malformed report id")
+    if data.reason not in REPORT_REASONS or data.context not in REPORT_CONTEXTS:
+        raise HTTPException(status_code=422, detail="Unknown reason")
+    key = _key_hex(data.reported_key)
+
+    existing = (db.query(SafetyReport)
+                  .filter(SafetyReport.reporter_email == email,
+                          SafetyReport.client_report_id == data.client_report_id)
+                  .first())
+    if existing is not None:
+        return {"report_id": existing.id, "status": "received",
+                "evidence_verified": bool(existing.evidence_verified)}
+
+    if len(data.evidence) > REPORT_EVIDENCE_MAX:
+        raise HTTPException(status_code=422, detail="Too many messages")
+    envelopes = []
+    for item in data.evidence:
+        raw = _unb64(item, nearby_ca.MAX_TLV)
+        try:
+            env = safety_evidence.parse_envelope(raw)
+        except safety_evidence.EvidenceError:
+            raise HTTPException(status_code=422, detail="Malformed message")
+        if env.kind not in _EVIDENCE_KIND:
+            raise HTTPException(status_code=422, detail="Malformed message")
+        envelopes.append((raw, env))
+
+    own = {k for (k,) in db.query(NearbyDeviceKey.ed_pub)
+           .filter(NearbyDeviceKey.user_email == email)}
+    if key in own:
+        raise HTTPException(status_code=422, detail="Cannot report yourself")
+    if _count_since(db, SafetyReport.reporter_email, email,
+                    SafetyReport.created_at,
+                    datetime.now() - timedelta(days=1)) \
+            >= NEARBY_REPORTS_PER_DAY:
+        raise HTTPException(status_code=429,
+                            detail="You've sent a lot of reports today. "
+                                   "This one will go tomorrow.")
+    open_on_subject = (db.query(func.count(SafetyReport.id))
+                         .filter(SafetyReport.reporter_email == email,
+                                 SafetyReport.reported_key == key,
+                                 SafetyReport.status.in_(_OPEN_STATUSES))
+                         .scalar() or 0)
+    if open_on_subject >= NEARBY_OPEN_REPORTS_PER_SUBJECT:
+        # 409, which the app treats as delivered: the earlier reports are
+        # still open, and a fourth adds nothing a moderator does not have.
+        raise HTTPException(status_code=409,
+                            detail="You've already reported this person.")
+
+    report = SafetyReport(
+        client_report_id=data.client_report_id, source="nearby",
+        reporter_email=email, reported_email=_key_owner(db, key),
+        reported_key=key, reason=data.reason,
+        note=sanitize_text(data.note).strip()[:500] or None,
+        context=data.context, captured_at=_clamped_capture(data.captured_at),
+        created_at=_iso_now(), status="Open", evidence_count=0,
+        evidence_verified=False)
+    db.add(report)
+    try:
+        db.flush()
+    except IntegrityError:
+        # The same client id raced in on another request; answer as a replay.
+        db.rollback()
+        existing = (db.query(SafetyReport)
+                      .filter(SafetyReport.reporter_email == email,
+                              SafetyReport.client_report_id
+                              == data.client_report_id).first())
+        return {"report_id": existing.id, "status": "received",
+                "evidence_verified": bool(existing.evidence_verified)}
+    own_bytes = {bytes.fromhex(k) for k in own}
+    for raw, env in envelopes:
+        signed = (safety_evidence.verify_envelope(env)
+                  and env.sender_pub.hex() == key)
+        bound = signed and env.recipient_pub in own_bytes
+        _add_evidence(db, report, raw, _EVIDENCE_KIND[env.kind],
+                      sig_valid=signed, recipient_bound=bound,
+                      sent_at=datetime.fromtimestamp(
+                          min(env.sent_at_ms, 32503680000000) / 1000)
+                      .isoformat())
+    _store_signals(db, data.signals, {key}, "report", report_id=report.id)
+    db.commit()
+    _audit(email, "nearby_report", target=f"report:{report.id}",
+           detail=data.reason, severity="warning")
+    return {"report_id": report.id, "status": "received",
+            "evidence_verified": bool(report.evidence_verified)}
+
+
+@app.get("/api/nearby/reports/mine")
+def nearby_my_reports(request: Request, db: Session = Depends(get_db)):
+    """The caller's own reports and where each stands -- nothing more.
+
+    Never who it was about, never what was done: the reporter learns that a
+    moderator looked and whether action followed, which is theirs to know.
+    """
+    email = _caller(request)
+    rows = (db.query(SafetyReport)
+              .filter(SafetyReport.reporter_email == email)
+              .order_by(SafetyReport.id.desc()).limit(100).all())
+    return {"reports": [{"report_id": r.id,
+                         "client_report_id": r.client_report_id,
+                         "source": r.source, "created_at": r.created_at,
+                         "status": _REPORTER_STATUS.get(r.status, "Received")}
+                        for r in rows]}
 
 # ── Notifications (offline inbox behind the live WS push) ────────────────────
 @app.get("/api/connect/notifications/{email}")
