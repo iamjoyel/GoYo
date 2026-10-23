@@ -85,6 +85,8 @@ void main() {
     await tester.pumpAndSettle();
     expect(find.text('Every new chat starts as a request'), findsOneWidget);
     expect(find.text('Stay safe'), findsOneWidget);
+    expect(find.text('About this trip'), findsNothing,
+        reason: 'the shared notes card is titled for Nearby here');
   });
 
   testWidgets('choosing a mode changes it and says what it means',

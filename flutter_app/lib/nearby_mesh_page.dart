@@ -302,12 +302,17 @@ class _NearbyMeshPageState extends State<NearbyMeshPage> {
                     ),
                   ),
                   if (_busy)
-                    Padding(
-                      padding: const EdgeInsets.all(GoYoSpace.md),
-                      child: SizedBox.square(
-                        dimension: GoYoIconSize.regular,
-                        child: CircularProgressIndicator(
-                            strokeWidth: 2, color: GoYo.accent),
+                    // The switch's own footprint, so the card does not jump
+                    // while it works.
+                    SizedBox(
+                      width: 60,
+                      height: 48,
+                      child: Center(
+                        child: SizedBox.square(
+                          dimension: GoYoIconSize.regular,
+                          child: CircularProgressIndicator(
+                              strokeWidth: 2, color: GoYo.accent),
+                        ),
                       ),
                     )
                   else

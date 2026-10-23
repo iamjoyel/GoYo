@@ -274,6 +274,7 @@ Future<void> showNearbyInfo(BuildContext context, {GlobalKey? anchorKey}) =>
     TripNotesPopover.show(
       context: context,
       anchorKey: anchorKey,
+      title: 'About Offline Nearby',
       notes: [
         TripNote(
           icon: Icons.visibility_rounded,

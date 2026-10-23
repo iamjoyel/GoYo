@@ -264,10 +264,18 @@ class _PluginLinkIO implements MeshLinkIO {
 
   @override
   Future<BluetoothLowEnergyState> prepare() async {
-    try {
-      await _central.authorize();
-      await _peripheral.authorize();
-    } catch (_) {}
+    // [MeshService.enable] has already asked for the permissions. On Android
+    // the plugin asking again is only bookkeeping -- its state reads the
+    // permissions directly -- and on a OnePlus on Android 12 the central's
+    // answer never came back, so the switch spun for good. Android skips it;
+    // elsewhere each ask gets a few seconds, and the adapter state decides.
+    if (defaultTargetPlatform != TargetPlatform.android) {
+      for (final authorize in [_central.authorize, _peripheral.authorize]) {
+        try {
+          await authorize().timeout(const Duration(seconds: 3));
+        } catch (_) {}
+      }
+    }
     return settledBleState(
         () => _central.state, _central.stateChanged.map((e) => e.state));
   }
