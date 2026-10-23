@@ -241,3 +241,41 @@ def test_a_malformed_key_is_skipped_not_fatal_to_the_batch():
                   *[f"{i:064x}" for i in range(51)]).status_code == 422
     assert client.post("/api/nearby/blocks",
                        json={"blocks": []}).status_code == 401
+
+
+
+def test_your_block_is_kept_even_when_they_had_blocked_you_first():
+    user("blk_first_a@goyo.test")
+    user("blk_first_b@goyo.test")
+    register(client, "blk_first_b@goyo.test", keys(93))
+    match("blk_first_a@goyo.test", "blk_first_b@goyo.test")
+    db = main.SessionLocal()
+    try:
+        db.add(main.ConnectBlock(blocker_email="blk_first_b@goyo.test",
+                                 blocked_email="blk_first_a@goyo.test",
+                                 created_at=main._now_str()))
+        db.commit()
+    finally:
+        db.close()
+    _block("blk_first_a@goyo.test", keys(93).ed_hex)
+    # When B lifts their block, A's own block must still be there.
+    assert len(_rows(main.ConnectBlock, blocker_email="blk_first_a@goyo.test",
+                     blocked_email="blk_first_b@goyo.test")) == 1
+
+
+def test_deleting_an_account_keeps_other_peoples_blocks_on_its_keys():
+    """Deleted from the web, the account can leave its keys on a phone."""
+    user("blk_keep@goyo.test")
+    user("blk_keep_gone@goyo.test")
+    register(client, "blk_keep_gone@goyo.test", keys(94))
+    _block("blk_keep@goyo.test", keys(94).ed_hex)
+    db = main.SessionLocal()
+    try:
+        main.purge_personal_data(db, "blk_keep_gone@goyo.test")
+        db.commit()
+    finally:
+        db.close()
+    [row] = _rows(main.NearbyBlock, blocker_email="blk_keep@goyo.test")
+    assert row.blocked_key == keys(94).ed_hex
+    assert row.blocked_email is None
+    assert keys(94).ed_hex in _download("blk_keep@goyo.test")["keys"]

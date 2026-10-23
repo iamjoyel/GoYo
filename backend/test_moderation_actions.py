@@ -386,3 +386,13 @@ def test_revoking_a_suspension_that_did_not_set_the_status_leaves_it_alone():
     client.post(f"/api/admin/safety/actions/{aid}/revoke",
                 json={"reason": "Not needed"}, headers=admin_headers())
     assert _status("susp_prior@goyo.test").status == "Suspended"
+
+
+
+def test_suspending_a_deleted_account_never_reactivates_it_when_it_ends():
+    user("susp_deleted@goyo.test", status="Deleted")
+    _issue("susp_deleted@goyo.test", "suspended", duration_days=1)
+    assert _status("susp_deleted@goyo.test").status == "Deleted"
+    _expire_actions("susp_deleted@goyo.test")
+    _sweep()
+    assert _status("susp_deleted@goyo.test").status == "Deleted"

@@ -620,3 +620,18 @@ def test_searching_the_queue_never_finds_a_report_by_its_reporter():
     by_subject = _admin("get", "/api/admin/safety/reports?q=q_secret_sub")
     assert rid not in [i["id"] for i in by_reporter.json()["items"]]
     assert rid in [i["id"] for i in by_subject.json()["items"]]
+
+
+
+def test_connect_reports_do_not_use_up_the_nearby_daily_cap():
+    user("cap_mixed@goyo.test")
+    db = main.SessionLocal()
+    try:
+        for i in range(12):
+            main._feed_safety_queue(db, source="connect",
+                                    reporter="cap_mixed@goyo.test",
+                                    reason="spam",
+                                    reported_email=f"someone{i}@goyo.test")
+    finally:
+        db.close()
+    assert _report("cap_mixed@goyo.test", keys(174).ed_hex).status_code == 200

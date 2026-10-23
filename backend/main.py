@@ -7093,10 +7093,14 @@ def purge_personal_data(db: Session, email: str) -> dict:
        .filter(func.lower(NearbyPreference.user_email) == email)
        .delete(synchronize_session=False))
     _n("nearby_blocks", db.query(NearbyBlock)
-       .filter((func.lower(NearbyBlock.blocker_email) == email) |
-               (func.lower(NearbyBlock.blocked_email) == email) |
-               NearbyBlock.blocked_key.in_(their_keys or [""]))
+       .filter(func.lower(NearbyBlock.blocker_email) == email)
        .delete(synchronize_session=False))
+    # Other people's blocks on their keys stay: an account deleted from the
+    # web can leave its keys on a phone, and those blocks are what keep it
+    # refused. Only the address in them goes.
+    _n("nearby_blocks_unnamed", db.query(NearbyBlock)
+       .filter(func.lower(NearbyBlock.blocked_email) == email)
+       .update({NearbyBlock.blocked_email: None}, synchronize_session=False))
     _n("connect_mutes", db.query(ConnectMute)
        .filter(func.lower(ConnectMute.user_email) == email)
        .delete(synchronize_session=False))
@@ -12158,13 +12162,25 @@ def nearby_match_keys(request: Request, db: Session = Depends(get_db)):
                 .order_by(NearbyDeviceKey.id)):
         keys_by.setdefault(k.user_email, []).append(
             {"ed_pub": k.ed_pub, "x_pub": k.x_pub})
+    # _nearby_eligible for the whole set at once: an Active account, a card
+    # (the profiles above) and no live nearby_restricted or suspended action.
+    active = {(e or "").lower() for (e,) in db.query(User.email).filter(
+        func.lower(User.email).in_(emails), User.status == "Active")}
+    now = _iso_now()
+    restricted = {(e or "").lower() for (e,) in db.query(
+        ModerationAction.subject_email).filter(
+            func.lower(ModerationAction.subject_email).in_(emails),
+            ModerationAction.kind.in_(("nearby_restricted", "suspended")),
+            ModerationAction.revoked_at.is_(None),
+            or_(ModerationAction.expires_at.is_(None),
+                ModerationAction.expires_at > now))}
     out = []
     for mid, other in sorted(candidates.items()):
         prof, pref = profiles.get(other), prefs.get(other)
         if (prof is None or prof.shadowbanned or not keys_by.get(other)
                 or not _shares_with_matches(pref)
                 or mid in _excluded_ids(pref)
-                or not _nearby_eligible(db, other)[0]):
+                or other not in active or other in restricted):
             continue
         out.append({"match_id": mid, "public_id": _public_id_for(db, prof),
                     "keys": keys_by[other]})
@@ -12256,7 +12272,12 @@ def nearby_sync_blocks(data: NearbyBlocksSchema, request: Request,
             # The key was registered after it was first blocked.
             row.blocked_email = owner
         if (owner and owner != email and _matched(db, email, owner)
-                and owner not in _blocked_emails_ci(db, email)):
+                # The caller's own block, not "blocked either way": if only
+                # the other side had blocked, skipping this would lose the
+                # caller's block the moment they unblocked.
+                and not db.query(ConnectBlock.id).filter(
+                    func.lower(ConnectBlock.blocker_email) == email,
+                    func.lower(ConnectBlock.blocked_email) == owner).first()):
             db.add(ConnectBlock(blocker_email=email, blocked_email=owner,
                                 created_at=_now_str()))
         try:
@@ -12556,10 +12577,14 @@ def nearby_report(data: NearbyReportSchema, request: Request,
            .filter(NearbyDeviceKey.user_email == email)}
     if key in own:
         raise HTTPException(status_code=422, detail="Cannot report yourself")
-    if _count_since(db, SafetyReport.reporter_email, email,
-                    SafetyReport.created_at,
-                    datetime.now() - timedelta(days=1)) \
-            >= NEARBY_REPORTS_PER_DAY:
+    # Nearby reports only: rows the Connect and legacy routes feed into the
+    # queue have their own limits and must not use up this one.
+    if (db.query(func.count(SafetyReport.id))
+          .filter(SafetyReport.reporter_email == email,
+                  SafetyReport.source == "nearby",
+                  SafetyReport.created_at
+                  > (datetime.now() - timedelta(days=1)).isoformat())
+          .scalar() or 0) >= NEARBY_REPORTS_PER_DAY:
         raise HTTPException(status_code=429,
                             detail="You've sent a lot of reports today. "
                                    "This one will go tomorrow.")
@@ -13176,14 +13201,21 @@ def admin_moderation_actions(subject: str = "", live: str = "",
     if subject.strip():
         query = query.filter(func.lower(ModerationAction.subject_email)
                              == subject.strip().lower())
-    rows = [_action_item(a) for a in
-            query.order_by(ModerationAction.id.desc()).all()]
-    if live in ("true", "false"):
-        rows = [a for a in rows if a["live"] == (live == "true")]
+    now = _iso_now()
+    in_force = and_(ModerationAction.revoked_at.is_(None),
+                    or_(ModerationAction.expires_at.is_(None),
+                        ModerationAction.expires_at > now))
+    if live == "true":
+        query = query.filter(in_force)
+    elif live == "false":
+        query = query.filter(~in_force)
     page_size = max(1, min(int(page_size), 100))
     page = max(1, int(page))
-    return {"items": rows[(page - 1) * page_size:page * page_size],
-            "total": len(rows), "page": page, "page_size": page_size}
+    total = query.count()
+    rows = (query.order_by(ModerationAction.id.desc())
+                 .offset((page - 1) * page_size).limit(page_size).all())
+    return {"items": [_action_item(a) for a in rows], "total": total,
+            "page": page, "page_size": page_size}
 
 
 @app.post("/api/admin/safety/actions")
@@ -13231,8 +13263,10 @@ def admin_issue_action(data: ModerationActionSchema,
         created_at=now.isoformat(),
         expires_at=(now + timedelta(days=days)).isoformat() if days else None)
     db.add(action)
-    if data.kind == "suspended" and u.status != "Suspended":
-        # This action now owns the status, so its end may restore it.
+    if data.kind == "suspended" and u.status == "Active":
+        # This action now owns the status, so its end may restore it. Only
+        # from Active: taking over a Deleted or Pending account would let the
+        # suspension's end make it Active, undoing a deletion.
         _set_user_status(db, u, "Suspended")
         action.applied_status = True
     db.flush()
