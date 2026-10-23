@@ -19,7 +19,7 @@ from datetime import datetime, timedelta
 
 import pytest
 
-from test_support_nearby import use_scratch_db
+from test_support_nearby import keyring, use_scratch_db
 
 _DB = use_scratch_db(__file__)
 
@@ -27,10 +27,11 @@ import main  # noqa: E402
 import nearby_ca  # noqa: E402
 from fastapi.testclient import TestClient  # noqa: E402
 from test_support_nearby import (add_action, drop_scratch_db,  # noqa: E402
-                                 ensure_ca, headers, keys, pop_body,
+                                 ensure_ca, headers, pop_body,
                                  register, user)
 
 client = TestClient(main.app)
+keys = keyring(__name__)
 
 
 def setup_module(module):

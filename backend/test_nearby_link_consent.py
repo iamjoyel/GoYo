@@ -16,7 +16,7 @@ hold:
 import base64
 import time
 
-from test_support_nearby import use_scratch_db
+from test_support_nearby import keyring, use_scratch_db
 
 _DB = use_scratch_db(__file__)
 
@@ -24,9 +24,10 @@ import main  # noqa: E402
 from fastapi.testclient import TestClient  # noqa: E402
 from nearby_ca import tlv, u8, u64  # noqa: E402
 from test_support_nearby import (add_action, b64, drop_scratch_db,  # noqa: E402
-                                 ensure_ca, headers, keys, register, user)
+                                 ensure_ca, headers, register, user)
 
 client = TestClient(main.app)
+keys = keyring(__name__)
 
 
 def setup_module(module):
@@ -182,15 +183,15 @@ def test_a_key_nobody_registered_yet_is_pending_not_refused():
     user("lk_m@goyo.test")
     register(client, "lk_m@goyo.test", keys(149))
     offline_forever = keys(150)
-    r = _post("lk_m@goyo.test",
-              _consent(keys(149), offline_forever, consent_id=_cid(11)))
+    # Built once: the phone resends the same signed bytes, never new ones.
+    consent = _consent(keys(149), offline_forever, consent_id=_cid(11))
+    r = _post("lk_m@goyo.test", consent)
     assert r.status_code == 200
     assert r.json()["status"] == "pending"
     # Once they register, a resend links them.
     user("lk_n@goyo.test")
     register(client, "lk_n@goyo.test", offline_forever)
-    again = _post("lk_m@goyo.test",
-                  _consent(keys(149), offline_forever, consent_id=_cid(11)))
+    again = _post("lk_m@goyo.test", consent)
     assert again.json()["status"] == "linked"
 
 
@@ -212,3 +213,11 @@ def test_malformed_uploads_are_refused():
                                       "sig_lo": b64(b"\x00" * 64),
                                       "sig_hi": b64(b"\x00" * 64)}).status_code == 422
     assert client.post("/api/nearby/link-consents", json={}).status_code in (401, 422)
+
+
+def test_a_nearby_block_either_way_means_not_linked():
+    ka, kb = _pair("lk_nb_a@goyo.test", "lk_nb_b@goyo.test", 153, 154)
+    client.post("/api/nearby/blocks", json={"blocks": [{"key": ka.ed_hex}]},
+                headers=headers("lk_nb_b@goyo.test"))
+    r = _post("lk_nb_a@goyo.test", _consent(ka, kb, consent_id=_cid(13)))
+    assert r.json() == {"status": "not_linked"}

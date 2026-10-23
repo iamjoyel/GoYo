@@ -248,3 +248,28 @@ def test_actions_are_listed_live_or_all():
         headers=admin_headers()).json()["items"]
     assert {a["id"] for a in every} == {live, gone}
     assert [a["id"] for a in live_only] == [live]
+
+
+def test_an_action_written_in_another_case_still_applies():
+    user("case_subject@goyo.test")
+    add_action("Case_Subject@GoYo.test", "connect_restricted")
+    assert _live("case_subject@goyo.test", "connect_restricted") is not None
+
+
+def test_an_account_stored_in_mixed_case_is_one_account_in_lower_case():
+    """Some older accounts were stored as typed. The Nearby tables compare in
+    lower case, so their rows must be written in lower case too -- or a block
+    or a preference saved under one spelling misses the other."""
+    user("Mixed.Caller@GoYo.test")
+    r = client.put("/api/nearby/preferences",
+                   json={"share_with_matches": False, "excluded_match_ids": []},
+                   headers=headers("Mixed.Caller@GoYo.test"))
+    assert r.status_code == 200, r.text
+    db = main.SessionLocal()
+    try:
+        row = db.query(main.NearbyPreference).filter(
+            main.NearbyPreference.share_with_matches == False).filter(  # noqa: E712
+            main.NearbyPreference.user_email.like("%caller%")).first()
+        assert row.user_email == "mixed.caller@goyo.test"
+    finally:
+        db.close()

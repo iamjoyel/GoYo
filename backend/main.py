@@ -11630,7 +11630,48 @@ def _live_action(db: Session, email: str, kind: str) -> Optional["ModerationActi
               .first())
 
 
-def _nearby_eligible(db: Session, email: str) -> tuple:
+def _client_time(value: str) -> Optional[datetime]:
+    """A time a phone sent, as this server's naive local time, or None.
+
+    Phones send UTC (`toUtc().toIso8601String()`, with a Z, or without one
+    from an older build), and a stated offset is honoured. Every other time in
+    this schema is naive local, so comparing the raw string would be hours out
+    on any server whose clock is not set to UTC.
+    """
+    try:
+        dt = datetime.fromisoformat((value or "").strip().replace("Z", "+00:00"))
+    except ValueError:
+        return None
+    if dt.tzinfo is None:
+        dt = dt.replace(tzinfo=dt_timezone.utc)
+    return dt.astimezone().replace(tzinfo=None)
+
+
+def _blocked_emails_ci(db: Session, email: str) -> set:
+    """_blocked_emails, compared case-insensitively and returned lower-case.
+
+    Connect tables keep addresses as the client sent them, so an exact match
+    misses a block written in another case. The Nearby routes compare in
+    lower case throughout, and must not be dodged by a capital letter.
+    """
+    email = (email or "").strip().lower()
+    rows = (db.query(ConnectBlock)
+              .filter(or_(func.lower(ConnectBlock.blocker_email) == email,
+                          func.lower(ConnectBlock.blocked_email) == email))
+              .all())
+    return {((r.blocked_email if (r.blocker_email or "").lower() == email
+              else r.blocker_email) or "").lower() for r in rows}
+
+
+def _matched(db: Session, a: str, b: str) -> bool:
+    """Whether two accounts share a Connect match, in any letter case."""
+    a, b = sorted([(a or "").lower(), (b or "").lower()])
+    return db.query(ConnectMatch.id).filter(
+        func.lower(ConnectMatch.user_a) == a,
+        func.lower(ConnectMatch.user_b) == b).first() is not None
+
+
+def _nearby_eligible(db: Session, email: str) -> tuple[bool, str]:
     """(True, "") when `email` may hold a Nearby certificate, else (False, why).
 
     `why` is one of: ineligible (no Active account), needs_card (no Connect
@@ -11788,17 +11829,20 @@ def nearby_register_key(data: DeviceKeySchema, request: Request,
     ed_sig = _unb64(data.ed_sig, 64)
     x_mac = _unb64(data.x_mac, 32)
 
-    challenge = (db.query(NearbyKeyChallenge)
-                   .filter(NearbyKeyChallenge.nonce == data.nonce,
-                           NearbyKeyChallenge.user_email == email,
-                           NearbyKeyChallenge.used == False)  # noqa: E712
-                   .first())
-    if challenge is None or challenge.created_at < \
-            (datetime.now() - NEARBY_CHALLENGE_TTL).isoformat():
+    # Spent in one conditional UPDATE, so two requests racing with the same
+    # nonce cannot both see it unused: exactly one of them changes the row.
+    spent = (db.query(NearbyKeyChallenge)
+               .filter(NearbyKeyChallenge.nonce == data.nonce,
+                       NearbyKeyChallenge.user_email == email,
+                       NearbyKeyChallenge.used == False,  # noqa: E712
+                       NearbyKeyChallenge.created_at
+                       > (datetime.now() - NEARBY_CHALLENGE_TTL).isoformat())
+               .update({NearbyKeyChallenge.used: True},
+                       synchronize_session=False))
+    db.commit()
+    if spent != 1:
         raise HTTPException(status_code=400,
                             detail="That step expired. Please try again.")
-    challenge.used = True
-    db.commit()
     if not _ca.verify_pop(bytes.fromhex(ed_hex), bytes.fromhex(x_hex), nonce,
                           ed_sig, x_mac):
         raise HTTPException(status_code=400,
@@ -11808,20 +11852,30 @@ def nearby_register_key(data: DeviceKeySchema, request: Request,
     if not ok:
         return _refusal(403, _ELIGIBILITY_COPY[why], why)
 
-    existing = (db.query(NearbyDeviceKey)
-                  .filter(or_(NearbyDeviceKey.ed_pub == ed_hex,
-                              NearbyDeviceKey.x_pub == x_hex))
-                  .first())
-    if existing is not None:
-        if (existing.user_email != email or existing.ed_pub != ed_hex
-                or existing.x_pub != x_hex or existing.revoked_at):
+    def _existing_or_409():
+        found = (db.query(NearbyDeviceKey)
+                   .filter(or_(NearbyDeviceKey.ed_pub == ed_hex,
+                               NearbyDeviceKey.x_pub == x_hex))
+                   .first())
+        if found is not None and (
+                found.user_email != email or found.ed_pub != ed_hex
+                or found.x_pub != x_hex or found.revoked_at):
             # Revoked keys stay revoked: re-registering one would quietly undo
             # the retirement that a fourth phone, or the person, asked for.
             raise HTTPException(status_code=409,
                                 detail="These keys can't be used. "
                                        "Make new ones and try again.")
+        return found
+
+    existing = _existing_or_409()
+    if existing is not None:
         return _certificate_response(db, existing)
 
+    # The account row is locked for the count-then-insert below, so ten
+    # registrations at once cannot all see "fewer than three" (Postgres; SQLite
+    # serialises writers anyway). Same idiom as the session refresh.
+    u = (db.query(User).filter(func.lower(User.email) == email)
+           .with_for_update().first())
     week_ago = datetime.now() - timedelta(days=7)
     recent = (db.query(NearbyDeviceKey)
                 .filter(NearbyDeviceKey.user_email == email,
@@ -11835,14 +11889,21 @@ def nearby_register_key(data: DeviceKeySchema, request: Request,
             status_code=429,
             detail=f"You can add another phone on {when:%d %b %Y}.")
 
-    u = db.query(User).filter(func.lower(User.email) == email).first()
     key = NearbyDeviceKey(
         user_id=u.id if u else None, user_email=email, ed_pub=ed_hex,
         x_pub=x_hex,
         platform=data.platform if data.platform in ("android", "ios") else "",
         created_at=_iso_now())
     db.add(key)
-    db.flush()
+    try:
+        db.flush()
+    except IntegrityError:
+        # A double tap raced this one in: answer as the re-registration it is.
+        db.rollback()
+        existing = _existing_or_409()
+        if existing is None:
+            raise HTTPException(status_code=409, detail="Please try again.")
+        return _certificate_response(db, existing)
     active = (db.query(NearbyDeviceKey)
                 .filter(NearbyDeviceKey.user_email == email,
                         NearbyDeviceKey.revoked_at.is_(None))
@@ -11913,11 +11974,14 @@ def _shares_with_matches(pref: Optional["NearbyPreference"]) -> bool:
 
 
 def _match_ids_of(db: Session, email: str) -> dict:
-    """{match_id: the other person's email} for every match of `email`."""
+    """{match_id: the other person's email, lower-case} for every match of
+    `email`, whatever case the match row was written in."""
+    email = (email or "").lower()
     rows = (db.query(ConnectMatch)
-              .filter(or_(ConnectMatch.user_a == email,
-                          ConnectMatch.user_b == email)).all())
-    return {m.id: (m.user_b if m.user_a == email else m.user_a) for m in rows}
+              .filter(or_(func.lower(ConnectMatch.user_a) == email,
+                          func.lower(ConnectMatch.user_b) == email)).all())
+    return {m.id: ((m.user_b if (m.user_a or "").lower() == email
+                    else m.user_a) or "").lower() for m in rows}
 
 
 @app.get("/api/nearby/preferences")
@@ -11951,7 +12015,17 @@ def nearby_put_preferences(data: NearbyPreferenceSchema, request: Request,
     pref.share_with_matches = data.share_with_matches
     pref.excluded_match_ids = pyjson.dumps(sorted(wanted))
     pref.updated_at = _iso_now()
-    db.commit()
+    try:
+        db.commit()
+    except IntegrityError:
+        # Two saves raced to create the row; the later one wins, as a save does.
+        db.rollback()
+        pref = (db.query(NearbyPreference)
+                  .filter(NearbyPreference.user_email == email).first())
+        pref.share_with_matches = data.share_with_matches
+        pref.excluded_match_ids = pyjson.dumps(sorted(wanted))
+        pref.updated_at = _iso_now()
+        db.commit()
     return {"share_with_matches": pref.share_with_matches,
             "excluded_match_ids": sorted(wanted)}
 
@@ -11964,18 +12038,18 @@ def nearby_match_keys(request: Request, db: Session = Depends(get_db)):
     This tells a match when you are near them, so it is as narrow as it can
     be: no one blocked either way; no one who switched sharing off or excluded
     this match; nobody at all for a caller who switched it off (recognition
-    needs both phones, so they could not use the list); no shadowbanned or
-    Nearby-restricted account; active keys only; public ids, never emails.
+    needs both phones, so they could not use the list); nobody who could not
+    hold a certificate themselves (suspended, restricted, no card) and no
+    shadowbanned account; active keys only; public ids, never emails.
     """
     email = _caller(request)
     mine = (db.query(NearbyPreference)
               .filter(NearbyPreference.user_email == email).first())
-    if (not _shares_with_matches(mine)
-            or _live_action(db, email, "nearby_restricted")):
+    if not _shares_with_matches(mine) or not _nearby_eligible(db, email)[0]:
         return {"matches": []}
     others = _match_ids_of(db, email)
     my_excluded = _excluded_ids(mine)
-    blocked = _blocked_emails(db, email)
+    blocked = _blocked_emails_ci(db, email)
     candidates = {mid: o for mid, o in others.items()
                   if o not in blocked and mid not in my_excluded}
     if not candidates:
@@ -11983,8 +12057,8 @@ def nearby_match_keys(request: Request, db: Session = Depends(get_db)):
     emails = set(candidates.values())
     prefs = {p.user_email: p for p in db.query(NearbyPreference)
              .filter(NearbyPreference.user_email.in_(emails))}
-    profiles = {p.user_email: p for p in db.query(ConnectProfile)
-                .filter(ConnectProfile.user_email.in_(emails))}
+    profiles = {(p.user_email or "").lower(): p for p in db.query(ConnectProfile)
+                .filter(func.lower(ConnectProfile.user_email).in_(emails))}
     keys_by: dict = {}
     for k in (db.query(NearbyDeviceKey)
                 .filter(NearbyDeviceKey.user_email.in_(emails),
@@ -11998,7 +12072,7 @@ def nearby_match_keys(request: Request, db: Session = Depends(get_db)):
         if (prof is None or prof.shadowbanned or not keys_by.get(other)
                 or not _shares_with_matches(pref)
                 or mid in _excluded_ids(pref)
-                or _live_action(db, other, "nearby_restricted")):
+                or not _nearby_eligible(db, other)[0]):
             continue
         out.append({"match_id": mid, "public_id": _public_id_for(db, prof),
                     "keys": keys_by[other]})
@@ -12055,21 +12129,28 @@ def _store_signals(db: Session, signals, allowed_keys: set, source: str,
 def nearby_sync_blocks(data: NearbyBlocksSchema, request: Request,
                        db: Session = Depends(get_db)):
     """Store blocks made offline. Idempotent: the phone resends until it hears
-    back, so a replay must change nothing.
+    back, so a replay must change nothing -- signals included, which are
+    accepted only for a block this call actually stored.
 
-    A key registered to an account also blocks that account on Connect. A
-    block is a boundary from a PERSON, and leaving Connect open would let them
-    carry on there the moment both phones were online.
+    The block reaches Connect only when the two already share a match. For a
+    stranger it must NOT: a Connect block shows up in the blocker's Connect
+    block list (name, photo, handle), and even a silent one makes the person
+    vanish from the blocker's search -- either way, blocking a key heard over
+    Bluetooth would answer "whose key is this?", which is exactly what the
+    certificate is built never to say. A matched pair already know each
+    other's accounts, so for them it reveals nothing. A malformed key is
+    skipped rather than failing the batch: the phone resends until it gets an
+    answer, and one bad entry must not wedge every block behind it.
     """
     email = _caller(request)
     if len(data.blocks) > NEARBY_BLOCKS_PER_CALL:
         raise HTTPException(status_code=422, detail="Too many at once")
     own = {k for (k,) in db.query(NearbyDeviceKey.ed_pub)
            .filter(NearbyDeviceKey.user_email == email)}
-    stored = 0
+    new_keys: set = set()
     for item in data.blocks:
-        key = _key_hex(item.key)
-        if key in own:
+        key = (item.key or "").strip()
+        if not _HEX_KEY.match(key) or key in own:
             continue
         owner = _key_owner(db, key)
         row = (db.query(NearbyBlock)
@@ -12078,22 +12159,27 @@ def nearby_sync_blocks(data: NearbyBlocksSchema, request: Request,
         if row is None:
             db.add(NearbyBlock(blocker_email=email, blocked_key=key,
                                blocked_email=owner, created_at=_iso_now()))
-            stored += 1
-        if owner and owner != email and not (
-                db.query(ConnectBlock.id)
-                  .filter(ConnectBlock.blocker_email == email,
-                          ConnectBlock.blocked_email == owner).first()):
+            new_keys.add(key)
+        elif row.blocked_email is None and owner:
+            # The key was registered after it was first blocked.
+            row.blocked_email = owner
+        if (owner and owner != email and _matched(db, email, owner)
+                and owner not in _blocked_emails_ci(db, email)):
             db.add(ConnectBlock(blocker_email=email, blocked_email=owner,
                                 created_at=_now_str()))
-        db.flush()
-    mine = {k for (k,) in db.query(NearbyBlock.blocked_key)
-            .filter(NearbyBlock.blocker_email == email)}
-    _store_signals(db, data.signals, mine, "block")
+        try:
+            # Per item, so a race on one cannot roll back the others.
+            db.commit()
+        except IntegrityError:
+            # The phone's own resend raced this call; that block is stored.
+            db.rollback()
+            new_keys.discard(key)
+    _store_signals(db, data.signals, new_keys, "block")
     db.commit()
-    if stored:
+    if new_keys:
         _audit(email, "nearby_block_sync", target=email,
-               detail=f"{stored} new")
-    return {"status": "ok"}
+               detail=f"{len(new_keys)} new")
+    return {"status": "ok", "stored": len(new_keys)}
 
 
 @app.delete("/api/nearby/blocks/{key}")
@@ -12110,25 +12196,51 @@ def nearby_unblock(key: str, request: Request, db: Session = Depends(get_db)):
     return {"status": "ok"}
 
 
+BLOCK_HASH_DOMAIN = b"GoYoBlockHash/2"
+NEARBY_BLOCK_LIST_CAP = 2000
+
+
+def block_hash(ed_hex: str) -> str:
+    """SHA-256(GoYoBlockHash/2 ‖ ed_pub), hex: how a blocker's phone knows a
+    blocked person's OTHER phones.
+
+    A hash and not the key, on purpose. With the key, a phone can run trust
+    probes and so tell when that person is nearby -- and anyone could get
+    those keys by blocking someone on Connect. With only the hash it can do
+    one thing: recognise the key when that person reveals it by contacting
+    them, and refuse. Nobody can be found or followed with it.
+    """
+    return hashlib.sha256(BLOCK_HASH_DOMAIN + bytes.fromhex(ed_hex)).hexdigest()
+
+
 @app.get("/api/nearby/blocks")
 def nearby_blocked_keys(request: Request, db: Session = Depends(get_db)):
-    """Every key this phone should refuse: the keys the caller blocked, plus
-    every active key of every account they blocked here or on Connect -- so a
-    blocked person's new phone is blocked too. Only the caller's own blocks:
-    being blocked never hands you the blocker's keys."""
+    """What this phone should refuse, as two lists.
+
+    `keys`: the keys the caller blocked themselves -- they already hold them.
+    `key_hashes`: block_hash() of every OTHER active key of every account they
+    blocked, on Nearby or on Connect, so a blocked person's new phone is still
+    refused. Only the caller's own blocks: being blocked never hands you
+    anything of the blocker's.
+    """
     email = _caller(request)
     keys = {k for (k,) in db.query(NearbyBlock.blocked_key)
             .filter(NearbyBlock.blocker_email == email)}
-    accounts = {e for (e,) in db.query(NearbyBlock.blocked_email)
+    accounts = {(e or "").lower() for (e,) in db.query(NearbyBlock.blocked_email)
                 .filter(NearbyBlock.blocker_email == email,
                         NearbyBlock.blocked_email.isnot(None))}
-    accounts |= {e for (e,) in db.query(ConnectBlock.blocked_email)
-                 .filter(ConnectBlock.blocker_email == email)}
+    accounts |= {(e or "").lower() for (e,) in db.query(ConnectBlock.blocked_email)
+                 .filter(func.lower(ConnectBlock.blocker_email) == email)}
+    hashes = set()
     if accounts:
-        keys |= {k for (k,) in db.query(NearbyDeviceKey.ed_pub)
-                 .filter(NearbyDeviceKey.user_email.in_(accounts),
-                         NearbyDeviceKey.revoked_at.is_(None))}
-    return {"keys": sorted(keys)[:2000]}
+        hashes = {block_hash(k) for (k,) in db.query(NearbyDeviceKey.ed_pub)
+                  .filter(NearbyDeviceKey.user_email.in_(accounts),
+                          NearbyDeviceKey.revoked_at.is_(None))
+                  if k not in keys}
+    return {"keys": sorted(keys)[:NEARBY_BLOCK_LIST_CAP],
+            "key_hashes": sorted(hashes)[:NEARBY_BLOCK_LIST_CAP],
+            "truncated": (len(keys) > NEARBY_BLOCK_LIST_CAP
+                          or len(hashes) > NEARBY_BLOCK_LIST_CAP)}
 
 
 class ConnectMuteSchema(BaseModel):
@@ -12139,24 +12251,34 @@ class ConnectMuteSchema(BaseModel):
 def connect_mute(match_id: int, data: ConnectMuteSchema, request: Request,
                  db: Session = Depends(get_db)):
     """Silence this conversation's phone notifications. Nothing else changes:
-    no block, the bell and the live socket still carry it."""
+    no block, the bell and the live socket still carry it. `until` is UTC (a
+    time with no offset is read as UTC), stored as this server's local time
+    like every other time it compares."""
     email = _caller(request)
     _match_or_403(db, match_id, email)
     until = None
     if data.until:
-        try:
-            until = datetime.fromisoformat(data.until.replace("Z", "")).isoformat()
-        except ValueError:
+        parsed = _client_time(data.until)
+        if parsed is None:
             raise HTTPException(status_code=422, detail="Malformed time")
-    row = (db.query(ConnectMute)
-             .filter(ConnectMute.user_email == email,
-                     ConnectMute.match_id == match_id).first())
-    if row is None:
-        row = ConnectMute(user_email=email, match_id=match_id,
-                          created_at=_iso_now())
-        db.add(row)
-    row.until = until
-    db.commit()
+        until = parsed.isoformat()
+
+    def _upsert():
+        row = (db.query(ConnectMute)
+                 .filter(ConnectMute.user_email == email,
+                         ConnectMute.match_id == match_id).first())
+        if row is None:
+            row = ConnectMute(user_email=email, match_id=match_id,
+                              created_at=_iso_now())
+            db.add(row)
+        row.until = until
+        db.commit()
+
+    try:
+        _upsert()
+    except IntegrityError:
+        db.rollback()      # a double tap made the row first; set it again
+        _upsert()
     return {"match_id": match_id, "until": until}
 
 
@@ -12212,12 +12334,12 @@ def _clamped_capture(value: str) -> str:
     """The client's 'when I saw it', held to the last 30 days and now.
 
     Reports filed offline arrive late, so the client's time is the right
-    one -- but only within reason, as offline visit claims are (7486-7497).
+    one -- but only within reason, as offline visit claims are. It arrives in
+    UTC and is stored as local time, like every other time here.
     """
     now = datetime.now()
-    try:
-        seen = datetime.fromisoformat((value or "").strip().replace("Z", ""))
-    except ValueError:
+    seen = _client_time(value)
+    if seen is None:
         return now.isoformat()
     return max(now - timedelta(days=30),
                min(seen, now + timedelta(minutes=5))).isoformat()
@@ -12504,7 +12626,14 @@ async def nearby_link_consent(data: LinkConsentSchema, request: Request,
     prof_other = (db.query(ConnectProfile)
                     .filter(ConnectProfile.user_email == other).first())
     refused = (owner_lo == owner_hi
-               or other in _blocked_emails(db, email)
+               or other in _blocked_emails_ci(db, email)
+               # A Nearby block either way counts too: the uploader signed
+               # this, so it tells them nothing they do not already know.
+               or db.query(NearbyBlock.id).filter(or_(
+                   (NearbyBlock.blocker_email == email)
+                   & (NearbyBlock.blocked_email == other),
+                   (NearbyBlock.blocker_email == other)
+                   & (NearbyBlock.blocked_email == email))).first() is not None
                or any(_live_action(db, who, kind)
                       for who in (email, other)
                       for kind in ("nearby_restricted", "connect_restricted",

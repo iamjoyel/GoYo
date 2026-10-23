@@ -11,17 +11,18 @@ disclosure -- a match can tell when you are nearby -- so the list is narrow:
 * not a shadowbanned or Nearby-restricted account;
 * active keys only, and never an email address.
 """
-from test_support_nearby import use_scratch_db
+from test_support_nearby import keyring, use_scratch_db
 
 _DB = use_scratch_db(__file__)
 
 import main  # noqa: E402
 from fastapi.testclient import TestClient  # noqa: E402
 from test_support_nearby import (add_action, drop_scratch_db,  # noqa: E402
-                                 ensure_ca, headers, keys, match, register,
+                                 ensure_ca, headers, match, register,
                                  user)
 
 client = TestClient(main.app)
+keys = keyring(__name__)
 
 
 def setup_module(module):
@@ -144,3 +145,47 @@ def test_shadowbanned_and_restricted_accounts_are_left_out():
 def test_preferences_need_a_token():
     assert client.get("/api/nearby/preferences").status_code == 401
     assert client.get("/api/nearby/match-keys").status_code == 401
+
+
+def test_a_suspended_match_and_a_suspended_caller_get_nothing():
+    mid = _pair("mk_sus_a@goyo.test", "mk_sus_b@goyo.test", 78, 79)
+    add_action("mk_sus_b@goyo.test", "suspended")
+    assert mid not in _match_keys("mk_sus_a@goyo.test")
+    db = main.SessionLocal()
+    try:
+        u = db.query(main.User).filter(
+            main.User.email == "mk_sus_a@goyo.test").first()
+        u.status = "Suspended"      # suspended by the Users page, no action row
+        db.commit()
+    finally:
+        db.close()
+    # The caller's own token was not bumped here, so they can still ask.
+    assert _match_keys("mk_sus_a@goyo.test") == {}
+
+
+def test_a_match_row_written_in_another_case_still_counts():
+    user("mk_case_a@goyo.test")
+    user("mk_case_b@goyo.test")
+    register(client, "mk_case_a@goyo.test", keys(96))
+    register(client, "mk_case_b@goyo.test", keys(97))
+    db = main.SessionLocal()
+    try:
+        m = main.ConnectMatch(user_a="MK_Case_A@goyo.test",
+                              user_b="mk_case_b@goyo.test",
+                              created_at=main._now_str())
+        db.add(m)
+        db.commit()
+        mid = m.id
+    finally:
+        db.close()
+    assert mid in _match_keys("mk_case_b@goyo.test")
+    # And a block in another case still hides them.
+    db = main.SessionLocal()
+    try:
+        db.add(main.ConnectBlock(blocker_email="MK_CASE_A@goyo.test",
+                                 blocked_email="mk_case_b@goyo.test",
+                                 created_at=main._now_str()))
+        db.commit()
+    finally:
+        db.close()
+    assert mid not in _match_keys("mk_case_b@goyo.test")

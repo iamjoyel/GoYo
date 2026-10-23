@@ -3,25 +3,31 @@
 A Nearby block is enforced on the phone the moment it is made; this is what
 happens when that phone next reaches the server:
 
+* **Blocking a key must never say whose key it is.** Nobody can link a key to
+  an account, so a block on a stranger's key stays out of Connect: a Connect
+  block shows up in the blocker's block list with a name and a photo, and even
+  a silent one would make the person vanish from the blocker's search. A
+  matched pair already know each other, so for them the block does reach
+  Connect.
 * the upload is idempotent -- a queue that resends after a dropped response
-  must not create a second row or a second Connect block;
-* a key that belongs to an account blocks that account on Connect too, so the
-  person cannot simply carry on there;
-* the list the phone downloads covers every active key of every account it
-  blocked -- on Nearby or on Connect -- so a new phone stays blocked;
-* signals ride along only with a block the person made, from a fixed
-  vocabulary, as counts -- never content, never "who was near whom".
+  creates nothing twice, signals included;
+* the phone downloads the keys it blocked plus HASHES of every other active
+  key of every account it blocked, so a new phone is refused -- but the hashes
+  cannot be used to find or follow anyone;
+* signals ride only with a block stored by that call, from a fixed vocabulary,
+  as counts.
 """
-from test_support_nearby import use_scratch_db
+from test_support_nearby import keyring, use_scratch_db
 
 _DB = use_scratch_db(__file__)
 
 import main  # noqa: E402
 from fastapi.testclient import TestClient  # noqa: E402
 from test_support_nearby import (drop_scratch_db, ensure_ca,  # noqa: E402
-                                 headers, keys, register, user)
+                                 headers, match, register, user)
 
 client = TestClient(main.app)
+keys = keyring(__name__)
 
 
 def setup_module(module):
@@ -50,28 +56,61 @@ def _block(email, *key_hexes, signals=None):
     return client.post("/api/nearby/blocks", json=body, headers=headers(email))
 
 
-def test_blocking_a_registered_key_also_blocks_the_account_on_connect():
+def _download(email):
+    r = client.get("/api/nearby/blocks", headers=headers(email))
+    assert r.status_code == 200, r.text
+    assert "@" not in r.text
+    return r.json()
+
+
+def test_blocking_a_strangers_key_never_reveals_whose_it_is():
+    """The attack: hear a key over Bluetooth, block it, then read Connect."""
+    user("blk_spy@goyo.test")
+    user("blk_stranger@goyo.test", "Stranger Danger")
+    register(client, "blk_stranger@goyo.test", keys(79))
+    assert _block("blk_spy@goyo.test", keys(79).ed_hex).status_code == 200
+    # Recorded for the server (moderation, other phones)...
+    [row] = _rows(main.NearbyBlock, blocker_email="blk_spy@goyo.test")
+    assert row.blocked_email == "blk_stranger@goyo.test"
+    # ...but nothing on Connect, and nothing the blocker can read back.
+    assert _rows(main.ConnectBlock, blocker_email="blk_spy@goyo.test") == []
+    listed = client.get("/api/connect/blocks/blk_spy@goyo.test",
+                        headers=headers("blk_spy@goyo.test"))
+    assert "Stranger" not in listed.text
+
+
+def test_blocking_a_matchs_key_also_blocks_them_on_connect():
     user("blk_me@goyo.test")
     user("blk_them@goyo.test")
     register(client, "blk_them@goyo.test", keys(80))
-    r = _block("blk_me@goyo.test", keys(80).ed_hex)
-    assert r.status_code == 200, r.text
-    rows = _rows(main.NearbyBlock, blocker_email="blk_me@goyo.test")
-    assert [(x.blocked_key, x.blocked_email) for x in rows] == [
-        (keys(80).ed_hex, "blk_them@goyo.test")]
+    match("blk_me@goyo.test", "blk_them@goyo.test")
+    assert _block("blk_me@goyo.test", keys(80).ed_hex).status_code == 200
     assert len(_rows(main.ConnectBlock, blocker_email="blk_me@goyo.test",
                      blocked_email="blk_them@goyo.test")) == 1
 
 
-def test_a_replayed_upload_changes_nothing():
+def test_a_replayed_upload_changes_nothing_signals_included():
     user("blk_replay@goyo.test")
     user("blk_replay_them@goyo.test")
     register(client, "blk_replay_them@goyo.test", keys(81))
+    match("blk_replay@goyo.test", "blk_replay_them@goyo.test")
+    sig = [{"key": keys(81).ed_hex, "kind": "rate_limited", "count": 3}]
     for _ in range(3):
-        assert _block("blk_replay@goyo.test", keys(81).ed_hex).status_code == 200
+        assert _block("blk_replay@goyo.test", keys(81).ed_hex,
+                      signals=sig).status_code == 200
     assert len(_rows(main.NearbyBlock, blocker_email="blk_replay@goyo.test")) == 1
     assert len(_rows(main.ConnectBlock,
                      blocker_email="blk_replay@goyo.test")) == 1
+    assert len(_rows(main.RiskSignal, subject_key=keys(81).ed_hex)) == 1
+
+
+def test_signals_without_a_new_block_are_dropped():
+    user("blk_nosig@goyo.test")
+    _block("blk_nosig@goyo.test", "ab" * 32)
+    for _ in range(5):
+        _block("blk_nosig@goyo.test", signals=[
+            {"key": "ab" * 32, "kind": "rate_limited", "count": 1000}])
+    assert _rows(main.RiskSignal, subject_key="ab" * 32) == []
 
 
 def test_an_unknown_key_is_still_blocked_without_an_account():
@@ -80,7 +119,15 @@ def test_an_unknown_key_is_still_blocked_without_an_account():
     assert r.status_code == 200
     rows = _rows(main.NearbyBlock, blocker_email="blk_unknown@goyo.test")
     assert rows[0].blocked_email is None
-    assert _rows(main.ConnectBlock, blocker_email="blk_unknown@goyo.test") == []
+    # Registered later: a resend fills in the account.
+    user("blk_late@goyo.test")
+    k = keys(90)
+    assert _block("blk_unknown@goyo.test", k.ed_hex).status_code == 200
+    register(client, "blk_late@goyo.test", k)
+    _block("blk_unknown@goyo.test", k.ed_hex)
+    row = [r for r in _rows(main.NearbyBlock, blocker_email="blk_unknown@goyo.test")
+           if r.blocked_key == k.ed_hex][0]
+    assert row.blocked_email == "blk_late@goyo.test"
 
 
 def test_blocking_your_own_key_is_ignored():
@@ -90,20 +137,34 @@ def test_blocking_your_own_key_is_ignored():
     assert _rows(main.NearbyBlock, blocker_email="blk_self@goyo.test") == []
 
 
-def test_the_download_covers_the_blocked_persons_new_phone():
+def test_the_download_refuses_their_new_phone_by_hash_only():
     user("blk_dl@goyo.test")
     user("blk_dl_them@goyo.test")
     register(client, "blk_dl_them@goyo.test", keys(83))
     _block("blk_dl@goyo.test", keys(83).ed_hex)
-    # They get a new phone after the block.
-    register(client, "blk_dl_them@goyo.test", keys(84))
-    got = client.get("/api/nearby/blocks", headers=headers("blk_dl@goyo.test"))
-    assert got.status_code == 200
-    assert set(got.json()["keys"]) >= {keys(83).ed_hex, keys(84).ed_hex}
-    assert "@" not in got.text
+    register(client, "blk_dl_them@goyo.test", keys(84))   # a new phone
+    got = _download("blk_dl@goyo.test")
+    assert got["keys"] == [keys(83).ed_hex]
+    assert main.block_hash(keys(84).ed_hex) in got["key_hashes"]
+    # The new key itself is never handed out.
+    assert keys(84).ed_hex not in str(got)
 
 
-def test_a_connect_block_reaches_nearby_too():
+def test_revoked_keys_are_not_in_the_hashes():
+    user("blk_rv@goyo.test")
+    user("blk_rv_them@goyo.test")
+    register(client, "blk_rv_them@goyo.test", keys(91))
+    _block("blk_rv@goyo.test", keys(91).ed_hex)
+    kid = register(client, "blk_rv_them@goyo.test", keys(92)).json()["key_id"]
+    client.delete(f"/api/nearby/device-keys/{kid}",
+                  headers=headers("blk_rv_them@goyo.test"))
+    got = _download("blk_rv@goyo.test")
+    assert main.block_hash(keys(92).ed_hex) not in got["key_hashes"]
+
+
+def test_a_connect_block_reaches_nearby_as_hashes_not_keys():
+    """Blocking someone from a Discover card must not hand you the keys you
+    would need to tell when they are nearby."""
     user("blk_c@goyo.test")
     user("blk_c_them@goyo.test")
     register(client, "blk_c_them@goyo.test", keys(85))
@@ -115,29 +176,35 @@ def test_a_connect_block_reaches_nearby_too():
         db.commit()
     finally:
         db.close()
-    got = client.get("/api/nearby/blocks", headers=headers("blk_c@goyo.test"))
-    assert keys(85).ed_hex in got.json()["keys"]
+    got = _download("blk_c@goyo.test")
+    assert got["keys"] == []
+    assert got["key_hashes"] == [main.block_hash(keys(85).ed_hex)]
 
 
-def test_being_blocked_does_not_hand_you_the_blockers_keys():
+def test_being_blocked_hands_you_nothing_of_the_blockers():
     user("blk_victim@goyo.test")
     user("blk_pest@goyo.test")
     register(client, "blk_victim@goyo.test", keys(86))
     register(client, "blk_pest@goyo.test", keys(87))
     _block("blk_victim@goyo.test", keys(87).ed_hex)
-    got = client.get("/api/nearby/blocks", headers=headers("blk_pest@goyo.test"))
-    assert keys(86).ed_hex not in got.json()["keys"]
+    got = _download("blk_pest@goyo.test")
+    assert got == {"keys": [], "key_hashes": [], "truncated": False}
 
 
-def test_unblocking_removes_the_nearby_block_only():
+def test_unblocking_removes_only_your_own_block():
     user("blk_undo@goyo.test")
+    user("blk_undo_other@goyo.test")
     user("blk_undo_them@goyo.test")
     register(client, "blk_undo_them@goyo.test", keys(88))
+    match("blk_undo@goyo.test", "blk_undo_them@goyo.test")
     _block("blk_undo@goyo.test", keys(88).ed_hex)
+    _block("blk_undo_other@goyo.test", keys(88).ed_hex)
     r = client.delete(f"/api/nearby/blocks/{keys(88).ed_hex}",
                       headers=headers("blk_undo@goyo.test"))
     assert r.status_code == 200
     assert _rows(main.NearbyBlock, blocker_email="blk_undo@goyo.test") == []
+    assert len(_rows(main.NearbyBlock,
+                     blocker_email="blk_undo_other@goyo.test")) == 1
     # Connect has its own unblock, in Account settings.
     assert len(_rows(main.ConnectBlock,
                      blocker_email="blk_undo@goyo.test")) == 1
@@ -163,9 +230,13 @@ def test_signals_ride_only_with_a_block_and_only_known_kinds():
     assert _rows(main.RiskSignal, subject_key=other) == []
 
 
-def test_malformed_keys_and_oversized_batches_are_refused():
+def test_a_malformed_key_is_skipped_not_fatal_to_the_batch():
     user("blk_bad@goyo.test")
-    assert _block("blk_bad@goyo.test", "XYZ").status_code == 422
+    r = _block("blk_bad@goyo.test", "XYZ", "12" * 32)
+    assert r.status_code == 200 and r.json()["stored"] == 1
+    assert [b.blocked_key for b in
+            _rows(main.NearbyBlock, blocker_email="blk_bad@goyo.test")] == [
+        "12" * 32]
     assert _block("blk_bad@goyo.test",
                   *[f"{i:064x}" for i in range(51)]).status_code == 422
     assert client.post("/api/nearby/blocks",

@@ -90,7 +90,9 @@ def test_an_expired_mute_pushes_again(monkeypatch):
     user("mute_g@goyo.test")
     _phone("mute_g@goyo.test", "tok-mute-g")
     mid = match("mute_f@goyo.test", "mute_g@goyo.test")
-    past = (datetime.now() - timedelta(minutes=1)).isoformat()
+    # Phones send UTC, as the app's toUtc().toIso8601String() does.
+    from datetime import timezone
+    past = (datetime.now(timezone.utc) - timedelta(minutes=1)).isoformat()
     client.put(f"/api/connect/mutes/{mid}", json={"until": past},
                headers=headers("mute_g@goyo.test"))
     assert _push(monkeypatch, ["mute_g@goyo.test"], "message",
@@ -135,3 +137,23 @@ def test_you_cannot_mute_someone_elses_conversation():
                    headers=headers("mute_outsider@goyo.test"))
     assert r.status_code == 403
     assert client.put(f"/api/connect/mutes/{mid}", json={}).status_code == 401
+
+
+def test_until_is_read_as_utc_whatever_the_server_clock(monkeypatch):
+    user("mute_tz_a@goyo.test")
+    user("mute_tz_b@goyo.test")
+    mid = match("mute_tz_a@goyo.test", "mute_tz_b@goyo.test")
+    from datetime import timezone
+    utc_soon = (datetime.now(timezone.utc) + timedelta(hours=2))
+    for sent in (utc_soon.strftime("%Y-%m-%dT%H:%M:%SZ"),
+                 utc_soon.replace(tzinfo=None).isoformat(),
+                 utc_soon.astimezone(timezone(timedelta(hours=5, minutes=30)))
+                 .isoformat()):
+        r = client.put(f"/api/connect/mutes/{mid}", json={"until": sent},
+                       headers=headers("mute_tz_a@goyo.test"))
+        stored = datetime.fromisoformat(r.json()["until"])
+        # Stored as local time, two hours from now in every spelling.
+        assert abs((stored - datetime.now()) - timedelta(hours=2)) \
+            < timedelta(minutes=1), sent
+    assert client.put(f"/api/connect/mutes/{mid}", json={"until": "soon"},
+                      headers=headers("mute_tz_a@goyo.test")).status_code == 422

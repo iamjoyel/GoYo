@@ -101,7 +101,8 @@ class Keys(NamedTuple):
         return self.x_pub.hex()
 
 
-def keys(seed: int) -> Keys:
+def _keys(label: str) -> Keys:
+    import hashlib
     from cryptography.hazmat.primitives.asymmetric.ed25519 import (
         Ed25519PrivateKey)
     from cryptography.hazmat.primitives.asymmetric.x25519 import (
@@ -109,10 +110,19 @@ def keys(seed: int) -> Keys:
     from cryptography.hazmat.primitives.serialization import (
         Encoding, PublicFormat)
     raw = (Encoding.Raw, PublicFormat.Raw)
-    ed = Ed25519PrivateKey.from_private_bytes(bytes([seed]) * 32)
-    x = X25519PrivateKey.from_private_bytes(bytes([seed ^ 0xFF]) * 32)
+    ed = Ed25519PrivateKey.from_private_bytes(
+        hashlib.sha256(f"ed:{label}".encode()).digest())
+    x = X25519PrivateKey.from_private_bytes(
+        hashlib.sha256(f"x:{label}".encode()).digest())
     return Keys(ed, x, ed.public_key().public_bytes(*raw),
                 x.public_key().public_bytes(*raw))
+
+
+def keyring(namespace: str):
+    """`keys(n)` for one test file: the same n always gives the same keys
+    there, and never another file's -- CI runs every file against one shared
+    database, where two files registering one key would collide."""
+    return lambda seed: _keys(f"{namespace}:{seed}")
 
 
 def b64(raw: bytes) -> str:
