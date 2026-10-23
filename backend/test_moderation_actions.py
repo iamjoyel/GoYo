@@ -289,7 +289,100 @@ def test_an_action_row_without_a_subject_does_not_empty_every_deck():
         db.commit()
     finally:
         db.close()
-    deck = client.get(
-        "/api/connect/discover?email=deck_viewer@goyo.test&radius_km=20000",
-        headers=headers("deck_viewer@goyo.test"))
-    assert "deck_visible" in deck.text
+    # Asked of the filter itself: a deck is one page of 25, and in CI's shared
+    # database this traveller may simply not be on it.
+    db = main.SessionLocal()
+    try:
+        shown = {e for (e,) in db.query(main.ConnectProfile.user_email).filter(
+            main.func.lower(main.ConnectProfile.user_email).notin_(
+                main._restricted_subjects()))}
+        assert "deck_visible@goyo.test" in shown
+    finally:
+        db.close()
+
+
+
+def test_a_restricted_account_cannot_edit_a_message_into_new_words():
+    user("rs_edit_a@goyo.test")
+    user("rs_edit_b@goyo.test")
+    mid = match("rs_edit_a@goyo.test", "rs_edit_b@goyo.test")
+    sent = client.post(f"/api/connect/chat/{mid}/messages", json={
+        "sender_email": "rs_edit_a@goyo.test", "text": "hello"},
+        headers=headers("rs_edit_a@goyo.test"))
+    assert sent.status_code == 200, sent.text
+    add_action("rs_edit_a@goyo.test", "connect_restricted")
+    db = main.SessionLocal()
+    try:
+        msg_id = db.query(main.ConnectMessage).filter(
+            main.ConnectMessage.match_id == mid).first().id
+    finally:
+        db.close()
+    r = client.patch(f"/api/connect/chat/{mid}/messages/{msg_id}",
+                     json={"email": "rs_edit_a@goyo.test", "text": "new words"},
+                     headers=headers("rs_edit_a@goyo.test"))
+    assert r.status_code == 403
+
+
+# -- A timed suspension ends by itself; a hand-set one does not -------------
+
+def _expire_actions(email):
+    db = main.SessionLocal()
+    try:
+        for a in db.query(main.ModerationAction).filter(
+                main.ModerationAction.subject_email == email):
+            a.expires_at = (datetime.now() - timedelta(minutes=1)).isoformat()
+        db.commit()
+    finally:
+        db.close()
+
+
+def _sweep():
+    db = main.SessionLocal()
+    try:
+        return main.lift_ended_suspensions(db)
+    finally:
+        db.close()
+
+
+def test_a_timed_suspension_lifts_once_it_has_ended():
+    user("susp_timed@goyo.test")
+    _issue("susp_timed@goyo.test", "suspended", duration_days=1)
+    assert _status("susp_timed@goyo.test").status == "Suspended"
+    _expire_actions("susp_timed@goyo.test")
+    assert _sweep() >= 1
+    assert _status("susp_timed@goyo.test").status == "Active"
+
+
+def test_signing_in_lifts_an_ended_suspension_without_waiting_for_the_sweep():
+    user("susp_signin@goyo.test")
+    _issue("susp_signin@goyo.test", "suspended", duration_days=1)
+    _expire_actions("susp_signin@goyo.test")
+    db = main.SessionLocal()
+    try:
+        u = db.query(main.User).filter(
+            main.User.email == "susp_signin@goyo.test").first()
+        assert main._lift_suspension_if_due(db, u) is True
+    finally:
+        db.close()
+    assert _status("susp_signin@goyo.test").status == "Active"
+
+
+def test_a_suspension_set_by_hand_is_never_lifted_by_an_expiry():
+    user("susp_manual@goyo.test")
+    _issue("susp_manual@goyo.test", "suspended", duration_days=1)
+    uid = _status("susp_manual@goyo.test").id
+    # An admin then suspends them by hand on the Users page.
+    r = client.put(f"/api/admin/users/{uid}/status", json={"status": "Suspended"},
+                   headers=admin_headers())
+    assert r.status_code == 200, r.text
+    _expire_actions("susp_manual@goyo.test")
+    _sweep()
+    assert _status("susp_manual@goyo.test").status == "Suspended"
+
+
+def test_revoking_a_suspension_that_did_not_set_the_status_leaves_it_alone():
+    user("susp_prior@goyo.test", status="Suspended")    # suspended by hand
+    aid = _issue("susp_prior@goyo.test", "suspended").json()["action"]["id"]
+    client.post(f"/api/admin/safety/actions/{aid}/revoke",
+                json={"reason": "Not needed"}, headers=admin_headers())
+    assert _status("susp_prior@goyo.test").status == "Suspended"

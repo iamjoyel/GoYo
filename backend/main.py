@@ -19,7 +19,7 @@ from itinerary.plan import plan_trip
 from itinerary.requirements import RequirementsError, build_requirements
 from itinerary import osm_venues as itinerary_osm_venues
 from itinerary import weather as itinerary_weather
-from sqlalchemy import create_engine, Column, Integer, String, Boolean, Float, UniqueConstraint, ForeignKey, Table, Text, case, text, func, and_, or_, exists, select
+from sqlalchemy import create_engine, Column, Integer, String, Boolean, Float, UniqueConstraint, ForeignKey, Table, Text, case, text, func, and_, or_, exists, select, literal, cast
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.declarative import declarative_base
 from sqlalchemy.orm import sessionmaker, Session, relationship, selectinload
@@ -2042,6 +2042,7 @@ def _find_oauth_user(db: Session, email: str,
     user = db.query(User).filter(User.email == email).first()
     if not user:
         return None
+    _lift_suspension_if_due(db, user)    # a timed suspension that has ended
     if user.status == "Suspended":
         raise HTTPException(status_code=403, detail="Account is suspended")
     # Signing back in restores/recycles a soft-deleted account.
@@ -2482,6 +2483,7 @@ def login_user(credentials: LoginSchema, request: Request,
 
     _LOGIN_FAILURES.pop(email_key, None)   # a real sign-in clears the counter
 
+    _lift_suspension_if_due(db, user)    # a timed suspension that has ended
     if user.status == "Suspended":
         raise HTTPException(status_code=403, detail="Account is suspended")
 
@@ -3435,6 +3437,49 @@ def _set_user_status(db: Session, user: "User", status: str) -> str:
         _bump_token_version(db, user)
     return old
 
+def _lift_suspension_if_due(db: Session, user: "User") -> bool:
+    """Set the account Active again once its moderation suspension has ended.
+
+    Only when a moderation action is what suspended it (`applied_status`) and
+    no suspension is still in force: an expiry date has no say over a
+    suspension made by hand on the Users page. Run on revoke, on every
+    sign-in attempt (so a timed suspension ends on time, not at the next
+    daily sweep) and by that sweep. Commits when it changes anything.
+    """
+    if user is None or user.status != "Suspended":
+        return False
+    email = (user.email or "").lower()
+    if _live_action(db, email, "suspended"):
+        return False
+    owners = (db.query(ModerationAction)
+                .filter(func.lower(ModerationAction.subject_email) == email,
+                        ModerationAction.kind == "suspended",
+                        ModerationAction.applied_status == True)  # noqa: E712
+                .all())
+    if not owners:
+        return False
+    _set_user_status(db, user, "Active")
+    for a in owners:
+        a.applied_status = False
+    db.commit()
+    _audit("system", "suspension_lifted", target=email,
+           detail="the moderation suspension ended")
+    return True
+
+
+def lift_ended_suspensions(db: Session) -> int:
+    """The daily sweep's half of _lift_suspension_if_due."""
+    lifted = 0
+    emails = {e.lower() for (e,) in db.query(ModerationAction.subject_email)
+              .filter(ModerationAction.kind == "suspended",
+                      ModerationAction.applied_status == True)  # noqa: E712
+              if e}
+    for email in emails:
+        user = db.query(User).filter(func.lower(User.email) == email).first()
+        if _lift_suspension_if_due(db, user):
+            lifted += 1
+    return lifted
+
 @app.put("/api/admin/users/{user_id}/status", response_model=UserSchema)
 def update_user_status(user_id: int, data: UserStatusSchema,
                        actor: str = Depends(admin_actor),
@@ -3447,6 +3492,13 @@ def update_user_status(user_id: int, data: UserStatusSchema,
     if user.role == "Admin" and data.status != "Active":
         raise HTTPException(status_code=400, detail="Admin accounts cannot be suspended")
     old = _set_user_status(db, user, data.status)
+    # A status set by hand is this admin's decision from now on: no moderation
+    # suspension's expiry may undo it (_lift_suspension_if_due).
+    (db.query(ModerationAction)
+       .filter(func.lower(ModerationAction.subject_email) == user.email.lower(),
+               ModerationAction.applied_status == True)  # noqa: E712
+       .update({ModerationAction.applied_status: False},
+               synchronize_session=False))
     db.commit()
     db.refresh(user)
     _audit(actor, "user_status_change", target=user.email,
@@ -7020,49 +7072,61 @@ def purge_personal_data(db: Session, email: str) -> dict:
                synchronize_session=False))
 
     # Secure Nearby & safety, by the same two rules. Their Nearby keys,
-    # preferences, blocks either way, mutes and uploaded consents go. Safety
-    # reports ABOUT them go with their evidence; reports BY them keep their
-    # substance, anonymised. Their actions, appeals and signals go too: a
+    # preferences, blocks either way, mutes and consents go. Safety reports
+    # ABOUT them go with their evidence -- found by account AND by every key
+    # they ever held, since a report on a key nobody had resolved yet names no
+    # account. Reports BY them keep their substance, anonymised, with a fresh
+    # client id: (reporter, client id) is unique and the id is the phone's
+    # choice, so two anonymised reporters could otherwise collide and fail
+    # every purge after them. Their actions, appeals and signals go too: a
     # deleted account has nothing left to restrict, and the reasons name them.
+    # Connect tables keep addresses as typed, so every match ignores case.
+    their_keys = [k for (k,) in db.query(NearbyDeviceKey.ed_pub)
+                  .filter(func.lower(NearbyDeviceKey.user_email) == email)]
     _n("nearby_device_keys", db.query(NearbyDeviceKey)
-       .filter(NearbyDeviceKey.user_email == email)
+       .filter(func.lower(NearbyDeviceKey.user_email) == email)
        .delete(synchronize_session=False))
     _n("nearby_key_challenges", db.query(NearbyKeyChallenge)
-       .filter(NearbyKeyChallenge.user_email == email)
+       .filter(func.lower(NearbyKeyChallenge.user_email) == email)
        .delete(synchronize_session=False))
     _n("nearby_preferences", db.query(NearbyPreference)
-       .filter(NearbyPreference.user_email == email)
+       .filter(func.lower(NearbyPreference.user_email) == email)
        .delete(synchronize_session=False))
     _n("nearby_blocks", db.query(NearbyBlock)
-       .filter((NearbyBlock.blocker_email == email) |
-               (NearbyBlock.blocked_email == email))
+       .filter((func.lower(NearbyBlock.blocker_email) == email) |
+               (func.lower(NearbyBlock.blocked_email) == email) |
+               NearbyBlock.blocked_key.in_(their_keys or [""]))
        .delete(synchronize_session=False))
     _n("connect_mutes", db.query(ConnectMute)
-       .filter(ConnectMute.user_email == email)
+       .filter(func.lower(ConnectMute.user_email) == email)
        .delete(synchronize_session=False))
     _n("nearby_link_consents", db.query(NearbyLinkConsent)
-       .filter(NearbyLinkConsent.uploaded_by == email)
+       .filter((func.lower(NearbyLinkConsent.uploaded_by) == email) |
+               NearbyLinkConsent.key_lo.in_(their_keys or [""]) |
+               NearbyLinkConsent.key_hi.in_(their_keys or [""]))
        .delete(synchronize_session=False))
-    about_them = [i for (i,) in db.query(SafetyReport.id)
-                  .filter(SafetyReport.reported_email == email)]
-    if about_them:
+    about_them = (func.lower(SafetyReport.reported_email) == email) |         SafetyReport.reported_key.in_(their_keys or [""])
+    about_ids = [i for (i,) in db.query(SafetyReport.id).filter(about_them)]
+    if about_ids:
         _n("safety_evidence", db.query(SafetyEvidence)
-           .filter(SafetyEvidence.report_id.in_(about_them))
+           .filter(SafetyEvidence.report_id.in_(about_ids))
            .delete(synchronize_session=False))
-    _n("safety_reports", db.query(SafetyReport)
-       .filter(SafetyReport.reported_email == email)
+    _n("safety_reports", db.query(SafetyReport).filter(about_them)
        .delete(synchronize_session=False))
     _n("safety_reports_anonymised", db.query(SafetyReport)
-       .filter(SafetyReport.reporter_email == email)
-       .update({SafetyReport.reporter_email: ANONYMOUS_ACTOR},
+       .filter(func.lower(SafetyReport.reporter_email) == email)
+       .update({SafetyReport.reporter_email: ANONYMOUS_ACTOR,
+                SafetyReport.client_report_id:
+                    literal("anon-") + cast(SafetyReport.id, String)},
                synchronize_session=False))
     _n("risk_signals", db.query(RiskSignal)
-       .filter(RiskSignal.subject_email == email)
+       .filter((func.lower(RiskSignal.subject_email) == email) |
+               RiskSignal.subject_key.in_(their_keys or [""]))
        .delete(synchronize_session=False))
     their_actions = [i for (i,) in db.query(ModerationAction.id)
                      .filter(func.lower(ModerationAction.subject_email) == email)]
     _n("moderation_appeals", db.query(ModerationAppeal)
-       .filter((ModerationAppeal.user_email == email) |
+       .filter((func.lower(ModerationAppeal.user_email) == email) |
                (ModerationAppeal.action_id.in_(their_actions or [0])))
        .delete(synchronize_session=False))
     _n("moderation_actions", db.query(ModerationAction)
@@ -7188,21 +7252,32 @@ def run_deletion_maintenance(db: Session) -> dict:
         # A restored account is live again — leave it entirely alone.
         if rec.restored:
             continue
-        if age > cutoff_days:
-            if not rec.purged_at:
-                purge_personal_data(db, rec.email)
-            db.delete(rec)
-            db.commit()
-            expired += 1
-        elif age > RESTORE_WINDOW_DAYS and not rec.purged_at:
-            counts = purge_personal_data(db, rec.email)
-            rec.purged_at = datetime.now().isoformat()
-            db.commit()
-            _audit("system", "account_data_purged", target=rec.email,
-                   detail=f"{sum(counts.values())} rows across "
-                          f"{len(counts)} tables", severity="info")
-            purged += 1
+        # One account at a time, each in its own transaction: an account
+        # whose purge fails must not stop every account queued after it (and
+        # the expiry steps below) from running, every day, for good.
+        try:
+            if age > cutoff_days:
+                if not rec.purged_at:
+                    purge_personal_data(db, rec.email)
+                db.delete(rec)
+                db.commit()
+                expired += 1
+            elif age > RESTORE_WINDOW_DAYS and not rec.purged_at:
+                counts = purge_personal_data(db, rec.email)
+                rec.purged_at = datetime.now().isoformat()
+                db.commit()
+                _audit("system", "account_data_purged", target=rec.email,
+                       detail=f"{sum(counts.values())} rows across "
+                              f"{len(counts)} tables", severity="info")
+                purged += 1
+        except Exception as exc:  # noqa: BLE001 -- retried tomorrow
+            db.rollback()
+            log.error("[deletion] purge failed for one account: %s",
+                      type(exc).__name__)
+            _audit("system", "account_purge_failed", target=rec.email,
+                   detail=type(exc).__name__, severity="critical")
     return {"purged": purged, "ledger_expired": expired,
+            "suspensions_lifted": lift_ended_suspensions(db),
             "voice_notes_expired": expire_voice_notes(db),
             "voice_orphans_swept": sweep_orphaned_voice_objects(db),
             "notifications_expired": expire_notifications(db)}
@@ -9269,6 +9344,10 @@ class ModerationAction(Base):
     revoked_at = Column(String, nullable=True)
     revoked_by = Column(String, nullable=True)
     revoke_reason = Column(Text, nullable=True)
+    # True when this suspension is what set users.status to Suspended. Only
+    # then may its ending set the account Active again -- a suspension made by
+    # hand on the Users page belongs to that admin, not to an expiry date.
+    applied_status = Column(Boolean, default=False)
 
 class ModerationAppeal(Base):
     """One appeal against one action -- unique, so a decision is final."""
@@ -10513,7 +10592,15 @@ async def _create_match(db: Session, email_x: str, prof_x: "ConnectProfile",
     through here, so a match announces itself the same way whichever made it.
     """
     a, b = sorted([email_x, email_y])
-    match = db.query(ConnectMatch).filter(ConnectMatch.user_a == a, ConnectMatch.user_b == b).first()
+    # Found whatever case either address was written in: a pair matched by a
+    # swipe with a typed capital must not get a second match from a link.
+    lx, ly = email_x.lower(), email_y.lower()
+    match = (db.query(ConnectMatch)
+               .filter(or_(and_(func.lower(ConnectMatch.user_a) == lx,
+                                func.lower(ConnectMatch.user_b) == ly),
+                           and_(func.lower(ConnectMatch.user_a) == ly,
+                                func.lower(ConnectMatch.user_b) == lx)))
+               .first())
     if not match:
         match = ConnectMatch(user_a=a, user_b=b, created_at=_now_str())
         db.add(match)
@@ -12377,6 +12464,9 @@ def _feed_safety_queue(db: Session, *, source: str, reporter: str,
     the same person while the first is still open adds its quote to it
     rather than a new case, the same rule those routes follow.
     """
+    # Lower-case like every other Nearby/safety row: the Connect routes pass
+    # addresses as the match or profile row spells them.
+    reported_email = (reported_email or "").lower() or None
     q = db.query(SafetyReport).filter(SafetyReport.source == source,
                                       SafetyReport.reporter_email == reporter,
                                       SafetyReport.status.in_(_OPEN_STATUSES))
@@ -12554,11 +12644,31 @@ def _link_answer(db: Session, row: "NearbyLinkConsent", email: str) -> dict:
     if row.status != "linked" or row.match_id is None:
         return {"status": row.status}
     m = db.query(ConnectMatch).get(row.match_id)
-    other = m.user_b if m.user_a == email else m.user_a
+    if m is None:
+        # The match is gone (unmatched, or an account was deleted); a resend
+        # of the old consent must not bring it back or fail.
+        return {"status": "not_linked"}
+    other = (m.user_b if (m.user_a or "").lower() == email else m.user_a) or ""
     prof = (db.query(ConnectProfile)
-              .filter(ConnectProfile.user_email == other).first())
+              .filter(func.lower(ConnectProfile.user_email)
+                      == other.lower()).first())
+    if prof is None:
+        return {"status": "not_linked"}
     return {"status": "linked", "match_id": m.id,
             "public_id": _public_id_for(db, prof)}
+
+
+def _active_key_owner(db: Session, key_hex: str) -> Optional[str]:
+    """The account holding a key that is still in use -- never a retired one.
+
+    A consent links two people now, so a key retired after a lost or stolen
+    phone must not still speak for its owner: whoever holds that phone could
+    otherwise link the owner to a stranger and learn their handle.
+    """
+    row = (db.query(NearbyDeviceKey.user_email)
+             .filter(NearbyDeviceKey.ed_pub == key_hex,
+                     NearbyDeviceKey.revoked_at.is_(None)).first())
+    return row[0].lower() if row else None
 
 
 @app.post("/api/nearby/link-consents")
@@ -12588,8 +12698,12 @@ async def nearby_link_consent(data: LinkConsentSchema, request: Request,
         raise HTTPException(status_code=422,
                             detail="Both of you need to agree to this.")
     now_s = int(time.time())
+    # Bounded on both sides: a consent "made" in the future would otherwise
+    # stay usable for as long as its maker chose.
     if (lc.expires_at < now_s
-            or lc.expires_at - lc.created_at > LINK_CONSENT_MAX_S):
+            or lc.expires_at - lc.created_at > LINK_CONSENT_MAX_S
+            or lc.created_at > now_s + 300
+            or lc.expires_at > now_s + LINK_CONSENT_MAX_S + 300):
         raise HTTPException(status_code=400,
                             detail="This request expired. Ask again nearby.")
 
@@ -12619,18 +12733,39 @@ async def nearby_link_consent(data: LinkConsentSchema, request: Request,
             expires_at=datetime.fromtimestamp(lc.expires_at).isoformat(),
             created_at=_iso_now())
         db.add(row)
-        db.flush()
+        try:
+            db.flush()
+        except IntegrityError:
+            # The other phone uploaded the same consent at the same moment.
+            db.rollback()
+            row = (db.query(NearbyLinkConsent)
+                     .filter(NearbyLinkConsent.consent_id == cid).first())
+            if row is None or row.statement != stmt_b64:
+                raise HTTPException(status_code=409,
+                                    detail="Conflicting request")
+            if row.status != "pending":
+                return _link_answer(db, row, email)
 
-    owner_lo, owner_hi = _key_owner(db, lo_hex), _key_owner(db, hi_hex)
+    owner_lo = _active_key_owner(db, lo_hex)
+    owner_hi = _active_key_owner(db, hi_hex)
     if owner_lo is None or owner_hi is None:
         db.commit()
         return {"status": "pending"}
     other = owner_hi if owner_lo == email else owner_lo
     prof_me = (db.query(ConnectProfile)
-                 .filter(ConnectProfile.user_email == email).first())
+                 .filter(func.lower(ConnectProfile.user_email) == email).first())
     prof_other = (db.query(ConnectProfile)
-                    .filter(ConnectProfile.user_email == other).first())
+                    .filter(func.lower(ConnectProfile.user_email)
+                            == other).first())
+
+    def _unusable(who):
+        # Eligible, or only missing a traveller card (that is "pending"):
+        # a deleted, suspended or restricted account is never linked.
+        ok, why = _nearby_eligible(db, who)
+        return not ok and why != "needs_card"
+
     refused = (owner_lo == owner_hi
+               or _unusable(email) or _unusable(other)
                or other in _blocked_emails_ci(db, email)
                # A Nearby block either way counts too: the uploader signed
                # this, so it tells them nothing they do not already know.
@@ -12856,8 +12991,10 @@ def admin_safety_reports(status: str = "", source: str = "", reason: str = "",
     term = (q or "").strip().lower()
     if term:
         like = f"%{term}%"
-        query = query.filter(or_(func.lower(SafetyReport.reporter_email).like(like),
-                                 func.lower(SafetyReport.reported_email).like(like),
+        # The reported side only. Matching reporters' addresses would let a
+        # search answer "did this person report anyone?", which is exactly
+        # what masking the reporter column is there to keep quiet.
+        query = query.filter(or_(func.lower(SafetyReport.reported_email).like(like),
                                  SafetyReport.reported_key.like(f"{term}%")))
     page_size = max(1, min(int(page_size), 100))
     page = max(1, int(page))
@@ -13095,7 +13232,9 @@ def admin_issue_action(data: ModerationActionSchema,
         expires_at=(now + timedelta(days=days)).isoformat() if days else None)
     db.add(action)
     if data.kind == "suspended" and u.status != "Suspended":
+        # This action now owns the status, so its end may restore it.
         _set_user_status(db, u, "Suspended")
+        action.applied_status = True
     db.flush()
     for r in reports:
         _close_report(db, r, "Actioned")
@@ -13112,13 +13251,11 @@ def _revoke_action(db: Session, action: "ModerationAction", by: str,
     action.revoked_by = by
     action.revoke_reason = why[:1000]
     db.flush()
-    if action.kind == "suspended" and not _live_action(
-            db, action.subject_email, "suspended"):
-        u = (db.query(User)
-               .filter(func.lower(User.email)
-                       == action.subject_email.lower()).first())
-        if u is not None and u.status == "Suspended":
-            _set_user_status(db, u, "Active")
+    if action.kind == "suspended":
+        # Active again only if no other suspension is in force and moderation,
+        # not a hand-set status on the Users page, is what suspended them.
+        _lift_suspension_if_due(db, db.query(User).filter(
+            func.lower(User.email) == action.subject_email.lower()).first())
 
 
 class RevokeSchema(BaseModel):

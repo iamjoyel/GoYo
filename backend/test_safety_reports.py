@@ -528,3 +528,95 @@ def test_purge_leaves_no_safety_row_that_names_the_person():
             main.SafetyEvidence.report_id == rid).count() == 0
     finally:
         db.close()
+
+
+
+def test_two_anonymised_reporters_with_the_same_client_id_both_purge():
+    """The phone chooses its report ids, so two people can pick the same one.
+    Anonymising both under one address must not collide and stop the purge."""
+    for who in ("same_id_1@goyo.test", "same_id_2@goyo.test"):
+        user(who)
+        assert _report(who, keys(170).ed_hex, client_id="x1").status_code == 200
+    db = main.SessionLocal()
+    try:
+        for who in ("same_id_1@goyo.test", "same_id_2@goyo.test"):
+            main.purge_personal_data(db, who)
+            db.commit()
+        rows = db.query(main.SafetyReport).filter(
+            main.SafetyReport.reporter_email == main.ANONYMOUS_ACTOR).all()
+        assert len({r.client_report_id for r in rows}) == len(rows)
+    finally:
+        db.close()
+
+
+def test_one_failing_purge_does_not_stop_the_others(monkeypatch):
+    db = main.SessionLocal()
+    try:
+        for who in ("fail_purge@goyo.test", "ok_purge@goyo.test"):
+            user(who)
+            db.add(main.DeletedAccount(email=who, deleted_at=(
+                datetime.now() - timedelta(days=40)).isoformat()))
+        db.commit()
+        real = main.purge_personal_data
+
+        def flaky(session, email):
+            if email == "fail_purge@goyo.test":
+                raise RuntimeError("boom")
+            return real(session, email)
+
+        monkeypatch.setattr(main, "purge_personal_data", flaky)
+        main.run_deletion_maintenance(db)
+        recs = {r.email: r.purged_at for r in db.query(main.DeletedAccount)
+                .filter(main.DeletedAccount.email.in_(
+                    ["fail_purge@goyo.test", "ok_purge@goyo.test"]))}
+        assert recs["fail_purge@goyo.test"] is None
+        assert recs["ok_purge@goyo.test"] is not None
+    finally:
+        db.close()
+
+
+def test_purge_finds_reports_by_key_and_in_any_case():
+    gone = "purge_key@goyo.test"
+    user(gone)
+    user("purge_key_rep@goyo.test")
+    k = keys(171)
+    # Reported before their phone ever registered: the report names only a key.
+    early = _report("purge_key_rep@goyo.test", k.ed_hex).json()["report_id"]
+    register(client, gone, k)
+    db = main.SessionLocal()
+    try:
+        # And a Connect report on the address as the profile spelled it.
+        main._feed_safety_queue(db, source="connect",
+                                reporter="purge_key_rep@goyo.test",
+                                reason="spam",
+                                reported_email="Purge_Key@GoYo.test")
+        main.purge_personal_data(db, gone)
+        db.commit()
+        assert db.query(main.SafetyReport).get(early) is None
+        assert db.query(main.SafetyReport).filter(
+            main.func.lower(main.SafetyReport.reported_email) == gone
+        ).count() == 0
+    finally:
+        db.close()
+
+
+def test_a_queue_failure_never_changes_what_the_old_route_answers(monkeypatch):
+    user("quiet_feed@goyo.test")
+
+    def explode(*a, **kw):
+        raise RuntimeError("queue down")
+
+    monkeypatch.setattr(main, "_feed_safety_queue", explode)
+    r = client.post("/api/app/mesh-reports", json={
+        "reporter_email": "quiet_feed@goyo.test", "node_id": "feedfeedfeed",
+        "reason": "Other"}, headers=headers("quiet_feed@goyo.test"))
+    assert r.status_code == 200 and r.json() == {"status": "received"}
+
+
+def test_searching_the_queue_never_finds_a_report_by_its_reporter():
+    rid, _ = _verified_case("q_secret_rep@goyo.test", "q_secret_sub@goyo.test",
+                            172, 173, "x")
+    by_reporter = _admin("get", "/api/admin/safety/reports?q=q_secret_rep")
+    by_subject = _admin("get", "/api/admin/safety/reports?q=q_secret_sub")
+    assert rid not in [i["id"] for i in by_reporter.json()["items"]]
+    assert rid in [i["id"] for i in by_subject.json()["items"]]

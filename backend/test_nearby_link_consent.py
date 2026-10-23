@@ -221,3 +221,79 @@ def test_a_nearby_block_either_way_means_not_linked():
                 headers=headers("lk_nb_b@goyo.test"))
     r = _post("lk_nb_a@goyo.test", _consent(ka, kb, consent_id=_cid(13)))
     assert r.json() == {"status": "not_linked"}
+
+
+
+def test_a_retired_key_cannot_speak_for_its_owner():
+    """A stolen phone whose key the owner retired: its holder must not be able
+    to link the owner to a stranger (and so learn their handle)."""
+    ka, kb = _pair("lk_thief@goyo.test", "lk_victim@goyo.test", 155, 156)
+    kid = register(client, "lk_victim@goyo.test", kb).json()["key_id"]
+    client.delete(f"/api/nearby/device-keys/{kid}",
+                  headers=headers("lk_victim@goyo.test"))
+    r = _post("lk_thief@goyo.test", _consent(ka, kb, consent_id=_cid(14)))
+    assert r.json()["status"] != "linked"
+    assert "public_id" not in r.json()
+    assert _matches("lk_thief@goyo.test", "lk_victim@goyo.test") == []
+
+
+def test_a_consent_made_in_the_future_is_refused():
+    ka, kb = _pair("lk_fut_a@goyo.test", "lk_fut_b@goyo.test", 157, 158)
+    future = int(time.time()) + 5 * 365 * 86400
+    r = _post("lk_fut_a@goyo.test", _consent(ka, kb, consent_id=_cid(15),
+                                             created=future))
+    assert r.status_code == 400
+
+
+def test_a_suspended_or_deleted_account_is_never_linked():
+    ka, kb = _pair("lk_st_a@goyo.test", "lk_st_b@goyo.test", 159, 160)
+    db = main.SessionLocal()
+    try:
+        u = db.query(main.User).filter(
+            main.User.email == "lk_st_b@goyo.test").first()
+        u.status = "Deleted"
+        db.commit()
+    finally:
+        db.close()
+    r = _post("lk_st_a@goyo.test", _consent(ka, kb, consent_id=_cid(16)))
+    assert r.json() == {"status": "not_linked"}
+
+
+def test_a_resend_after_the_match_is_gone_answers_not_linked():
+    ka, kb = _pair("lk_gone_a@goyo.test", "lk_gone_b@goyo.test", 161, 162)
+    body = _consent(ka, kb, consent_id=_cid(17))
+    assert _post("lk_gone_a@goyo.test", body).json()["status"] == "linked"
+    db = main.SessionLocal()
+    try:
+        for m in db.query(main.ConnectMatch).filter(
+                main.ConnectMatch.user_a.in_(["lk_gone_a@goyo.test",
+                                              "lk_gone_b@goyo.test"])):
+            db.delete(m)
+        db.commit()
+    finally:
+        db.close()
+    r = _post("lk_gone_a@goyo.test", body)
+    assert r.status_code == 200
+    assert r.json() == {"status": "not_linked"}
+
+
+def test_a_swipe_match_in_another_case_is_reused_not_duplicated():
+    ka, kb = _pair("lk_cs_a@goyo.test", "lk_cs_b@goyo.test", 163, 164)
+    db = main.SessionLocal()
+    try:
+        db.add(main.ConnectMatch(user_a="LK_CS_A@goyo.test",
+                                 user_b="lk_cs_b@goyo.test",
+                                 created_at=main._now_str()))
+        db.commit()
+    finally:
+        db.close()
+    r = _post("lk_cs_a@goyo.test", _consent(ka, kb, consent_id=_cid(18)))
+    assert r.json()["status"] == "linked"
+    db = main.SessionLocal()
+    try:
+        n = db.query(main.ConnectMatch).filter(
+            main.func.lower(main.ConnectMatch.user_a).in_(
+                ["lk_cs_a@goyo.test", "lk_cs_b@goyo.test"])).count()
+        assert n == 1
+    finally:
+        db.close()
