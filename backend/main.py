@@ -12317,11 +12317,14 @@ def block_hash(ed_hex: str) -> str:
     """SHA-256(GoYoBlockHash/2 ‖ ed_pub), hex: how a blocker's phone knows a
     blocked person's OTHER phones.
 
-    A hash and not the key, on purpose. With the key, a phone can run trust
-    probes and so tell when that person is nearby -- and anyone could get
-    those keys by blocking someone on Connect. With only the hash it can do
-    one thing: recognise the key when that person reveals it by contacting
-    them, and refuse. Nobody can be found or followed with it.
+    A hash and not the key, on purpose: with the key a phone can run trust
+    probes. But the domain is public, so anyone holding a key can test it
+    against a list of hashes -- a hash is a recognition list, never a secret.
+    That is why the route below hands out hashes only for people the caller
+    already knows: an account they met through one of its keys (so they learn
+    only that its phones are one person's), or a Connect match. Hashing the
+    keys of anyone blocked from a Discover card would let block/fetch/unblock
+    answer "is this the account behind the key I heard over Bluetooth?".
     """
     return hashlib.sha256(BLOCK_HASH_DOMAIN + bytes.fromhex(ed_hex)).hexdigest()
 
@@ -12331,10 +12334,12 @@ def nearby_blocked_keys(request: Request, db: Session = Depends(get_db)):
     """What this phone should refuse, as two lists.
 
     `keys`: the keys the caller blocked themselves -- they already hold them.
-    `key_hashes`: block_hash() of every OTHER active key of every account they
-    blocked, on Nearby or on Connect, so a blocked person's new phone is still
-    refused. Only the caller's own blocks: being blocked never hands you
-    anything of the blocker's.
+    `key_hashes`: block_hash() of every OTHER active key of an account the
+    caller blocked on Nearby, or blocked on Connect while they were matched,
+    so that person's new phone is still refused. A Connect block of anyone
+    else adds nothing here (see block_hash: it would be an account oracle);
+    that person's phone is refused once it contacts them and is blocked.
+    Only the caller's own blocks: being blocked never hands you anything.
     """
     email = _caller(request)
     keys = {k for (k,) in db.query(NearbyBlock.blocked_key)
@@ -12342,8 +12347,10 @@ def nearby_blocked_keys(request: Request, db: Session = Depends(get_db)):
     accounts = {(e or "").lower() for (e,) in db.query(NearbyBlock.blocked_email)
                 .filter(NearbyBlock.blocker_email == email,
                         NearbyBlock.blocked_email.isnot(None))}
-    accounts |= {(e or "").lower() for (e,) in db.query(ConnectBlock.blocked_email)
-                 .filter(func.lower(ConnectBlock.blocker_email) == email)}
+    accounts |= {other for other in (
+                     (e or "").lower() for (e,) in db.query(ConnectBlock.blocked_email)
+                     .filter(func.lower(ConnectBlock.blocker_email) == email))
+                 if _matched(db, email, other)}
     hashes = set()
     if accounts:
         hashes = {block_hash(k) for (k,) in db.query(NearbyDeviceKey.ed_pub)

@@ -162,9 +162,10 @@ def test_revoked_keys_are_not_in_the_hashes():
     assert main.block_hash(keys(92).ed_hex) not in got["key_hashes"]
 
 
-def test_a_connect_block_reaches_nearby_as_hashes_not_keys():
-    """Blocking someone from a Discover card must not hand you the keys you
-    would need to tell when they are nearby."""
+def test_a_connect_block_on_a_stranger_reveals_nothing_about_their_keys():
+    """The security review's attack: block a Discover card, fetch the list,
+    test the hash of a key heard over Bluetooth, unblock. A hit would say
+    whose key it is. An unmatched Connect block therefore adds nothing."""
     user("blk_c@goyo.test")
     user("blk_c_them@goyo.test")
     register(client, "blk_c_them@goyo.test", keys(85))
@@ -177,8 +178,26 @@ def test_a_connect_block_reaches_nearby_as_hashes_not_keys():
     finally:
         db.close()
     got = _download("blk_c@goyo.test")
+    assert main.block_hash(keys(85).ed_hex) not in got["key_hashes"]
     assert got["keys"] == []
-    assert got["key_hashes"] == [main.block_hash(keys(85).ed_hex)]
+
+
+def test_a_connect_block_on_a_match_reaches_nearby_as_hashes_not_keys():
+    user("blk_cm@goyo.test")
+    user("blk_cm_them@goyo.test")
+    register(client, "blk_cm_them@goyo.test", keys(95))
+    match("blk_cm@goyo.test", "blk_cm_them@goyo.test")
+    db = main.SessionLocal()
+    try:
+        db.add(main.ConnectBlock(blocker_email="blk_cm@goyo.test",
+                                 blocked_email="blk_cm_them@goyo.test",
+                                 created_at=main._now_str()))
+        db.commit()
+    finally:
+        db.close()
+    got = _download("blk_cm@goyo.test")
+    assert got["keys"] == []
+    assert got["key_hashes"] == [main.block_hash(keys(95).ed_hex)]
 
 
 def test_being_blocked_hands_you_nothing_of_the_blockers():

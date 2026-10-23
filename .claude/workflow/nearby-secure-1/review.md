@@ -19,7 +19,7 @@ branch-wide `/code-review high` and `/security-review`. Each finding below lists
 | # | Severity | Finding | Outcome |
 |---|---|---|---|
 | 1 | **Critical** | Blocking a Nearby key wrote a `ConnectBlock`, so the Connect block list showed the owner's name, photo and handle. That made it a **key-to-account oracle** for anyone who heard a key over Bluetooth. | Fixed in `b744310`. A Nearby block reaches Connect only for a pair that is already matched. The reviewer suggested folding Nearby blocks into `_blocked_emails` instead, which was rejected: the person would then vanish from the blocker's search, and that answers the same question. A test plays the attack. |
-| 2 | Major | `GET /api/nearby/blocks` returned *usable keys* of any account blocked on Connect, so anyone could block a Discover card to get keys for tracking. | Fixed in `b744310`. The list now returns the blocker's own blocked keys plus salted **hashes** (`GoYoBlockHash/2`) of other keys. That is enough to refuse a contact, but not to probe for or follow anyone. |
+| 2 | Major | `GET /api/nearby/blocks` returned *usable keys* of any account blocked on Connect, so anyone could block a Discover card to get keys for tracking. | Fixed in `b744310`. The list now returns the blocker's own blocked keys plus domain-separated **hashes** (`GoYoBlockHash/2`) of other keys. That is enough to refuse a contact, but not to probe for anyone. The security review then showed these hashes were still an oracle when built from Connect blocks; see below. |
 | 3 | Major | Signals were accepted for any key the caller had ever blocked, so replays and empty calls added rows. | Fixed: signals are counted only with a block stored by that same call. |
 | 4 | Major | match-keys checked only `nearby_restricted`, so suspended accounts still got keys or had theirs handed out. | Fixed: both sides must pass `_nearby_eligible`. |
 | 5 | Minor | Mixed-case Connect rows were compared exactly. | Fixed in the new code (`_blocked_emails_ci`, `_matched`, lower-cased match lookups). **Pre-existing and not changed:** `_blocked_emails` and `_match_or_403` in the existing Connect routes still compare exactly. Noted as a follow-up. |
@@ -77,9 +77,35 @@ All fixed in `4330b44` and re-checked in the browser, except where the outcome s
 | 7 | Minor | The queue search matched reporters' addresses, which defeated the masking. | Fixed in `12842bc` (backend), with a test. |
 | 8–13 | Nits | Detail reloads could answer out of order; no loading state; "not valid" shown for unreadable items; a status change resent the resolution note; width; self-review was case-sensitive. | All fixed. |
 
-## Branch review — `/code-review high`, `/security-review`
+## Branch review — `/code-review high` (`38aadea`)
 
-_Pending._
+| # | Severity | Finding | Outcome |
+|---|---|---|---|
+| 1 | Major | A suspension took over any non-Suspended status. When it ended, the account became Active, which could reactivate a deleted or pending account. | Fixed: a suspension takes over only an Active status. |
+| 2 | Minor | A Nearby block skipped the caller's own Connect block whenever the other person had blocked first, so the caller's block was lost once they unblocked. | Fixed. |
+| 3 | Minor | Purge deleted *other people's* blocks on the deleted person's keys. Those keys can outlive the account on a phone. | Fixed: those blocks stay, and only the address in them is cleared. |
+| 4 | Minor | The Nearby daily report cap counted reports fed in from Connect. | Fixed: Nearby reports only. |
+| 5 | Efficiency | The admin actions list loaded the whole table for every page. | Fixed: filtered and paged in SQL. |
+| 6 | Efficiency | match-keys made N+1 eligibility queries. | Fixed: two queries cover the whole set. |
+
+## Branch review — `/security-review`
+
+One finding passed the false-positive filter (confidence 8/10). It is fixed in the commit after this record.
+
+| # | Severity | Finding | Outcome |
+|---|---|---|---|
+| 1 | High | **Block hashes from Connect blocks were an account oracle.** `GET /api/nearby/blocks` hashed the keys of any account blocked on Connect, and the hash's domain is public. Someone who heard a key over Bluetooth could block a Discover card, fetch the list, test `block_hash(K)`, and unblock, which answers "is this the account behind that key?". Keeping the hashes would also let them recognise that person's phone later. | Fixed: a Connect block becomes key hashes **only for a matched pair**, who already know each other's accounts. Hashes for a Nearby block remain; they reveal only that several phones are one person's. A test plays the attack. |
+
+The review also checked these and found nothing at the bar:
+- Admin routes are all behind AccessGuard.
+- User routes are all scoped to the caller, with no IDOR.
+- Key registration requires both proofs of possession.
+- Link consents need two signatures.
+- Reports reveal nothing to the reporter.
+- The dev CA must be enabled explicitly.
+- Evidence is wrapped and audited.
+- There is no string-built SQL and no `dangerouslySetInnerHTML`.
+
 
 ## Verification so far
 

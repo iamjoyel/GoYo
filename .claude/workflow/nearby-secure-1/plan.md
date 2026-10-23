@@ -60,7 +60,7 @@ The vectors include one of each.
 
 **Block hashes** (from the Group B review). `GET /api/nearby/blocks` returns two lists:
 - `keys`: the keys the caller blocked themselves.
-- `key_hashes`: `SHA-256("GoYoBlockHash/2" ‖ ed_pub)` in hex, one for every other active key of an account the caller blocked.
+- `key_hashes`: `SHA-256("GoYoBlockHash/2" ‖ ed_pub)` in hex, one for every other active key of an account the caller blocked **on Nearby**, or **on Connect while matched**. The domain is public, so a hash is a recognition list, not a secret. Hashes from unmatched Connect blocks would be a key-to-account oracle; the security review caught that.
 
 The phone refuses any peer whose revealed key hashes to one of these. The list holds hashes, never keys, so a blocker cannot probe for or follow the blocked person. A Nearby block on a stranger never writes a Connect block. Writing one would turn blocking into a way to find out whose key it is.
 
