@@ -58,6 +58,12 @@ The vectors include one of each.
 - An Ed25519 key that is a small-order point. This is libsodium's `has_small_order` blocklist, compared with the sign bit cleared. OpenSSL accepts these keys, and under one of them `pub ‖ 0³²` verifies for unsigned messages.
 - An X25519 key with bit 255 set, or u ≥ p.
 
+**Block hashes** (from the Group B review). `GET /api/nearby/blocks` returns two lists:
+- `keys`: the keys the caller blocked themselves.
+- `key_hashes`: `SHA-256("GoYoBlockHash/2" ‖ ed_pub)` in hex, one for every other active key of an account the caller blocked.
+
+The phone refuses any peer whose revealed key hashes to one of these. The list holds hashes, never keys, so a blocker cannot probe for or follow the blocked person. A Nearby block on a stranger never writes a Connect block. Writing one would turn blocking into a way to find out whose key it is.
+
 The two `GoYoPoP/2` proofs:
 - `ed_sig` = Ed25519 over the transcript.
 - `x_mac` = HMAC-SHA256 over the transcript, keyed by
