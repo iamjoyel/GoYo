@@ -34,15 +34,15 @@ from typing import NamedTuple, Optional
 from cryptography.exceptions import InvalidSignature
 from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PublicKey
 
-from nearby_ca import (KEY_LEN, SIG_LEN, TlvError, parse_tlv, read_u8,
-                       read_u64, tlv, u8, u64)
+from nearby_ca import (KEY_LEN, SIG_LEN, TlvError, ed25519_key_ok,
+                       parse_tlv, read_u8, read_u64, tlv, u8, u64)
 
 MAX_TEXT_BYTES = 1500
 MSG_ID_LEN = 16
 VERSION = 1
 
-DOMAIN_MSG = "GoYoMsg/2"
-DOMAIN_REQ = "GoYoReq/2"
+DOMAIN_MSG = b"GoYoMsg/2"
+DOMAIN_REQ = b"GoYoReq/2"
 DOMAIN_LINK = b"GoYoLink/2"
 
 KIND_MESSAGE = 1
@@ -100,10 +100,7 @@ def parse_envelope(wire: bytes) -> Envelope:
         raise EvidenceError(str(exc)) from None
     if version != VERSION:
         raise EvidenceError("unexpected protocol version")
-    try:
-        domain = f[0x00].decode("ascii")
-    except UnicodeDecodeError:
-        raise EvidenceError("unknown domain") from None
+    domain = f[0x00]
     if domain == DOMAIN_MSG:
         rule = _MSG_KINDS.get(kind)
         if rule is None:
@@ -132,7 +129,7 @@ def parse_envelope(wire: bytes) -> Envelope:
         except UnicodeDecodeError:
             raise EvidenceError("text is not valid UTF-8") from None
     return Envelope(
-        domain=domain, kind=kind,
+        domain=domain.decode("ascii"), kind=kind,
         msg_id=_exact(f[0x03], MSG_ID_LEN, "message id"),
         sent_at_ms=sent_at,
         sender_pub=_exact(f[0x05], KEY_LEN, "sender key"),
@@ -160,7 +157,13 @@ def envelope_body(env: Envelope) -> bytes:
 
 
 def verify_envelope(env: Envelope) -> bool:
-    """True when sender_pub signed exactly these fields."""
+    """True when sender_pub signed exactly these fields.
+
+    A small-order sender key is refused outright (see nearby_ca): under one,
+    anyone can produce a signature that verifies.
+    """
+    if not ed25519_key_ok(env.sender_pub):
+        return False
     try:
         Ed25519PublicKey.from_public_bytes(env.sender_pub).verify(
             env.sig, envelope_body(env))
@@ -197,6 +200,8 @@ def parse_link_consent(statement: bytes) -> LinkConsent:
 
 def verify_link_consent(lc: LinkConsent, sig_lo: bytes, sig_hi: bytes) -> bool:
     """True only when BOTH keys signed the statement."""
+    if not (ed25519_key_ok(lc.key_lo) and ed25519_key_ok(lc.key_hi)):
+        return False
     try:
         Ed25519PublicKey.from_public_bytes(lc.key_lo).verify(sig_lo,
                                                              lc.statement)

@@ -42,6 +42,22 @@ The Flutter side (PR 2) must produce and accept exactly these bytes.
 | `GoYoPoP/2` | 0x00 domain, 0x01 version, 0x02 ed_pub, 0x03 x_pub, 0x04 nonce (32) | See the two proofs below |
 | `GoYoLink/2` | 0x00 domain, 0x01 version, 0x02 consent_id (16), 0x03 key_lo (32), 0x04 key_hi (32) (the two ed_pubs sorted bytewise), 0x05 nonce (16), 0x06 created_at (u64 s), 0x07 expires_at (u64 s) | Each side signs the same bytes |
 
+**Kinds and domains** (found missing by the Group A review; the parser enforces exactly this):
+
+| Domain | Kind | Text | Recipient field |
+|---|---|---|---|
+| `GoYoMsg/2` | 1 message | required | `0x06 recipient_pub` required |
+| `GoYoMsg/2` | 3 accept | optional (a greeting) | `0x06 recipient_pub` required |
+| `GoYoMsg/2` | 4 receipt | forbidden; `msg_id` is the id of the message it acknowledges | `0x06 recipient_pub` required |
+| `GoYoReq/2` | 2 request | required | none; `0x07 handshake_hash` instead |
+
+The vectors include one of each.
+
+**Key validity** (also from that review). Both sides refuse these keys:
+- An Ed25519 key whose y-coordinate is non-canonical (≥ p).
+- An Ed25519 key that is a small-order point. This is libsodium's `has_small_order` blocklist, compared with the sign bit cleared. OpenSSL accepts these keys, and under one of them `pub ‖ 0³²` verifies for unsigned messages.
+- An X25519 key with bit 255 set, or u ≥ p.
+
 The two `GoYoPoP/2` proofs:
 - `ed_sig` = Ed25519 over the transcript.
 - `x_mac` = HMAC-SHA256 over the transcript, keyed by

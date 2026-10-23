@@ -126,6 +126,52 @@ def test_malformed_envelopes_are_refused(v, kwargs, why):
         safety_evidence.parse_envelope(_envelope(priv, pub, **kwargs))
 
 
+@pytest.mark.parametrize("kwargs,why", [
+    (dict(domain=b"GoYoReq/2", kind=1, recipient=None, hs_hash=b"\x07" * 32),
+     "a request envelope claiming to be a message"),
+    (dict(domain=b"GoYoReq/2", kind=2, recipient=None, hs_hash=b"\x07" * 32,
+          text=None), "a request with no text"),
+    (dict(kind=4, text="sneaky"), "a receipt that carries text"),
+    (dict(kind=2), "a request kind under the message domain"),
+])
+def test_each_domain_carries_only_its_own_kinds(v, kwargs, why):
+    priv, pub = _signer(v["device"]["ed_seed"])
+    with pytest.raises(EvidenceError):
+        safety_evidence.parse_envelope(_envelope(priv, pub, **kwargs))
+
+
+def test_the_vector_accept_and_receipt_parse(v):
+    accept = safety_evidence.parse_envelope(bytes.fromhex(v["accept"]["wire"]))
+    receipt = safety_evidence.parse_envelope(bytes.fromhex(v["receipt"]["wire"]))
+    assert (accept.kind, accept.text) == (3, None)
+    assert (receipt.kind, receipt.text) == (4, None)
+    assert receipt.msg_id.hex() == v["message"]["msg_id"]
+    assert safety_evidence.verify_envelope(accept)
+    assert safety_evidence.verify_envelope(receipt)
+
+
+def test_an_accept_may_carry_a_greeting(v):
+    priv, pub = _signer(v["device"]["ed_seed"])
+    env = safety_evidence.parse_envelope(_envelope(priv, pub, kind=3,
+                                                   text="Nice to meet you"))
+    assert env.text == "Nice to meet you"
+    assert safety_evidence.verify_envelope(env)
+
+
+def test_a_small_order_sender_key_never_verifies():
+    """Under the identity point, `pub ‖ 0^32` verifies in OpenSSL for any
+    message. Evidence "from" such a key would prove nothing."""
+    identity = b"\x01" + b"\x00" * 31
+
+    class _Forger:
+        def sign(self, body):
+            return identity + b"\x00" * 32
+
+    env = safety_evidence.parse_envelope(
+        _envelope(_Forger(), identity, text="I owe you money"))
+    assert not safety_evidence.verify_envelope(env)
+
+
 def test_text_at_exactly_1500_bytes_is_accepted(v):
     priv, pub = _signer(v["device"]["ed_seed"])
     env = safety_evidence.parse_envelope(_envelope(priv, pub, text="é" * 750))
@@ -183,6 +229,31 @@ def test_a_consent_with_unsorted_keys_is_refused(v):
                 (0x07, u64(2))])
     with pytest.raises(EvidenceError):
         safety_evidence.parse_link_consent(stmt)
+
+
+def test_a_consent_that_expires_as_it_is_made_is_refused(v):
+    lo, hi = sorted([bytes.fromhex(v["device"]["ed_pub"]),
+                     bytes.fromhex(v["peer"]["ed_pub"])])
+    stmt = tlv([(0x00, b"GoYoLink/2"), (0x01, u8(1)), (0x02, b"\x01" * 16),
+                (0x03, lo), (0x04, hi), (0x05, b"\x02" * 16), (0x06, u64(5)),
+                (0x07, u64(5))])
+    with pytest.raises(EvidenceError):
+        safety_evidence.parse_link_consent(stmt)
+
+
+def test_a_consent_naming_a_small_order_key_never_verifies(v):
+    """One person plus the identity point could otherwise 'both' consent."""
+    identity = b"\x01" + b"\x00" * 31
+    priv, mine = _signer(v["device"]["ed_seed"])
+    lo, hi = sorted([identity, mine])
+    stmt = tlv([(0x00, b"GoYoLink/2"), (0x01, u8(1)), (0x02, b"\x01" * 16),
+                (0x03, lo), (0x04, hi), (0x05, b"\x02" * 16), (0x06, u64(5)),
+                (0x07, u64(6))])
+    lc = safety_evidence.parse_link_consent(stmt)
+    forged = identity + b"\x00" * 32
+    real = priv.sign(stmt)
+    sig_lo, sig_hi = (forged, real) if lo == identity else (real, forged)
+    assert not safety_evidence.verify_link_consent(lc, sig_lo, sig_hi)
 
 
 def test_a_consent_naming_one_key_twice_is_refused(v):

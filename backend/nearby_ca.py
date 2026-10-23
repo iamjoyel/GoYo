@@ -77,6 +77,45 @@ _DEV_POP_SEED = b"goyo-dev-nearby-pop-seed-32bytes"
 
 _RAW = (Encoding.Raw, PublicFormat.Raw)
 
+_P = 2 ** 255 - 19
+# The y-coordinates of Ed25519's small-order points: libsodium's
+# ge25519_has_small_order blocklist, which compares with the sign bit
+# cleared. The two order-8 values sum to p, which is how they were checked.
+# OpenSSL (and so Python's cryptography) ACCEPTS these as public keys, and a
+# signature `pub ‖ 0^32` then verifies for a large share of messages under
+# them -- anyone could forge "that key's" messages, evidence and consents.
+# The phone signs and verifies with libsodium, which refuses them; the server
+# must refuse them too, or the two would disagree about what is genuine.
+_ED_SMALL_ORDER_Y = frozenset({
+    0, 1, _P - 1,
+    int.from_bytes(bytes.fromhex(
+        "26e8958fc2b227b045c3f489f2ef98f0d5dfac05d3c63339b13802886d53fc05"),
+        "little"),
+    int.from_bytes(bytes.fromhex(
+        "c7176a703d4dd84fba3c0b760d10670f2a2053fa2c39ccc64ec7fd7792ac037a"),
+        "little"),
+})
+
+
+def ed25519_key_ok(pub: bytes) -> bool:
+    """A canonical Ed25519 public key that is not a small-order point."""
+    if len(pub) != KEY_LEN:
+        return False
+    y = int.from_bytes(pub, "little") & ((1 << 255) - 1)
+    return y < _P and y not in _ED_SMALL_ORDER_Y
+
+
+def x25519_key_ok(pub: bytes) -> bool:
+    """A canonical X25519 public key: top bit clear and below p.
+
+    Without this, one key has several byte strings (bit 255 is ignored by
+    the curve, and u >= p wraps), so one phone could register the same static
+    key to two accounts past the UNIQUE(x_pub) column. Small-order points are
+    caught where they matter, by the all-zero check in the exchange.
+    """
+    return (len(pub) == KEY_LEN and not pub[31] & 0x80
+            and int.from_bytes(pub, "little") < _P)
+
 
 class TlvError(ValueError):
     """Bytes that are not exactly one well-formed TLV structure."""
@@ -206,8 +245,8 @@ class CA:
 
     def issue(self, ed_pub: bytes, x_pub: bytes, now_s: int,
               days: int = CERT_DAYS, flags: int = 0) -> bytes:
-        if len(ed_pub) != KEY_LEN or len(x_pub) != KEY_LEN:
-            raise ValueError("keys must be 32 bytes")
+        if not ed25519_key_ok(ed_pub) or not x25519_key_ok(x_pub):
+            raise ValueError("keys must be canonical 32-byte public keys")
         body = tlv([(0x00, DOMAIN_CERT), (0x01, u8(VERSION)),
                     (0x02, u8(self.key_id)), (0x03, ed_pub), (0x04, x_pub),
                     (0x05, u64(now_s)), (0x06, u64(now_s + days * 86400)),
@@ -217,7 +256,7 @@ class CA:
     def verify_pop(self, ed_pub: bytes, x_pub: bytes, nonce: bytes,
                    ed_sig: bytes, x_mac: bytes) -> bool:
         """True only when the caller holds BOTH private keys."""
-        if (len(ed_pub) != KEY_LEN or len(x_pub) != KEY_LEN
+        if (not ed25519_key_ok(ed_pub) or not x25519_key_ok(x_pub)
                 or len(nonce) != NONCE_LEN or len(ed_sig) != SIG_LEN):
             return False
         transcript = pop_transcript(ed_pub, x_pub, nonce)
@@ -252,8 +291,8 @@ def verify_certificate(cert: bytes, ca_pubs: dict[int, bytes], now_s: int,
                         expires_at=read_u64(f[0x06]), flags=read_u16(f[0x07]))
     except TlvError as exc:
         raise CertError(str(exc)) from None
-    if len(info.ed_pub) != KEY_LEN or len(info.x_pub) != KEY_LEN:
-        raise CertError("wrong key length")
+    if not ed25519_key_ok(info.ed_pub) or not x25519_key_ok(info.x_pub):
+        raise CertError("not a usable key")
     pin = ca_pubs.get(key_id)
     if pin is None:
         raise CertError("unknown CA")
@@ -277,18 +316,27 @@ def load_ca(env=os.environ) -> Optional[CA]:
     closed is the same rule as public_docs_enabled: a misconfigured production
     server does less, not something unexpected -- a certificate signed by a key
     the app does not pin would only ever fail on every phone.
+
+    Never raises. main.py calls this at import, and a typo in one variable
+    must cost Nearby certificates (503), not the whole API.
     """
     ca_b64 = env.get("GOYO_NEARBY_CA_SEED", "").strip()
     pop_b64 = env.get("GOYO_NEARBY_POP_SEED", "").strip()
-    key_id = int(env.get("GOYO_NEARBY_CA_KEY_ID", "1") or "1")
-    if ca_b64 and pop_b64:
-        ca_seed = base64.b64decode(ca_b64, validate=True)
-        pop_seed = base64.b64decode(pop_b64, validate=True)
-        return CA(ca_seed, pop_seed, key_id)
-    if env.get("GOYO_NEARBY_DEV_CA", "").strip().lower() in ("1", "true",
-                                                             "yes", "on"):
-        print("WARNING: Nearby certificates are signed with the public "
-              "development CA -- set GOYO_NEARBY_CA_SEED and "
-              "GOYO_NEARBY_POP_SEED before exposing this server.")
-        return CA(_DEV_CA_SEED, _DEV_POP_SEED, key_id)
+    try:
+        key_id = int(env.get("GOYO_NEARBY_CA_KEY_ID", "1") or "1")
+        if ca_b64 or pop_b64:
+            if not (ca_b64 and pop_b64):
+                raise ValueError("only one of the two seeds is set")
+            return CA(base64.b64decode(ca_b64, validate=True),
+                      base64.b64decode(pop_b64, validate=True), key_id)
+        if env.get("GOYO_NEARBY_DEV_CA", "").strip().lower() in (
+                "1", "true", "yes", "on"):
+            print("WARNING: Nearby certificates are signed with the public "
+                  "development CA -- set GOYO_NEARBY_CA_SEED and "
+                  "GOYO_NEARBY_POP_SEED before exposing this server.")
+            return CA(_DEV_CA_SEED, _DEV_POP_SEED, key_id)
+    except ValueError as exc:   # binascii.Error is a ValueError too
+        print(f"WARNING: Nearby CA not loaded ({exc}); certificates will be "
+              "refused until GOYO_NEARBY_CA_SEED, GOYO_NEARBY_POP_SEED and "
+              "GOYO_NEARBY_CA_KEY_ID are fixed.")
     return None

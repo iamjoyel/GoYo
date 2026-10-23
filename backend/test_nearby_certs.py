@@ -134,10 +134,21 @@ def test_production_seeds_are_read_from_the_environment():
     assert ca.public_key != _dev_ca().public_key
 
 
-def test_a_malformed_seed_is_refused_rather_than_padded():
-    with pytest.raises(ValueError):
-        nearby_ca.load_ca({"GOYO_NEARBY_CA_SEED": "c2hvcnQ=",
-                           "GOYO_NEARBY_POP_SEED": "c2hvcnQ="})
+@pytest.mark.parametrize("env", [
+    # A seed that is not 32 bytes is refused, never padded.
+    {"GOYO_NEARBY_CA_SEED": "c2hvcnQ=", "GOYO_NEARBY_POP_SEED": "c2hvcnQ="},
+    # Only one of the two set: a half-configured server issues nothing...
+    {"GOYO_NEARBY_CA_SEED": "BwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwc="},
+    # ...even with the dev flag, which must not paper over a production typo.
+    {"GOYO_NEARBY_POP_SEED": "BwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwc=",
+     "GOYO_NEARBY_DEV_CA": "1"},
+    {"GOYO_NEARBY_DEV_CA": "1", "GOYO_NEARBY_CA_KEY_ID": "one"},
+    {"GOYO_NEARBY_DEV_CA": "1", "GOYO_NEARBY_CA_KEY_ID": "256"},
+    {"GOYO_NEARBY_CA_SEED": "%%%", "GOYO_NEARBY_POP_SEED": "%%%"},
+])
+def test_a_misconfigured_ca_fails_closed_without_raising(env):
+    # main.py loads the CA at import: raising here would take the API down.
+    assert nearby_ca.load_ca(env) is None
 
 
 def test_a_certificate_verifies_and_carries_only_keys_and_times():
@@ -203,6 +214,107 @@ def test_issue_refuses_keys_of_the_wrong_length():
         ca.issue(b"\x01" * 31, _x(b"\x22" * 32)[1], now_s=_NOW)
     with pytest.raises(ValueError):
         ca.issue(_ed(b"\x11" * 32)[1], b"\x01" * 33, now_s=_NOW)
+
+
+def _signed_cert(ca, *, domain=b"GoYoCert/2", version=1, ed_pub=None,
+                 x_pub=None):
+    """A certificate the real CA signed over a body built by hand -- the only
+    way to reach the checks that run after the signature."""
+    from nearby_ca import u8, u16, u64
+    body = tlv([(0x00, domain), (0x01, u8(version)), (0x02, u8(ca.key_id)),
+                (0x03, ed_pub or _ed(b"\x11" * 32)[1]),
+                (0x04, x_pub or _x(b"\x22" * 32)[1]),
+                (0x05, u64(_NOW)), (0x06, u64(_NOW + 86400)), (0x07, u16(0))])
+    return tlv([(0x01, body), (0x02, ca._signer.sign(body))])
+
+
+@pytest.mark.parametrize("kwargs", [
+    dict(domain=b"GoYoCert/3"),
+    dict(version=2),
+    dict(ed_pub=b"\x11" * 31),
+    dict(x_pub=b"\x22" * 33),
+    dict(ed_pub=b"\x01" + b"\x00" * 31),          # the identity point
+    dict(x_pub=b"\x09" + b"\x00" * 30 + b"\x80"),  # non-canonical alias
+])
+def test_a_genuinely_signed_but_wrong_certificate_is_refused(kwargs):
+    ca = _dev_ca()
+    with pytest.raises(nearby_ca.CertError):
+        nearby_ca.verify_certificate(_signed_cert(ca, **kwargs),
+                                     {ca.key_id: ca.public_key}, now_s=_NOW)
+
+
+_P = 2 ** 255 - 19
+_ORDER8 = int.from_bytes(bytes.fromhex(
+    "26e8958fc2b227b045c3f489f2ef98f0d5dfac05d3c63339b13802886d53fc05"),
+    "little")
+_SMALL_ORDER_ED = [
+    (y.to_bytes(32, "little")[:31]
+     + bytes([y.to_bytes(32, "little")[31] | sign << 7]))
+    for y in (0, 1, _P - 1, _ORDER8, _P - _ORDER8) for sign in (0, 1)
+] + [(_P + 1).to_bytes(32, "little")]   # 1, non-canonically encoded
+
+
+def test_the_small_order_keys_really_are_forgeable():
+    """Why the blocklist exists: under these keys `pub ‖ 0^32` verifies for
+    messages nobody signed. If this ever stops holding, the library changed
+    and the blocklist may be redundant -- but it must never be removed while
+    it does."""
+    import os as _os
+    from cryptography.exceptions import InvalidSignature
+    from cryptography.hazmat.primitives.asymmetric.ed25519 import (
+        Ed25519PublicKey)
+    forged = 0
+    for pub in _SMALL_ORDER_ED:
+        try:
+            k = Ed25519PublicKey.from_public_bytes(pub)
+        except ValueError:
+            continue
+        for _ in range(16):
+            try:
+                k.verify(pub + b"\x00" * 32, _os.urandom(16))
+                forged += 1
+            except InvalidSignature:
+                pass
+    assert forged > 0
+
+
+@pytest.mark.parametrize("pub", _SMALL_ORDER_ED)
+def test_small_order_identity_keys_are_refused_everywhere(pub):
+    ca = _dev_ca()
+    x_priv, x_pub = _x(b"\x22" * 32)
+    nonce = b"\x5a" * 32
+    assert not nearby_ca.ed25519_key_ok(pub)
+    with pytest.raises(ValueError):
+        ca.issue(pub, x_pub, now_s=_NOW)
+    transcript = nearby_ca.pop_transcript(pub, x_pub, nonce)
+    shared = x_priv.exchange(X25519PublicKey.from_public_bytes(ca.pop_pub))
+    key = HKDF(algorithm=hashes.SHA256(), length=32, salt=nonce,
+               info=b"GoYoPoP/2 x").derive(shared)
+    mac = hmac.HMAC(key, hashes.SHA256())
+    mac.update(transcript)
+    # The forged "signature" plus a genuine MAC: still refused.
+    assert not ca.verify_pop(pub, x_pub, nonce, pub + b"\x00" * 32,
+                             mac.finalize())
+
+
+def test_a_real_identity_key_passes_the_key_check():
+    assert nearby_ca.ed25519_key_ok(_ed(b"\x11" * 32)[1])
+    assert nearby_ca.x25519_key_ok(_x(b"\x22" * 32)[1])
+
+
+def test_a_non_canonical_static_key_alias_is_refused():
+    """The holder's own key with bit 255 set names the same key -- and would
+    let one phone register one static key to two accounts."""
+    ca = _dev_ca()
+    ed_priv, ed_pub = _ed(b"\x11" * 32)
+    x_priv, x_pub = _x(b"\x22" * 32)
+    alias = x_pub[:31] + bytes([x_pub[31] | 0x80])
+    nonce = b"\x5a" * 32
+    _, ed_sig, x_mac = _client_pop(ca, ed_priv, ed_pub, x_priv, alias, nonce)
+    assert not ca.verify_pop(ed_pub, alias, nonce, ed_sig, x_mac)
+    assert not nearby_ca.x25519_key_ok((_P + 5).to_bytes(32, "little"))
+    with pytest.raises(ValueError):
+        ca.issue(ed_pub, alias, now_s=_NOW)
 
 
 # ── Proof of possession ─────────────────────────────────────────────────────
@@ -309,6 +421,10 @@ def build_vectors() -> dict:
     request_text = "Hi, can we talk?"
     request = envelope(b"GoYoReq/2", 2, bytes(range(16, 32)),
                        _NOW * 1000 + 1, None, hs_hash, request_text, dev_ed)
+    accept = envelope(b"GoYoMsg/2", 3, bytes(range(32, 48)), _NOW * 1000 + 2,
+                      peer_ed_pub, None, None, dev_ed)
+    receipt = envelope(b"GoYoMsg/2", 4, bytes(range(16)), _NOW * 1000 + 3,
+                       peer_ed_pub, None, None, dev_ed)
 
     key_lo, key_hi = sorted([dev_ed_pub, peer_ed_pub])
     statement = tlv([(0x00, b"GoYoLink/2"), (0x01, u8(1)),
@@ -339,6 +455,11 @@ def build_vectors() -> dict:
                     "msg_id": hx(bytes(range(16, 32))),
                     "sent_at_ms": _NOW * 1000 + 1,
                     "handshake_hash": hx(hs_hash)},
+        "accept": {"wire": hx(accept), "msg_id": hx(bytes(range(32, 48))),
+                   "sent_at_ms": _NOW * 1000 + 2},
+        "receipt": {"wire": hx(receipt), "msg_id": hx(bytes(range(16))),
+                    "sent_at_ms": _NOW * 1000 + 3,
+                    "about": "acknowledges the message vector's msg_id"},
         "link_consent": {"statement": hx(statement),
                          "sig_lo": hx(signer_of[key_lo].sign(statement)),
                          "sig_hi": hx(signer_of[key_hi].sign(statement))},
