@@ -340,3 +340,137 @@ def test_a_reported_connect_message_becomes_unverified_evidence():
     assert sorted(key_service.unwrap_evidence(rows[0].id, e.wrapped)
                   for e in ev) == [b"first nasty thing", b"second nasty thing"]
     assert all(e.kind == "quote" and not e.sig_valid for e in ev)
+
+
+# ── The admin queue ─────────────────────────────────────────────────────────
+
+from test_support_nearby import admin_headers  # noqa: E402
+
+
+def _admin(method, path, **kw):
+    return getattr(client, method)(path, headers=admin_headers(), **kw)
+
+
+def _verified_case(a, b, sa, sb, text):
+    me, them = _people(a, b, sa, sb)
+    ev = envelope(them, recipient=me.ed_pub, text=text)
+    return _report(a, them.ed_hex, [ev]).json()["report_id"], them
+
+
+def test_only_an_admin_reads_the_queue():
+    user("q_plain@goyo.test")
+    r = client.get("/api/admin/safety/reports", headers=headers("q_plain@goyo.test"))
+    assert r.status_code in (401, 403)
+    assert client.get("/api/admin/safety/reports").status_code in (401, 403)
+
+
+def test_the_queue_filters_counts_and_masks_reporters():
+    rid, _ = _verified_case("q_rep@goyo.test", "q_sub@goyo.test", 130, 131,
+                            "pay me or else")
+    r = _admin("get", "/api/admin/safety/reports?source=nearby&verified=true"
+                      "&q=q_sub@goyo.test")
+    assert r.status_code == 200, r.text
+    body = r.json()
+    [item] = [i for i in body["items"] if i["id"] == rid]
+    assert item["reporter"] == "q***@goyo.test"
+    assert item["reported_email"] == "q_sub@goyo.test"
+    assert item["evidence_verified"] is True
+    assert "pay me" not in r.text
+    assert set(body["counts"]) == {"Open", "Under review", "Actioned",
+                                   "Dismissed"}
+    assert body["counts"]["Open"] >= 1
+    unverified = _admin("get", "/api/admin/safety/reports?verified=false"
+                               "&q=q_sub@goyo.test").json()["items"]
+    assert rid not in [i["id"] for i in unverified]
+
+
+def test_the_detail_lists_evidence_without_its_words():
+    rid, them = _verified_case("q_det@goyo.test", "q_det_s@goyo.test", 132, 133,
+                               "WordsNobodyShouldSee")
+    user("q_det_2@goyo.test")
+    _report("q_det_2@goyo.test", them.ed_hex)
+    r = _admin("get", f"/api/admin/safety/reports/{rid}")
+    assert r.status_code == 200
+    body = r.json()
+    assert "WordsNobodyShouldSee" not in r.text
+    assert body["evidence"][0]["sig_valid"] is True
+    assert body["evidence"][0]["recipient_bound"] is True
+    subject = body["subject"]
+    assert subject["distinct_reporters_30d"] == 2
+    assert subject["verified_evidence"] >= 1
+    assert subject["actions"] == []
+
+
+def test_viewing_evidence_needs_a_reason_and_is_audited_without_the_text():
+    rid, _ = _verified_case("q_view@goyo.test", "q_view_s@goyo.test", 134, 135,
+                            "SecretEvidenceText")
+    short = _admin("post", f"/api/admin/safety/evidence/{rid}/view",
+                   json={"reason": "look"})
+    assert short.status_code == 422
+    r = _admin("post", f"/api/admin/safety/evidence/{rid}/view",
+               json={"reason": "Reviewing harassment report"})
+    assert r.status_code == 200, r.text
+    [item] = r.json()["items"]
+    assert item["text"] == "SecretEvidenceText"
+    assert item["sig_valid"] is True and item["sig_recheck"] is True
+    db = main.SessionLocal()
+    try:
+        rows = db.query(main.AuditLog).filter(
+            main.AuditLog.action == "evidence_view",
+            main.AuditLog.target == f"report:{rid}").all()
+        assert len(rows) == 1
+        assert rows[0].severity == "warning"
+        assert "Reviewing harassment report" in rows[0].detail
+        assert "SecretEvidenceText" not in rows[0].detail
+    finally:
+        db.close()
+
+
+def test_closing_a_case_schedules_its_evidence_for_deletion():
+    rid, _ = _verified_case("q_close@goyo.test", "q_close_s@goyo.test", 136,
+                            137, "close me")
+    r = _admin("patch", f"/api/admin/safety/reports/{rid}",
+               json={"status": "Dismissed", "resolution": "Not a violation"})
+    assert r.status_code == 200, r.text
+    report, ev = _report_row(rid)
+    assert report.resolved_at is not None
+    resolved = datetime.fromisoformat(report.resolved_at)
+    purge = datetime.fromisoformat(ev[0].purge_after)
+    assert timedelta(days=89) < purge - resolved < timedelta(days=91)
+    # Reopening cancels the schedule.
+    _admin("patch", f"/api/admin/safety/reports/{rid}", json={"status": "Open"})
+    report, ev = _report_row(rid)
+    assert report.resolved_at is None and ev[0].purge_after is None
+
+
+def test_an_action_on_a_report_keeps_its_evidence_until_the_appeal_window_ends():
+    rid, _ = _verified_case("q_act@goyo.test", "q_act_s@goyo.test", 138, 139,
+                            "act on me")
+    r = _admin("post", "/api/admin/safety/actions", json={
+        "subject_email": "q_act_s@goyo.test", "kind": "connect_restricted",
+        "category": "harassment", "reason": "Verified harassment.",
+        "duration_days": 200, "report_ids": [rid]})
+    assert r.status_code == 200, r.text
+    report, ev = _report_row(rid)
+    assert report.status == "Actioned"
+    resolved = datetime.fromisoformat(report.resolved_at)
+    purge = datetime.fromisoformat(ev[0].purge_after)
+    # 200 days of restriction + 30 days to appeal.
+    assert timedelta(days=229) < purge - resolved < timedelta(days=231)
+
+
+def test_an_action_cannot_claim_someone_elses_report():
+    rid, _ = _verified_case("q_mis@goyo.test", "q_mis_s@goyo.test", 140, 141,
+                            "hi")
+    user("q_innocent@goyo.test")
+    r = _admin("post", "/api/admin/safety/actions", json={
+        "subject_email": "q_innocent@goyo.test", "kind": "warning",
+        "category": "spam", "reason": "Wrong person entirely.",
+        "report_ids": [rid]})
+    assert r.status_code == 422
+
+
+def test_an_unknown_status_is_refused():
+    rid, _ = _verified_case("q_st@goyo.test", "q_st_s@goyo.test", 142, 143, "x")
+    assert _admin("patch", f"/api/admin/safety/reports/{rid}",
+                  json={"status": "Closed"}).status_code == 422

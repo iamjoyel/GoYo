@@ -3420,6 +3420,21 @@ class UserStatusSchema(BaseModel):
 class UserRoleSchema(BaseModel):
     role: str
 
+def _set_user_status(db: Session, user: "User", status: str) -> str:
+    """Set an account's status; returns the old one. The caller commits.
+
+    Shared by the Users page and moderation actions, so a suspension is the
+    same act whichever screen made it.
+    """
+    old = user.status
+    user.status = status
+    if status != "Active":
+        # decode_session_token does not load the user row, so it never sees
+        # `status` -- without this a suspended account kept full /api/app and
+        # /api/connect access until its token expired.
+        _bump_token_version(db, user)
+    return old
+
 @app.put("/api/admin/users/{user_id}/status", response_model=UserSchema)
 def update_user_status(user_id: int, data: UserStatusSchema,
                        actor: str = Depends(admin_actor),
@@ -3431,13 +3446,7 @@ def update_user_status(user_id: int, data: UserStatusSchema,
         raise HTTPException(status_code=404, detail="User not found")
     if user.role == "Admin" and data.status != "Active":
         raise HTTPException(status_code=400, detail="Admin accounts cannot be suspended")
-    old = user.status
-    user.status = data.status
-    if data.status != "Active":
-        # decode_session_token does not load the user row, so it never sees
-        # `status` -- without this a suspended account kept full /api/app and
-        # /api/connect access until its token expired.
-        _bump_token_version(db, user)
+    old = _set_user_status(db, user, data.status)
     db.commit()
     db.refresh(user)
     _audit(actor, "user_status_change", target=user.email,
@@ -12465,6 +12474,556 @@ async def nearby_link_consent(data: LinkConsentSchema, request: Request,
     db.commit()
     _audit(email, "nearby_link", target=f"match:{match.id}")
     return _link_answer(db, row, email)
+
+
+# ── Restrictions and appeals, as the person sees them ───────────────────────
+APPEAL_MAX_CHARS = 1000
+
+
+def _live_actions_of(db: Session, email: str) -> list:
+    now = _iso_now()
+    return (db.query(ModerationAction)
+              .filter(func.lower(ModerationAction.subject_email) == email,
+                      ModerationAction.revoked_at.is_(None),
+                      or_(ModerationAction.expires_at.is_(None),
+                          ModerationAction.expires_at > now))
+              .order_by(ModerationAction.id).all())
+
+
+@app.get("/api/moderation/restrictions")
+def my_restrictions(request: Request, db: Session = Depends(get_db)):
+    """The caller's actions in force, in the words written for them.
+
+    `internal_note` never leaves the admin side. A suspended account cannot
+    sign in to read this; their way to appeal is support.
+    """
+    email = _caller(request)
+    actions = _live_actions_of(db, email)
+    appeals = {a.action_id: a for a in db.query(ModerationAppeal).filter(
+        ModerationAppeal.action_id.in_([x.id for x in actions] or [0]))}
+    out = []
+    for a in actions:
+        ap = appeals.get(a.id)
+        out.append({
+            "action_id": a.id, "kind": a.kind, "category": a.category,
+            "reason": a.reason, "created_at": a.created_at,
+            "expires_at": a.expires_at,
+            "appeal": ({"status": ap.status, "created_at": ap.created_at,
+                        "decided_at": ap.decided_at,
+                        "decision_note": ap.decision_note} if ap else None)})
+    return {"restrictions": out}
+
+
+class AppealSchema(BaseModel):
+    action_id: int
+    text: str
+
+
+@app.post("/api/moderation/appeals")
+def file_appeal(data: AppealSchema, request: Request,
+                db: Session = Depends(get_db)):
+    """Appeal one action, once, while it is in force. A decision is final --
+    the table's unique action_id is what makes it so."""
+    email = _caller(request)
+    text = sanitize_text(data.text or "").strip()
+    if not text or len(text) > APPEAL_MAX_CHARS:
+        raise HTTPException(status_code=422,
+                            detail=f"Write up to {APPEAL_MAX_CHARS} characters.")
+    action = next((a for a in _live_actions_of(db, email)
+                   if a.id == data.action_id), None)
+    if action is None:
+        raise HTTPException(status_code=404, detail="Not found")
+    if db.query(ModerationAppeal.id).filter(
+            ModerationAppeal.action_id == action.id).first():
+        raise HTTPException(status_code=409,
+                            detail="You've already appealed this.")
+    db.add(ModerationAppeal(action_id=action.id, user_email=email, text=text,
+                            status="Open", created_at=_iso_now()))
+    try:
+        db.commit()
+    except IntegrityError:
+        db.rollback()
+        raise HTTPException(status_code=409,
+                            detail="You've already appealed this.")
+    _audit(email, "moderation_appeal_filed", target=f"action:{action.id}")
+    return {"status": "Open"}
+
+
+# ── Admin: the safety queue ─────────────────────────────────────────────────
+# Behind AccessGuardMiddleware (/api/admin*), so every caller is an Active
+# Admin. Every write is audited with the admin's own address; so is every
+# evidence view, which is the only route that turns evidence back into words.
+
+APPEAL_WINDOW = timedelta(days=30)
+EVIDENCE_KEEP_CLOSED = timedelta(days=90)
+EVIDENCE_KEEP_MAX = timedelta(days=365)
+
+
+def _mask_email(email: Optional[str]) -> str:
+    """'a***@domain' -- enough to tell reporters apart, not to name them."""
+    if not email or "@" not in email:
+        return email or ""
+    local, domain = email.split("@", 1)
+    return f"{local[:1]}***@{domain}"
+
+
+def _report_item(r: "SafetyReport") -> dict:
+    return {"id": r.id, "created_at": r.created_at, "source": r.source,
+            "reason": r.reason, "context": r.context, "status": r.status,
+            "assigned_to": r.assigned_to,
+            "reporter": _mask_email(r.reporter_email),
+            "reported_email": r.reported_email,
+            "reported_key": r.reported_key,
+            "evidence_count": r.evidence_count or 0,
+            "evidence_verified": bool(r.evidence_verified)}
+
+
+def _action_item(a: "ModerationAction") -> dict:
+    return {"id": a.id, "subject_email": a.subject_email, "kind": a.kind,
+            "category": a.category, "reason": a.reason,
+            "internal_note": a.internal_note,
+            "report_ids": pyjson.loads(a.report_ids or "[]"),
+            "actor": a.actor, "created_at": a.created_at,
+            "expires_at": a.expires_at, "revoked_at": a.revoked_at,
+            "revoked_by": a.revoked_by, "revoke_reason": a.revoke_reason,
+            "live": a.revoked_at is None and (a.expires_at is None
+                                              or a.expires_at > _iso_now())}
+
+
+def _subject_filter(db: Session, report: "SafetyReport"):
+    """Reports about the same person: their account, or any key they hold."""
+    keys = set()
+    if report.reported_email:
+        keys = {k for (k,) in db.query(NearbyDeviceKey.ed_pub).filter(
+            NearbyDeviceKey.user_email == report.reported_email)}
+    if report.reported_key:
+        keys.add(report.reported_key)
+    conds = []
+    if report.reported_email:
+        conds.append(SafetyReport.reported_email == report.reported_email)
+    if keys:
+        conds.append(SafetyReport.reported_key.in_(keys))
+    return or_(*conds) if conds else (SafetyReport.id == report.id), keys
+
+
+def _subject_summary(db: Session, report: "SafetyReport") -> dict:
+    """What a moderator needs to judge proportion: how many different people
+    reported this person lately, how much of it is verified, what the rules
+    noticed, and what was decided before. Counts only -- the reports
+    themselves stay allegations."""
+    cond, keys = _subject_filter(db, report)
+    now = datetime.now()
+
+    def distinct_since(days):
+        return (db.query(func.count(func.distinct(SafetyReport.reporter_email)))
+                  .filter(cond, SafetyReport.created_at
+                          > (now - timedelta(days=days)).isoformat())
+                  .scalar() or 0)
+
+    ids = [i for (i,) in db.query(SafetyReport.id).filter(cond)]
+    verified = (db.query(func.count(SafetyEvidence.id))
+                  .filter(SafetyEvidence.report_id.in_(ids or [0]),
+                          SafetyEvidence.sig_valid == True,  # noqa: E712
+                          SafetyEvidence.recipient_bound == True)  # noqa: E712
+                  .scalar() or 0)
+    sig_conds = []
+    if report.reported_email:
+        sig_conds.append(RiskSignal.subject_email == report.reported_email)
+    if keys:
+        sig_conds.append(RiskSignal.subject_key.in_(keys))
+    signals = {}
+    if sig_conds:
+        for kind, total in (db.query(RiskSignal.kind, func.sum(RiskSignal.count))
+                              .filter(or_(*sig_conds))
+                              .group_by(RiskSignal.kind)):
+            signals[kind] = int(total or 0)
+    actions = []
+    if report.reported_email:
+        actions = [_action_item(a) for a in db.query(ModerationAction)
+                   .filter(func.lower(ModerationAction.subject_email)
+                           == report.reported_email.lower())
+                   .order_by(ModerationAction.id.desc())]
+    open_appeals = (db.query(func.count(ModerationAppeal.id))
+                      .filter(ModerationAppeal.action_id.in_(
+                          [a["id"] for a in actions] or [0]),
+                              ModerationAppeal.status == "Open")
+                      .scalar() or 0)
+    return {"reports_total": len(ids),
+            "distinct_reporters_30d": distinct_since(30),
+            "distinct_reporters_90d": distinct_since(90),
+            "verified_evidence": verified, "signals": signals,
+            "actions": actions, "open_appeals": open_appeals}
+
+
+@app.get("/api/admin/safety/reports")
+def admin_safety_reports(status: str = "", source: str = "", reason: str = "",
+                         verified: str = "", q: str = "", page: int = 1,
+                         page_size: int = 25, db: Session = Depends(get_db)):
+    query = db.query(SafetyReport)
+    if status:
+        query = query.filter(SafetyReport.status == status)
+    if source:
+        query = query.filter(SafetyReport.source == source)
+    if reason:
+        query = query.filter(SafetyReport.reason == reason)
+    if verified in ("true", "false"):
+        query = query.filter(SafetyReport.evidence_verified
+                             == (verified == "true"))
+    term = (q or "").strip().lower()
+    if term:
+        like = f"%{term}%"
+        query = query.filter(or_(func.lower(SafetyReport.reporter_email).like(like),
+                                 func.lower(SafetyReport.reported_email).like(like),
+                                 SafetyReport.reported_key.like(f"{term}%")))
+    page_size = max(1, min(int(page_size), 100))
+    page = max(1, int(page))
+    total = query.count()
+    rows = (query.order_by(SafetyReport.id.desc())
+                 .offset((page - 1) * page_size).limit(page_size).all())
+    # Whole-table, so the tabs keep meaning the same thing on every page.
+    counts = {s: 0 for s in REPORT_STATUSES}
+    for s, n in (db.query(SafetyReport.status, func.count(SafetyReport.id))
+                   .group_by(SafetyReport.status)):
+        if s in counts:
+            counts[s] = n
+    return {"items": [_report_item(r) for r in rows], "total": total,
+            "page": page, "page_size": page_size, "counts": counts}
+
+
+@app.get("/api/admin/safety/reports/{report_id}")
+def admin_safety_report(report_id: int, db: Session = Depends(get_db)):
+    """One case: the allegation, evidence metadata (never its words -- those
+    need a reason and an audit row, below) and the subject's history."""
+    r = db.query(SafetyReport).get(report_id)
+    if r is None:
+        raise HTTPException(status_code=404, detail="Not found")
+    evidence = (db.query(SafetyEvidence)
+                  .filter(SafetyEvidence.report_id == r.id)
+                  .order_by(SafetyEvidence.id).all())
+    return {"report": dict(_report_item(r), note=r.note,
+                           captured_at=r.captured_at, resolution=r.resolution,
+                           resolved_at=r.resolved_at),
+            "evidence": [{"id": e.id, "kind": e.kind, "sent_at": e.sent_at,
+                          "sig_valid": bool(e.sig_valid),
+                          "recipient_bound": bool(e.recipient_bound)}
+                         for e in evidence],
+            "subject": _subject_summary(db, r)}
+
+
+def _schedule_evidence(db: Session, report: "SafetyReport") -> None:
+    """Set when a closed case's evidence is deleted (retention sweeps it).
+
+    Dismissed: 90 days after closing. Actioned: until the longest linked
+    action has ended plus the 30-day appeal window, if that is later -- the
+    evidence is what an appeal is judged on. Never more than a year, and a
+    permanent action keeps it the full year. Reopening clears the schedule.
+    """
+    rows = db.query(SafetyEvidence).filter(SafetyEvidence.report_id == report.id)
+    if report.resolved_at is None:
+        rows.update({SafetyEvidence.purge_after: None},
+                    synchronize_session=False)
+        return
+    resolved = datetime.fromisoformat(report.resolved_at)
+    purge = resolved + EVIDENCE_KEEP_CLOSED
+    cap = resolved + EVIDENCE_KEEP_MAX
+    if report.status == "Actioned" and report.reported_email:
+        for a in db.query(ModerationAction).filter(
+                func.lower(ModerationAction.subject_email)
+                == report.reported_email.lower()):
+            if report.id not in pyjson.loads(a.report_ids or "[]"):
+                continue
+            if a.expires_at is None:
+                purge = cap
+                break
+            purge = max(purge,
+                        datetime.fromisoformat(a.expires_at) + APPEAL_WINDOW)
+    rows.update({SafetyEvidence.purge_after: min(purge, cap).isoformat()},
+                synchronize_session=False)
+
+
+def _close_report(db: Session, report: "SafetyReport", status: str) -> None:
+    report.status = status
+    report.resolved_at = (_iso_now() if status in ("Actioned", "Dismissed")
+                          else None)
+    db.flush()
+    _schedule_evidence(db, report)
+
+
+class SafetyReportPatch(BaseModel):
+    status: Optional[str] = None
+    assigned_to: Optional[str] = None
+    resolution: Optional[str] = None
+
+
+@app.patch("/api/admin/safety/reports/{report_id}")
+def admin_update_safety_report(report_id: int, data: SafetyReportPatch,
+                               actor: str = Depends(admin_actor),
+                               db: Session = Depends(get_db)):
+    r = db.query(SafetyReport).get(report_id)
+    if r is None:
+        raise HTTPException(status_code=404, detail="Not found")
+    if data.status is not None and data.status not in REPORT_STATUSES:
+        raise HTTPException(status_code=422, detail="Unknown status")
+    changes = []
+    if data.assigned_to is not None:
+        r.assigned_to = data.assigned_to.strip()[:120] or None
+        changes.append("assignee")
+    if data.resolution is not None:
+        r.resolution = sanitize_text(data.resolution).strip()[:1000] or None
+        changes.append("resolution")
+    if data.status is not None and data.status != r.status:
+        changes.append(f"{r.status} -> {data.status}")
+        _close_report(db, r, data.status)
+    db.commit()
+    if changes:
+        _audit(actor, "safety_report_update", target=f"report:{r.id}",
+               detail=", ".join(changes))
+    return {"report": dict(_report_item(r), note=r.note,
+                           captured_at=r.captured_at, resolution=r.resolution,
+                           resolved_at=r.resolved_at)}
+
+
+class EvidenceViewSchema(BaseModel):
+    reason: str
+
+
+@app.post("/api/admin/safety/evidence/{report_id}/view")
+def admin_view_evidence(report_id: int, data: EvidenceViewSchema,
+                        request: Request, actor: str = Depends(admin_actor),
+                        db: Session = Depends(get_db)):
+    """The words of a report's evidence -- the one place they are readable.
+
+    A POST with a written reason, never a GET, so it cannot be prefetched,
+    cached or opened by accident, and every view is an audit row naming the
+    admin and the reason (never the text). Signatures are checked again here
+    rather than trusting the stored flag: the flag is a column, the bytes are
+    the evidence.
+    """
+    reason = sanitize_text(data.reason or "").strip()
+    if len(reason) < 10:
+        raise HTTPException(status_code=422,
+                            detail="Say why you need to read this.")
+    r = db.query(SafetyReport).get(report_id)
+    if r is None:
+        raise HTTPException(status_code=404, detail="Not found")
+    items = []
+    for e in (db.query(SafetyEvidence)
+                .filter(SafetyEvidence.report_id == r.id)
+                .order_by(SafetyEvidence.id)):
+        raw = key_service.unwrap_evidence(r.id, e.wrapped)
+        text, recheck = None, False
+        if raw is not None and e.kind in ("message", "request", "accept"):
+            try:
+                env = safety_evidence.parse_envelope(raw)
+                text = env.text
+                recheck = (safety_evidence.verify_envelope(env)
+                           and env.sender_pub.hex() == r.reported_key)
+            except safety_evidence.EvidenceError:
+                pass
+        elif raw is not None:
+            text = raw.decode("utf-8", errors="replace")
+        items.append({"id": e.id, "kind": e.kind, "sent_at": e.sent_at,
+                      "text": text, "readable": raw is not None,
+                      "sig_valid": bool(e.sig_valid), "sig_recheck": recheck,
+                      "recipient_bound": bool(e.recipient_bound)})
+    _audit(actor, "evidence_view", target=f"report:{r.id}",
+           detail=reason[:300],
+           ip=request.client.host if request.client else None,
+           severity="warning")
+    return {"items": items}
+
+
+# ── Admin: actions ──────────────────────────────────────────────────────────
+WARNING_DAYS = 30
+
+
+class ModerationActionSchema(BaseModel):
+    subject_email: str
+    kind: str
+    category: str = "other"
+    reason: str
+    internal_note: str = ""
+    duration_days: Optional[int] = None
+    report_ids: List[int] = []
+
+
+@app.get("/api/admin/safety/actions")
+def admin_moderation_actions(subject: str = "", live: str = "",
+                             page: int = 1, page_size: int = 25,
+                             db: Session = Depends(get_db)):
+    query = db.query(ModerationAction)
+    if subject.strip():
+        query = query.filter(func.lower(ModerationAction.subject_email)
+                             == subject.strip().lower())
+    rows = [_action_item(a) for a in
+            query.order_by(ModerationAction.id.desc()).all()]
+    if live in ("true", "false"):
+        rows = [a for a in rows if a["live"] == (live == "true")]
+    page_size = max(1, min(int(page_size), 100))
+    page = max(1, int(page))
+    return {"items": rows[(page - 1) * page_size:page * page_size],
+            "total": len(rows), "page": page, "page_size": page_size}
+
+
+@app.post("/api/admin/safety/actions")
+def admin_issue_action(data: ModerationActionSchema,
+                       actor: str = Depends(admin_actor),
+                       db: Session = Depends(get_db)):
+    """Record a decision and put it in force.
+
+    The reason is shown to the person, so it is required and must say
+    something. A warning lapses on its own after WARNING_DAYS; anything else
+    lasts `duration_days`, or until revoked when none is given. Reports named
+    here must be about this person, and are closed as Actioned.
+    """
+    if data.kind not in ACTION_KINDS:
+        raise HTTPException(status_code=422, detail="Unknown action")
+    reason = sanitize_text(data.reason or "").strip()
+    if not 10 <= len(reason) <= 1000:
+        raise HTTPException(status_code=422,
+                            detail="Write a reason the person will understand.")
+    if data.duration_days is not None and not 1 <= data.duration_days <= 3650:
+        raise HTTPException(status_code=422, detail="Duration out of range")
+    subject = data.subject_email.strip().lower()
+    u = db.query(User).filter(func.lower(User.email) == subject).first()
+    if u is None:
+        raise HTTPException(status_code=404, detail="No such account")
+    if data.kind == "suspended" and u.role == "Admin":
+        raise HTTPException(status_code=400,
+                            detail="Admin accounts cannot be suspended")
+    reports = (db.query(SafetyReport)
+                 .filter(SafetyReport.id.in_(data.report_ids or [0])).all())
+    if (len(reports) != len(set(data.report_ids))
+            or any((r.reported_email or "").lower() != subject
+                   for r in reports)):
+        raise HTTPException(status_code=422,
+                            detail="Those reports aren't about this person.")
+    days = data.duration_days or (WARNING_DAYS if data.kind == "warning"
+                                  else None)
+    now = datetime.now()
+    action = ModerationAction(
+        subject_email=subject, kind=data.kind,
+        category=sanitize_text(data.category).strip()[:40] or "other",
+        reason=reason,
+        internal_note=sanitize_text(data.internal_note).strip()[:2000] or None,
+        report_ids=pyjson.dumps(sorted(set(data.report_ids))), actor=actor,
+        created_at=now.isoformat(),
+        expires_at=(now + timedelta(days=days)).isoformat() if days else None)
+    db.add(action)
+    if data.kind == "suspended" and u.status != "Suspended":
+        _set_user_status(db, u, "Suspended")
+    db.flush()
+    for r in reports:
+        _close_report(db, r, "Actioned")
+    db.commit()
+    db.refresh(action)
+    _audit(actor, "moderation_action_issue", target=f"action:{action.id}",
+           detail=f"{data.kind} on {subject}", severity="warning")
+    return {"action": _action_item(action)}
+
+
+def _revoke_action(db: Session, action: "ModerationAction", by: str,
+                   why: str) -> None:
+    action.revoked_at = _iso_now()
+    action.revoked_by = by
+    action.revoke_reason = why[:1000]
+    db.flush()
+    if action.kind == "suspended" and not _live_action(
+            db, action.subject_email, "suspended"):
+        u = (db.query(User)
+               .filter(func.lower(User.email)
+                       == action.subject_email.lower()).first())
+        if u is not None and u.status == "Suspended":
+            _set_user_status(db, u, "Active")
+
+
+class RevokeSchema(BaseModel):
+    reason: str
+
+
+@app.post("/api/admin/safety/actions/{action_id}/revoke")
+def admin_revoke_action(action_id: int, data: RevokeSchema,
+                        actor: str = Depends(admin_actor),
+                        db: Session = Depends(get_db)):
+    """End an action early. A suspension it carried is lifted only when no
+    other suspension is still in force on the account."""
+    action = db.query(ModerationAction).get(action_id)
+    if action is None:
+        raise HTTPException(status_code=404, detail="Not found")
+    why = sanitize_text(data.reason or "").strip()
+    if not why:
+        raise HTTPException(status_code=422, detail="Say why")
+    if action.revoked_at is None:
+        _revoke_action(db, action, actor, why)
+        db.commit()
+        _audit(actor, "moderation_action_revoke", target=f"action:{action.id}",
+               detail=why[:300], severity="warning")
+    return {"action": _action_item(action)}
+
+
+# ── Admin: appeals ──────────────────────────────────────────────────────────
+@app.get("/api/admin/safety/appeals")
+def admin_appeals(status: str = "", page: int = 1, page_size: int = 25,
+                  db: Session = Depends(get_db)):
+    query = db.query(ModerationAppeal)
+    if status:
+        query = query.filter(ModerationAppeal.status == status)
+    total = query.count()
+    page_size = max(1, min(int(page_size), 100))
+    page = max(1, int(page))
+    rows = (query.order_by(ModerationAppeal.id.desc())
+                 .offset((page - 1) * page_size).limit(page_size).all())
+    actions = {a.id: a for a in db.query(ModerationAction).filter(
+        ModerationAction.id.in_([r.action_id for r in rows] or [0]))}
+    return {"items": [{"id": r.id, "user_email": r.user_email, "text": r.text,
+                       "status": r.status, "created_at": r.created_at,
+                       "decided_by": r.decided_by, "decided_at": r.decided_at,
+                       "decision_note": r.decision_note,
+                       "action": (_action_item(actions[r.action_id])
+                                  if r.action_id in actions else None)}
+                      for r in rows],
+            "total": total, "page": page, "page_size": page_size}
+
+
+class AppealDecisionSchema(BaseModel):
+    status: str
+    decision_note: str
+
+
+@app.patch("/api/admin/safety/appeals/{appeal_id}")
+def admin_decide_appeal(appeal_id: int, data: AppealDecisionSchema,
+                        actor: str = Depends(admin_actor),
+                        db: Session = Depends(get_db)):
+    """Uphold or overturn, once. Overturning lifts the action.
+
+    `same_admin` tells the moderator they are reviewing their own decision.
+    GoYo has one admin today, so it is a prompt, not a block -- a fair second
+    look is better asked for than pretended.
+    """
+    if data.status not in ("Upheld", "Overturned"):
+        raise HTTPException(status_code=422, detail="Upheld or Overturned")
+    note = sanitize_text(data.decision_note or "").strip()
+    if not note:
+        raise HTTPException(status_code=422,
+                            detail="Write a note the person will read.")
+    appeal = db.query(ModerationAppeal).get(appeal_id)
+    if appeal is None:
+        raise HTTPException(status_code=404, detail="Not found")
+    if appeal.status != "Open":
+        raise HTTPException(status_code=409, detail="Already decided")
+    action = db.query(ModerationAction).get(appeal.action_id)
+    appeal.status = data.status
+    appeal.decided_by = actor
+    appeal.decided_at = _iso_now()
+    appeal.decision_note = note[:1000]
+    if data.status == "Overturned" and action is not None \
+            and action.revoked_at is None:
+        _revoke_action(db, action, actor, f"appeal overturned: {note}")
+    db.commit()
+    _audit(actor, "moderation_appeal_decide", target=f"appeal:{appeal.id}",
+           detail=data.status, severity="warning")
+    return {"status": appeal.status,
+            "same_admin": bool(action and action.actor == actor)}
 
 # ── Notifications (offline inbox behind the live WS push) ────────────────────
 @app.get("/api/connect/notifications/{email}")

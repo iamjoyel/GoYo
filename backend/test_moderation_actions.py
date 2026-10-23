@@ -157,3 +157,94 @@ def test_once_it_expires_sending_works_again():
         "sender_email": "rs_g@goyo.test", "text": "hello again"},
         headers=headers("rs_g@goyo.test"))
     assert send.status_code == 200, send.text
+
+
+# ── Issuing and revoking (admin) ────────────────────────────────────────────
+
+from test_support_nearby import admin_headers  # noqa: E402
+
+
+def _issue(subject, kind, **extra):
+    body = {"subject_email": subject, "kind": kind, "category": "spam",
+            "reason": "Sending the same link to many people.",
+            "duration_days": 7}
+    body.update(extra)
+    return client.post("/api/admin/safety/actions", json=body,
+                       headers=admin_headers())
+
+
+def _status(email):
+    db = main.SessionLocal()
+    try:
+        return db.query(main.User).filter(main.User.email == email).first()
+    finally:
+        db.close()
+
+
+def test_suspending_bumps_the_token_and_revoking_restores_active():
+    user("ad_s@goyo.test")
+    before = _status("ad_s@goyo.test").token_version or 0
+    r = _issue("ad_s@goyo.test", "suspended", duration_days=None)
+    assert r.status_code == 200, r.text
+    after = _status("ad_s@goyo.test")
+    assert after.status == "Suspended"
+    assert (after.token_version or 0) > before
+    aid = r.json()["action"]["id"]
+    rv = client.post(f"/api/admin/safety/actions/{aid}/revoke",
+                     json={"reason": "Issued in error"}, headers=admin_headers())
+    assert rv.status_code == 200
+    assert _status("ad_s@goyo.test").status == "Active"
+
+
+def test_revoking_one_of_two_suspensions_keeps_the_account_suspended():
+    user("ad_t@goyo.test")
+    a = _issue("ad_t@goyo.test", "suspended").json()["action"]["id"]
+    _issue("ad_t@goyo.test", "suspended", duration_days=30)
+    client.post(f"/api/admin/safety/actions/{a}/revoke",
+                json={"reason": "Duplicate"}, headers=admin_headers())
+    assert _status("ad_t@goyo.test").status == "Suspended"
+
+
+def test_an_admin_cannot_be_suspended():
+    user("ad_admin@goyo.test", role="Admin", profile=False)
+    assert _issue("ad_admin@goyo.test", "suspended").status_code == 400
+
+
+def test_an_action_needs_a_real_reason_a_known_kind_and_a_real_person():
+    user("ad_u@goyo.test")
+    assert _issue("ad_u@goyo.test", "connect_restricted",
+                  reason="bad").status_code == 422
+    assert _issue("ad_u@goyo.test", "banished").status_code == 422
+    assert _issue("nobody_here@goyo.test", "warning").status_code == 404
+    assert _issue("ad_u@goyo.test", "connect_restricted",
+                  duration_days=0).status_code == 422
+
+
+def test_a_warning_lapses_by_itself():
+    user("ad_w@goyo.test")
+    r = _issue("ad_w@goyo.test", "warning", duration_days=None)
+    assert r.json()["action"]["expires_at"] is not None
+
+
+def test_issuing_needs_an_admin():
+    user("ad_v@goyo.test")
+    r = client.post("/api/admin/safety/actions", json={
+        "subject_email": "ad_v@goyo.test", "kind": "warning",
+        "category": "spam", "reason": "Sending the same link."},
+        headers=headers("ad_v@goyo.test"))
+    assert r.status_code in (401, 403)
+
+
+def test_actions_are_listed_live_or_all():
+    user("ad_x@goyo.test")
+    live = _issue("ad_x@goyo.test", "nearby_restricted").json()["action"]["id"]
+    gone = _issue("ad_x@goyo.test", "connect_restricted").json()["action"]["id"]
+    client.post(f"/api/admin/safety/actions/{gone}/revoke",
+                json={"reason": "Too harsh"}, headers=admin_headers())
+    every = client.get("/api/admin/safety/actions?subject=ad_x@goyo.test",
+                       headers=admin_headers()).json()["items"]
+    live_only = client.get(
+        "/api/admin/safety/actions?subject=ad_x@goyo.test&live=true",
+        headers=admin_headers()).json()["items"]
+    assert {a["id"] for a in every} == {live, gone}
+    assert [a["id"] for a in live_only] == [live]

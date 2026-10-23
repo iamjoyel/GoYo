@@ -82,7 +82,7 @@ def headers(email):
 
 
 def admin_headers(email="safety_admin@goyo.test"):
-    user(email, "safetyadmin", role="Admin", profile=False)
+    user(email, email.split("@")[0], role="Admin", profile=False)
     return headers(email)
 
 
