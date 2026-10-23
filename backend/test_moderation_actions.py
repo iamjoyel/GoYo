@@ -273,3 +273,23 @@ def test_an_account_stored_in_mixed_case_is_one_account_in_lower_case():
         assert row.user_email == "mixed.caller@goyo.test"
     finally:
         db.close()
+
+
+def test_an_action_row_without_a_subject_does_not_empty_every_deck():
+    """`x NOT IN (..., NULL)` is never true in SQL: one such row would hide
+    every traveller from everyone."""
+    user("deck_viewer@goyo.test")
+    user("deck_visible@goyo.test")
+    db = main.SessionLocal()
+    try:
+        db.add(main.ModerationAction(subject_email=None, kind="suspended",
+                                     category="x", reason="orphan row",
+                                     actor="t", created_at=datetime.now()
+                                     .isoformat()))
+        db.commit()
+    finally:
+        db.close()
+    deck = client.get(
+        "/api/connect/discover?email=deck_viewer@goyo.test&radius_km=20000",
+        headers=headers("deck_viewer@goyo.test"))
+    assert "deck_visible" in deck.text

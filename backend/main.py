@@ -11706,10 +11706,15 @@ def _refuse_if_restricted(db: Session, email: str) -> None:
 
 def _restricted_subjects():
     """SQL for every account a live Connect restriction keeps out of others'
-    decks, for use as `func.lower(col).notin_(_restricted_subjects())`."""
+    decks, for use as `func.lower(col).notin_(_restricted_subjects())`.
+
+    NULLs are excluded explicitly: `x NOT IN (..., NULL)` is never true, so a
+    single action row without a subject would empty every deck in the app.
+    """
     now = _iso_now()
     return (select(func.lower(ModerationAction.subject_email))
-            .where(ModerationAction.kind.in_(("connect_restricted",
+            .where(ModerationAction.subject_email.isnot(None),
+                   ModerationAction.kind.in_(("connect_restricted",
                                               "suspended")),
                    ModerationAction.revoked_at.is_(None),
                    or_(ModerationAction.expires_at.is_(None),
