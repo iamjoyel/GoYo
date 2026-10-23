@@ -474,3 +474,56 @@ def test_an_unknown_status_is_refused():
     rid, _ = _verified_case("q_st@goyo.test", "q_st_s@goyo.test", 142, 143, "x")
     assert _admin("patch", f"/api/admin/safety/reports/{rid}",
                   json={"status": "Closed"}).status_code == 422
+
+
+# ── Account deletion ────────────────────────────────────────────────────────
+
+def test_purge_leaves_no_safety_row_that_names_the_person():
+    gone, other = "purge_me@goyo.test", "purge_other@goyo.test"
+    me, them = _people(gone, other, 150, 151)
+    # Everything a person can leave behind in the new tables.
+    client.put("/api/nearby/preferences", json={"share_with_matches": False,
+                                                "excluded_match_ids": []},
+               headers=headers(gone))
+    client.post("/api/nearby/blocks", json={"blocks": [{"key": them.ed_hex}]},
+                headers=headers(gone))
+    client.post("/api/nearby/blocks", json={"blocks": [{"key": me.ed_hex}]},
+                headers=headers(other))
+    mid = match(gone, other)
+    client.put(f"/api/connect/mutes/{mid}", json={}, headers=headers(gone))
+    by_them = _report(gone, them.ed_hex,
+                      [envelope(them, recipient=me.ed_pub, text="by")])
+    about_them = _report(other, me.ed_hex,
+                         [envelope(me, recipient=them.ed_pub, text="about")])
+    aid = _admin("post", "/api/admin/safety/actions", json={
+        "subject_email": gone, "kind": "connect_restricted",
+        "category": "spam", "reason": "Sent the same link to many people.",
+        "duration_days": 7}).json()["action"]["id"]
+    client.post("/api/moderation/appeals",
+                json={"action_id": aid, "text": "Please reconsider."},
+                headers=headers(gone))
+
+    db = main.SessionLocal()
+    try:
+        main.purge_personal_data(db, gone)
+        db.commit()
+        tables = (main.NearbyDeviceKey, main.NearbyKeyChallenge,
+                  main.NearbyPreference, main.NearbyBlock, main.ConnectMute,
+                  main.NearbyLinkConsent, main.SafetyReport, main.RiskSignal,
+                  main.ModerationAction, main.ModerationAppeal)
+        for model in tables:
+            for row in db.query(model):
+                for col in model.__table__.columns:
+                    assert getattr(row, col.name) != gone, (
+                        f"{model.__tablename__}.{col.name} still names them")
+        # A report they filed keeps its substance, anonymised...
+        kept = db.query(main.SafetyReport).get(by_them.json()["report_id"])
+        assert kept is not None
+        assert kept.reporter_email == main.ANONYMOUS_ACTOR
+        # ...and one about them goes, with its evidence.
+        rid = about_them.json()["report_id"]
+        assert db.query(main.SafetyReport).get(rid) is None
+        assert db.query(main.SafetyEvidence).filter(
+            main.SafetyEvidence.report_id == rid).count() == 0
+    finally:
+        db.close()

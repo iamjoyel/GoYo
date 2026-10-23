@@ -43,6 +43,16 @@ UNSAVED_PLAN_RETENTION_DAYS = 14
 BEHAVIOUR_EVENT_RETENTION_DAYS = 180
 FEEDBACK_RETENTION_DAYS = 365
 PUSH_DEVICE_RETENTION_DAYS = 60
+# Secure Nearby & safety (main.py). Evidence is the one place the server holds
+# words from an offline conversation, so it has the tightest rule: it goes
+# when its case allows (purge_after, set when the case closes), not on a
+# calendar of its own.
+NEARBY_KEY_CHALLENGE_HOURS = 24
+SAFETY_EVIDENCE_GRACE_HOURS = 1
+RISK_SIGNAL_RETENTION_DAYS = 180
+REVOKED_NEARBY_KEY_RETENTION_DAYS = 365
+LINK_CONSENT_RETENTION_DAYS = 30
+CLOSED_REPORT_RETENTION_DAYS = 730
 
 # Rows examined per table per sweep. The sweep runs daily and its whole point
 # is to bound tables that grow without limit, so it must not be the thing that
@@ -156,6 +166,64 @@ POLICIES: list[RetentionPolicy] = [
              "guidance treats a token unused for about a month as stale; two "
              "spares the traveller who simply had a quiet month."),
     ),
+    RetentionPolicy(
+        name="nearby_key_challenges",
+        table="nearby_key_challenges",
+        max_age_hours=NEARBY_KEY_CHALLENGE_HOURS,
+        why=("Single-use registration nonces, dead ten minutes after they "
+             "are issued. A day keeps them long enough to read a failed "
+             "registration back from the logs."),
+    ),
+    RetentionPolicy(
+        name="safety_evidence",
+        table="safety_evidence",
+        age_field="purge_after",
+        max_age_hours=SAFETY_EVIDENCE_GRACE_HOURS,
+        why=("Reported Nearby messages, wrapped at rest. They exist to decide "
+             "a case and any appeal of it, so they go when the case says so: "
+             "90 days after it closes, or once a linked action and its 30-day "
+             "appeal window are over -- never more than a year. An open case "
+             "has no purge_after and is never swept."),
+    ),
+    RetentionPolicy(
+        name="risk_signals",
+        table="risk_signals",
+        max_age_hours=RISK_SIGNAL_RETENTION_DAYS * 24,
+        why=("Counts of what local safety rules noticed. Half a year is "
+             "enough to see a pattern; older than that, a count describes "
+             "behaviour nobody can act on any more."),
+    ),
+    RetentionPolicy(
+        name="nearby_device_keys",
+        table="nearby_device_keys",
+        age_field="revoked_at",
+        max_age_hours=REVOKED_NEARBY_KEY_RETENTION_DAYS * 24,
+        why=("A retired phone's Nearby keys. Reports filed offline arrive "
+             "late and name a key, so a retired key stays a year to still "
+             "reach its account; active keys are never swept."),
+        eligible=lambda row: bool(getattr(row, "revoked_at", None)),
+    ),
+    RetentionPolicy(
+        name="nearby_link_consents",
+        table="nearby_link_consents",
+        age_field="expires_at",
+        max_age_hours=LINK_CONSENT_RETENTION_DAYS * 24,
+        why=("Offline 'Add on Connect' statements. Each expires within 72 "
+             "hours; a month past that it has done its work (the match "
+             "exists, or never will)."),
+    ),
+    RetentionPolicy(
+        name="safety_reports",
+        table="safety_reports",
+        age_field="resolved_at",
+        max_age_hours=CLOSED_REPORT_RETENTION_DAYS * 24,
+        why=("Closed reports, kept two years so repeat behaviour stays "
+             "visible to the next moderator. Open cases are never swept, and "
+             "a report's evidence goes with it."),
+        eligible=lambda row: getattr(row, "status", None) in ("Actioned",
+                                                              "Dismissed"),
+        cascade=lambda db, row: _delete_report_evidence(db, row),
+    ),
 ]
 
 
@@ -207,8 +275,15 @@ def _expire(db, model, policy: RetentionPolicy) -> int:
     # Bounded per sweep -- see SWEEP_BATCH_SIZE. Oldest first, so the batch
     # spends its budget on the rows most likely to be expired rather than on
     # whatever the table happens to return.
+    #
+    # Rows with no age at all are left out of the batch, not just skipped
+    # inside it: SQLite sorts NULL first, so a table of open safety cases
+    # (resolved_at NULL) would otherwise fill every batch with rows that can
+    # never go, and the closed ones behind them would never be reached.
+    column = getattr(model, policy.age_field)
     rows = (db.query(model)
-              .order_by(getattr(model, policy.age_field).asc())
+              .filter(column.isnot(None))
+              .order_by(column.asc())
               .limit(SWEEP_BATCH_SIZE).all())
     for row in rows:
         raw = getattr(row, policy.age_field, None)
@@ -241,6 +316,16 @@ def _delete_itinerary_items(db, record) -> None:
 
     db.query(main.ItineraryItem).filter(
         main.ItineraryItem.generated_itinerary_id == record.id
+    ).delete(synchronize_session=False)
+
+
+def _delete_report_evidence(db, report) -> None:
+    """Take a closed report's evidence with it, so no wrapped message outlives
+    the case that justified keeping it."""
+    import main
+
+    db.query(main.SafetyEvidence).filter(
+        main.SafetyEvidence.report_id == report.id
     ).delete(synchronize_session=False)
 
 

@@ -7018,6 +7018,56 @@ def purge_personal_data(db: Session, email: str) -> dict:
        .filter(MeshReport.reporter_email == email)
        .update({MeshReport.reporter_email: ANONYMOUS_ACTOR},
                synchronize_session=False))
+
+    # Secure Nearby & safety, by the same two rules. Their Nearby keys,
+    # preferences, blocks either way, mutes and uploaded consents go. Safety
+    # reports ABOUT them go with their evidence; reports BY them keep their
+    # substance, anonymised. Their actions, appeals and signals go too: a
+    # deleted account has nothing left to restrict, and the reasons name them.
+    _n("nearby_device_keys", db.query(NearbyDeviceKey)
+       .filter(NearbyDeviceKey.user_email == email)
+       .delete(synchronize_session=False))
+    _n("nearby_key_challenges", db.query(NearbyKeyChallenge)
+       .filter(NearbyKeyChallenge.user_email == email)
+       .delete(synchronize_session=False))
+    _n("nearby_preferences", db.query(NearbyPreference)
+       .filter(NearbyPreference.user_email == email)
+       .delete(synchronize_session=False))
+    _n("nearby_blocks", db.query(NearbyBlock)
+       .filter((NearbyBlock.blocker_email == email) |
+               (NearbyBlock.blocked_email == email))
+       .delete(synchronize_session=False))
+    _n("connect_mutes", db.query(ConnectMute)
+       .filter(ConnectMute.user_email == email)
+       .delete(synchronize_session=False))
+    _n("nearby_link_consents", db.query(NearbyLinkConsent)
+       .filter(NearbyLinkConsent.uploaded_by == email)
+       .delete(synchronize_session=False))
+    about_them = [i for (i,) in db.query(SafetyReport.id)
+                  .filter(SafetyReport.reported_email == email)]
+    if about_them:
+        _n("safety_evidence", db.query(SafetyEvidence)
+           .filter(SafetyEvidence.report_id.in_(about_them))
+           .delete(synchronize_session=False))
+    _n("safety_reports", db.query(SafetyReport)
+       .filter(SafetyReport.reported_email == email)
+       .delete(synchronize_session=False))
+    _n("safety_reports_anonymised", db.query(SafetyReport)
+       .filter(SafetyReport.reporter_email == email)
+       .update({SafetyReport.reporter_email: ANONYMOUS_ACTOR},
+               synchronize_session=False))
+    _n("risk_signals", db.query(RiskSignal)
+       .filter(RiskSignal.subject_email == email)
+       .delete(synchronize_session=False))
+    their_actions = [i for (i,) in db.query(ModerationAction.id)
+                     .filter(func.lower(ModerationAction.subject_email) == email)]
+    _n("moderation_appeals", db.query(ModerationAppeal)
+       .filter((ModerationAppeal.user_email == email) |
+               (ModerationAppeal.action_id.in_(their_actions or [0])))
+       .delete(synchronize_session=False))
+    _n("moderation_actions", db.query(ModerationAction)
+       .filter(func.lower(ModerationAction.subject_email) == email)
+       .delete(synchronize_session=False))
     # App feedback is product input, like a report filed: it keeps its
     # substance and loses its sender -- including any address or number the
     # sender typed into it ("email me when it's fixed").
