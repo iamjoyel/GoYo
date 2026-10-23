@@ -1,20 +1,22 @@
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_app/app_theme.dart';
+import 'package:flutter_app/nearby_chat_page.dart';
 import 'package:flutter_app/nearby_mesh_page.dart';
 import 'package:flutter_app/services/mesh_blocks.dart';
+import 'package:flutter_app/services/nearby_rules.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 
 import 'support/mesh_fakes.dart';
 
-/// The Offline Nearby page shows two lists, one row per person, and keeps the
-/// raw mesh log out of release builds. The old page had four sections that
-/// listed one traveller up to four times, and showed every user a
-/// "Diagnostics" panel holding ids and their own broadcast text.
+/// The Offline Nearby page and chat: one page in the order a traveller needs
+/// it, every warning behind the (i) button, requests answered in place, a ⋯
+/// menu on every person, and a chat that opens only for a connection.
 void main() {
   TestWidgetsFlutterBinding.ensureInitialized();
   final showDiagnostics = NearbyMeshPage.debugShowDiagnostics;
+  const asha = 'bbbbbbbbbbbb';
 
   setUp(() {
     SharedPreferences.setMockInitialValues({});
@@ -22,18 +24,7 @@ void main() {
   });
   tearDown(() => NearbyMeshPage.debugShowDiagnostics = showDiagnostics);
 
-  Future<Phone> pumpPage(WidgetTester tester, {required bool diagnostics}) async {
-    final phone = Phone('A', 1);
-    await phone.history.saveMeshMessage(
-      peerNode: 'bbbbbbbbbbbb',
-      peerName: 'Asha',
-      msgId: 'm1',
-      text: 'see you at the ferry',
-      mine: false,
-      at: DateTime.now().toIso8601String(),
-    );
-    phone.svc.log.value = ['12:00:00  link c:x closed'];
-    NearbyMeshPage.debugShowDiagnostics = diagnostics;
+  Future<void> pumpApp(WidgetTester tester, Widget home) async {
     // Tall enough that the whole list is built: a lazy list leaves the bottom
     // unbuilt, and "Diagnostics is absent" would then pass for no reason.
     tester.view.physicalSize = const Size(800, 4000);
@@ -41,30 +32,100 @@ void main() {
     addTearDown(tester.view.reset);
     await tester.pumpWidget(MaterialApp(
       theme: buildGoYoTheme(dark: false, systemBars: SystemUiOverlayStyle.dark),
-      home: NearbyMeshPage(service: phone.svc),
+      home: home,
     ));
     await tester.pumpAndSettle();
+  }
+
+  Future<Phone> pumpPage(WidgetTester tester,
+      {bool diagnostics = false, String lastText = 'see you at the ferry'}) async {
+    final phone = Phone('A', 1);
+    await phone.history.saveMeshMessage(
+      peerNode: asha,
+      peerName: 'Asha',
+      msgId: 'm1',
+      text: lastText,
+      mine: false,
+      at: DateTime.now().toIso8601String(),
+    );
+    phone.svc.log.value = ['12:00:00  link c:x closed'];
+    NearbyMeshPage.debugShowDiagnostics = diagnostics;
+    await pumpApp(tester, NearbyMeshPage(service: phone.svc));
     return phone;
   }
 
-  testWidgets('Conversations and Nearby now replace the four old sections',
+  testWidgets('one page: Bluetooth, modes, Nearby, chats, privacy',
       (tester) async {
-    await pumpPage(tester, diagnostics: false);
+    await pumpPage(tester);
 
-    expect(find.text('Conversations'), findsOneWidget);
+    expect(find.text('Offline Nearby'), findsOneWidget);
+    expect(find.text('Bluetooth'), findsOneWidget);
+    expect(find.byType(Switch), findsOneWidget);
+    for (final mode in const ['Invisible', 'Discoverable', 'Trusted']) {
+      expect(find.text(mode), findsOneWidget, reason: mode);
+    }
+    expect(find.text('Nobody can find or message you.'), findsOneWidget,
+        reason: 'Invisible is the default');
+    expect(find.textContaining('Broadcast'), findsOneWidget);
+    expect(find.text('Nearby'), findsOneWidget);
+    expect(find.text('Chats'), findsOneWidget);
     expect(find.text('Asha'), findsOneWidget);
     expect(find.text('see you at the ferry'), findsOneWidget);
-    expect(find.text('Nearby now'), findsOneWidget);
-    expect(find.text('Turn it on to see who is nearby'), findsOneWidget);
-    for (final gone in const [
-      'Recent conversations',
-      'Chats',
-      'Nearby GoYo travellers',
-      'People on the mesh',
-    ]) {
+    expect(find.text('Privacy & safety'), findsOneWidget);
+    for (final gone in const ['Conversations', 'Nearby now']) {
       expect(find.text(gone), findsNothing, reason: gone);
     }
-    expect(find.textContaining('(soon)'), findsNothing);
+  });
+
+  testWidgets('the warnings and tips live behind the (i) button',
+      (tester) async {
+    await pumpPage(tester);
+    expect(find.text('Every new chat starts as a request'), findsNothing);
+    await tester.tap(find.byTooltip('About Offline Nearby'));
+    await tester.pumpAndSettle();
+    expect(find.text('Every new chat starts as a request'), findsOneWidget);
+    expect(find.text('Stay safe'), findsOneWidget);
+  });
+
+  testWidgets('choosing a mode changes it and says what it means',
+      (tester) async {
+    final phone = await pumpPage(tester);
+    await tester.tap(find.text('Trusted'));
+    await tester.pumpAndSettle();
+    expect(phone.contacts.mode.value, NearbyMode.trusted);
+    expect(find.textContaining('Only people you’ve accepted'), findsOneWidget);
+  });
+
+  testWidgets('a request is answered on the page, and a decline is silent',
+      (tester) async {
+    final phone = Phone('A', 1);
+    await phone.contacts.addRequest(
+        node: 'cccccccccccc',
+        name: 'Cy',
+        text: 'Hi! Heading to the falls?',
+        id: 'r1',
+        now: DateTime.now());
+    await pumpApp(tester, NearbyMeshPage(service: phone.svc));
+
+    expect(find.text('Message requests · 1'), findsOneWidget);
+    expect(find.text('Hi! Heading to the falls?'), findsOneWidget);
+    await tester.tap(find.text('Decline'));
+    await tester.pumpAndSettle();
+    expect(find.textContaining('Message requests'), findsNothing);
+    expect(phone.contacts.incoming.value, isEmpty);
+    expect(find.textContaining('isn’t told'), findsOneWidget);
+  });
+
+  testWidgets('every chat row has the ⋯ menu, with Block last',
+      (tester) async {
+    await pumpPage(tester);
+    await tester.tap(find.byTooltip('More'));
+    await tester.pumpAndSettle();
+    for (final a in const ['Mute', 'Hide from Nearby', 'Report', 'Block']) {
+      expect(find.text(a), findsOneWidget, reason: a);
+    }
+    final block = tester.getTopLeft(find.text('Block')).dy;
+    expect(block, greaterThan(tester.getTopLeft(find.text('Report')).dy));
   });
 
   testWidgets('the mesh log is hidden unless diagnostics are on',
@@ -75,5 +136,50 @@ void main() {
     await pumpPage(tester, diagnostics: true);
     expect(find.text('Diagnostics (1)'), findsOneWidget,
         reason: 'debug builds keep it for field tests');
+  });
+
+  group('chat', () {
+    Future<Phone> pumpChat(WidgetTester tester, {String text = 'hello'}) async {
+      final phone = Phone('A', 1);
+      await phone.history.saveMeshMessage(
+        peerNode: asha,
+        peerName: 'Asha',
+        msgId: 'm1',
+        text: text,
+        mine: false,
+        at: DateTime.now().toIso8601String(),
+      );
+      final chat = phone.svc.conversationFor(asha, nameHint: 'Asha');
+      await chat.loading;
+      await pumpApp(tester, NearbyChatPage(chat: chat, service: phone.svc));
+      return phone;
+    }
+
+    testWidgets('the composer opens only for a connection', (tester) async {
+      final phone = await pumpChat(tester);
+      expect(find.byType(TextField), findsNothing);
+      expect(find.textContaining('You can chat once'), findsOneWidget);
+
+      await phone.contacts.connect(asha, 'Asha');
+      await tester.pumpAndSettle();
+      expect(find.byType(TextField), findsOneWidget);
+    });
+
+    testWidgets('their request is accepted or declined in the chat',
+        (tester) async {
+      final phone = await pumpChat(tester);
+      await phone.contacts.addRequest(
+          node: asha, name: 'Asha', text: 'Hi', id: 'r1', now: DateTime.now());
+      await tester.pumpAndSettle();
+      expect(find.textContaining('wants to connect'), findsOneWidget);
+      expect(find.text('Accept'), findsOneWidget);
+    });
+
+    testWidgets('a message asking for a code carries a warning, and stays',
+        (tester) async {
+      await pumpChat(tester, text: 'tell me the OTP you got');
+      expect(find.text('tell me the OTP you got'), findsOneWidget);
+      expect(find.textContaining('Asks for a code'), findsOneWidget);
+    });
   });
 }
