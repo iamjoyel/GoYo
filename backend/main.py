@@ -10114,6 +10114,8 @@ def connect_discover(
             ConnectProfile.shadowbanned == False,
             ConnectProfile.age >= min_age,
             ConnectProfile.age <= max_age,
+            func.lower(ConnectProfile.user_email).notin_(
+                _restricted_subjects()),
         )
         .all()
     )
@@ -10182,7 +10184,9 @@ def connect_search(email: str, q: str, limit: int = 30,
     candidates = (db.query(ConnectProfile)
                   .filter(ConnectProfile.user_email != me,
                           ConnectProfile.discoverable == True,
-                          ConnectProfile.shadowbanned == False)
+                          ConnectProfile.shadowbanned == False,
+                          func.lower(ConnectProfile.user_email).notin_(
+                              _restricted_subjects()))
                   .all())
     results = []
     for c in candidates:
@@ -10245,7 +10249,9 @@ def connect_likes(email: str, request: Request, limit: int = 50,
         p = (db.query(ConnectProfile)
              .filter(ConnectProfile.user_email == admirer,
                      ConnectProfile.discoverable == True,
-                     ConnectProfile.shadowbanned == False).first())
+                     ConnectProfile.shadowbanned == False,
+                     func.lower(ConnectProfile.user_email).notin_(
+                         _restricted_subjects())).first())
         if p is None:
             continue
         entry = _discovery_profile(db, p)
@@ -10287,6 +10293,8 @@ def connect_nearby(
             ConnectProfile.user_email != email,
             ConnectProfile.discoverable == True,
             ConnectProfile.shadowbanned == False,
+            func.lower(ConnectProfile.user_email).notin_(
+                _restricted_subjects()),
         )
         .all()
     )
@@ -10478,6 +10486,8 @@ async def connect_swipe(data: SwipeSchema, request: Request,
     # the swiper to the top of the target's discovery deck.
     if data.action not in ("like", "pass", "star"):
         raise HTTPException(status_code=400, detail="action must be 'like', 'pass' or 'star'")
+    if data.action in ("like", "star"):
+        _refuse_if_restricted(db, data.swiper_email)
     target_email = _resolve_subject(db, data.target_id, data.target_email)
     source = data.source if data.source in DAILY_LIKE_LIMIT else "deck"
     if data.swiper_email == target_email:
@@ -10580,6 +10590,7 @@ class IntroSendSchema(BaseModel):
 async def connect_send_intro(data: IntroSendSchema, request: Request,
                              db: Session = Depends(get_db)):
     require_self(request, data.sender_email)   # messaging AS someone else
+    _refuse_if_restricted(db, data.sender_email)
     # data.target_email, not target_email: the local name is what we are
     # assigning here, so reading it as the argument is a use-before-assignment
     # that takes down every intro with an UnboundLocalError.
@@ -10942,6 +10953,8 @@ def connect_edit_message(match_id: int, message_id: int,
     """Change the words of a message you just sent."""
     require_self(request, data.email)
     _match_or_403(db, match_id, data.email)
+    # An edit says new words to the other person, so it is a send.
+    _refuse_if_restricted(db, data.email)
     msg = _own_recent_message(db, match_id, message_id, data.email)
     if msg.audio_url:
         raise HTTPException(status_code=400,
@@ -11177,6 +11190,7 @@ async def connect_chat_send(match_id: int, data: ChatSendSchema,
                             request: Request, db: Session = Depends(get_db)):
     require_self(request, data.sender_email)   # posting AS someone else
     match = _match_or_403(db, match_id, data.sender_email)
+    _refuse_if_restricted(db, data.sender_email)
     text = data.text.strip()
     audio_url = (data.audio_url or "").strip()
     # startswith alone is not enough: "/uploads/voice/../profile.jpg" passes it
@@ -11575,6 +11589,32 @@ def _nearby_eligible(db: Session, email: str) -> tuple:
             or _live_action(db, email, "suspended")):
         return False, "restricted"
     return True, ""
+
+
+_RESTRICTED_COPY = ("Your account can't do this right now. "
+                    "Open Account → Safety for details.")
+
+
+def _refuse_if_restricted(db: Session, email: str) -> None:
+    """403 when `email` may not send on Connect: a live connect_restricted or
+    suspended action. Reading is never refused -- a restriction stops someone
+    reaching others, it does not take their own conversations away."""
+    if (_live_action(db, email, "connect_restricted")
+            or _live_action(db, email, "suspended")):
+        raise HTTPException(status_code=403, detail=_RESTRICTED_COPY)
+
+
+def _restricted_subjects():
+    """SQL for every account a live Connect restriction keeps out of others'
+    decks, for use as `func.lower(col).notin_(_restricted_subjects())`."""
+    now = _iso_now()
+    return (select(func.lower(ModerationAction.subject_email))
+            .where(ModerationAction.kind.in_(("connect_restricted",
+                                              "suspended")),
+                   ModerationAction.revoked_at.is_(None),
+                   or_(ModerationAction.expires_at.is_(None),
+                       ModerationAction.expires_at > now))
+            .scalar_subquery())
 
 
 def _count_since(db: Session, owner_col, owner: str, time_col,

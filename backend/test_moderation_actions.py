@@ -84,3 +84,76 @@ def test_a_live_nearby_restriction_or_suspension_makes_it_ineligible():
     assert _eligible("suspended_a@goyo.test") == (False, "restricted")
     # A warning is a record, not a restriction.
     assert _eligible("warned@goyo.test") == (True, "")
+
+
+# ── What a connect_restricted action stops ──────────────────────────────────
+# Sending is refused; reading is not. And the person stops being shown to
+# others, so a restriction is not a quiet way to keep collecting likes.
+
+from fastapi.testclient import TestClient  # noqa: E402
+from test_support_nearby import headers, match  # noqa: E402
+
+client = TestClient(main.app)
+
+
+def _restricted_pair(a, b):
+    user(a)
+    user(b)
+    add_action(a, "connect_restricted",
+               expires_at=(datetime.now() + timedelta(days=3)).isoformat())
+    db = main.SessionLocal()
+    try:
+        pid = main._public_id_for(db, db.query(main.ConnectProfile).filter(
+            main.ConnectProfile.user_email == b).first())
+    finally:
+        db.close()
+    return pid
+
+
+def test_a_restricted_account_cannot_like_intro_or_send():
+    pid = _restricted_pair("rs_a@goyo.test", "rs_b@goyo.test")
+    mid = match("rs_a@goyo.test", "rs_b@goyo.test")
+    like = client.post("/api/connect/swipe", json={
+        "swiper_email": "rs_a@goyo.test", "target_id": pid, "action": "like"},
+        headers=headers("rs_a@goyo.test"))
+    intro = client.post("/api/connect/intro", json={
+        "sender_email": "rs_a@goyo.test", "target_id": pid, "text": "hello"},
+        headers=headers("rs_a@goyo.test"))
+    send = client.post(f"/api/connect/chat/{mid}/messages", json={
+        "sender_email": "rs_a@goyo.test", "text": "hello"},
+        headers=headers("rs_a@goyo.test"))
+    for r in (like, intro, send):
+        assert r.status_code == 403, r.text
+        assert "Safety" in r.json()["detail"]
+
+
+def test_a_restricted_account_can_still_pass_and_read():
+    pid = _restricted_pair("rs_c@goyo.test", "rs_d@goyo.test")
+    mid = match("rs_c@goyo.test", "rs_d@goyo.test")
+    passed = client.post("/api/connect/swipe", json={
+        "swiper_email": "rs_c@goyo.test", "target_id": pid, "action": "pass"},
+        headers=headers("rs_c@goyo.test"))
+    read = client.get(f"/api/connect/chat/{mid}/messages?email=rs_c@goyo.test",
+                      headers=headers("rs_c@goyo.test"))
+    assert passed.status_code == 200
+    assert read.status_code == 200
+
+
+def test_a_restricted_account_is_not_shown_to_others():
+    _restricted_pair("rs_e@goyo.test", "rs_f@goyo.test")
+    deck = client.get("/api/connect/discover?email=rs_f@goyo.test&radius_km=20000",
+                      headers=headers("rs_f@goyo.test"))
+    assert deck.status_code == 200
+    assert "rs_e" not in deck.text
+
+
+def test_once_it_expires_sending_works_again():
+    user("rs_g@goyo.test")
+    user("rs_h@goyo.test")
+    add_action("rs_g@goyo.test", "connect_restricted",
+               expires_at=(datetime.now() - timedelta(seconds=1)).isoformat())
+    mid = match("rs_g@goyo.test", "rs_h@goyo.test")
+    send = client.post(f"/api/connect/chat/{mid}/messages", json={
+        "sender_email": "rs_g@goyo.test", "text": "hello again"},
+        headers=headers("rs_g@goyo.test"))
+    assert send.status_code == 200, send.text
