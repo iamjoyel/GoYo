@@ -233,14 +233,15 @@ void main() {
     expect(relayed.single.reach, MeshReach.relayed);
   });
 
-  test('blocking someone keeps relay links but hides and drops them', () async {
+  test('blocking someone drops their link, hides them and drops their messages',
+      () async {
     await link(a, b, all());
     await b.svc.sendTo(a.node, 'before block');
     await settle(all());
     await a.svc.blockPerson(b.node, 'B');
 
-    expect(a.svc.debugLinkIds, contains('c:B'),
-        reason: 'this phone still relays for everyone else');
+    expect(a.svc.debugLinkIds, isNot(contains('c:B')),
+        reason: 'an open link would keep telling them this phone is here');
     expect(a.svc.nearby.value, isEmpty);
     expect(a.svc.debugConversation(b.node), isNull);
 

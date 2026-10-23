@@ -1,3 +1,5 @@
+import 'dart:async';
+
 import 'package:flutter_app/services/mesh_blocks.dart';
 import 'package:flutter_app/services/mesh_service.dart';
 import 'package:flutter_app/services/nearby_rules.dart';
@@ -179,6 +181,81 @@ void main() {
     await settle(all());
     await b.svc.blockPerson(a.node, 'Asha');
     expect(b.contacts.incoming.value, isEmpty);
+  });
+
+  /// Both phones forget the link between them, as when they walk apart.
+  Future<void> apart(Phone x, Phone y) async {
+    for (final p in [x, y]) {
+      for (final id in p.svc.debugLinkIds.toList()) {
+        p.svc.debugLinkDown(id);
+      }
+    }
+    await settle(all());
+  }
+
+  test('an accept made out of range lands before the first reply', () async {
+    await startAll();
+    await link(a, b, all());
+    await a.svc.requestTo(b.node, 'Ben', 'Hi Ben');
+    await settle(all());
+    await apart(a, b);
+
+    // Ben accepts and replies while Asha is gone: both wait.
+    await b.svc.acceptRequest(a.node);
+    expect(await b.svc.sendTo(a.node, 'Hi Asha!'), isTrue);
+    await settle(all());
+    expect(b.contacts.owesAccept(a.node), isTrue);
+
+    await link(a, b, all());
+    expect(a.contacts.isConnection(b.node), isTrue);
+    expect(b.contacts.owesAccept(a.node), isFalse);
+    expect(a.textsWith(b), ['Hi Ben', 'Hi Asha!'],
+        reason: 'the reply arrives in the chat, not as a stranger request');
+    expect(a.contacts.incoming.value, isEmpty);
+  });
+
+  test('a mode chosen while the radio starts is the mode it ends in',
+      () async {
+    await startAll(a0: NearbyMode.trusted);
+    final starts = a.io.radioStarts;
+    a.io.startGate = Completer<void>();
+    unawaited(a.contacts.setMode(NearbyMode.invisible)); // starts, held
+    await settle([a]);
+    await a.contacts.setMode(NearbyMode.trusted); // while it is held
+    a.io.startGate!.complete();
+    await settle([a]);
+    expect(a.io.advertised, isTrue,
+        reason: 'Trusted advertises; the Invisible start was caught up');
+    expect(a.io.radioStarts, starts + 2);
+    expect(a.svc.status.value, contains('connections only'));
+  });
+
+  test('blocking drops their link and does not relink to them', () async {
+    await startAll();
+    await link(a, b, all());
+    await a.svc.blockPerson(b.node, 'Ben');
+    await settle(all());
+    expect(a.svc.debugLinkIds.where((id) => id == 'c:Ben'), isEmpty);
+    expect(await a.svc.debugLinkUp('Ben', name: 'Ben'), isNull);
+  });
+
+  test('people already talking both ways carry over as connections',
+      () async {
+    final now = DateTime.now().toIso8601String();
+    Future<void> say(String node, String id, bool mine) =>
+        a.history.saveMeshMessage(
+            peerNode: node,
+            peerName: 'Old friend',
+            msgId: id,
+            text: 'hey',
+            mine: mine,
+            at: now);
+    await say('aaaaaaaaaaaa', 'm1', true);
+    await say('aaaaaaaaaaaa', 'm2', false);
+    await say('cccccccccccc', 'm3', false); // only ever wrote to us
+    await a.svc.loadThreads();
+    expect(a.contacts.isConnection('aaaaaaaaaaaa'), isTrue);
+    expect(a.contacts.isConnection('cccccccccccc'), isFalse);
   });
 
   test('text is cleaned before it is stored', () async {

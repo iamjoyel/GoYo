@@ -24,6 +24,25 @@ void main() {
     });
   });
 
+  group('cleanText, the rest', () {
+    test('removes C1 controls and the Arabic letter mark', () {
+      expect(cleanText('a\u0085b\u009Bc'), 'abc');
+      expect(cleanText('a\u061Cb'), 'ab');
+    });
+
+    test('removes a single zero-width space, keeps a single non-joiner', () {
+      expect(cleanText('pay\u200Bpal'), 'paypal');
+      expect(cleanText('a\u200Cb'), 'a\u200Cb');
+    });
+  });
+
+  group('cleanName', () {
+    test('one line, trimmed, capped', () {
+      expect(cleanName('  Asha\u202E\n  from Kochi '), 'Asha from Kochi');
+      expect(cleanName('x' * 80).length, nearbyNameMaxChars);
+    });
+  });
+
   group('warningsFor', () {
     final cases = <String, Set<NearbyWarning>>{
       'meet at the falls at 6?': {},
@@ -46,6 +65,17 @@ void main() {
       },
       'I loved the hiking trail': {},
       'the pinnacle viewpoint': {}, // "pin" only as a word
+      // Everyday phrases that read like the signals and are not.
+      'is the wifi password on the wall?': {},
+      "I'll drop a pin": {},
+      'airport transfer at 6': {},
+      '2 pounds of rice': {},
+      'Awww. Thanks!': {},
+      'Sure.In 5 minutes': {},
+      'Ok.Me too': {},
+      'can you do a wire transfer': {NearbyWarning.money},
+      'what is your pin': {NearbyWarning.code},
+      'see goyo.in/trip': {NearbyWarning.link},
     };
     cases.forEach((text, want) {
       test('"$text"', () => expect(warningsFor(text), want));

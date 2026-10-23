@@ -133,9 +133,14 @@ class FakeLinkIO implements MeshLinkIO {
   /// Whether the last start advertised (Invisible does not).
   bool? advertised;
 
+  /// Holds a start open until completed, to change things while it runs.
+  Completer<void>? startGate;
+
   @override
   Future<void> startRadio({required bool advertise}) async {
     radioStarts++;
+    final gate = startGate;
+    if (gate != null) await gate.future;
     advertised = advertise;
   }
 

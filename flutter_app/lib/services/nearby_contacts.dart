@@ -4,6 +4,7 @@ import 'package:flutter/foundation.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 
 import 'nearby_rules.dart';
+import 'nearby_safety.dart';
 
 /// Who this phone knows on Offline Nearby, and how visible it chooses to be.
 ///
@@ -45,9 +46,14 @@ class NearbyContacts {
   /// node id → when we declined them. A decline holds for [declineHolds].
   final Map<String, DateTime> _declined = {};
 
-  /// Accepts not yet delivered: the accept signal goes when a link to that
-  /// person next exists.
-  final Set<String> _acceptsToSend = {};
+  /// Accepts not yet delivered, node id → the id of the request accepted:
+  /// the accept goes when a link to that person next exists, and names the
+  /// request it answers so it cannot be taken for any other.
+  final Map<String, String> _acceptsToSend = {};
+
+  /// When this phone sent requests lately, for the per-hour cap. Kept apart
+  /// from [outgoing] because an accepted request leaves that list.
+  final List<DateTime> _sentTimes = [];
 
   /// When requests arrived lately, for the per-window limit. Memory only: a
   /// restart forgetting it costs at most one window's worth.
@@ -66,7 +72,12 @@ class NearbyContacts {
     return null;
   }
 
-  Set<String> get acceptsToSend => {..._acceptsToSend};
+  Map<String, String> get acceptsToSend => {..._acceptsToSend};
+
+  /// Whether this phone owes [node] an accept it has not delivered. Messages
+  /// to them wait behind it: until it lands, their phone would treat them as
+  /// a stranger's.
+  bool owesAccept(String node) => _acceptsToSend.containsKey(node);
 
   Future<void> load() async {
     if (_loaded) return;
@@ -86,30 +97,63 @@ class NearbyContacts {
     expireOld(DateTime.now());
   }
 
+  /// Read the saved lists. Each row is read on its own and a bad one is
+  /// skipped, and nothing is assigned until every list is read: a half-read
+  /// store would otherwise be saved over the good one, losing the declines
+  /// that keep someone from asking again.
   void _decode(Map<String, dynamic> j) {
-    connections.value = {
-      for (final e in (j['connections'] as Map<String, dynamic>? ?? {}).entries)
-        e.key: NearbyConnection.fromJson(e.key, e.value as Map<String, dynamic>),
-    };
-    incoming.value = [
-      for (final r in (j['incoming'] as List? ?? const []))
-        NearbyRequest.fromJson(r as Map<String, dynamic>),
+    Map<String, dynamic> obj(Object? v) =>
+        v is Map<String, dynamic> ? v : const {};
+    List<Object?> list(Object? v) => v is List ? v : const [];
+    T? row<T>(T Function() read) {
+      try {
+        return read();
+      } catch (_) {
+        return null;
+      }
+    }
+
+    final conns = <String, NearbyConnection>{};
+    for (final e in obj(j['connections']).entries) {
+      final c = row(() => NearbyConnection.fromJson(
+          e.key, e.value as Map<String, dynamic>));
+      if (c != null) conns[e.key] = c;
+    }
+    final inc = <NearbyRequest>[
+      for (final r in list(j['incoming']))
+        ?row(() => NearbyRequest.fromJson(r as Map<String, dynamic>)),
     ];
-    outgoing.value = {
-      for (final e in (j['outgoing'] as Map<String, dynamic>? ?? {}).entries)
-        e.key: SentRequest.fromJson(e.key, e.value as Map<String, dynamic>),
+    final out = <String, SentRequest>{};
+    for (final e in obj(j['outgoing']).entries) {
+      final r =
+          row(() => SentRequest.fromJson(e.key, e.value as Map<String, dynamic>));
+      if (r != null) out[e.key] = r;
+    }
+    final declined = <String, DateTime>{};
+    for (final e in obj(j['declined']).entries) {
+      final at = e.value is String ? DateTime.tryParse(e.value as String) : null;
+      declined[e.key] = at ?? DateTime.now();
+    }
+    final accepts = <String, String>{
+      for (final e in obj(j['accepts_to_send']).entries)
+        if (e.value is String) e.key: e.value as String,
     };
-    hidden.value = {...(j['hidden'] as List? ?? const []).cast<String>()};
-    muted.value = {...(j['muted'] as List? ?? const []).cast<String>()};
+    Set<String> strings(Object? v) => {...list(v).whereType<String>()};
+
+    connections.value = conns;
+    incoming.value = inc;
+    outgoing.value = out;
+    hidden.value = strings(j['hidden']);
+    muted.value = strings(j['muted']);
     _declined
       ..clear()
-      ..addAll({
-        for (final e in (j['declined'] as Map<String, dynamic>? ?? {}).entries)
-          e.key: DateTime.tryParse(e.value as String) ?? DateTime.now(),
-      });
+      ..addAll(declined);
     _acceptsToSend
       ..clear()
-      ..addAll((j['accepts_to_send'] as List? ?? const []).cast<String>());
+      ..addAll(accepts);
+    _sentTimes
+      ..clear()
+      ..addAll(out.values.map((r) => r.at));
   }
 
   Future<void> _persist() async {
@@ -131,7 +175,7 @@ class NearbyContacts {
               for (final e in _declined.entries)
                 e.key: e.value.toIso8601String(),
             },
-            'accepts_to_send': _acceptsToSend.toList(),
+            'accepts_to_send': _acceptsToSend,
           }));
     } catch (_) {/* best effort; memory still applies this run */}
   }
@@ -164,6 +208,12 @@ class NearbyContacts {
     required String id,
     required DateTime now,
   }) async {
+    // Longer than an intro (a first message from an older build): kept, cut
+    // to an intro's length, rather than lost while their phone says sent.
+    final runes = text.trim().runes;
+    if (runes.length > requestMaxChars) {
+      text = '${String.fromCharCodes(runes.take(requestMaxChars - 1))}…';
+    }
     final declinedAt = _declined[node];
     final d = admitRequest(
       text: text,
@@ -180,7 +230,7 @@ class NearbyContacts {
       ..removeWhere((t) => now.difference(t) > requestWindow);
     incoming.value = [
       ...incoming.value,
-      NearbyRequest(node, name, text.trim(), now, id),
+      NearbyRequest(node, cleanName(name), text.trim(), now, id),
     ];
     await _persist();
     return d;
@@ -196,7 +246,7 @@ class NearbyContacts {
       ...connections.value,
       node: NearbyConnection(node, r.name, now ?? DateTime.now()),
     };
-    _acceptsToSend.add(node);
+    _acceptsToSend[node] = r.id;
     await _persist();
     return r;
   }
@@ -211,7 +261,7 @@ class NearbyContacts {
 
   /// The accept signal reached them.
   Future<void> acceptSent(String node) async {
-    if (_acceptsToSend.remove(node)) await _persist();
+    if (_acceptsToSend.remove(node) != null) await _persist();
   }
 
   /// Whether this phone may send a request to [node] now.
@@ -219,34 +269,44 @@ class NearbyContacts {
     if (isConnection(node)) return false;
     final mine = outgoing.value[node];
     if (mine != null && !mine.isExpired(now)) return false;
-    final lastHour = outgoing.value.values
-        .where((s) => now.difference(s.at) < const Duration(hours: 1))
-        .length;
+    _sentTimes.removeWhere((t) => now.difference(t) >= const Duration(hours: 1));
+    final lastHour = _sentTimes.length;
     return canSendRequest(
         lastToThem: mine?.at, sentLastHour: lastHour, now: now);
   }
 
   Future<void> markRequested(String node, String name, String text,
-      {DateTime? now}) async {
+      {required String id, DateTime? now}) async {
+    final at = now ?? DateTime.now();
+    _sentTimes.add(at);
     outgoing.value = {
       ...outgoing.value,
-      node: SentRequest(node, name, text, now ?? DateTime.now()),
+      node: SentRequest(node, cleanName(name), text, at, id),
     };
     await _persist();
   }
 
-  /// Their accept arrived. Counts only for a request this phone sent and
-  /// that has not expired -- an "accept" nobody asked for makes nobody a
-  /// connection. Returns the request it answered.
+  /// Their accept arrived. Counts only when it names the request this phone
+  /// sent them -- an "accept" nobody asked for makes nobody a connection. It
+  /// counts even after the request expired here: they accepted within its
+  /// life and have treated us as a connection since, and the request was this
+  /// phone's consent. Not after [declineHolds], when it has gone stale.
+  /// Returns the request it answered.
   Future<SentRequest?> onAccepted(String node, String name,
-      {DateTime? now}) async {
+      {required String requestId, DateTime? now}) async {
     final at = now ?? DateTime.now();
     final mine = outgoing.value[node];
-    if (mine == null || mine.isExpired(at)) return null;
+    if (mine == null ||
+        requestId.isEmpty ||
+        mine.id != requestId ||
+        at.difference(mine.at) > declineHolds) {
+      return null;
+    }
     outgoing.value = {...outgoing.value}..remove(node);
     connections.value = {
       ...connections.value,
-      node: NearbyConnection(node, name.isEmpty ? mine.name : name, at),
+      node: NearbyConnection(
+          node, name.trim().isEmpty ? mine.name : cleanName(name), at),
     };
     await _persist();
     return mine;
@@ -273,8 +333,36 @@ class NearbyContacts {
     await _persist();
   }
 
+  /// Carry over, once, the people this phone was already talking with both
+  /// ways before requests existed ([talkedBothWays]), so an update does not
+  /// turn every existing chat into a stranger's. Someone who only ever wrote
+  /// to this phone, or was only written to, still needs a request.
+  Future<void> seedOnce(
+      Future<List<(String, String)>> Function() talkedBothWays) async {
+    final flag = '${_key}_seeded';
+    try {
+      final prefs = await SharedPreferences.getInstance();
+      if (prefs.getBool(flag) ?? false) return;
+      await load();
+      final next = {...connections.value};
+      final now = DateTime.now();
+      for (final (node, name) in await talkedBothWays()) {
+        if (next.containsKey(node)) continue;
+        final shown = cleanName(name);
+        next[node] =
+            NearbyConnection(node, shown.isEmpty ? 'Traveller' : shown, now);
+      }
+      if (next.length != connections.value.length) {
+        connections.value = next;
+        await _persist();
+      }
+      await prefs.setBool(flag, true);
+    } catch (_) {/* history unreadable: try again next time */}
+  }
+
   /// A new name for a known person (a rename on their side).
   Future<void> rename(String node, String name) async {
+    name = cleanName(name);
     final c = connections.value[node];
     if (c == null || name.isEmpty || c.name == name) return;
     connections.value = {
@@ -284,11 +372,12 @@ class NearbyContacts {
     await _persist();
   }
 
-  /// Blocking removes their pending requests both ways. The connection itself
-  /// is kept, so an unblock restores it.
+  /// Blocking removes their pending requests both ways, and any accept still
+  /// owed to them. The connection itself is kept, so an unblock restores it.
   Future<void> forgetRequests(String node) async {
     incoming.value = incoming.value.where((x) => x.nodeId != node).toList();
     outgoing.value = {...outgoing.value}..remove(node);
+    _acceptsToSend.remove(node);
     await _persist();
   }
 
@@ -314,6 +403,7 @@ class NearbyContacts {
     muted.value = const {};
     _declined.clear();
     _acceptsToSend.clear();
+    _sentTimes.clear();
     _recentArrivals.clear();
     _loaded = false;
   }
@@ -363,16 +453,22 @@ class SentRequest {
   final String name;
   final String text;
   final DateTime at;
-  const SentRequest(this.nodeId, this.name, this.text, this.at);
+
+  /// Sent with the request; their accept must name it.
+  final String id;
+  const SentRequest(this.nodeId, this.name, this.text, this.at, this.id);
 
   bool isExpired(DateTime now) => nearbyRequestExpired(at, now);
 
   Map<String, dynamic> toJson() =>
-      {'name': name, 'text': text, 'at': at.toIso8601String()};
+      {'name': name, 'text': text, 'at': at.toIso8601String(), 'id': id};
   factory SentRequest.fromJson(String node, Map<String, dynamic> j) =>
-      SentRequest(node, j['name'] as String? ?? 'Traveller',
+      SentRequest(
+          node,
+          j['name'] as String? ?? 'Traveller',
           j['text'] as String? ?? '',
-          DateTime.tryParse(j['at'] as String? ?? '') ?? DateTime.now());
+          DateTime.tryParse(j['at'] as String? ?? '') ?? DateTime.now(),
+          j['id'] as String? ?? '');
 }
 
 /// [isExpired] under a name that does not clash with [SentRequest.isExpired].
