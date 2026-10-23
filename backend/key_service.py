@@ -136,6 +136,22 @@ def _chat_wrapper(master: bytes, match_id: int) -> bytes:
     ).derive(master)
 
 
+def wrap_evidence(report_id: int, raw: bytes) -> str:
+    """Wrap a reported Nearby message for storage, bound to its report.
+
+    Evidence is the one place the server holds the text of an offline
+    conversation, so it is never stored as a readable column: a database dump
+    yields ciphertext, and reading it is a deliberate, audited admin act.
+    Binding the report id in means a blob lifted into another report's row
+    opens nothing -- evidence cannot be moved onto someone else's case.
+    """
+    return _seal(_derive("evidence", str(int(report_id))), raw)
+
+
+def unwrap_evidence(report_id: int, wrapped: str) -> Optional[bytes]:
+    return _open(_derive("evidence", str(int(report_id))), wrapped)
+
+
 def b64(raw: bytes) -> str:
     return base64.b64encode(raw).decode("ascii")
 
