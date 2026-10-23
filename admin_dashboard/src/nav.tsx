@@ -1,6 +1,6 @@
 import {
   MessageSquare, LayoutDashboard, BarChart3, Users, UserX, FileText,
-  MapPin, Settings, Coins, Inbox,
+  MapPin, Settings, Coins, Inbox, ShieldAlert,
 } from 'lucide-react';
 import type { ReactNode } from 'react';
 
@@ -35,6 +35,7 @@ export const NAV: NavItem[] = [
   { path: '/locations', name: 'Locations', title: 'Map Locations', icon: <MapPin size={18} />, group: 'Content' },
   { path: '/support', name: 'Support', icon: <MessageSquare size={18} />, group: 'Content' },
   { path: '/feedback', name: 'Feedback', title: 'Tester feedback', icon: <Inbox size={18} />, group: 'Content' },
+  { path: '/safety', name: 'Safety', title: 'Safety & moderation', icon: <ShieldAlert size={18} />, group: 'Content' },
   { path: '/settings', name: 'Settings', icon: <Settings size={18} />, group: 'System' },
 ];
 
