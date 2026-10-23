@@ -258,6 +258,17 @@ void main() {
     expect(a.contacts.isConnection('cccccccccccc'), isFalse);
   });
 
+  test("a handshake claiming a connection's key cannot rename them", () async {
+    await startAll();
+    await a.contacts.connect(b.node, 'Ben (hostel)');
+    await b.contacts.connect(a.node, 'Asha');
+    await link(a, b, all()); // Ben's handshake carries the name "Ben"
+    expect(a.contacts.connections.value[b.node]!.name, 'Ben (hostel)',
+        reason: 'the name accepted under, not the one on the air');
+    final row = a.svc.nearby.value.singleWhere((p) => p.nodeId == b.node);
+    expect(row.name, 'Ben (hostel)');
+  });
+
   test('text is cleaned before it is stored', () async {
     await startAll();
     await a.contacts.connect(b.node, 'Ben');

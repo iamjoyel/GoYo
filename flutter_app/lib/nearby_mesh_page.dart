@@ -57,16 +57,21 @@ class _NearbyMeshPageState extends State<NearbyMeshPage> {
   bool _busy = false;
   final GlobalKey _infoKey = GlobalKey();
 
-  /// Redraws the Discoverable countdown. A pushed page, so it is disposed
-  /// with the page.
+  /// Redraws the Discoverable countdown, and ends the hour when it runs out
+  /// with Bluetooth off -- the service only does that while running. A pushed
+  /// page, so it is disposed with the page.
   Timer? _tick;
+
+  /// The saved contacts and mode. A mode picked before they load would be
+  /// overwritten by them, so picking waits for it.
+  late final Future<void> _contactsReady;
 
   @override
   void initState() {
     super.initState();
     _mesh.loadThreads(); // durable history, even before Bluetooth is on
     MeshBlocks.instance.load();
-    _contacts.load();
+    _contactsReady = _contacts.load();
     _nickReady = SharedPreferences.getInstance().then((p) {
       final n = p.getString(_nickKey);
       if (n != null && n.trim().isNotEmpty && mounted) {
@@ -75,6 +80,7 @@ class _NearbyMeshPageState extends State<NearbyMeshPage> {
     }).catchError((_) {});
     _tick = Timer.periodic(const Duration(seconds: 30), (_) {
       if (mounted && _contacts.mode.value == NearbyMode.discoverable) {
+        _contacts.tickDiscoverable(DateTime.now());
         setState(() {});
       }
     });
@@ -170,27 +176,15 @@ class _NearbyMeshPageState extends State<NearbyMeshPage> {
         : 'Sent to $sent ${sent == 1 ? 'connection' : 'connections'}.');
   }
 
-  Future<void> _toggleMute(String node, String name) async {
-    final on = !_contacts.isMuted(node);
-    await _contacts.setMuted(node, on);
-    _snack(on
-        ? 'Muted $name. Their chat moves to the bottom; they aren’t told.'
-        : 'Unmuted $name.');
-  }
-
-  Future<void> _toggleHide(String node, String name) async {
-    final on = !_contacts.isHidden(node);
-    await _contacts.setHidden(node, on);
-    _snack(on
-        ? '$name is hidden from your Nearby list. This isn’t a block.'
-        : '$name shows in Nearby again.');
-  }
-
-  void _report(String node, String name) => showMeshModerationSheet(
+  /// Report [node]; [text] is what they sent, carried as the evidence (the
+  /// server never saw it).
+  void _report(String node, String name, {String? text}) =>
+      showMeshModerationSheet(
         context,
         nodeId: node,
         name: name,
         surface: 'people',
+        messageText: text,
       );
 
   void _block(String node, String name) =>
@@ -202,8 +196,8 @@ class _NearbyMeshPageState extends State<NearbyMeshPage> {
         lead: lead,
         muted: _contacts.isMuted(node),
         hidden: _contacts.isHidden(node),
-        onMute: () => _toggleMute(node, name),
-        onHide: () => _toggleHide(node, name),
+        onMute: () => toggleNearbyMute(context, _contacts, node, name),
+        onHide: () => toggleNearbyHide(context, _contacts, node, name),
         onReport: () => _report(node, name),
         onBlock: () => _block(node, name),
       );
@@ -346,7 +340,7 @@ class _NearbyMeshPageState extends State<NearbyMeshPage> {
         final line = switch (mode) {
           NearbyMode.invisible => 'Nobody can find or message you.',
           NearbyMode.trusted =>
-            'Only people you’ve accepted can find you. Your name isn’t shared.',
+            'Only people you’ve accepted see you. Your name isn’t shared.',
           NearbyMode.discoverable =>
             'Anyone nearby sees “$_nick” · ${(left.inMinutes + 1).clamp(1, 60)} min left',
         };
@@ -365,7 +359,10 @@ class _NearbyMeshPageState extends State<NearbyMeshPage> {
                 (NearbyMode.trusted, 'Trusted'),
               ],
               selected: mode,
-              onChanged: (m) => _contacts.setMode(m),
+              onChanged: (m) async {
+                await _contactsReady;
+                await _contacts.setMode(m);
+              },
             ),
             const SizedBox(height: GoYoSpace.sm),
             Padding(
@@ -427,7 +424,8 @@ class _NearbyMeshPageState extends State<NearbyMeshPage> {
                         PopoverAction(
                           icon: Icons.flag_rounded,
                           label: 'Report',
-                          onSelected: () => _report(r.nodeId, r.name),
+                          onSelected: () =>
+                              _report(r.nodeId, r.name, text: r.text),
                         ),
                         PopoverAction(
                           icon: Icons.block_rounded,
@@ -531,6 +529,9 @@ class _NearbyMeshPageState extends State<NearbyMeshPage> {
         : requested
             ? NearbyRowAction.requested
             : NearbyRowAction.request;
+    // A request needs a direct link; someone heard through another phone
+    // cannot be asked until they are in range.
+    final askable = p.reach == MeshReach.direct;
     void next() => connection ? _openChat(node, p.name) : _request(node, p.name);
     return NearbyPersonRow(
       key: ValueKey('p-$node'),
@@ -538,7 +539,10 @@ class _NearbyMeshPageState extends State<NearbyMeshPage> {
       status: status,
       action: action,
       muted: _contacts.isMuted(node),
-      onAction: action == NearbyRowAction.requested ? null : next,
+      onAction: action == NearbyRowAction.requested ||
+              (action == NearbyRowAction.request && !askable)
+          ? null
+          : next,
       actions: () => _menu(node, p.name),
       onProfile: () => showNearbyProfile(
         context,
@@ -556,7 +560,7 @@ class _NearbyMeshPageState extends State<NearbyMeshPage> {
               label: 'Chat',
               onSelected: () => _openChat(node, p.name),
             )
-          else if (!requested)
+          else if (!requested && askable)
             PopoverAction(
               icon: Icons.waving_hand_rounded,
               label: 'Send a message request',

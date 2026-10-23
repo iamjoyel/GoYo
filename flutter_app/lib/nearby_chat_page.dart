@@ -3,6 +3,8 @@ import 'package:flutter/material.dart';
 import 'app_theme.dart';
 import 'services/mesh_service.dart';
 import 'services/nearby_contacts.dart';
+import 'services/nearby_rules.dart';
+import 'services/nearby_safety.dart';
 import 'widgets/mesh_moderation_sheet.dart';
 import 'widgets/nearby_widgets.dart';
 import 'widgets/soft.dart';
@@ -50,7 +52,8 @@ class _NearbyChatPageState extends State<NearbyChatPage> {
 
   Future<void> _send() async {
     final t = _input.text.trim();
-    if (t.isEmpty) return;
+    // Nothing left once cleaned (only invisible characters): not a message.
+    if (cleanText(t).isEmpty) return;
     final ok = await _mesh.sendTo(_node, t);
     if (!ok) {
       _snack('You can message ${chat.name.value} once you’re connected.');
@@ -85,21 +88,6 @@ class _NearbyChatPageState extends State<NearbyChatPage> {
     if (blocked && mounted) navigator.pop();
   }
 
-  Future<void> _toggleMute() async {
-    final on = !_contacts.isMuted(_node);
-    await _contacts.setMuted(_node, on);
-    _snack(on
-        ? 'Muted. This chat moves to the bottom; ${chat.name.value} isn’t told.'
-        : 'Unmuted.');
-  }
-
-  Future<void> _toggleHide() async {
-    final on = !_contacts.isHidden(_node);
-    await _contacts.setHidden(_node, on);
-    _snack(on
-        ? 'Hidden from your Nearby list. This isn’t a block.'
-        : 'Shows in Nearby again.');
-  }
 
   String? _lastReceivedText() {
     for (final m in chat.messages.value.reversed) {
@@ -172,8 +160,10 @@ class _NearbyChatPageState extends State<NearbyChatPage> {
             actions: () => nearbyPersonActions(
               muted: _contacts.isMuted(_node),
               hidden: _contacts.isHidden(_node),
-              onMute: _toggleMute,
-              onHide: _toggleHide,
+              onMute: () =>
+                  toggleNearbyMute(context, _contacts, _node, chat.name.value),
+              onHide: () =>
+                  toggleNearbyHide(context, _contacts, _node, chat.name.value),
               onReport: _report,
               onBlock: _block,
             ),
@@ -258,6 +248,7 @@ class _NearbyChatPageState extends State<NearbyChatPage> {
         _contacts.connections,
         _contacts.incoming,
         _contacts.outgoing,
+        _contacts.mode,
         chat.reach,
         chat.name,
       ]),
@@ -294,15 +285,23 @@ class _NearbyChatPageState extends State<NearbyChatPage> {
             text: 'Waiting for $name to accept your request.',
           );
         }
+        // A request goes over a direct link and carries this phone's name,
+        // which only Discoverable shares; and only a Discoverable phone takes
+        // one. Anywhere else the button would send something nobody gets.
         final inRange = chat.reach.value == MeshReach.direct;
+        final canAsk =
+            inRange && _contacts.mode.value == NearbyMode.discoverable;
         return _lockedBar(
           icon: Icons.lock_outline_rounded,
-          text: inRange
+          text: canAsk
               ? 'You can chat once $name accepts a message request.'
-              : 'You can chat once you’re connected. Send $name a request '
-                  'when you’re nearby.',
+              : inRange
+                  ? 'You can chat once you’re connected. Switch to '
+                      'Discoverable to send $name a request.'
+                  : 'You can chat once you’re connected. Send $name a request '
+                      'when you’re nearby.',
           actions: [
-            if (inRange)
+            if (canAsk)
               SoftButton.primary(
                 label: 'Send a request',
                 compact: true,

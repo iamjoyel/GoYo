@@ -3,6 +3,7 @@ import 'package:shared_preferences/shared_preferences.dart';
 
 import '../app_theme.dart';
 import '../services/mesh_service.dart';
+import '../services/nearby_contacts.dart';
 import '../services/nearby_rules.dart';
 import '../services/nearby_safety.dart';
 import 'action_popover.dart';
@@ -282,7 +283,8 @@ Future<void> showNearbyInfo(BuildContext context, {GlobalKey? anchorKey}) =>
           title: 'Who can find you',
           lines: const [
             'Invisible: Bluetooth stays quiet. Nobody can find or message you.',
-            'Trusted: only people you have accepted. Your nickname is not shared.',
+            'Trusted: only people you have accepted see you in their list. '
+                'Your nickname is not shared.',
             'Discoverable: anyone nearby sees your nickname, for up to an hour, '
                 'then it goes back to Trusted.',
           ],
@@ -525,6 +527,32 @@ Future<void> sendNearbyRequest(
       RequestSend.notAllowed => 'You blocked $name.',
     })));
 }
+
+/// Mute or unmute [node], and say what that means. Shared by the Nearby page
+/// and the chat, so the two never describe it differently.
+Future<void> toggleNearbyMute(
+    BuildContext context, NearbyContacts contacts, String node, String name) async {
+  final on = !contacts.isMuted(node);
+  await contacts.setMuted(node, on);
+  if (!context.mounted) return;
+  _nearbySnack(context,
+      on ? 'Muted $name. Their chat moves to the bottom; they aren’t told.' : 'Unmuted $name.');
+}
+
+/// Hide [node] from the Nearby list, or show them again. Not a block.
+Future<void> toggleNearbyHide(
+    BuildContext context, NearbyContacts contacts, String node, String name) async {
+  final on = !contacts.isHidden(node);
+  await contacts.setHidden(node, on);
+  if (!context.mounted) return;
+  _nearbySnack(context,
+      on ? '$name is hidden from your Nearby list. This isn’t a block.' : '$name shows in Nearby again.');
+}
+
+void _nearbySnack(BuildContext context, String text) =>
+    ScaffoldMessenger.of(context)
+      ..hideCurrentSnackBar()
+      ..showSnackBar(SnackBar(content: Text(text)));
 
 /// "now", "5m", "3h", "2d" since [at].
 String nearbyAgo(DateTime at, {DateTime? now}) {

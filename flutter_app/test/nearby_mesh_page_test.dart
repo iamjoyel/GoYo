@@ -98,6 +98,17 @@ void main() {
     expect(find.textContaining('Only people you’ve accepted'), findsOneWidget);
   });
 
+  testWidgets('Discoverable ends after its hour even with Bluetooth off',
+      (tester) async {
+    final phone = await pumpPage(tester);
+    await phone.contacts.setMode(NearbyMode.discoverable,
+        now: DateTime.now().subtract(const Duration(minutes: 61)));
+    await tester.pump(const Duration(seconds: 31));
+    await tester.pumpAndSettle();
+    expect(phone.contacts.mode.value, NearbyMode.trusted);
+    expect(find.textContaining('min left'), findsNothing);
+  });
+
   testWidgets('a request is answered on the page, and a decline is silent',
       (tester) async {
     final phone = Phone('A', 1);

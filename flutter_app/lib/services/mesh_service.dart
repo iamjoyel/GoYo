@@ -1010,7 +1010,9 @@ class MeshService {
                 (_mode == NearbyMode.discoverable && p.name.trim().isNotEmpty)))
           NearbyPerson(
             nodeId: p.nodeId,
-            name: contacts.isConnection(p.nodeId) && p.name.trim().isEmpty
+            // A connection by the name accepted under: a heard name is the
+            // sender's claim, and anyone can claim to be someone's key.
+            name: contacts.isConnection(p.nodeId)
                 ? contacts.connections.value[p.nodeId]!.name
                 : p.name,
             reach: p.reach,
@@ -1739,8 +1741,12 @@ class MeshService {
       _dropLink(link.id, disconnect: link.weInitiated);
       return;
     }
+    // A connection is shown under the name it was accepted under, never the
+    // one in this handshake. The handshake is unauthenticated and their public
+    // key is not secret, so anyone could present it with a name of their own
+    // -- and a rename saved from it would follow the real person for good.
     final known = contacts.connections.value[node]?.name;
-    final shown = name.trim().isNotEmpty ? name : (known ?? '');
+    final shown = known ?? name;
     link.name = shown;
     link.key = await _keys.sessionKey(pub);
     link.peerNodeId = node;
@@ -1748,9 +1754,6 @@ class MeshService {
     _pubKeys[node] = pub;
     _heard[node] = HeardPerson(shown, DateTime.now(), 0);
     if (shown.isNotEmpty) _conversations[node]?.name.value = shown;
-    if (known != null && name.trim().isNotEmpty) {
-      unawaited(contacts.rename(node, name));
-    }
     // They opened this link: answer so they can derive the key too. A link we
     // opened already carried ours, and answering on it would ping-pong.
     if (!link.weInitiated) await _sendPacket(link, await _handshakeBytes());
