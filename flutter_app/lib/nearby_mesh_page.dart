@@ -1,23 +1,31 @@
+import 'dart:async';
+
 import 'package:flutter/foundation.dart';
 import 'package:flutter/material.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 
 import 'app_theme.dart';
-import 'nearby_broadcast_page.dart';
 import 'nearby_chat_page.dart';
 import 'services/mesh_blocks.dart';
+import 'services/mesh_report_queue.dart';
 import 'services/mesh_service.dart';
+import 'services/nearby_contacts.dart';
+import 'services/nearby_rules.dart';
+import 'widgets/action_popover.dart';
 import 'widgets/mesh_moderation_sheet.dart';
+import 'widgets/nearby_widgets.dart';
 import 'widgets/soft.dart';
 
-/// Offline Nearby: a toggle that requests Bluetooth permission, then finds
-/// other GoYo phones in range and talks to them with no internet — one
-/// conversation per person, and a broadcast to everyone nearby.
+/// Offline Nearby: talk to GoYo travellers in Bluetooth range with no signal.
 ///
-/// Two lists, each with one row per person (keyed by node id, never by a
-/// Bluetooth id): the people you have talked to, and the people you can reach
-/// right now. The page once listed every Bluetooth link, scan result and
-/// announce separately, so one traveller appeared in up to four places.
+/// One page, top to bottom in the order a traveller needs it: the Bluetooth
+/// switch, who can find you, a message to every connection in range, the
+/// requests waiting on you, who is nearby, your chats, and the privacy
+/// controls. Everything Nearby wants you to know sits behind the (i) button
+/// instead of across the page.
+///
+/// Every new conversation starts as a request the other person accepts;
+/// Invisible is found by nobody, Trusted only by people you accepted.
 class NearbyMeshPage extends StatefulWidget {
   const NearbyMeshPage({super.key, this.service});
 
@@ -36,496 +44,806 @@ class NearbyMeshPage extends StatefulWidget {
 
 class _NearbyMeshPageState extends State<NearbyMeshPage> {
   late final MeshService _mesh = widget.service ?? MeshService.instance;
-  final _nickCtrl = TextEditingController(text: 'GoYo traveller');
-  bool _busy = false;
-  String? _opening; // the scan id being linked from a tap
+  NearbyContacts get _contacts => _mesh.contacts;
 
-  /// The saved nickname, loaded once. Switching on waits for it: a quick tap
-  /// used to save the 'GoYo traveller' placeholder over the real name, and
-  /// every broadcast then went out under someone else's name.
+  static const _nickKey = 'mesh_nickname';
+  static const _nickMaxChars = 24;
+  String _nick = 'GoYo traveller';
+
+  /// The saved nickname, loaded once. Switching on waits for it, so a quick
+  /// tap never goes out under the placeholder.
   late final Future<void> _nickReady;
+
+  bool _busy = false;
+  final GlobalKey _infoKey = GlobalKey();
+
+  /// Redraws the Discoverable countdown, and ends the hour when it runs out
+  /// with Bluetooth off -- the service only does that while running. A pushed
+  /// page, so it is disposed with the page.
+  Timer? _tick;
+
+  /// The saved contacts and mode. A mode picked before they load would be
+  /// overwritten by them, so picking waits for it.
+  late final Future<void> _contactsReady;
 
   @override
   void initState() {
     super.initState();
-    _mesh.loadThreads(); // durable history — even before Bluetooth is on
-    MeshBlocks.instance.load(); // so the Blocked section is right on first paint
-    final placeholder = _nickCtrl.text;
+    _mesh.loadThreads(); // durable history, even before Bluetooth is on
+    MeshBlocks.instance.load();
+    _contactsReady = _contacts.load();
     _nickReady = SharedPreferences.getInstance().then((p) {
-      final n = p.getString('mesh_nickname');
-      // Never over something the traveller has already typed.
-      if (n != null && n.isNotEmpty && mounted && _nickCtrl.text == placeholder) {
-        _nickCtrl.text = n;
+      final n = p.getString(_nickKey);
+      if (n != null && n.trim().isNotEmpty && mounted) {
+        setState(() => _nick = n.trim());
+      }
+    }).catchError((_) {});
+    _tick = Timer.periodic(const Duration(seconds: 30), (_) {
+      if (mounted && _contacts.mode.value == NearbyMode.discoverable) {
+        _contacts.tickDiscoverable(DateTime.now());
+        setState(() {});
       }
     });
   }
 
-  void _openConversation(MeshConversation chat) {
-    Navigator.push(context,
-        MaterialPageRoute(builder: (_) => NearbyChatPage(chat: chat)));
-  }
-
-  void _openThread(MeshThread t) =>
-      _openConversation(_mesh.conversationFor(t.nodeId, nameHint: t.name));
-
-  /// Open the person behind a "Nearby now" row. A phone that has not
-  /// identified itself yet is linked first, which can take a few seconds.
-  Future<void> _openPerson(NearbyPerson p) async {
-    if (_opening != null) return;
-    setState(() => _opening = p.scanId ?? p.nodeId);
-    final chat = await _mesh.openNearby(p);
-    if (!mounted) return;
-    setState(() => _opening = null);
-    if (chat != null) {
-      _openConversation(chat);
-    } else {
-      ScaffoldMessenger.of(context).showSnackBar(SnackBar(
-          content: Text("Couldn't reach ${p.name} — try again in a moment")));
-    }
-  }
-
   @override
   void dispose() {
-    _nickCtrl.dispose();
+    _tick?.cancel();
     super.dispose();
   }
 
+  void _snack(String text) {
+    if (!mounted) return;
+    ScaffoldMessenger.of(context)
+      ..hideCurrentSnackBar()
+      ..showSnackBar(SnackBar(content: Text(text)));
+  }
+
+  // ── Actions ─────────────────────────────────────────────────────────────────
   Future<void> _toggle(bool on) async {
     setState(() => _busy = true);
     if (on) {
       await _nickReady;
-      final nick = _nickCtrl.text.trim();
-      (await SharedPreferences.getInstance()).setString('mesh_nickname', nick);
-      await _mesh.enable(nick);
+      await _mesh.enable(_nick);
     } else {
       await _mesh.disable();
     }
     if (mounted) setState(() => _busy = false);
   }
 
-  /// "5m", "3h", "2d" since a saved message's timestamp; empty if unreadable.
-  static String _ago(String iso) {
-    final at = DateTime.tryParse(iso);
-    if (at == null) return '';
-    final d = DateTime.now().difference(at);
-    if (d.inMinutes < 1) return 'now';
-    if (d.inHours < 1) return '${d.inMinutes}m';
-    if (d.inDays < 1) return '${d.inHours}h';
-    return '${d.inDays}d';
+  Future<void> _editNick() async {
+    await _nickReady;
+    if (!mounted) return;
+    final n = await showNearbyComposer(
+      context,
+      title: 'Your nearby name',
+      explainer: 'Shown only while you are Discoverable, and to people who '
+          'accept your request. Use a nickname, not your full name.',
+      actionLabel: 'Save',
+      maxChars: _nickMaxChars,
+      initial: _nick,
+      singleLine: true,
+    );
+    if (n == null || n == _nick) return;
+    setState(() => _nick = n);
+    try {
+      (await SharedPreferences.getInstance()).setString(_nickKey, n);
+    } catch (_) {}
+    // The name goes out in the handshake, so a running radio restarts with it.
+    if (_mesh.enabled.value) {
+      setState(() => _busy = true);
+      await _mesh.disable();
+      await _mesh.enable(n);
+      if (mounted) setState(() => _busy = false);
+    }
   }
 
-  /// The second line of a "Nearby now" row.
-  static String _reachLine(NearbyPerson p) {
-    if (p.reach == MeshReach.relayed) return 'Via another phone · tap to message';
-    return p.nodeId == null
-        ? '${p.proximity} · tap to connect'
-        : '${p.proximity} · tap to message';
+  void _push(MeshConversation chat) => Navigator.push(
+      context,
+      MaterialPageRoute(
+          builder: (_) => NearbyChatPage(chat: chat, service: _mesh)));
+
+  void _openChat(String nodeId, String name) =>
+      _push(_mesh.conversationFor(nodeId, nameHint: name));
+
+  Future<void> _request(String nodeId, String name) =>
+      sendNearbyRequest(context, _mesh, nodeId: nodeId, name: name);
+
+  Future<void> _accept(NearbyRequest r) async {
+    final chat = await _mesh.acceptRequest(r.nodeId);
+    if (chat == null || !mounted) return;
+    _push(chat);
   }
 
+  Future<void> _decline(NearbyRequest r) async {
+    await _mesh.declineRequest(r.nodeId);
+    _snack('Declined. ${r.name} isn’t told.');
+  }
+
+  Future<void> _broadcast(int inRange) async {
+    final text = await showNearbyComposer(
+      context,
+      title: 'Broadcast to connections',
+      explainer: 'One message to each of your connections in range right now '
+          '($inRange). Nobody else receives it.',
+      actionLabel: 'Send',
+      maxChars: 500,
+    );
+    if (text == null) return;
+    final sent = await _mesh.broadcastToConnections(text);
+    _snack(sent == 0
+        ? 'None of your connections are in range now.'
+        : 'Sent to $sent ${sent == 1 ? 'connection' : 'connections'}.');
+  }
+
+  /// Report [node]; [text] is what they sent, carried as the evidence (the
+  /// server never saw it).
+  void _report(String node, String name, {String? text}) =>
+      showMeshModerationSheet(
+        context,
+        nodeId: node,
+        name: name,
+        surface: 'people',
+        messageText: text,
+      );
+
+  void _block(String node, String name) =>
+      confirmBlockMeshPerson(context, nodeId: node, name: name);
+
+  List<PopoverAction> _menu(String node, String name,
+          {List<PopoverAction> lead = const []}) =>
+      nearbyPersonActions(
+        lead: lead,
+        muted: _contacts.isMuted(node),
+        hidden: _contacts.isHidden(node),
+        onMute: () => toggleNearbyMute(context, _contacts, node, name),
+        onHide: () => toggleNearbyHide(context, _contacts, node, name),
+        onReport: () => _report(node, name),
+        onBlock: () => _block(node, name),
+      );
+
+  /// A name for a node id, from wherever this phone has heard it.
+  String _nameOf(String node) {
+    final c = _contacts.connections.value[node];
+    if (c != null) return c.name;
+    for (final t in _mesh.recentThreads.value) {
+      if (t.nodeId == node) return t.name;
+    }
+    for (final p in _mesh.nearby.value) {
+      if (p.nodeId == node) return p.name;
+    }
+    return 'Traveller';
+  }
+
+  // ── Build ───────────────────────────────────────────────────────────────────
   @override
   Widget build(BuildContext context) {
     return Scaffold(
       backgroundColor: GoYo.ground,
-      appBar: AppBar(
-        backgroundColor: GoYo.ground,
-        surfaceTintColor: Colors.transparent,
-        scrolledUnderElevation: 0,
-        leadingWidth: 60,
-        leading: const Padding(
-          padding: EdgeInsets.only(left: GoYoSpace.lg),
-          child: Center(child: SoftIconButton.back()),
+      body: SafeArea(
+        child: ListView(
+          padding: const EdgeInsets.fromLTRB(
+              GoYoSpace.xl, GoYoSpace.lg, GoYoSpace.xl, GoYoSpace.section),
+          children: [
+            SoftPageHeader(
+              title: 'Offline Nearby',
+              actions: [
+                SoftIconButton(
+                  key: _infoKey,
+                  icon: Icons.info_outline_rounded,
+                  tooltip: 'About Offline Nearby',
+                  onPressed: () => showNearbyInfo(context, anchorKey: _infoKey),
+                ),
+              ],
+            ),
+            const SizedBox(height: GoYoSpace.xl),
+            _bluetoothCard(),
+            const SizedBox(height: GoYoSpace.lg),
+            _modes(),
+            const SizedBox(height: GoYoSpace.lg),
+            _broadcastButton(),
+            const SizedBox(height: GoYoSpace.xxl),
+            _requests(),
+            _people(),
+            const SizedBox(height: GoYoSpace.xxl),
+            _chats(),
+            _privacy(),
+            _diagnostics(),
+          ],
         ),
-        title: Text('Offline nearby', style: GoYoType.heading),
       ),
-      body: ListView(
-        padding: const EdgeInsets.all(16),
-        children: [
-          // What this is.
-          const SoftNotice.info(
-            icon: Icons.bluetooth_searching_rounded,
-            message:
-                'Message GoYo travellers near you over Bluetooth — even with '
-                'no internet or signal.',
-          ),
-          const SizedBox(height: 16),
+    );
+  }
 
-          // Nickname others will see.
-          Text('Nickname nearby people see',
-              style: GoYoType.strongSmall.copyWith(color: GoYo.ink, fontWeight: FontWeight.w800)),
-          const SizedBox(height: 6),
-          TextField(
-            controller: _nickCtrl,
-            style: GoYoType.body,
-            cursorColor: GoYo.accent,
-            decoration: softInputDecoration(),
-          ),
-          const SizedBox(height: 16),
-
-          // The toggle + status.
-          ValueListenableBuilder<bool>(
-            valueListenable: _mesh.enabled,
-            builder: (_, enabled, _) => SoftSurface(
-              radius: GoYoRadius.card,
-              padding: const EdgeInsets.all(14),
-              child: Column(
+  Widget _bluetoothCard() {
+    return ListenableBuilder(
+      listenable: Listenable.merge(
+          [_mesh.enabled, _mesh.active, _mesh.status, _mesh.powerSaver]),
+      builder: (_, _) {
+        final enabled = _mesh.enabled.value;
+        final on = enabled && _mesh.active.value;
+        final status = _mesh.status.value;
+        final line = on
+            ? (_mesh.powerSaver.value
+                ? 'On · Battery saver, shorter range'
+                : 'On · Keep GoYo open to stay reachable')
+            : status;
+        return SoftSurface(
+          radius: GoYoRadius.card,
+          padding: const EdgeInsets.fromLTRB(
+              GoYoSpace.lg, GoYoSpace.md, GoYoSpace.md, GoYoSpace.md),
+          child: Column(
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: [
+              Row(
                 children: [
-                  Row(
-                    children: [
-                      Expanded(
-                        child: Column(
-                          crossAxisAlignment: CrossAxisAlignment.start,
-                          children: [
-                            Text('Offline Nearby Chat',
-                                style: GoYoType.strong.copyWith(color: GoYo.ink, fontWeight: FontWeight.w800)),
-                            const SizedBox(height: 2),
-                            Text('Uses Bluetooth — asks permission when on',
-                                style: GoYoType.caption.copyWith(color: GoYo.textMuted)),
-                          ],
-                        ),
-                      ),
-                      if (_busy)
-                        SizedBox(
-                            width: 22,
-                            height: 22,
-                            child: CircularProgressIndicator(
-                                strokeWidth: 2, color: GoYo.accent))
-                      else
-                        Switch(
-                          value: enabled,
-                          onChanged: _toggle,
-                        ),
-                    ],
+                  SoftIconTile(
+                    icon: on
+                        ? Icons.bluetooth_connected_rounded
+                        : enabled
+                            ? Icons.bluetooth_disabled_rounded
+                            : Icons.bluetooth_rounded,
+                    tone: on ? SoftTone.accent : SoftTone.neutral,
                   ),
-                  const SizedBox(height: 6),
-                  ValueListenableBuilder<String>(
-                    valueListenable: _mesh.status,
-                    builder: (_, status, _) => Align(
-                      alignment: Alignment.centerLeft,
-                      child: Row(
-                        children: [
-                          // On but with Bluetooth off is not "on": nobody can
-                          // see this phone until it comes back.
-                          Icon(
-                            !enabled
-                                ? Icons.circle_outlined
-                                : _mesh.active.value
-                                    ? Icons.check_circle_rounded
-                                    : Icons.bluetooth_disabled_rounded,
-                            size: GoYoIconSize.small,
-                            color: enabled && _mesh.active.value
-                                ? GoYo.accent
-                                : GoYo.textMuted,
-                          ),
-                          const SizedBox(width: 6),
-                          Expanded(
-                            child: Text(status,
-                                style: GoYoType.strongSmall.copyWith(color: GoYo.textMuted, fontWeight: FontWeight.w600)),
-                          ),
-                          if (status.contains('Settings'))
-                            SoftButton.tertiary(
-                              label: 'Open settings',
-                              compact: true,
-                              onPressed: _mesh.openSettings,
-                            ),
-                        ],
-                      ),
-                    ),
-                  ),
-                  ValueListenableBuilder<bool>(
-                    valueListenable: _mesh.powerSaver,
-                    builder: (_, saver, _) {
-                      if (!saver) return const SizedBox.shrink();
-                      return Align(
-                        alignment: Alignment.centerLeft,
-                        child: const Padding(
-                          padding: EdgeInsets.only(top: 8),
-                          child: SoftPill(
-                            icon: Icons.battery_saver_rounded,
-                            tone: SoftTone.brass,
-                            label: 'Battery saver — scanning less to save power',
-                          ),
-                        ),
-                      );
-                    },
-                  ),
-                ],
-              ),
-            ),
-          ),
-          const SizedBox(height: 16),
-
-          // Nearby Broadcast — flood a message to everyone in the mesh.
-          SoftPressable(
-            onTap: () => Navigator.push(
-              context,
-              // Not const: a const page is never rebuilt, so it keeps the
-              // palette it was built with (see test/route_rebuild_test.dart).
-              MaterialPageRoute(builder: (_) => NearbyBroadcastPage()),
-            ),
-            builder: (context, s) => SoftSurface(
-              radius: GoYoRadius.control,
-              pressed: s.pressed,
-              ring: s.focused ? GoYo.accent : null,
-              ringWidth: 2,
-              padding: const EdgeInsets.all(14),
-              child: Row(
-                children: [
-                  Icon(Icons.campaign_rounded, color: GoYo.accent),
-                  const SizedBox(width: 12),
+                  const SizedBox(width: GoYoSpace.md),
                   Expanded(
                     child: Column(
                       crossAxisAlignment: CrossAxisAlignment.start,
                       children: [
-                        Text('Nearby Broadcast', style: GoYoType.strong),
-                        const SizedBox(height: 2),
-                        Text('Message everyone nearby — relayed beyond direct range',
-                            style: GoYoType.caption.copyWith(color: GoYo.textMuted)),
+                        Text('Bluetooth', style: GoYoType.strong),
+                        Text(line, style: GoYoType.caption),
                       ],
                     ),
                   ),
-                  Icon(Icons.chevron_right_rounded, color: GoYo.textMuted),
+                  if (_busy)
+                    // The switch's own footprint, so the card does not jump
+                    // while it works.
+                    SizedBox(
+                      width: 60,
+                      height: 48,
+                      child: Center(
+                        child: SizedBox.square(
+                          dimension: GoYoIconSize.regular,
+                          child: CircularProgressIndicator(
+                              strokeWidth: 2, color: GoYo.accent),
+                        ),
+                      ),
+                    )
+                  else
+                    Switch(value: enabled, onChanged: _toggle),
+                ],
+              ),
+              if (!on && status.contains('Settings'))
+                Padding(
+                  padding: const EdgeInsets.only(top: GoYoSpace.sm),
+                  child: SoftButton.tertiary(
+                    label: 'Open settings',
+                    compact: true,
+                    onPressed: _mesh.openSettings,
+                  ),
+                ),
+            ],
+          ),
+        );
+      },
+    );
+  }
+
+  Widget _modes() {
+    return ValueListenableBuilder<NearbyMode>(
+      valueListenable: _contacts.mode,
+      builder: (_, mode, _) {
+        final since = _contacts.discoverableSince;
+        final left = since == null
+            ? Duration.zero
+            : discoverableLeft(since, DateTime.now());
+        final line = switch (mode) {
+          NearbyMode.invisible => 'Nobody can find or message you.',
+          NearbyMode.trusted =>
+            'Only people you’ve accepted see you. Your name isn’t shared.',
+          NearbyMode.discoverable =>
+            'Anyone nearby sees “$_nick” · ${(left.inMinutes + 1).clamp(1, 60)} min left',
+        };
+        return Column(
+          crossAxisAlignment: CrossAxisAlignment.start,
+          children: [
+            Padding(
+              padding: const EdgeInsets.only(left: GoYoSpace.xs),
+              child: Text('Who can find you', style: GoYoType.label),
+            ),
+            const SizedBox(height: GoYoSpace.sm),
+            SoftSegmented<NearbyMode>(
+              segments: const [
+                (NearbyMode.invisible, 'Invisible'),
+                (NearbyMode.discoverable, 'Discoverable'),
+                (NearbyMode.trusted, 'Trusted'),
+              ],
+              selected: mode,
+              onChanged: (m) async {
+                await _contactsReady;
+                await _contacts.setMode(m);
+              },
+            ),
+            const SizedBox(height: GoYoSpace.sm),
+            Padding(
+              padding: const EdgeInsets.symmetric(horizontal: GoYoSpace.xs),
+              child: Text(line, style: GoYoType.caption),
+            ),
+          ],
+        );
+      },
+    );
+  }
+
+  /// Connections in direct range right now: who a broadcast would reach.
+  int _connectionsInRange() => _mesh.nearby.value
+      .where((p) =>
+          p.reach == MeshReach.direct && _contacts.isConnection(p.nodeId))
+      .length;
+
+  Widget _broadcastButton() {
+    return ListenableBuilder(
+      listenable: Listenable.merge(
+          [_mesh.nearby, _mesh.active, _contacts.connections]),
+      builder: (_, _) {
+        final n = _mesh.active.value ? _connectionsInRange() : 0;
+        return SoftButton.secondary(
+          label: n == 0
+              ? 'Broadcast · no connections in range'
+              : 'Broadcast to $n ${n == 1 ? 'connection' : 'connections'}',
+          icon: Icons.campaign_rounded,
+          expand: true,
+          onPressed: n == 0 ? null : () => _broadcast(n),
+        );
+      },
+    );
+  }
+
+  Widget _requests() {
+    return ValueListenableBuilder<List<NearbyRequest>>(
+      valueListenable: _contacts.incoming,
+      builder: (_, list, _) {
+        if (list.isEmpty) return const SizedBox.shrink();
+        return Padding(
+          padding: const EdgeInsets.only(bottom: GoYoSpace.xxl),
+          child: Column(
+            crossAxisAlignment: CrossAxisAlignment.stretch,
+            children: [
+              SoftSectionHeader(title: 'Message requests · ${list.length}'),
+              SoftGroup(
+                children: [
+                  for (final r in list)
+                    NearbyRequestRow(
+                      key: ValueKey('req-${r.nodeId}'),
+                      name: r.name,
+                      when: nearbyAgo(r.at),
+                      text: r.text,
+                      onAccept: () => _accept(r),
+                      onDecline: () => _decline(r),
+                      actions: () => [
+                        PopoverAction(
+                          icon: Icons.flag_rounded,
+                          label: 'Report',
+                          onSelected: () =>
+                              _report(r.nodeId, r.name, text: r.text),
+                        ),
+                        PopoverAction(
+                          icon: Icons.block_rounded,
+                          label: 'Block',
+                          destructive: true,
+                          onSelected: () => _block(r.nodeId, r.name),
+                        ),
+                      ],
+                    ),
+                ],
+              ),
+            ],
+          ),
+        );
+      },
+    );
+  }
+
+  /// The one quiet line a section shows when it has nothing to list.
+  Widget _quiet(IconData icon, String title, [String? subtitle]) => SoftGroup(
+        children: [
+          SoftListRow(
+            icon: icon,
+            tone: SoftTone.neutral,
+            title: title,
+            subtitle: subtitle,
+            chevron: false,
+          ),
+        ],
+      );
+
+  Widget _people() {
+    return ListenableBuilder(
+      listenable: Listenable.merge([
+        _mesh.nearby,
+        _mesh.enabled,
+        _mesh.active,
+        _contacts.mode,
+        _contacts.connections,
+        _contacts.outgoing,
+        _contacts.hidden,
+        _contacts.muted,
+      ]),
+      builder: (_, _) {
+        final mode = _contacts.mode.value;
+        final people = [
+          for (final p in _mesh.nearby.value)
+            if (p.nodeId != null && !_contacts.isHidden(p.nodeId!)) p,
+        ];
+        final hiddenHere = _mesh.nearby.value.length - people.length;
+        final Widget body;
+        if (!_mesh.enabled.value) {
+          body = _quiet(Icons.bluetooth_rounded, 'Bluetooth is off',
+              'Turn it on to see who’s nearby.');
+        } else if (mode == NearbyMode.invisible) {
+          body = _quiet(Icons.visibility_off_rounded, 'You’re invisible',
+              'Choose Trusted or Discoverable to see people.');
+        } else if (!_mesh.active.value) {
+          body = _quiet(Icons.bluetooth_disabled_rounded,
+              'Waiting for Bluetooth', _mesh.status.value);
+        } else if (people.isEmpty) {
+          body = _quiet(
+            Icons.radar_rounded,
+            mode == NearbyMode.trusted
+                ? 'None of your connections are in range'
+                : 'Looking for GoYo travellers…',
+            hiddenHere > 0
+                ? '$hiddenHere hidden by you'
+                : 'They need GoYo open with Nearby on.',
+          );
+        } else {
+          final now = DateTime.now();
+          body = SoftGroup(
+            children: [
+              for (final p in people)
+                _personRow(p, now),
+            ],
+          );
+        }
+        return Column(
+          crossAxisAlignment: CrossAxisAlignment.stretch,
+          children: [
+            const SoftSectionHeader(title: 'Nearby'),
+            body,
+          ],
+        );
+      },
+    );
+  }
+
+  Widget _personRow(NearbyPerson p, DateTime now) {
+    final node = p.nodeId!;
+    final connection = _contacts.isConnection(node);
+    final sent = _contacts.outgoing.value[node];
+    final requested = sent != null && !sent.isExpired(now);
+    final where =
+        p.reach == MeshReach.relayed ? 'Via another phone' : p.proximity;
+    final status = connection ? 'Connection · $where' : where;
+    final action = connection
+        ? NearbyRowAction.chat
+        : requested
+            ? NearbyRowAction.requested
+            : NearbyRowAction.request;
+    // A request needs a direct link; someone heard through another phone
+    // cannot be asked until they are in range.
+    final askable = p.reach == MeshReach.direct;
+    void next() => connection ? _openChat(node, p.name) : _request(node, p.name);
+    return NearbyPersonRow(
+      key: ValueKey('p-$node'),
+      name: p.name,
+      status: status,
+      action: action,
+      muted: _contacts.isMuted(node),
+      onAction: action == NearbyRowAction.requested ||
+              (action == NearbyRowAction.request && !askable)
+          ? null
+          : next,
+      actions: () => _menu(node, p.name),
+      onProfile: () => showNearbyProfile(
+        context,
+        name: p.name,
+        status: where,
+        relation: connection
+            ? 'Connection — you accepted each other'
+            : requested
+                ? 'Request sent · waiting for them'
+                : 'Not connected · their nickname isn’t verified',
+        actions: _menu(node, p.name, lead: [
+          if (connection)
+            PopoverAction(
+              icon: Icons.chat_bubble_rounded,
+              label: 'Chat',
+              onSelected: () => _openChat(node, p.name),
+            )
+          else if (!requested && askable)
+            PopoverAction(
+              icon: Icons.waving_hand_rounded,
+              label: 'Send a message request',
+              onSelected: () => _request(node, p.name),
+            ),
+        ]),
+      ),
+    );
+  }
+
+  Widget _chats() {
+    return ListenableBuilder(
+      listenable: Listenable.merge([_mesh.recentThreads, _contacts.muted]),
+      builder: (_, _) {
+        final threads = _mesh.recentThreads.value;
+        if (threads.isEmpty) return const SizedBox.shrink();
+        // Muted chats keep their messages and go to the bottom.
+        final ordered = [
+          ...threads.where((t) => !_contacts.isMuted(t.nodeId)),
+          ...threads.where((t) => _contacts.isMuted(t.nodeId)),
+        ];
+        return Padding(
+          padding: const EdgeInsets.only(bottom: GoYoSpace.xxl),
+          child: Column(
+            crossAxisAlignment: CrossAxisAlignment.stretch,
+            children: [
+              const SoftSectionHeader(title: 'Chats'),
+              SoftGroup(
+                children: [
+                  for (final t in ordered)
+                    _ChatRow(
+                      key: ValueKey('t-${t.nodeId}'),
+                      thread: t,
+                      muted: _contacts.isMuted(t.nodeId),
+                      onTap: () => _openChat(t.nodeId, t.name),
+                      actions: () => _menu(t.nodeId, t.name),
+                    ),
+                ],
+              ),
+            ],
+          ),
+        );
+      },
+    );
+  }
+
+  Widget _privacy() {
+    return ListenableBuilder(
+      listenable: Listenable.merge([
+        MeshBlocks.instance.blocked,
+        _contacts.hidden,
+        _contacts.muted,
+        MeshReportQueue.instance.pending,
+      ]),
+      builder: (_, _) {
+        final blocked = MeshBlocks.instance.blocked.value;
+        final hidden = _contacts.hidden.value;
+        final muted = _contacts.muted.value;
+        final reports = MeshReportQueue.instance.pending.value;
+        String count(int n) => n == 0 ? 'None' : '$n';
+        return Column(
+          crossAxisAlignment: CrossAxisAlignment.stretch,
+          children: [
+            const SoftSectionHeader(title: 'Privacy & safety'),
+            SoftGroup(
+              children: [
+                SoftListRow(
+                  icon: Icons.badge_rounded,
+                  title: 'Your nearby name',
+                  subtitle: _nick,
+                  onTap: _editNick,
+                ),
+                SoftListRow(
+                  icon: Icons.block_rounded,
+                  title: 'Blocked',
+                  subtitle: count(blocked.length),
+                  onTap: blocked.isEmpty
+                      ? null
+                      : () => _peopleSheet(
+                            title: 'Blocked',
+                            explainer: 'They can’t find or message you on '
+                                'Nearby. Unblocking doesn’t tell them.',
+                            people: [
+                              for (final b in blocked) (b.nodeId, b.name)
+                            ],
+                            undoLabel: 'Unblock',
+                            onUndo: _mesh.unblockPerson,
+                          ),
+                ),
+                SoftListRow(
+                  icon: Icons.visibility_off_rounded,
+                  title: 'Hidden from Nearby',
+                  subtitle: count(hidden.length),
+                  onTap: hidden.isEmpty
+                      ? null
+                      : () => _peopleSheet(
+                            title: 'Hidden from Nearby',
+                            explainer: 'Left out of your Nearby list. They '
+                                'can still send you a request.',
+                            people: [for (final n in hidden) (n, _nameOf(n))],
+                            undoLabel: 'Show',
+                            onUndo: (n) => _contacts.setHidden(n, false),
+                          ),
+                ),
+                SoftListRow(
+                  icon: Icons.notifications_off_rounded,
+                  title: 'Muted',
+                  subtitle: count(muted.length),
+                  onTap: muted.isEmpty
+                      ? null
+                      : () => _peopleSheet(
+                            title: 'Muted',
+                            explainer: 'Their messages still arrive; their '
+                                'chats sit at the bottom.',
+                            people: [for (final n in muted) (n, _nameOf(n))],
+                            undoLabel: 'Unmute',
+                            onUndo: (n) => _contacts.setMuted(n, false),
+                          ),
+                ),
+                if (reports > 0)
+                  SoftListRow(
+                    icon: Icons.outbox_rounded,
+                    tone: SoftTone.brass,
+                    title: 'Reports waiting to send',
+                    subtitle: '$reports · they go when you’re online',
+                    chevron: false,
+                  ),
+                SoftListRow(
+                  icon: Icons.health_and_safety_rounded,
+                  title: 'How Nearby keeps you safe',
+                  onTap: () => showNearbyInfo(context),
+                ),
+              ],
+            ),
+          ],
+        );
+      },
+    );
+  }
+
+  /// Blocked, hidden or muted people, each with its undo.
+  Future<void> _peopleSheet({
+    required String title,
+    required String explainer,
+    required List<(String, String)> people,
+    required String undoLabel,
+    required Future<void> Function(String node) onUndo,
+  }) =>
+      showModalBottomSheet<void>(
+        context: context,
+        backgroundColor: Colors.transparent,
+        isScrollControlled: true,
+        builder: (ctx) => SoftSheet(
+          child: Column(
+            mainAxisSize: MainAxisSize.min,
+            crossAxisAlignment: CrossAxisAlignment.stretch,
+            children: [
+              Text(title, style: GoYoType.title),
+              const SizedBox(height: GoYoSpace.xs),
+              Text(explainer, style: GoYoType.caption),
+              const SizedBox(height: GoYoSpace.lg),
+              Flexible(
+                child: SingleChildScrollView(
+                  child: SoftGroup(
+                    children: [
+                      for (final (node, name) in people)
+                        SoftListRow(
+                          leading: NearbyAvatar(name: name),
+                          title: name,
+                          trailing: SoftButton.tertiary(
+                            label: undoLabel,
+                            compact: true,
+                            onPressed: () async {
+                              Navigator.of(ctx).pop();
+                              await onUndo(node);
+                            },
+                          ),
+                        ),
+                    ],
+                  ),
+                ),
+              ),
+            ],
+          ),
+        ),
+      );
+
+  /// The raw mesh log, so a field test with real phones is observable.
+  Widget _diagnostics() {
+    return ValueListenableBuilder<List<String>>(
+      valueListenable: _mesh.log,
+      builder: (_, lines, _) {
+        if (lines.isEmpty || !NearbyMeshPage.debugShowDiagnostics) {
+          return const SizedBox.shrink();
+        }
+        return Theme(
+          data: Theme.of(context).copyWith(dividerColor: Colors.transparent),
+          child: ExpansionTile(
+            tilePadding: const EdgeInsets.symmetric(horizontal: GoYoSpace.xs),
+            title: Text('Diagnostics (${lines.length})', style: GoYoType.label),
+            children: [
+              SoftSurface(
+                depth: GoYoDepth.inset,
+                radius: GoYoRadius.chip,
+                padding: const EdgeInsets.all(GoYoSpace.md),
+                child: SizedBox(
+                  width: double.infinity,
+                  child: Text(lines.reversed.take(40).join('\n'),
+                      style: GoYoType.mono),
+                ),
+              ),
+            ],
+          ),
+        );
+      },
+    );
+  }
+}
+
+/// One saved conversation: who, the last thing said, when, and the ⋯ menu.
+class _ChatRow extends StatelessWidget {
+  const _ChatRow({
+    super.key,
+    required this.thread,
+    required this.muted,
+    required this.onTap,
+    required this.actions,
+  });
+
+  final MeshThread thread;
+  final bool muted;
+  final VoidCallback onTap;
+  final List<PopoverAction> Function() actions;
+
+  @override
+  Widget build(BuildContext context) {
+    final at = DateTime.tryParse(thread.lastAt);
+    return SoftPressable(
+      onTap: onTap,
+      scale: false,
+      semanticLabel: 'Chat with ${thread.name}',
+      builder: (context, s) => AnimatedContainer(
+        duration: GoYoMotion.press,
+        color: s.pressed ? GoYo.ink.withValues(alpha: 0.05) : Colors.transparent,
+        padding: const EdgeInsets.fromLTRB(
+            GoYoSpace.lg, GoYoSpace.sm, GoYoSpace.sm, GoYoSpace.sm),
+        child: Row(
+          children: [
+            NearbyAvatar(name: thread.name, dim: muted),
+            const SizedBox(width: GoYoSpace.md),
+            Expanded(
+              child: Column(
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [
+                  Row(
+                    children: [
+                      Flexible(
+                        child: Text(thread.name,
+                            style: GoYoType.strong,
+                            maxLines: 1,
+                            overflow: TextOverflow.ellipsis),
+                      ),
+                      if (muted) ...[
+                        const SizedBox(width: GoYoSpace.xs),
+                        Icon(Icons.notifications_off_rounded,
+                            size: GoYoIconSize.small, color: GoYo.textMuted),
+                      ],
+                    ],
+                  ),
+                  Text(thread.lastText.replaceAll('\n', ' '),
+                      maxLines: 1,
+                      overflow: TextOverflow.ellipsis,
+                      style: GoYoType.caption),
                 ],
               ),
             ),
-          ),
-          const SizedBox(height: 20),
-
-          // Conversations — one per person, durable, reopen anytime (even
-          // offline). Whichever way a message travelled, it is in here once.
-          ValueListenableBuilder<List<MeshThread>>(
-            valueListenable: _mesh.recentThreads,
-            builder: (_, threads, _) {
-              if (threads.isEmpty) return const SizedBox.shrink();
-              return Column(
-                crossAxisAlignment: CrossAxisAlignment.start,
-                children: [
-                  Text('Conversations',
-                      style: GoYoType.strongSmall.copyWith(color: GoYo.ink, fontWeight: FontWeight.w800)),
-                  const SizedBox(height: 8),
-                  for (final t in threads)
-                    Padding(
-                      padding: const EdgeInsets.only(bottom: 8),
-                      child: SoftPressable(
-                        onTap: () => _openThread(t),
-                        // Report or block from the list, without opening the
-                        // conversation first.
-                        onLongPress: () => showMeshModerationSheet(
-                          context,
-                          nodeId: t.nodeId,
-                          name: t.name,
-                          surface: 'people',
-                        ),
-                        builder: (context, s) => SoftSurface(
-                          radius: GoYoRadius.control,
-                          pressed: s.pressed,
-                          ring: s.focused ? GoYo.accent : null,
-                          ringWidth: 2,
-                          padding: const EdgeInsets.all(12),
-                          child: Row(
-                            children: [
-                              CircleAvatar(
-                                radius: 20,
-                                backgroundColor:
-                                    GoYo.verdigris.withValues(alpha: 0.12),
-                                child: Icon(Icons.chat_rounded,
-                                    size: GoYoIconSize.regular, color: GoYo.accent),
-                              ),
-                              const SizedBox(width: 12),
-                              Expanded(
-                                child: Column(
-                                  crossAxisAlignment: CrossAxisAlignment.start,
-                                  children: [
-                                    Text(t.name,
-                                        style: GoYoType.strong),
-                                    const SizedBox(height: 2),
-                                    Text(t.lastText,
-                                        maxLines: 1,
-                                        overflow: TextOverflow.ellipsis,
-                                        style: GoYoType.caption.copyWith(color: GoYo.textMuted)),
-                                  ],
-                                ),
-                              ),
-                              const SizedBox(width: 8),
-                              Text(_ago(t.lastAt),
-                                  style: GoYoType.caption.copyWith(color: GoYo.textMuted)),
-                            ],
-                          ),
-                        ),
-                      ),
-                    ),
-                  const SizedBox(height: 20),
-                ],
-              );
-            },
-          ),
-
-          // Nearby now — everyone reachable this moment, once each: directly,
-          // through another phone, or seen but not yet identified.
-          Text('Nearby now',
-              style: GoYoType.strongSmall.copyWith(color: GoYo.ink, fontWeight: FontWeight.w800)),
-          const SizedBox(height: 8),
-          // Also rebuilt by the switch and the radio: the empty state says
-          // which of off, Bluetooth off or still looking it is.
-          ListenableBuilder(
-            listenable:
-                Listenable.merge([_mesh.nearby, _mesh.enabled, _mesh.active]),
-            builder: (_, _) {
-              final people = _mesh.nearby.value;
-              if (people.isEmpty) {
-                return Center(
-                  child: SoftEmptyState(
-                    icon: Icons.radar_rounded,
-                    title: !_mesh.enabled.value
-                        ? 'Turn it on to see who is nearby'
-                        : _mesh.active.value
-                            ? 'Looking… no GoYo travellers in range yet'
-                            : 'Bluetooth is off',
-                  ),
-                );
-              }
-              return Column(
-                children: [
-                  for (final p in people)
-                    Padding(
-                      padding: const EdgeInsets.only(bottom: 8),
-                      child: SoftPressable(
-                        onTap: () => _openPerson(p),
-                        onLongPress: p.nodeId == null
-                            ? null
-                            : () => showMeshModerationSheet(
-                                  context,
-                                  nodeId: p.nodeId!,
-                                  name: p.name,
-                                  surface: 'people',
-                                ),
-                        builder: (context, s) => SoftSurface(
-                          radius: GoYoRadius.control,
-                          pressed: s.pressed,
-                          ring: s.focused ? GoYo.accent : null,
-                          ringWidth: 2,
-                          padding: const EdgeInsets.all(12),
-                          child: Row(
-                            children: [
-                              CircleAvatar(
-                                radius: 22,
-                                backgroundColor:
-                                    GoYo.verdigris.withValues(alpha: 0.15),
-                                child: Icon(
-                                    p.reach == MeshReach.relayed
-                                        ? Icons.hub_rounded
-                                        : Icons.person_rounded,
-                                    color: GoYo.accent),
-                              ),
-                              const SizedBox(width: 12),
-                              Expanded(
-                                child: Column(
-                                  crossAxisAlignment: CrossAxisAlignment.start,
-                                  children: [
-                                    Text(p.name,
-                                        style: GoYoType.strong),
-                                    const SizedBox(height: 2),
-                                    Text(_reachLine(p),
-                                        style: GoYoType.caption.copyWith(color: GoYo.textMuted)),
-                                  ],
-                                ),
-                              ),
-                              if (_opening != null &&
-                                  _opening == (p.scanId ?? p.nodeId))
-                                SizedBox(
-                                    width: 22,
-                                    height: 22,
-                                    child: CircularProgressIndicator(
-                                        strokeWidth: 2, color: GoYo.accent))
-                              else
-                                Icon(Icons.chat_bubble_outline_rounded,
-                                    color: GoYo.accent, size: GoYoIconSize.regular),
-                            ],
-                          ),
-                        ),
-                      ),
-                    ),
-                ],
-              );
-            },
-          ),
-          const SizedBox(height: 20),
-
-          // Blocked people — the undo for a block, kept on this screen because
-          // a mesh block is local to this device and has no server copy.
-          ValueListenableBuilder<List<MeshBlockedPerson>>(
-            valueListenable: MeshBlocks.instance.blocked,
-            builder: (_, list, _) {
-              if (list.isEmpty) return const SizedBox.shrink();
-              return Theme(
-                data: Theme.of(context)
-                    .copyWith(dividerColor: Colors.transparent),
-                child: ExpansionTile(
-                  tilePadding: EdgeInsets.zero,
-                  leading: Icon(Icons.block_rounded,
-                      size: GoYoIconSize.regular, color: GoYo.textMuted),
-                  title: Text('Blocked (${list.length})',
-                      style: GoYoType.strongSmall.copyWith(color: GoYo.ink, fontWeight: FontWeight.w800)),
-                  children: [
-                    for (final b in list)
-                      ListTile(
-                        contentPadding: EdgeInsets.zero,
-                        dense: true,
-                        title: Text(b.name,
-                            style:
-                                GoYoType.subtle.copyWith(color: GoYo.ink)),
-                        subtitle: Text('Blocked on this device',
-                            style: GoYoType.caption),
-                        trailing: SoftButton.tertiary(
-                          label: 'Unblock',
-                          compact: true,
-                          onPressed: () =>
-                              _mesh.unblockPerson(b.nodeId),
-                        ),
-                      ),
-                  ],
-                ),
-              );
-            },
-          ),
-
-          // Diagnostics log — makes a real two/three-phone field test observable.
-          // Debug builds only: raw node and link ids mean nothing to a traveller.
-          ValueListenableBuilder<List<String>>(
-            valueListenable: _mesh.log,
-            builder: (_, lines, _) {
-              if (lines.isEmpty || !NearbyMeshPage.debugShowDiagnostics) {
-                return const SizedBox.shrink();
-              }
-              return Theme(
-                data: Theme.of(context)
-                    .copyWith(dividerColor: Colors.transparent),
-                child: ExpansionTile(
-                  tilePadding: EdgeInsets.zero,
-                  title: Text('Diagnostics (${lines.length})',
-                      style: GoYoType.strongSmall.copyWith(color: GoYo.ink, fontWeight: FontWeight.w800)),
-                  children: [
-                    Container(
-                      width: double.infinity,
-                      padding: const EdgeInsets.all(10),
-                      decoration: BoxDecoration(
-                        color: GoYo.surfaceInset,
-                        borderRadius: BorderRadius.circular(GoYoRadius.chip),
-                        border: Border.all(color: GoYo.lineStrong),
-                      ),
-                      child: Text(lines.reversed.take(40).join('\n'),
-                          style: TextStyle(
-                              fontSize: 11,
-                              color: GoYo.textMuted,
-                              fontFamily: 'monospace',
-                              height: 1.5)),
-                    ),
-                  ],
-                ),
-              );
-            },
-          ),
-          const SizedBox(height: 8),
-        ],
+            if (at != null) ...[
+              const SizedBox(width: GoYoSpace.sm),
+              Text(nearbyAgo(at), style: GoYoType.caption),
+            ],
+            NearbyMoreButton(actions: actions),
+          ],
+        ),
       ),
     );
   }

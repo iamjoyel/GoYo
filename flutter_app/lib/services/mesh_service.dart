@@ -16,6 +16,9 @@ import 'mesh_conversations.dart';
 import 'mesh_crypto.dart';
 import 'mesh_frames.dart';
 import 'mesh_routes.dart';
+import 'nearby_contacts.dart';
+import 'nearby_rules.dart';
+import 'nearby_safety.dart';
 import 'offline_store.dart';
 
 export 'mesh_conversations.dart';
@@ -115,29 +118,8 @@ RadioAction radioActionFor({
 bool peripheralLinkEventsSupported(TargetPlatform platform) =>
     platform == TargetPlatform.android;
 
-/// A broadcast that floods the mesh (Phase 2): reaches everyone nearby, relayed
-/// hop-by-hop beyond direct Bluetooth range.
-class BroadcastMsg {
-  final String id;
-  final String from;
-  /// Sender's node id. Needed to block or report a broadcaster — the display
-  /// name alone is self-chosen and not unique. Null for broadcasts from an
-  /// older build that predates the field.
-  final String? fromNode;
-  final String text;
-  final DateTime at;
-  final bool mine;
-
-  /// For our own broadcasts: how many links it was handed to. Zero means no one
-  /// was in range to hear it, which the feed says rather than implying it went
-  /// out. Null while sending, and for everyone else's.
-  final int? reached;
-  BroadcastMsg(this.id, this.from, this.fromNode, this.text, this.at, this.mine,
-      {this.reached});
-
-  BroadcastMsg withReached(int n) =>
-      BroadcastMsg(id, from, fromNode, text, at, mine, reached: n);
-}
+/// What became of [MeshService.requestTo].
+enum RequestSend { sent, empty, tooLong, tooSoon, notInRange, notAllowed }
 
 /// A saved conversation (durable) — its latest message, for a recent-chats list.
 class MeshThread {
@@ -245,8 +227,10 @@ abstract class MeshLinkIO {
   /// Subscribe [on] to radio events for as long as the mesh is enabled.
   List<StreamSubscription<dynamic>> listen(MeshRadioEvents on);
 
-  /// Host the message service, advertise as [name] and start scanning.
-  Future<void> startRadio(String name);
+  /// Start scanning, and -- when [advertise] -- host the message service and
+  /// advertise it. The advert never carries a name: a scanner learns only
+  /// that a GoYo phone is here (see [NearbyMode]).
+  Future<void> startRadio({required bool advertise});
   Future<void> stopRadio();
   Future<void> setScanning(bool on);
 
@@ -280,10 +264,18 @@ class _PluginLinkIO implements MeshLinkIO {
 
   @override
   Future<BluetoothLowEnergyState> prepare() async {
-    try {
-      await _central.authorize();
-      await _peripheral.authorize();
-    } catch (_) {}
+    // [MeshService.enable] has already asked for the permissions. On Android
+    // the plugin asking again is only bookkeeping -- its state reads the
+    // permissions directly -- and on a OnePlus on Android 12 the central's
+    // answer never came back, so the switch spun for good. Android skips it;
+    // elsewhere each ask gets a few seconds, and the adapter state decides.
+    if (defaultTargetPlatform != TargetPlatform.android) {
+      for (final authorize in [_central.authorize, _peripheral.authorize]) {
+        try {
+          await authorize().timeout(const Duration(seconds: 3));
+        } catch (_) {}
+      }
+    }
     return settledBleState(
         () => _central.state, _central.stateChanged.map((e) => e.state));
   }
@@ -294,9 +286,10 @@ class _PluginLinkIO implements MeshLinkIO {
   @override
   List<StreamSubscription<dynamic>> listen(MeshRadioEvents on) => [
         _central.discovered.listen((e) {
-          final name = e.advertisement.name;
-          if (name == null || name.isEmpty) return;
-          on.discovered(e.peripheral.uuid.toString(), name, e.rssi, e.peripheral);
+          // New phones advertise no name, so a nameless result is a GoYo
+          // phone like any other; who it is comes from the handshake.
+          on.discovered(e.peripheral.uuid.toString(),
+              e.advertisement.name ?? '', e.rssi, e.peripheral);
         }),
         _central.characteristicNotified.listen((e) {
           if (e.characteristic.uuid != _charUuid) return;
@@ -332,7 +325,13 @@ class _PluginLinkIO implements MeshLinkIO {
       ];
 
   @override
-  Future<void> startRadio(String name) async {
+  Future<void> startRadio({required bool advertise}) async {
+    if (!advertise) {
+      // Invisible: no service to connect to and nothing on the air, only a
+      // passive scan for how many GoYo phones are around.
+      await _central.startDiscovery(serviceUUIDs: [_serviceUuid]);
+      return;
+    }
     // A fresh characteristic every time: after Bluetooth restarts, Android
     // opens a new, empty GATT server and iOS has dropped the service, so the
     // old one belongs to nothing.
@@ -356,8 +355,11 @@ class _PluginLinkIO implements MeshLinkIO {
       includedServices: [],
       characteristics: [_localChar!],
     ));
+    // No name in the advert, ever. On Android a name here makes the plugin
+    // call BluetoothAdapter.setName -- builds +44/+45 renamed people's phones
+    // to their Nearby nickname, and the new name outlived the app.
     await _peripheral.startAdvertising(
-      Advertisement(name: name, serviceUUIDs: [_serviceUuid]),
+      Advertisement(serviceUUIDs: [_serviceUuid]),
     );
     await _central.startDiscovery(serviceUUIDs: [_serviceUuid]);
   }
@@ -468,9 +470,9 @@ class _PluginLinkIO implements MeshLinkIO {
 /// NOTE: peer-to-peer BLE can only be validated with two physical devices; the
 /// logic is covered by `test/mesh_service_harness_test.dart` over fake links.
 class MeshService {
-  MeshService._(this._io, this._keys, this._history);
-  static final MeshService instance =
-      MeshService._(_PluginLinkIO(), const MeshKeys(), OfflineStore.instance);
+  MeshService._(this._io, this._keys, this._history, this.contacts);
+  static final MeshService instance = MeshService._(_PluginLinkIO(),
+      const MeshKeys(), OfflineStore.instance, NearbyContacts.instance);
 
   /// A service with no singleton state, for tests that run several phones.
   @visibleForTesting
@@ -478,18 +480,28 @@ class MeshService {
     required MeshLinkIO io,
     required MeshKeys keys,
     required MeshHistory history,
+    required NearbyContacts contacts,
   }) =>
-      MeshService._(io, keys, history);
+      MeshService._(io, keys, history, contacts);
 
   final MeshLinkIO _io;
   final MeshKeys _keys;
   final MeshHistory _history;
 
+  /// Who is a connection, who is waiting, and how visible this phone is.
+  final NearbyContacts contacts;
+
+  NearbyMode get _mode => contacts.mode.value;
+
   static const int _pktHandshake = 0;
   static const int _pktMessage = 1;
-  static const int _pktBroadcast = 2; // Phase 2: flooded, multi-hop
+  // Type 2 was the open broadcast, flooded to every phone: gone. One from an
+  // older build is neither shown nor relayed (see _handlePacket).
   static const int _pktAddressed = 3; // routed 1:1, E2E to a node id, flooded
   static const int _pktAnnounce = 4; // identity announce (builds the directory)
+  /// Requests and accepts, sealed with the link key. Builds +44/+45 ignore a
+  /// type they do not know, so this breaks nothing for them.
+  static const int _pktControl = 5;
   static const int _broadcastTtl = 5; // max hops a flooded packet travels
   static const int _maxLinks = 4; // relay links to hold at once (BLE limit)
 
@@ -509,9 +521,9 @@ class MeshService {
   /// Who can be reached right now, one row per person ([nearbyNow]).
   final ValueNotifier<List<NearbyPerson>> nearby = ValueNotifier(const []);
 
-  /// The flooded broadcast feed (Phase 2), newest last. Kept when Nearby is
-  /// switched off and on, for the rest of the app session.
-  final ValueNotifier<List<BroadcastMsg>> broadcasts = ValueNotifier(const []);
+  /// GoYo phones heard on the air, identified or not -- the only thing an
+  /// Invisible phone learns, since it never links to anyone.
+  final ValueNotifier<int> phonesAround = ValueNotifier(0);
 
   /// Durable past conversations (from on-device history), newest first.
   final ValueNotifier<List<MeshThread>> recentThreads = ValueNotifier(const []);
@@ -543,6 +555,23 @@ class MeshService {
 
   String _myName = 'GoYo traveller';
   final Map<String, NearbyPeer> _peers = {}; // scan id → advertising phone
+
+  /// Scan ids whose handshake named a blocked phone, and when. Not linked to
+  /// again for [_shunFor]: every link this phone opens starts with its own
+  /// handshake, so relinking would keep telling a blocked person it is here.
+  final Map<String, DateTime> _shunned = {};
+  static const Duration _shunFor = Duration(minutes: 10);
+
+  /// Requests on their way out, so a double tap sends one.
+  final Set<String> _requesting = {};
+
+  /// The mode the radio was last started in. A mode chosen while it was
+  /// starting is caught up straight after (see [_catchUpMode]).
+  NearbyMode? _radioMode;
+
+  /// Bumped whenever the radio is torn down, so a start that a suspend or a
+  /// switch-off overtook does not mark it running.
+  int _radioEpoch = 0;
   final Map<String, Object> _discovered = {}; // scan id → Peripheral
   final Map<String, MeshLink> _links = {}; // live links (also used for relay)
   bool _resuming = false;
@@ -600,14 +629,20 @@ class MeshService {
     }
 
     // Load the block list BEFORE the radio starts, so the very first packet
-    // that arrives is already filtered.
+    // that arrives is already filtered -- and the connections and mode, which
+    // decide what the radio does at all.
     await MeshBlocks.instance.load();
+    await contacts.load();
+    await contacts.seedOnce(_talkedBothWays);
     // Identity too: our own announce echoing back has to be recognised as
     // ours, and a broadcast sent at once has to carry our node id.
     await _loadIdentity();
 
     try {
       _subs.addAll(_io.listen(_events));
+      // Once, however many times Nearby is switched on.
+      contacts.mode.removeListener(_onModeChanged);
+      contacts.mode.addListener(_onModeChanged);
       enabled.value = true;
       // Held while starting: an iPhone's peripheral reports poweredOn shortly
       // after authorize, and that event must not start the radio a second
@@ -618,6 +653,7 @@ class MeshService {
       } finally {
         _resuming = false;
       }
+      _catchUpMode();
       _pruneTimer =
           Timer.periodic(const Duration(seconds: 5), (_) => _prune());
       // Hold relay links to nearby peers so broadcasts can multi-hop.
@@ -650,22 +686,77 @@ class MeshService {
   /// Host, advertise, scan and announce — on enable, and again after Bluetooth
   /// comes back.
   Future<void> _startRadio() async {
-    await _io.startRadio(_myName);
+    // An hour of Discoverable that ran out while the radio was off ends here,
+    // before anything goes out with the nickname.
+    await contacts.tickDiscoverable(DateTime.now());
+    final mode = _mode;
+    final epoch = _radioEpoch;
+    await _io.startRadio(advertise: mode.advertises);
+    // Bluetooth went off, or Nearby was switched off, while it started.
+    if (epoch != _radioEpoch || !enabled.value) return;
+    _radioMode = mode;
     active.value = true;
-    status.value = _saver
-        ? 'Battery saver on — reduced range to save power'
-        : 'On — visible to nearby GoYo travellers';
+    status.value = _statusLine();
     if (_saver) _applyScanMode();
-    _log('ON as "$_myName" · node $_myNodeId');
+    _log('ON (${_mode.name}) · node $_myNodeId');
     unawaited(_announce());
     _publishNearby();
     unawaited(_flushPending());
+  }
+
+  /// What the switch's status line says while the radio runs.
+  String _statusLine() {
+    if (_saver) return 'Battery saver on — reduced range to save power';
+    return switch (_radioMode ?? _mode) {
+      NearbyMode.invisible => 'On · Invisible — nobody can find you',
+      NearbyMode.trusted => 'On · Visible to your connections only',
+      NearbyMode.discoverable => 'On · Discoverable to everyone nearby',
+    };
+  }
+
+  /// The mode changed while on: every link was made under the old one (with
+  /// or without the nickname), so drop them all and start the radio afresh.
+  ///
+  /// A change while the radio is already starting is not lost: the start
+  /// finishes, then [_catchUpMode] runs this again for the mode now chosen.
+  Future<void> _onModeChanged() async {
+    if (!enabled.value || !active.value || _resuming) return;
+    _resuming = true;
+    try {
+      for (final link in _links.values.toList()) {
+        unawaited(_io.disconnect(link));
+      }
+      _links.clear();
+      _routes.clear();
+      _heard.clear();
+      _reasm.clear();
+      try {
+        await _io.stopRadio();
+      } catch (_) {}
+      if (enabled.value && active.value) await _startRadio();
+    } catch (_) {
+      // Stopped and not restarted: say so rather than claim a mode.
+      active.value = false;
+      status.value = "Couldn't restart Bluetooth — switch Nearby off and on";
+    } finally {
+      _resuming = false;
+    }
+    _catchUpMode();
+  }
+
+  /// The radio runs in a mode the traveller has since left (they changed it
+  /// while it was starting): start it again in the one now chosen.
+  void _catchUpMode() {
+    if (enabled.value && active.value && !_resuming && _radioMode != _mode) {
+      unawaited(_onModeChanged());
+    }
   }
 
   /// Bluetooth went off (or was taken away) while Nearby was on. Every link,
   /// route and sighting is now false, so drop them all and say so; the
   /// conversations, the broadcast feed and the switch stay as they are.
   void _suspend({required bool unauthorized}) {
+    _radioEpoch++;
     active.value = false;
     _scanTimer?.cancel();
     _scanTimer = null;
@@ -676,6 +767,7 @@ class MeshService {
     _routes.clear();
     _peers.clear();
     _discovered.clear();
+    _shunned.clear();
     _heard.clear();
     _reasm.clear();
     status.value = unauthorized
@@ -735,6 +827,7 @@ class MeshService {
     } finally {
       _resuming = false;
     }
+    _catchUpMode();
   }
 
   /// Switch Nearby off. The radio, links and sightings go; the conversations
@@ -743,6 +836,8 @@ class MeshService {
   /// used to empty the feed and leave open chat screens talking to nothing.
   Future<void> disable() async {
     enabled.value = false; // first, so a late adapter event cannot resume
+    _radioEpoch++;
+    contacts.mode.removeListener(_onModeChanged);
     for (final link in _links.values.toList()) {
       unawaited(_io.disconnect(link));
     }
@@ -825,7 +920,7 @@ class MeshService {
     if (active.value) {
       status.value = saver
           ? 'Battery saver on ($level%) — reduced range to save power'
-          : 'On — visible to nearby GoYo travellers';
+          : _statusLine();
     }
     _applyScanMode();
   }
@@ -881,6 +976,9 @@ class MeshService {
     _reasm.removeWhere((_, r) => r.at.isBefore(rcut));
     // Age out routes we haven't re-heard (announces re-flood every 15s).
     _routes.expire(now, const Duration(seconds: 60));
+    // Discoverable is an hour, not a setting; requests lapse after 72 hours.
+    contacts.tickDiscoverable(now);
+    contacts.expireOld(now);
     _heard.removeWhere(
         (_, h) => h.at.isBefore(now.subtract(const Duration(minutes: 5))));
     _publishNearby();
@@ -888,7 +986,8 @@ class MeshService {
 
   /// Recompute "Nearby now" and every conversation's reach.
   void _publishNearby() {
-    final list = nearbyNow(
+    phonesAround.value = _peers.length;
+    final all = nearbyNow(
       links: [
         for (final l in _links.values)
           LinkSnapshot(l.id, l.peerNodeId, l.name, l.ready),
@@ -899,6 +998,27 @@ class MeshService {
       isBlocked: MeshBlocks.instance.isBlocked,
       now: DateTime.now(),
     );
+    // Who may be listed: connections always (by the name they accepted
+    // under, since a Trusted phone sends none), and strangers only while
+    // this phone is Discoverable and they told us a name -- an unnamed phone
+    // is someone keeping to their connections. A phone not yet identified is
+    // nobody to show.
+    final list = <NearbyPerson>[
+      for (final p in all)
+        if (p.nodeId != null &&
+            (contacts.isConnection(p.nodeId) ||
+                (_mode == NearbyMode.discoverable && p.name.trim().isNotEmpty)))
+          NearbyPerson(
+            nodeId: p.nodeId,
+            // A connection by the name accepted under: a heard name is the
+            // sender's claim, and anyone can claim to be someone's key.
+            name: contacts.isConnection(p.nodeId)
+                ? contacts.connections.value[p.nodeId]!.name
+                : p.name,
+            reach: p.reach,
+            rssi: p.rssi,
+          ),
+    ];
     // Advertisements arrive several times a second; republish only when what
     // a row shows changes, not on every signal-strength wobble.
     final signature = [
@@ -930,6 +1050,12 @@ class MeshService {
   /// handshake). Used both to open a conversation and to hold background relay
   /// links for broadcasts.
   Future<MeshLink?> _ensureLink(String scanId) async {
+    if (!_mode.links) return null; // Invisible: never make itself known
+    final shunnedAt = _shunned[scanId];
+    if (shunnedAt != null) {
+      if (DateTime.now().difference(shunnedAt) < _shunFor) return null;
+      _shunned.remove(scanId);
+    }
     final id = 'c:$scanId';
     final existing = _links[id];
     if (existing != null) return existing;
@@ -956,7 +1082,7 @@ class MeshService {
   /// Keep relay links open to nearby peers so broadcasts can multi-hop. Paused
   /// in battery-saver mode — holding several BLE connections is a real drain.
   Future<void> _ensureLinks() async {
-    if (!active.value || _saver) return;
+    if (!active.value || _saver || !_mode.links) return;
     for (final scanId in _peers.keys.toList()) {
       if (_links.length >= _maxLinks) break;
       if (_links.containsKey('c:$scanId')) continue;
@@ -1024,23 +1150,112 @@ class MeshService {
     return conversationFor(named, nameHint: link.name);
   }
 
-  /// Send [text] to a person. It is saved straight away as pending, then goes
-  /// over a direct link if there is one, else routed through other phones,
-  /// else it waits until one of those appears.
-  Future<void> sendTo(String nodeId, String text) async {
-    final t = text.trim();
-    if (t.isEmpty || nodeId.isEmpty) return;
+  /// Send [text] to a connection. It is saved straight away as pending, then
+  /// goes over a direct link if there is one, else routed through other
+  /// phones, else it waits until one of those appears. False, and nothing
+  /// saved, for anyone who has not accepted -- a stranger gets a request
+  /// ([requestTo]), never a message.
+  Future<bool> sendTo(String nodeId, String text) async {
+    final t = cleanText(text);
+    if (t.isEmpty || nodeId.isEmpty || !contacts.isConnection(nodeId)) {
+      return false;
+    }
     final c = conversationFor(nodeId);
     await c.loading;
     final m = ChatMessage(_newId(), t, true, DateTime.now(), pending: true);
     c.add(m);
     await _save(c, m);
     await _deliver(c, m);
+    return true;
+  }
+
+  /// Send one message to every connection in direct range right now. Each
+  /// gets an ordinary, encrypted 1:1 message in their own conversation;
+  /// nobody else hears it. Returns how many it went to.
+  Future<int> broadcastToConnections(String text) async {
+    final t = cleanText(text);
+    if (t.isEmpty || !active.value) return 0;
+    var sent = 0;
+    for (final node in contacts.connections.value.keys.toList()) {
+      if (MeshBlocks.instance.isBlocked(node) || _directLink(node) == null) {
+        continue;
+      }
+      if (await sendTo(node, t)) sent++;
+    }
+    return sent;
+  }
+
+  /// Ask [nodeId] to connect, with a short intro. Only over a direct link,
+  /// only to someone this phone may ask (see [NearbyContacts.canRequest]).
+  Future<RequestSend> requestTo(String nodeId, String name, String text) async {
+    final t = cleanText(text);
+    if (t.isEmpty) return RequestSend.empty;
+    if (t.runes.length > requestMaxChars) return RequestSend.tooLong;
+    if (MeshBlocks.instance.isBlocked(nodeId)) return RequestSend.notAllowed;
+    if (_requesting.contains(nodeId) ||
+        !contacts.canRequest(nodeId, DateTime.now())) {
+      return RequestSend.tooSoon;
+    }
+    final link = _directLink(nodeId);
+    if (link == null) return RequestSend.notInRange;
+    _requesting.add(nodeId);
+    try {
+      // The accept has to name this id, so it answers this request only.
+      final id = _newId();
+      final ok = await _sendSealed(
+          link, _pktControl, jsonEncode({'k': 'req', 'id': id, 'text': t}));
+      if (!ok) return RequestSend.notInRange;
+      await contacts.markRequested(nodeId, name, t, id: id);
+    } finally {
+      _requesting.remove(nodeId);
+    }
+    _log('request → $nodeId'); // never the text
+    _publishNearby();
+    return RequestSend.sent;
+  }
+
+  /// Accept [nodeId]'s request: they become a connection, their intro opens
+  /// the conversation, and the accept goes to them now or when next in range.
+  Future<MeshConversation?> acceptRequest(String nodeId) async {
+    final r = await contacts.accept(nodeId);
+    if (r == null) return null;
+    final c = conversationFor(nodeId, nameHint: r.name);
+    await c.loading;
+    final m = ChatMessage(r.id.isEmpty ? _newId() : r.id, r.text, false, r.at);
+    if (c.add(m)) await _save(c, m);
+    // The accept first, then anything already typed to them.
+    await _flushPending();
+    _publishNearby();
+    return c;
+  }
+
+  /// Decline silently; see [NearbyContacts.decline].
+  Future<void> declineRequest(String nodeId) => contacts.decline(nodeId);
+
+  /// Deliver queued accepts to whoever is linked now.
+  Future<void> _sendAccepts() async {
+    for (final e in contacts.acceptsToSend.entries) {
+      if (MeshBlocks.instance.isBlocked(e.key)) continue;
+      final link = _directLink(e.key);
+      if (link == null) continue;
+      if (await _sendSealed(
+          link, _pktControl, jsonEncode({'k': 'acc', 'id': e.value}))) {
+        await contacts.acceptSent(e.key);
+      }
+    }
   }
 
   /// Hand [m] to the mesh. True if it left this phone.
   Future<bool> _deliver(MeshConversation c, ChatMessage m) async {
-    if (!active.value || MeshBlocks.instance.isBlocked(c.nodeId)) return false;
+    // Not before our accept has reached them: until it lands, their phone
+    // takes anything from us for a stranger's message.
+    if (!active.value ||
+        !_mode.links ||
+        MeshBlocks.instance.isBlocked(c.nodeId) ||
+        !contacts.isConnection(c.nodeId) ||
+        contacts.owesAccept(c.nodeId)) {
+      return false;
+    }
     final direct = _directLink(c.nodeId);
     if (direct != null && await _sendSealed(direct, _pktMessage, m.text)) {
       await _markSent(c, m.id);
@@ -1090,6 +1305,7 @@ class MeshService {
     do {
       _flushAgain = false;
       if (!active.value) return;
+      await _sendAccepts();
       for (final c in _conversations.values.toList()) {
         await c.loading;
         for (final m in c.pending) {
@@ -1100,40 +1316,82 @@ class MeshService {
     } while (_flushAgain);
   }
 
-  /// A message from [nodeId] arrived, by whichever route.
+  /// A message from [nodeId] arrived, by whichever route. The one gate every
+  /// message passes: a connection's is delivered; a stranger's becomes a
+  /// request (a phone on an older build sends its first words as a plain
+  /// message); everything else is dropped without a trace.
   Future<void> _receive(String nodeId, String nameHint, ChatMessage m) async {
-    final c = conversationFor(nodeId, nameHint: nameHint);
-    await c.loading;
-    if (!c.add(m)) return; // already have it
-    await _save(c, m);
+    final text = cleanText(m.text);
+    if (text.isEmpty) return;
+    switch (inboundFor(
+        mode: _mode,
+        isConnection: contacts.isConnection(nodeId),
+        isBlocked: MeshBlocks.instance.isBlocked(nodeId))) {
+      case InboundVerdict.drop:
+        return;
+      case InboundVerdict.request:
+        await contacts.addRequest(
+            node: nodeId, name: nameHint, text: text, id: m.id,
+            now: DateTime.now());
+        return;
+      case InboundVerdict.deliver:
+        final c = conversationFor(nodeId, nameHint: nameHint);
+        await c.loading;
+        final clean = ChatMessage(m.id, text, m.mine, m.at, pending: m.pending);
+        if (!c.add(clean)) return; // already have it
+        await _save(c, clean);
+    }
+  }
+
+  /// A request or an accept, over a link.
+  Future<void> _onControl(MeshLink link, Map<String, dynamic> j) async {
+    final node = link.peerNodeId;
+    if (node == null || MeshBlocks.instance.isBlocked(node)) return;
+    final kind = j['k'];
+    if (kind == 'req') {
+      final id = j['id'] as String? ?? _newId();
+      final text = cleanText(j['text'] as String? ?? '');
+      if (contacts.isConnection(node)) {
+        // Already connected (they lost their list in a reinstall): their
+        // words are a message, and the accept tells their phone again.
+        await _receive(node, link.name, ChatMessage(id, text, false, DateTime.now()));
+        await _sendSealed(
+            link, _pktControl, jsonEncode({'k': 'acc', 'id': id}));
+        return;
+      }
+      if (inboundFor(
+              mode: _mode, isConnection: false, isBlocked: false) !=
+          InboundVerdict.request) {
+        return;
+      }
+      await contacts.addRequest(
+          node: node,
+          name: link.name.isEmpty ? 'Traveller' : link.name,
+          text: text,
+          id: id,
+          now: DateTime.now());
+    } else if (kind == 'acc') {
+      final sent = await contacts.onAccepted(node, link.name,
+          requestId: j['id'] as String? ?? '');
+      if (sent == null) return; // an accept nobody asked for
+      final c = conversationFor(node, nameHint: sent.name);
+      await c.loading;
+      final m = ChatMessage(_newId(), sent.text, true, sent.at);
+      if (c.add(m)) await _save(c, m);
+      _publishNearby();
+      unawaited(_flushPending());
+    }
   }
 
   // ── Broadcast, routing + relay (Phase 2 mesh) ────────────────────────────────
-  /// Send a message that floods the whole nearby mesh, hop by hop.
-  Future<void> broadcast(String text) async {
-    final t = text.trim();
-    if (t.isEmpty) return;
-    final id = _newId();
-    _markSeen(id);
-    _addBroadcast(BroadcastMsg(id, _myName, _myNodeId, t, DateTime.now(), true));
-    _log('broadcast $id'); // never the text: the log is a debugging aid
-    final reached = await _floodPacket(_pktBroadcast, {
-      'id': id,
-      'ttl': _broadcastTtl,
-      'from': _myName,
-      'node': _myNodeId, // so recipients can block or report the sender
-      'text': t,
-    });
-    broadcasts.value = [
-      for (final b in broadcasts.value) b.id == id ? b.withReached(reached) : b,
-    ];
-  }
-
   /// Announce our identity so the mesh learns how to address + encrypt to us —
   /// and, via the link it arrives on, how to *route* to us. Carries a
   /// monotonic sequence so peers can tell a fresh route from a stale one.
   Future<void> _announce() async {
-    if (!active.value || _myNodeId.isEmpty) return;
+    // Only a Discoverable phone tells the mesh it is here. A Trusted one is
+    // found by its connections through their own links, and an Invisible one
+    // by nobody.
+    if (!active.value || _myNodeId.isEmpty || !_mode.sharesName) return;
     await _floodPacket(_pktAnnounce, {
       'id': _newId(),
       'ttl': _broadcastTtl,
@@ -1206,27 +1464,25 @@ class MeshService {
     if (_seenOrder.length > 300) _seen.remove(_seenOrder.removeFirst());
   }
 
-  void _addBroadcast(BroadcastMsg m) {
-    final list = [...broadcasts.value, m];
-    if (list.length > 200) list.removeRange(0, list.length - 200);
-    broadcasts.value = list;
-  }
-
   // ── Blocking + reporting ─────────────────────────────────────────────────────
   /// Block a person on the mesh: they leave every list, their traffic stops
   /// being shown, and any open conversation with them is closed. Enforced
   /// entirely on-device, so it works with no internet — see [MeshBlocks].
   ///
-  /// Their links stay up: this phone keeps relaying their packets for everyone
-  /// else, which is the [MeshBlocks] policy. Tearing the links down used to
-  /// contradict it, and leaked the connections besides.
+  /// Their direct links go too, and the scan id behind one this phone opened
+  /// is not linked to again for a while: a link open to them would keep
+  /// telling them this phone is here. (Packets routed through other phones
+  /// still pass; relaying goes entirely in the next protocol.)
   Future<void> blockPerson(String nodeId, String name) async {
     if (nodeId.isEmpty) return;
     await MeshBlocks.instance.block(nodeId, name);
+    await contacts.forgetRequests(nodeId);
+    for (final l in _links.values.where((l) => l.peerNodeId == nodeId).toList()) {
+      if (l.weInitiated) _shunned[l.id.substring(2)] = DateTime.now();
+      _dropLink(l.id, disconnect: l.weInitiated);
+    }
     _heard.remove(nodeId);
     _conversations.remove(nodeId);
-    broadcasts.value =
-        broadcasts.value.where((b) => b.fromNode != nodeId).toList();
     _log('blocked $nodeId');
     _publishNearby();
     await _refreshThreads();
@@ -1244,12 +1500,30 @@ class MeshService {
   /// Load saved conversations (call on open, even before enabling Bluetooth),
   /// and bring back any message a previous session left waiting to send.
   Future<void> loadThreads() async {
+    await contacts.seedOnce(_talkedBothWays);
     await _refreshThreads();
     try {
       for (final node in await _history.meshPendingNodes()) {
         conversationFor(node);
       }
     } catch (_) {/* nothing re-queued; each conversation still loads it */}
+  }
+
+  /// Everyone this phone has messages both to and from, with the name on
+  /// their thread: people who were already talking before requests existed.
+  Future<List<(String, String)>> _talkedBothWays() async {
+    final out = <(String, String)>[];
+    for (final r in await _history.meshThreads()) {
+      final node = r['peer_node'] as String?;
+      if (node == null) continue;
+      final rows = await _history.meshHistory(node);
+      final mine = rows.any((m) => (m['mine'] as int? ?? 0) == 1);
+      final theirs = rows.any((m) => (m['mine'] as int? ?? 0) != 1);
+      if (mine && theirs) {
+        out.add((node, (r['peer_name'] as String?) ?? 'Traveller'));
+      }
+    }
+    return out;
   }
 
   Future<void> _refreshThreads() async {
@@ -1326,7 +1600,9 @@ class MeshService {
   // ── Sending packets ──────────────────────────────────────────────────────────
   Future<Uint8List> _handshakeBytes() async {
     final pub = _myPub ?? await _keys.publicKey();
-    final nameBytes = utf8.encode(_myName);
+    // The nickname only while Discoverable; otherwise an empty name, which
+    // tells the other phone this is someone keeping to their connections.
+    final nameBytes = utf8.encode(_mode.sharesName ? _myName : '');
     final b = BytesBuilder()
       ..addByte(_pktHandshake)
       ..addByte(nameBytes.length)
@@ -1432,10 +1708,13 @@ class MeshService {
       // A direct message carries no id on the wire, so it gets a local one.
       await _receive(
           node, link.name, ChatMessage(_newId(), text, false, DateTime.now()));
-    } else if ((type == _pktBroadcast ||
-            type == _pktAddressed ||
-            type == _pktAnnounce) &&
+    } else if (type == _pktControl && link.key != null) {
+      final j = jsonDecode(await MeshCrypto.open(link.key!, payload));
+      if (j is Map<String, dynamic>) await _onControl(link, j);
+    } else if ((type == _pktAddressed || type == _pktAnnounce) &&
         link.key != null) {
+      // A flooded broadcast (type 2, from an older build) is neither shown
+      // nor relayed: open broadcast to strangers is gone.
       // Flooded packet: open the link seal, then dedup / deliver / relay.
       final j = jsonDecode(await MeshCrypto.open(link.key!, payload))
           as Map<String, dynamic>;
@@ -1448,18 +1727,33 @@ class MeshService {
   /// in "Nearby now" at once rather than at their next announce.
   Future<void> _onHandshake(MeshLink link, Uint8List payload) async {
     final nameLen = payload[0];
-    final name = utf8.decode(payload.sublist(1, 1 + nameLen));
+    final name =
+        cleanName(utf8.decode(payload.sublist(1, 1 + nameLen), allowMalformed: true));
     final pub = Uint8List.fromList(payload.sublist(1 + nameLen));
     final node = await _keys.nodeIdFor(pub);
-    link.name = name;
+    if (MeshBlocks.instance.isBlocked(node) || !_mode.links) {
+      // Unanswered: a blocked phone, or this phone being Invisible, gets
+      // neither our key nor our name -- and a blocked phone we linked to is
+      // not linked to again for a while.
+      if (link.weInitiated && MeshBlocks.instance.isBlocked(node)) {
+        _shunned[link.id.substring(2)] = DateTime.now();
+      }
+      _dropLink(link.id, disconnect: link.weInitiated);
+      return;
+    }
+    // A connection is shown under the name it was accepted under, never the
+    // one in this handshake. The handshake is unauthenticated and their public
+    // key is not secret, so anyone could present it with a name of their own
+    // -- and a rename saved from it would follow the real person for good.
+    final known = contacts.connections.value[node]?.name;
+    final shown = known ?? name;
+    link.name = shown;
     link.key = await _keys.sessionKey(pub);
     link.peerNodeId = node;
     link.ready = true;
-    if (!MeshBlocks.instance.isBlocked(node)) {
-      _pubKeys[node] = pub;
-      _heard[node] = HeardPerson(name, DateTime.now(), 0);
-      _conversations[node]?.name.value = name;
-    }
+    _pubKeys[node] = pub;
+    _heard[node] = HeardPerson(shown, DateTime.now(), 0);
+    if (shown.isNotEmpty) _conversations[node]?.name.value = shown;
     // They opened this link: answer so they can derive the key too. A link we
     // opened already carried ours, and answering on it would ping-pong.
     if (!link.weInitiated) await _sendPacket(link, await _handshakeBytes());
@@ -1482,13 +1776,7 @@ class MeshService {
     // anyone. So the checks below suppress display, never forwarding.
     final blocks = MeshBlocks.instance;
 
-    if (type == _pktBroadcast) {
-      final senderNode = j['node'] as String?;
-      if (!blocks.isBlocked(senderNode)) {
-        _addBroadcast(BroadcastMsg(id, j['from'] as String, senderNode,
-            j['text'] as String, DateTime.now(), false));
-      }
-    } else if (type == _pktAnnounce) {
+    if (type == _pktAnnounce) {
       final node = j['node'] as String;
       final pub = base64Decode(j['pub'] as String);
       // An announce teaches routes and keys, so it has to be who it says it
@@ -1507,7 +1795,7 @@ class MeshService {
         // "Nearby now" or be opened as a chat.
         if (!blocks.isBlocked(node)) {
           final learned = !_pubKeys.containsKey(node);
-          final name = j['name'] as String;
+          final name = cleanName(j['name'] as String? ?? '');
           _pubKeys[node] = pub;
           _heard[node] = HeardPerson(name, DateTime.now(), hops);
           _conversations[node]?.name.value = name;
@@ -1558,6 +1846,9 @@ class MeshService {
     await _loadIdentity();
     enabled.value = true;
     active.value = true;
+    _radioMode = _mode;
+    contacts.mode.removeListener(_onModeChanged);
+    contacts.mode.addListener(_onModeChanged);
     status.value = 'On — visible to nearby GoYo travellers';
   }
 
@@ -1599,6 +1890,14 @@ class MeshService {
 
   @visibleForTesting
   MeshConversation? debugConversation(String nodeId) => _conversations[nodeId];
+
+  /// Send a raw control packet (a request or accept) over a direct link --
+  /// for testing what an unsolicited one does.
+  @visibleForTesting
+  Future<bool> debugControl(String nodeId, Map<String, dynamic> j) async {
+    final link = _directLink(nodeId);
+    return link != null && await _sendSealed(link, _pktControl, jsonEncode(j));
+  }
 
   @visibleForTesting
   Iterable<String> get debugLinkIds => _links.keys;

@@ -29,6 +29,9 @@ void main() {
     for (final p in all()) {
       await p.start();
     }
+    // These tests are about transport; who may talk to whom is
+    // nearby_acceptance_test.dart's subject.
+    await connectAll(all());
   });
 
   test('a link either way round and a reply all land in one conversation',
@@ -137,7 +140,6 @@ void main() {
       () async {
     await link(a, b, all());
     await a.svc.sendTo(b.node, 'before');
-    await a.svc.broadcast('to all');
     await settle(all());
     final chat = a.svc.debugConversation(b.node)!;
 
@@ -174,13 +176,10 @@ void main() {
     await link(a, b, all()); // they find each other again
     expect(identical(a.svc.debugConversation(b.node), chat), isTrue);
     expect(b.textsWith(a), ['before', 'while off']);
-    expect(a.svc.broadcasts.value.map((m) => m.text), ['to all']);
   });
 
-  test('switching Nearby off and on keeps the conversation and the feed',
-      () async {
+  test('switching Nearby off and on keeps the conversation', () async {
     await link(a, b, all());
-    await b.svc.broadcast('hello all');
     await a.svc.sendTo(b.node, 'one');
     await settle(all());
     final chat = a.svc.debugConversation(b.node)!;
@@ -191,7 +190,6 @@ void main() {
 
     expect(identical(a.svc.conversationFor(b.node), chat), isTrue,
         reason: 'an open chat screen holds this object');
-    expect(a.svc.broadcasts.value.map((m) => m.text), ['hello all']);
     await link(a, b, all());
     await a.svc.sendTo(b.node, 'two');
     await settle(all());
@@ -235,14 +233,15 @@ void main() {
     expect(relayed.single.reach, MeshReach.relayed);
   });
 
-  test('blocking someone keeps relay links but hides and drops them', () async {
+  test('blocking someone drops their link, hides them and drops their messages',
+      () async {
     await link(a, b, all());
     await b.svc.sendTo(a.node, 'before block');
     await settle(all());
     await a.svc.blockPerson(b.node, 'B');
 
-    expect(a.svc.debugLinkIds, contains('c:B'),
-        reason: 'this phone still relays for everyone else');
+    expect(a.svc.debugLinkIds, isNot(contains('c:B')),
+        reason: 'an open link would keep telling them this phone is here');
     expect(a.svc.nearby.value, isEmpty);
     expect(a.svc.debugConversation(b.node), isNull);
 
@@ -255,7 +254,7 @@ void main() {
   test('no log line holds message text', () async {
     await link(a, b, all());
     await a.svc.sendTo(b.node, 'secret-direct-7731');
-    await a.svc.broadcast('secret-broadcast-7731');
+    await a.svc.broadcastToConnections('secret-broadcast-7731');
     await settle(all());
     for (final p in [a, b]) {
       expect(p.svc.log.value.where((l) => l.contains('7731')), isEmpty);

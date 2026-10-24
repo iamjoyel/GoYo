@@ -7,8 +7,8 @@ import '../services/mesh_service.dart';
 import 'action_popover.dart';
 import 'soft.dart';
 
-/// The one Report / Block sheet for Offline Nearby, shared by the people list,
-/// the 1:1 chat and the broadcast feed — so the action is in reach wherever a
+/// The one Report / Block sheet for Offline Nearby, shared by the Nearby list,
+/// the requests and the 1:1 chat — so the action is in reach wherever a
 /// message can be seen.
 ///
 /// Reporting works offline: the report is written to disk and delivered when
@@ -18,7 +18,7 @@ Future<void> showMeshModerationSheet(
   BuildContext context, {
   required String nodeId,
   required String name,
-  required String surface, // 'chat' | 'broadcast' | 'people'
+  required String surface, // 'chat' | 'people'
   String? messageText,
   VoidCallback? onBlocked,
 }) async {
@@ -91,8 +91,8 @@ Future<void> showMeshModerationSheet(
       backgroundColor: GoYo.floatSurface,
       title: Text('Report filed', style: TextStyle(color: GoYo.ink)),
       content: Text(
-        'Thanks — this has been sent to moderation. Would you also like to '
-        'block $name so you stop seeing them nearby?',
+        'Thanks. It goes to GoYo moderation now, or as soon as you are back '
+        'online. Block $name too, so they can no longer find or message you?',
         style: TextStyle(color: GoYo.textMuted),
       ),
       actions: [
@@ -128,9 +128,9 @@ Future<bool> _blockWithConfirm(BuildContext context,
       backgroundColor: GoYo.floatSurface,
       title: Text('Block $name?', style: TextStyle(color: GoYo.ink)),
       content: Text(
-        "They'll disappear from Offline Nearby, their broadcasts stop showing, "
-        'and neither of you can message the other. You can undo this in '
-        'Blocked travellers.',
+        "They won't be able to find or message you on Nearby, and their "
+        "requests are deleted. They aren't told. You can undo this in "
+        'Nearby › Privacy & safety.',
         style: TextStyle(color: GoYo.textMuted),
       ),
       actions: [

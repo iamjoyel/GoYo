@@ -40,6 +40,7 @@ class TripNotesPopover {
     required BuildContext context,
     required List<TripNote> notes,
     GlobalKey? anchorKey,
+    String title = 'About this trip',
   }) async {
     if (notes.isEmpty) return;
     HapticFeedback.mediumImpact();
@@ -62,7 +63,7 @@ class TripNotesPopover {
       transitionDuration: GoYoMotion.quick,
       pageBuilder: (ctx, _, _) => const SizedBox.shrink(),
       transitionBuilder: (ctx, anim, _, _) =>
-          _NotesLayer(anim: anim, origin: origin, notes: notes),
+          _NotesLayer(anim: anim, origin: origin, notes: notes, title: title),
     );
   }
 }
@@ -71,11 +72,13 @@ class _NotesLayer extends StatelessWidget {
   final Animation<double> anim;
   final Offset origin;
   final List<TripNote> notes;
+  final String title;
 
   const _NotesLayer({
     required this.anim,
     required this.origin,
     required this.notes,
+    required this.title,
   });
 
   @override
@@ -143,6 +146,7 @@ class _NotesLayer extends StatelessWidget {
                   width: cardWidth,
                   maxHeight: maxHeight,
                   notes: notes,
+                  title: title,
                 ),
               ),
             ),
@@ -157,11 +161,13 @@ class _Card extends StatelessWidget {
   final double width;
   final double maxHeight;
   final List<TripNote> notes;
+  final String title;
 
   const _Card({
     required this.width,
     required this.maxHeight,
     required this.notes,
+    required this.title,
   });
 
   @override
@@ -201,7 +207,7 @@ class _Card extends StatelessWidget {
                     children: [
                       Expanded(
                         child: Text(
-                          'About this trip',
+                          title,
                           style: GoYoType.strong.copyWith(
                             fontWeight: FontWeight.w800,
                             letterSpacing: 0.1,

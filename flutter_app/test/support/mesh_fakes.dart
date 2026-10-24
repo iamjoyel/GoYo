@@ -5,6 +5,8 @@ import 'package:bluetooth_low_energy/bluetooth_low_energy.dart';
 import 'package:cryptography/cryptography.dart';
 import 'package:flutter_app/services/mesh_crypto.dart';
 import 'package:flutter_app/services/mesh_service.dart';
+import 'package:flutter_app/services/nearby_contacts.dart';
+import 'package:flutter_app/services/nearby_rules.dart';
 import 'package:flutter_app/services/offline_store.dart';
 
 /// Fake phones for the Nearby harness: real crypto, real framing, real packet
@@ -128,8 +130,19 @@ class FakeLinkIO implements MeshLinkIO {
   @override
   List<StreamSubscription<dynamic>> listen(MeshRadioEvents on) => [];
 
+  /// Whether the last start advertised (Invisible does not).
+  bool? advertised;
+
+  /// Holds a start open until completed, to change things while it runs.
+  Completer<void>? startGate;
+
   @override
-  Future<void> startRadio(String name) async => radioStarts++;
+  Future<void> startRadio({required bool advertise}) async {
+    radioStarts++;
+    final gate = startGate;
+    if (gate != null) await gate.future;
+    advertised = advertise;
+  }
 
   @override
   Future<void> stopRadio() async {}
@@ -167,7 +180,9 @@ class Phone {
       : io = FakeLinkIO(),
         keys = TestMeshKeys(seed),
         history = FakeMeshHistory() {
-    svc = MeshService.forTest(io: io, keys: keys, history: history);
+    contacts = NearbyContacts.forTest(name);
+    svc = MeshService.forTest(
+        io: io, keys: keys, history: history, contacts: contacts);
   }
 
   final String name;
@@ -175,8 +190,14 @@ class Phone {
   final TestMeshKeys keys;
   final FakeMeshHistory history;
   late final MeshService svc;
+  late final NearbyContacts contacts;
 
-  Future<void> start() => svc.debugStart(name);
+  /// Switch on. Discoverable unless told otherwise, so the transport tests
+  /// see names; [connectAll] makes phones each other's connections.
+  Future<void> start({NearbyMode mode = NearbyMode.discoverable}) async {
+    await contacts.setMode(mode);
+    await svc.debugStart(name);
+  }
   String get node => svc.debugNodeId;
 
   List<String> textsWith(Phone other) => [
@@ -200,6 +221,16 @@ Future<void> settle(List<Phone> phones) async {
     await Future<void>.delayed(Duration.zero);
     for (final p in phones) {
       await p.svc.debugIdle();
+    }
+  }
+}
+
+/// Make every phone in [phones] a connection of every other, as if each pair
+/// had sent and accepted a request.
+Future<void> connectAll(List<Phone> phones) async {
+  for (final p in phones) {
+    for (final q in phones) {
+      if (!identical(p, q)) await p.contacts.connect(q.node, q.name);
     }
   }
 }
