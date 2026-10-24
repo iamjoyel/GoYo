@@ -276,8 +276,16 @@ class _PluginLinkIO implements MeshLinkIO {
         } catch (_) {}
       }
     }
-    return settledBleState(
+    final state = await settledBleState(
         () => _central.state, _central.stateChanged.map((e) => e.state));
+    // The peripheral manager is made on first use, and opens its GATT server
+    // only as it reports its first real state. Touched for the first time by
+    // the radio start, it had no server yet -- removeAllServices threw an
+    // IllegalStateException and Nearby said "Couldn't start Bluetooth". The
+    // authorize that Android now skips used to give it that time. Wait for it.
+    await settledBleState(
+        () => _peripheral.state, _peripheral.stateChanged.map((e) => e.state));
+    return state;
   }
 
   @override
