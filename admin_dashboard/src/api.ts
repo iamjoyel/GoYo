@@ -200,6 +200,138 @@ export interface FeedbackResponse {
 /** The list response under the name the dashboard tasks refer to it by. */
 export type FeedbackListResponse = FeedbackResponse;
 
+// ── Safety: reports, moderation actions, appeals ─────────────────────────────
+// Three kinds of record, kept apart on purpose (see main.py "Secure Nearby &
+// safety"): a report is an allegation, a signal is something a rule noticed,
+// an action is a decision. Only actions restrict anyone.
+
+export type SafetyStatus = 'Open' | 'Under review' | 'Actioned' | 'Dismissed';
+export const SAFETY_STATUSES: SafetyStatus[] = ['Open', 'Under review', 'Actioned', 'Dismissed'];
+export const SAFETY_REASONS = ['harassment', 'spam', 'impersonation', 'suspicious', 'threats', 'other'] as const;
+export const SAFETY_SOURCES = ['nearby', 'nearby_legacy', 'connect'] as const;
+export type ActionKind = 'warning' | 'nearby_restricted' | 'connect_restricted' | 'suspended';
+export const ACTION_KINDS: ActionKind[] = ['warning', 'nearby_restricted', 'connect_restricted', 'suspended'];
+
+/**
+ * One row of the queue. `reporter` arrives masked (`a***@domain`): enough to
+ * tell reporters apart, not to name them. The reported account is shown in
+ * full because judging it is the job.
+ */
+export interface SafetyReport {
+  id: number;
+  created_at: string;
+  source: string;
+  reason: string;
+  context: string | null;
+  status: SafetyStatus;
+  assigned_to: string | null;
+  reporter: string;
+  reported_email: string | null;
+  reported_key: string | null;
+  evidence_count: number;
+  evidence_verified: boolean;
+  note?: string | null;
+  captured_at?: string;
+  resolution?: string | null;
+  resolved_at?: string | null;
+}
+
+/** Evidence as listed: metadata only. The words need viewEvidence(). */
+export interface SafetyEvidenceMeta {
+  id: number;
+  kind: string;
+  sent_at: string | null;
+  sig_valid: boolean;
+  recipient_bound: boolean;
+}
+
+export interface SafetyEvidenceItem extends SafetyEvidenceMeta {
+  text: string | null;
+  readable: boolean;
+  /** The signature checked again on this view, not read from a column. */
+  sig_recheck: boolean;
+}
+
+export interface ModerationAction {
+  id: number;
+  subject_email: string;
+  kind: ActionKind;
+  category: string;
+  reason: string;
+  internal_note: string | null;
+  report_ids: number[];
+  actor: string;
+  created_at: string;
+  expires_at: string | null;
+  revoked_at: string | null;
+  revoked_by: string | null;
+  revoke_reason: string | null;
+  live: boolean;
+}
+
+export interface SafetySubject {
+  reports_total: number;
+  distinct_reporters_30d: number;
+  distinct_reporters_90d: number;
+  verified_evidence: number;
+  signals: Record<string, number>;
+  actions: ModerationAction[];
+  open_appeals: number;
+}
+
+export interface SafetyReportDetail {
+  report: SafetyReport;
+  evidence: SafetyEvidenceMeta[];
+  subject: SafetySubject;
+}
+
+export interface SafetyReportList {
+  items: SafetyReport[];
+  total: number;
+  page: number;
+  page_size: number;
+  counts: Record<SafetyStatus, number>;
+}
+
+export interface SafetyQuery {
+  status?: string;
+  source?: string;
+  reason?: string;
+  verified?: string;
+  q?: string;
+  page?: number;
+  page_size?: number;
+}
+
+export interface ModerationAppeal {
+  id: number;
+  user_email: string;
+  text: string;
+  status: 'Open' | 'Upheld' | 'Overturned';
+  created_at: string;
+  decided_by: string | null;
+  decided_at: string | null;
+  decision_note: string | null;
+  action: ModerationAction | null;
+}
+
+export interface Paged<T> {
+  items: T[];
+  total: number;
+  page: number;
+  page_size: number;
+}
+
+export interface IssueActionBody {
+  subject_email: string;
+  kind: ActionKind;
+  category: string;
+  reason: string;
+  internal_note?: string;
+  duration_days?: number | null;
+  report_ids?: number[];
+}
+
 /** One recorded field change, newest last. */
 export interface FeedbackEvent {
   id: number;
@@ -611,6 +743,31 @@ export const api = {
     axios.post<{ status: string; recipients: number }>(
       `${ADMIN}/notices`, { title, body, email: email ?? '' }
     ).then(res => res.data),
+
+  // Safety queue. Evidence words come only from viewEvidence(): a POST with a
+  // written reason, recorded in the audit log -- never a GET a browser could
+  // prefetch or cache.
+  safetyReports: (query: SafetyQuery = {}) =>
+    axios.get<SafetyReportList>(`${ADMIN}/safety/reports${queryString(query)}`).then(res => res.data),
+  safetyReport: (id: number) =>
+    axios.get<SafetyReportDetail>(`${ADMIN}/safety/reports/${id}`).then(res => res.data),
+  updateSafetyReport: (id: number, patch: { status?: SafetyStatus; assigned_to?: string; resolution?: string }) =>
+    axios.patch<{ report: SafetyReport }>(`${ADMIN}/safety/reports/${id}`, patch).then(res => res.data.report),
+  viewEvidence: (reportId: number, reason: string) =>
+    axios.post<{ items: SafetyEvidenceItem[] }>(`${ADMIN}/safety/evidence/${reportId}/view`, { reason })
+      .then(res => res.data.items),
+  moderationActions: (query: { subject?: string; live?: string; page?: number; page_size?: number } = {}) =>
+    axios.get<Paged<ModerationAction>>(`${ADMIN}/safety/actions${queryString(query)}`).then(res => res.data),
+  issueAction: (body: IssueActionBody) =>
+    axios.post<{ action: ModerationAction }>(`${ADMIN}/safety/actions`, body).then(res => res.data.action),
+  revokeAction: (id: number, reason: string) =>
+    axios.post<{ action: ModerationAction }>(`${ADMIN}/safety/actions/${id}/revoke`, { reason })
+      .then(res => res.data.action),
+  appeals: (query: { status?: string; page?: number; page_size?: number } = {}) =>
+    axios.get<Paged<ModerationAppeal>>(`${ADMIN}/safety/appeals${queryString(query)}`).then(res => res.data),
+  decideAppeal: (id: number, body: { status: 'Upheld' | 'Overturned'; decision_note: string }) =>
+    axios.patch<{ status: string; same_admin: boolean }>(`${ADMIN}/safety/appeals/${id}`, body)
+      .then(res => res.data),
 
   // Uploads
   uploadImage: (file: File) => {

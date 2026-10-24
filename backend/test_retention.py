@@ -222,3 +222,117 @@ def test_the_sweep_reports_what_it_removed(db):
 
 def test_a_sweep_over_an_empty_database_is_a_no_op_not_an_error(db):
     assert all(count == 0 for count in run_retention(db).values())
+
+
+# --------------------------------------------------------------------------
+# Secure Nearby & safety -- evidence goes when its case allows, not before
+# --------------------------------------------------------------------------
+
+def _future(days=0):
+    return (datetime.now() + timedelta(days=days)).isoformat()
+
+
+@pytest.fixture()
+def safety_db(db):
+    for model in (main.SafetyEvidence, main.SafetyReport, main.RiskSignal,
+                  main.NearbyDeviceKey, main.NearbyKeyChallenge,
+                  main.NearbyLinkConsent):
+        db.query(model).delete()
+    db.commit()
+    return db
+
+
+def _case(db, *, status="Open", resolved_days=None, purge=None):
+    r = main.SafetyReport(client_report_id=f"c{datetime.now().timestamp()}",
+                          source="nearby", reporter_email="r@example.com",
+                          reason="spam", created_at=_iso(days=800),
+                          captured_at=_iso(days=800), status=status,
+                          resolved_at=(_iso(days=resolved_days)
+                                       if resolved_days is not None else None))
+    db.add(r)
+    db.flush()
+    db.add(main.SafetyEvidence(report_id=r.id, kind="message", wrapped="x",
+                               created_at=_iso(days=800), purge_after=purge))
+    db.commit()
+    return r.id
+
+
+def test_evidence_goes_once_its_purge_time_passes(safety_db):
+    gone = _case(safety_db, status="Dismissed", resolved_days=100,
+                 purge=_iso(days=10))
+    kept = _case(safety_db, status="Actioned", resolved_days=100,
+                 purge=_future(days=50))
+    run_retention(safety_db)
+    left = {e.report_id for e in safety_db.query(main.SafetyEvidence)}
+    assert gone not in left and kept in left
+
+
+def test_an_open_cases_evidence_is_never_swept(safety_db):
+    open_case = _case(safety_db)       # no purge_after, however old
+    run_retention(safety_db)
+    assert safety_db.query(main.SafetyEvidence).filter(
+        main.SafetyEvidence.report_id == open_case).count() == 1
+    assert safety_db.query(main.SafetyReport).get(open_case) is not None
+
+
+def test_closed_reports_go_after_two_years_with_their_evidence(safety_db):
+    old = _case(safety_db, status="Dismissed", resolved_days=800,
+                purge=_future(days=1))      # evidence still scheduled later
+    recent = _case(safety_db, status="Dismissed", resolved_days=100,
+                   purge=_future(days=1))
+    run_retention(safety_db)
+    assert safety_db.query(main.SafetyReport).get(old) is None
+    assert safety_db.query(main.SafetyEvidence).filter(
+        main.SafetyEvidence.report_id == old).count() == 0
+    assert safety_db.query(main.SafetyReport).get(recent) is not None
+
+
+def test_a_backlog_of_ageless_rows_does_not_hide_the_expired_ones(safety_db,
+                                                                monkeypatch):
+    """SQLite sorts NULL first. Without filtering them out of the batch, a
+    batch-full of open cases would be read every sweep and the dated rows
+    behind them would never be reached."""
+    import retention
+    monkeypatch.setattr(retention, "SWEEP_BATCH_SIZE", 3)
+    for _ in range(5):
+        _case(safety_db)                       # purge_after NULL
+    due = _case(safety_db, status="Dismissed", resolved_days=100,
+                purge=_iso(days=5))
+    run_retention(safety_db)
+    assert safety_db.query(main.SafetyEvidence).filter(
+        main.SafetyEvidence.report_id == due).count() == 0
+
+
+def test_a_retired_nearby_key_is_kept_a_year_and_an_active_one_forever(safety_db):
+    safety_db.add(main.NearbyDeviceKey(user_email="k@example.com",
+                                       ed_pub="aa" * 32, x_pub="bb" * 32,
+                                       created_at=_iso(days=900),
+                                       revoked_at=_iso(days=400)))
+    safety_db.add(main.NearbyDeviceKey(user_email="k@example.com",
+                                       ed_pub="cc" * 32, x_pub="dd" * 32,
+                                       created_at=_iso(days=900),
+                                       revoked_at=_iso(days=100)))
+    safety_db.add(main.NearbyDeviceKey(user_email="k@example.com",
+                                       ed_pub="ee" * 32, x_pub="ff" * 32,
+                                       created_at=_iso(days=900)))
+    safety_db.commit()
+    run_retention(safety_db)
+    assert sorted(k.ed_pub[:2] for k in
+                  safety_db.query(main.NearbyDeviceKey)) == ["cc", "ee"]
+
+
+def test_signals_challenges_and_consents_age_out(safety_db):
+    safety_db.add(main.RiskSignal(kind="rate_limited", subject_key="aa" * 32,
+                                  created_at=_iso(days=200)))
+    safety_db.add(main.RiskSignal(kind="rate_limited", subject_key="aa" * 32,
+                                  created_at=_iso(days=20)))
+    safety_db.add(main.NearbyKeyChallenge(user_email="k@example.com",
+                                          nonce="n1", created_at=_iso(days=2)))
+    safety_db.add(main.NearbyLinkConsent(consent_id="c1", status="linked",
+                                         expires_at=_iso(days=40),
+                                         created_at=_iso(days=43)))
+    safety_db.commit()
+    run_retention(safety_db)
+    assert safety_db.query(main.RiskSignal).count() == 1
+    assert safety_db.query(main.NearbyKeyChallenge).count() == 0
+    assert safety_db.query(main.NearbyLinkConsent).count() == 0

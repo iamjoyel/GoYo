@@ -1,0 +1,768 @@
+import { useCallback, useEffect, useRef, useState } from 'react';
+import { createPortal } from 'react-dom';
+import { Eye, Gavel, Scale, Search, ShieldAlert, ShieldCheck, Undo2 } from 'lucide-react';
+import {
+  ACTION_KINDS, api, errorMessage, SAFETY_REASONS, SAFETY_SOURCES, SAFETY_STATUSES,
+} from '../api';
+import type {
+  ActionKind, ModerationAction, ModerationAppeal, SafetyEvidenceItem, SafetyQuery,
+  SafetyReport, SafetyReportDetail, SafetyReportList, SafetyStatus,
+} from '../api';
+import { auth } from '../auth';
+import { ConfirmDialog } from '../components/ConfirmDialog';
+import { LoadError } from '../components/LoadError';
+import { Modal } from '../components/Modal';
+import { useToast } from '../components/toast-context';
+
+/**
+ * Safety: the one queue for every report, and the decisions taken on them.
+ *
+ * Three tabs for the three things a moderator does -- read reports, decide
+ * appeals, review the actions in force. The page keeps the backend's split
+ * between an allegation (a report), an automated indicator (a signal count)
+ * and a confirmed violation (an action): nothing here turns a report into a
+ * restriction without someone choosing an action and writing a reason the
+ * person will read.
+ *
+ * Evidence is the one place GoYo holds the words of an offline conversation.
+ * The detail shows only its metadata. Reading it takes a written reason,
+ * every view is recorded in the audit log, and the text is rendered as plain
+ * text -- never as HTML, never as a link.
+ */
+
+const PAGE_SIZE = 25;
+
+const timeAgo = (iso: string | null | undefined) => {
+  if (!iso) return '—';
+  const then = new Date(iso).getTime();
+  if (Number.isNaN(then)) return iso;
+  const mins = Math.floor((Date.now() - then) / 60000);
+  if (mins < 1) return 'just now';
+  if (mins < 60) return `${mins}m ago`;
+  const hrs = Math.floor(mins / 60);
+  if (hrs < 24) return `${hrs}h ago`;
+  return `${Math.floor(hrs / 24)}d ago`;
+};
+
+const dateOnly = (iso: string | null | undefined) =>
+  iso ? new Date(iso).toLocaleDateString(undefined, { day: 'numeric', month: 'short', year: 'numeric' }) : 'until revoked';
+
+const SOURCE_LABEL: Record<string, string> = {
+  nearby: 'Nearby', nearby_legacy: 'Nearby (old app)', connect: 'Connect',
+};
+
+const KIND_LABEL: Record<ActionKind, string> = {
+  warning: 'Warning',
+  nearby_restricted: 'Nearby restricted',
+  connect_restricted: 'Connect restricted',
+  suspended: 'Suspended',
+};
+
+/** What each kind does, in the words the form shows before it is issued. */
+const KIND_EFFECT: Record<ActionKind, string> = {
+  warning: 'A record they can see. Nothing is stopped.',
+  nearby_restricted: 'No new Nearby certificate and no linking from Nearby.',
+  connect_restricted: 'No likes, intros or messages on Connect, and hidden from others. They can still read.',
+  suspended: 'Signed out everywhere and unable to sign in.',
+};
+
+const statusBadge = (s: SafetyStatus) =>
+  s === 'Actioned' ? 'badge badge-danger' : s === 'Dismissed' ? 'badge badge-neutral'
+    : s === 'Under review' ? 'badge badge-warning' : 'badge badge-accent';
+
+/** What the evidence view can honestly say about one item's signature. */
+const signatureLabel = (e: SafetyEvidenceItem) => {
+  if (e.kind === 'legacy_text' || e.kind === 'quote') return "not signed: the reporter's own copy";
+  if (!e.readable || e.text === null) return 'signature could not be checked';
+  return e.sig_recheck ? 'signature checked again: valid' : 'signature not valid';
+};
+
+type Tab = 'reports' | 'appeals' | 'actions';
+
+export default function Safety() {
+  const [tab, setTab] = useState<Tab>('reports');
+  return (
+    <div>
+      <div className="page-header">
+        <div>
+          <h1>Safety</h1>
+          <p>Reports from Nearby and Connect, the actions taken on them, and appeals.</p>
+        </div>
+        <div className="seg">
+          <button className={tab === 'reports' ? 'active' : ''} onClick={() => setTab('reports')}>Reports</button>
+          <button className={tab === 'appeals' ? 'active' : ''} onClick={() => setTab('appeals')}>Appeals</button>
+          <button className={tab === 'actions' ? 'active' : ''} onClick={() => setTab('actions')}>Actions</button>
+        </div>
+      </div>
+      {tab === 'reports' && <ReportsTab />}
+      {tab === 'appeals' && <AppealsTab />}
+      {tab === 'actions' && <ActionsTab />}
+    </div>
+  );
+}
+
+// ── Reports ──────────────────────────────────────────────────────────────────
+
+type ReportQuery = Required<Pick<SafetyQuery, 'page' | 'source' | 'reason' | 'verified' | 'q'>> & {
+  status: 'All' | SafetyStatus;
+};
+
+function ReportsTab() {
+  const toast = useToast();
+  const [query, setQuery] = useState<ReportQuery>({
+    page: 1, status: 'Open', source: '', reason: '', verified: '', q: '',
+  });
+  const [typed, setTyped] = useState('');
+  const [list, setList] = useState<SafetyReportList | null>(null);
+  const [error, setError] = useState('');
+  // Set by the controls that change the query, cleared by the answer: the
+  // rows on screen are dimmed while they belong to the previous filter.
+  const [loading, setLoading] = useState(false);
+  const [openId, setOpenId] = useState<number | null>(null);
+  // A slower, older response must never overwrite a newer one.
+  const requestSeq = useRef(0);
+
+  // State is only ever set from the answer, never synchronously in the effect
+  // that calls this: the error clears when a load succeeds, not when it starts.
+  const load = useCallback(() => {
+    const seq = ++requestSeq.current;
+    return api.safetyReports({
+      ...query, status: query.status === 'All' ? '' : query.status, page_size: PAGE_SIZE,
+    })
+      .then(res => {
+        if (seq !== requestSeq.current) return;
+        setList(res);
+        setError('');
+        setLoading(false);
+        // Closing the last case on the last page leaves that page empty. Ask
+        // for the page that does exist rather than drawing "No reports" over
+        // a total that is not zero (the same clamp as Support and Feedback).
+        const lastPage = Math.max(1, Math.ceil(res.total / res.page_size));
+        if (res.page > lastPage) setQuery(q => ({ ...q, page: lastPage }));
+      })
+      .catch(err => {
+        if (seq !== requestSeq.current) return;
+        setLoading(false);
+        setError(errorMessage(err, 'Could not load reports'));
+        toast.error(errorMessage(err, 'Could not load reports'));
+      });
+  }, [query, toast]);
+
+  useEffect(() => { load(); }, [load]);
+
+  // Typing waits 300 ms before it becomes a query, so a search is one request.
+  useEffect(() => {
+    const t = setTimeout(() => setQuery(q => (q.q === typed ? q : { ...q, q: typed, page: 1 })), 300);
+    return () => clearTimeout(t);
+  }, [typed]);
+
+  const filterBy = (patch: Partial<ReportQuery>) => {
+    setLoading(true);
+    setQuery(q => ({ ...q, ...patch, page: 1 }));
+  };
+  const turnPage = (delta: number) => {
+    setLoading(true);
+    setQuery(q => ({ ...q, page: q.page + delta }));
+  };
+  const counts = list?.counts;
+  const allCount = counts ? Object.values(counts).reduce((a, b) => a + b, 0) : 0;
+  const pageCount = list ? Math.max(1, Math.ceil(list.total / PAGE_SIZE)) : 1;
+
+  return (
+    <div className="panel">
+      <div className="panel-head" style={{ justifyContent: 'flex-start', flexWrap: 'wrap', gap: 8 }}>
+        <div className="seg">
+          <button className={query.status === 'All' ? 'active' : ''} onClick={() => filterBy({ status: 'All' })}>
+            All ({allCount})
+          </button>
+          {SAFETY_STATUSES.map(s => (
+            <button key={s} className={query.status === s ? 'active' : ''} onClick={() => filterBy({ status: s })}>
+              {s} ({counts?.[s] ?? 0})
+            </button>
+          ))}
+        </div>
+        <div className="input-icon-wrap" style={{ flex: '1 1 180px', minWidth: 160, maxWidth: 280 }}>
+          <Search size={15} />
+          <input className="input" placeholder="Email or key prefix…" value={typed}
+                 onChange={e => setTyped(e.target.value)} />
+        </div>
+        <select className="input" style={{ width: 150 }} aria-label="Filter by source"
+                value={query.source} onChange={e => filterBy({ source: e.target.value })}>
+          <option value="">Any source</option>
+          {SAFETY_SOURCES.map(s => <option key={s} value={s}>{SOURCE_LABEL[s]}</option>)}
+        </select>
+        <select className="input" style={{ width: 140 }} aria-label="Filter by reason"
+                value={query.reason} onChange={e => filterBy({ reason: e.target.value })}>
+          <option value="">Any reason</option>
+          {SAFETY_REASONS.map(r => <option key={r} value={r}>{r}</option>)}
+        </select>
+        <select className="input" style={{ width: 150 }} aria-label="Filter by evidence"
+                value={query.verified} onChange={e => filterBy({ verified: e.target.value })}>
+          <option value="">Any evidence</option>
+          <option value="true">Verified evidence</option>
+          <option value="false">Unverified</option>
+        </select>
+      </div>
+
+      {error ? <LoadError message={error} onRetry={load} />
+        : !list ? <div className="spinner" />
+        : list.items.length === 0 ? (
+          <div className="empty-state"><ShieldCheck size={32} /><p>No reports match.</p></div>
+        ) : (<>
+          <div className="table-wrap panel-scroll" style={loading ? { opacity: 0.5 } : undefined} aria-busy={loading}>
+            <table>
+              <thead>
+                <tr>
+                  <th>Filed</th><th>Source</th><th>Reason</th><th>Reporter</th>
+                  <th>About</th><th>Evidence</th><th>Status</th><th>Assignee</th>
+                </tr>
+              </thead>
+              <tbody>
+                {list.items.map(r => (
+                  <tr key={r.id} style={{ cursor: 'pointer' }} onClick={() => setOpenId(r.id)}>
+                    <td title={r.created_at}>{timeAgo(r.created_at)}</td>
+                    <td>{SOURCE_LABEL[r.source] ?? r.source}</td>
+                    <td>{r.reason}</td>
+                    <td>{r.reporter}</td>
+                    <td>{r.reported_email ?? <span title={r.reported_key ?? ''}>key {r.reported_key?.slice(0, 8)}…</span>}</td>
+                    <td>
+                      {r.evidence_verified
+                        ? <span className="badge badge-success">Verified</span>
+                        : r.evidence_count > 0
+                          ? <span className="badge badge-neutral">{r.evidence_count} unverified</span>
+                          : <span className="badge badge-neutral">None</span>}
+                    </td>
+                    <td><span className={statusBadge(r.status)}>{r.status}</span></td>
+                    <td>{r.assigned_to ?? '—'}</td>
+                  </tr>
+                ))}
+              </tbody>
+            </table>
+          </div>
+          <div className="pagination">
+            <span>{list.total} report{list.total === 1 ? '' : 's'}</span>
+            <div className="pages">
+              <button className="btn btn-ghost btn-sm" disabled={list.page <= 1}
+                      onClick={() => turnPage(-1)}>Previous</button>
+              <button className="btn btn-ghost btn-sm" disabled={list.page >= pageCount}
+                      onClick={() => turnPage(1)}>Next</button>
+            </div>
+          </div>
+        </>)}
+      {openId !== null && (
+        <ReportDetail id={openId} onClose={() => setOpenId(null)} onChanged={load} />
+      )}
+    </div>
+  );
+}
+
+function ReportDetail({ id, onClose, onChanged }: { id: number; onClose: () => void; onChanged: () => void }) {
+  const toast = useToast();
+  const [detail, setDetail] = useState<SafetyReportDetail | null>(null);
+  const [error, setError] = useState('');
+  const [evidence, setEvidence] = useState<SafetyEvidenceItem[] | null>(null);
+  const [viewReason, setViewReason] = useState('');
+  const [busy, setBusy] = useState(false);
+  // A save and an action can each reload this; the later answer must win.
+  const requestSeq = useRef(0);
+
+  const load = useCallback(() => {
+    const seq = ++requestSeq.current;
+    return api.safetyReport(id)
+      .then(d => { if (seq === requestSeq.current) { setDetail(d); setError(''); } })
+      .catch(err => {
+        if (seq === requestSeq.current) setError(errorMessage(err, 'Could not load the report'));
+      });
+  }, [id]);
+  useEffect(() => { load(); }, [load]);
+
+  const save = async (patch: { status?: SafetyStatus; assigned_to?: string; resolution?: string }) => {
+    setBusy(true);
+    try {
+      await api.updateSafetyReport(id, patch);
+      toast.success('Saved');
+      await load();
+      onChanged();
+    } catch (err) {
+      toast.error(errorMessage(err, 'Could not save the change'));
+    } finally { setBusy(false); }
+  };
+
+  const readEvidence = async () => {
+    setBusy(true);
+    try {
+      setEvidence(await api.viewEvidence(id, viewReason.trim()));
+    } catch (err) {
+      toast.error(errorMessage(err, 'Could not open the evidence'));
+    } finally { setBusy(false); }
+  };
+
+  const r = detail?.report;
+  return (
+    <Modal isOpen title={`Report #${id}`} onClose={onClose} width={720} closeOnEscape>
+      {error ? <LoadError message={error} onRetry={load} />
+        : !detail || !r ? <div className="spinner" />
+        : (<>
+          <div className="grid-2">
+            <div>
+              <div className="metric-label">Allegation</div>
+              <p style={{ margin: '4px 0' }}>
+                <strong>{r.reason}</strong> · {SOURCE_LABEL[r.source] ?? r.source}
+                {r.context ? ` · ${r.context}` : ''}
+              </p>
+              <p style={{ margin: '4px 0', color: 'var(--muted)' }}>
+                Reporter {r.reporter} · seen {timeAgo(r.captured_at)} · filed {timeAgo(r.created_at)}
+              </p>
+              {r.note && <p style={{ whiteSpace: 'pre-wrap', margin: '8px 0' }}>{r.note}</p>}
+            </div>
+            <div>
+              <div className="metric-label">About</div>
+              <p style={{ margin: '4px 0' }}>{r.reported_email ?? 'No account found for this key'}</p>
+              {r.reported_key && <p style={{ margin: '4px 0', fontFamily: 'monospace', fontSize: '0.75rem', wordBreak: 'break-all' }}>{r.reported_key}</p>}
+            </div>
+          </div>
+
+          <SubjectPanel detail={detail} />
+
+          <div className="field" style={{ marginTop: 16 }}>
+            <div className="metric-label">Evidence ({detail.evidence.length})</div>
+            {detail.evidence.length === 0 ? <p style={{ color: 'var(--muted)' }}>No messages were attached.</p> : (
+              <ul style={{ listStyle: 'none', padding: 0, margin: '6px 0' }}>
+                {detail.evidence.map(e => (
+                  <li key={e.id} style={{ display: 'flex', gap: 8, alignItems: 'center', margin: '4px 0' }}>
+                    <span>{e.kind}</span>
+                    <span style={{ color: 'var(--muted)' }}>{timeAgo(e.sent_at)}</span>
+                    <span className={e.sig_valid ? 'badge badge-success' : 'badge badge-neutral'}>
+                      {e.sig_valid ? 'Signed by the reported key' : 'Not signed'}
+                    </span>
+                    {e.sig_valid && (
+                      <span className={e.recipient_bound ? 'badge badge-success' : 'badge badge-warning'}>
+                        {e.recipient_bound ? 'Sent to the reporter' : 'Recipient not proven'}
+                      </span>
+                    )}
+                  </li>
+                ))}
+              </ul>
+            )}
+          </div>
+
+          {detail.evidence.length > 0 && (evidence ? (
+            <div className="panel" style={{ margin: '8px 0 16px', padding: 12 }}>
+              <p style={{ fontSize: '0.78rem', color: 'var(--faint)', marginTop: 0 }}>
+                This view is recorded in the audit log. Links in these messages are shown as text and never opened.
+              </p>
+              {evidence.map(e => (
+                <div key={e.id} style={{ margin: '8px 0' }}>
+                  <div style={{ fontSize: '0.75rem', color: 'var(--muted)' }}>
+                    {e.kind} · {timeAgo(e.sent_at)} · {signatureLabel(e)}
+                  </div>
+                  {/* Plain text only: React escapes it, and nothing here is ever linkified. */}
+                  <p style={{ whiteSpace: 'pre-wrap', wordBreak: 'break-word', margin: '2px 0' }}>
+                    {e.readable ? (e.text ?? '(no text)') : '(could not be decrypted)'}
+                  </p>
+                </div>
+              ))}
+            </div>
+          ) : (
+            <div className="field" style={{ display: 'flex', gap: 8, alignItems: 'center' }}>
+              <input className="input" style={{ flex: 1 }} value={viewReason} maxLength={300}
+                     placeholder="Why you need to read these messages (recorded)"
+                     onChange={e => setViewReason(e.target.value)} />
+              <button className="btn btn-ghost btn-sm" disabled={busy || viewReason.trim().length < 10}
+                      onClick={readEvidence}>
+                <Eye size={14} /> View evidence
+              </button>
+            </div>
+          ))}
+
+          <TriageControls report={r} busy={busy} onSave={save} />
+          <IssueActionForm report={r} onIssued={async () => { await load(); onChanged(); }} />
+        </>)}
+    </Modal>
+  );
+}
+
+function SubjectPanel({ detail }: { detail: SafetyReportDetail }) {
+  const s = detail.subject;
+  const signals = Object.entries(s.signals);
+  return (
+    <div className="panel" style={{ margin: '16px 0', padding: 12 }}>
+      <div className="metric-label">This person, so far</div>
+      <p style={{ margin: '6px 0' }}>
+        {s.reports_total} report{s.reports_total === 1 ? '' : 's'} ·{' '}
+        {s.distinct_reporters_30d} different reporter{s.distinct_reporters_30d === 1 ? '' : 's'} in 30 days
+        ({s.distinct_reporters_90d} in 90) · {s.verified_evidence} verified message{s.verified_evidence === 1 ? '' : 's'}
+        {s.open_appeals > 0 ? ` · ${s.open_appeals} open appeal${s.open_appeals === 1 ? '' : 's'}` : ''}
+      </p>
+      {signals.length > 0 && (
+        <p style={{ margin: '6px 0', color: 'var(--muted)' }}>
+          Automated signals (counts, not verdicts): {signals.map(([k, v]) => `${k} ${v}`).join(' · ')}
+        </p>
+      )}
+      {s.actions.length > 0 && (
+        <ul style={{ margin: '6px 0', paddingLeft: 18 }}>
+          {s.actions.map(a => (
+            <li key={a.id}>
+              {KIND_LABEL[a.kind]} · {a.category} · {timeAgo(a.created_at)}
+              {a.live ? ` · in force ${a.expires_at ? `until ${dateOnly(a.expires_at)}` : 'until revoked'}` : ' · ended'}
+            </li>
+          ))}
+        </ul>
+      )}
+    </div>
+  );
+}
+
+function TriageControls({ report, busy, onSave }: {
+  report: SafetyReport; busy: boolean;
+  onSave: (patch: { status?: SafetyStatus; assigned_to?: string; resolution?: string }) => Promise<void>;
+}) {
+  const [resolution, setResolution] = useState(report.resolution ?? '');
+  const me = auth.get()?.email ?? '';
+  return (
+    <div className="field">
+      <div className="metric-label">Triage</div>
+      <div style={{ display: 'flex', gap: 8, flexWrap: 'wrap', alignItems: 'center', marginTop: 6 }}>
+        <select className="input" style={{ width: 160 }} aria-label="Status" value={report.status} disabled={busy}
+                onChange={e => onSave({ status: e.target.value as SafetyStatus })}>
+          {SAFETY_STATUSES.map(s => <option key={s} value={s}>{s}</option>)}
+        </select>
+        <button className="btn btn-ghost btn-sm" disabled={busy || report.assigned_to === me}
+                onClick={() => onSave({ assigned_to: me })}>Assign to me</button>
+        <input className="input" style={{ flex: 1, minWidth: 200 }} value={resolution} maxLength={1000}
+               placeholder="Resolution note (internal)" onChange={e => setResolution(e.target.value)}
+               onBlur={() => { if (resolution !== (report.resolution ?? '')) onSave({ resolution }); }} />
+      </div>
+      {report.resolved_at && (
+        <p style={{ fontSize: '0.78rem', color: 'var(--faint)' }}>
+          Closed {timeAgo(report.resolved_at)}. Its evidence is deleted automatically: 90 days after closing,
+          or after any linked action and its 30-day appeal window, at most a year.
+        </p>
+      )}
+    </div>
+  );
+}
+
+function IssueActionForm({ report, onIssued }: { report: SafetyReport; onIssued: () => Promise<void> }) {
+  const toast = useToast();
+  const [kind, setKind] = useState<ActionKind>('warning');
+  const [reason, setReason] = useState('');
+  const [note, setNote] = useState('');
+  const [days, setDays] = useState('30');
+  const [confirmSuspend, setConfirmSuspend] = useState(false);
+  const [busy, setBusy] = useState(false);
+  // A certificate lasts 14 days, so that is the longest an offline phone can
+  // go on looking "verified" after a Nearby restriction. Fixed when the form
+  // opens rather than recomputed on every render.
+  const [certBy] = useState(() => new Date(Date.now() + 14 * 86400000));
+
+  if (!report.reported_email) {
+    return (
+      <p style={{ color: 'var(--muted)' }}>
+        No account is linked to this key, so no action can be taken. The report stays as a record.
+      </p>
+    );
+  }
+  const duration = days.trim() === '' ? null : Number(days);
+  const durationOk = duration === null || (Number.isInteger(duration) && duration >= 1 && duration <= 3650);
+
+  const issue = async () => {
+    setBusy(true);
+    try {
+      await api.issueAction({
+        subject_email: report.reported_email!, kind, category: report.reason, reason: reason.trim(),
+        internal_note: note.trim(), duration_days: duration, report_ids: [report.id],
+      });
+      toast.success(`${KIND_LABEL[kind]} issued`);
+      setReason(''); setNote(''); setConfirmSuspend(false);
+      await onIssued();
+    } catch (err) {
+      toast.error(errorMessage(err, 'Could not issue the action'));
+    } finally { setBusy(false); }
+  };
+
+  return (
+    <div className="panel" style={{ padding: 12 }}>
+      <div className="metric-label"><Gavel size={14} style={{ verticalAlign: -2 }} /> Take action on {report.reported_email}</div>
+      <div style={{ display: 'flex', gap: 8, margin: '8px 0', flexWrap: 'wrap' }}>
+        <select className="input" style={{ width: 190 }} aria-label="Action" value={kind}
+                onChange={e => { setKind(e.target.value as ActionKind); setConfirmSuspend(false); }}>
+          {ACTION_KINDS.map(k => <option key={k} value={k}>{KIND_LABEL[k]}</option>)}
+        </select>
+        <label style={{ display: 'flex', gap: 6, alignItems: 'center' }}>
+          Days
+          <input className="input" style={{ width: 80 }} value={days} inputMode="numeric"
+                 placeholder="∞" onChange={e => setDays(e.target.value.replace(/[^0-9]/g, ''))} />
+        </label>
+      </div>
+      <p style={{ margin: '4px 0', color: 'var(--muted)' }}>{KIND_EFFECT[kind]}</p>
+      <textarea className="input" rows={2} value={reason} maxLength={1000}
+                placeholder="Reason shown to the person (at least 10 characters)"
+                onChange={e => setReason(e.target.value)} />
+      <textarea className="input" rows={2} value={note} maxLength={2000} style={{ marginTop: 8 }}
+                placeholder="Internal note (never shown to them)" onChange={e => setNote(e.target.value)} />
+      {/* Only these two stop new Nearby certificates (_nearby_eligible), so
+          only they can say anything about other phones. */}
+      {(kind === 'nearby_restricted' || kind === 'suspended') && (
+        <p style={{ fontSize: '0.78rem', color: 'var(--faint)' }}>
+          Takes effect when their phone next connects; other phones stop trusting their Nearby certificate
+          by {dateOnly(certBy.toISOString())} at the latest. A phone that stays offline cannot be reached sooner.
+        </p>
+      )}
+      {/* Suspending asks again in its own dialog. Confirming in place, on the
+          same button, let a double-click suspend an account in one gesture. */}
+      <button className={kind === 'suspended' ? 'btn btn-danger btn-sm' : 'btn btn-primary btn-sm'}
+              disabled={busy || reason.trim().length < 10 || !durationOk}
+              onClick={() => (kind === 'suspended' ? setConfirmSuspend(true) : issue())}>
+        {kind === 'suspended'
+          ? <><ShieldAlert size={14} /> Suspend…</>
+          : `Issue ${KIND_LABEL[kind].toLowerCase()}`}
+      </button>
+      {/* Portalled to <body>: inside the case dialog, whose overlay's backdrop
+          filter is the containing block for anything fixed, it drew trapped
+          in that box instead of over the page. */}
+      {createPortal(
+        <ConfirmDialog
+          isOpen={confirmSuspend}
+          title="Suspend this account?"
+          message={`${report.reported_email} will be signed out everywhere and unable to sign in `
+            + (duration === null ? 'until the suspension is revoked.' : `for ${duration} day${duration === 1 ? '' : 's'}.`)
+            + ' They will see the reason you wrote.'}
+          confirmLabel="Suspend"
+          onCancel={() => setConfirmSuspend(false)}
+          onConfirm={() => { setConfirmSuspend(false); issue(); }}
+        />,
+        document.body,
+      )}
+    </div>
+  );
+}
+
+// ── Appeals ──────────────────────────────────────────────────────────────────
+
+function AppealsTab() {
+  const toast = useToast();
+  const [status, setStatus] = useState<'Open' | 'Upheld' | 'Overturned' | ''>('Open');
+  const [rows, setRows] = useState<ModerationAppeal[] | null>(null);
+  const [total, setTotal] = useState(0);
+  const [error, setError] = useState('');
+  const [open, setOpen] = useState<ModerationAppeal | null>(null);
+  const requestSeq = useRef(0);
+
+  const load = useCallback(() => {
+    const seq = ++requestSeq.current;
+    return api.appeals({ status, page_size: 100 })
+      .then(res => {
+        if (seq === requestSeq.current) { setRows(res.items); setTotal(res.total); setError(''); }
+      })
+      .catch(err => {
+        if (seq === requestSeq.current) setError(errorMessage(err, 'Could not load appeals'));
+      });
+  }, [status]);
+  useEffect(() => { load(); }, [load]);
+
+  return (
+    <div className="panel">
+      <div className="panel-head" style={{ justifyContent: 'flex-start' }}>
+        <div className="seg">
+          {(['Open', 'Upheld', 'Overturned', ''] as const).map(s => (
+            <button key={s || 'all'} className={status === s ? 'active' : ''} onClick={() => setStatus(s)}>
+              {s || 'All'}
+            </button>
+          ))}
+        </div>
+      </div>
+      {error ? <LoadError message={error} onRetry={load} />
+        : !rows ? <div className="spinner" />
+        : rows.length === 0 ? <div className="empty-state"><Scale size={32} /><p>No appeals here.</p></div>
+        : (
+          <div className="table-wrap panel-scroll">
+            <table>
+              <thead><tr><th>Filed</th><th>Person</th><th>Action</th><th>Status</th><th>Decided by</th></tr></thead>
+              <tbody>
+                {rows.map(a => (
+                  <tr key={a.id} style={{ cursor: 'pointer' }} onClick={() => setOpen(a)}>
+                    <td>{timeAgo(a.created_at)}</td>
+                    <td>{a.user_email}</td>
+                    <td>{a.action ? `${KIND_LABEL[a.action.kind]} · ${a.action.category}` : '—'}</td>
+                    <td><span className={a.status === 'Open' ? 'badge badge-warning' : 'badge badge-neutral'}>{a.status}</span></td>
+                    <td>{a.decided_by ?? '—'}</td>
+                  </tr>
+                ))}
+              </tbody>
+            </table>
+          </div>
+        )}
+      {rows && rows.length < total && (
+        <div className="pagination"><span>Showing the newest {rows.length} of {total}</span></div>
+      )}
+      {open && (
+        <AppealDecision appeal={open} onClose={() => setOpen(null)}
+                        onDecided={async () => { setOpen(null); await load(); toast.success('Decision saved'); }} />
+      )}
+    </div>
+  );
+}
+
+function AppealDecision({ appeal, onClose, onDecided }: {
+  appeal: ModerationAppeal; onClose: () => void; onDecided: () => Promise<void>;
+}) {
+  const toast = useToast();
+  const [note, setNote] = useState('');
+  const [busy, setBusy] = useState(false);
+  const selfReview = !!appeal.action
+    && appeal.action.actor.toLowerCase() === (auth.get()?.email ?? '').toLowerCase();
+
+  const decide = async (status: 'Upheld' | 'Overturned') => {
+    setBusy(true);
+    try {
+      await api.decideAppeal(appeal.id, { status, decision_note: note.trim() });
+      await onDecided();
+    } catch (err) {
+      toast.error(errorMessage(err, 'Could not save the decision'));
+    } finally { setBusy(false); }
+  };
+
+  const a = appeal.action;
+  return (
+    <Modal isOpen title={`Appeal #${appeal.id}`} onClose={onClose} width={640} closeOnEscape>
+      {a && (
+        <div className="panel" style={{ padding: 12, marginBottom: 12 }}>
+          <div className="metric-label">The action</div>
+          <p style={{ margin: '4px 0' }}><strong>{KIND_LABEL[a.kind]}</strong> · {a.category} · issued by {a.actor} {timeAgo(a.created_at)}</p>
+          <p style={{ margin: '4px 0', whiteSpace: 'pre-wrap' }}>Shown to them: {a.reason}</p>
+          {a.internal_note && <p style={{ margin: '4px 0', color: 'var(--muted)', whiteSpace: 'pre-wrap' }}>Internal: {a.internal_note}</p>}
+        </div>
+      )}
+      <div className="metric-label">Their appeal</div>
+      <p style={{ whiteSpace: 'pre-wrap', wordBreak: 'break-word' }}>{appeal.text}</p>
+      {appeal.status !== 'Open' ? (
+        <p style={{ color: 'var(--muted)' }}>
+          {appeal.status} by {appeal.decided_by} {timeAgo(appeal.decided_at)}: {appeal.decision_note}
+        </p>
+      ) : (<>
+        {selfReview && (
+          <p className="badge badge-warning" style={{ display: 'inline-flex', margin: '4px 0 8px' }}>
+            You issued this action — a second reviewer is fairer.
+          </p>
+        )}
+        <textarea className="input" rows={3} value={note} maxLength={1000}
+                  placeholder="Decision note — they will read this" onChange={e => setNote(e.target.value)} />
+        <div style={{ display: 'flex', gap: 8, marginTop: 8 }}>
+          <button className="btn btn-success btn-sm" disabled={busy || !note.trim()} onClick={() => decide('Overturned')}>
+            <Undo2 size={14} /> Overturn and lift the action
+          </button>
+          <button className="btn btn-ghost btn-sm" disabled={busy || !note.trim()} onClick={() => decide('Upheld')}>
+            Uphold
+          </button>
+        </div>
+        <p style={{ fontSize: '0.78rem', color: 'var(--faint)' }}>A decision is final; each action can be appealed once.</p>
+      </>)}
+    </Modal>
+  );
+}
+
+// ── Actions ──────────────────────────────────────────────────────────────────
+
+function ActionsTab() {
+  const toast = useToast();
+  const [live, setLive] = useState<'true' | 'false' | ''>('true');
+  const [subject, setSubject] = useState('');
+  const [typed, setTyped] = useState('');
+  const [rows, setRows] = useState<ModerationAction[] | null>(null);
+  const [total, setTotal] = useState(0);
+  const [error, setError] = useState('');
+  const [revoking, setRevoking] = useState<ModerationAction | null>(null);
+  const [why, setWhy] = useState('');
+  const [busy, setBusy] = useState(false);
+  const requestSeq = useRef(0);
+
+  const load = useCallback(() => {
+    const seq = ++requestSeq.current;
+    return api.moderationActions({ live, subject, page_size: 100 })
+      .then(res => {
+        if (seq === requestSeq.current) { setRows(res.items); setTotal(res.total); setError(''); }
+      })
+      .catch(err => {
+        if (seq === requestSeq.current) setError(errorMessage(err, 'Could not load actions'));
+      });
+  }, [live, subject]);
+  useEffect(() => { load(); }, [load]);
+  useEffect(() => {
+    const t = setTimeout(() => setSubject(typed.trim()), 300);
+    return () => clearTimeout(t);
+  }, [typed]);
+
+  const revoke = async () => {
+    if (!revoking || busy) return;
+    setBusy(true);
+    try {
+      await api.revokeAction(revoking.id, why.trim());
+      toast.success('Action revoked');
+      setRevoking(null); setWhy('');
+      await load();
+    } catch (err) {
+      toast.error(errorMessage(err, 'Could not revoke'));
+    } finally { setBusy(false); }
+  };
+
+  return (
+    <div className="panel">
+      <div className="panel-head" style={{ justifyContent: 'flex-start', gap: 8 }}>
+        <div className="seg">
+          <button className={live === 'true' ? 'active' : ''} onClick={() => setLive('true')}>In force</button>
+          <button className={live === 'false' ? 'active' : ''} onClick={() => setLive('false')}>Ended</button>
+          <button className={live === '' ? 'active' : ''} onClick={() => setLive('')}>All</button>
+        </div>
+        <div className="input-icon-wrap" style={{ flex: '1 1 180px', maxWidth: 300 }}>
+          <Search size={15} />
+          <input className="input" placeholder="Exact email…" value={typed} onChange={e => setTyped(e.target.value)} />
+        </div>
+      </div>
+      {error ? <LoadError message={error} onRetry={load} />
+        : !rows ? <div className="spinner" />
+        : rows.length === 0 ? <div className="empty-state"><ShieldCheck size={32} /><p>No actions here.</p></div>
+        : (
+          <div className="table-wrap panel-scroll">
+            <table>
+              <thead><tr><th>Issued</th><th>Person</th><th>Action</th><th>Ends</th><th>By</th><th></th></tr></thead>
+              <tbody>
+                {rows.map(a => (
+                  <tr key={a.id}>
+                    <td>{timeAgo(a.created_at)}</td>
+                    <td>{a.subject_email}</td>
+                    <td>{KIND_LABEL[a.kind]} · {a.category}</td>
+                    <td>{a.revoked_at ? `revoked ${timeAgo(a.revoked_at)}` : dateOnly(a.expires_at)}</td>
+                    <td>{a.actor}</td>
+                    <td className="row-actions">
+                      {a.live && (
+                        <button className="btn btn-ghost btn-sm" onClick={() => { setRevoking(a); setWhy(''); }}>
+                          Revoke
+                        </button>
+                      )}
+                    </td>
+                  </tr>
+                ))}
+              </tbody>
+            </table>
+          </div>
+        )}
+      {rows && rows.length < total && (
+        <div className="pagination"><span>Showing the newest {rows.length} of {total} — narrow by email to see the rest</span></div>
+      )}
+      {revoking && (
+        <Modal isOpen title={`Revoke ${KIND_LABEL[revoking.kind].toLowerCase()}?`} onClose={() => setRevoking(null)} closeOnEscape
+               footer={<>
+                 <button className="btn btn-ghost btn-sm" onClick={() => setRevoking(null)}>Cancel</button>
+                 <button className="btn btn-danger btn-sm" disabled={busy || !why.trim()} onClick={revoke}>Revoke</button>
+               </>}>
+          <p>{revoking.subject_email} · {revoking.category}</p>
+          {revoking.kind === 'suspended' && (
+            <p style={{ color: 'var(--muted)' }}>Their account becomes Active again unless another suspension is in force.</p>
+          )}
+          <textarea className="input" rows={2} value={why} placeholder="Why (recorded)" onChange={e => setWhy(e.target.value)} />
+        </Modal>
+      )}
+    </div>
+  );
+}

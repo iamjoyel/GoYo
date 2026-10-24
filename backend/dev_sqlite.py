@@ -44,6 +44,12 @@ os.environ["GOYO_PUBLIC_DOCS"] = "1"
 # vice versa. Deliberately not read from .env.
 os.environ["GOYO_JWT_SECRET"] = "dev-local-only-not-a-real-secret"
 os.environ["GOYO_COIN_SECRET"] = "dev-local-only-not-a-real-coin-secret"
+# The public development CA for Nearby certificates (nearby_ca.py): a local
+# server can register phones without production's seeds, and nothing it
+# signs is trusted by a release build.
+os.environ["GOYO_NEARBY_DEV_CA"] = "1"
+os.environ.pop("GOYO_NEARBY_CA_SEED", None)
+os.environ.pop("GOYO_NEARBY_POP_SEED", None)
 
 sys.path.insert(0, BACKEND)
 os.chdir(BACKEND)

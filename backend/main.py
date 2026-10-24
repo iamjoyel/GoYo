@@ -19,7 +19,7 @@ from itinerary.plan import plan_trip
 from itinerary.requirements import RequirementsError, build_requirements
 from itinerary import osm_venues as itinerary_osm_venues
 from itinerary import weather as itinerary_weather
-from sqlalchemy import create_engine, Column, Integer, String, Boolean, Float, UniqueConstraint, ForeignKey, Table, Text, case, text, func, and_, or_, exists, select
+from sqlalchemy import create_engine, Column, Integer, String, Boolean, Float, UniqueConstraint, ForeignKey, Table, Text, case, text, func, and_, or_, exists, select, literal, cast
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.declarative import declarative_base
 from sqlalchemy.orm import sessionmaker, Session, relationship, selectinload
@@ -2042,6 +2042,7 @@ def _find_oauth_user(db: Session, email: str,
     user = db.query(User).filter(User.email == email).first()
     if not user:
         return None
+    _lift_suspension_if_due(db, user)    # a timed suspension that has ended
     if user.status == "Suspended":
         raise HTTPException(status_code=403, detail="Account is suspended")
     # Signing back in restores/recycles a soft-deleted account.
@@ -2482,6 +2483,7 @@ def login_user(credentials: LoginSchema, request: Request,
 
     _LOGIN_FAILURES.pop(email_key, None)   # a real sign-in clears the counter
 
+    _lift_suspension_if_due(db, user)    # a timed suspension that has ended
     if user.status == "Suspended":
         raise HTTPException(status_code=403, detail="Account is suspended")
 
@@ -3420,6 +3422,64 @@ class UserStatusSchema(BaseModel):
 class UserRoleSchema(BaseModel):
     role: str
 
+def _set_user_status(db: Session, user: "User", status: str) -> str:
+    """Set an account's status; returns the old one. The caller commits.
+
+    Shared by the Users page and moderation actions, so a suspension is the
+    same act whichever screen made it.
+    """
+    old = user.status
+    user.status = status
+    if status != "Active":
+        # decode_session_token does not load the user row, so it never sees
+        # `status` -- without this a suspended account kept full /api/app and
+        # /api/connect access until its token expired.
+        _bump_token_version(db, user)
+    return old
+
+def _lift_suspension_if_due(db: Session, user: "User") -> bool:
+    """Set the account Active again once its moderation suspension has ended.
+
+    Only when a moderation action is what suspended it (`applied_status`) and
+    no suspension is still in force: an expiry date has no say over a
+    suspension made by hand on the Users page. Run on revoke, on every
+    sign-in attempt (so a timed suspension ends on time, not at the next
+    daily sweep) and by that sweep. Commits when it changes anything.
+    """
+    if user is None or user.status != "Suspended":
+        return False
+    email = (user.email or "").lower()
+    if _live_action(db, email, "suspended"):
+        return False
+    owners = (db.query(ModerationAction)
+                .filter(func.lower(ModerationAction.subject_email) == email,
+                        ModerationAction.kind == "suspended",
+                        ModerationAction.applied_status == True)  # noqa: E712
+                .all())
+    if not owners:
+        return False
+    _set_user_status(db, user, "Active")
+    for a in owners:
+        a.applied_status = False
+    db.commit()
+    _audit("system", "suspension_lifted", target=email,
+           detail="the moderation suspension ended")
+    return True
+
+
+def lift_ended_suspensions(db: Session) -> int:
+    """The daily sweep's half of _lift_suspension_if_due."""
+    lifted = 0
+    emails = {e.lower() for (e,) in db.query(ModerationAction.subject_email)
+              .filter(ModerationAction.kind == "suspended",
+                      ModerationAction.applied_status == True)  # noqa: E712
+              if e}
+    for email in emails:
+        user = db.query(User).filter(func.lower(User.email) == email).first()
+        if _lift_suspension_if_due(db, user):
+            lifted += 1
+    return lifted
+
 @app.put("/api/admin/users/{user_id}/status", response_model=UserSchema)
 def update_user_status(user_id: int, data: UserStatusSchema,
                        actor: str = Depends(admin_actor),
@@ -3431,13 +3491,14 @@ def update_user_status(user_id: int, data: UserStatusSchema,
         raise HTTPException(status_code=404, detail="User not found")
     if user.role == "Admin" and data.status != "Active":
         raise HTTPException(status_code=400, detail="Admin accounts cannot be suspended")
-    old = user.status
-    user.status = data.status
-    if data.status != "Active":
-        # decode_session_token does not load the user row, so it never sees
-        # `status` -- without this a suspended account kept full /api/app and
-        # /api/connect access until its token expired.
-        _bump_token_version(db, user)
+    old = _set_user_status(db, user, data.status)
+    # A status set by hand is this admin's decision from now on: no moderation
+    # suspension's expiry may undo it (_lift_suspension_if_due).
+    (db.query(ModerationAction)
+       .filter(func.lower(ModerationAction.subject_email) == user.email.lower(),
+               ModerationAction.applied_status == True)  # noqa: E712
+       .update({ModerationAction.applied_status: False},
+               synchronize_session=False))
     db.commit()
     db.refresh(user)
     _audit(actor, "user_status_change", target=user.email,
@@ -7009,6 +7070,72 @@ def purge_personal_data(db: Session, email: str) -> dict:
        .filter(MeshReport.reporter_email == email)
        .update({MeshReport.reporter_email: ANONYMOUS_ACTOR},
                synchronize_session=False))
+
+    # Secure Nearby & safety, by the same two rules. Their Nearby keys,
+    # preferences, blocks either way, mutes and consents go. Safety reports
+    # ABOUT them go with their evidence -- found by account AND by every key
+    # they ever held, since a report on a key nobody had resolved yet names no
+    # account. Reports BY them keep their substance, anonymised, with a fresh
+    # client id: (reporter, client id) is unique and the id is the phone's
+    # choice, so two anonymised reporters could otherwise collide and fail
+    # every purge after them. Their actions, appeals and signals go too: a
+    # deleted account has nothing left to restrict, and the reasons name them.
+    # Connect tables keep addresses as typed, so every match ignores case.
+    their_keys = [k for (k,) in db.query(NearbyDeviceKey.ed_pub)
+                  .filter(func.lower(NearbyDeviceKey.user_email) == email)]
+    _n("nearby_device_keys", db.query(NearbyDeviceKey)
+       .filter(func.lower(NearbyDeviceKey.user_email) == email)
+       .delete(synchronize_session=False))
+    _n("nearby_key_challenges", db.query(NearbyKeyChallenge)
+       .filter(func.lower(NearbyKeyChallenge.user_email) == email)
+       .delete(synchronize_session=False))
+    _n("nearby_preferences", db.query(NearbyPreference)
+       .filter(func.lower(NearbyPreference.user_email) == email)
+       .delete(synchronize_session=False))
+    _n("nearby_blocks", db.query(NearbyBlock)
+       .filter(func.lower(NearbyBlock.blocker_email) == email)
+       .delete(synchronize_session=False))
+    # Other people's blocks on their keys stay: an account deleted from the
+    # web can leave its keys on a phone, and those blocks are what keep it
+    # refused. Only the address in them goes.
+    _n("nearby_blocks_unnamed", db.query(NearbyBlock)
+       .filter(func.lower(NearbyBlock.blocked_email) == email)
+       .update({NearbyBlock.blocked_email: None}, synchronize_session=False))
+    _n("connect_mutes", db.query(ConnectMute)
+       .filter(func.lower(ConnectMute.user_email) == email)
+       .delete(synchronize_session=False))
+    _n("nearby_link_consents", db.query(NearbyLinkConsent)
+       .filter((func.lower(NearbyLinkConsent.uploaded_by) == email) |
+               NearbyLinkConsent.key_lo.in_(their_keys or [""]) |
+               NearbyLinkConsent.key_hi.in_(their_keys or [""]))
+       .delete(synchronize_session=False))
+    about_them = (func.lower(SafetyReport.reported_email) == email) |         SafetyReport.reported_key.in_(their_keys or [""])
+    about_ids = [i for (i,) in db.query(SafetyReport.id).filter(about_them)]
+    if about_ids:
+        _n("safety_evidence", db.query(SafetyEvidence)
+           .filter(SafetyEvidence.report_id.in_(about_ids))
+           .delete(synchronize_session=False))
+    _n("safety_reports", db.query(SafetyReport).filter(about_them)
+       .delete(synchronize_session=False))
+    _n("safety_reports_anonymised", db.query(SafetyReport)
+       .filter(func.lower(SafetyReport.reporter_email) == email)
+       .update({SafetyReport.reporter_email: ANONYMOUS_ACTOR,
+                SafetyReport.client_report_id:
+                    literal("anon-") + cast(SafetyReport.id, String)},
+               synchronize_session=False))
+    _n("risk_signals", db.query(RiskSignal)
+       .filter((func.lower(RiskSignal.subject_email) == email) |
+               RiskSignal.subject_key.in_(their_keys or [""]))
+       .delete(synchronize_session=False))
+    their_actions = [i for (i,) in db.query(ModerationAction.id)
+                     .filter(func.lower(ModerationAction.subject_email) == email)]
+    _n("moderation_appeals", db.query(ModerationAppeal)
+       .filter((func.lower(ModerationAppeal.user_email) == email) |
+               (ModerationAppeal.action_id.in_(their_actions or [0])))
+       .delete(synchronize_session=False))
+    _n("moderation_actions", db.query(ModerationAction)
+       .filter(func.lower(ModerationAction.subject_email) == email)
+       .delete(synchronize_session=False))
     # App feedback is product input, like a report filed: it keeps its
     # substance and loses its sender -- including any address or number the
     # sender typed into it ("email me when it's fixed").
@@ -7129,21 +7256,32 @@ def run_deletion_maintenance(db: Session) -> dict:
         # A restored account is live again — leave it entirely alone.
         if rec.restored:
             continue
-        if age > cutoff_days:
-            if not rec.purged_at:
-                purge_personal_data(db, rec.email)
-            db.delete(rec)
-            db.commit()
-            expired += 1
-        elif age > RESTORE_WINDOW_DAYS and not rec.purged_at:
-            counts = purge_personal_data(db, rec.email)
-            rec.purged_at = datetime.now().isoformat()
-            db.commit()
-            _audit("system", "account_data_purged", target=rec.email,
-                   detail=f"{sum(counts.values())} rows across "
-                          f"{len(counts)} tables", severity="info")
-            purged += 1
+        # One account at a time, each in its own transaction: an account
+        # whose purge fails must not stop every account queued after it (and
+        # the expiry steps below) from running, every day, for good.
+        try:
+            if age > cutoff_days:
+                if not rec.purged_at:
+                    purge_personal_data(db, rec.email)
+                db.delete(rec)
+                db.commit()
+                expired += 1
+            elif age > RESTORE_WINDOW_DAYS and not rec.purged_at:
+                counts = purge_personal_data(db, rec.email)
+                rec.purged_at = datetime.now().isoformat()
+                db.commit()
+                _audit("system", "account_data_purged", target=rec.email,
+                       detail=f"{sum(counts.values())} rows across "
+                              f"{len(counts)} tables", severity="info")
+                purged += 1
+        except Exception as exc:  # noqa: BLE001 -- retried tomorrow
+            db.rollback()
+            log.error("[deletion] purge failed for one account: %s",
+                      type(exc).__name__)
+            _audit("system", "account_purge_failed", target=rec.email,
+                   detail=type(exc).__name__, severity="critical")
     return {"purged": purged, "ledger_expired": expired,
+            "suspensions_lifted": lift_ended_suspensions(db),
             "voice_notes_expired": expire_voice_notes(db),
             "voice_orphans_swept": sweep_orphaned_voice_objects(db),
             "notifications_expired": expire_notifications(db)}
@@ -8940,6 +9078,15 @@ def _push_to_devices(db: Session, emails, kind: str, payload: dict) -> None:
         # found them, and a place with no contributor passes None.
         wanted = sorted({e.strip().lower() for e in (emails or ())
                          if isinstance(e, str) and e.strip()})
+        if kind == "message" and wanted and payload.get("match_id"):
+            # A muted conversation reaches the bell and the live socket, never
+            # the phone. ConnectMute is defined further down; this runs later.
+            now = datetime.now().isoformat()
+            muted = {e for (e,) in db.query(ConnectMute.user_email).filter(
+                ConnectMute.match_id == payload["match_id"],
+                ConnectMute.user_email.in_(wanted),
+                or_(ConnectMute.until.is_(None), ConnectMute.until > now))}
+            wanted = [e for e in wanted if e not in muted]
         if not wanted:
             return
         tokens = []
@@ -9018,6 +9165,206 @@ class IntroMessage(Base):
     read = Column(Boolean, default=False)
     dismissed = Column(Boolean, default=False)
     __table_args__ = (UniqueConstraint('sender_email', 'target_email', name='_intro_pair_uc'),)
+
+# ── Secure Nearby & safety: models ───────────────────────────────────────────
+# Keys are stored and exchanged as lowercase hex (64 characters); binary blobs
+# -- certificates, envelopes, signatures -- travel as standard base64. Times are
+# ISO strings, as AuditLog writes them. The routes are in the "Secure Nearby &
+# safety" section near the end of this file.
+
+class NearbyDeviceKey(Base):
+    """One phone's Nearby keys, registered against its account.
+
+    The account link never leaves the server: peers see only the certificate
+    (nearby_ca.py), which names keys and times. The link exists so a report or
+    a block on a key can reach the person behind it. A revoked key is kept a
+    year (retention.py), because reports filed against it arrive late.
+    """
+    __tablename__ = "nearby_device_keys"
+    id = Column(Integer, primary_key=True, index=True)
+    user_id = Column(Integer, index=True)
+    user_email = Column(String, index=True)
+    ed_pub = Column(String, unique=True, index=True)
+    x_pub = Column(String, unique=True, index=True)
+    platform = Column(String)
+    created_at = Column(String)
+    last_cert_at = Column(String, nullable=True)
+    revoked_at = Column(String, nullable=True, index=True)
+
+class NearbyKeyChallenge(Base):
+    """A single-use nonce a phone must sign to register keys (10 minutes)."""
+    __tablename__ = "nearby_key_challenges"
+    id = Column(Integer, primary_key=True, index=True)
+    user_email = Column(String, index=True)
+    nonce = Column(String, unique=True, index=True)
+    created_at = Column(String)
+    used = Column(Boolean, default=False)
+
+class NearbyPreference(Base):
+    """Whether this person's Connect matches may recognise them nearby.
+
+    On by default (owner decision, 2026-10-23): Nearby itself starts
+    Invisible, so turning a mode on is the consent, and this is the way out.
+    """
+    __tablename__ = "nearby_preferences"
+    id = Column(Integer, primary_key=True, index=True)
+    user_email = Column(String, unique=True, index=True)
+    share_with_matches = Column(Boolean, default=True)
+    excluded_match_ids = Column(Text, default="[]")
+    updated_at = Column(String)
+
+class NearbyBlock(Base):
+    """A block made offline on a Nearby key, synced when the phone was online.
+
+    `blocked_email` is the account the key resolved to, if any. It is never
+    returned to the blocker -- they blocked a person they met, not an account
+    name -- but it is how the block also reaches Connect and the person's
+    other phones.
+    """
+    __tablename__ = "nearby_blocks"
+    id = Column(Integer, primary_key=True, index=True)
+    blocker_email = Column(String, index=True)
+    blocked_key = Column(String, index=True)
+    blocked_email = Column(String, nullable=True, index=True)
+    created_at = Column(String)
+    __table_args__ = (UniqueConstraint('blocker_email', 'blocked_key',
+                                       name='_nearby_block_uc'),)
+
+class ConnectMute(Base):
+    """Silence one conversation's notifications without blocking anyone."""
+    __tablename__ = "connect_mutes"
+    id = Column(Integer, primary_key=True, index=True)
+    user_email = Column(String, index=True)
+    match_id = Column(Integer, index=True)
+    until = Column(String, nullable=True)      # None = until unmuted
+    created_at = Column(String)
+    __table_args__ = (UniqueConstraint('user_email', 'match_id',
+                                       name='_connect_mute_uc'),)
+
+class NearbyLinkConsent(Base):
+    """An "Add on Connect" both people signed offline, as uploaded."""
+    __tablename__ = "nearby_link_consents"
+    id = Column(Integer, primary_key=True, index=True)
+    consent_id = Column(String, unique=True, index=True)
+    key_lo = Column(String)
+    key_hi = Column(String)
+    statement = Column(Text)
+    sig_lo = Column(String)
+    sig_hi = Column(String)
+    uploaded_by = Column(String, index=True)
+    status = Column(String)              # linked | pending | not_linked
+    match_id = Column(Integer, nullable=True)
+    expires_at = Column(String)
+    created_at = Column(String)
+
+class SafetyReport(Base):
+    """An allegation: someone says another person did something.
+
+    Kept apart from what a machine noticed (RiskSignal) and from what a
+    moderator decided (ModerationAction). A report is a claim until a human
+    acts on it, however many there are -- repeated reports raise its priority,
+    never its verdict. `source` says where it came from: `nearby` (this
+    system, with signed evidence), `nearby_legacy` (/api/app/mesh-reports from
+    builds before it, unverifiable) or `connect`.
+    """
+    __tablename__ = "safety_reports"
+    id = Column(Integer, primary_key=True, index=True)
+    client_report_id = Column(String)
+    source = Column(String, index=True)
+    reporter_email = Column(String, index=True)
+    reported_email = Column(String, nullable=True, index=True)
+    reported_key = Column(String, nullable=True, index=True)
+    reason = Column(String)
+    note = Column(Text, nullable=True)
+    context = Column(String, nullable=True)
+    captured_at = Column(String)
+    created_at = Column(String)
+    status = Column(String, default="Open", index=True)
+    assigned_to = Column(String, nullable=True)
+    resolution = Column(Text, nullable=True)
+    resolved_at = Column(String, nullable=True)
+    evidence_count = Column(Integer, default=0)
+    evidence_verified = Column(Boolean, default=False)
+    __table_args__ = (UniqueConstraint('reporter_email', 'client_report_id',
+                                       name='_safety_report_client_uc'),)
+
+class SafetyEvidence(Base):
+    """One reported message, wrapped at rest (key_service.wrap_evidence).
+
+    `sig_valid`: the reported key signed exactly this. `recipient_bound`: it
+    was addressed to one of the reporter's own keys, so it was said TO them,
+    not forwarded from someone else's conversation. `purge_after` is set when
+    the case closes; the retention sweep deletes the row once it passes.
+    """
+    __tablename__ = "safety_evidence"
+    id = Column(Integer, primary_key=True, index=True)
+    report_id = Column(Integer, index=True)
+    kind = Column(String)          # message | request | legacy_text | quote
+    wrapped = Column(Text)
+    sig_valid = Column(Boolean, default=False)
+    recipient_bound = Column(Boolean, default=False)
+    sha256 = Column(String)
+    sent_at = Column(String, nullable=True)
+    created_at = Column(String)
+    purge_after = Column(String, nullable=True, index=True)
+
+class RiskSignal(Base):
+    """Something a rule noticed, never a verdict: a count with a kind.
+
+    Phones only send these attached to a block or a report the person made,
+    so the server never learns who simply met whom.
+    """
+    __tablename__ = "risk_signals"
+    id = Column(Integer, primary_key=True, index=True)
+    subject_email = Column(String, nullable=True, index=True)
+    subject_key = Column(String, nullable=True, index=True)
+    kind = Column(String)
+    count = Column(Integer, default=1)
+    weight = Column(Float, default=1.0)
+    source = Column(String)        # block | report | server
+    report_id = Column(Integer, nullable=True)
+    created_at = Column(String)
+
+class ModerationAction(Base):
+    """A moderator's decision: a confirmed violation and what follows from it.
+
+    `kind` is proportionate, smallest first: warning, nearby_restricted (no
+    new Nearby certificates, no linking), connect_restricted (no sending on
+    Connect), suspended (no sign-in). `reason` is shown to the person;
+    `internal_note` never is. An action ends when it expires or is revoked,
+    and each may be appealed once (ModerationAppeal).
+    """
+    __tablename__ = "moderation_actions"
+    id = Column(Integer, primary_key=True, index=True)
+    subject_email = Column(String, index=True)
+    kind = Column(String, index=True)
+    category = Column(String)
+    reason = Column(Text)
+    internal_note = Column(Text, nullable=True)
+    report_ids = Column(Text, default="[]")
+    actor = Column(String)
+    created_at = Column(String)
+    expires_at = Column(String, nullable=True)
+    revoked_at = Column(String, nullable=True)
+    revoked_by = Column(String, nullable=True)
+    revoke_reason = Column(Text, nullable=True)
+    # True when this suspension is what set users.status to Suspended. Only
+    # then may its ending set the account Active again -- a suspension made by
+    # hand on the Users page belongs to that admin, not to an expiry date.
+    applied_status = Column(Boolean, default=False)
+
+class ModerationAppeal(Base):
+    """One appeal against one action -- unique, so a decision is final."""
+    __tablename__ = "moderation_appeals"
+    id = Column(Integer, primary_key=True, index=True)
+    action_id = Column(Integer, unique=True, index=True)
+    user_email = Column(String, index=True)
+    text = Column(Text)
+    status = Column(String, default="Open", index=True)
+    created_at = Column(String)
+    decided_by = Column(String, nullable=True)
+    decided_at = Column(String, nullable=True)
+    decision_note = Column(Text, nullable=True)
 
 _schema_lock = _begin_schema_lock(engine)   # see _SCHEMA_LOCK_KEY
 Base.metadata.create_all(bind=engine)
@@ -9909,6 +10256,8 @@ def connect_discover(
             ConnectProfile.shadowbanned == False,
             ConnectProfile.age >= min_age,
             ConnectProfile.age <= max_age,
+            func.lower(ConnectProfile.user_email).notin_(
+                _restricted_subjects()),
         )
         .all()
     )
@@ -9977,7 +10326,9 @@ def connect_search(email: str, q: str, limit: int = 30,
     candidates = (db.query(ConnectProfile)
                   .filter(ConnectProfile.user_email != me,
                           ConnectProfile.discoverable == True,
-                          ConnectProfile.shadowbanned == False)
+                          ConnectProfile.shadowbanned == False,
+                          func.lower(ConnectProfile.user_email).notin_(
+                              _restricted_subjects()))
                   .all())
     results = []
     for c in candidates:
@@ -10040,7 +10391,9 @@ def connect_likes(email: str, request: Request, limit: int = 50,
         p = (db.query(ConnectProfile)
              .filter(ConnectProfile.user_email == admirer,
                      ConnectProfile.discoverable == True,
-                     ConnectProfile.shadowbanned == False).first())
+                     ConnectProfile.shadowbanned == False,
+                     func.lower(ConnectProfile.user_email).notin_(
+                         _restricted_subjects())).first())
         if p is None:
             continue
         entry = _discovery_profile(db, p)
@@ -10082,6 +10435,8 @@ def connect_nearby(
             ConnectProfile.user_email != email,
             ConnectProfile.discoverable == True,
             ConnectProfile.shadowbanned == False,
+            func.lower(ConnectProfile.user_email).notin_(
+                _restricted_subjects()),
         )
         .all()
     )
@@ -10200,6 +10555,12 @@ def connect_report_message(data: MessageReportSchema, request: Request,
     reason = sanitize_text(data.reason).strip()[:200]
     quoted = sanitize_text(data.message_text).strip()[:500]
     detail = f'{reason} — "{quoted}"' if quoted else reason
+    # The reporter's copy of the message: unverifiable (Connect messages are
+    # not signed), so it joins the queue as a quote, never as verified.
+    _feed_safety_queue_quietly(
+        db, source="connect", reporter=data.reporter_email.strip().lower(),
+        reason=reason, reported_email=other, note=reason,
+        quote=quoted or None)
     if existing:
         # Keep the newest evidence rather than silently dropping it.
         existing.reason = detail[:500]
@@ -10227,6 +10588,46 @@ class SwipeSchema(BaseModel):
     source: str = "deck"                  # deck | nearby | search
     dwell_ms: Optional[int] = None        # time the profile was on screen
 
+async def _create_match(db: Session, email_x: str, prof_x: "ConnectProfile",
+                        email_y: str, prof_y: "ConnectProfile") -> "ConnectMatch":
+    """The match between two travellers, created with its bell rows, phone
+    pushes and live events if it does not exist yet; an existing one is
+    returned untouched. A mutual like and an offline "Add on Connect" both come
+    through here, so a match announces itself the same way whichever made it.
+    """
+    a, b = sorted([email_x, email_y])
+    # Found whatever case either address was written in: a pair matched by a
+    # swipe with a typed capital must not get a second match from a link.
+    lx, ly = email_x.lower(), email_y.lower()
+    match = (db.query(ConnectMatch)
+               .filter(or_(and_(func.lower(ConnectMatch.user_a) == lx,
+                                func.lower(ConnectMatch.user_b) == ly),
+                           and_(func.lower(ConnectMatch.user_a) == ly,
+                                func.lower(ConnectMatch.user_b) == lx)))
+               .first())
+    if not match:
+        match = ConnectMatch(user_a=a, user_b=b, created_at=_now_str())
+        db.add(match)
+        db.commit()
+        db.refresh(match)
+        for who, other in ((email_x, prof_y), (email_y, prof_x)):
+            payload = pyjson.dumps({
+                "match_id": match.id,
+                "other": _discovery_profile(db, other),
+            })
+            db.add(ConnectNotification(user_email=who, type="match",
+                                       payload=payload, created_at=_now_str()))
+        db.commit()
+        _push_to_devices(db, [email_x, email_y], "match",
+                         {"match_id": match.id})
+        for who, other in ((email_x, prof_y), (email_y, prof_x)):
+            await _connect_ws.send(who, {
+                "type": "match",
+                "match_id": match.id,
+                "other": _discovery_profile(db, other),
+            })
+    return match
+
 @app.post("/api/connect/swipe")
 async def connect_swipe(data: SwipeSchema, request: Request,
                         db: Session = Depends(get_db)):
@@ -10235,6 +10636,8 @@ async def connect_swipe(data: SwipeSchema, request: Request,
     # the swiper to the top of the target's discovery deck.
     if data.action not in ("like", "pass", "star"):
         raise HTTPException(status_code=400, detail="action must be 'like', 'pass' or 'star'")
+    if data.action in ("like", "star"):
+        _refuse_if_restricted(db, data.swiper_email)
     target_email = _resolve_subject(db, data.target_id, data.target_email)
     source = data.source if data.source in DAILY_LIKE_LIMIT else "deck"
     if data.swiper_email == target_email:
@@ -10293,29 +10696,8 @@ async def connect_swipe(data: SwipeSchema, request: Request,
     if not reciprocal or swiper.shadowbanned or target.shadowbanned:
         return {"matched": False, "budget": budget}
 
-    a, b = sorted([data.swiper_email, target_email])
-    match = db.query(ConnectMatch).filter(ConnectMatch.user_a == a, ConnectMatch.user_b == b).first()
-    if not match:
-        match = ConnectMatch(user_a=a, user_b=b, created_at=_now_str())
-        db.add(match)
-        db.commit()
-        db.refresh(match)
-        for who, other in ((data.swiper_email, target), (target_email, swiper)):
-            payload = pyjson.dumps({
-                "match_id": match.id,
-                "other": _discovery_profile(db, other),
-            })
-            db.add(ConnectNotification(user_email=who, type="match",
-                                       payload=payload, created_at=_now_str()))
-        db.commit()
-        _push_to_devices(db, [data.swiper_email, target_email], "match",
-                         {"match_id": match.id})
-        for who, other in ((data.swiper_email, target), (target_email, swiper)):
-            await _connect_ws.send(who, {
-                "type": "match",
-                "match_id": match.id,
-                "other": _discovery_profile(db, other),
-            })
+    match = await _create_match(db, data.swiper_email, swiper,
+                                target_email, target)
 
     return {"matched": True, "match_id": match.id,
             "other": _discovery_profile(db, target), "budget": budget}
@@ -10358,6 +10740,7 @@ class IntroSendSchema(BaseModel):
 async def connect_send_intro(data: IntroSendSchema, request: Request,
                              db: Session = Depends(get_db)):
     require_self(request, data.sender_email)   # messaging AS someone else
+    _refuse_if_restricted(db, data.sender_email)
     # data.target_email, not target_email: the local name is what we are
     # assigning here, so reading it as the argument is a use-before-assignment
     # that takes down every intro with an UnboundLocalError.
@@ -10720,6 +11103,8 @@ def connect_edit_message(match_id: int, message_id: int,
     """Change the words of a message you just sent."""
     require_self(request, data.email)
     _match_or_403(db, match_id, data.email)
+    # An edit says new words to the other person, so it is a send.
+    _refuse_if_restricted(db, data.email)
     msg = _own_recent_message(db, match_id, message_id, data.email)
     if msg.audio_url:
         raise HTTPException(status_code=400,
@@ -10955,6 +11340,7 @@ async def connect_chat_send(match_id: int, data: ChatSendSchema,
                             request: Request, db: Session = Depends(get_db)):
     require_self(request, data.sender_email)   # posting AS someone else
     match = _match_or_403(db, match_id, data.sender_email)
+    _refuse_if_restricted(db, data.sender_email)
     text = data.text.strip()
     audio_url = (data.audio_url or "").strip()
     # startswith alone is not enough: "/uploads/voice/../profile.jpg" passes it
@@ -11200,6 +11586,10 @@ def connect_report(data: ReportSchema, request: Request,
                          reported_email=reported_email,
                          reason=data.reason.strip()[:500], created_at=_now_str()))
     db.commit()
+    _feed_safety_queue_quietly(
+        db, source="connect", reporter=data.reporter_email.strip().lower(),
+        reason=data.reason, reported_email=reported_email,
+        note=sanitize_text(data.reason).strip()[:500])
     if _has_interacted(db, data.reporter_email, reported_email):
         _apply_trust_penalty(db, reported, TRUST_REPORT_PENALTY)
     # Deliberately opaque: moderation outcomes are never revealed.
@@ -11254,10 +11644,1748 @@ def create_mesh_report(data: MeshReportSchema, request: Request,
         status="Pending",
     ))
     db.commit()
+    _feed_safety_queue_quietly(
+        db, source="nearby_legacy",
+        reporter=data.reporter_email.strip().lower(), reason=data.reason,
+        reported_key=node_id, context=sanitize_text(data.context).strip()[:20],
+        quote=sanitize_text(data.message_text).strip()[:1000] or None,
+        quote_kind="legacy_text")
     _audit("system", "mesh_report", target=node_id,
            detail=f"{data.reason} (via {data.context})", severity="warning")
     # Deliberately opaque, like the Connect report: outcomes are never revealed.
     return {"status": "received"}
+
+# ── Secure Nearby & safety ───────────────────────────────────────────────────
+# The server's half of Offline Nearby (Bluetooth chat), and the moderation
+# system every report now feeds. Nearby itself runs phone to phone with no
+# server in the loop; what happens here is everything that needs one:
+#
+#   * device keys and their certificates (nearby_ca.py), which are how a
+#     phone shows peers it belongs to an account in good standing, without
+#     saying which account;
+#   * the keys of Connect matches, so two matched people recognise each
+#     other offline and their Bluetooth messages join the Connect thread;
+#   * blocks, mutes and "Add on Connect" consents made offline, synced late;
+#   * reports with signed evidence (safety_evidence.py), the admin queue that
+#     reviews them, moderation actions, and appeals.
+#
+# Three kinds of record, kept apart on purpose: a SafetyReport is an
+# allegation, a RiskSignal is something a rule noticed, a ModerationAction is
+# a decision a person made. Only the last restricts anyone.
+#
+# What cannot be promised, and is never claimed in copy: a restriction cannot
+# reach a phone that stays offline. It applies when that phone next connects,
+# and other phones stop trusting its certificate within CERT_DAYS.
+#
+# Every limit here is a database count, like DAILY_LIKE_LIMIT -- the in-memory
+# windows elsewhere in this file count per uvicorn worker.
+
+import nearby_ca  # noqa: E402
+import safety_evidence  # noqa: E402
+
+_ca = nearby_ca.load_ca()
+
+ACTION_KINDS = ("warning", "nearby_restricted", "connect_restricted",
+                "suspended")
+
+
+def _iso_now() -> str:
+    return datetime.now().isoformat()
+
+
+def _caller(request: Request) -> str:
+    """The account proven by the Bearer token, lower-cased, or 401.
+
+    These routes take the account from the token alone, never from a body or
+    path, so there is no field to forge. Same message as require_self.
+    """
+    email = (bearer_email(request) or "").strip().lower()
+    if not email:
+        _log_session_refusal(request)
+        raise HTTPException(status_code=401,
+                            detail="Please sign in again to continue")
+    return email
+
+
+def _live_action(db: Session, email: str, kind: str) -> Optional["ModerationAction"]:
+    """The action of `kind` in force on `email`, if any: unrevoked, unexpired."""
+    now = _iso_now()
+    return (db.query(ModerationAction)
+              .filter(func.lower(ModerationAction.subject_email)
+                      == (email or "").strip().lower(),
+                      ModerationAction.kind == kind,
+                      ModerationAction.revoked_at.is_(None),
+                      or_(ModerationAction.expires_at.is_(None),
+                          ModerationAction.expires_at > now))
+              .order_by(ModerationAction.id.desc())
+              .first())
+
+
+def _client_time(value: str) -> Optional[datetime]:
+    """A time a phone sent, as this server's naive local time, or None.
+
+    Phones send UTC (`toUtc().toIso8601String()`, with a Z, or without one
+    from an older build), and a stated offset is honoured. Every other time in
+    this schema is naive local, so comparing the raw string would be hours out
+    on any server whose clock is not set to UTC.
+    """
+    try:
+        dt = datetime.fromisoformat((value or "").strip().replace("Z", "+00:00"))
+    except ValueError:
+        return None
+    if dt.tzinfo is None:
+        dt = dt.replace(tzinfo=dt_timezone.utc)
+    return dt.astimezone().replace(tzinfo=None)
+
+
+def _blocked_emails_ci(db: Session, email: str) -> set:
+    """_blocked_emails, compared case-insensitively and returned lower-case.
+
+    Connect tables keep addresses as the client sent them, so an exact match
+    misses a block written in another case. The Nearby routes compare in
+    lower case throughout, and must not be dodged by a capital letter.
+    """
+    email = (email or "").strip().lower()
+    rows = (db.query(ConnectBlock)
+              .filter(or_(func.lower(ConnectBlock.blocker_email) == email,
+                          func.lower(ConnectBlock.blocked_email) == email))
+              .all())
+    return {((r.blocked_email if (r.blocker_email or "").lower() == email
+              else r.blocker_email) or "").lower() for r in rows}
+
+
+def _matched(db: Session, a: str, b: str) -> bool:
+    """Whether two accounts share a Connect match, in any letter case."""
+    a, b = sorted([(a or "").lower(), (b or "").lower()])
+    return db.query(ConnectMatch.id).filter(
+        func.lower(ConnectMatch.user_a) == a,
+        func.lower(ConnectMatch.user_b) == b).first() is not None
+
+
+def _nearby_eligible(db: Session, email: str) -> tuple[bool, str]:
+    """(True, "") when `email` may hold a Nearby certificate, else (False, why).
+
+    `why` is one of: ineligible (no Active account), needs_card (no Connect
+    profile -- Nearby lives inside Connect), restricted (a live
+    nearby_restricted or suspended action).
+    """
+    email = (email or "").strip().lower()
+    u = db.query(User).filter(func.lower(User.email) == email).first()
+    if u is None or u.status != "Active":
+        return False, "ineligible"
+    if not db.query(ConnectProfile.id).filter(
+            func.lower(ConnectProfile.user_email) == email).first():
+        return False, "needs_card"
+    if (_live_action(db, email, "nearby_restricted")
+            or _live_action(db, email, "suspended")):
+        return False, "restricted"
+    return True, ""
+
+
+_RESTRICTED_COPY = ("Your account can't do this right now. "
+                    "Open Account → Safety for details.")
+
+
+def _refuse_if_restricted(db: Session, email: str) -> None:
+    """403 when `email` may not send on Connect: a live connect_restricted or
+    suspended action. Reading is never refused -- a restriction stops someone
+    reaching others, it does not take their own conversations away."""
+    if (_live_action(db, email, "connect_restricted")
+            or _live_action(db, email, "suspended")):
+        raise HTTPException(status_code=403, detail=_RESTRICTED_COPY)
+
+
+def _restricted_subjects():
+    """SQL for every account a live Connect restriction keeps out of others'
+    decks, for use as `func.lower(col).notin_(_restricted_subjects())`.
+
+    NULLs are excluded explicitly: `x NOT IN (..., NULL)` is never true, so a
+    single action row without a subject would empty every deck in the app.
+    """
+    now = _iso_now()
+    return (select(func.lower(ModerationAction.subject_email))
+            .where(ModerationAction.subject_email.isnot(None),
+                   ModerationAction.kind.in_(("connect_restricted",
+                                              "suspended")),
+                   ModerationAction.revoked_at.is_(None),
+                   or_(ModerationAction.expires_at.is_(None),
+                       ModerationAction.expires_at > now))
+            .scalar_subquery())
+
+
+def _count_since(db: Session, owner_col, owner: str, time_col,
+                 since: datetime) -> int:
+    """Rows owned by `owner` with `time_col` after `since` -- a DB rate limit."""
+    return (db.query(func.count())
+              .filter(owner_col == owner, time_col > since.isoformat())
+              .scalar() or 0)
+
+
+_HEX_KEY = re.compile(r"^[0-9a-f]{64}$")
+
+
+def _key_hex(value: str) -> str:
+    """A key in its one canonical form -- 64 lowercase hex -- or 422.
+
+    One form only, because keys are compared as strings everywhere (uniqueness,
+    blocks, reports); accepting upper case too would let one key be two rows.
+    """
+    if not isinstance(value, str) or not _HEX_KEY.match(value):
+        raise HTTPException(status_code=422, detail="Malformed key")
+    return value
+
+
+def _unb64(value: str, max_bytes: int, exact: Optional[int] = None) -> bytes:
+    try:
+        raw = base64.b64decode(value or "", validate=True)
+    except (ValueError, TypeError):
+        raise HTTPException(status_code=422, detail="Malformed field")
+    if len(raw) > max_bytes or (exact is not None and len(raw) != exact):
+        raise HTTPException(status_code=422, detail="Malformed field")
+    return raw
+
+
+def _refusal(status: int, detail: str, reason: str) -> JSONResponse:
+    """A refusal the app can act on: `reason` is a fixed word it switches on."""
+    return JSONResponse(status_code=status,
+                        content={"detail": detail, "reason": reason})
+
+
+_ELIGIBILITY_COPY = {
+    "ineligible": "Nearby isn't available on this account.",
+    "needs_card": "Make your traveller card first -- Nearby is part of Connect.",
+    "restricted": ("Nearby is restricted on this account. "
+                   "Open Account → Safety for details."),
+}
+
+NEARBY_CHALLENGE_TTL = timedelta(minutes=10)
+NEARBY_CHALLENGES_PER_HOUR = 10
+NEARBY_MAX_ACTIVE_KEYS = 3
+NEARBY_NEW_KEYS_PER_WEEK = 3
+
+
+def _certificate_response(db: Session, key: "NearbyDeviceKey") -> dict:
+    now_s = int(time.time())
+    cert = _ca.issue(bytes.fromhex(key.ed_pub), bytes.fromhex(key.x_pub),
+                     now_s=now_s)
+    key.last_cert_at = _iso_now()
+    db.commit()
+    expires = datetime.fromtimestamp(now_s + nearby_ca.CERT_DAYS * 86400)
+    return {"key_id": key.id, "certificate": base64.b64encode(cert).decode(),
+            "expires_at": expires.isoformat()}
+
+
+@app.post("/api/nearby/device-keys/challenge")
+def nearby_key_challenge(request: Request, db: Session = Depends(get_db)):
+    """A single-use nonce for registering keys, and the key the MAC is under."""
+    email = _caller(request)
+    if _ca is None:
+        raise HTTPException(status_code=503,
+                            detail="Nearby verification isn't set up yet.")
+    if _count_since(db, NearbyKeyChallenge.user_email, email,
+                    NearbyKeyChallenge.created_at,
+                    datetime.now() - timedelta(hours=1)) \
+            >= NEARBY_CHALLENGES_PER_HOUR:
+        raise HTTPException(status_code=429,
+                            detail="Too many attempts. Try again in an hour.")
+    nonce = base64.b64encode(secrets.token_bytes(nearby_ca.NONCE_LEN)).decode()
+    db.add(NearbyKeyChallenge(user_email=email, nonce=nonce,
+                              created_at=_iso_now(), used=False))
+    db.commit()
+    return {"nonce": nonce,
+            "pop_pub": base64.b64encode(_ca.pop_pub).decode()}
+
+
+class DeviceKeySchema(BaseModel):
+    ed_pub: str
+    x_pub: str
+    platform: str = ""
+    nonce: str
+    ed_sig: str
+    x_mac: str
+
+
+@app.post("/api/nearby/device-keys")
+def nearby_register_key(data: DeviceKeySchema, request: Request,
+                        db: Session = Depends(get_db)):
+    """Register this phone's Nearby keys and get its first certificate.
+
+    The nonce is spent before anything is checked, so a failed attempt cannot
+    be retried with the same one. A key already held by another account is a
+    409: proof of possession means that can only be the same phone under a
+    different account, and the app answers it by making new keys -- one key,
+    one account, or a block on the key would land on the wrong person.
+    """
+    email = _caller(request)
+    if _ca is None:
+        raise HTTPException(status_code=503,
+                            detail="Nearby verification isn't set up yet.")
+    ed_hex, x_hex = _key_hex(data.ed_pub), _key_hex(data.x_pub)
+    nonce = _unb64(data.nonce, nearby_ca.NONCE_LEN, exact=nearby_ca.NONCE_LEN)
+    ed_sig = _unb64(data.ed_sig, 64)
+    x_mac = _unb64(data.x_mac, 32)
+
+    # Spent in one conditional UPDATE, so two requests racing with the same
+    # nonce cannot both see it unused: exactly one of them changes the row.
+    spent = (db.query(NearbyKeyChallenge)
+               .filter(NearbyKeyChallenge.nonce == data.nonce,
+                       NearbyKeyChallenge.user_email == email,
+                       NearbyKeyChallenge.used == False,  # noqa: E712
+                       NearbyKeyChallenge.created_at
+                       > (datetime.now() - NEARBY_CHALLENGE_TTL).isoformat())
+               .update({NearbyKeyChallenge.used: True},
+                       synchronize_session=False))
+    db.commit()
+    if spent != 1:
+        raise HTTPException(status_code=400,
+                            detail="That step expired. Please try again.")
+    if not _ca.verify_pop(bytes.fromhex(ed_hex), bytes.fromhex(x_hex), nonce,
+                          ed_sig, x_mac):
+        raise HTTPException(status_code=400,
+                            detail="These keys could not be verified.")
+
+    ok, why = _nearby_eligible(db, email)
+    if not ok:
+        return _refusal(403, _ELIGIBILITY_COPY[why], why)
+
+    def _existing_or_409():
+        found = (db.query(NearbyDeviceKey)
+                   .filter(or_(NearbyDeviceKey.ed_pub == ed_hex,
+                               NearbyDeviceKey.x_pub == x_hex))
+                   .first())
+        if found is not None and (
+                found.user_email != email or found.ed_pub != ed_hex
+                or found.x_pub != x_hex or found.revoked_at):
+            # Revoked keys stay revoked: re-registering one would quietly undo
+            # the retirement that a fourth phone, or the person, asked for.
+            raise HTTPException(status_code=409,
+                                detail="These keys can't be used. "
+                                       "Make new ones and try again.")
+        return found
+
+    existing = _existing_or_409()
+    if existing is not None:
+        return _certificate_response(db, existing)
+
+    # The account row is locked for the count-then-insert below, so ten
+    # registrations at once cannot all see "fewer than three" (Postgres; SQLite
+    # serialises writers anyway). Same idiom as the session refresh.
+    u = (db.query(User).filter(func.lower(User.email) == email)
+           .with_for_update().first())
+    week_ago = datetime.now() - timedelta(days=7)
+    recent = (db.query(NearbyDeviceKey)
+                .filter(NearbyDeviceKey.user_email == email,
+                        NearbyDeviceKey.created_at > week_ago.isoformat())
+                .order_by(NearbyDeviceKey.created_at).all())
+    if len(recent) >= NEARBY_NEW_KEYS_PER_WEEK:
+        # Bounds how fast a blocked person can come back as a "new" phone:
+        # every key is one more identity a blocker would have to block again.
+        when = datetime.fromisoformat(recent[0].created_at) + timedelta(days=7)
+        raise HTTPException(
+            status_code=429,
+            detail=f"You can add another phone on {when:%d %b %Y}.")
+
+    key = NearbyDeviceKey(
+        user_id=u.id if u else None, user_email=email, ed_pub=ed_hex,
+        x_pub=x_hex,
+        platform=data.platform if data.platform in ("android", "ios") else "",
+        created_at=_iso_now())
+    db.add(key)
+    try:
+        db.flush()
+    except IntegrityError:
+        # A double tap raced this one in: answer as the re-registration it is.
+        db.rollback()
+        existing = _existing_or_409()
+        if existing is None:
+            raise HTTPException(status_code=409, detail="Please try again.")
+        return _certificate_response(db, existing)
+    active = (db.query(NearbyDeviceKey)
+                .filter(NearbyDeviceKey.user_email == email,
+                        NearbyDeviceKey.revoked_at.is_(None))
+                .order_by(NearbyDeviceKey.created_at, NearbyDeviceKey.id).all())
+    for old in active[:max(0, len(active) - NEARBY_MAX_ACTIVE_KEYS)]:
+        old.revoked_at = _iso_now()
+    db.commit()
+    db.refresh(key)
+    _audit(email, "nearby_key_register", target=email, detail=ed_hex[:8])
+    return _certificate_response(db, key)
+
+
+@app.get("/api/nearby/certificate")
+def nearby_renew_certificate(key_id: int, request: Request,
+                             db: Session = Depends(get_db)):
+    """A fresh certificate for one of the caller's active keys.
+
+    The phone renews when fewer than 7 days remain. A restricted account is
+    refused here, and that refusal is the whole offline reach of a
+    restriction: the old certificate lapses on everyone's phone in days.
+    """
+    email = _caller(request)
+    if _ca is None:
+        raise HTTPException(status_code=503,
+                            detail="Nearby verification isn't set up yet.")
+    key = (db.query(NearbyDeviceKey)
+             .filter(NearbyDeviceKey.id == key_id,
+                     NearbyDeviceKey.user_email == email).first())
+    if key is None:
+        raise HTTPException(status_code=404, detail="Not found")
+    if key.revoked_at:
+        return _refusal(403, "This phone's Nearby keys were retired.",
+                        "revoked")
+    ok, why = _nearby_eligible(db, email)
+    if not ok:
+        return _refusal(403, _ELIGIBILITY_COPY[why], why)
+    return _certificate_response(db, key)
+
+
+@app.delete("/api/nearby/device-keys/{key_id}")
+def nearby_revoke_key(key_id: int, request: Request,
+                      db: Session = Depends(get_db)):
+    """Retire one of the caller's keys (sign-out, a lost phone). Idempotent."""
+    email = _caller(request)
+    key = (db.query(NearbyDeviceKey)
+             .filter(NearbyDeviceKey.id == key_id,
+                     NearbyDeviceKey.user_email == email).first())
+    if key is None:
+        raise HTTPException(status_code=404, detail="Not found")
+    if not key.revoked_at:
+        key.revoked_at = _iso_now()
+        db.commit()
+        _audit(email, "nearby_key_revoke", target=email,
+               detail=key.ed_pub[:8])
+    return {"status": "revoked"}
+
+
+def _excluded_ids(pref: Optional["NearbyPreference"]) -> set:
+    try:
+        return {int(i) for i in pyjson.loads(pref.excluded_match_ids or "[]")}
+    except (ValueError, TypeError, AttributeError):
+        return set()
+
+
+def _shares_with_matches(pref: Optional["NearbyPreference"]) -> bool:
+    # No row is the default, and the default is on.
+    return pref is None or pref.share_with_matches is not False
+
+
+def _match_ids_of(db: Session, email: str) -> dict:
+    """{match_id: the other person's email, lower-case} for every match of
+    `email`, whatever case the match row was written in."""
+    email = (email or "").lower()
+    rows = (db.query(ConnectMatch)
+              .filter(or_(func.lower(ConnectMatch.user_a) == email,
+                          func.lower(ConnectMatch.user_b) == email)).all())
+    return {m.id: ((m.user_b if (m.user_a or "").lower() == email
+                    else m.user_a) or "").lower() for m in rows}
+
+
+@app.get("/api/nearby/preferences")
+def nearby_get_preferences(request: Request, db: Session = Depends(get_db)):
+    email = _caller(request)
+    pref = (db.query(NearbyPreference)
+              .filter(NearbyPreference.user_email == email).first())
+    return {"share_with_matches": _shares_with_matches(pref),
+            "excluded_match_ids": sorted(_excluded_ids(pref))}
+
+
+class NearbyPreferenceSchema(BaseModel):
+    share_with_matches: bool = True
+    excluded_match_ids: List[int] = []
+
+
+@app.put("/api/nearby/preferences")
+def nearby_put_preferences(data: NearbyPreferenceSchema, request: Request,
+                           db: Session = Depends(get_db)):
+    """Whether matches may recognise you nearby: all of them, or all but some."""
+    email = _caller(request)
+    wanted = set(data.excluded_match_ids)
+    if len(wanted) > 500 or not wanted <= set(_match_ids_of(db, email)):
+        raise HTTPException(status_code=422,
+                            detail="Those aren't your conversations.")
+    pref = (db.query(NearbyPreference)
+              .filter(NearbyPreference.user_email == email).first())
+    if pref is None:
+        pref = NearbyPreference(user_email=email)
+        db.add(pref)
+    pref.share_with_matches = data.share_with_matches
+    pref.excluded_match_ids = pyjson.dumps(sorted(wanted))
+    pref.updated_at = _iso_now()
+    try:
+        db.commit()
+    except IntegrityError:
+        # Two saves raced to create the row; the later one wins, as a save does.
+        db.rollback()
+        pref = (db.query(NearbyPreference)
+                  .filter(NearbyPreference.user_email == email).first())
+        pref.share_with_matches = data.share_with_matches
+        pref.excluded_match_ids = pyjson.dumps(sorted(wanted))
+        pref.updated_at = _iso_now()
+        db.commit()
+    return {"share_with_matches": pref.share_with_matches,
+            "excluded_match_ids": sorted(wanted)}
+
+
+@app.get("/api/nearby/match-keys")
+def nearby_match_keys(request: Request, db: Session = Depends(get_db)):
+    """The Nearby keys of the caller's matches, so their phones recognise each
+    other offline and file Bluetooth messages under the right Connect thread.
+
+    This tells a match when you are near them, so it is as narrow as it can
+    be: no one blocked either way; no one who switched sharing off or excluded
+    this match; nobody at all for a caller who switched it off (recognition
+    needs both phones, so they could not use the list); nobody who could not
+    hold a certificate themselves (suspended, restricted, no card) and no
+    shadowbanned account; active keys only; public ids, never emails.
+    """
+    email = _caller(request)
+    mine = (db.query(NearbyPreference)
+              .filter(NearbyPreference.user_email == email).first())
+    if not _shares_with_matches(mine) or not _nearby_eligible(db, email)[0]:
+        return {"matches": []}
+    others = _match_ids_of(db, email)
+    my_excluded = _excluded_ids(mine)
+    blocked = _blocked_emails_ci(db, email)
+    candidates = {mid: o for mid, o in others.items()
+                  if o not in blocked and mid not in my_excluded}
+    if not candidates:
+        return {"matches": []}
+    emails = set(candidates.values())
+    prefs = {p.user_email: p for p in db.query(NearbyPreference)
+             .filter(NearbyPreference.user_email.in_(emails))}
+    profiles = {(p.user_email or "").lower(): p for p in db.query(ConnectProfile)
+                .filter(func.lower(ConnectProfile.user_email).in_(emails))}
+    keys_by: dict = {}
+    for k in (db.query(NearbyDeviceKey)
+                .filter(NearbyDeviceKey.user_email.in_(emails),
+                        NearbyDeviceKey.revoked_at.is_(None))
+                .order_by(NearbyDeviceKey.id)):
+        keys_by.setdefault(k.user_email, []).append(
+            {"ed_pub": k.ed_pub, "x_pub": k.x_pub})
+    # _nearby_eligible for the whole set at once: an Active account, a card
+    # (the profiles above) and no live nearby_restricted or suspended action.
+    active = {(e or "").lower() for (e,) in db.query(User.email).filter(
+        func.lower(User.email).in_(emails), User.status == "Active")}
+    now = _iso_now()
+    restricted = {(e or "").lower() for (e,) in db.query(
+        ModerationAction.subject_email).filter(
+            func.lower(ModerationAction.subject_email).in_(emails),
+            ModerationAction.kind.in_(("nearby_restricted", "suspended")),
+            ModerationAction.revoked_at.is_(None),
+            or_(ModerationAction.expires_at.is_(None),
+                ModerationAction.expires_at > now))}
+    out = []
+    for mid, other in sorted(candidates.items()):
+        prof, pref = profiles.get(other), prefs.get(other)
+        if (prof is None or prof.shadowbanned or not keys_by.get(other)
+                or not _shares_with_matches(pref)
+                or mid in _excluded_ids(pref)
+                or other not in active or other in restricted):
+            continue
+        out.append({"match_id": mid, "public_id": _public_id_for(db, prof),
+                    "keys": keys_by[other]})
+    return {"matches": out}
+
+
+# What a phone may say about someone it blocked, beyond the block itself:
+# counts of what its local safety rules saw, never the content.
+SIGNAL_KINDS = ("duplicate_messages", "rate_limited", "link_warning",
+                "money_request", "code_request", "malformed_packets")
+NEARBY_BLOCKS_PER_CALL = 50
+NEARBY_SIGNAL_COUNT_CAP = 1000
+
+
+class NearbyBlockItem(BaseModel):
+    key: str
+    created_at: str = ""
+
+
+class NearbySignalItem(BaseModel):
+    key: str
+    kind: str
+    count: int = 1
+
+
+class NearbyBlocksSchema(BaseModel):
+    blocks: List[NearbyBlockItem] = []
+    signals: List[NearbySignalItem] = []
+
+
+def _key_owner(db: Session, key_hex: str) -> Optional[str]:
+    """The account a key was registered to, revoked or not."""
+    row = (db.query(NearbyDeviceKey.user_email)
+             .filter(NearbyDeviceKey.ed_pub == key_hex).first())
+    return row[0] if row else None
+
+
+def _store_signals(db: Session, signals, allowed_keys: set, source: str,
+                   report_id: Optional[int] = None) -> None:
+    for s in signals[:NEARBY_BLOCKS_PER_CALL]:
+        if (s.kind not in SIGNAL_KINDS or not _HEX_KEY.match(s.key or "")
+                or s.key not in allowed_keys):
+            continue
+        db.add(RiskSignal(subject_key=s.key,
+                          subject_email=_key_owner(db, s.key),
+                          kind=s.kind,
+                          count=max(1, min(int(s.count),
+                                           NEARBY_SIGNAL_COUNT_CAP)),
+                          source=source, report_id=report_id,
+                          created_at=_iso_now()))
+
+
+@app.post("/api/nearby/blocks")
+def nearby_sync_blocks(data: NearbyBlocksSchema, request: Request,
+                       db: Session = Depends(get_db)):
+    """Store blocks made offline. Idempotent: the phone resends until it hears
+    back, so a replay must change nothing -- signals included, which are
+    accepted only for a block this call actually stored.
+
+    The block reaches Connect only when the two already share a match. For a
+    stranger it must NOT: a Connect block shows up in the blocker's Connect
+    block list (name, photo, handle), and even a silent one makes the person
+    vanish from the blocker's search -- either way, blocking a key heard over
+    Bluetooth would answer "whose key is this?", which is exactly what the
+    certificate is built never to say. A matched pair already know each
+    other's accounts, so for them it reveals nothing. A malformed key is
+    skipped rather than failing the batch: the phone resends until it gets an
+    answer, and one bad entry must not wedge every block behind it.
+    """
+    email = _caller(request)
+    if len(data.blocks) > NEARBY_BLOCKS_PER_CALL:
+        raise HTTPException(status_code=422, detail="Too many at once")
+    own = {k for (k,) in db.query(NearbyDeviceKey.ed_pub)
+           .filter(NearbyDeviceKey.user_email == email)}
+    new_keys: set = set()
+    for item in data.blocks:
+        key = (item.key or "").strip()
+        if not _HEX_KEY.match(key) or key in own:
+            continue
+        owner = _key_owner(db, key)
+        row = (db.query(NearbyBlock)
+                 .filter(NearbyBlock.blocker_email == email,
+                         NearbyBlock.blocked_key == key).first())
+        if row is None:
+            db.add(NearbyBlock(blocker_email=email, blocked_key=key,
+                               blocked_email=owner, created_at=_iso_now()))
+            new_keys.add(key)
+        elif row.blocked_email is None and owner:
+            # The key was registered after it was first blocked.
+            row.blocked_email = owner
+        if (owner and owner != email and _matched(db, email, owner)
+                # The caller's own block, not "blocked either way": if only
+                # the other side had blocked, skipping this would lose the
+                # caller's block the moment they unblocked.
+                and not db.query(ConnectBlock.id).filter(
+                    func.lower(ConnectBlock.blocker_email) == email,
+                    func.lower(ConnectBlock.blocked_email) == owner).first()):
+            db.add(ConnectBlock(blocker_email=email, blocked_email=owner,
+                                created_at=_now_str()))
+        try:
+            # Per item, so a race on one cannot roll back the others.
+            db.commit()
+        except IntegrityError:
+            # The phone's own resend raced this call; that block is stored.
+            db.rollback()
+            new_keys.discard(key)
+    _store_signals(db, data.signals, new_keys, "block")
+    db.commit()
+    if new_keys:
+        _audit(email, "nearby_block_sync", target=email,
+               detail=f"{len(new_keys)} new")
+    return {"status": "ok", "stored": len(new_keys)}
+
+
+@app.delete("/api/nearby/blocks/{key}")
+def nearby_unblock(key: str, request: Request, db: Session = Depends(get_db)):
+    """Lift a Nearby block. A Connect block it made stays until it is lifted in
+    Connect (Account settings): undoing one should not silently undo both."""
+    email = _caller(request)
+    key = _key_hex(key)
+    (db.query(NearbyBlock)
+       .filter(NearbyBlock.blocker_email == email,
+               NearbyBlock.blocked_key == key)
+       .delete(synchronize_session=False))
+    db.commit()
+    return {"status": "ok"}
+
+
+BLOCK_HASH_DOMAIN = b"GoYoBlockHash/2"
+NEARBY_BLOCK_LIST_CAP = 2000
+
+
+def block_hash(ed_hex: str) -> str:
+    """SHA-256(GoYoBlockHash/2 ‖ ed_pub), hex: how a blocker's phone knows a
+    blocked person's OTHER phones.
+
+    A hash and not the key, on purpose: with the key a phone can run trust
+    probes. But the domain is public, so anyone holding a key can test it
+    against a list of hashes -- a hash is a recognition list, never a secret.
+    That is why the route below hands out hashes only for people the caller
+    already knows: an account they met through one of its keys (so they learn
+    only that its phones are one person's), or a Connect match. Hashing the
+    keys of anyone blocked from a Discover card would let block/fetch/unblock
+    answer "is this the account behind the key I heard over Bluetooth?".
+    """
+    return hashlib.sha256(BLOCK_HASH_DOMAIN + bytes.fromhex(ed_hex)).hexdigest()
+
+
+@app.get("/api/nearby/blocks")
+def nearby_blocked_keys(request: Request, db: Session = Depends(get_db)):
+    """What this phone should refuse, as two lists.
+
+    `keys`: the keys the caller blocked themselves -- they already hold them.
+    `key_hashes`: block_hash() of every OTHER active key of an account the
+    caller blocked on Nearby, or blocked on Connect while they were matched,
+    so that person's new phone is still refused. A Connect block of anyone
+    else adds nothing here (see block_hash: it would be an account oracle);
+    that person's phone is refused once it contacts them and is blocked.
+    Only the caller's own blocks: being blocked never hands you anything.
+    """
+    email = _caller(request)
+    keys = {k for (k,) in db.query(NearbyBlock.blocked_key)
+            .filter(NearbyBlock.blocker_email == email)}
+    accounts = {(e or "").lower() for (e,) in db.query(NearbyBlock.blocked_email)
+                .filter(NearbyBlock.blocker_email == email,
+                        NearbyBlock.blocked_email.isnot(None))}
+    accounts |= {other for other in (
+                     (e or "").lower() for (e,) in db.query(ConnectBlock.blocked_email)
+                     .filter(func.lower(ConnectBlock.blocker_email) == email))
+                 if _matched(db, email, other)}
+    hashes = set()
+    if accounts:
+        hashes = {block_hash(k) for (k,) in db.query(NearbyDeviceKey.ed_pub)
+                  .filter(NearbyDeviceKey.user_email.in_(accounts),
+                          NearbyDeviceKey.revoked_at.is_(None))
+                  if k not in keys}
+    return {"keys": sorted(keys)[:NEARBY_BLOCK_LIST_CAP],
+            "key_hashes": sorted(hashes)[:NEARBY_BLOCK_LIST_CAP],
+            "truncated": (len(keys) > NEARBY_BLOCK_LIST_CAP
+                          or len(hashes) > NEARBY_BLOCK_LIST_CAP)}
+
+
+class ConnectMuteSchema(BaseModel):
+    until: Optional[str] = None
+
+
+@app.put("/api/connect/mutes/{match_id}")
+def connect_mute(match_id: int, data: ConnectMuteSchema, request: Request,
+                 db: Session = Depends(get_db)):
+    """Silence this conversation's phone notifications. Nothing else changes:
+    no block, the bell and the live socket still carry it. `until` is UTC (a
+    time with no offset is read as UTC), stored as this server's local time
+    like every other time it compares."""
+    email = _caller(request)
+    _match_or_403(db, match_id, email)
+    until = None
+    if data.until:
+        parsed = _client_time(data.until)
+        if parsed is None:
+            raise HTTPException(status_code=422, detail="Malformed time")
+        until = parsed.isoformat()
+
+    def _upsert():
+        row = (db.query(ConnectMute)
+                 .filter(ConnectMute.user_email == email,
+                         ConnectMute.match_id == match_id).first())
+        if row is None:
+            row = ConnectMute(user_email=email, match_id=match_id,
+                              created_at=_iso_now())
+            db.add(row)
+        row.until = until
+        db.commit()
+
+    try:
+        _upsert()
+    except IntegrityError:
+        db.rollback()      # a double tap made the row first; set it again
+        _upsert()
+    return {"match_id": match_id, "until": until}
+
+
+@app.delete("/api/connect/mutes/{match_id}")
+def connect_unmute(match_id: int, request: Request,
+                   db: Session = Depends(get_db)):
+    email = _caller(request)
+    (db.query(ConnectMute)
+       .filter(ConnectMute.user_email == email,
+               ConnectMute.match_id == match_id)
+       .delete(synchronize_session=False))
+    db.commit()
+    return {"match_id": match_id, "until": None}
+
+
+# ── Safety reports ──────────────────────────────────────────────────────────
+REPORT_REASONS = ("harassment", "spam", "impersonation", "suspicious",
+                  "threats", "other")
+REPORT_CONTEXTS = ("request", "chat", "profile")
+REPORT_STATUSES = ("Open", "Under review", "Actioned", "Dismissed")
+_OPEN_STATUSES = ("Open", "Under review")
+NEARBY_REPORTS_PER_DAY = 10
+NEARBY_OPEN_REPORTS_PER_SUBJECT = 3
+REPORT_EVIDENCE_MAX = 10
+EVIDENCE_PER_REPORT_CAP = 30
+_CLIENT_ID = re.compile(r"^[A-Za-z0-9_-]{1,64}$")
+
+# What the reporter sees. Deliberately coarse: the outcome is theirs to know
+# happened, but what was done to someone else is not.
+_REPORTER_STATUS = {"Open": "Received", "Under review": "Under review",
+                    "Actioned": "Reviewed — action taken",
+                    "Dismissed": "Reviewed — no action"}
+
+_EVIDENCE_KIND = {safety_evidence.KIND_MESSAGE: "message",
+                  safety_evidence.KIND_REQUEST: "request",
+                  safety_evidence.KIND_ACCEPT: "accept"}
+
+
+def _reason_word(text: str) -> str:
+    """The queue's vocabulary for a free-text reason from an older client."""
+    t = (text or "").lower()
+    for needle, word in (("harass", "harassment"), ("abuse", "harassment"),
+                         ("spam", "spam"), ("scam", "spam"),
+                         ("impersonat", "impersonation"), ("fake", "impersonation"),
+                         ("threat", "threats"), ("violen", "threats"),
+                         ("suspicious", "suspicious")):
+        if needle in t:
+            return word
+    return "other"
+
+
+def _clamped_capture(value: str) -> str:
+    """The client's 'when I saw it', held to the last 30 days and now.
+
+    Reports filed offline arrive late, so the client's time is the right
+    one -- but only within reason, as offline visit claims are. It arrives in
+    UTC and is stored as local time, like every other time here.
+    """
+    now = datetime.now()
+    seen = _client_time(value)
+    if seen is None:
+        return now.isoformat()
+    return max(now - timedelta(days=30),
+               min(seen, now + timedelta(minutes=5))).isoformat()
+
+
+def _add_evidence(db: Session, report: "SafetyReport", raw: bytes, kind: str,
+                  sig_valid: bool = False, recipient_bound: bool = False,
+                  sent_at: Optional[str] = None) -> None:
+    db.add(SafetyEvidence(report_id=report.id, kind=kind,
+                          wrapped=key_service.wrap_evidence(report.id, raw),
+                          sig_valid=sig_valid, recipient_bound=recipient_bound,
+                          sha256=hashlib.sha256(raw).hexdigest(),
+                          sent_at=sent_at, created_at=_iso_now()))
+    report.evidence_count = (report.evidence_count or 0) + 1
+    if sig_valid and recipient_bound:
+        report.evidence_verified = True
+
+
+def _feed_safety_queue(db: Session, *, source: str, reporter: str,
+                       reason: str, reported_email: Optional[str] = None,
+                       reported_key: Optional[str] = None,
+                       note: Optional[str] = None,
+                       context: Optional[str] = None,
+                       quote: Optional[str] = None,
+                       quote_kind: str = "quote") -> None:
+    """Put a report from one of the older routes into the review queue.
+
+    Those routes keep their own tables and answers (older builds depend on
+    both); this adds the queue row moderators work from. A second report on
+    the same person while the first is still open adds its quote to it
+    rather than a new case, the same rule those routes follow.
+    """
+    # Lower-case like every other Nearby/safety row: the Connect routes pass
+    # addresses as the match or profile row spells them.
+    reported_email = (reported_email or "").lower() or None
+    q = db.query(SafetyReport).filter(SafetyReport.source == source,
+                                      SafetyReport.reporter_email == reporter,
+                                      SafetyReport.status.in_(_OPEN_STATUSES))
+    q = (q.filter(SafetyReport.reported_email == reported_email)
+         if reported_email else
+         q.filter(SafetyReport.reported_key == reported_key))
+    report = q.first()
+    if report is None:
+        report = SafetyReport(
+            client_report_id=f"{source}-{uuid.uuid4().hex}", source=source,
+            reporter_email=reporter, reported_email=reported_email,
+            reported_key=reported_key, reason=_reason_word(reason),
+            note=(note or None), context=context, captured_at=_iso_now(),
+            created_at=_iso_now(), status="Open", evidence_count=0,
+            evidence_verified=False)
+        db.add(report)
+        db.flush()
+    if quote and (report.evidence_count or 0) < EVIDENCE_PER_REPORT_CAP:
+        _add_evidence(db, report, quote.encode("utf-8"), quote_kind)
+    db.commit()
+
+
+def _feed_safety_queue_quietly(db: Session, **kw) -> None:
+    """_feed_safety_queue for routes whose answer must not change: a queue
+    problem costs the queue row, never the report the older route stored."""
+    try:
+        _feed_safety_queue(db, **kw)
+    except Exception as exc:  # noqa: BLE001 -- the report itself is saved
+        db.rollback()
+        log.error("[safety] queue row not written: %s", type(exc).__name__)
+
+
+class NearbyReportSchema(BaseModel):
+    client_report_id: str
+    reason: str
+    note: str = ""
+    context: str = "chat"
+    reported_key: str
+    captured_at: str = ""
+    evidence: List[str] = []
+    signals: List[NearbySignalItem] = []
+
+
+@app.post("/api/nearby/reports")
+def nearby_report(data: NearbyReportSchema, request: Request,
+                  db: Session = Depends(get_db)):
+    """A report filed offline, with the reported messages as evidence.
+
+    Each piece of evidence is the sender's signed envelope as it arrived. It
+    is checked twice: `sig_valid`, the reported key signed it; and
+    `recipient_bound`, it was addressed to one of the reporter's own keys. A
+    report whose evidence fails either check is still stored -- it is still
+    an allegation -- but is never shown to a moderator as verified.
+
+    No automatic penalty follows. A report is a claim; only a moderator's
+    action restricts anyone (the Connect routes' trust score is unchanged).
+    """
+    email = _caller(request)
+    if not _CLIENT_ID.match(data.client_report_id or ""):
+        raise HTTPException(status_code=422, detail="Malformed report id")
+    if data.reason not in REPORT_REASONS or data.context not in REPORT_CONTEXTS:
+        raise HTTPException(status_code=422, detail="Unknown reason")
+    key = _key_hex(data.reported_key)
+
+    existing = (db.query(SafetyReport)
+                  .filter(SafetyReport.reporter_email == email,
+                          SafetyReport.client_report_id == data.client_report_id)
+                  .first())
+    if existing is not None:
+        return {"report_id": existing.id, "status": "received",
+                "evidence_verified": bool(existing.evidence_verified)}
+
+    if len(data.evidence) > REPORT_EVIDENCE_MAX:
+        raise HTTPException(status_code=422, detail="Too many messages")
+    envelopes = []
+    for item in data.evidence:
+        raw = _unb64(item, nearby_ca.MAX_TLV)
+        try:
+            env = safety_evidence.parse_envelope(raw)
+        except safety_evidence.EvidenceError:
+            raise HTTPException(status_code=422, detail="Malformed message")
+        if env.kind not in _EVIDENCE_KIND:
+            raise HTTPException(status_code=422, detail="Malformed message")
+        envelopes.append((raw, env))
+
+    own = {k for (k,) in db.query(NearbyDeviceKey.ed_pub)
+           .filter(NearbyDeviceKey.user_email == email)}
+    if key in own:
+        raise HTTPException(status_code=422, detail="Cannot report yourself")
+    # Nearby reports only: rows the Connect and legacy routes feed into the
+    # queue have their own limits and must not use up this one.
+    if (db.query(func.count(SafetyReport.id))
+          .filter(SafetyReport.reporter_email == email,
+                  SafetyReport.source == "nearby",
+                  SafetyReport.created_at
+                  > (datetime.now() - timedelta(days=1)).isoformat())
+          .scalar() or 0) >= NEARBY_REPORTS_PER_DAY:
+        raise HTTPException(status_code=429,
+                            detail="You've sent a lot of reports today. "
+                                   "This one will go tomorrow.")
+    open_on_subject = (db.query(func.count(SafetyReport.id))
+                         .filter(SafetyReport.reporter_email == email,
+                                 SafetyReport.reported_key == key,
+                                 SafetyReport.status.in_(_OPEN_STATUSES))
+                         .scalar() or 0)
+    if open_on_subject >= NEARBY_OPEN_REPORTS_PER_SUBJECT:
+        # 409, which the app treats as delivered: the earlier reports are
+        # still open, and a fourth adds nothing a moderator does not have.
+        raise HTTPException(status_code=409,
+                            detail="You've already reported this person.")
+
+    report = SafetyReport(
+        client_report_id=data.client_report_id, source="nearby",
+        reporter_email=email, reported_email=_key_owner(db, key),
+        reported_key=key, reason=data.reason,
+        note=sanitize_text(data.note).strip()[:500] or None,
+        context=data.context, captured_at=_clamped_capture(data.captured_at),
+        created_at=_iso_now(), status="Open", evidence_count=0,
+        evidence_verified=False)
+    db.add(report)
+    try:
+        db.flush()
+    except IntegrityError:
+        # The same client id raced in on another request; answer as a replay.
+        db.rollback()
+        existing = (db.query(SafetyReport)
+                      .filter(SafetyReport.reporter_email == email,
+                              SafetyReport.client_report_id
+                              == data.client_report_id).first())
+        return {"report_id": existing.id, "status": "received",
+                "evidence_verified": bool(existing.evidence_verified)}
+    own_bytes = {bytes.fromhex(k) for k in own}
+    for raw, env in envelopes:
+        signed = (safety_evidence.verify_envelope(env)
+                  and env.sender_pub.hex() == key)
+        bound = signed and env.recipient_pub in own_bytes
+        _add_evidence(db, report, raw, _EVIDENCE_KIND[env.kind],
+                      sig_valid=signed, recipient_bound=bound,
+                      sent_at=datetime.fromtimestamp(
+                          min(env.sent_at_ms, 32503680000000) / 1000)
+                      .isoformat())
+    _store_signals(db, data.signals, {key}, "report", report_id=report.id)
+    db.commit()
+    _audit(email, "nearby_report", target=f"report:{report.id}",
+           detail=data.reason, severity="warning")
+    return {"report_id": report.id, "status": "received",
+            "evidence_verified": bool(report.evidence_verified)}
+
+
+@app.get("/api/nearby/reports/mine")
+def nearby_my_reports(request: Request, db: Session = Depends(get_db)):
+    """The caller's own reports and where each stands -- nothing more.
+
+    Never who it was about, never what was done: the reporter learns that a
+    moderator looked and whether action followed, which is theirs to know.
+    """
+    email = _caller(request)
+    rows = (db.query(SafetyReport)
+              .filter(SafetyReport.reporter_email == email)
+              .order_by(SafetyReport.id.desc()).limit(100).all())
+    return {"reports": [{"report_id": r.id,
+                         "client_report_id": r.client_report_id,
+                         "source": r.source, "created_at": r.created_at,
+                         "status": _REPORTER_STATUS.get(r.status, "Received")}
+                        for r in rows]}
+
+
+# ── "Add on Connect" ────────────────────────────────────────────────────────
+LINK_CONSENT_MAX_S = 72 * 3600
+
+
+class LinkConsentSchema(BaseModel):
+    statement: str
+    sig_lo: str
+    sig_hi: str
+
+
+def _link_answer(db: Session, row: "NearbyLinkConsent", email: str) -> dict:
+    if row.status != "linked" or row.match_id is None:
+        return {"status": row.status}
+    m = db.query(ConnectMatch).get(row.match_id)
+    if m is None:
+        # The match is gone (unmatched, or an account was deleted); a resend
+        # of the old consent must not bring it back or fail.
+        return {"status": "not_linked"}
+    other = (m.user_b if (m.user_a or "").lower() == email else m.user_a) or ""
+    prof = (db.query(ConnectProfile)
+              .filter(func.lower(ConnectProfile.user_email)
+                      == other.lower()).first())
+    if prof is None:
+        return {"status": "not_linked"}
+    return {"status": "linked", "match_id": m.id,
+            "public_id": _public_id_for(db, prof)}
+
+
+def _active_key_owner(db: Session, key_hex: str) -> Optional[str]:
+    """The account holding a key that is still in use -- never a retired one.
+
+    A consent links two people now, so a key retired after a lost or stolen
+    phone must not still speak for its owner: whoever holds that phone could
+    otherwise link the owner to a stranger and learn their handle.
+    """
+    row = (db.query(NearbyDeviceKey.user_email)
+             .filter(NearbyDeviceKey.ed_pub == key_hex,
+                     NearbyDeviceKey.revoked_at.is_(None)).first())
+    return row[0].lower() if row else None
+
+
+@app.post("/api/nearby/link-consents")
+async def nearby_link_consent(data: LinkConsentSchema, request: Request,
+                              db: Session = Depends(get_db)):
+    """Turn an "Add on Connect" both people signed offline into a match.
+
+    Either phone may upload it; the uploader must be one of the two signers,
+    through a key they still hold. Accounts are never revealed over Bluetooth,
+    so this is the first moment either side's account is involved -- and what
+    the answer reveals is only the other person's public id.
+
+    `not_linked` is the one answer for a block either way, a restriction or a
+    shadowban, so it tells nobody which. `pending` means it may still work:
+    the other phone has not registered its keys yet, or someone has no
+    traveller card. The phone resends a pending consent until it expires.
+    """
+    email = _caller(request)
+    statement = _unb64(data.statement, 1024)
+    sig_lo = _unb64(data.sig_lo, 64, exact=64)
+    sig_hi = _unb64(data.sig_hi, 64, exact=64)
+    try:
+        lc = safety_evidence.parse_link_consent(statement)
+    except safety_evidence.EvidenceError:
+        raise HTTPException(status_code=422, detail="Malformed consent")
+    if not safety_evidence.verify_link_consent(lc, sig_lo, sig_hi):
+        raise HTTPException(status_code=422,
+                            detail="Both of you need to agree to this.")
+    now_s = int(time.time())
+    # Bounded on both sides: a consent "made" in the future would otherwise
+    # stay usable for as long as its maker chose.
+    if (lc.expires_at < now_s
+            or lc.expires_at - lc.created_at > LINK_CONSENT_MAX_S
+            or lc.created_at > now_s + 300
+            or lc.expires_at > now_s + LINK_CONSENT_MAX_S + 300):
+        raise HTTPException(status_code=400,
+                            detail="This request expired. Ask again nearby.")
+
+    lo_hex, hi_hex = lc.key_lo.hex(), lc.key_hi.hex()
+    mine = {k for (k,) in db.query(NearbyDeviceKey.ed_pub)
+            .filter(NearbyDeviceKey.user_email == email,
+                    NearbyDeviceKey.revoked_at.is_(None),
+                    NearbyDeviceKey.ed_pub.in_([lo_hex, hi_hex]))}
+    if not mine:
+        raise HTTPException(status_code=403,
+                            detail="Only the two people who agreed can do this.")
+
+    cid = lc.consent_id.hex()
+    row = (db.query(NearbyLinkConsent)
+             .filter(NearbyLinkConsent.consent_id == cid).first())
+    stmt_b64 = base64.b64encode(statement).decode()
+    if row is not None and row.statement != stmt_b64:
+        raise HTTPException(status_code=409, detail="Conflicting request")
+    if row is not None and row.status != "pending":
+        return _link_answer(db, row, email)
+    if row is None:
+        row = NearbyLinkConsent(
+            consent_id=cid, key_lo=lo_hex, key_hi=hi_hex, statement=stmt_b64,
+            sig_lo=base64.b64encode(sig_lo).decode(),
+            sig_hi=base64.b64encode(sig_hi).decode(), uploaded_by=email,
+            status="pending",
+            expires_at=datetime.fromtimestamp(lc.expires_at).isoformat(),
+            created_at=_iso_now())
+        db.add(row)
+        try:
+            db.flush()
+        except IntegrityError:
+            # The other phone uploaded the same consent at the same moment.
+            db.rollback()
+            row = (db.query(NearbyLinkConsent)
+                     .filter(NearbyLinkConsent.consent_id == cid).first())
+            if row is None or row.statement != stmt_b64:
+                raise HTTPException(status_code=409,
+                                    detail="Conflicting request")
+            if row.status != "pending":
+                return _link_answer(db, row, email)
+
+    owner_lo = _active_key_owner(db, lo_hex)
+    owner_hi = _active_key_owner(db, hi_hex)
+    if owner_lo is None or owner_hi is None:
+        db.commit()
+        return {"status": "pending"}
+    other = owner_hi if owner_lo == email else owner_lo
+    prof_me = (db.query(ConnectProfile)
+                 .filter(func.lower(ConnectProfile.user_email) == email).first())
+    prof_other = (db.query(ConnectProfile)
+                    .filter(func.lower(ConnectProfile.user_email)
+                            == other).first())
+
+    def _unusable(who):
+        # Eligible, or only missing a traveller card (that is "pending"):
+        # a deleted, suspended or restricted account is never linked.
+        ok, why = _nearby_eligible(db, who)
+        return not ok and why != "needs_card"
+
+    refused = (owner_lo == owner_hi
+               or _unusable(email) or _unusable(other)
+               or other in _blocked_emails_ci(db, email)
+               # A Nearby block either way counts too: the uploader signed
+               # this, so it tells them nothing they do not already know.
+               or db.query(NearbyBlock.id).filter(or_(
+                   (NearbyBlock.blocker_email == email)
+                   & (NearbyBlock.blocked_email == other),
+                   (NearbyBlock.blocker_email == other)
+                   & (NearbyBlock.blocked_email == email))).first() is not None
+               or any(_live_action(db, who, kind)
+                      for who in (email, other)
+                      for kind in ("nearby_restricted", "connect_restricted",
+                                   "suspended"))
+               or (prof_me is not None and prof_me.shadowbanned)
+               or (prof_other is not None and prof_other.shadowbanned))
+    if refused:
+        row.status = "not_linked"
+        db.commit()
+        return {"status": "not_linked"}
+    if prof_me is None or prof_other is None:
+        db.commit()
+        return {"status": "pending", "detail": "Needs a traveller card"}
+
+    match = await _create_match(db, email, prof_me, other, prof_other)
+    row.status, row.match_id = "linked", match.id
+    db.commit()
+    _audit(email, "nearby_link", target=f"match:{match.id}")
+    return _link_answer(db, row, email)
+
+
+# ── Restrictions and appeals, as the person sees them ───────────────────────
+APPEAL_MAX_CHARS = 1000
+
+
+def _live_actions_of(db: Session, email: str) -> list:
+    now = _iso_now()
+    return (db.query(ModerationAction)
+              .filter(func.lower(ModerationAction.subject_email) == email,
+                      ModerationAction.revoked_at.is_(None),
+                      or_(ModerationAction.expires_at.is_(None),
+                          ModerationAction.expires_at > now))
+              .order_by(ModerationAction.id).all())
+
+
+@app.get("/api/moderation/restrictions")
+def my_restrictions(request: Request, db: Session = Depends(get_db)):
+    """The caller's actions in force, in the words written for them.
+
+    `internal_note` never leaves the admin side. A suspended account cannot
+    sign in to read this; their way to appeal is support.
+    """
+    email = _caller(request)
+    actions = _live_actions_of(db, email)
+    appeals = {a.action_id: a for a in db.query(ModerationAppeal).filter(
+        ModerationAppeal.action_id.in_([x.id for x in actions] or [0]))}
+    out = []
+    for a in actions:
+        ap = appeals.get(a.id)
+        out.append({
+            "action_id": a.id, "kind": a.kind, "category": a.category,
+            "reason": a.reason, "created_at": a.created_at,
+            "expires_at": a.expires_at,
+            "appeal": ({"status": ap.status, "created_at": ap.created_at,
+                        "decided_at": ap.decided_at,
+                        "decision_note": ap.decision_note} if ap else None)})
+    return {"restrictions": out}
+
+
+class AppealSchema(BaseModel):
+    action_id: int
+    text: str
+
+
+@app.post("/api/moderation/appeals")
+def file_appeal(data: AppealSchema, request: Request,
+                db: Session = Depends(get_db)):
+    """Appeal one action, once, while it is in force. A decision is final --
+    the table's unique action_id is what makes it so."""
+    email = _caller(request)
+    text = sanitize_text(data.text or "").strip()
+    if not text or len(text) > APPEAL_MAX_CHARS:
+        raise HTTPException(status_code=422,
+                            detail=f"Write up to {APPEAL_MAX_CHARS} characters.")
+    action = next((a for a in _live_actions_of(db, email)
+                   if a.id == data.action_id), None)
+    if action is None:
+        raise HTTPException(status_code=404, detail="Not found")
+    if db.query(ModerationAppeal.id).filter(
+            ModerationAppeal.action_id == action.id).first():
+        raise HTTPException(status_code=409,
+                            detail="You've already appealed this.")
+    db.add(ModerationAppeal(action_id=action.id, user_email=email, text=text,
+                            status="Open", created_at=_iso_now()))
+    try:
+        db.commit()
+    except IntegrityError:
+        db.rollback()
+        raise HTTPException(status_code=409,
+                            detail="You've already appealed this.")
+    _audit(email, "moderation_appeal_filed", target=f"action:{action.id}")
+    return {"status": "Open"}
+
+
+# ── Admin: the safety queue ─────────────────────────────────────────────────
+# Behind AccessGuardMiddleware (/api/admin*), so every caller is an Active
+# Admin. Every write is audited with the admin's own address; so is every
+# evidence view, which is the only route that turns evidence back into words.
+
+APPEAL_WINDOW = timedelta(days=30)
+EVIDENCE_KEEP_CLOSED = timedelta(days=90)
+EVIDENCE_KEEP_MAX = timedelta(days=365)
+
+
+def _mask_email(email: Optional[str]) -> str:
+    """'a***@domain' -- enough to tell reporters apart, not to name them."""
+    if not email or "@" not in email:
+        return email or ""
+    local, domain = email.split("@", 1)
+    return f"{local[:1]}***@{domain}"
+
+
+def _report_item(r: "SafetyReport") -> dict:
+    return {"id": r.id, "created_at": r.created_at, "source": r.source,
+            "reason": r.reason, "context": r.context, "status": r.status,
+            "assigned_to": r.assigned_to,
+            "reporter": _mask_email(r.reporter_email),
+            "reported_email": r.reported_email,
+            "reported_key": r.reported_key,
+            "evidence_count": r.evidence_count or 0,
+            "evidence_verified": bool(r.evidence_verified)}
+
+
+def _action_item(a: "ModerationAction") -> dict:
+    return {"id": a.id, "subject_email": a.subject_email, "kind": a.kind,
+            "category": a.category, "reason": a.reason,
+            "internal_note": a.internal_note,
+            "report_ids": pyjson.loads(a.report_ids or "[]"),
+            "actor": a.actor, "created_at": a.created_at,
+            "expires_at": a.expires_at, "revoked_at": a.revoked_at,
+            "revoked_by": a.revoked_by, "revoke_reason": a.revoke_reason,
+            "live": a.revoked_at is None and (a.expires_at is None
+                                              or a.expires_at > _iso_now())}
+
+
+def _subject_filter(db: Session, report: "SafetyReport"):
+    """Reports about the same person: their account, or any key they hold."""
+    keys = set()
+    if report.reported_email:
+        keys = {k for (k,) in db.query(NearbyDeviceKey.ed_pub).filter(
+            NearbyDeviceKey.user_email == report.reported_email)}
+    if report.reported_key:
+        keys.add(report.reported_key)
+    conds = []
+    if report.reported_email:
+        conds.append(SafetyReport.reported_email == report.reported_email)
+    if keys:
+        conds.append(SafetyReport.reported_key.in_(keys))
+    return or_(*conds) if conds else (SafetyReport.id == report.id), keys
+
+
+def _subject_summary(db: Session, report: "SafetyReport") -> dict:
+    """What a moderator needs to judge proportion: how many different people
+    reported this person lately, how much of it is verified, what the rules
+    noticed, and what was decided before. Counts only -- the reports
+    themselves stay allegations."""
+    cond, keys = _subject_filter(db, report)
+    now = datetime.now()
+
+    def distinct_since(days):
+        return (db.query(func.count(func.distinct(SafetyReport.reporter_email)))
+                  .filter(cond, SafetyReport.created_at
+                          > (now - timedelta(days=days)).isoformat())
+                  .scalar() or 0)
+
+    ids = [i for (i,) in db.query(SafetyReport.id).filter(cond)]
+    verified = (db.query(func.count(SafetyEvidence.id))
+                  .filter(SafetyEvidence.report_id.in_(ids or [0]),
+                          SafetyEvidence.sig_valid == True,  # noqa: E712
+                          SafetyEvidence.recipient_bound == True)  # noqa: E712
+                  .scalar() or 0)
+    sig_conds = []
+    if report.reported_email:
+        sig_conds.append(RiskSignal.subject_email == report.reported_email)
+    if keys:
+        sig_conds.append(RiskSignal.subject_key.in_(keys))
+    signals = {}
+    if sig_conds:
+        for kind, total in (db.query(RiskSignal.kind, func.sum(RiskSignal.count))
+                              .filter(or_(*sig_conds))
+                              .group_by(RiskSignal.kind)):
+            signals[kind] = int(total or 0)
+    actions = []
+    if report.reported_email:
+        actions = [_action_item(a) for a in db.query(ModerationAction)
+                   .filter(func.lower(ModerationAction.subject_email)
+                           == report.reported_email.lower())
+                   .order_by(ModerationAction.id.desc())]
+    open_appeals = (db.query(func.count(ModerationAppeal.id))
+                      .filter(ModerationAppeal.action_id.in_(
+                          [a["id"] for a in actions] or [0]),
+                              ModerationAppeal.status == "Open")
+                      .scalar() or 0)
+    return {"reports_total": len(ids),
+            "distinct_reporters_30d": distinct_since(30),
+            "distinct_reporters_90d": distinct_since(90),
+            "verified_evidence": verified, "signals": signals,
+            "actions": actions, "open_appeals": open_appeals}
+
+
+@app.get("/api/admin/safety/reports")
+def admin_safety_reports(status: str = "", source: str = "", reason: str = "",
+                         verified: str = "", q: str = "", page: int = 1,
+                         page_size: int = 25, db: Session = Depends(get_db)):
+    query = db.query(SafetyReport)
+    if status:
+        query = query.filter(SafetyReport.status == status)
+    if source:
+        query = query.filter(SafetyReport.source == source)
+    if reason:
+        query = query.filter(SafetyReport.reason == reason)
+    if verified in ("true", "false"):
+        query = query.filter(SafetyReport.evidence_verified
+                             == (verified == "true"))
+    term = (q or "").strip().lower()
+    if term:
+        like = f"%{term}%"
+        # The reported side only. Matching reporters' addresses would let a
+        # search answer "did this person report anyone?", which is exactly
+        # what masking the reporter column is there to keep quiet.
+        query = query.filter(or_(func.lower(SafetyReport.reported_email).like(like),
+                                 SafetyReport.reported_key.like(f"{term}%")))
+    page_size = max(1, min(int(page_size), 100))
+    page = max(1, int(page))
+    total = query.count()
+    rows = (query.order_by(SafetyReport.id.desc())
+                 .offset((page - 1) * page_size).limit(page_size).all())
+    # Whole-table, so the tabs keep meaning the same thing on every page.
+    counts = {s: 0 for s in REPORT_STATUSES}
+    for s, n in (db.query(SafetyReport.status, func.count(SafetyReport.id))
+                   .group_by(SafetyReport.status)):
+        if s in counts:
+            counts[s] = n
+    return {"items": [_report_item(r) for r in rows], "total": total,
+            "page": page, "page_size": page_size, "counts": counts}
+
+
+@app.get("/api/admin/safety/reports/{report_id}")
+def admin_safety_report(report_id: int, db: Session = Depends(get_db)):
+    """One case: the allegation, evidence metadata (never its words -- those
+    need a reason and an audit row, below) and the subject's history."""
+    r = db.query(SafetyReport).get(report_id)
+    if r is None:
+        raise HTTPException(status_code=404, detail="Not found")
+    evidence = (db.query(SafetyEvidence)
+                  .filter(SafetyEvidence.report_id == r.id)
+                  .order_by(SafetyEvidence.id).all())
+    return {"report": dict(_report_item(r), note=r.note,
+                           captured_at=r.captured_at, resolution=r.resolution,
+                           resolved_at=r.resolved_at),
+            "evidence": [{"id": e.id, "kind": e.kind, "sent_at": e.sent_at,
+                          "sig_valid": bool(e.sig_valid),
+                          "recipient_bound": bool(e.recipient_bound)}
+                         for e in evidence],
+            "subject": _subject_summary(db, r)}
+
+
+def _schedule_evidence(db: Session, report: "SafetyReport") -> None:
+    """Set when a closed case's evidence is deleted (retention sweeps it).
+
+    Dismissed: 90 days after closing. Actioned: until the longest linked
+    action has ended plus the 30-day appeal window, if that is later -- the
+    evidence is what an appeal is judged on. Never more than a year, and a
+    permanent action keeps it the full year. Reopening clears the schedule.
+    """
+    rows = db.query(SafetyEvidence).filter(SafetyEvidence.report_id == report.id)
+    if report.resolved_at is None:
+        rows.update({SafetyEvidence.purge_after: None},
+                    synchronize_session=False)
+        return
+    resolved = datetime.fromisoformat(report.resolved_at)
+    purge = resolved + EVIDENCE_KEEP_CLOSED
+    cap = resolved + EVIDENCE_KEEP_MAX
+    if report.status == "Actioned" and report.reported_email:
+        for a in db.query(ModerationAction).filter(
+                func.lower(ModerationAction.subject_email)
+                == report.reported_email.lower()):
+            if report.id not in pyjson.loads(a.report_ids or "[]"):
+                continue
+            if a.expires_at is None:
+                purge = cap
+                break
+            purge = max(purge,
+                        datetime.fromisoformat(a.expires_at) + APPEAL_WINDOW)
+    rows.update({SafetyEvidence.purge_after: min(purge, cap).isoformat()},
+                synchronize_session=False)
+
+
+def _close_report(db: Session, report: "SafetyReport", status: str) -> None:
+    report.status = status
+    report.resolved_at = (_iso_now() if status in ("Actioned", "Dismissed")
+                          else None)
+    db.flush()
+    _schedule_evidence(db, report)
+
+
+class SafetyReportPatch(BaseModel):
+    status: Optional[str] = None
+    assigned_to: Optional[str] = None
+    resolution: Optional[str] = None
+
+
+@app.patch("/api/admin/safety/reports/{report_id}")
+def admin_update_safety_report(report_id: int, data: SafetyReportPatch,
+                               actor: str = Depends(admin_actor),
+                               db: Session = Depends(get_db)):
+    r = db.query(SafetyReport).get(report_id)
+    if r is None:
+        raise HTTPException(status_code=404, detail="Not found")
+    if data.status is not None and data.status not in REPORT_STATUSES:
+        raise HTTPException(status_code=422, detail="Unknown status")
+    changes = []
+    if data.assigned_to is not None:
+        r.assigned_to = data.assigned_to.strip()[:120] or None
+        changes.append("assignee")
+    if data.resolution is not None:
+        r.resolution = sanitize_text(data.resolution).strip()[:1000] or None
+        changes.append("resolution")
+    if data.status is not None and data.status != r.status:
+        changes.append(f"{r.status} -> {data.status}")
+        _close_report(db, r, data.status)
+    db.commit()
+    if changes:
+        _audit(actor, "safety_report_update", target=f"report:{r.id}",
+               detail=", ".join(changes))
+    return {"report": dict(_report_item(r), note=r.note,
+                           captured_at=r.captured_at, resolution=r.resolution,
+                           resolved_at=r.resolved_at)}
+
+
+class EvidenceViewSchema(BaseModel):
+    reason: str
+
+
+@app.post("/api/admin/safety/evidence/{report_id}/view")
+def admin_view_evidence(report_id: int, data: EvidenceViewSchema,
+                        request: Request, actor: str = Depends(admin_actor),
+                        db: Session = Depends(get_db)):
+    """The words of a report's evidence -- the one place they are readable.
+
+    A POST with a written reason, never a GET, so it cannot be prefetched,
+    cached or opened by accident, and every view is an audit row naming the
+    admin and the reason (never the text). Signatures are checked again here
+    rather than trusting the stored flag: the flag is a column, the bytes are
+    the evidence.
+    """
+    reason = sanitize_text(data.reason or "").strip()
+    if len(reason) < 10:
+        raise HTTPException(status_code=422,
+                            detail="Say why you need to read this.")
+    r = db.query(SafetyReport).get(report_id)
+    if r is None:
+        raise HTTPException(status_code=404, detail="Not found")
+    items = []
+    for e in (db.query(SafetyEvidence)
+                .filter(SafetyEvidence.report_id == r.id)
+                .order_by(SafetyEvidence.id)):
+        raw = key_service.unwrap_evidence(r.id, e.wrapped)
+        text, recheck = None, False
+        if raw is not None and e.kind in ("message", "request", "accept"):
+            try:
+                env = safety_evidence.parse_envelope(raw)
+                text = env.text
+                recheck = (safety_evidence.verify_envelope(env)
+                           and env.sender_pub.hex() == r.reported_key)
+            except safety_evidence.EvidenceError:
+                pass
+        elif raw is not None:
+            text = raw.decode("utf-8", errors="replace")
+        items.append({"id": e.id, "kind": e.kind, "sent_at": e.sent_at,
+                      "text": text, "readable": raw is not None,
+                      "sig_valid": bool(e.sig_valid), "sig_recheck": recheck,
+                      "recipient_bound": bool(e.recipient_bound)})
+    _audit(actor, "evidence_view", target=f"report:{r.id}",
+           detail=reason[:300],
+           ip=request.client.host if request.client else None,
+           severity="warning")
+    return {"items": items}
+
+
+# ── Admin: actions ──────────────────────────────────────────────────────────
+WARNING_DAYS = 30
+
+
+class ModerationActionSchema(BaseModel):
+    subject_email: str
+    kind: str
+    category: str = "other"
+    reason: str
+    internal_note: str = ""
+    duration_days: Optional[int] = None
+    report_ids: List[int] = []
+
+
+@app.get("/api/admin/safety/actions")
+def admin_moderation_actions(subject: str = "", live: str = "",
+                             page: int = 1, page_size: int = 25,
+                             db: Session = Depends(get_db)):
+    query = db.query(ModerationAction)
+    if subject.strip():
+        query = query.filter(func.lower(ModerationAction.subject_email)
+                             == subject.strip().lower())
+    now = _iso_now()
+    in_force = and_(ModerationAction.revoked_at.is_(None),
+                    or_(ModerationAction.expires_at.is_(None),
+                        ModerationAction.expires_at > now))
+    if live == "true":
+        query = query.filter(in_force)
+    elif live == "false":
+        query = query.filter(~in_force)
+    page_size = max(1, min(int(page_size), 100))
+    page = max(1, int(page))
+    total = query.count()
+    rows = (query.order_by(ModerationAction.id.desc())
+                 .offset((page - 1) * page_size).limit(page_size).all())
+    return {"items": [_action_item(a) for a in rows], "total": total,
+            "page": page, "page_size": page_size}
+
+
+@app.post("/api/admin/safety/actions")
+def admin_issue_action(data: ModerationActionSchema,
+                       actor: str = Depends(admin_actor),
+                       db: Session = Depends(get_db)):
+    """Record a decision and put it in force.
+
+    The reason is shown to the person, so it is required and must say
+    something. A warning lapses on its own after WARNING_DAYS; anything else
+    lasts `duration_days`, or until revoked when none is given. Reports named
+    here must be about this person, and are closed as Actioned.
+    """
+    if data.kind not in ACTION_KINDS:
+        raise HTTPException(status_code=422, detail="Unknown action")
+    reason = sanitize_text(data.reason or "").strip()
+    if not 10 <= len(reason) <= 1000:
+        raise HTTPException(status_code=422,
+                            detail="Write a reason the person will understand.")
+    if data.duration_days is not None and not 1 <= data.duration_days <= 3650:
+        raise HTTPException(status_code=422, detail="Duration out of range")
+    subject = data.subject_email.strip().lower()
+    u = db.query(User).filter(func.lower(User.email) == subject).first()
+    if u is None:
+        raise HTTPException(status_code=404, detail="No such account")
+    if data.kind == "suspended" and u.role == "Admin":
+        raise HTTPException(status_code=400,
+                            detail="Admin accounts cannot be suspended")
+    reports = (db.query(SafetyReport)
+                 .filter(SafetyReport.id.in_(data.report_ids or [0])).all())
+    if (len(reports) != len(set(data.report_ids))
+            or any((r.reported_email or "").lower() != subject
+                   for r in reports)):
+        raise HTTPException(status_code=422,
+                            detail="Those reports aren't about this person.")
+    days = data.duration_days or (WARNING_DAYS if data.kind == "warning"
+                                  else None)
+    now = datetime.now()
+    action = ModerationAction(
+        subject_email=subject, kind=data.kind,
+        category=sanitize_text(data.category).strip()[:40] or "other",
+        reason=reason,
+        internal_note=sanitize_text(data.internal_note).strip()[:2000] or None,
+        report_ids=pyjson.dumps(sorted(set(data.report_ids))), actor=actor,
+        created_at=now.isoformat(),
+        expires_at=(now + timedelta(days=days)).isoformat() if days else None)
+    db.add(action)
+    if data.kind == "suspended" and u.status == "Active":
+        # This action now owns the status, so its end may restore it. Only
+        # from Active: taking over a Deleted or Pending account would let the
+        # suspension's end make it Active, undoing a deletion.
+        _set_user_status(db, u, "Suspended")
+        action.applied_status = True
+    db.flush()
+    for r in reports:
+        _close_report(db, r, "Actioned")
+    db.commit()
+    db.refresh(action)
+    _audit(actor, "moderation_action_issue", target=f"action:{action.id}",
+           detail=f"{data.kind} on {subject}", severity="warning")
+    return {"action": _action_item(action)}
+
+
+def _revoke_action(db: Session, action: "ModerationAction", by: str,
+                   why: str) -> None:
+    action.revoked_at = _iso_now()
+    action.revoked_by = by
+    action.revoke_reason = why[:1000]
+    db.flush()
+    if action.kind == "suspended":
+        # Active again only if no other suspension is in force and moderation,
+        # not a hand-set status on the Users page, is what suspended them.
+        _lift_suspension_if_due(db, db.query(User).filter(
+            func.lower(User.email) == action.subject_email.lower()).first())
+
+
+class RevokeSchema(BaseModel):
+    reason: str
+
+
+@app.post("/api/admin/safety/actions/{action_id}/revoke")
+def admin_revoke_action(action_id: int, data: RevokeSchema,
+                        actor: str = Depends(admin_actor),
+                        db: Session = Depends(get_db)):
+    """End an action early. A suspension it carried is lifted only when no
+    other suspension is still in force on the account."""
+    action = db.query(ModerationAction).get(action_id)
+    if action is None:
+        raise HTTPException(status_code=404, detail="Not found")
+    why = sanitize_text(data.reason or "").strip()
+    if not why:
+        raise HTTPException(status_code=422, detail="Say why")
+    if action.revoked_at is None:
+        _revoke_action(db, action, actor, why)
+        db.commit()
+        _audit(actor, "moderation_action_revoke", target=f"action:{action.id}",
+               detail=why[:300], severity="warning")
+    return {"action": _action_item(action)}
+
+
+# ── Admin: appeals ──────────────────────────────────────────────────────────
+@app.get("/api/admin/safety/appeals")
+def admin_appeals(status: str = "", page: int = 1, page_size: int = 25,
+                  db: Session = Depends(get_db)):
+    query = db.query(ModerationAppeal)
+    if status:
+        query = query.filter(ModerationAppeal.status == status)
+    total = query.count()
+    page_size = max(1, min(int(page_size), 100))
+    page = max(1, int(page))
+    rows = (query.order_by(ModerationAppeal.id.desc())
+                 .offset((page - 1) * page_size).limit(page_size).all())
+    actions = {a.id: a for a in db.query(ModerationAction).filter(
+        ModerationAction.id.in_([r.action_id for r in rows] or [0]))}
+    return {"items": [{"id": r.id, "user_email": r.user_email, "text": r.text,
+                       "status": r.status, "created_at": r.created_at,
+                       "decided_by": r.decided_by, "decided_at": r.decided_at,
+                       "decision_note": r.decision_note,
+                       "action": (_action_item(actions[r.action_id])
+                                  if r.action_id in actions else None)}
+                      for r in rows],
+            "total": total, "page": page, "page_size": page_size}
+
+
+class AppealDecisionSchema(BaseModel):
+    status: str
+    decision_note: str
+
+
+@app.patch("/api/admin/safety/appeals/{appeal_id}")
+def admin_decide_appeal(appeal_id: int, data: AppealDecisionSchema,
+                        actor: str = Depends(admin_actor),
+                        db: Session = Depends(get_db)):
+    """Uphold or overturn, once. Overturning lifts the action.
+
+    `same_admin` tells the moderator they are reviewing their own decision.
+    GoYo has one admin today, so it is a prompt, not a block -- a fair second
+    look is better asked for than pretended.
+    """
+    if data.status not in ("Upheld", "Overturned"):
+        raise HTTPException(status_code=422, detail="Upheld or Overturned")
+    note = sanitize_text(data.decision_note or "").strip()
+    if not note:
+        raise HTTPException(status_code=422,
+                            detail="Write a note the person will read.")
+    appeal = db.query(ModerationAppeal).get(appeal_id)
+    if appeal is None:
+        raise HTTPException(status_code=404, detail="Not found")
+    if appeal.status != "Open":
+        raise HTTPException(status_code=409, detail="Already decided")
+    action = db.query(ModerationAction).get(appeal.action_id)
+    appeal.status = data.status
+    appeal.decided_by = actor
+    appeal.decided_at = _iso_now()
+    appeal.decision_note = note[:1000]
+    if data.status == "Overturned" and action is not None \
+            and action.revoked_at is None:
+        _revoke_action(db, action, actor, f"appeal overturned: {note}")
+    db.commit()
+    _audit(actor, "moderation_appeal_decide", target=f"appeal:{appeal.id}",
+           detail=data.status, severity="warning")
+    return {"status": appeal.status,
+            "same_admin": bool(action and action.actor == actor)}
 
 # ── Notifications (offline inbox behind the live WS push) ────────────────────
 @app.get("/api/connect/notifications/{email}")

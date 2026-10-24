@@ -139,16 +139,21 @@ and 986 more by 10-18 (the feedback platform and the support inbox).
 | 10480–10774 | Matches 10480, voice notes 10565, chat 10621–10774 (edit 10716, delete 10746) |
 | 10775–11037 | **Key custody** — `_master_key_for` 10775, master key 10811, chat keys 10824, moderation read `_readable_for_moderation` 10883; message like 10925; chat send 10953 |
 | 11038–11262 | Reports & automated moderation 11038, block/unblock 11065–11174, report 11175, mesh reports 11217 |
-| 11263–11362 | Notifications inbox 11263, app-update notices 11341 |
-| 11363–11441 | WebSocket manager `_ConnectWSManager` 11363 + `@app.websocket("/ws/connect/{email}")` 11399 |
+| 9090–9341 | **Secure Nearby & safety models** (11 tables, below), just before the Connect `create_all` |
+| 10508 | `_create_match` — the one place a match is created, with bell/push/WS; `connect_swipe` and "Add on Connect" both call it |
+| 11567–13211 | **Secure Nearby & safety** — helpers (`_caller` Bearer-only, `_live_action`, `_nearby_eligible`, `_refuse_if_restricted`, `_restricted_subjects`, `_blocked_emails_ci`, `_client_time` UTC→local) · device keys + certificates 11787 · preferences + match keys 12038 · block sync 12133 (`block_hash`) · Connect mutes 12255 · safety reports 12302 (`_feed_safety_queue` for the old routes) · link consents 12543 · restrictions + appeals 12663 · admin queue / evidence view 12736 · admin actions 13020 · admin appeals 13148 |
+| 13212–13348 | Notifications inbox, app-update notices |
+| ≈13310–13390 | WebSocket manager `_ConnectWSManager` + `@app.websocket("/ws/connect/{email}")` 13349 |
 | 11442–11541 | `backfill_coin_economy` 11442, startup calls (under the schema lock, 11524), `uvicorn.run` on 8000 |
 
 **Route prefixes:** `/api/auth/*` · `/api/admin/*` · `/api/app/*` ·
-`/api/connect/*` · `/ws/connect/{email}` · `/uploads/{key}`.
+`/api/connect/*` · `/api/nearby/*` · `/api/moderation/*` · `/ws/connect/{email}` · `/uploads/{key}`.
+(The rows above 9090 are as anchored on 10-18; everything after the Nearby models moved down by ~270 lines and the
+Secure Nearby block added ~1,650 — main.py is 13,491 lines, 164 HTTP routes, 57 tables after PR 1 of Secure Nearby.)
 
-### Tables (46)
+### Tables (57)
 
-Defined 615–1231 and 8572–9022. Grouped by domain:
+Defined 615–1231, 8572–9022 and 9090–9341. Grouped by domain:
 
 - **Identity** `users` `login_codes` `login_events` `push_devices`
   `deletion_requests` `deleted_accounts` `referrals` `audit_logs`
@@ -162,6 +167,11 @@ Defined 615–1231 and 8572–9022. Grouped by domain:
   `connect_intros` `connect_messages` `connect_message_likes`
   `connect_master_keys` `connect_chat_keys` `connect_notifications`
   `connect_blocks` `connect_reports` `connect_image_hashes` `mesh_reports`
+- **Secure Nearby & safety** `nearby_device_keys` `nearby_key_challenges`
+  `nearby_preferences` `nearby_blocks` `connect_mutes` `nearby_link_consents`
+  `safety_reports` (allegations) `safety_evidence` (wrapped at rest, `purge_after`)
+  `risk_signals` (automated indicators) `moderation_actions` (decisions)
+  `moderation_appeals` (one per action)
 - **Coins** `user_coins` `global_vault`
 - **Content & ops** `highlights` `destinations` `app_config`
   `support_messages` `support_threads` (lazy: no row = Open, unassigned)
@@ -204,7 +214,11 @@ SQLAlchemy. Runs **in front of Quick Build only**; off with
 
 ### Other backend modules
 
-`key_service.py` (chat-key wrapping) · `fuzzy_search.py` (typo-tolerant word
+`key_service.py` (chat-key and report-evidence wrapping) · `nearby_ca.py` (Nearby
+certificate authority: strict TLV codec, 14-day certificates naming keys only, both
+proofs of possession, small-order/non-canonical key refusal; fails closed without
+`GOYO_NEARBY_CA_SEED`+`GOYO_NEARBY_POP_SEED`; pure) · `safety_evidence.py` (parses and
+verifies the signed GoYoMsg/2 / GoYoReq/2 envelopes and GoYoLink/2 consents; pure) · `fuzzy_search.py` (typo-tolerant word
 matching for spot search: exact > prefix > Elasticsearch-AUTO edit budget, pure) ·
 `place_signals.py` (honest derived
 place attributes) · `preferences.py` (behaviour → profile fold; **not saving is
@@ -216,7 +230,11 @@ an injected `post`) · `knowledge_pipeline.py`
 · `seed_admin.py` · `dev_sqlite.py` (the local entry point) ·
 `backfill_image_variants.py` (re-runnable R2 variant backfill). Tests: 47 files —
 29 in `backend/` (every one listed in `ci-backend.yml`), 15 in
-`backend/itinerary/`, 3 in `backend/knowledge/`.
+`backend/itinerary/`, 3 in `backend/knowledge/`. Secure Nearby added 10 more to the CI list
+plus `test_support_nearby.py` (shared set-up, no tests; per-file `keyring()` so files
+never collide in CI's one shared database). The byte contract with the app is pinned by
+`flutter_app/test/fixtures/nearby_wire_vectors.json`, regenerated from
+`test_nearby_certs.build_vectors()`.
 
 ### Auth: you must prove the email you claim to act as
 
@@ -447,7 +465,7 @@ link like `/users` serves `index.html`), rebuilt by Workers Builds on push.
 - `main.tsx` → `App.tsx` (62): login gate (`auth.ts`, localStorage + Bearer)
   then routes `/` Dashboard · `/analytics` · `/users` · `/coins` ·
   `/deletion-requests` · `/content` · `/locations` · `/support` · `/feedback` ·
-  `/settings`, plus a catch-all `NotFound` inside `Layout`, so an unknown path
+  `/safety` · `/settings`, plus a catch-all `NotFound` inside `Layout`, so an unknown path
   keeps the nav. **`nav.tsx` (52) is the one description of the navigation**:
   the sidebar and the topbar heading both read `NAV`, so a page cannot be
   half-registered (the old title map drifted twice).
@@ -464,7 +482,10 @@ link like `/users` serves `index.html`), rebuilt by Workers Builds on push.
   `Login.tsx` 203 (emailed 6-digit code + password fallback),
   `Settings.tsx` 186, `Coins.tsx` 182, `Dashboard.tsx` 164 (real-time "Online
   Now" from WS presence, polls `/api/admin/stats` every 15 s),
-  `DeletionRequests.tsx` 141, `NotFound.tsx` 39.
+  `DeletionRequests.tsx` 141, `NotFound.tsx` 39, `Safety.tsx` (**reports queue,
+  actions, appeals**: evidence words only through an audited POST with a written
+  reason, rendered as plain text; the action form says when a restriction can reach
+  an offline phone; appeals flag self-review).
 - `components/`: Layout, Sidebar, Topbar, Modal, ConfirmDialog, Toast
   (+ `toast-context.ts`), Charts (+ `chart-colors.ts`), `LoadError` (what a
   list shows when it failed to load: a failure is never drawn as an empty list).
