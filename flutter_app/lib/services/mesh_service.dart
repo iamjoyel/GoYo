@@ -276,8 +276,16 @@ class _PluginLinkIO implements MeshLinkIO {
         } catch (_) {}
       }
     }
-    return settledBleState(
+    final state = await settledBleState(
         () => _central.state, _central.stateChanged.map((e) => e.state));
+    // The peripheral manager is made on first use, and opens its GATT server
+    // only as it reports its first real state. Touched for the first time by
+    // the radio start, it had no server yet -- removeAllServices threw an
+    // IllegalStateException and Nearby said "Couldn't start Bluetooth". The
+    // authorize that Android now skips used to give it that time. Wait for it.
+    await settledBleState(
+        () => _peripheral.state, _peripheral.stateChanged.map((e) => e.state));
+    return state;
   }
 
   @override
@@ -737,7 +745,7 @@ class MeshService {
     } catch (_) {
       // Stopped and not restarted: say so rather than claim a mode.
       active.value = false;
-      status.value = "Couldn't restart Bluetooth — switch Nearby off and on";
+      status.value = "Couldn't restart Bluetooth — switch Offline Connect off and on";
     } finally {
       _resuming = false;
     }
@@ -772,7 +780,7 @@ class MeshService {
     _reasm.clear();
     status.value = unauthorized
         ? 'Bluetooth blocked — enable it in Settings'
-        : 'Bluetooth is off — Nearby will resume when you turn it on';
+        : 'Bluetooth is off — Offline Connect will resume when you turn it on';
     _log('radio suspended');
     _publishNearby();
   }
@@ -823,7 +831,7 @@ class MeshService {
     try {
       await _startRadio();
     } catch (_) {
-      status.value = "Couldn't restart Bluetooth — switch Nearby off and on";
+      status.value = "Couldn't restart Bluetooth — switch Offline Connect off and on";
     } finally {
       _resuming = false;
     }

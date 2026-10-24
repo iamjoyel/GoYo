@@ -10,19 +10,17 @@ import 'package:shared_preferences/shared_preferences.dart';
 
 import 'support/mesh_fakes.dart';
 
-/// The Offline Nearby page and chat: one page in the order a traveller needs
+/// The Offline Connect page and chat: one page in the order a traveller needs
 /// it, every warning behind the (i) button, requests answered in place, a ⋯
 /// menu on every person, and a chat that opens only for a connection.
 void main() {
   TestWidgetsFlutterBinding.ensureInitialized();
-  final showDiagnostics = NearbyMeshPage.debugShowDiagnostics;
   const asha = 'bbbbbbbbbbbb';
 
   setUp(() {
     SharedPreferences.setMockInitialValues({});
     MeshBlocks.instance.resetForTest();
   });
-  tearDown(() => NearbyMeshPage.debugShowDiagnostics = showDiagnostics);
 
   Future<void> pumpApp(WidgetTester tester, Widget home) async {
     // Tall enough that the whole list is built: a lazy list leaves the bottom
@@ -38,7 +36,7 @@ void main() {
   }
 
   Future<Phone> pumpPage(WidgetTester tester,
-      {bool diagnostics = false, String lastText = 'see you at the ferry'}) async {
+      {String lastText = 'see you at the ferry'}) async {
     final phone = Phone('A', 1);
     await phone.history.saveMeshMessage(
       peerNode: asha,
@@ -49,7 +47,6 @@ void main() {
       at: DateTime.now().toIso8601String(),
     );
     phone.svc.log.value = ['12:00:00  link c:x closed'];
-    NearbyMeshPage.debugShowDiagnostics = diagnostics;
     await pumpApp(tester, NearbyMeshPage(service: phone.svc));
     return phone;
   }
@@ -58,7 +55,8 @@ void main() {
       (tester) async {
     await pumpPage(tester);
 
-    expect(find.text('Offline Nearby'), findsOneWidget);
+    expect(find.text('Offline Connect'), findsOneWidget);
+    expect(find.text('Offline Nearby'), findsNothing);
     expect(find.text('Bluetooth'), findsOneWidget);
     expect(find.byType(Switch), findsOneWidget);
     for (final mode in const ['Invisible', 'Discoverable', 'Trusted']) {
@@ -81,7 +79,7 @@ void main() {
       (tester) async {
     await pumpPage(tester);
     expect(find.text('Every new chat starts as a request'), findsNothing);
-    await tester.tap(find.byTooltip('About Offline Nearby'));
+    await tester.tap(find.byTooltip('About Offline Connect'));
     await tester.pumpAndSettle();
     expect(find.text('Every new chat starts as a request'), findsOneWidget);
     expect(find.text('Stay safe'), findsOneWidget);
@@ -141,14 +139,11 @@ void main() {
     expect(block, greaterThan(tester.getTopLeft(find.text('Report')).dy));
   });
 
-  testWidgets('the mesh log is hidden unless diagnostics are on',
+  testWidgets('the raw mesh log is never shown, in any build',
       (tester) async {
-    await pumpPage(tester, diagnostics: false);
+    await pumpPage(tester);
     expect(find.textContaining('Diagnostics'), findsNothing);
-
-    await pumpPage(tester, diagnostics: true);
-    expect(find.text('Diagnostics (1)'), findsOneWidget,
-        reason: 'debug builds keep it for field tests');
+    expect(find.textContaining('link c:x closed'), findsNothing);
   });
 
   group('chat', () {
