@@ -431,7 +431,7 @@ class _ConnectPageState extends State<ConnectPage> {
                 const SizedBox(width: GoYoSpace.sm),
                 SoftIconButton(
                   icon: Icons.bluetooth_searching_rounded,
-                  tooltip: 'Travellers nearby, offline',
+                  tooltip: 'Offline Connect',
                   iconColor: GoYo.accent,
                   onPressed: () => Navigator.push(
                     context,

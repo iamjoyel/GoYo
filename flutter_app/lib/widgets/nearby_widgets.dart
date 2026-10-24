@@ -275,7 +275,7 @@ Future<void> showNearbyInfo(BuildContext context, {GlobalKey? anchorKey}) =>
     TripNotesPopover.show(
       context: context,
       anchorKey: anchorKey,
-      title: 'About Offline Nearby',
+      title: 'About Offline Connect',
       notes: [
         TripNote(
           icon: Icons.visibility_rounded,
@@ -329,7 +329,8 @@ Future<void> showNearbyInfo(BuildContext context, {GlobalKey? anchorKey}) =>
           lines: const [
             'Both phones need GoYo open with Bluetooth on.',
             'A message waits and sends when you are next in range.',
-            'History lives on this phone. A lost phone means lost Nearby chats.',
+            'History lives on this phone. A lost phone means lost Offline '
+                'Connect chats.',
           ],
         ),
       ],

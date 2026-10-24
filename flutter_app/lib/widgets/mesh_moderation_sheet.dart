@@ -128,9 +128,9 @@ Future<bool> _blockWithConfirm(BuildContext context,
       backgroundColor: GoYo.floatSurface,
       title: Text('Block $name?', style: TextStyle(color: GoYo.ink)),
       content: Text(
-        "They won't be able to find or message you on Nearby, and their "
-        "requests are deleted. They aren't told. You can undo this in "
-        'Nearby › Privacy & safety.',
+        "They won't be able to find or message you on Offline Connect, and "
+        "their requests are deleted. They aren't told. You can undo this in "
+        'Offline Connect › Privacy & safety.',
         style: TextStyle(color: GoYo.textMuted),
       ),
       actions: [

@@ -75,8 +75,8 @@ const List<_Faq> _faqs = [
     'How do I report or block someone?',
     'On a traveller card or in a chat, use the flag icon to report and the '
         'block option to stop seeing each other entirely. Blocking works both '
-        'ways, so they cannot see or message you either. In Offline Nearby, '
-        'long-press a message or a person to do the same.',
+        'ways, so they cannot see or message you either. In Offline Connect, '
+        'use the ⋯ menu on a person, request or chat to do the same.',
   ),
   _Faq(
     'A place is wrong, or missing',

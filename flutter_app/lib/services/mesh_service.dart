@@ -745,7 +745,7 @@ class MeshService {
     } catch (_) {
       // Stopped and not restarted: say so rather than claim a mode.
       active.value = false;
-      status.value = "Couldn't restart Bluetooth — switch Nearby off and on";
+      status.value = "Couldn't restart Bluetooth — switch Offline Connect off and on";
     } finally {
       _resuming = false;
     }
@@ -780,7 +780,7 @@ class MeshService {
     _reasm.clear();
     status.value = unauthorized
         ? 'Bluetooth blocked — enable it in Settings'
-        : 'Bluetooth is off — Nearby will resume when you turn it on';
+        : 'Bluetooth is off — Offline Connect will resume when you turn it on';
     _log('radio suspended');
     _publishNearby();
   }
@@ -831,7 +831,7 @@ class MeshService {
     try {
       await _startRadio();
     } catch (_) {
-      status.value = "Couldn't restart Bluetooth — switch Nearby off and on";
+      status.value = "Couldn't restart Bluetooth — switch Offline Connect off and on";
     } finally {
       _resuming = false;
     }

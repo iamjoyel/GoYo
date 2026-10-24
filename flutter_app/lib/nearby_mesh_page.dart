@@ -1,6 +1,5 @@
 import 'dart:async';
 
-import 'package:flutter/foundation.dart';
 import 'package:flutter/material.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 
@@ -16,7 +15,7 @@ import 'widgets/mesh_moderation_sheet.dart';
 import 'widgets/nearby_widgets.dart';
 import 'widgets/soft.dart';
 
-/// Offline Nearby: talk to GoYo travellers in Bluetooth range with no signal.
+/// Offline Connect: talk to GoYo travellers in Bluetooth range with no signal.
 ///
 /// One page, top to bottom in the order a traveller needs it: the Bluetooth
 /// switch, who can find you, a message to every connection in range, the
@@ -32,11 +31,6 @@ class NearbyMeshPage extends StatefulWidget {
   /// The service to show; the app's own unless a test supplies one.
   @visibleForTesting
   final MeshService? service;
-
-  /// The raw mesh log, for field-testing with real phones. Debug builds only:
-  /// it holds node and link ids that mean nothing to a traveller.
-  @visibleForTesting
-  static bool debugShowDiagnostics = kDebugMode;
 
   @override
   State<NearbyMeshPage> createState() => _NearbyMeshPageState();
@@ -226,12 +220,12 @@ class _NearbyMeshPageState extends State<NearbyMeshPage> {
               GoYoSpace.xl, GoYoSpace.lg, GoYoSpace.xl, GoYoSpace.section),
           children: [
             SoftPageHeader(
-              title: 'Offline Nearby',
+              title: 'Offline Connect',
               actions: [
                 SoftIconButton(
                   key: _infoKey,
                   icon: Icons.info_outline_rounded,
-                  tooltip: 'About Offline Nearby',
+                  tooltip: 'About Offline Connect',
                   onPressed: () => showNearbyInfo(context, anchorKey: _infoKey),
                 ),
               ],
@@ -248,7 +242,6 @@ class _NearbyMeshPageState extends State<NearbyMeshPage> {
             const SizedBox(height: GoYoSpace.xxl),
             _chats(),
             _privacy(),
-            _diagnostics(),
           ],
         ),
       ),
@@ -494,7 +487,7 @@ class _NearbyMeshPageState extends State<NearbyMeshPage> {
                 : 'Looking for GoYo travellers…',
             hiddenHere > 0
                 ? '$hiddenHere hidden by you'
-                : 'They need GoYo open with Nearby on.',
+                : 'They need GoYo open with Offline Connect on.',
           );
         } else {
           final now = DateTime.now();
@@ -642,7 +635,8 @@ class _NearbyMeshPageState extends State<NearbyMeshPage> {
                       : () => _peopleSheet(
                             title: 'Blocked',
                             explainer: 'They can’t find or message you on '
-                                'Nearby. Unblocking doesn’t tell them.',
+                                'Offline Connect. Unblocking doesn’t tell '
+                                'them.',
                             people: [
                               for (final b in blocked) (b.nodeId, b.name)
                             ],
@@ -690,7 +684,7 @@ class _NearbyMeshPageState extends State<NearbyMeshPage> {
                   ),
                 SoftListRow(
                   icon: Icons.health_and_safety_rounded,
-                  title: 'How Nearby keeps you safe',
+                  title: 'How Offline Connect keeps you safe',
                   onTap: () => showNearbyInfo(context),
                 ),
               ],
@@ -747,37 +741,6 @@ class _NearbyMeshPageState extends State<NearbyMeshPage> {
           ),
         ),
       );
-
-  /// The raw mesh log, so a field test with real phones is observable.
-  Widget _diagnostics() {
-    return ValueListenableBuilder<List<String>>(
-      valueListenable: _mesh.log,
-      builder: (_, lines, _) {
-        if (lines.isEmpty || !NearbyMeshPage.debugShowDiagnostics) {
-          return const SizedBox.shrink();
-        }
-        return Theme(
-          data: Theme.of(context).copyWith(dividerColor: Colors.transparent),
-          child: ExpansionTile(
-            tilePadding: const EdgeInsets.symmetric(horizontal: GoYoSpace.xs),
-            title: Text('Diagnostics (${lines.length})', style: GoYoType.label),
-            children: [
-              SoftSurface(
-                depth: GoYoDepth.inset,
-                radius: GoYoRadius.chip,
-                padding: const EdgeInsets.all(GoYoSpace.md),
-                child: SizedBox(
-                  width: double.infinity,
-                  child: Text(lines.reversed.take(40).join('\n'),
-                      style: GoYoType.mono),
-                ),
-              ),
-            ],
-          ),
-        );
-      },
-    );
-  }
 }
 
 /// One saved conversation: who, the last thing said, when, and the ⋯ menu.
