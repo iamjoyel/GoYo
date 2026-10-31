@@ -666,7 +666,12 @@ class RequestBodyGuard:
         if has_body and b"application/x-www-form-urlencoded" in kinds:
             await self._refuse(send, 415, "Unsupported content type")
             return
-        if any(n.isdigit() and int(n) > self.max_bytes for n in lengths):
+        # JSON keeps its own, much smaller cap. SanitizationMiddleware enforces it only
+        # after buffering the body, so without this a chunked JSON stream could fill
+        # memory up to the 9 MB upload cap first.
+        limit = (min(self.max_bytes, MAX_JSON_BODY_BYTES)
+                 if b"application/json" in kinds else self.max_bytes)
+        if any(n.isdigit() and int(n) > limit for n in lengths):
             await self._refuse(send, 413, "Request body too large")
             return
 
@@ -682,7 +687,7 @@ class RequestBodyGuard:
             message = await receive()
             if message["type"] == "http.request":
                 received += len(message.get("body", b""))
-                if received > self.max_bytes:
+                if received > limit:
                     # Not an exception: FastAPI turns anything raised while it
                     # parses a body into its own 400 ("error parsing the body"),
                     # which is what raising here did. The app is told the client

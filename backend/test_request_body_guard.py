@@ -152,6 +152,38 @@ def test_a_chunked_body_with_no_length_is_cut_off_at_the_cap():
         "the guard must stop reading at the cap, not drain the stream"
 
 
+@pytest.mark.parametrize("method", ["PUT", "PATCH", "DELETE"])
+def test_a_urlencoded_body_is_refused_on_every_method_that_carries_one(method):
+    r = client.request(method, "/api/app/feedback", data={"text": "x"})
+    assert r.status_code == 415, r.text
+
+
+def test_a_chunked_json_body_is_cut_off_at_the_json_cap_not_the_upload_cap():
+    # SanitizationMiddleware's 2 MB JSON check runs only after it has buffered the
+    # body, so the guard must stop a JSON stream at 2 MB rather than at 9.
+    json_cap = getattr(main, "MAX_JSON_BODY_BYTES", 2 * 1024 * 1024)
+    chunk = b" " * (256 * 1024)
+    streamed = {"bytes": 0}
+
+    async def body():
+        yield b'{"text": "'
+        for _ in range(json_cap // len(chunk) + 8):
+            streamed["bytes"] += len(chunk)
+            yield chunk
+
+    async def go():
+        transport = httpx.ASGITransport(app=main.app)
+        async with httpx.AsyncClient(transport=transport,
+                                     base_url="http://test") as c:
+            return await c.post("/api/app/feedback", content=body(),
+                                headers={"content-type": "application/json"})
+
+    r = asyncio.run(go())
+    assert r.status_code == 413, r.text
+    assert streamed["bytes"] <= json_cap + 2 * len(chunk), \
+        "JSON must be cut off at the JSON cap, not buffered up to the upload cap"
+
+
 def test_a_body_less_post_with_a_form_content_type_still_works():
     # Browsers send this for an axios POST with no data; logout reads no body.
     r = client.post("/api/auth/logout", content=b"",
