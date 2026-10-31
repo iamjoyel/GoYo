@@ -339,7 +339,7 @@ class _LoginSecurityPageState extends State<LoginSecurityPage> {
               icon: Icons.delete_forever_rounded,
               title: 'Delete account',
               subtitle:
-                  'Restorable for 30 days. Your data is kept for up to 5 years.',
+                  'Restorable for 30 days, then your personal data is erased.',
               destructive: true,
               // The request is already in flight; the row says so by dimming
               // instead of inviting a second tap.
@@ -361,10 +361,15 @@ class _LoginSecurityPageState extends State<LoginSecurityPage> {
         content: Column(
           mainAxisSize: MainAxisSize.min,
           children: [
+            // Says what the day-30 purge really does (purge_personal_data in
+            // main.py): only the deletion record outlives it, as the Privacy
+            // Policy and the /delete-account page already say.
             const Text(
                 'Your account will be deleted, but you can restore it by '
-                'signing back in within 30 days. After that it can\'t be '
-                'restored, though your data is kept for up to 5 years.'),
+                'signing back in within 30 days. After that your personal '
+                'data is erased for good. We keep only your email address '
+                'and coin totals for up to 5 years, to stop sign-up rewards '
+                'being abused.'),
             const SizedBox(height: GoYoSpace.lg),
             SoftField(
               controller: reasonController,
