@@ -37,3 +37,21 @@ None.
 
 Critical 0. Major: 1 fixed, 3 deferred with reasons above. Minor: 1 partly fixed, 3
 skipped. Re-run after the fixes: see the verification in the session report.
+
+## Round 2: findings 3 and 4 (`/code-review high`, uncommitted diff)
+
+Critical: none.
+
+| # | Finding | Outcome |
+|---|---------|---------|
+| 1 | The Analytics "Failed admin logins" tile counted only `admin_login_failed`, which the password route no longer writes for admins; code failures and refused password attempts were not counted, so it would read 0 while codes were guessed | **Fixed**, red test first |
+| 2 | The emailed code is now the only admin sign-in but still has the attempt-cap reset (audit finding 8) | **Deferred**, not approved; should be next |
+| 3 | The admin API still accepts a token minted by Google/Apple sign-in on an Admin-role account | **Deferred**, owner's decision (see design.md) |
+| 4 | The startup refusal can crash-loop production if its real settings are off | **Not changed**, it is the requested behaviour; value-free pre-deploy check in the PR |
+| 5 | The mail provider is a single point of failure for admin access; no break-glass | **Deferred**, owner's decision |
+| 6 | `production_config_problems` reads `key_service._WRAP_DEV_DEFAULT` (private name) | Skipped, tests reference the same name |
+| 7 | PRODUCTION_CHECKLIST still told the owner to change the admin password | **Fixed** |
+| 8 | A comment overclaimed timing parity with a wrong password | **Fixed** (comment now exact) |
+
+Also verified in the browser pane: the login page shows only the email-code form, no
+password field, no console errors.

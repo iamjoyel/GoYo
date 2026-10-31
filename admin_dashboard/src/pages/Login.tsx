@@ -1,6 +1,6 @@
 import { useState } from 'react';
 import type { FormEvent } from 'react';
-import { Lock, Mail, KeyRound, ArrowLeft } from 'lucide-react';
+import { Mail, KeyRound, ArrowLeft } from 'lucide-react';
 import { api, errorMessage } from '../api';
 import { auth } from '../auth';
 import type { AdminUser } from '../api';
@@ -9,11 +9,12 @@ interface LoginProps {
   onLogin: () => void;
 }
 
+// Admins sign in with the emailed code and nothing else: the backend refuses a
+// password for the Admin role (audit 2026-10-31, finding 4), so there is no
+// password form here to fall back to.
 export default function Login({ onLogin }: LoginProps) {
-  const [mode, setMode] = useState<'code' | 'password'>('code');
   const [step, setStep] = useState<'email' | 'code'>('email');
   const [email, setEmail] = useState('');
-  const [password, setPassword] = useState('');
   const [code, setCode] = useState('');
   const [error, setError] = useState('');
   const [info, setInfo] = useState('');
@@ -63,18 +64,6 @@ export default function Login({ onLogin }: LoginProps) {
     }
   };
 
-  const passwordLogin = async (e: FormEvent) => {
-    e.preventDefault();
-    setError(''); setLoading(true);
-    try {
-      enter(await api.login(email, password));
-    } catch (err) {
-      setError(errorMessage(err, 'Network error. Make sure the backend is running.'));
-    } finally {
-      setLoading(false);
-    }
-  };
-
   const resetToEmail = () => {
     setStep('email'); setCode(''); setError(''); setInfo('');
   };
@@ -92,11 +81,9 @@ export default function Login({ onLogin }: LoginProps) {
 
         <h1 style={{ marginBottom: 6 }}>Welcome back</h1>
         <p style={{ fontSize: '0.875rem', marginBottom: 24 }}>
-          {mode === 'code'
-            ? (step === 'email'
-                ? 'Enter your admin email and we’ll send you a sign-in code.'
-                : 'Enter the 6-digit code we emailed you.')
-            : 'Sign in with your admin password.'}
+          {step === 'email'
+            ? 'Enter your admin email and we’ll send you a sign-in code.'
+            : 'Enter the 6-digit code we emailed you.'}
         </p>
 
         {error && <div className="login-error">{error}</div>}
@@ -107,7 +94,7 @@ export default function Login({ onLogin }: LoginProps) {
         )}
 
         {/* ── Email-code flow ── */}
-        {mode === 'code' && step === 'email' && (
+        {step === 'email' && (
           <form onSubmit={sendCode}>
             <div className="field">
               <label htmlFor="email">Admin email</label>
@@ -126,7 +113,7 @@ export default function Login({ onLogin }: LoginProps) {
           </form>
         )}
 
-        {mode === 'code' && step === 'code' && (
+        {step === 'code' && (
           <form onSubmit={verify}>
             <div className="field">
               <label htmlFor="code">Sign-in code</label>
@@ -153,50 +140,6 @@ export default function Login({ onLogin }: LoginProps) {
             </div>
           </form>
         )}
-
-        {/* ── Password fallback ── */}
-        {mode === 'password' && (
-          <form onSubmit={passwordLogin}>
-            <div className="field">
-              <label htmlFor="email">Email</label>
-              <div className="input-icon-wrap">
-                <Mail size={16} />
-                <input
-                  id="email" type="email" className="input" value={email}
-                  onChange={e => setEmail(e.target.value)}
-                  placeholder="admin@goyo.com" autoComplete="username" required
-                />
-              </div>
-            </div>
-            <div className="field">
-              <label htmlFor="password">Password</label>
-              <div className="input-icon-wrap">
-                <Lock size={16} />
-                <input
-                  id="password" type="password" className="input" value={password}
-                  onChange={e => setPassword(e.target.value)}
-                  placeholder="••••••••" autoComplete="current-password" required
-                />
-              </div>
-            </div>
-            <button type="submit" className="btn btn-primary" style={{ width: '100%', marginTop: 8 }} disabled={loading}>
-              {loading ? 'Signing in…' : 'Sign in'}
-            </button>
-          </form>
-        )}
-
-        {/* ── Mode toggle ── */}
-        <div style={{ textAlign: 'center', marginTop: 20, fontSize: '0.85rem' }}>
-          {mode === 'code' ? (
-            <button type="button" className="link-btn" onClick={() => { setMode('password'); setError(''); setInfo(''); }}>
-              Use password instead
-            </button>
-          ) : (
-            <button type="button" className="link-btn" onClick={() => { setMode('code'); setStep('email'); setError(''); setInfo(''); }}>
-              Sign in with an email code
-            </button>
-          )}
-        </div>
       </div>
     </div>
   );

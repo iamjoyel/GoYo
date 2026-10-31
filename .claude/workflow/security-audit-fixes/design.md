@@ -102,3 +102,26 @@ No schema or migration changes.
 - **Existing password accounts** made through the old open route cannot be told apart
   from admin-added ones by code. The owner may want to look at accounts with no date of
   birth: OAuth sign-up always collects one.
+
+## Round 2: findings 3 and 4 (owner: "admin can only login with otp")
+
+- **#4.** `POST /api/auth/login` refuses the Admin role: the same 401 and body as a wrong
+  password, the password still compared with bcrypt, counted toward the lockout, and
+  audited as `admin_password_login_refused` (warning). The emailed code (`request-code` /
+  `verify-code`) is the only way an admin signs in through the dashboard. The dashboard's
+  password form and `api.login` are gone. The Analytics "Failed admin logins" tile now
+  counts `admin_login_failed`, `admin_code_failed` and `admin_password_login_refused`,
+  because with the code as the only way in the old event alone would read 0 forever.
+  *Not done, the owner's call:* Google/Apple sign-in on an Admin-role account still mints
+  a token the admin API accepts. Blocking it would also lock the owner out of the app
+  with the same account; OTP-only for the whole API needs a token claim for how the
+  token was minted, checked in AccessGuard.
+- **#3.** `production_config_problems(env, database_url)` runs before the engine is built.
+  For any database that is not SQLite the process exits ("refusing to start") unless
+  GOYO_JWT_SECRET and GOYO_KEY_WRAP_SECRET are 32+ characters and not the built-in
+  defaults, GOOGLE_CLIENT_IDS is non-empty and GOYO_SEED_SAMPLE is off. Seeding now
+  defaults to off. `seed_admin.py` has no default password (random, never shown).
+  *Rejected:* a Google-audience check inside `_verify_google_token` itself. Development
+  (SQLite) keeps the skip; production is covered at startup.
+- **Risk.** A production environment that does not meet the rule crash-loops on its next
+  restart. Check it first with a value-free command (in the PR description).

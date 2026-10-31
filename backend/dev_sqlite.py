@@ -17,8 +17,9 @@ then refuse to start if either override failed to take.
     venv/Scripts/python.exe dev_sqlite.py
 
 The database is `backend/dev_local.db` (gitignored). Delete it for a clean
-slate; it is rebuilt and re-seeded on the next run. An admin login is seeded
-via seed_admin.py -- admin@goyo.com / admin, or set GOYO_ADMIN_PASSWORD.
+slate; it is rebuilt and re-seeded on the next run. An admin account
+(admin@goyo.com) is seeded via seed_admin.py. Admins sign in with an emailed
+code, never a password; with no mail provider the code is printed in this console.
 Override the port with GOYO_DEV_PORT.
 """
 import os

@@ -69,6 +69,70 @@ log = logging.getLogger("goyo")
 
 SQLALCHEMY_DATABASE_URL = os.getenv("GOYO_DATABASE_URL", "sqlite:///./goyo.db")
 
+# ── Refuse to run against a real database on settings that fail open ─────────
+# Defined here, not beside the JWT code below, because the check has to run before
+# the engine is built or anything touches the database.
+_JWT_DEV_DEFAULT = "goyo_secret_key_for_jwt_session_tokens"
+_MIN_SECRET_CHARS = 32
+
+def production_config_problems(env, database_url) -> list:
+    """What makes this process unsafe to run against a real database; empty when
+    there is nothing.
+
+    A server whose database is not SQLite is a production server. Four settings were
+    safe only if somebody remembered them, and each failed OPEN when missing (audit
+    2026-10-31, finding 3):
+
+      * GOYO_JWT_SECRET fell back to a string in the source. The source ships inside
+        the backend image, so a server that lost the variable would sign every
+        session, an admin's included, with a key anyone can read.
+      * GOYO_KEY_WRAP_SECRET fell back the same way, which makes every Connect chat
+        key unwrappable.
+      * An empty GOOGLE_CLIENT_IDS skipped the audience check, so a Google ID token
+        issued to ANY app signed in.
+      * GOYO_SEED_SAMPLE defaulted to ON, which creates sample users, an Admin with a
+        known password among them.
+
+    "Weak" is missing, the built-in default, or under _MIN_SECRET_CHARS (the recipe in
+    .env.example, secrets.token_urlsafe(48), gives 64). SQLite is local development and
+    the test suite, which keep their defaults. A message names a setting and never its
+    value. Takes `env` so it can be tested without touching the real one.
+    """
+    if database_url.startswith("sqlite"):
+        return []
+
+    def weak(name, default):
+        value = (env.get(name) or "").strip()
+        return not value or value == default or len(value) < _MIN_SECRET_CHARS
+
+    problems = []
+    if weak("GOYO_JWT_SECRET", _JWT_DEV_DEFAULT):
+        problems.append(
+            f"GOYO_JWT_SECRET is missing, the built-in default or under "
+            f"{_MIN_SECRET_CHARS} characters: anyone could forge a session, an "
+            f"admin's included")
+    if weak("GOYO_KEY_WRAP_SECRET", key_service._WRAP_DEV_DEFAULT):
+        problems.append(
+            f"GOYO_KEY_WRAP_SECRET is missing, the built-in default or under "
+            f"{_MIN_SECRET_CHARS} characters: every Connect chat key could be "
+            f"unwrapped")
+    if not any(c.strip() for c in (env.get("GOOGLE_CLIENT_IDS") or "").split(",")):
+        problems.append(
+            "GOOGLE_CLIENT_IDS is empty: Google sign-in would accept an ID token "
+            "issued to any app")
+    if env.get("GOYO_SEED_SAMPLE", "0") not in ("0", "false", "False"):
+        problems.append(
+            "GOYO_SEED_SAMPLE is on: it creates sample users, an Admin with a "
+            "known password among them")
+    return problems
+
+_config_problems = production_config_problems(os.environ, SQLALCHEMY_DATABASE_URL)
+if _config_problems:
+    raise SystemExit(
+        "refusing to start against a managed database:\n  - "
+        + "\n  - ".join(_config_problems)
+        + "\nSet them in backend/.env (see .env.example). Nothing was changed.")
+
 # check_same_thread is a SQLite-only argument; omit it for other backends.
 _engine_kwargs = (
     {"connect_args": {"check_same_thread": False}}
@@ -1925,7 +1989,8 @@ class AuthResponse(BaseModel):
 # it MUST be a strong random value from the environment in production. The
 # baked-in default is for local dev only; a public deploy that keeps it
 # lets anyone forge admin sessions.
-_JWT_DEV_DEFAULT = "goyo_secret_key_for_jwt_session_tokens"
+# (_JWT_DEV_DEFAULT is defined near the top of the file: production_config_problems
+# needs it before the database is touched.)
 JWT_SECRET_KEY = os.getenv("GOYO_JWT_SECRET", _JWT_DEV_DEFAULT)
 if JWT_SECRET_KEY == _JWT_DEV_DEFAULT:
     print("WARNING: using the default JWT secret — set GOYO_JWT_SECRET "
@@ -2430,10 +2495,11 @@ class PlaceHoursUpdateSchema(BaseModel):
     last_admission_minutes: Optional[int] = None
     hours: List[PlaceHourEntrySchema] = []
 
-# Whether to seed demo/sample content. Default ON for local dev; set
-# GOYO_SEED_SAMPLE=0 in production so a restart never re-creates sample
-# users, placeholder destinations/highlights or fake deletion requests.
-SEED_SAMPLE_DATA = os.getenv("GOYO_SEED_SAMPLE", "1") not in ("0", "false", "False")
+# Whether to seed demo/sample content. Default OFF (audit 2026-10-31, finding 3):
+# the sample set includes an Admin with a known password, and a server that lost
+# this variable must not create it. Set GOYO_SEED_SAMPLE=1 for a local database
+# that wants placeholder users, destinations/highlights and fake deletion requests.
+SEED_SAMPLE_DATA = os.getenv("GOYO_SEED_SAMPLE", "0") not in ("0", "false", "False")
 
 # Categories are functional reference data the app can't run without
 # (places, itinerary engine, explore filters all key off them), so they are
@@ -2612,11 +2678,23 @@ def login_user(credentials: LoginSchema, request: Request,
         _note_login_failure(email_key)
         raise HTTPException(status_code=401, detail="Invalid email or password")
 
+    if user.role == "Admin":
+        # An admin signs in with the emailed code (request-code / verify-code) and
+        # nothing else (audit 2026-10-31, finding 4). A password that opens the whole
+        # back office is only as strong as the weakest one ever set on it, and the
+        # seeded one was "admin". The answer is a wrong password's, word for word,
+        # and the password is still compared so the time matches an ordinary
+        # account's wrong guess: this route must not tell a stranger which addresses
+        # are admins. (An address with no account at all still returns before any
+        # comparison, as it always did.) The attempt counts toward the lockout.
+        verify_password(credentials.password, user.password)
+        _note_login_failure(email_key)
+        _audit(user.email, "admin_password_login_refused", ip=ip,
+               severity="warning")
+        raise HTTPException(status_code=401, detail="Invalid email or password")
+
     if not verify_password(credentials.password, user.password):
         _note_login_failure(email_key)
-        # Audit failed sign-ins for privileged accounts (credential attacks).
-        if user.role == "Admin":
-            _audit(user.email, "admin_login_failed", ip=ip, severity="warning")
         raise HTTPException(status_code=401, detail="Invalid email or password")
 
     _LOGIN_FAILURES.pop(email_key, None)   # a real sign-in clears the counter
@@ -2627,8 +2705,6 @@ def login_user(credentials: LoginSchema, request: Request,
 
     # Signing back into a soft-deleted account restores/recycles it.
     _reactivate_on_signin(db, user)
-    if user.role == "Admin":
-        _audit(user.email, "admin_login", ip=ip, severity="info")
     out = UserSchema.from_orm(user).dict()
     out["token"] = create_session_token(user.email, user.token_version)
     return out
@@ -3460,8 +3536,14 @@ def get_analytics(db: Session = Depends(get_db)):
         "auth_denied_24h": db.query(AuditLog).filter(
             AuditLog.action == "admin_auth_denied",
             AuditLog.created_at >= cutoff_24h).count(),
+        # Every way an admin sign-in can fail. The field keeps its name (the panel
+        # reads it), but 'admin_login_failed' alone went blind when the code became
+        # the only way in: a wrong code is 'admin_code_failed', and a password
+        # attempt is 'admin_password_login_refused' (audit 2026-10-31, finding 4).
+        # The old name stays in the list so history from before still counts.
         "admin_login_failed_24h": db.query(AuditLog).filter(
-            AuditLog.action == "admin_login_failed",
+            AuditLog.action.in_(("admin_login_failed", "admin_code_failed",
+                                 "admin_password_login_refused")),
             AuditLog.created_at >= cutoff_24h).count(),
         "critical_events_24h": db.query(AuditLog).filter(
             AuditLog.severity == "critical",
