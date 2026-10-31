@@ -7,9 +7,11 @@ seed_data() itself skips in production (GOYO_SEED_SAMPLE=0).
 Safe to re-run: it does nothing if the admin already exists.
 
     venv/Scripts/python.exe seed_admin.py
-    # optional: GOYO_ADMIN_PASSWORD=... to set the password (defaults to 'admin')
+    # optional: GOYO_ADMIN_PASSWORD=... to set a password. Unset means a random one
+    # nobody is told: an admin signs in with an emailed code, never a password.
 """
 import os
+import secrets
 from dotenv import load_dotenv
 
 load_dotenv()
@@ -19,7 +21,10 @@ import main
 from main import SessionLocal, User, get_password_hash
 
 ADMIN_EMAIL = "admin@goyo.com"
-ADMIN_PW = os.getenv("GOYO_ADMIN_PASSWORD", "admin")
+# No known default. An admin signs in with the emailed code (main.login_user refuses
+# a password for the Admin role -- audit 2026-10-31, finding 4), so this only has to
+# be a password nobody can guess: unset means a random one that is never shown.
+ADMIN_PW = os.getenv("GOYO_ADMIN_PASSWORD") or secrets.token_urlsafe(24)
 
 
 def seed_admin():
@@ -40,8 +45,8 @@ def seed_admin():
         db.commit()
         # The password is deliberately not printed. This runs against
         # production databases, and stdout ends up in container logs.
-        print(f"[seed_admin] created {ADMIN_EMAIL} — set GOYO_ADMIN_PASSWORD "
-              f"and CHANGE it before launch")
+        print(f"[seed_admin] created {ADMIN_EMAIL}; it signs in with an emailed "
+              f"code (request-code), not a password")
     finally:
         db.close()
 

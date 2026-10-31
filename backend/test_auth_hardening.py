@@ -75,11 +75,20 @@ def teardown_module(module):
 
 
 def _register(email, password="hunter2", name=None):
-    r = client.post("/api/auth/register", json={
-        "user_name": name or email.split("@")[0], "email": email,
-        "password": password})
-    assert r.status_code in (200, 201), r.text
-    return r.json()
+    """An account for the tests below to sign in to. The public register route is
+    gone (audit 2026-10-31, finding 2: it let a stranger claim an address before
+    its owner signed in), so this writes the row an admin-added account has."""
+    db = main.SessionLocal()
+    try:
+        user = main.User(user_name=name or email.split("@")[0], email=email,
+                         password=main.get_password_hash(password), role="User",
+                         status="Active", joined="2026-01-01")
+        db.add(user)
+        db.commit()
+        db.refresh(user)
+        return main.UserSchema.from_orm(user).dict()
+    finally:
+        db.close()
 
 
 def _login(email, password):

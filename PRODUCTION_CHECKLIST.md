@@ -135,8 +135,10 @@ For production:
 
 ## 7. Secrets & credentials to change
 
-1. **Admin password** — `admin@goyo.com` is still `admin`. Log in and change
-   it (or re-seed the admin with a strong password) before launch.
+1. **Admin password** — no longer a way in: an admin signs in with the emailed
+   code only (`/api/auth/login` refuses the Admin role, 2026-10-31). The seeded
+   password is moot, but a seeded `admin@goyo.com` should still not exist in
+   production.
 2. **Test user** — remove `test@goyo.com` or reset its password.
 3. **`GOYO_JWT_SECRET`** — set a strong random value (§2).
 4. **`coin_secret.key`** — the HMAC key sealing the coin ledger. It's
@@ -200,7 +202,7 @@ on a schedule, with no way to push a fix. See the note in
 
 Still open:
 
-- [ ] Admin password rotated for launch; confirm no test users remain
+- [ ] Confirm no seeded or test users remain (admins sign in with the emailed code)
 - [ ] `coin_secret.key` backed up somewhere off this repo
 - [ ] DB backups + error tracking enabled
 - [ ] Load test the itinerary build at expected traffic. A cold build is ~9.5s

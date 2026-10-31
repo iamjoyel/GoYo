@@ -70,10 +70,16 @@ def teardown_module(module):
 
 
 def _register(email, password="refresh-pw"):
-    r = client.post("/api/auth/register", json={
-        "user_name": email.split("@")[0].replace("-", "_"), "email": email,
-        "password": password})
-    assert r.status_code in (200, 201), r.text
+    # The public register route is gone (audit 2026-10-31, finding 2), so write
+    # the row an admin-added account has.
+    db = main.SessionLocal()
+    try:
+        db.add(main.User(user_name=email.split("@")[0].replace("-", "_"),
+                         email=email, password=main.get_password_hash(password),
+                         role="User", status="Active", joined="2026-01-01"))
+        db.commit()
+    finally:
+        db.close()
 
 
 def _token(email, password="refresh-pw"):

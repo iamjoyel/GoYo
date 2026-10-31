@@ -440,7 +440,7 @@ def _auth(email: str) -> dict:
             db.commit()
     finally:
         db.close()
-    return {"Authorization": f"Bearer {main.create_session_token(email)}"}
+    return {"Authorization": f"Bearer {main.create_session_token(email, amr='otp')}"}
 
 
 def _register(account=None, **body):

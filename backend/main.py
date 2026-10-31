@@ -69,6 +69,70 @@ log = logging.getLogger("goyo")
 
 SQLALCHEMY_DATABASE_URL = os.getenv("GOYO_DATABASE_URL", "sqlite:///./goyo.db")
 
+# ── Refuse to run against a real database on settings that fail open ─────────
+# Defined here, not beside the JWT code below, because the check has to run before
+# the engine is built or anything touches the database.
+_JWT_DEV_DEFAULT = "goyo_secret_key_for_jwt_session_tokens"
+_MIN_SECRET_CHARS = 32
+
+def production_config_problems(env, database_url) -> list:
+    """What makes this process unsafe to run against a real database; empty when
+    there is nothing.
+
+    A server whose database is not SQLite is a production server. Four settings were
+    safe only if somebody remembered them, and each failed OPEN when missing (audit
+    2026-10-31, finding 3):
+
+      * GOYO_JWT_SECRET fell back to a string in the source. The source ships inside
+        the backend image, so a server that lost the variable would sign every
+        session, an admin's included, with a key anyone can read.
+      * GOYO_KEY_WRAP_SECRET fell back the same way, which makes every Connect chat
+        key unwrappable.
+      * An empty GOOGLE_CLIENT_IDS skipped the audience check, so a Google ID token
+        issued to ANY app signed in.
+      * GOYO_SEED_SAMPLE defaulted to ON, which creates sample users, an Admin with a
+        known password among them.
+
+    "Weak" is missing, the built-in default, or under _MIN_SECRET_CHARS (the recipe in
+    .env.example, secrets.token_urlsafe(48), gives 64). SQLite is local development and
+    the test suite, which keep their defaults. A message names a setting and never its
+    value. Takes `env` so it can be tested without touching the real one.
+    """
+    if database_url.startswith("sqlite"):
+        return []
+
+    def weak(name, default):
+        value = (env.get(name) or "").strip()
+        return not value or value == default or len(value) < _MIN_SECRET_CHARS
+
+    problems = []
+    if weak("GOYO_JWT_SECRET", _JWT_DEV_DEFAULT):
+        problems.append(
+            f"GOYO_JWT_SECRET is missing, the built-in default or under "
+            f"{_MIN_SECRET_CHARS} characters: anyone could forge a session, an "
+            f"admin's included")
+    if weak("GOYO_KEY_WRAP_SECRET", key_service._WRAP_DEV_DEFAULT):
+        problems.append(
+            f"GOYO_KEY_WRAP_SECRET is missing, the built-in default or under "
+            f"{_MIN_SECRET_CHARS} characters: every Connect chat key could be "
+            f"unwrapped")
+    if not any(c.strip() for c in (env.get("GOOGLE_CLIENT_IDS") or "").split(",")):
+        problems.append(
+            "GOOGLE_CLIENT_IDS is empty: Google sign-in would accept an ID token "
+            "issued to any app")
+    if env.get("GOYO_SEED_SAMPLE", "0") not in ("0", "false", "False"):
+        problems.append(
+            "GOYO_SEED_SAMPLE is on: it creates sample users, an Admin with a "
+            "known password among them")
+    return problems
+
+_config_problems = production_config_problems(os.environ, SQLALCHEMY_DATABASE_URL)
+if _config_problems:
+    raise SystemExit(
+        "refusing to start against a managed database:\n  - "
+        + "\n  - ".join(_config_problems)
+        + "\nSet them in backend/.env (see .env.example). Nothing was changed.")
+
 # check_same_thread is a SQLite-only argument; omit it for other backends.
 _engine_kwargs = (
     {"connect_args": {"check_same_thread": False}}
@@ -214,6 +278,11 @@ MAX_UPLOAD_BYTES = 8 * 1024 * 1024  # 8 MB
 # vector. 2 MB is orders of magnitude above any legitimate JSON payload; large
 # uploads are multipart (a different content-type) and keep their own 8 MB cap.
 MAX_JSON_BODY_BYTES = 2 * 1024 * 1024  # 2 MB
+# Cap on ANY request body, JSON or multipart, enforced by RequestBodyGuard before a
+# route (or SanitizationMiddleware) reads a byte: an 8 MB image plus the multipart
+# framing around it. The Caddyfile's request_body is a little larger, so it only
+# catches what gets past this one.
+MAX_REQUEST_BODY_BYTES = MAX_UPLOAD_BYTES + 1024 * 1024  # 9 MB
 
 # ── Media storage backend ────────────────────────────────────────────────
 # Cloudflare R2 (S3-compatible) when all five vars are set, else local disk.
@@ -605,6 +674,121 @@ class SanitizationMiddleware(BaseHTTPMiddleware):
                 "default-src 'none'; sandbox")
             response.headers["Content-Disposition"] = "inline"
         return response
+
+class RequestBodyGuard:
+    """Turns away a request body the API would never accept, before anything
+    parses it (audit 2026-10-31, finding 5).
+
+    Two gaps the framework leaves open:
+
+      * Starlette 1.0.0 ignores `max_fields` and `max_part_size` for
+        application/x-www-form-urlencoded (GHSA-82w8-qh3p-5jfq), so one anonymous
+        body of a million tiny fields blocks the event loop for seconds. FastAPI
+        parses a Form/File body BEFORE the route's require_self runs, which is how
+        profile-image, photos and voice were reachable by anyone. No route here
+        takes a urlencoded body -- uploads are multipart, everything else is JSON --
+        so one that carries a body is refused outright (415). That also keeps the
+        bug unreachable until Starlette itself is upgraded.
+      * Nothing capped a body's size. A declared Content-Length over the cap is
+        refused without reading a byte; a body with no length (chunked), or one that
+        lies about it, is counted as it arrives and cut off at the cap.
+        SanitizationMiddleware's 2 MB JSON check only ran after `await
+        request.body()` had read a chunked body in full.
+
+    Pure ASGI rather than BaseHTTPMiddleware, so it can wrap `receive` and see the
+    body before any other layer does. Only methods that carry a body are looked at.
+    A refusal leaves from outside the CORS layer, so a browser shows a network error
+    rather than the 413; only abusive requests get here, and an image between 8 and
+    9 MB still gets its route's own readable 400.
+    """
+
+    _BODY_METHODS = ("POST", "PUT", "PATCH", "DELETE")
+
+    def __init__(self, app, max_bytes: int = MAX_REQUEST_BODY_BYTES):
+        self.app = app
+        self.max_bytes = max_bytes
+
+    async def __call__(self, scope, receive, send):
+        if scope["type"] != "http" or scope["method"] not in self._BODY_METHODS:
+            await self.app(scope, receive, send)
+            return
+        # Every copy of a header is read, not one picked: Starlette trusts the FIRST
+        # Content-Type, so a harmless-looking second one must not hide a urlencoded
+        # one (and a dict() of the headers would keep only the last).
+        kinds, lengths, chunked = [], [], False
+        for name, value in scope["headers"]:
+            if name == b"content-type":
+                kinds.append(value.split(b";")[0].strip().lower())
+            elif name == b"content-length":
+                lengths.append(value.strip())
+            elif name == b"transfer-encoding":
+                chunked = True
+        # An EMPTY urlencoded POST is harmless and common -- axios gives every
+        # body-less POST this content type with Content-Length: 0, and the admin
+        # panel has several -- so only one that carries a body is refused.
+        has_body = chunked or any(n != b"0" for n in lengths)
+        if has_body and b"application/x-www-form-urlencoded" in kinds:
+            await self._refuse(send, 415, "Unsupported content type")
+            return
+        # JSON keeps its own, much smaller cap. SanitizationMiddleware enforces it only
+        # after buffering the body, so without this a chunked JSON stream could fill
+        # memory up to the 9 MB upload cap first.
+        limit = (min(self.max_bytes, MAX_JSON_BODY_BYTES)
+                 if b"application/json" in kinds else self.max_bytes)
+        if any(n.isdigit() and int(n) > limit for n in lengths):
+            await self._refuse(send, 413, "Request body too large")
+            return
+
+        received = 0
+        over = False        # the body outgrew the cap
+        started = False     # the app's own response has begun
+        answered = False    # our 413 has gone out
+
+        async def counted_receive():
+            nonlocal received, over
+            if over:
+                return {"type": "http.disconnect"}
+            message = await receive()
+            if message["type"] == "http.request":
+                received += len(message.get("body", b""))
+                if received > limit:
+                    # Not an exception: FastAPI turns anything raised while it
+                    # parses a body into its own 400 ("error parsing the body"),
+                    # which is what raising here did. The app is told the client
+                    # went away -- the one event every layer already handles --
+                    # and whatever it answers is replaced below.
+                    over = True
+                    return {"type": "http.disconnect"}
+            return message
+
+        async def guarded_send(message):
+            nonlocal started, answered
+            if not over:
+                if message["type"] == "http.response.start":
+                    started = True
+                await send(message)
+            elif not started and not answered:
+                answered = True
+                await self._refuse(send, 413, "Request body too large")
+
+        try:
+            await self.app(scope, counted_receive, guarded_send)
+        except Exception:
+            # What the app made of the cut-off (a ClientDisconnect, a 400) is not
+            # worth a traceback: the caller is about to get the 413.
+            if not over:
+                raise
+        if over and not started and not answered:
+            await self._refuse(send, 413, "Request body too large")
+
+    @staticmethod
+    async def _refuse(send, status: int, detail: str):
+        body = pyjson.dumps({"detail": detail}).encode()
+        await send({"type": "http.response.start", "status": status,
+                    "headers": [(b"content-type", b"application/json"),
+                                (b"content-length", str(len(body)).encode()),
+                                (b"x-content-type-options", b"nosniff")]})
+        await send({"type": "http.response.body", "body": body})
 
 # Models
 place_categories = Table('place_categories', Base.metadata,
@@ -1454,8 +1638,9 @@ class AccessGuardMiddleware(BaseHTTPMiddleware):
     """Server-side access control:
 
     - /api/admin/*  requires `Authorization: Bearer <session token>` from an
-      Active Admin account (the dashboard gets its token at login) — the
-      client-side login gate alone is not a security boundary.
+      Active Admin account, signed in with the emailed code (`amr: "otp"`; the
+      dashboard gets its token at that sign-in) — the client-side login gate
+      alone is not a security boundary.
     - /api/auth/*   is rate-limited per IP (brute-force + abuse-cost guard).
     """
     _AUTH_LIMIT = 15          # requests per window per IP
@@ -1488,6 +1673,7 @@ class AccessGuardMiddleware(BaseHTTPMiddleware):
                 token = authz[7:] if authz.lower().startswith("bearer ") else ""
                 email = decode_session_token(token) if token else None
                 ok = False
+                why = None
                 if email:
                     db = SessionLocal()
                     try:
@@ -1495,10 +1681,17 @@ class AccessGuardMiddleware(BaseHTTPMiddleware):
                         ok = bool(u and u.role == "Admin" and u.status == "Active")
                     finally:
                         db.close()
+                    # Only a session the emailed code produced opens the admin API
+                    # (audit 2026-10-31, finding 4). A valid Admin token from
+                    # Google/Apple sign-in in the app, or one from before this rule,
+                    # gets the same 401 as any other refusal; the audit row says why.
+                    if ok and _token_amr(token) != "otp":
+                        ok = False
+                        why = "session was not signed in with an emailed code"
                 if not ok:
                     ip = request.client.host if request.client else None
                     _audit(email or "unknown", "admin_auth_denied",
-                           target=path, ip=ip, severity="warning")
+                           target=path, detail=why, ip=ip, severity="warning")
                     return JSONResponse(
                         status_code=401,
                         content={"detail": "Admin authorization required"})
@@ -1624,6 +1817,11 @@ app.add_middleware(SanitizationMiddleware)
 
 # Compress list-heavy JSON responses (places, connect feeds) on the wire.
 app.add_middleware(GZipMiddleware, minimum_size=1024)
+
+# Turns away a body the API would never accept (urlencoded, or over the size cap)
+# before anything below reads it. Just inside Metrics so a refusal still counts in
+# the error rate, and outside Sanitization, which reads JSON bodies in full.
+app.add_middleware(RequestBodyGuard)
 
 # Outermost: measure true end-to-end latency of every request.
 app.add_middleware(MetricsMiddleware)
@@ -1800,7 +1998,8 @@ class AuthResponse(BaseModel):
 # it MUST be a strong random value from the environment in production. The
 # baked-in default is for local dev only; a public deploy that keeps it
 # lets anyone forge admin sessions.
-_JWT_DEV_DEFAULT = "goyo_secret_key_for_jwt_session_tokens"
+# (_JWT_DEV_DEFAULT is defined near the top of the file: production_config_problems
+# needs it before the database is touched.)
 JWT_SECRET_KEY = os.getenv("GOYO_JWT_SECRET", _JWT_DEV_DEFAULT)
 if JWT_SECRET_KEY == _JWT_DEV_DEFAULT:
     print("WARNING: using the default JWT secret — set GOYO_JWT_SECRET "
@@ -1876,15 +2075,23 @@ def _bump_token_version(db: Session, user: "User") -> None:
     ).delete(synchronize_session=False)
 
 def create_session_token(email: str, token_version: int = 0,
-                         expires=None) -> str:
+                         expires=None, amr: Optional[str] = None) -> str:
     # `expires` is a JWT `exp` (epoch seconds) carried over from a token being
     # re-issued, so a re-issue never lengthens the credential it replaces.
+    #
+    # `amr` records HOW the session was signed in, as RFC 8176 names it: "otp" is
+    # the emailed code. Only that kind opens /api/admin (AccessGuardMiddleware), so
+    # a Google/Apple session on an Admin-role account is an app session and nothing
+    # more. Every re-issue of a session passes its `amr` on and none ever grants one:
+    # a minting path that forgets it costs an admin a fresh sign-in, never access.
     payload = {
         "sub": email,
         "tv": int(token_version or 0),
         "exp": (expires if expires is not None
                 else datetime.utcnow() + timedelta(days=30))
     }
+    if amr:
+        payload["amr"] = amr
     return jwt.encode(payload, JWT_SECRET_KEY, algorithm=JWT_ALGORITHM)
 
 def decode_session_token(token: str) -> Optional[str]:
@@ -1903,6 +2110,16 @@ def decode_session_token(token: str) -> Optional[str]:
         if current >= 0 and int(payload.get("tv", 0) or 0) != current:
             return None
         return email
+    except jwt.PyJWTError:
+        return None
+
+def _token_amr(token: str) -> Optional[str]:
+    """How a session token says it was signed in ("otp" = the emailed code), or
+    None. Reads the claim only: callers have already had decode_session_token
+    check the signature, expiry and revocation."""
+    try:
+        return jwt.decode(token, JWT_SECRET_KEY,
+                          algorithms=[JWT_ALGORITHM]).get("amr")
     except jwt.PyJWTError:
         return None
 
@@ -2305,10 +2522,11 @@ class PlaceHoursUpdateSchema(BaseModel):
     last_admission_minutes: Optional[int] = None
     hours: List[PlaceHourEntrySchema] = []
 
-# Whether to seed demo/sample content. Default ON for local dev; set
-# GOYO_SEED_SAMPLE=0 in production so a restart never re-creates sample
-# users, placeholder destinations/highlights or fake deletion requests.
-SEED_SAMPLE_DATA = os.getenv("GOYO_SEED_SAMPLE", "1") not in ("0", "false", "False")
+# Whether to seed demo/sample content. Default OFF (audit 2026-10-31, finding 3):
+# the sample set includes an Admin with a known password, and a server that lost
+# this variable must not create it. Set GOYO_SEED_SAMPLE=1 for a local database
+# that wants placeholder users, destinations/highlights and fake deletion requests.
+SEED_SAMPLE_DATA = os.getenv("GOYO_SEED_SAMPLE", "0") not in ("0", "false", "False")
 
 # Categories are functional reference data the app can't run without
 # (places, itinerary engine, explore filters all key off them), so they are
@@ -2391,8 +2609,20 @@ def seed_data():
 
 
 # Auth Endpoints
-@app.post("/api/auth/register", response_model=UserSchema)
-def register_user(user: RegisterSchema, db: Session = Depends(get_db)):
+
+# An admin adds a password account here; nobody else can. This was
+# POST /api/auth/register, open to the whole internet: no token, no emailed code,
+# no age check. Anyone could register somebody else's address with a password of
+# their own, and when that person later signed in with Google or Apple,
+# _find_oauth_user matched on the address and put them in the squatter's account --
+# which the squatter could still open with the password (audit 2026-10-31,
+# finding 2). Under /api/admin it is gated by AccessGuardMiddleware, so a route
+# cannot forget the check. The app never called it; the admin panel's "Add user"
+# form did, and that form is how a second admin is onboarded (add the user, then
+# promote the role), so it moved rather than going.
+@app.post("/api/admin/users", response_model=UserSchema)
+def register_user(user: RegisterSchema, actor: str = Depends(admin_actor),
+                  db: Session = Depends(get_db)):
     # Format validation: username is letters/numbers/_ only; email must be
     # a real address shape; passwords need a minimum length.
     user_name = validate_username(user.user_name)
@@ -2437,6 +2667,7 @@ def register_user(user: RegisterSchema, db: Session = Depends(get_db)):
         # Joined with a friend's code → the referrer earns 20 from the vault.
         if user.referral_code:
             _apply_referral(db, email, user.referral_code)
+    _audit(actor, "user_create", target=email)
     return new_user
 
 # Per-account sign-in lockout. The per-IP limiter in AccessGuardMiddleware stops
@@ -2474,11 +2705,23 @@ def login_user(credentials: LoginSchema, request: Request,
         _note_login_failure(email_key)
         raise HTTPException(status_code=401, detail="Invalid email or password")
 
+    if user.role == "Admin":
+        # An admin signs in with the emailed code (request-code / verify-code) and
+        # nothing else (audit 2026-10-31, finding 4). A password that opens the whole
+        # back office is only as strong as the weakest one ever set on it, and the
+        # seeded one was "admin". The answer is a wrong password's, word for word,
+        # and the password is still compared so the time matches an ordinary
+        # account's wrong guess: this route must not tell a stranger which addresses
+        # are admins. (An address with no account at all still returns before any
+        # comparison, as it always did.) The attempt counts toward the lockout.
+        verify_password(credentials.password, user.password)
+        _note_login_failure(email_key)
+        _audit(user.email, "admin_password_login_refused", ip=ip,
+               severity="warning")
+        raise HTTPException(status_code=401, detail="Invalid email or password")
+
     if not verify_password(credentials.password, user.password):
         _note_login_failure(email_key)
-        # Audit failed sign-ins for privileged accounts (credential attacks).
-        if user.role == "Admin":
-            _audit(user.email, "admin_login_failed", ip=ip, severity="warning")
         raise HTTPException(status_code=401, detail="Invalid email or password")
 
     _LOGIN_FAILURES.pop(email_key, None)   # a real sign-in clears the counter
@@ -2489,8 +2732,6 @@ def login_user(credentials: LoginSchema, request: Request,
 
     # Signing back into a soft-deleted account restores/recycles it.
     _reactivate_on_signin(db, user)
-    if user.role == "Admin":
-        _audit(user.email, "admin_login", ip=ip, severity="info")
     out = UserSchema.from_orm(user).dict()
     out["token"] = create_session_token(user.email, user.token_version)
     return out
@@ -2501,6 +2742,41 @@ class RequestCodeSchema(BaseModel):
 class VerifyCodeSchema(BaseModel):
     email: str
     code: str
+
+# Wrong emailed codes, counted per address over a window and APART from the code
+# row (audit 2026-10-31, finding 8). The count used to live on the row, and the row
+# was deleted when its five guesses ran out, so the "20 wrong guesses across
+# resends" cap and the 60 s resend cooldown both restarted every cycle: five
+# guesses per code, unlimited codes, against the only way into the back office.
+# Now the 20th wrong code within an hour locks the address: no code is mailed and
+# none is accepted, the right one included. The lock lifts when the hour passes, or
+# on a backend restart -- which is also how the owner gets back in if somebody is
+# holding the address locked on purpose, the price of any lockout. In memory and per
+# worker, like _LOGIN_FAILURES; production runs one worker.
+_CODE_FAILURES: dict = {}           # email -> [timestamps of wrong codes]
+_CODE_MAX_FAILURES = 20             # four full codes' worth
+_CODE_FAIL_WINDOW_S = 3600.0
+
+def _code_locked(email: str) -> bool:
+    now = time.time()
+    fails = [t for t in _CODE_FAILURES.get(email, [])
+             if now - t < _CODE_FAIL_WINDOW_S]
+    if fails:
+        _CODE_FAILURES[email] = fails
+    else:
+        _CODE_FAILURES.pop(email, None)
+    return len(fails) >= _CODE_MAX_FAILURES
+
+def _note_code_failure(email: str) -> bool:
+    """Record one wrong code. True when it is the one that locks the address."""
+    now = time.time()
+    fails = [t for t in _CODE_FAILURES.get(email, [])
+             if now - t < _CODE_FAIL_WINDOW_S]
+    fails.append(now)
+    if len(_CODE_FAILURES) > 10000:         # cap memory under abuse
+        _CODE_FAILURES.clear()
+    _CODE_FAILURES[email] = fails
+    return len(fails) == _CODE_MAX_FAILURES
 
 @app.post("/api/auth/request-code")
 def request_login_code(data: RequestCodeSchema, request: Request,
@@ -2516,6 +2792,13 @@ def request_login_code(data: RequestCodeSchema, request: Request,
     if not user or user.role != "Admin" or user.status == "Suspended":
         return generic
 
+    if _code_locked(email):
+        # Too many wrong codes lately: stop issuing, and say nothing different.
+        _audit(email, "admin_code_throttled",
+               ip=request.client.host if request.client else None,
+               severity="warning")
+        return generic
+
     now = datetime.utcnow()
     recent = (db.query(LoginCode)
               .filter(LoginCode.email == email, LoginCode.purpose == "admin")
@@ -2529,32 +2812,16 @@ def request_login_code(data: RequestCodeSchema, request: Request,
             pass
 
     code = f"{secrets.randbelow(1_000_000):06d}"
-    # Carry the wrong-guess count across a resend.
-    #
-    # A resend deleted the row and created a fresh one with attempts = 0, so
-    # the 5-attempt burn restarted every 60 seconds and the real ceiling was
-    # about 5 guesses a minute, forever. Against a 6-digit space that is
-    # impractical rather than safe, and this is the ADMIN sign-in path.
-    _prior_attempts = 0
-    _existing = (db.query(LoginCode)
-                 .filter(LoginCode.email == email,
-                         LoginCode.purpose == "admin")
-                 .order_by(LoginCode.id.desc()).first())
-    if _existing is not None:
-        _prior_attempts = int(_existing.attempts or 0)
-    if _prior_attempts >= LOGIN_CODE_MAX_ATTEMPTS * 4:
-        # Too many wrong guesses across too many codes: stop issuing, and say
-        # nothing different about it.
-        _audit(email, "admin_code_throttled",
-               ip=request.client.host if request.client else None,
-               severity="warning")
-        return generic
+    # A new code gets its own five guesses. The count ACROSS codes lives in
+    # _CODE_FAILURES, not on this row: copying the old row's count into the new one
+    # (as this did) left a code issued after three typos with two guesses, and the
+    # cap it was meant to enforce restarted whenever the row was deleted.
     (db.query(LoginCode)
        .filter(LoginCode.email == email, LoginCode.purpose == "admin").delete())
     db.add(LoginCode(
         email=email, code_hash=get_password_hash(code),
         expires_at=(now + timedelta(minutes=LOGIN_CODE_TTL_MIN)).isoformat(),
-        attempts=_prior_attempts, created_at=now.isoformat(), purpose="admin"))
+        attempts=0, created_at=now.isoformat(), purpose="admin"))
     db.commit()
 
     html = (
@@ -2593,6 +2860,8 @@ def verify_login_code(data: VerifyCodeSchema, request: Request,
            .order_by(LoginCode.id.desc()).first())
     if not rec:
         raise invalid
+    if _code_locked(email):
+        raise invalid       # too many wrong codes lately: none works, the right one included
     try:
         expired = datetime.utcnow() > datetime.fromisoformat(rec.expires_at)
     except ValueError:
@@ -2604,6 +2873,9 @@ def verify_login_code(data: VerifyCodeSchema, request: Request,
         rec.attempts = (rec.attempts or 0) + 1
         db.commit()
         _audit(email, "admin_code_failed", ip=ip, severity="warning")
+        if _note_code_failure(email):
+            # Once, as the lock begins: the one event worth being woken for.
+            _audit(email, "admin_code_locked", ip=ip, severity="critical")
         raise invalid
 
     user = db.query(User).filter(User.email == email).first()
@@ -2614,10 +2886,12 @@ def verify_login_code(data: VerifyCodeSchema, request: Request,
     (db.query(LoginCode)
        .filter(LoginCode.email == email, LoginCode.purpose == "admin").delete())
     db.commit()
+    _CODE_FAILURES.pop(email, None)         # a real sign-in clears the count
     _reactivate_on_signin(db, user)
     _audit(email, "admin_login", ip=ip, severity="info")
     out = UserSchema.from_orm(user).dict()
-    out["token"] = create_session_token(user.email, user.token_version)
+    out["token"] = create_session_token(user.email, user.token_version,
+                                        amr="otp")
     return out
 
 @app.post("/api/auth/reset-password")
@@ -2658,8 +2932,13 @@ def reset_password(request: Request, data: PasswordResetSchema,
     _bump_token_version(db, user)
     db.commit()
     _audit(email, "password_changed", ip=ip, severity="info")
+    # The session that made the change stays signed in AND keeps how it signed in:
+    # an admin's code session must still open the admin API afterwards.
     return {"status": "success", "message": "Password updated",
-            "token": create_session_token(user.email, user.token_version)}
+            "token": create_session_token(
+                user.email, user.token_version,
+                amr=_token_amr(
+                    request.headers.get("authorization", "")[7:].strip()))}
 
 class LogoutSchema(BaseModel):
     # Hand this session's token back at the new version (the passkey's copy).
@@ -2726,7 +3005,8 @@ def logout(request: Request, data: Optional[LogoutSchema] = None,
                 return {"status": "ok",
                         "token": create_session_token(
                             user.email, row_tv + 1,
-                            expires=claims["exp"])}
+                            expires=claims["exp"],
+                            amr=claims.get("amr"))}
     return {"status": "ok"}
 
 @app.post("/api/auth/refresh")
@@ -2767,7 +3047,8 @@ def refresh_session(request: Request, db: Session = Depends(get_db)):
     if (user is None or user.status == "Suspended"
             or int(claims.get("tv", 0) or 0) != row_tv):
         raise invalid
-    token = create_session_token(user.email, row_tv)
+    # Passes on how the session signed in; never grants it (see create_session_token).
+    token = create_session_token(user.email, row_tv, amr=claims.get("amr"))
     db.commit()     # releases the row lock; nothing was written
     return {"token": token}
 
@@ -2793,8 +3074,11 @@ def change_admin_login_email(data: AdminEmailSchema,
     db.query(LoginCode).filter(LoginCode.email == actor).delete()  # old address
     db.commit()
     _audit(new_email, "admin_login_email_changed", severity="info")
+    # The caller got through AccessGuardMiddleware, so its session is the
+    # code-signed kind; the new token must be too or the dashboard locks itself out.
     return {"status": "ok", "email": new_email,
-            "token": create_session_token(new_email, user.token_version)}
+            "token": create_session_token(new_email, user.token_version,
+                                          amr="otp")}
 
 def _oauth_result(db: Session, provider: str, email: Optional[str],
                   name: Optional[str], picture: Optional[str]) -> AuthResponse:
@@ -3322,8 +3606,14 @@ def get_analytics(db: Session = Depends(get_db)):
         "auth_denied_24h": db.query(AuditLog).filter(
             AuditLog.action == "admin_auth_denied",
             AuditLog.created_at >= cutoff_24h).count(),
+        # Every way an admin sign-in can fail. The field keeps its name (the panel
+        # reads it), but 'admin_login_failed' alone went blind when the code became
+        # the only way in: a wrong code is 'admin_code_failed', and a password
+        # attempt is 'admin_password_login_refused' (audit 2026-10-31, finding 4).
+        # The old name stays in the list so history from before still counts.
         "admin_login_failed_24h": db.query(AuditLog).filter(
-            AuditLog.action == "admin_login_failed",
+            AuditLog.action.in_(("admin_login_failed", "admin_code_failed",
+                                 "admin_password_login_refused")),
             AuditLog.created_at >= cutoff_24h).count(),
         "critical_events_24h": db.query(AuditLog).filter(
             AuditLog.severity == "critical",
@@ -10301,8 +10591,19 @@ def connect_discover(
     results.sort(key=lambda t: t[0])
     return {"count": len(results), "profiles": [e for _, e in results[:limit]]}
 
+# Search is the one Connect route that walks every discoverable profile on a typed
+# term, so it is rationed: a page of at most CONNECT_SEARCH_MAX_RESULTS (the app's
+# own page size -- it never sends `limit`) and _CONNECT_SEARCH_LIMIT searches a
+# minute per account (the app searches 350 ms after the last keystroke, so a person
+# never gets near it). Per account, not per IP: a carrier NAT shares one address
+# across many travellers.
+CONNECT_SEARCH_MAX_RESULTS = 30
+_CONNECT_SEARCH_HITS: dict = {}     # account -> [timestamps]
+_CONNECT_SEARCH_LIMIT = 60
+_CONNECT_SEARCH_WINDOW_S = 60.0
+
 @app.get("/api/connect/search")
-def connect_search(email: str, q: str, limit: int = 30,
+def connect_search(email: str, q: str, request: Request, limit: int = 30,
                    db: Session = Depends(get_db)):
     """Find travellers by username or display name.
 
@@ -10311,12 +10612,23 @@ def connect_search(email: str, q: str, limit: int = 30,
     themselves off. Blocks apply in both directions, and the same
     shadowban/self exclusions as Discover — otherwise search would be a way
     around every one of them.
+
+    The caller is proven HERE. OwnershipGuardMiddleware only treats an `email`
+    value as a claim when it contains an "@", so `email=x` with no token walked
+    straight past it, and unlike Discover and Nearby this route never loaded the
+    caller's profile (_get_profile_or_404) -- the only reason those two did not
+    hand every discoverable traveller to anyone (audit 2026-10-31, finding 1).
     """
+    me = require_self(request, email)
     term = sanitize_text(q).strip().lower()
     if len(term) < 2:
         raise HTTPException(status_code=400,
                             detail="Type at least 2 characters to search")
-    me = email.strip().lower()
+    if _ip_rate_limited(_CONNECT_SEARCH_HITS, me, _CONNECT_SEARCH_LIMIT,
+                        _CONNECT_SEARCH_WINDOW_S):
+        raise HTTPException(status_code=429,
+                            detail="Too many searches — try again in a minute")
+    limit = min(max(limit, 1), CONNECT_SEARCH_MAX_RESULTS)
     blocked = _blocked_emails(db, me)
     swiped = {
         s.target_email for s in
@@ -11474,7 +11786,11 @@ def connect_block(data: BlockSchema, request: Request,
         db.add(ConnectBlock(blocker_email=blocker, blocked_email=blocked,
                             created_at=_now_str()))
         db.commit()
-    return {"status": "blocked", "blocked_email": blocked}
+    # The status alone. This used to add `blocked_email`: the real address behind
+    # whatever opaque handle the caller sent, which turned a handle back into an
+    # address for any signed-in account (audit 2026-10-31, finding 1). No client
+    # reads it -- they check the status code.
+    return {"status": "blocked"}
 
 @app.post("/api/connect/unblock")
 def connect_unblock(data: BlockSchema, request: Request,
@@ -11489,7 +11805,8 @@ def connect_unblock(data: BlockSchema, request: Request,
        .filter(ConnectBlock.blocker_email == blocker,
                ConnectBlock.blocked_email == blocked).delete())
     db.commit()
-    return {"status": "unblocked", "blocked_email": blocked}
+    # Status only, for the reason connect_block gives.
+    return {"status": "unblocked"}
 
 @app.get("/api/connect/blocks/{email}")
 def connect_blocks(email: str, request: Request,

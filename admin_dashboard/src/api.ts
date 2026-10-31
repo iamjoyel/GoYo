@@ -366,7 +366,7 @@ export interface AdminUser {
   status: string;
   joined: string;
   profile_image_url?: string | null;
-  /** Only present on the /api/auth/login response. */
+  /** Only present on the /api/auth/verify-code response. */
   token?: string | null;
 }
 
@@ -579,10 +579,11 @@ const queryString = (query: object) => {
 
 export const api = {
   // Auth
-  login: (email: string, password: string) =>
-    axios.post<AdminUser>(`${API_ORIGIN}/api/auth/login`, { email, password }).then(res => res.data),
+  // Adding a user is an admin act: the route sits under /api/admin, so the
+  // interceptor above attaches the session token. It used to be the public
+  // /api/auth/register, which let anyone claim an address before its owner did.
   register: (user_name: string, email: string, password: string) =>
-    axios.post<AdminUser>(`${API_ORIGIN}/api/auth/register`, { user_name, email, password }).then(res => res.data),
+    axios.post<AdminUser>(`${ADMIN}/users`, { user_name, email, password }).then(res => res.data),
   // Changing your own password. current_password is proof the session holder
   // knows the password being replaced -- the backend verifies it there rather
   // than here, so a stolen admin tab cannot rotate the password on its own.

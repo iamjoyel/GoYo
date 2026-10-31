@@ -58,8 +58,17 @@ def _clear_limiters():
 
 @pytest.fixture(scope="module")
 def token():
-    client.post("/api/auth/register", json={
-        "user_name": "cardowner", "email": EMAIL, "password": "hunter2pw"})
+    # The public register route is gone (audit 2026-10-31, finding 2), so write
+    # the row an admin-added account has.
+    db = main.SessionLocal()
+    try:
+        if db.query(main.User).filter(main.User.email == EMAIL).first() is None:
+            db.add(main.User(user_name="cardowner", email=EMAIL,
+                             password=main.get_password_hash("hunter2pw"),
+                             role="User", status="Active", joined="2026-01-01"))
+            db.commit()
+    finally:
+        db.close()
     main.AccessGuardMiddleware._auth_hits.clear()
     res = client.post("/api/auth/login",
                       json={"email": EMAIL, "password": "hunter2pw"})

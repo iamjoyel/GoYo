@@ -12,6 +12,19 @@ api.goyonders.com {
 	# is slow to undo and covers subdomains that are not Caddy's to promise.
 	header Strict-Transport-Security "max-age=31536000; includeSubDomains"
 
+	# No request body bigger than this reaches the app: uploads are capped at 8 MB
+	# by the app itself and nothing else here needs more than 2 MB, so 10 MB is all
+	# slack. Without it Caddy streamed any size straight through, and a
+	# multi-gigabyte body tied up the single worker (audit 2026-10-31, finding 5).
+	# The app has its own, slightly smaller cap (RequestBodyGuard) that needs no
+	# reload; this one also stops a body before it is relayed at all.
+	#
+	# A Caddyfile change needs `docker compose restart caddy` -- `up -d` alone does
+	# not re-read it (DEPLOY.md).
+	request_body {
+		max_size 10MB
+	}
+
 	reverse_proxy backend:8000 {
 		# Deploying restarts the backend container, and every request that
 		# lands in that window used to come back 504 — measured: 49 in one

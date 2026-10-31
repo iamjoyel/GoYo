@@ -76,7 +76,7 @@ def _ensure_admin() -> str:
 
 def _admin_headers():
     email = _ensure_admin()
-    return {"Authorization": f"Bearer {main.create_session_token(email)}"}
+    return {"Authorization": f"Bearer {main.create_session_token(email, amr='otp')}"}
 
 
 def _make_place(**overrides) -> int:

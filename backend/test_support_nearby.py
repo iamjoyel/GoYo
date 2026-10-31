@@ -78,7 +78,7 @@ def user(email, name=None, *, role="User", status="Active", profile=True,
 
 def headers(email):
     import main
-    return {"Authorization": f"Bearer {main.create_session_token(email)}"}
+    return {"Authorization": f"Bearer {main.create_session_token(email, amr='otp')}"}
 
 
 def admin_headers(email="safety_admin@goyo.test"):
