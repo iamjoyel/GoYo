@@ -4766,12 +4766,24 @@ class SupportSendSchema(BaseModel):
     email: str
     text: str
 
+# Every message is a row in an inbox somebody reads, and there was no limit on how many
+# one account could add (audit 2026-10-31, finding 11). Somebody asking for help sends
+# a handful; the busiest account production has seen sent one.
+_SUPPORT_BURST_LIMIT = 15           # messages per window per account
+_SUPPORT_BURST_WINDOW_S = 600.0
+_SUPPORT_DAY_LIMIT = 60             # ...and per day
+_SUPPORT_DAY_WINDOW_S = 86400.0
+
 @app.post("/api/app/support/messages")
 def send_support_message(data: SupportSendSchema, request: Request,
                          db: Session = Depends(get_db)):
     """Ask a question. Requires a session token — support threads are tied to
     an account so the reply has somewhere to go."""
-    require_self(request, data.email)
+    who = require_self(request, data.email)
+    # Counted only once the token is proven, or a stranger could spend somebody
+    # else's allowance by posting in their name.
+    _spend("support", who, _SUPPORT_BURST_LIMIT, _SUPPORT_BURST_WINDOW_S)
+    _spend("support_day", who, _SUPPORT_DAY_LIMIT, _SUPPORT_DAY_WINDOW_S)
     text = sanitize_text(data.text).strip()[:SUPPORT_MAX_LEN]
     if not text:
         raise HTTPException(status_code=400, detail="Message is empty")
@@ -5223,9 +5235,56 @@ def _ip_rate_limited(store: dict, ip: str, limit: int, window_s: float) -> bool:
     store[ip] = hits
     return False
 
+# One scheme for the endpoints that cost something (audit 2026-10-31, finding 11):
+# trip planning fans out to Nominatim, OSRM and Overpass, the place searches to
+# Nominatim and Photon, and support messages, feedback and telemetry are rows in a
+# database that holds 21 MB today. Each limiter is a named store of sliding windows
+# in _RATE_STORES. In memory and per worker, like every limiter here; production runs
+# one worker. The production volumes quoted beside the limits were read on 2026-10-31.
+_RATE_STORES: dict = {}     # limiter name -> {key: [timestamps]}
+
+def _spend(name: str, key: str, limit: int, window_s: float,
+           detail: str = "Too many requests — try again in a few minutes") -> None:
+    """Count one call against `key` in the limiter `name`, or raise 429 when `key`
+    has already made `limit` of them in the last `window_s` seconds. Everybody at
+    once is one key ("*"): a budget for the whole service."""
+    if _ip_rate_limited(_RATE_STORES.setdefault(name, {}), key, limit, window_s):
+        raise HTTPException(status_code=429, detail=detail,
+                            headers={"Retry-After": str(int(window_s))})
+
+def _ration(name: str, request: Request, per_account: int, per_ip: int,
+            window_s: float) -> None:
+    """`_spend` for whoever is asking. A signed-in caller is counted by account, so
+    travellers behind one carrier address do not share an allowance; everyone else
+    by address (`_ip_bucket`), with the larger allowance an address needs for that."""
+    who = (bearer_email(request) or "").strip().lower()
+    if who:
+        _spend(name, f"acct:{who}", per_account, window_s)
+    else:
+        ip = request.client.host if request.client else None
+        _spend(name, f"ip:{_ip_bucket(ip)}", per_ip, window_s)
+
+def _spend_budget(name: str, cost: int, budget: int, window_s: float) -> bool:
+    """Take `cost` from the service-wide budget `name` for the current window, or
+    take nothing and return False when it would not fit. A fixed window: the count
+    starts again when the window turns."""
+    now = time.time()
+    store = _RATE_STORES.setdefault(name, {})
+    entry = store.get("*")
+    if entry is None or now - entry[0] >= window_s:
+        entry = store["*"] = [now, 0]
+    if entry[1] + cost > budget:
+        return False
+    entry[1] += cost
+    return True
+
 _FEEDBACK_HITS: dict = {}           # ip -> [timestamps]
 _FEEDBACK_LIMIT = 5                 # messages per window per IP
 _FEEDBACK_WINDOW_S = 600.0
+# ...and across every address, since an address is cheap to change. The busiest hour
+# production has seen is 2 messages; every row is one somebody has to read.
+_FEEDBACK_GLOBAL_LIMIT = 60         # messages per window, everybody
+_FEEDBACK_GLOBAL_WINDOW_S = 3600.0
 
 @app.post("/api/app/feedback")
 def send_feedback(data: FeedbackSendSchema, request: Request,
@@ -5238,12 +5297,15 @@ def send_feedback(data: FeedbackSendSchema, request: Request,
     -- never from the body. Rate-limited per IP like telemetry, but far more
     tightly, since every accepted message is a row someone has to read.
     """
-    ip = request.client.host if request.client else "?"
+    ip = _ip_bucket(request.client.host if request.client else None)
     if _ip_rate_limited(_FEEDBACK_HITS, ip, _FEEDBACK_LIMIT, _FEEDBACK_WINDOW_S):
         raise HTTPException(status_code=429, detail="Slow down")
     text = sanitize_text(data.text).strip()[:FEEDBACK_MAX_LEN]
     if not text:
         raise HTTPException(status_code=400, detail="Feedback is empty")
+    # Only a message that would become a row spends the shared allowance.
+    _spend("feedback_all", "*", _FEEDBACK_GLOBAL_LIMIT, _FEEDBACK_GLOBAL_WINDOW_S,
+           detail="Slow down")
     kind = data.kind if data.kind in FEEDBACK_KINDS else "other"
     user_email = (bearer_email(request) or "").strip().lower() or None
     row = AppFeedback(
@@ -6701,8 +6763,19 @@ def _places_in_bbox(db: Session, bounds):
         .all()
     )
 
+# The three place-search routes (this, /api/app/geocode and /api/app/areas/search) all
+# resolve free text through Nominatim, with Photon behind it, and none needs a sign-in
+# (audit 2026-10-31, finding 11). One shared allowance each for whoever is asking, per
+# account when there is a token and per address when there is not. The wizard waits
+# 400 ms after the last keystroke before it asks, so a person types a handful of
+# searches a minute; answers are cached for a day, so only new text reaches Nominatim.
+_GEO_ACCOUNT_LIMIT = 60             # searches per window per account
+_GEO_IP_LIMIT = 120                 # ...per address, for callers with no token
+_GEO_WINDOW_S = 60.0
+
 @app.get("/api/app/places/search")
-def search_places_in_area(location: str, unit: str = "mi", db: Session = Depends(get_db)):
+def search_places_in_area(request: Request, location: str, unit: str = "mi",
+                          db: Session = Depends(get_db)):
     """Geocode `location` and return the places contained in that area's
     boundary, sorted server-side: rating descending, ties broken by
     distance to the area centre, then by review count.
@@ -6712,6 +6785,7 @@ def search_places_in_area(location: str, unit: str = "mi", db: Session = Depends
     prefers the Scottish town over the US counties when the spots are
     in Scotland). Boundary polygons are fetched lazily — only for
     candidates whose bounding box has any spots at all."""
+    _ration("geo", request, _GEO_ACCOUNT_LIMIT, _GEO_IP_LIMIT, _GEO_WINDOW_S)
     if unit not in UNIT_TO_KM:
         raise HTTPException(status_code=400, detail=f"Unsupported unit '{unit}'. Use one of: {', '.join(UNIT_TO_KM)}")
 
@@ -8221,6 +8295,16 @@ def redact_contact_details(value: str) -> str:
 _TELEMETRY_HITS: dict = {}          # ip -> [timestamps]
 _TELEMETRY_LIMIT = 30               # batches per window per IP
 _TELEMETRY_WINDOW_S = 60.0
+# What the database is asked to HOLD, not just how often it is asked. A batch is up to
+# 200 events of up to ~5 KB each, so one address at its limit could write about 30 MB
+# a minute, and an address is cheap to change. So: a budget of stored bytes per hour
+# across every address. A row counts its text plus _TELEMETRY_ROW_OVERHEAD for the
+# other columns and their indexes. The busiest hour production has seen comes to about
+# 70 KB by this measure; 2 MB is thirty times that. Telemetry is lossy by design (the
+# app drops a batch the server refuses), so running out costs reports and nothing else.
+_TELEMETRY_BUDGET_BYTES = 2 * 1024 * 1024
+_TELEMETRY_BUDGET_WINDOW_S = 3600.0
+_TELEMETRY_ROW_OVERHEAD = 200
 
 @app.post("/api/app/telemetry")
 def ingest_telemetry(batch: TelemetryBatchSchema, request: Request,
@@ -8233,20 +8317,20 @@ def ingest_telemetry(batch: TelemetryBatchSchema, request: Request,
     so there is no ownership to prove. It stays anonymous but is rate-limited
     per IP (plus the batch cap and 90-day sweep below) so it can't be flooded.
     """
-    ip = request.client.host if request.client else "?"
+    ip = _ip_bucket(request.client.host if request.client else None)
     if _ip_rate_limited(_TELEMETRY_HITS, ip, _TELEMETRY_LIMIT, _TELEMETRY_WINDOW_S):
         raise HTTPException(status_code=429, detail="Slow down")
     if not batch.events:
         return {"status": "ok", "accepted": 0}
     now = datetime.now().isoformat()
-    accepted = 0
+    rows = []
     for e in batch.events[:TELEMETRY_MAX_BATCH]:
         # "signin" is deliberately separate from "error": a failed sign-in is
         # usually a configuration problem on our side, and burying it among
         # crashes is how it goes unnoticed.
         if e.kind not in ("error", "metric", "api", "signin"):
             continue
-        db.add(TelemetryEvent(
+        rows.append(TelemetryEvent(
             install_id=sanitize_text(batch.install_id).strip()[:64],
             app_version=sanitize_text(batch.app_version).strip()[:20],
             platform=sanitize_text(batch.platform).strip()[:20],
@@ -8268,9 +8352,16 @@ def ingest_telemetry(batch: TelemetryBatchSchema, request: Request,
             occurred_at=sanitize_text(e.at).strip()[:40] or now,
             created_at=now,
         ))
-        accepted += 1
+    # Priced before anything is stored: a batch that does not fit what is left of the
+    # hour's budget is refused whole, and takes nothing from it.
+    cost = sum(len(r.name or "") + len(r.message or "") + len(r.stack or "")
+               + len(r.context or "") + _TELEMETRY_ROW_OVERHEAD for r in rows)
+    if not _spend_budget("telemetry_bytes", cost, _TELEMETRY_BUDGET_BYTES,
+                         _TELEMETRY_BUDGET_WINDOW_S):
+        raise HTTPException(status_code=429, detail="Slow down")
+    db.add_all(rows)
     db.commit()
-    return {"status": "ok", "accepted": accepted}
+    return {"status": "ok", "accepted": len(rows)}
 
 @app.get("/api/app/categories", response_model=List[CategorySchema])
 def get_categories(response: Response, db: Session = Depends(get_db)):
@@ -8827,12 +8918,27 @@ def _effective_preferences(db: Session, email: str | None) -> dict:
         return {}
 
 
+# A plan fans out to Nominatim, OSRM and Overpass, and the route is open to anyone
+# (audit 2026-10-31, finding 11). Counted per account when the request carries a token
+# and per address when it does not -- the wizard sends none, so for now the address
+# allowance is the one that matters, and it is the larger. A person plans a few trips
+# in a sitting; production has logged 13 slow or failed plans in all. And one budget
+# across everybody, sized to what those free services will bear from this server, so
+# a caller who changes address cannot get GoYo's own address banned.
+_PLAN_ACCOUNT_LIMIT = 20            # plans per window per account
+_PLAN_IP_LIMIT = 30                 # ...per address, for callers with no token
+_PLAN_WINDOW_S = 600.0
+_PLAN_GLOBAL_LIMIT = 30             # plans a minute, everybody
+_PLAN_GLOBAL_WINDOW_S = 60.0
+
 @app.post("/api/app/itinerary/plan")
 def plan_itinerary(payload: dict, request: Request, db: Session = Depends(get_db)):
     """New (v2) planner pipeline, exposed as a thin adapter over
     itinerary.plan.plan_trip(). See the module-level comment above for what
     this route does and does not own.
     """
+    _ration("plan", request, _PLAN_ACCOUNT_LIMIT, _PLAN_IP_LIMIT, _PLAN_WINDOW_S)
+    _spend("plan_all", "*", _PLAN_GLOBAL_LIMIT, _PLAN_GLOBAL_WINDOW_S)
     try:
         requirements = build_requirements(payload)
     except RequirementsError as e:
@@ -10502,9 +10608,10 @@ def upload_connect_image(email: str, category: str, request: Request,
     return {"url": url, "category": category}
 
 @app.get("/api/app/geocode")
-def app_geocode(q: str):
+def app_geocode(request: Request, q: str):
     """Resolve a place/area name to a coordinate — powers the Connect
     'my neighbourhood' search (and any searchable-location field)."""
+    _ration("geo", request, _GEO_ACCOUNT_LIMIT, _GEO_IP_LIMIT, _GEO_WINDOW_S)
     q = (q or "").strip()
     if len(q) < 2:
         raise HTTPException(status_code=400, detail="Type at least 2 characters")
@@ -10515,7 +10622,7 @@ def app_geocode(q: str):
     return {"name": top["name"], "latitude": top["lat"], "longitude": top["lon"]}
 
 @app.get("/api/app/areas/search")
-def app_areas_search(q: str, db: Session = Depends(get_db)):
+def app_areas_search(request: Request, q: str, db: Session = Depends(get_db)):
     """Resolve free text to up to 8 candidate areas for the itinerary wizard's
     "where do you want to go" step (Edinburgh, London, Glasgow…), each tagged
     with how many approved GoYo places actually fall inside that area's real
@@ -10531,6 +10638,7 @@ def app_areas_search(q: str, db: Session = Depends(get_db)):
     only made for candidates whose bounding box already contains an approved
     place.
     """
+    _ration("geo", request, _GEO_ACCOUNT_LIMIT, _GEO_IP_LIMIT, _GEO_WINDOW_S)
     q = (q or "").strip()
     if len(q) < 2:
         raise HTTPException(status_code=400, detail="Type at least 2 characters")
