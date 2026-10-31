@@ -214,6 +214,11 @@ MAX_UPLOAD_BYTES = 8 * 1024 * 1024  # 8 MB
 # vector. 2 MB is orders of magnitude above any legitimate JSON payload; large
 # uploads are multipart (a different content-type) and keep their own 8 MB cap.
 MAX_JSON_BODY_BYTES = 2 * 1024 * 1024  # 2 MB
+# Cap on ANY request body, JSON or multipart, enforced by RequestBodyGuard before a
+# route (or SanitizationMiddleware) reads a byte: an 8 MB image plus the multipart
+# framing around it. The Caddyfile's request_body is a little larger, so it only
+# catches what gets past this one.
+MAX_REQUEST_BODY_BYTES = MAX_UPLOAD_BYTES + 1024 * 1024  # 9 MB
 
 # ── Media storage backend ────────────────────────────────────────────────
 # Cloudflare R2 (S3-compatible) when all five vars are set, else local disk.
@@ -605,6 +610,116 @@ class SanitizationMiddleware(BaseHTTPMiddleware):
                 "default-src 'none'; sandbox")
             response.headers["Content-Disposition"] = "inline"
         return response
+
+class RequestBodyGuard:
+    """Turns away a request body the API would never accept, before anything
+    parses it (audit 2026-10-31, finding 5).
+
+    Two gaps the framework leaves open:
+
+      * Starlette 1.0.0 ignores `max_fields` and `max_part_size` for
+        application/x-www-form-urlencoded (GHSA-82w8-qh3p-5jfq), so one anonymous
+        body of a million tiny fields blocks the event loop for seconds. FastAPI
+        parses a Form/File body BEFORE the route's require_self runs, which is how
+        profile-image, photos and voice were reachable by anyone. No route here
+        takes a urlencoded body -- uploads are multipart, everything else is JSON --
+        so one that carries a body is refused outright (415). That also keeps the
+        bug unreachable until Starlette itself is upgraded.
+      * Nothing capped a body's size. A declared Content-Length over the cap is
+        refused without reading a byte; a body with no length (chunked), or one that
+        lies about it, is counted as it arrives and cut off at the cap.
+        SanitizationMiddleware's 2 MB JSON check only ran after `await
+        request.body()` had read a chunked body in full.
+
+    Pure ASGI rather than BaseHTTPMiddleware, so it can wrap `receive` and see the
+    body before any other layer does. Only methods that carry a body are looked at.
+    A refusal leaves from outside the CORS layer, so a browser shows a network error
+    rather than the 413; only abusive requests get here, and an image between 8 and
+    9 MB still gets its route's own readable 400.
+    """
+
+    _BODY_METHODS = ("POST", "PUT", "PATCH", "DELETE")
+
+    def __init__(self, app, max_bytes: int = MAX_REQUEST_BODY_BYTES):
+        self.app = app
+        self.max_bytes = max_bytes
+
+    async def __call__(self, scope, receive, send):
+        if scope["type"] != "http" or scope["method"] not in self._BODY_METHODS:
+            await self.app(scope, receive, send)
+            return
+        # Every copy of a header is read, not one picked: Starlette trusts the FIRST
+        # Content-Type, so a harmless-looking second one must not hide a urlencoded
+        # one (and a dict() of the headers would keep only the last).
+        kinds, lengths, chunked = [], [], False
+        for name, value in scope["headers"]:
+            if name == b"content-type":
+                kinds.append(value.split(b";")[0].strip().lower())
+            elif name == b"content-length":
+                lengths.append(value.strip())
+            elif name == b"transfer-encoding":
+                chunked = True
+        # An EMPTY urlencoded POST is harmless and common -- axios gives every
+        # body-less POST this content type with Content-Length: 0, and the admin
+        # panel has several -- so only one that carries a body is refused.
+        has_body = chunked or any(n != b"0" for n in lengths)
+        if has_body and b"application/x-www-form-urlencoded" in kinds:
+            await self._refuse(send, 415, "Unsupported content type")
+            return
+        if any(n.isdigit() and int(n) > self.max_bytes for n in lengths):
+            await self._refuse(send, 413, "Request body too large")
+            return
+
+        received = 0
+        over = False        # the body outgrew the cap
+        started = False     # the app's own response has begun
+        answered = False    # our 413 has gone out
+
+        async def counted_receive():
+            nonlocal received, over
+            if over:
+                return {"type": "http.disconnect"}
+            message = await receive()
+            if message["type"] == "http.request":
+                received += len(message.get("body", b""))
+                if received > self.max_bytes:
+                    # Not an exception: FastAPI turns anything raised while it
+                    # parses a body into its own 400 ("error parsing the body"),
+                    # which is what raising here did. The app is told the client
+                    # went away -- the one event every layer already handles --
+                    # and whatever it answers is replaced below.
+                    over = True
+                    return {"type": "http.disconnect"}
+            return message
+
+        async def guarded_send(message):
+            nonlocal started, answered
+            if not over:
+                if message["type"] == "http.response.start":
+                    started = True
+                await send(message)
+            elif not started and not answered:
+                answered = True
+                await self._refuse(send, 413, "Request body too large")
+
+        try:
+            await self.app(scope, counted_receive, guarded_send)
+        except Exception:
+            # What the app made of the cut-off (a ClientDisconnect, a 400) is not
+            # worth a traceback: the caller is about to get the 413.
+            if not over:
+                raise
+        if over and not started and not answered:
+            await self._refuse(send, 413, "Request body too large")
+
+    @staticmethod
+    async def _refuse(send, status: int, detail: str):
+        body = pyjson.dumps({"detail": detail}).encode()
+        await send({"type": "http.response.start", "status": status,
+                    "headers": [(b"content-type", b"application/json"),
+                                (b"content-length", str(len(body)).encode()),
+                                (b"x-content-type-options", b"nosniff")]})
+        await send({"type": "http.response.body", "body": body})
 
 # Models
 place_categories = Table('place_categories', Base.metadata,
@@ -1624,6 +1739,11 @@ app.add_middleware(SanitizationMiddleware)
 
 # Compress list-heavy JSON responses (places, connect feeds) on the wire.
 app.add_middleware(GZipMiddleware, minimum_size=1024)
+
+# Turns away a body the API would never accept (urlencoded, or over the size cap)
+# before anything below reads it. Just inside Metrics so a refusal still counts in
+# the error rate, and outside Sanitization, which reads JSON bodies in full.
+app.add_middleware(RequestBodyGuard)
 
 # Outermost: measure true end-to-end latency of every request.
 app.add_middleware(MetricsMiddleware)
