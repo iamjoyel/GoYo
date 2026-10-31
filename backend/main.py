@@ -2391,8 +2391,20 @@ def seed_data():
 
 
 # Auth Endpoints
-@app.post("/api/auth/register", response_model=UserSchema)
-def register_user(user: RegisterSchema, db: Session = Depends(get_db)):
+
+# An admin adds a password account here; nobody else can. This was
+# POST /api/auth/register, open to the whole internet: no token, no emailed code,
+# no age check. Anyone could register somebody else's address with a password of
+# their own, and when that person later signed in with Google or Apple,
+# _find_oauth_user matched on the address and put them in the squatter's account --
+# which the squatter could still open with the password (audit 2026-10-31,
+# finding 2). Under /api/admin it is gated by AccessGuardMiddleware, so a route
+# cannot forget the check. The app never called it; the admin panel's "Add user"
+# form did, and that form is how a second admin is onboarded (add the user, then
+# promote the role), so it moved rather than going.
+@app.post("/api/admin/users", response_model=UserSchema)
+def register_user(user: RegisterSchema, actor: str = Depends(admin_actor),
+                  db: Session = Depends(get_db)):
     # Format validation: username is letters/numbers/_ only; email must be
     # a real address shape; passwords need a minimum length.
     user_name = validate_username(user.user_name)
@@ -2437,6 +2449,7 @@ def register_user(user: RegisterSchema, db: Session = Depends(get_db)):
         # Joined with a friend's code → the referrer earns 20 from the vault.
         if user.referral_code:
             _apply_referral(db, email, user.referral_code)
+    _audit(actor, "user_create", target=email)
     return new_user
 
 # Per-account sign-in lockout. The per-IP limiter in AccessGuardMiddleware stops
