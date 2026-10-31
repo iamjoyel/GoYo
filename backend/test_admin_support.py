@@ -87,7 +87,7 @@ def teardown_module(module):
 def _headers():
     """Bearer token of an Active Admin, which is what AccessGuard wants."""
     _user(_ADMIN_EMAIL, "supportinbox", role="Admin")
-    return {"Authorization": f"Bearer {main.create_session_token(_ADMIN_EMAIL)}"}
+    return {"Authorization": f"Bearer {main.create_session_token(_ADMIN_EMAIL, amr='otp')}"}
 
 
 def _user(email, user_name, role="User", status="Active"):

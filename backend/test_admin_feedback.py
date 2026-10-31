@@ -357,7 +357,7 @@ def _headers():
             db.commit()
     finally:
         db.close()
-    return {"Authorization": f"Bearer {main.create_session_token(_ADMIN_EMAIL)}"}
+    return {"Authorization": f"Bearer {main.create_session_token(_ADMIN_EMAIL, amr='otp')}"}
 
 
 def _feedback(**over) -> int:

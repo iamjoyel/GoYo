@@ -1638,8 +1638,9 @@ class AccessGuardMiddleware(BaseHTTPMiddleware):
     """Server-side access control:
 
     - /api/admin/*  requires `Authorization: Bearer <session token>` from an
-      Active Admin account (the dashboard gets its token at login) — the
-      client-side login gate alone is not a security boundary.
+      Active Admin account, signed in with the emailed code (`amr: "otp"`; the
+      dashboard gets its token at that sign-in) — the client-side login gate
+      alone is not a security boundary.
     - /api/auth/*   is rate-limited per IP (brute-force + abuse-cost guard).
     """
     _AUTH_LIMIT = 15          # requests per window per IP
@@ -1672,6 +1673,7 @@ class AccessGuardMiddleware(BaseHTTPMiddleware):
                 token = authz[7:] if authz.lower().startswith("bearer ") else ""
                 email = decode_session_token(token) if token else None
                 ok = False
+                why = None
                 if email:
                     db = SessionLocal()
                     try:
@@ -1679,10 +1681,17 @@ class AccessGuardMiddleware(BaseHTTPMiddleware):
                         ok = bool(u and u.role == "Admin" and u.status == "Active")
                     finally:
                         db.close()
+                    # Only a session the emailed code produced opens the admin API
+                    # (audit 2026-10-31, finding 4). A valid Admin token from
+                    # Google/Apple sign-in in the app, or one from before this rule,
+                    # gets the same 401 as any other refusal; the audit row says why.
+                    if ok and _token_amr(token) != "otp":
+                        ok = False
+                        why = "session was not signed in with an emailed code"
                 if not ok:
                     ip = request.client.host if request.client else None
                     _audit(email or "unknown", "admin_auth_denied",
-                           target=path, ip=ip, severity="warning")
+                           target=path, detail=why, ip=ip, severity="warning")
                     return JSONResponse(
                         status_code=401,
                         content={"detail": "Admin authorization required"})
@@ -2066,15 +2075,23 @@ def _bump_token_version(db: Session, user: "User") -> None:
     ).delete(synchronize_session=False)
 
 def create_session_token(email: str, token_version: int = 0,
-                         expires=None) -> str:
+                         expires=None, amr: Optional[str] = None) -> str:
     # `expires` is a JWT `exp` (epoch seconds) carried over from a token being
     # re-issued, so a re-issue never lengthens the credential it replaces.
+    #
+    # `amr` records HOW the session was signed in, as RFC 8176 names it: "otp" is
+    # the emailed code. Only that kind opens /api/admin (AccessGuardMiddleware), so
+    # a Google/Apple session on an Admin-role account is an app session and nothing
+    # more. Every re-issue of a session passes its `amr` on and none ever grants one:
+    # a minting path that forgets it costs an admin a fresh sign-in, never access.
     payload = {
         "sub": email,
         "tv": int(token_version or 0),
         "exp": (expires if expires is not None
                 else datetime.utcnow() + timedelta(days=30))
     }
+    if amr:
+        payload["amr"] = amr
     return jwt.encode(payload, JWT_SECRET_KEY, algorithm=JWT_ALGORITHM)
 
 def decode_session_token(token: str) -> Optional[str]:
@@ -2093,6 +2110,16 @@ def decode_session_token(token: str) -> Optional[str]:
         if current >= 0 and int(payload.get("tv", 0) or 0) != current:
             return None
         return email
+    except jwt.PyJWTError:
+        return None
+
+def _token_amr(token: str) -> Optional[str]:
+    """How a session token says it was signed in ("otp" = the emailed code), or
+    None. Reads the claim only: callers have already had decode_session_token
+    check the signature, expiry and revocation."""
+    try:
+        return jwt.decode(token, JWT_SECRET_KEY,
+                          algorithms=[JWT_ALGORITHM]).get("amr")
     except jwt.PyJWTError:
         return None
 
@@ -2716,6 +2743,41 @@ class VerifyCodeSchema(BaseModel):
     email: str
     code: str
 
+# Wrong emailed codes, counted per address over a window and APART from the code
+# row (audit 2026-10-31, finding 8). The count used to live on the row, and the row
+# was deleted when its five guesses ran out, so the "20 wrong guesses across
+# resends" cap and the 60 s resend cooldown both restarted every cycle: five
+# guesses per code, unlimited codes, against the only way into the back office.
+# Now the 20th wrong code within an hour locks the address: no code is mailed and
+# none is accepted, the right one included. The lock lifts when the hour passes, or
+# on a backend restart -- which is also how the owner gets back in if somebody is
+# holding the address locked on purpose, the price of any lockout. In memory and per
+# worker, like _LOGIN_FAILURES; production runs one worker.
+_CODE_FAILURES: dict = {}           # email -> [timestamps of wrong codes]
+_CODE_MAX_FAILURES = 20             # four full codes' worth
+_CODE_FAIL_WINDOW_S = 3600.0
+
+def _code_locked(email: str) -> bool:
+    now = time.time()
+    fails = [t for t in _CODE_FAILURES.get(email, [])
+             if now - t < _CODE_FAIL_WINDOW_S]
+    if fails:
+        _CODE_FAILURES[email] = fails
+    else:
+        _CODE_FAILURES.pop(email, None)
+    return len(fails) >= _CODE_MAX_FAILURES
+
+def _note_code_failure(email: str) -> bool:
+    """Record one wrong code. True when it is the one that locks the address."""
+    now = time.time()
+    fails = [t for t in _CODE_FAILURES.get(email, [])
+             if now - t < _CODE_FAIL_WINDOW_S]
+    fails.append(now)
+    if len(_CODE_FAILURES) > 10000:         # cap memory under abuse
+        _CODE_FAILURES.clear()
+    _CODE_FAILURES[email] = fails
+    return len(fails) == _CODE_MAX_FAILURES
+
 @app.post("/api/auth/request-code")
 def request_login_code(data: RequestCodeSchema, request: Request,
                        db: Session = Depends(get_db)):
@@ -2728,6 +2790,13 @@ def request_login_code(data: RequestCodeSchema, request: Request,
     user = db.query(User).filter(User.email == email).first()
     # Only admins use the code login — silently no-op for everyone else.
     if not user or user.role != "Admin" or user.status == "Suspended":
+        return generic
+
+    if _code_locked(email):
+        # Too many wrong codes lately: stop issuing, and say nothing different.
+        _audit(email, "admin_code_throttled",
+               ip=request.client.host if request.client else None,
+               severity="warning")
         return generic
 
     now = datetime.utcnow()
@@ -2743,32 +2812,16 @@ def request_login_code(data: RequestCodeSchema, request: Request,
             pass
 
     code = f"{secrets.randbelow(1_000_000):06d}"
-    # Carry the wrong-guess count across a resend.
-    #
-    # A resend deleted the row and created a fresh one with attempts = 0, so
-    # the 5-attempt burn restarted every 60 seconds and the real ceiling was
-    # about 5 guesses a minute, forever. Against a 6-digit space that is
-    # impractical rather than safe, and this is the ADMIN sign-in path.
-    _prior_attempts = 0
-    _existing = (db.query(LoginCode)
-                 .filter(LoginCode.email == email,
-                         LoginCode.purpose == "admin")
-                 .order_by(LoginCode.id.desc()).first())
-    if _existing is not None:
-        _prior_attempts = int(_existing.attempts or 0)
-    if _prior_attempts >= LOGIN_CODE_MAX_ATTEMPTS * 4:
-        # Too many wrong guesses across too many codes: stop issuing, and say
-        # nothing different about it.
-        _audit(email, "admin_code_throttled",
-               ip=request.client.host if request.client else None,
-               severity="warning")
-        return generic
+    # A new code gets its own five guesses. The count ACROSS codes lives in
+    # _CODE_FAILURES, not on this row: copying the old row's count into the new one
+    # (as this did) left a code issued after three typos with two guesses, and the
+    # cap it was meant to enforce restarted whenever the row was deleted.
     (db.query(LoginCode)
        .filter(LoginCode.email == email, LoginCode.purpose == "admin").delete())
     db.add(LoginCode(
         email=email, code_hash=get_password_hash(code),
         expires_at=(now + timedelta(minutes=LOGIN_CODE_TTL_MIN)).isoformat(),
-        attempts=_prior_attempts, created_at=now.isoformat(), purpose="admin"))
+        attempts=0, created_at=now.isoformat(), purpose="admin"))
     db.commit()
 
     html = (
@@ -2807,6 +2860,8 @@ def verify_login_code(data: VerifyCodeSchema, request: Request,
            .order_by(LoginCode.id.desc()).first())
     if not rec:
         raise invalid
+    if _code_locked(email):
+        raise invalid       # too many wrong codes lately: none works, the right one included
     try:
         expired = datetime.utcnow() > datetime.fromisoformat(rec.expires_at)
     except ValueError:
@@ -2818,6 +2873,9 @@ def verify_login_code(data: VerifyCodeSchema, request: Request,
         rec.attempts = (rec.attempts or 0) + 1
         db.commit()
         _audit(email, "admin_code_failed", ip=ip, severity="warning")
+        if _note_code_failure(email):
+            # Once, as the lock begins: the one event worth being woken for.
+            _audit(email, "admin_code_locked", ip=ip, severity="critical")
         raise invalid
 
     user = db.query(User).filter(User.email == email).first()
@@ -2828,10 +2886,12 @@ def verify_login_code(data: VerifyCodeSchema, request: Request,
     (db.query(LoginCode)
        .filter(LoginCode.email == email, LoginCode.purpose == "admin").delete())
     db.commit()
+    _CODE_FAILURES.pop(email, None)         # a real sign-in clears the count
     _reactivate_on_signin(db, user)
     _audit(email, "admin_login", ip=ip, severity="info")
     out = UserSchema.from_orm(user).dict()
-    out["token"] = create_session_token(user.email, user.token_version)
+    out["token"] = create_session_token(user.email, user.token_version,
+                                        amr="otp")
     return out
 
 @app.post("/api/auth/reset-password")
@@ -2872,8 +2932,13 @@ def reset_password(request: Request, data: PasswordResetSchema,
     _bump_token_version(db, user)
     db.commit()
     _audit(email, "password_changed", ip=ip, severity="info")
+    # The session that made the change stays signed in AND keeps how it signed in:
+    # an admin's code session must still open the admin API afterwards.
     return {"status": "success", "message": "Password updated",
-            "token": create_session_token(user.email, user.token_version)}
+            "token": create_session_token(
+                user.email, user.token_version,
+                amr=_token_amr(
+                    request.headers.get("authorization", "")[7:].strip()))}
 
 class LogoutSchema(BaseModel):
     # Hand this session's token back at the new version (the passkey's copy).
@@ -2940,7 +3005,8 @@ def logout(request: Request, data: Optional[LogoutSchema] = None,
                 return {"status": "ok",
                         "token": create_session_token(
                             user.email, row_tv + 1,
-                            expires=claims["exp"])}
+                            expires=claims["exp"],
+                            amr=claims.get("amr"))}
     return {"status": "ok"}
 
 @app.post("/api/auth/refresh")
@@ -2981,7 +3047,8 @@ def refresh_session(request: Request, db: Session = Depends(get_db)):
     if (user is None or user.status == "Suspended"
             or int(claims.get("tv", 0) or 0) != row_tv):
         raise invalid
-    token = create_session_token(user.email, row_tv)
+    # Passes on how the session signed in; never grants it (see create_session_token).
+    token = create_session_token(user.email, row_tv, amr=claims.get("amr"))
     db.commit()     # releases the row lock; nothing was written
     return {"token": token}
 
@@ -3007,8 +3074,11 @@ def change_admin_login_email(data: AdminEmailSchema,
     db.query(LoginCode).filter(LoginCode.email == actor).delete()  # old address
     db.commit()
     _audit(new_email, "admin_login_email_changed", severity="info")
+    # The caller got through AccessGuardMiddleware, so its session is the
+    # code-signed kind; the new token must be too or the dashboard locks itself out.
     return {"status": "ok", "email": new_email,
-            "token": create_session_token(new_email, user.token_version)}
+            "token": create_session_token(new_email, user.token_version,
+                                          amr="otp")}
 
 def _oauth_result(db: Session, provider: str, email: Optional[str],
                   name: Optional[str], picture: Optional[str]) -> AuthResponse:

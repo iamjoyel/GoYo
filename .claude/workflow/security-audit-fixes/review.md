@@ -55,3 +55,17 @@ Critical: none.
 
 Also verified in the browser pane: the login page shows only the email-code form, no
 password field, no console errors.
+
+## Round 3: code-only admin API and the attempt cap (`/code-review high`, uncommitted diff)
+
+Critical: none.
+
+| # | Finding | Outcome |
+|---|---------|---------|
+| 1 | The per-address lock lets anyone who knows the admin email keep the admin out for an hour at a time | **Deferred**, the inherent price of a lockout; stated in the code comment and the PR. A per-IP dimension or alerting is the owner's decision |
+| 2 | The counter is in memory and per worker; a restart resets it and N workers multiply it | **Deferred**, production runs one worker, same as the password lockout; a database-backed counter needs a schema change |
+| 3 | `refresh` / `logout` reissue carry `amr` forward, so one code sign-in plus refreshes keeps an admin session alive (audit finding 19) | **Deferred**, the existing sliding-session model |
+| 4 | Two JWT decodes per admin request; an audit row per refused request (audit finding 9) | **Deferred**, finding 9 not approved; the decode cost is negligible |
+| 5 | A locked address writes an `admin_code_throttled` row on every request-code call | **Deferred** with finding 9 |
+| 6 | The cap tests used real bcrypt per attempt and added ~35 s to CI | **Fixed**, a `fast_codes` fixture; the file runs in ~14 s |
+| 7 | No test that locking one address leaves another admin alone | **Fixed**, `test_locking_one_address_leaves_another_admin_alone` |

@@ -158,7 +158,7 @@ def _admin_headers() -> dict:
             db.commit()
     finally:
         db.close()
-    return {"Authorization": f"Bearer {main.create_session_token(_ADMIN_EMAIL)}"}
+    return {"Authorization": f"Bearer {main.create_session_token(_ADMIN_EMAIL, amr='otp')}"}
 
 
 def _send(**overrides) -> int:

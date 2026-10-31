@@ -125,3 +125,28 @@ No schema or migration changes.
   (SQLite) keeps the skip; production is covered at startup.
 - **Risk.** A production environment that does not meet the rule crash-loops on its next
   restart. Check it first with a value-free command (in the PR description).
+
+## Round 3: closing the code-only gaps (owner chose "close the OTP gaps first")
+
+- **The admin API takes only a session the emailed code produced.** A session records
+  how it signed in as an `amr` claim (RFC 8176); `verify_login_code` stamps `"otp"`, and
+  `AccessGuardMiddleware` requires it on `/api/admin`. Google/Apple sign-in on an
+  Admin-role account, and every admin session issued before this deploys, now get the
+  usual 401 there (the audit row says "not signed in with an emailed code") while still
+  working for the app. It is an allowlist on purpose: a mint path that forgets the claim
+  costs an admin a fresh sign-in, where a denylist would have failed open.
+- **Every re-issue of a session passes `amr` on and none grants it:** `refresh`,
+  `logout` with `reissue`, the password change and the login-email change. The tests
+  were written first and the four re-issue ones went red once the gate existed, which
+  is what proved the carry was needed.
+- **The code attempt cap now holds (audit finding 8).** The count lived on the code row
+  and the row was deleted when its guesses ran out, so both the cumulative cap and the
+  60 s resend cooldown restarted every cycle; a resend also copied the old count into the
+  new row. Wrong codes are now counted per address over an hour in `_CODE_FAILURES`
+  (20 locks the address: nothing is mailed, nothing accepted, one critical audit row,
+  `admin_code_locked`), and each code starts with its own five guesses.
+  *Trade-off, stated:* anyone who knows the admin address can force that lockout, for up
+  to an hour at a time. A backend restart clears it; the counter is in memory and per
+  worker, like the password lockout.
+- **Risks.** Existing dashboard sessions end when this deploys (one new code sign-in).
+  Ten test helpers that minted plain admin tokens now mint `amr="otp"` ones.

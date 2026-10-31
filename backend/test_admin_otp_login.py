@@ -19,6 +19,7 @@ GOYO_DATABASE_URL points at a scratch file.
 import os
 import re
 import sys
+from datetime import datetime, timedelta
 
 import pytest
 
@@ -64,6 +65,8 @@ def _clean():
     main.AccessGuardMiddleware._auth_hits.clear()
     main._LOGIN_FAILURES.clear()
     main._TOKEN_VERSIONS.clear()
+    # By name, so the file still loads (and fails on behaviour) before it exists.
+    getattr(main, "_CODE_FAILURES", {}).clear()
     db = main.SessionLocal()
     db.query(main.User).delete()
     db.query(main.LoginCode).delete()
@@ -151,7 +154,8 @@ def test_the_failed_admin_login_tile_counts_every_way_a_sign_in_can_fail(monkeyp
     # route no longer writes for admins: with the code as the only way in, it would
     # have read 0 while someone guessed codes.
     _user(ADMIN, "owner_admin", "Admin", ADMIN_PW)
-    headers = {"Authorization": f"Bearer {main.create_session_token(ADMIN)}"}
+    headers = {"Authorization": "Bearer "
+               + main.create_session_token(ADMIN, amr="otp")}
     monkeypatch.setattr(main, "send_email",
                         lambda to, subject, html, sender=None: True)
 
@@ -192,3 +196,277 @@ def test_an_admin_can_sign_in_with_the_emailed_code(monkeypatch):
                        headers={"Authorization": f"Bearer {body['token']}"})
     assert stats.status_code == 200, stats.text
     assert len(_audit_rows("admin_login", ADMIN)) == 1
+
+
+# -- the admin API takes only a session the emailed code produced -------------
+#
+# Audit 2026-10-31, finding 4, second half. Closing the password route left another
+# way to an admin token: Google or Apple sign-in on an Admin-role account mints a
+# session, and the admin gate accepted any session whose account was an Active Admin.
+# A session now records HOW it signed in (`amr`, RFC 8176; "otp" is the emailed
+# code), only that kind opens /api/admin, and every re-issue of a session carries
+# the claim across without ever granting it.
+
+def _bearer(token):
+    return {"Authorization": f"Bearer {token}"}
+
+
+def _plain_admin_token():
+    """What Google/Apple sign-in on an Admin-role account holds, or a dashboard
+    session from before this rule: a valid session for an Admin, minted without the
+    emailed code."""
+    return main.create_session_token(ADMIN)
+
+
+def _mail(monkeypatch):
+    sent = []
+    monkeypatch.setattr(main, "send_email",
+                        lambda to, subject, html, sender=None:
+                        sent.append((to, html)) or True)
+    return sent
+
+
+def _sign_in_with_code(monkeypatch):
+    sent = _mail(monkeypatch)
+    assert client.post("/api/auth/request-code",
+                       json={"email": ADMIN}).status_code == 200
+    code = re.search(r">(\d{6})</p>", sent[-1][1]).group(1)
+    r = client.post("/api/auth/verify-code", json={"email": ADMIN, "code": code})
+    assert r.status_code == 200, r.text
+    return r.json()["token"]
+
+
+def _opens_admin_api(token):
+    return client.get("/api/admin/stats", headers=_bearer(token)).status_code == 200
+
+
+def test_an_admin_token_not_minted_by_the_code_does_not_open_the_admin_api():
+    _user(ADMIN, "owner_admin", "Admin", ADMIN_PW)
+    r = client.get("/api/admin/stats", headers=_bearer(_plain_admin_token()))
+    assert r.status_code == 401, r.text
+    denied = _audit_rows("admin_auth_denied", ADMIN)
+    assert denied and "emailed code" in (denied[-1].detail or "")
+
+
+def test_that_same_token_still_works_for_the_app():
+    # The owner's admin account is also a traveller account in the app.
+    _user(ADMIN, "owner_admin", "Admin", ADMIN_PW)
+    r = client.get(f"/api/app/user/{ADMIN}/travel-prefs",
+                   headers=_bearer(_plain_admin_token()))
+    assert r.status_code == 200, r.text
+
+
+def test_google_sign_in_on_an_admin_account_does_not_open_the_admin_api():
+    _user(ADMIN, "owner_admin", "Admin", ADMIN_PW)
+    db = main.SessionLocal()
+    try:
+        result = main._oauth_result(db, "google", ADMIN, None, None)
+    finally:
+        db.close()
+    assert result.status == "ok"
+    assert not _opens_admin_api(result.session_token)
+    # ...and it is still a perfectly good app session.
+    assert client.get(f"/api/app/user/{ADMIN}/travel-prefs",
+                      headers=_bearer(result.session_token)).status_code == 200
+
+
+def test_refresh_keeps_a_code_session_and_cannot_upgrade_another(monkeypatch):
+    _user(ADMIN, "owner_admin", "Admin", ADMIN_PW)
+    code_token = _sign_in_with_code(monkeypatch)
+    fresh = client.post("/api/auth/refresh", headers=_bearer(code_token))
+    assert fresh.status_code == 200, fresh.text
+    assert _opens_admin_api(fresh.json()["token"])
+    plain = client.post("/api/auth/refresh",
+                        headers=_bearer(_plain_admin_token()))
+    assert plain.status_code == 200, plain.text
+    assert not _opens_admin_api(plain.json()["token"])
+
+
+def test_logout_reissue_keeps_a_code_session_and_cannot_upgrade_another(monkeypatch):
+    _user(ADMIN, "owner_admin", "Admin", ADMIN_PW)
+    code_token = _sign_in_with_code(monkeypatch)
+    again = client.post("/api/auth/logout", headers=_bearer(code_token),
+                        json={"reissue": True})
+    assert again.status_code == 200, again.text
+    assert _opens_admin_api(again.json()["token"])
+    # The logout bumped the account's token version; mint a plain session at it.
+    db = main.SessionLocal()
+    try:
+        version = (db.query(main.User).filter(main.User.email == ADMIN)
+                   .one().token_version)
+    finally:
+        db.close()
+    plain = client.post("/api/auth/logout", headers=_bearer(
+        main.create_session_token(ADMIN, version)), json={"reissue": True})
+    assert plain.status_code == 200, plain.text
+    assert not _opens_admin_api(plain.json()["token"])
+
+
+def test_changing_the_password_keeps_the_session_on_the_admin_api(monkeypatch):
+    _user(ADMIN, "owner_admin", "Admin", ADMIN_PW)
+    code_token = _sign_in_with_code(monkeypatch)
+    r = client.post("/api/auth/reset-password", headers=_bearer(code_token),
+                    json={"email": ADMIN, "current_password": ADMIN_PW,
+                          "new_password": "another-long-password"})
+    assert r.status_code == 200, r.text
+    assert _opens_admin_api(r.json()["token"])
+
+
+def test_changing_the_login_email_keeps_the_session_on_the_admin_api(monkeypatch):
+    _user(ADMIN, "owner_admin", "Admin", ADMIN_PW)
+    code_token = _sign_in_with_code(monkeypatch)
+    r = client.put("/api/admin/login-email", headers=_bearer(code_token),
+                   json={"new_email": "renamed.owner@example.com"})
+    assert r.status_code == 200, r.text
+    assert _opens_admin_api(r.json()["token"])
+
+
+# -- the attempt cap holds -----------------------------------------------------
+#
+# Audit finding 8. The count of wrong codes lived on the code row, and the row was
+# deleted when its five guesses ran out, so the "20 wrong guesses across resends"
+# cap and the 60 s resend cooldown both restarted every cycle: five guesses per
+# code, unlimited codes, against the only way into the back office. A resend also
+# carried the old count into the new row, so after three typos the new code had two
+# guesses left. Wrong codes are now counted per address over an hour, apart from
+# the row, and each code gets its own five.
+
+@pytest.fixture
+def fast_codes(monkeypatch):
+    """The cap does not depend on bcrypt's cost, and one cycle is a hash plus six
+    verifications. Cheap stand-ins keep these tests to a second or two instead of
+    adding half a minute to every CI run."""
+    monkeypatch.setattr(main, "get_password_hash", lambda s: "h:" + s)
+    monkeypatch.setattr(main, "verify_password",
+                        lambda plain, hashed: hashed == "h:" + plain)
+
+
+def _plant_code(code):
+    """A live code the test knows, replacing whatever was issued."""
+    now = datetime.utcnow()
+    db = main.SessionLocal()
+    try:
+        db.query(main.LoginCode).filter(main.LoginCode.email == ADMIN).delete()
+        db.add(main.LoginCode(
+            email=ADMIN, code_hash=main.get_password_hash(code),
+            expires_at=(now + timedelta(minutes=10)).isoformat(), attempts=0,
+            created_at=now.isoformat(), purpose="admin"))
+        db.commit()
+    finally:
+        db.close()
+
+
+def _burn_a_code(sent):
+    """Ask for a code, spend its five guesses, then one more, which retires it."""
+    main.AccessGuardMiddleware._auth_hits.clear()   # the per-IP cap is not under test
+    issued = len(sent)
+    client.post("/api/auth/request-code", json={"email": ADMIN})
+    assert len(sent) == issued + 1, "no code was issued"
+    for _ in range(main.LOGIN_CODE_MAX_ATTEMPTS + 1):
+        client.post("/api/auth/verify-code",
+                    json={"email": ADMIN, "code": "not-a-code"})
+
+
+def test_twenty_wrong_codes_lock_the_address_across_fresh_codes(monkeypatch, fast_codes):
+    _user(ADMIN, "owner_admin", "Admin", ADMIN_PW)
+    sent = _mail(monkeypatch)
+    cycles = (getattr(main, "_CODE_MAX_FAILURES", 20)
+              // main.LOGIN_CODE_MAX_ATTEMPTS)
+    for _ in range(cycles):
+        _burn_a_code(sent)
+    main.AccessGuardMiddleware._auth_hits.clear()
+    issued = len(sent)
+    # Locked: no further code is mailed (and nothing says so)...
+    assert client.post("/api/auth/request-code",
+                       json={"email": ADMIN}).status_code == 200
+    assert len(sent) == issued
+    # ...and even the right code is refused.
+    _plant_code("123456")
+    r = client.post("/api/auth/verify-code",
+                    json={"email": ADMIN, "code": "123456"})
+    assert r.status_code == 401, r.text
+    assert len(_audit_rows("admin_code_locked", ADMIN)) == 1
+
+
+def test_a_successful_sign_in_clears_the_count(monkeypatch, fast_codes):
+    _user(ADMIN, "owner_admin", "Admin", ADMIN_PW)
+    sent = _mail(monkeypatch)
+    _burn_a_code(sent)
+    assert getattr(main, "_CODE_FAILURES", {}).get(ADMIN)
+    _plant_code("123456")
+    r = client.post("/api/auth/verify-code",
+                    json={"email": ADMIN, "code": "123456"})
+    assert r.status_code == 200, r.text
+    assert ADMIN not in main._CODE_FAILURES
+
+
+def test_the_lock_ends_when_the_window_does(monkeypatch, fast_codes):
+    _user(ADMIN, "owner_admin", "Admin", ADMIN_PW)
+    sent = _mail(monkeypatch)
+    for _ in range(main._CODE_MAX_FAILURES // main.LOGIN_CODE_MAX_ATTEMPTS):
+        _burn_a_code(sent)
+    # An hour and a bit later: the failures have aged out AND the last code row (kept
+    # while the address was locked) is old enough that the resend cooldown is over.
+    main._CODE_FAILURES[ADMIN] = [t - 3700 for t in main._CODE_FAILURES[ADMIN]]
+    db = main.SessionLocal()
+    try:
+        db.query(main.LoginCode).update(
+            {"created_at": (datetime.utcnow() - timedelta(hours=2)).isoformat()})
+        db.commit()
+    finally:
+        db.close()
+    main.AccessGuardMiddleware._auth_hits.clear()
+    issued = len(sent)
+    client.post("/api/auth/request-code", json={"email": ADMIN})
+    assert len(sent) == issued + 1
+
+
+def test_a_few_typos_never_lock_the_owner_out(monkeypatch, fast_codes):
+    _user(ADMIN, "owner_admin", "Admin", ADMIN_PW)
+    sent = _mail(monkeypatch)
+    client.post("/api/auth/request-code", json={"email": ADMIN})
+    code = re.search(r">(\d{6})</p>", sent[-1][1]).group(1)
+    for _ in range(3):
+        client.post("/api/auth/verify-code",
+                    json={"email": ADMIN, "code": "not-a-code"})
+    r = client.post("/api/auth/verify-code", json={"email": ADMIN, "code": code})
+    assert r.status_code == 200, r.text
+
+
+def test_locking_one_address_leaves_another_admin_alone(monkeypatch, fast_codes):
+    other = "second.owner@example.com"
+    _user(ADMIN, "owner_admin", "Admin", ADMIN_PW)
+    _user(other, "second_admin", "Admin", ADMIN_PW)
+    sent = _mail(monkeypatch)
+    for _ in range(main._CODE_MAX_FAILURES // main.LOGIN_CODE_MAX_ATTEMPTS):
+        _burn_a_code(sent)                          # ADMIN is now locked
+    main.AccessGuardMiddleware._auth_hits.clear()
+    issued = len(sent)
+    client.post("/api/auth/request-code", json={"email": other})
+    assert len(sent) == issued + 1 and sent[-1][0] == other
+
+
+def test_a_resend_gives_the_new_code_its_own_five_guesses(monkeypatch, fast_codes):
+    _user(ADMIN, "owner_admin", "Admin", ADMIN_PW)
+    sent = _mail(monkeypatch)
+    client.post("/api/auth/request-code", json={"email": ADMIN})
+    for _ in range(3):
+        client.post("/api/auth/verify-code",
+                    json={"email": ADMIN, "code": "not-a-code"})
+    # Past the 60 s resend cooldown.
+    db = main.SessionLocal()
+    try:
+        db.query(main.LoginCode).update(
+            {"created_at": (datetime.utcnow() - timedelta(minutes=2)).isoformat()})
+        db.commit()
+    finally:
+        db.close()
+    client.post("/api/auth/request-code", json={"email": ADMIN})
+    assert len(sent) == 2, "the resend was not issued"
+    code = re.search(r">(\d{6})</p>", sent[-1][1]).group(1)
+    for _ in range(4):
+        client.post("/api/auth/verify-code",
+                    json={"email": ADMIN, "code": "not-a-code"})
+    # Four wrong guesses on the NEW code leaves it one; the old count must not carry.
+    r = client.post("/api/auth/verify-code", json={"email": ADMIN, "code": code})
+    assert r.status_code == 200, r.text

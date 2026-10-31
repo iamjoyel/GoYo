@@ -59,7 +59,7 @@ def _ensure_admin() -> str:
 
 
 def _admin_headers():
-    return {"Authorization": f"Bearer {main.create_session_token(_ensure_admin())}"}
+    return {"Authorization": f"Bearer {main.create_session_token(_ensure_admin(), amr='otp')}"}
 
 
 def _login_event(email: str, days_ago: int):

@@ -65,7 +65,7 @@ def _ensure_admin() -> str:
 
 
 def _headers():
-    return {"Authorization": f"Bearer {main.create_session_token(_ensure_admin())}"}
+    return {"Authorization": f"Bearer {main.create_session_token(_ensure_admin(), amr='otp')}"}
 
 
 def _entry(actor, action, target=None, detail=None, hours_ago=0, severity="info"):

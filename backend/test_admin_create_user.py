@@ -87,7 +87,7 @@ def _make_user(email, name, role="User", status="Active"):
 
 
 def _bearer(email):
-    return {"Authorization": f"Bearer {main.create_session_token(email)}"}
+    return {"Authorization": f"Bearer {main.create_session_token(email, amr='otp')}"}
 
 
 def _admin():
