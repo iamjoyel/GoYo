@@ -1,0 +1,39 @@
+# Security audit fixes (findings 1, 2, 5) - review
+
+`/code-review high` over `2a3053c..HEAD` (three fix commits), plus two defects I found
+myself while writing the tests. Phase 6 gate: **zero Critical findings**.
+
+## Found while building (fixed before the review)
+
+| # | What | How it was caught | Outcome |
+|---|------|-------------------|---------|
+| a | First guard raised from `receive`; FastAPI rewrites any exception raised while parsing a body as `400 "error parsing the body"`, so the 413 never left | The integration test (valid multipart, streamed) failed with the guard in place; unit tests passed | Fixed: the guard now signals a disconnect and replaces the app's answer |
+| b | Duplicate `Content-Type` headers hid a urlencoded one (`dict()` keeps the last; Starlette reads the first) | Wrote the test before fixing | Fixed: every copy of each header is read |
+| c | Refusing every urlencoded request would have broken axios's body-less POSTs (`Content-Length: 0`) in the admin panel | Reasoning about axios defaults, then a failing test | Fixed: only a non-empty or chunked urlencoded body is refused |
+
+## Critical
+
+None.
+
+## Major
+
+| # | Finding | Outcome |
+|---|---------|---------|
+| 1 | `_find_oauth_user` still links a Google/Apple sign-in to any existing account with the same address, so accounts squatted through the old open route before this deploys stay exploitable | **Deferred, needs the owner.** Code cannot tell a squatted row from an admin-added one. Recommended: before deploy, list accounts with no date of birth (OAuth sign-up always records one), and delete or reset any the owner does not recognise. Optional hardening later: an `email_verified` flag on `users` that `_find_oauth_user` requires |
+| 2 | `limit`/`radius_km` on Discover and Nearby are unbounded | **Deferred, out of scope.** Authenticated only, and the address route is closed. Cheap to cap in a follow-up |
+| 3 | The ownership guard still ignores actor values without an "@" (the root cause of finding 1) | **Deferred, recorded in design.md.** Changes behaviour for every route and for app builds this session cannot test |
+| 4 | A chunked JSON body could be buffered up to 9 MB before Sanitization's 2 MB check | **Fixed** in this review: the guard applies `MAX_JSON_BODY_BYTES` to JSON. Red test first (`test_a_chunked_json_body_is_cut_off_at_the_json_cap_not_the_upload_cap`) |
+
+## Minor
+
+| # | Finding | Outcome |
+|---|---------|---------|
+| 5 | `except Exception` after the cap is crossed hides unrelated errors without a log line | Skipped. The answer is a 413 either way; a debug log can come with the next guard change |
+| 6 | `_ip_rate_limited` clears its whole store past 10,000 keys and is per worker | Skipped. Pre-existing shared helper (feedback and telemetry use it); changing it is its own task |
+| 7 | Guard refusals carry no CORS headers, so a browser shows a network error (an admin upload over 9 MB) | Skipped, documented in the guard's docstring and design.md. Only abusive or over-limit requests reach it |
+| 8 | No test for PUT/PATCH/DELETE end to end or a websocket through the full stack | **Partly fixed**: urlencoded refusal on PUT, PATCH and DELETE is now tested through the real app. The websocket pass-through is covered against a stand-in app only |
+
+## Outcome
+
+Critical 0. Major: 1 fixed, 3 deferred with reasons above. Minor: 1 partly fixed, 3
+skipped. Re-run after the fixes: see the verification in the session report.
