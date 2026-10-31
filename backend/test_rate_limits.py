@@ -127,6 +127,12 @@ def test_a_missing_or_malformed_address_does_not_raise():
     assert main._ip_bucket("testclient") == "testclient"
 
 
+def test_an_ipv6_address_with_a_scope_id_does_not_raise():
+    # A link-local address can arrive as fe80::1%eth0. Every caller of this runs on the
+    # request path, where an exception is a 500.
+    assert main._ip_bucket("fe80::1%eth0") == main._ip_bucket("fe80::2")
+
+
 # -- trip planning -------------------------------------------------------------
 # An empty payload fails validation at once (400), so these never reach the planner's
 # network calls; what is being counted is the request, whatever becomes of it.

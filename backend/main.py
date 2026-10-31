@@ -1922,8 +1922,9 @@ def _audit_limited(source: str, actor: str, action: str,
     now = time.time()
     total = _AUDIT_TOTAL.get(action)
     if total is None or now - total[0] >= _AUDIT_WINDOW_S:
-        # A new window; what the last one held back is reported on its first row.
-        total = _AUDIT_TOTAL[action] = [now, 0, 0, total[2] if total else 0]
+        # A new window; whatever is still unreported is said on its first row, even
+        # when that row is more than one window away.
+        total = _AUDIT_TOTAL[action] = [now, 0, 0, total[2] + total[3] if total else 0]
     seen = _AUDIT_SEEN.get((action, source))
     if seen is not None and now - seen[0] < _AUDIT_WINDOW_S:
         seen[1] += 1

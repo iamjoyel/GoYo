@@ -155,3 +155,42 @@ def test_the_cap_reports_what_it_held_back_when_the_window_turns():
     main._AUDIT_TOTAL["flood_probe"][0] -= 61
     assert main._audit_limited("ip:10.0.2.1", "a", "flood_probe") is True
     assert "5 more" in (_rows("flood_probe")[-1].detail or "")
+
+
+def test_a_held_back_count_survives_a_window_in_which_no_row_was_written():
+    cap = main._AUDIT_GLOBAL_MAX
+    for i in range(cap):                                  # the cap is used up...
+        main._audit_limited(f"ip:10.0.1.{i}", "a", "flood_probe")
+    for i in range(5):                                    # ...and five more are held back
+        main._audit_limited(f"ip:10.0.2.{i}", "a", "flood_probe")
+    main._AUDIT_TOTAL["flood_probe"][0] -= 61             # the next window opens
+    # Its only caller is a source that already has a row this minute: no row is written.
+    assert main._audit_limited("ip:10.0.1.0", "a", "flood_probe") is False
+    main._AUDIT_TOTAL["flood_probe"][0] -= 61             # and the one after it
+    assert main._audit_limited("ip:10.0.3.1", "a", "flood_probe") is True
+    assert "5 more" in (_rows("flood_probe")[-1].detail or "")
+
+
+# -- the admin gate, in more detail ----------------------------------------------
+
+def test_a_whole_ipv6_64_is_one_source():
+    for host in ("2001:db8:0:1::1", "2001:db8:0:1::2", "2001:db8:0:1:aaaa::3"):
+        c = TestClient(main.app, client=(host, 40000))
+        for _ in range(5):
+            assert c.get("/api/admin/stats").status_code == 401
+    assert len(_rows("admin_auth_denied")) == 1
+    # ...while the next /64 is somebody else and is recorded.
+    TestClient(main.app, client=("2001:db8:0:2::1", 40000)).get("/api/admin/stats")
+    assert len(_rows("admin_auth_denied")) == 2
+
+
+def test_the_held_back_count_is_added_to_the_reason_not_put_in_its_place():
+    _admin()
+    headers = {"Authorization": f"Bearer {main.create_session_token(ADMIN)}"}
+    for _ in range(3):
+        assert client.get("/api/admin/stats", headers=headers).status_code == 401
+    key = next(k for k in main._AUDIT_SEEN if k[0] == "admin_auth_denied")
+    main._AUDIT_SEEN[key][0] -= 61
+    client.get("/api/admin/stats", headers=headers)
+    detail = _rows("admin_auth_denied")[-1].detail or ""
+    assert "emailed code" in detail and "2 more" in detail
