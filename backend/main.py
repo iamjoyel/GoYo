@@ -10301,8 +10301,19 @@ def connect_discover(
     results.sort(key=lambda t: t[0])
     return {"count": len(results), "profiles": [e for _, e in results[:limit]]}
 
+# Search is the one Connect route that walks every discoverable profile on a typed
+# term, so it is rationed: a page of at most CONNECT_SEARCH_MAX_RESULTS (the app's
+# own page size -- it never sends `limit`) and _CONNECT_SEARCH_LIMIT searches a
+# minute per account (the app searches 350 ms after the last keystroke, so a person
+# never gets near it). Per account, not per IP: a carrier NAT shares one address
+# across many travellers.
+CONNECT_SEARCH_MAX_RESULTS = 30
+_CONNECT_SEARCH_HITS: dict = {}     # account -> [timestamps]
+_CONNECT_SEARCH_LIMIT = 60
+_CONNECT_SEARCH_WINDOW_S = 60.0
+
 @app.get("/api/connect/search")
-def connect_search(email: str, q: str, limit: int = 30,
+def connect_search(email: str, q: str, request: Request, limit: int = 30,
                    db: Session = Depends(get_db)):
     """Find travellers by username or display name.
 
@@ -10311,12 +10322,23 @@ def connect_search(email: str, q: str, limit: int = 30,
     themselves off. Blocks apply in both directions, and the same
     shadowban/self exclusions as Discover — otherwise search would be a way
     around every one of them.
+
+    The caller is proven HERE. OwnershipGuardMiddleware only treats an `email`
+    value as a claim when it contains an "@", so `email=x` with no token walked
+    straight past it, and unlike Discover and Nearby this route never loaded the
+    caller's profile (_get_profile_or_404) -- the only reason those two did not
+    hand every discoverable traveller to anyone (audit 2026-10-31, finding 1).
     """
+    me = require_self(request, email)
     term = sanitize_text(q).strip().lower()
     if len(term) < 2:
         raise HTTPException(status_code=400,
                             detail="Type at least 2 characters to search")
-    me = email.strip().lower()
+    if _ip_rate_limited(_CONNECT_SEARCH_HITS, me, _CONNECT_SEARCH_LIMIT,
+                        _CONNECT_SEARCH_WINDOW_S):
+        raise HTTPException(status_code=429,
+                            detail="Too many searches — try again in a minute")
+    limit = min(max(limit, 1), CONNECT_SEARCH_MAX_RESULTS)
     blocked = _blocked_emails(db, me)
     swiped = {
         s.target_email for s in
@@ -11474,7 +11496,11 @@ def connect_block(data: BlockSchema, request: Request,
         db.add(ConnectBlock(blocker_email=blocker, blocked_email=blocked,
                             created_at=_now_str()))
         db.commit()
-    return {"status": "blocked", "blocked_email": blocked}
+    # The status alone. This used to add `blocked_email`: the real address behind
+    # whatever opaque handle the caller sent, which turned a handle back into an
+    # address for any signed-in account (audit 2026-10-31, finding 1). No client
+    # reads it -- they check the status code.
+    return {"status": "blocked"}
 
 @app.post("/api/connect/unblock")
 def connect_unblock(data: BlockSchema, request: Request,
@@ -11489,7 +11515,8 @@ def connect_unblock(data: BlockSchema, request: Request,
        .filter(ConnectBlock.blocker_email == blocker,
                ConnectBlock.blocked_email == blocked).delete())
     db.commit()
-    return {"status": "unblocked", "blocked_email": blocked}
+    # Status only, for the reason connect_block gives.
+    return {"status": "unblocked"}
 
 @app.get("/api/connect/blocks/{email}")
 def connect_blocks(email: str, request: Request,
