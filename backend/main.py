@@ -31,6 +31,7 @@ import csv
 import hashlib
 import hmac
 import io
+import ipaddress
 import os
 import uuid
 import math
@@ -1690,8 +1691,9 @@ class AccessGuardMiddleware(BaseHTTPMiddleware):
                         why = "session was not signed in with an emailed code"
                 if not ok:
                     ip = request.client.host if request.client else None
-                    _audit(email or "unknown", "admin_auth_denied",
-                           target=path, detail=why, ip=ip, severity="warning")
+                    _audit_limited(f"ip:{_ip_bucket(ip)}", email or "unknown",
+                                   "admin_auth_denied", target=path, detail=why,
+                                   ip=ip, severity="warning")
                     return JSONResponse(
                         status_code=401,
                         content={"detail": "Admin authorization required"})
@@ -1858,6 +1860,72 @@ def _audit(actor: str, action: str, target: Optional[str] = None,
             db.close()
     except Exception:
         pass
+
+# Audit rows anybody on the internet can cause (audit 2026-10-31, finding 9). An
+# `admin_auth_denied` row was written for EVERY refused /api/admin request and that
+# path had no limit, so a request loop grew the table without bound, buried the real
+# security events, and cost a synchronous database round trip on the event loop per
+# request. `admin_code_throttled` did the same for a locked address. One row per
+# source per minute is plenty to see an attack; what was held back is counted and
+# said on the next row, so a flood still reads as a flood. In memory and per worker,
+# like the other limiters; production runs one worker.
+_AUDIT_WINDOW_S = 60.0
+_AUDIT_GLOBAL_MAX = 20      # rows of ONE action per window across every source
+_AUDIT_SEEN: dict = {}      # (action, source) -> [window start, held back]
+_AUDIT_TOTAL: dict = {}     # action -> [window start, written, held back, carried]
+
+def _audit_limited(source: str, actor: str, action: str,
+                   target: Optional[str] = None, detail: Optional[str] = None,
+                   ip: Optional[str] = None, severity: str = "info") -> bool:
+    """`_audit`, for events an outsider can cause: one row per `source` a minute,
+    and at most _AUDIT_GLOBAL_MAX of one action a minute across all sources, so a
+    caller who changes address does not get round it. `source` is what the event
+    is about -- an address, or the account it was aimed at. True when a row was
+    written."""
+    now = time.time()
+    total = _AUDIT_TOTAL.get(action)
+    if total is None or now - total[0] >= _AUDIT_WINDOW_S:
+        # A new window; what the last one held back is reported on its first row.
+        total = _AUDIT_TOTAL[action] = [now, 0, 0, total[2] if total else 0]
+    seen = _AUDIT_SEEN.get((action, source))
+    if seen is not None and now - seen[0] < _AUDIT_WINDOW_S:
+        seen[1] += 1
+        return False
+    if total[1] >= _AUDIT_GLOBAL_MAX:
+        total[2] += 1
+        return False
+    notes = []
+    if seen is not None and seen[1]:
+        notes.append(f"+{seen[1]} more from this source since its last row")
+    if total[3]:
+        notes.append(f"+{total[3]} more held back by the per-minute cap")
+    total[3] = 0
+    if notes:
+        detail = f"{detail} ({'; '.join(notes)})" if detail else f"({'; '.join(notes)})"
+    _audit(actor, action, target=target, detail=detail, ip=ip, severity=severity)
+    total[1] += 1
+    if len(_AUDIT_SEEN) > 10000:    # cap memory: keep what is still inside its minute
+        for key in [k for k, v in _AUDIT_SEEN.items() if now - v[0] >= _AUDIT_WINDOW_S]:
+            del _AUDIT_SEEN[key]
+        if len(_AUDIT_SEEN) > 10000:
+            _AUDIT_SEEN.clear()
+    _AUDIT_SEEN[(action, source)] = [now, 0]
+    return True
+
+def _ip_bucket(ip: Optional[str]) -> str:
+    """The address a limiter counts a caller as: an IPv4 address as it is, an IPv6
+    one as its /64. One connection is handed a whole /64, so counting single IPv6
+    addresses would let a caller start every limit afresh by changing the last half
+    of theirs."""
+    try:
+        addr = ipaddress.ip_address(ip or "")
+    except ValueError:
+        return ip or "?"
+    if addr.version == 6:
+        if addr.ipv4_mapped:
+            return str(addr.ipv4_mapped)
+        return str(ipaddress.ip_network(f"{addr}/64", strict=False))
+    return str(addr)
 
 def admin_actor(request: Request) -> str:
     """The verified admin email stamped on request.state by AccessGuard."""
@@ -2793,10 +2861,11 @@ def request_login_code(data: RequestCodeSchema, request: Request,
         return generic
 
     if _code_locked(email):
-        # Too many wrong codes lately: stop issuing, and say nothing different.
-        _audit(email, "admin_code_throttled",
-               ip=request.client.host if request.client else None,
-               severity="warning")
+        # Too many wrong codes lately: stop issuing, and say nothing different. One
+        # row a minute: anybody who knows the address can make this call all day.
+        _audit_limited(f"email:{email}", email, "admin_code_throttled",
+                       ip=request.client.host if request.client else None,
+                       severity="warning")
         return generic
 
     now = datetime.utcnow()
