@@ -274,6 +274,16 @@ _IMAGE_MAGIC = {
     "webp": (b"RIFF",),  # + WEBP at offset 8, checked below
 }
 MAX_UPLOAD_BYTES = 8 * 1024 * 1024  # 8 MB
+# Cap on a picture's size in pixels, read from its header before anything decodes it
+# (audit 2026-10-31, finding 10). Pillow's own guard cannot do this job: between 89
+# and 179 million pixels it only WARNS, so a 144 MP picture was decoded in full, and
+# above that it raises an error save_upload_image swallowed, storing the bomb as
+# sent. Measured here, decoding 90 MP peaks near 440 MB in Pillow and 550 MB in
+# OpenCV, 25 MP near 160 and 180: on a one-gigabyte single-worker box that is the
+# difference between a slow upload and a dead API. 25 MP is 6000 x 4000, more than
+# any photo that fits the 8 MB limit and 13 times what the app sends (its cropper
+# writes at most 1200 x 1600).
+MAX_UPLOAD_PIXELS = 25_000_000
 # Cap on a JSON request body. The sanitizing middleware reads the whole body
 # into memory before any handler runs, so an uncapped body is a cheap memory
 # vector. 2 MB is orders of magnitude above any legitimate JSON payload; large
@@ -385,10 +395,14 @@ def _store_variants(file_name: str, img) -> None:
             pass
 
 
-def save_upload_image(file: UploadFile) -> str:
-    """Validate an uploaded image and store it under a random name.
-    Returns the public /uploads/… URL."""
-    data = file.file.read(MAX_UPLOAD_BYTES + 1)
+def _check_image_bytes(data: bytes) -> str:
+    """Everything that can be said about an upload from its bytes alone, before a
+    decoder runs on it: the size, the type from the magic bytes, and the picture's
+    dimensions from its header. Returns the type, or raises the 400 to send.
+
+    Order is the point (audit 2026-10-31, finding 10). A bomb costs memory only when
+    it is decoded, and OpenCV decodes more formats than we allow, at any size, so
+    nothing may be decoded until all of this has passed."""
     if len(data) > MAX_UPLOAD_BYTES:
         raise HTTPException(status_code=400, detail="Image too large (8 MB max)")
     if len(data) < 12:
@@ -406,6 +420,29 @@ def save_upload_image(file: UploadFile) -> str:
         raise HTTPException(
             status_code=400,
             detail="Unsupported image type — use JPEG, PNG, GIF or WebP")
+
+    # The size its header claims: opening reads the header and no pixels. A header
+    # Pillow cannot read is a size we cannot check, so it is refused too, or
+    # OpenCV, which has decoders of its own, could be handed a picture nobody sized.
+    from PIL import Image as _Img
+    too_large = f"Image too large ({MAX_UPLOAD_PIXELS // 1_000_000} megapixels max)"
+    try:
+        with _Img.open(io.BytesIO(data)) as probe:
+            width, height = probe.size
+    except _Img.DecompressionBombError:
+        raise HTTPException(status_code=400, detail=too_large)
+    except Exception:
+        raise HTTPException(status_code=400, detail="That file is not a valid image")
+    if width * height > MAX_UPLOAD_PIXELS:
+        raise HTTPException(status_code=400, detail=too_large)
+    return kind
+
+
+def save_upload_image(file: UploadFile) -> str:
+    """Validate an uploaded image and store it under a random name.
+    Returns the public /uploads/… URL."""
+    data = file.file.read(MAX_UPLOAD_BYTES + 1)
+    kind = _check_image_bytes(data)
 
     # Cost control: photos display at phone sizes — cap the long edge at
     # 1600 px and re-encode, cutting storage and bandwidth several-fold.
@@ -10419,8 +10456,11 @@ def upload_connect_image(email: str, category: str, request: Request,
     # anything. Full resolution helps the detector (save_upload_image
     # downscales to 1600 px), and with R2 there is no local file to inspect
     # afterwards anyway.
-    raw = file.file.read()
+    raw = file.file.read(MAX_UPLOAD_BYTES + 1)
     file.file.seek(0)
+    # Judged before anything decodes it (audit 2026-10-31, finding 10): the detector
+    # below is OpenCV, which takes any format and any size it is handed.
+    _check_image_bytes(raw)
 
     # The main Connect photo has to show an actual person — this keeps out
     # landscapes, logos and memes, not imperfect selfies.
