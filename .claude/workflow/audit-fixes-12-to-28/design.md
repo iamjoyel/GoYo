@@ -14,7 +14,7 @@ three are partly or wholly things only the owner can do, and are listed as such.
 | 14 CSV formula injection | yes | - |
 | 15 backend image is anonymously pullable | the runbook only | make the package private, create the VM's read-only token |
 | 17 database privileges | the revokes, applied to production | a dedicated runtime role; Data API and Auth sign-ups off |
-| 20 EXIF not stripped | going forward | photos already stored still carry theirs |
+| 20 EXIF not stripped | going forward | nothing: counted afterwards, no stored photo carries GPS |
 | 28 18+ only at sign-up | yes | - |
 
 ## Problem and approach
@@ -48,7 +48,8 @@ three are partly or wholly things only the owner can do, and are listed as such.
   whose pixels cannot be read is refused, where it used to be stored as sent (keeping the
   original keeps its metadata). GIFs and animated WebPs stay as sent (one frame cannot redraw
   an animation). *Accepted:* a second JPEG generation at quality 85, and a lossless WebP
-  becomes lossy, both of which the pipeline already did above 1600 px.
+  becomes lossy, both of which the pipeline already did above 1600 px. *Counted
+  afterwards (2026-11-01, read-only):* no photo already in storage carries GPS (see Risks).
 - **#13.** Swipe, undo, intro, block, unblock and report took a raw email for the person acted
   on: a 404 against success told anyone whether an address had a Connect profile, and a like or
   a message could be aimed at a guessed address. *Checked before retiring it:* every call site in
@@ -127,10 +128,13 @@ feedback CSV has apostrophes where a cell would have been a formula.
 
 ## Risks and unknowns
 
-- **Photos already stored keep their metadata.** The fix is forward only. If the cropper did copy
-  GPS tags, selfies published before this still carry them. A one-off sweep that rewrites the
-  stored objects (Connect photos first) needs the R2 credentials and replaces live files, so it is
-  the owner's decision.
+- **Photos stored before this keep whatever metadata they had.** The fix is forward only. Counted
+  on 2026-11-01 (read-only, counts only): the database points at 44 stored files, 43 still exist,
+  and none carries GPS or a camera make and model, so there is nothing to sweep for location. The
+  nine personal photos hold technical tags only (orientation, size, a software name; an edit time
+  stamp and a time-zone offset in two files each). A sweep would still need the R2 credentials and
+  would not recall copies from the one-year immutable cache. A stored file that no row points at is
+  not in the count (the bucket was not listed).
 - **An old build in the wild** that still sent an address would get 400s on swipe, intro, block,
   report and details. None was seen in 45 days of telemetry (oldest +24).
 - **Hidden people cannot be liked back.** Somebody who liked you and then hid is no longer in "liked

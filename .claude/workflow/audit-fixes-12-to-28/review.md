@@ -22,7 +22,7 @@ None.
 
 | # | Finding | Outcome |
 |---|---------|---------|
-| 1 | **Photos stored before #20 keep their metadata.** The fix is forward only; if the cropper copied GPS tags (uCrop does, from its source), selfies already published still carry coordinates | **Deferred, needs the owner's sign-off.** Rewriting stored objects replaces live files and needs the R2 credentials. Suggested: a sweep of Connect photos first, then place photos, with a dry run that lists how many carry GPS before anything is written |
+| 1 | **Photos stored before #20 keep their metadata.** The fix is forward only; if the cropper copied GPS tags (uCrop does, from its source), selfies already published still carry coordinates | **Measured on 2026-11-01: nothing to sweep.** The dry run was read-only and counts only. The database points at 44 stored files in seven columns; 43 still exist (an itinerary snapshot links one that storage no longer has), and none carries GPS or a camera make and model, in EXIF or XMP. The detector was first shown to fire on made-up JPEG, PNG and WebP files with GPS. The nine personal photos (four avatars, five Connect photos) hold technical tags only: orientation, size, a software name, and an edit time stamp and a time-zone offset in two files each. A sweep stays possible, but it needs the R2 credentials and would not recall copies from the one-year immutable cache |
 | 2 | **Finding 15 is still open** (the image is anonymously pullable): it is a GitHub button and a token only the owner can create | **Deferred, needs the owner.** The runbook in `DEPLOY.md` is corrected so the steps cannot break a deploy; an anonymous manifest request returned 200 on 2026-11-01 and should return 401, 403 or 404 afterwards |
 | 3 | **Finding 17 is half done**: the API roles' grants are revoked in production, but the backend still runs as the table-owning `postgres` role, and the Data API and Auth sign-ups are still on | **Deferred, needs the owner and a rehearsal.** The plan is in design.md; neither is exposed in the meantime (no grants, RLS on, nothing in the apps uses either) |
 
@@ -40,7 +40,7 @@ None.
 
 ## Outcome
 
-Critical 0. Major: 3, all needing the owner (listed above). Minor: 3 fixed, 4 skipped with reasons.
+Critical 0. Major: 3 raised; #1 was closed by measurement (no stored photo carries GPS), #2 and #3 need the owner (listed above). Minor: 3 fixed, 4 skipped with reasons.
 
 ## Verification
 
@@ -53,6 +53,9 @@ Critical 0. Major: 3, all needing the owner (listed above). Minor: 3 fixed, 4 sk
 | Live API after the migration | 200 on `/`, `/api/app/categories`, `/api/app/places`, `/api/app/home` |
 | Active app builds, last 45 days of telemetry | +24 to +46 and a bare `1.0.0`; every call site has sent a handle since +5 (unblock since +30) |
 | Anonymous request for the image manifest | 200 (still public, finding 15) |
+| Stored photos, read-only count in production (2026-11-01) | 44 files referenced from 7 columns, 43 still exist; GPS in 0, camera make and model in 0; detector first proven on made-up JPEG, PNG and WebP files with GPS |
 
 Not run: the Docker build (no Docker here), the 9 Postgres-only tests (no
-`GOYO_TEST_POSTGRES_URL` locally; they run in CI), the VM, and any real device.
+`GOYO_TEST_POSTGRES_URL` locally; they run in CI), the VM, and any real device. The R2 bucket
+itself was not listed (no credentials here), so a stored file that no row points at is not in the
+photo count.
