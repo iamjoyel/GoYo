@@ -8,7 +8,7 @@ starlette==1.3.1
 uvicorn==0.44.0
 # WebSocket protocol support for uvicorn (Connect live push at /ws/connect).
 # Without it the containerised uvicorn 404s WebSocket upgrades.
-websockets==16.0
+websockets==17.3
 SQLAlchemy==2.0.49
 pydantic==2.12.5
 bcrypt==5.0.0
