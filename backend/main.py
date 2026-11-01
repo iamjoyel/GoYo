@@ -11091,12 +11091,12 @@ def connect_nearby(
 # ── Full profile details (matched travellers only) ───────────────────────────
 @app.get("/api/connect/profile/{email}/details")
 def connect_profile_details(email: str, viewer: str, db: Session = Depends(get_db)):
-    # `email` may be a handle now — the client no longer has addresses. The
-    # ownership guard treats this segment as a SUBJECT, not the caller, so the
-    # match check below is what actually gates it either way.
-    resolved = _email_for_public_id(db, email)
-    if resolved:
-        email = resolved
+    # `email` is a profile handle. The ownership guard treats this segment as a
+    # SUBJECT, not the caller, so the match check below is what gates it. An address
+    # is no longer accepted (audit 2026-10-31, finding 13): the 404 for an address
+    # with no profile against the 403 for one that has a profile but no match told
+    # any signed-in traveller who was on Connect.
+    email = _resolve_subject(db, email)
     """Basic profile + travel footprint: contributions (places this user added
     to the app, with their images) and places they actually visited (completed
     itinerary days). Gated: only the person themselves or a matched traveller

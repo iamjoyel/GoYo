@@ -313,3 +313,60 @@ def test_a_shadowbanned_traveller_gets_the_ordinary_answers():
     like = _post("swipe", ME, "target_id", them)
     assert like.status_code == 200 and like.json()["matched"] is False
     assert _post("intro", ME, "target_id", them).json() == {"status": "sent"}
+
+
+# -- the profile details route is the same door -----------------------------------
+# GET /api/connect/profile/{x}/details took a handle OR an address, and looked the profile
+# up (404) before it checked for a match (403): any signed-in traveller could tell who was
+# on Connect by trying addresses. The app only ever sends a handle there.
+
+def _details(viewer, subject):
+    return client.get(f"/api/connect/profile/{subject}/details",
+                      params={"viewer": viewer}, headers=_auth(viewer))
+
+
+def _match(a, b):
+    low, high = sorted([a, b])
+    db = main.SessionLocal()
+    db.add(main.ConnectMatch(user_a=low, user_b=high, created_at=main._now_str()))
+    db.commit()
+    db.close()
+
+
+def test_the_details_route_says_nothing_about_an_address():
+    _traveller(ME)
+    _traveller(THEM)
+    on_connect = _details(ME, THEM)             # an address with a profile
+    not_on_connect = _details(ME, NO_ONE)       # one without
+    assert on_connect.status_code == not_on_connect.status_code == 404
+    assert on_connect.json() == not_on_connect.json()
+
+
+def test_the_details_route_still_serves_a_matched_traveller_by_handle():
+    _traveller(ME)
+    them = _traveller(THEM)
+    _match(ME, THEM)
+    r = _details(ME, them)
+    assert r.status_code == 200, r.text
+    assert r.json()["display_name"] == "them"
+    assert "email" not in r.json() and "them@example.com" not in r.text
+
+
+def test_a_traveller_you_have_not_matched_is_refused_by_handle():
+    _traveller(ME)
+    them = _traveller(THEM)
+    r = _details(ME, them)
+    assert r.status_code == 403 and "matched" in r.json()["detail"]
+
+
+def test_you_can_open_your_own_details_by_handle():
+    me = _traveller(ME)
+    assert _details(ME, me).status_code == 200
+
+
+def test_a_blocked_traveller_is_unavailable_by_handle():
+    _traveller(ME)
+    them = _traveller(THEM)
+    _match(ME, THEM)
+    assert _post("block", ME, "blocked_id", them).status_code == 200
+    assert _details(ME, them).status_code == 403
