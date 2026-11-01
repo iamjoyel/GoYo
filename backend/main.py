@@ -1872,19 +1872,30 @@ else:
 
     app.mount("/uploads", CachedStaticFiles(directory="uploads"), name="uploads")
 
-# CORS: only the known local frontends (admin 5173, website 5174, flutter
-# web preview 5175). Native mobile apps don't send Origin, so they're
-# unaffected. Extend via GOYO_CORS_ORIGINS (comma-separated) when deploying.
-_cors_origins = [
-    o for base in ("http://localhost", "http://127.0.0.1")
-    for o in (f"{base}:5173", f"{base}:5174", f"{base}:5175")
-] + [o for o in os.getenv("GOYO_CORS_ORIGINS", "").split(",") if o]
+# CORS. Native mobile apps don't send Origin, so only browsers matter, and the
+# browser clients are the admin dashboard and the local dev servers (admin 5173,
+# website 5174, flutter web preview 5175). The local origins are for development:
+# a server on a managed database is production, and a page on somebody's own
+# localhost has no business reading it (audit 2026-10-31, finding 25). Extend via
+# GOYO_CORS_ORIGINS (comma-separated) when deploying -- the dashboard's origin
+# belongs there -- and add http://localhost:5173 to it to run the dashboard
+# against a production API on purpose.
+def _cors_origins_for(database_url: str, extra: str) -> list:
+    local = [] if not database_url.startswith("sqlite") else [
+        o for base in ("http://localhost", "http://127.0.0.1")
+        for o in (f"{base}:5173", f"{base}:5174", f"{base}:5175")]
+    return local + [o.strip() for o in extra.split(",") if o.strip()]
+
+_cors_origins = _cors_origins_for(SQLALCHEMY_DATABASE_URL,
+                                  os.getenv("GOYO_CORS_ORIGINS", ""))
+# The methods and headers the dashboard sends. Accept, Accept-Language,
+# Content-Language and Content-Type are always allowed on top of these.
 app.add_middleware(
     CORSMiddleware,
     allow_origins=_cors_origins,
     allow_credentials=True,
-    allow_methods=["*"],
-    allow_headers=["*"],
+    allow_methods=["GET", "POST", "PUT", "PATCH", "DELETE"],
+    allow_headers=["Authorization", "Content-Type"],
 )
 
 # Data sanitization on every request (query, headers, cookies, JSON body)
