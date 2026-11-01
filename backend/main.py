@@ -571,6 +571,18 @@ def release_upload(url: Optional[str]):
         return
     delete_upload(url)
 
+def _route_path(request: Request) -> str:
+    """The path the router will match, straight from the ASGI scope (audit 2026-10-31,
+    finding 7).
+
+    Not `request.url.path`. Starlette builds `request.url` from the scheme, the HOST
+    HEADER and the path (GHSA-86qp-5c8j-p5mr), so a Host such as `x#` makes it read as
+    an empty path while the router still serves /api/admin/stats, and every guard that
+    decided on it let the request through. Behind Caddy a Host like that never arrives;
+    this does not rely on that. The app is served at the root, so there is no
+    root_path to strip."""
+    return request.scope["path"]
+
 class OwnershipGuardMiddleware(BaseHTTPMiddleware):
     """A request that names WHO IS ACTING must prove it with a session token.
 
@@ -612,7 +624,7 @@ class OwnershipGuardMiddleware(BaseHTTPMiddleware):
     )
 
     async def dispatch(self, request: Request, call_next):
-        path = request.url.path
+        path = _route_path(request)
         if request.method == "OPTIONS" or not (
                 path.startswith("/api/app") or path.startswith("/api/connect")):
             return await call_next(request)
@@ -707,7 +719,7 @@ class SanitizationMiddleware(BaseHTTPMiddleware):
         response.headers.setdefault("X-Frame-Options", "DENY")
         response.headers.setdefault("Referrer-Policy", "no-referrer")
         # Uploads are user content: never let a browser execute them.
-        if request.url.path.startswith("/uploads"):
+        if _route_path(request).startswith("/uploads"):
             response.headers["Content-Security-Policy"] = (
                 "default-src 'none'; sandbox")
             response.headers["Content-Disposition"] = "inline"
@@ -1686,7 +1698,7 @@ class AccessGuardMiddleware(BaseHTTPMiddleware):
     _auth_hits: dict = {}     # ip -> [timestamps]
 
     async def dispatch(self, request, call_next):
-        path = request.url.path
+        path = _route_path(request)
         if request.method != "OPTIONS":
             # Logout is exempt: it has nothing to guess (it acts only on a
             # valid token), and a 429 there silently left the token live --
@@ -2020,7 +2032,7 @@ def _log_session_refusal(request: Request) -> None:
     path = "/".join(
         "{email}" if ("@" in seg or "%40" in seg.lower())
         else "{id}" if seg.isdigit() else seg
-        for seg in request.url.path.split("/"))
+        for seg in _route_path(request).split("/"))
     now = time.time()
     if now - _REJECTION_LOGGED.get((path, reason), 0) < 60:
         return
