@@ -5762,13 +5762,25 @@ _FEEDBACK_EXPORT_COLUMNS = (
     "device_model", "install_id", "from_account", "fixed_in", "resolution",
     "admin_note", "first_response_at", "resolved_at", "updated_at", "text")
 
+def _csv_cell(value):
+    """A spreadsheet runs a cell that opens with =, +, - or @ (or with a tab or a
+    carriage return in front of one) as a formula: a HYPERLINK to a tracking
+    address, or on older Excel a DDE command. Tester text is typed by anyone
+    (POST /api/app/feedback is open), so such a cell gets a leading apostrophe,
+    which the spreadsheet shows as plain text and does not run (audit 2026-10-31,
+    finding 14). Numbers and empty cells pass through."""
+    if isinstance(value, str) and value.startswith(("=", "+", "-", "@", "\t", "\r")):
+        return "'" + value
+    return value
+
 def _feedback_export_row(r: AppFeedback) -> list:
-    return [r.id, r.created_at, r.kind, r.status, r.priority, r.severity,
-            r.assignee_email, r.screen, r.platform, r.app_version,
-            r.os_version, r.device_model, r.install_id,
-            "yes" if r.user_email else "no", r.fixed_in, r.resolution,
-            r.admin_note, r.first_response_at, r.resolved_at, r.updated_at,
-            r.text]
+    return [_csv_cell(v) for v in (
+        r.id, r.created_at, r.kind, r.status, r.priority, r.severity,
+        r.assignee_email, r.screen, r.platform, r.app_version,
+        r.os_version, r.device_model, r.install_id,
+        "yes" if r.user_email else "no", r.fixed_in, r.resolution,
+        r.admin_note, r.first_response_at, r.resolved_at, r.updated_at,
+        r.text)]
 
 @app.get("/api/admin/feedback/export.csv")
 def admin_export_feedback(actor: str = Depends(admin_actor),
