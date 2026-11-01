@@ -1791,13 +1791,19 @@ _METRICS = {
 class MetricsMiddleware(BaseHTTPMiddleware):
     async def dispatch(self, request, call_next):
         t0 = time.time()
-        response = await call_next(request)
+        try:
+            response = await call_next(request)
+        except Exception:
+            _note_server_error()    # an unhandled error is a 500 the counts below never see
+            raise
         try:
             ms = (time.time() - t0) * 1000.0
             _METRICS["requests"] += 1
             _METRICS["latency_sum_ms"] += ms
             if response.status_code >= 400:
                 _METRICS["errors"] += 1
+            if response.status_code >= 500:
+                _note_server_error()
             _METRICS["recent"].append(time.time())
             hr = datetime.now().strftime("%Y-%m-%dT%H:00")
             _METRICS["hourly"][hr] = _METRICS["hourly"].get(hr, 0) + 1
@@ -1921,6 +1927,72 @@ def get_db():
     finally:
         db.close()
 
+# ── Alerts ───────────────────────────────────────────────────────────────────
+# Audit 2026-10-31, finding 18: the audit trail was there, but only a person who opened
+# the dashboard saw it, and nothing watched the service itself. With GOYO_ALERT_EMAIL
+# set, a short email goes out for the few events worth being woken for: a critical audit
+# row (a locked admin sign-in, a promotion to Admin, a failed purge, a chat key that will
+# not open), a successful admin sign-in, a flood of refused admin calls, and a burst of
+# server errors. Unset, nothing is sent. Each kind is capped, so the alert cannot become a
+# way to mail-bomb the owner, and delivery runs on its own thread, so a slow or broken
+# mail provider never holds up or breaks the request that raised it. The mail names the
+# event and where it came from, never the traveller it concerned: that stays in the log.
+ALERT_EMAIL = os.getenv("GOYO_ALERT_EMAIL", "").strip()
+_ALERT_CAPS = {"critical": (6, 3600), "admin_login": (10, 3600),
+               "flood": (1, 1800), "errors": (1, 1800)}    # kind -> (mails, per seconds)
+_ALERT_SENT: dict = {}                                       # kind -> send times in its window
+_ALERT_LOCK = threading.Lock()
+ERROR_ALERT_COUNT = 20          # server errors inside the window that make a burst
+ERROR_ALERT_WINDOW_S = 300
+_ERRORS_SEEN: deque = deque(maxlen=200)
+
+def _run_in_background(fn, *args) -> None:
+    threading.Thread(target=fn, args=args, daemon=True).start()
+
+def _deliver_alert(subject: str, lines: list) -> None:
+    try:
+        from html import escape
+        send_email(ALERT_EMAIL, subject,
+                   "".join(f"<p>{escape(line)}</p>" for line in lines))
+    except Exception:
+        pass            # an alert that cannot be sent is not worth a second failure
+
+def _alert(kind: str, subject: str, lines: list) -> None:
+    """Email ALERT_EMAIL, when there is one, within this kind's cap. Never raises and
+    never waits for the mail provider."""
+    if not ALERT_EMAIL:
+        return
+    try:
+        cap, window = _ALERT_CAPS[kind]
+        now = time.time()
+        with _ALERT_LOCK:
+            sent = [t for t in _ALERT_SENT.get(kind, ()) if now - t < window]
+            if len(sent) >= cap:
+                _ALERT_SENT[kind] = sent
+                return
+            sent.append(now)
+            _ALERT_SENT[kind] = sent
+        _run_in_background(_deliver_alert, subject, lines)
+    except Exception:
+        pass
+
+def _alert_flood(action: str, why: str) -> None:
+    _alert("flood", f"GoYo alert: {action} flood",
+           [f"Event: {action}", f"{why}.",
+            "Only some are written to the audit log, one row per source a minute; "
+            "the rows say how many were held back."])
+
+def _note_server_error() -> None:
+    """Count one 5xx. A burst of them is the service itself failing."""
+    now = time.time()
+    _ERRORS_SEEN.append(now)
+    recent = sum(1 for t in _ERRORS_SEEN if now - t < ERROR_ALERT_WINDOW_S)
+    if recent >= ERROR_ALERT_COUNT:
+        _alert("errors", "GoYo alert: the API is returning errors",
+               [f"{recent} server errors (HTTP 5xx) in the last "
+                f"{ERROR_ALERT_WINDOW_S // 60} minutes.",
+                "Look at the backend logs: docker compose logs --tail 200 backend"])
+
 def _audit(actor: str, action: str, target: Optional[str] = None,
            detail: Optional[str] = None, ip: Optional[str] = None,
            severity: str = "info"):
@@ -1945,6 +2017,17 @@ def _audit(actor: str, action: str, target: Optional[str] = None,
             db.close()
     except Exception:
         pass
+    # After the write and outside its try: a database that cannot take the row is
+    # exactly when the owner most needs to hear about it.
+    if severity == "critical" or action == "admin_login":
+        critical = severity == "critical"
+        _alert("critical" if critical else "admin_login",
+               f"GoYo alert: {action}" if critical else "GoYo: admin sign-in",
+               [f"Event: {action} ({severity})", f"Who: {actor or 'system'}",
+                f"From: {ip or 'unknown'}",
+                f"When: {datetime.now().isoformat(timespec='seconds')} (server time)"]
+               + ([f"Detail: {detail}"] if detail else [])
+               + ["The audit log in the admin dashboard has the rest."])
 
 # Audit rows anybody on the internet can cause (audit 2026-10-31, finding 9). An
 # `admin_auth_denied` row was written for EVERY refused /api/admin request and that
@@ -1956,6 +2039,7 @@ def _audit(actor: str, action: str, target: Optional[str] = None,
 # like the other limiters; production runs one worker.
 _AUDIT_WINDOW_S = 60.0
 _AUDIT_GLOBAL_MAX = 20      # rows of ONE action per window across every source
+_FLOOD_ALERT_HELD = 50      # one source held back this often in a window: a flood, alert
 _AUDIT_SEEN: dict = {}      # (action, source) -> [window start, held back]
 _AUDIT_TOTAL: dict = {}     # action -> [window start, written, held back, carried]
 
@@ -1976,9 +2060,13 @@ def _audit_limited(source: str, actor: str, action: str,
     seen = _AUDIT_SEEN.get((action, source))
     if seen is not None and now - seen[0] < _AUDIT_WINDOW_S:
         seen[1] += 1
+        if seen[1] == _FLOOD_ALERT_HELD:
+            _alert_flood(action, f"One source made {_FLOOD_ALERT_HELD}+ of them inside a minute")
         return False
     if total[1] >= _AUDIT_GLOBAL_MAX:
         total[2] += 1
+        if total[2] == 1:
+            _alert_flood(action, f"More than {_AUDIT_GLOBAL_MAX} sources inside a minute")
         return False
     notes = []
     if seen is not None and seen[1]:
