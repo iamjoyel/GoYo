@@ -43,6 +43,8 @@ import main  # noqa: E402
 from fastapi.testclient import TestClient  # noqa: E402
 from PIL import Image  # noqa: E402
 from starlette.applications import Starlette  # noqa: E402
+from starlette.datastructures import URL  # noqa: E402
+from starlette.requests import HTTPConnection  # noqa: E402
 from starlette.responses import PlainTextResponse  # noqa: E402
 from starlette.routing import Route  # noqa: E402
 
@@ -63,6 +65,24 @@ def teardown_module(module):
             pass
 
 
+@pytest.fixture(autouse=True)
+def _starlette_builds_the_url_from_the_host_header(monkeypatch):
+    """Starlette 1.0.0 built `request.url` from the Host header; 1.0.1 and later do not,
+    so on the version this repo now pins the library alone closes the hole. These tests
+    are about OUR guards, which must not depend on that, so the old behaviour is put back
+    here: without `_route_path` they fail on whichever Starlette is installed."""
+    def poisoned(self):
+        host = self.headers.get("host")
+        path = self.scope["path"]
+        url = f"{self.scope.get('scheme', 'http')}://{host}{path}" if host else path
+        query = self.scope.get("query_string", b"")
+        if query:
+            url += "?" + query.decode()
+        return URL(url)
+
+    monkeypatch.setattr(HTTPConnection, "url", property(poisoned))
+
+
 def _wipe():
     db = main.SessionLocal()
     db.query(main.User).delete()
@@ -70,6 +90,7 @@ def _wipe():
     db.close()
     main._TOKEN_VERSIONS.clear()
     main._REJECTION_LOGGED.clear()      # one refusal log line per path a minute
+    main.AccessGuardMiddleware._auth_hits.clear()
 
 
 def _uploads_dir():
@@ -131,6 +152,17 @@ def test_a_real_admin_is_served_whatever_the_host_says():
         r = client.get("/api/admin/stats",
                        headers={**_bearer(ADMIN, amr="otp"), "Host": host})
         assert r.status_code == 200, (host, r.text)
+
+
+def test_the_auth_rate_limit_cannot_be_dodged_with_a_crafted_host():
+    # /api/auth/* allows 15 requests a minute per address. A Host that emptied the path
+    # used to skip that branch of the same guard, so the limit never applied.
+    limit = main.AccessGuardMiddleware._AUTH_LIMIT
+    statuses = [client.post("/api/auth/request-code", json={"email": "nobody@example.com"},
+                            headers={"Host": "x#"}).status_code
+                for _ in range(limit + 1)]
+    assert statuses[-1] == 429, statuses
+    assert 429 not in statuses[:-1], statuses
 
 
 # -- the ownership guard -------------------------------------------------------
