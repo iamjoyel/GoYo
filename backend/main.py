@@ -619,9 +619,10 @@ class OwnershipGuardMiddleware(BaseHTTPMiddleware):
       ACTOR   — `email`, `user_email`, `viewer`, `swiper_email`,
                 `sender_email`, `reporter_email` in the query string, and the
                 `{email}` segment of an owner-scoped path.
-      SUBJECT — the person being acted upon: `target_email`, `reported_email`,
-                and the `{email}` in `/connect/profile/{email}/details`, which
-                names who you are looking at, not who you are.
+      SUBJECT — the person being acted upon: a profile handle in the body of a
+                swipe, intro, block or report, and the segment of
+                `/connect/profile/{handle}/details`, which names who you are
+                looking at, not who you are.
 
     Only ACTOR values are checked, and only when present — a request that
     claims nobody (a signed-out guest browsing places) still works.

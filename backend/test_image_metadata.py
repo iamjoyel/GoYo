@@ -199,6 +199,18 @@ def test_a_png_loses_its_exif_chunk_and_its_text():
     _carries_no_metadata(stored)
 
 
+def test_the_rotation_is_applied_to_a_png_and_a_webp_too():
+    # One code path for all three, but only the JPEG was ever shown to turn.
+    for fmt in ("PNG", "WEBP"):
+        buf = io.BytesIO()
+        _picture(600, 400).save(buf, fmt, exif=_exif(orientation=6).tobytes())
+        _, stored = _store(buf.getvalue())
+        img = Image.open(io.BytesIO(stored))
+        assert img.size == (400, 600), fmt
+        assert img.getexif().get(0x0112) in (None, 1), fmt
+        assert img.getpixel((200, 20))[0] > 200, f"{fmt}: the red half should be on top"
+
+
 def test_a_webp_loses_its_exif_and_xmp():
     buf = io.BytesIO()
     _picture().save(buf, "WEBP", exif=_exif().tobytes(),
