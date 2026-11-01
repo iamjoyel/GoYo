@@ -31,6 +31,7 @@ import csv
 import hashlib
 import hmac
 import io
+import ipaddress
 import os
 import uuid
 import math
@@ -273,6 +274,16 @@ _IMAGE_MAGIC = {
     "webp": (b"RIFF",),  # + WEBP at offset 8, checked below
 }
 MAX_UPLOAD_BYTES = 8 * 1024 * 1024  # 8 MB
+# Cap on a picture's size in pixels, read from its header before anything decodes it
+# (audit 2026-10-31, finding 10). Pillow's own guard cannot do this job: between 89
+# and 179 million pixels it only WARNS, so a 144 MP picture was decoded in full, and
+# above that it raises an error save_upload_image swallowed, storing the bomb as
+# sent. Measured here, decoding 90 MP peaks near 440 MB in Pillow and 550 MB in
+# OpenCV, 25 MP near 160 and 180: on a one-gigabyte single-worker box that is the
+# difference between a slow upload and a dead API. 25 MP is 6000 x 4000, more than
+# any photo that fits the 8 MB limit and 13 times what the app sends (its cropper
+# writes at most 1200 x 1600).
+MAX_UPLOAD_PIXELS = 25_000_000
 # Cap on a JSON request body. The sanitizing middleware reads the whole body
 # into memory before any handler runs, so an uncapped body is a cheap memory
 # vector. 2 MB is orders of magnitude above any legitimate JSON payload; large
@@ -384,10 +395,14 @@ def _store_variants(file_name: str, img) -> None:
             pass
 
 
-def save_upload_image(file: UploadFile) -> str:
-    """Validate an uploaded image and store it under a random name.
-    Returns the public /uploads/… URL."""
-    data = file.file.read(MAX_UPLOAD_BYTES + 1)
+def _check_image_bytes(data: bytes) -> str:
+    """Everything that can be said about an upload from its bytes alone, before a
+    decoder runs on it: the size, the type from the magic bytes, and the picture's
+    dimensions from its header. Returns the type, or raises the 400 to send.
+
+    Order is the point (audit 2026-10-31, finding 10). A bomb costs memory only when
+    it is decoded, and OpenCV decodes more formats than we allow, at any size, so
+    nothing may be decoded until all of this has passed."""
     if len(data) > MAX_UPLOAD_BYTES:
         raise HTTPException(status_code=400, detail="Image too large (8 MB max)")
     if len(data) < 12:
@@ -406,29 +421,75 @@ def save_upload_image(file: UploadFile) -> str:
             status_code=400,
             detail="Unsupported image type — use JPEG, PNG, GIF or WebP")
 
+    # The size its header claims: opening reads the header and no pixels. A header
+    # Pillow cannot read is a size we cannot check, so it is refused too, or
+    # OpenCV, which has decoders of its own, could be handed a picture nobody sized.
+    from PIL import Image as _Img
+    too_large = f"Image too large ({MAX_UPLOAD_PIXELS // 1_000_000} megapixels max)"
+    try:
+        with _Img.open(io.BytesIO(data)) as probe:
+            width, height = probe.size
+    except _Img.DecompressionBombError:
+        raise HTTPException(status_code=400, detail=too_large)
+    except Exception:
+        raise HTTPException(status_code=400, detail="That file is not a valid image")
+    if width * height > MAX_UPLOAD_PIXELS:
+        raise HTTPException(status_code=400, detail=too_large)
+    return kind
+
+
+def save_upload_image(file: UploadFile) -> str:
+    """Validate an uploaded image and store it under a random name.
+    Returns the public /uploads/… URL."""
+    data = file.file.read(MAX_UPLOAD_BYTES + 1)
+    kind = _check_image_bytes(data)
+
     # Cost control: photos display at phone sizes — cap the long edge at
     # 1600 px and re-encode, cutting storage and bandwidth several-fold.
     # (GIFs skipped: resizing would drop their animation frames.)
+    #
+    # Every JPEG, PNG and WebP is written again, not only the large ones: an image of
+    # 1600 px or less used to be stored byte for byte, so whatever the phone (or the
+    # cropper, which copies the GPS tags into its output) left in it was published
+    # with it: the latitude and longitude of a selfie, the camera, the time. Writing
+    # it again keeps the pixels and the colour profile and drops the rest (audit
+    # 2026-10-31, finding 20).
     decoded = None
     if kind in ("jpg", "png", "webp"):
+        from io import BytesIO
+        from PIL import Image as _Img, ImageOps as _ImgOps
         try:
-            from io import BytesIO
-            from PIL import Image as _Img
             img = _Img.open(BytesIO(data))
             img.load()
+        except Exception:
+            # The header was readable (_check_image_bytes) but the pixels are not.
+            # Nothing can be written again, and keeping the original would keep its
+            # metadata, so it is refused.
+            raise HTTPException(status_code=400,
+                                detail="That file is not a valid image")
+        if getattr(img, "is_animated", False):
+            # An animated WebP stays as sent, like a GIF: one frame written again
+            # would end the animation. The derivatives are made from its first frame.
+            decoded = img
+        else:
+            # The camera's rotation lives in the metadata about to be dropped, and a
+            # browser applies it from there: put it into the pixels first, or the
+            # picture is shown on its side.
+            img = _ImgOps.exif_transpose(img)
             if max(img.size) > 1600:
                 img.thumbnail((1600, 1600))
-                fmt = {"jpg": "JPEG", "png": "PNG", "webp": "WEBP"}[kind]
-                if fmt == "JPEG" and img.mode not in ("RGB", "L"):
-                    img = img.convert("RGB")
-                out = BytesIO()
-                img.save(out, fmt,
-                         **({"optimize": True} if fmt == "PNG"
-                            else {"quality": 85}))
-                data = out.getvalue()
+            fmt = {"jpg": "JPEG", "png": "PNG", "webp": "WEBP"}[kind]
+            options = {"optimize": True} if fmt == "PNG" else {"quality": 85}
+            icc = img.info.get("icc_profile")
+            if fmt == "JPEG" and img.mode not in ("RGB", "L"):
+                img = img.convert("RGB")
+                icc = None             # a CMYK or palette profile does not fit RGB
+            if fmt == "JPEG" and icc:
+                options["icc_profile"] = icc   # PNG and WebP carry theirs unasked
+            out = BytesIO()
+            img.save(out, fmt, **options)
+            data = out.getvalue()
             decoded = img      # reused for the derivatives, decoded only once
-        except Exception:
-            pass  # unreadable pixels: keep the original (already validated)
 
     file_name = f"{uuid.uuid4()}.{kind}"
     _put_object(file_name, data,
@@ -533,6 +594,18 @@ def release_upload(url: Optional[str]):
         return
     delete_upload(url)
 
+def _route_path(request: Request) -> str:
+    """The path the router will match, straight from the ASGI scope (audit 2026-10-31,
+    finding 7).
+
+    Not `request.url.path`. Starlette builds `request.url` from the scheme, the HOST
+    HEADER and the path (GHSA-86qp-5c8j-p5mr), so a Host such as `x#` makes it read as
+    an empty path while the router still serves /api/admin/stats, and every guard that
+    decided on it let the request through. Behind Caddy a Host like that never arrives;
+    this does not rely on that. The app is served at the root, so there is no
+    root_path to strip."""
+    return request.scope["path"]
+
 class OwnershipGuardMiddleware(BaseHTTPMiddleware):
     """A request that names WHO IS ACTING must prove it with a session token.
 
@@ -546,9 +619,10 @@ class OwnershipGuardMiddleware(BaseHTTPMiddleware):
       ACTOR   — `email`, `user_email`, `viewer`, `swiper_email`,
                 `sender_email`, `reporter_email` in the query string, and the
                 `{email}` segment of an owner-scoped path.
-      SUBJECT — the person being acted upon: `target_email`, `reported_email`,
-                and the `{email}` in `/connect/profile/{email}/details`, which
-                names who you are looking at, not who you are.
+      SUBJECT — the person being acted upon: a profile handle in the body of a
+                swipe, intro, block or report, and the segment of
+                `/connect/profile/{handle}/details`, which names who you are
+                looking at, not who you are.
 
     Only ACTOR values are checked, and only when present — a request that
     claims nobody (a signed-out guest browsing places) still works.
@@ -574,7 +648,7 @@ class OwnershipGuardMiddleware(BaseHTTPMiddleware):
     )
 
     async def dispatch(self, request: Request, call_next):
-        path = request.url.path
+        path = _route_path(request)
         if request.method == "OPTIONS" or not (
                 path.startswith("/api/app") or path.startswith("/api/connect")):
             return await call_next(request)
@@ -669,7 +743,7 @@ class SanitizationMiddleware(BaseHTTPMiddleware):
         response.headers.setdefault("X-Frame-Options", "DENY")
         response.headers.setdefault("Referrer-Policy", "no-referrer")
         # Uploads are user content: never let a browser execute them.
-        if request.url.path.startswith("/uploads"):
+        if _route_path(request).startswith("/uploads"):
             response.headers["Content-Security-Policy"] = (
                 "default-src 'none'; sandbox")
             response.headers["Content-Disposition"] = "inline"
@@ -687,8 +761,9 @@ class RequestBodyGuard:
         parses a Form/File body BEFORE the route's require_self runs, which is how
         profile-image, photos and voice were reachable by anyone. No route here
         takes a urlencoded body -- uploads are multipart, everything else is JSON --
-        so one that carries a body is refused outright (415). That also keeps the
-        bug unreachable until Starlette itself is upgraded.
+        so one that carries a body is refused outright (415). Starlette 1.3.1 fixes
+        the limits (audit finding 6); the refusal stays, since nothing here takes
+        such a body and it costs nothing.
       * Nothing capped a body's size. A declared Content-Length over the cap is
         refused without reading a byte; a body with no length (chunked), or one that
         lies about it, is counted as it arrives and cut off at the cap.
@@ -1648,7 +1723,7 @@ class AccessGuardMiddleware(BaseHTTPMiddleware):
     _auth_hits: dict = {}     # ip -> [timestamps]
 
     async def dispatch(self, request, call_next):
-        path = request.url.path
+        path = _route_path(request)
         if request.method != "OPTIONS":
             # Logout is exempt: it has nothing to guess (it acts only on a
             # valid token), and a 429 there silently left the token live --
@@ -1690,8 +1765,9 @@ class AccessGuardMiddleware(BaseHTTPMiddleware):
                         why = "session was not signed in with an emailed code"
                 if not ok:
                     ip = request.client.host if request.client else None
-                    _audit(email or "unknown", "admin_auth_denied",
-                           target=path, detail=why, ip=ip, severity="warning")
+                    _audit_limited(f"ip:{_ip_bucket(ip)}", email or "unknown",
+                                   "admin_auth_denied", target=path, detail=why,
+                                   ip=ip, severity="warning")
                     return JSONResponse(
                         status_code=401,
                         content={"detail": "Admin authorization required"})
@@ -1859,6 +1935,73 @@ def _audit(actor: str, action: str, target: Optional[str] = None,
     except Exception:
         pass
 
+# Audit rows anybody on the internet can cause (audit 2026-10-31, finding 9). An
+# `admin_auth_denied` row was written for EVERY refused /api/admin request and that
+# path had no limit, so a request loop grew the table without bound, buried the real
+# security events, and cost a synchronous database round trip on the event loop per
+# request. `admin_code_throttled` did the same for a locked address. One row per
+# source per minute is plenty to see an attack; what was held back is counted and
+# said on the next row, so a flood still reads as a flood. In memory and per worker,
+# like the other limiters; production runs one worker.
+_AUDIT_WINDOW_S = 60.0
+_AUDIT_GLOBAL_MAX = 20      # rows of ONE action per window across every source
+_AUDIT_SEEN: dict = {}      # (action, source) -> [window start, held back]
+_AUDIT_TOTAL: dict = {}     # action -> [window start, written, held back, carried]
+
+def _audit_limited(source: str, actor: str, action: str,
+                   target: Optional[str] = None, detail: Optional[str] = None,
+                   ip: Optional[str] = None, severity: str = "info") -> bool:
+    """`_audit`, for events an outsider can cause: one row per `source` a minute,
+    and at most _AUDIT_GLOBAL_MAX of one action a minute across all sources, so a
+    caller who changes address does not get round it. `source` is what the event
+    is about -- an address, or the account it was aimed at. True when a row was
+    written."""
+    now = time.time()
+    total = _AUDIT_TOTAL.get(action)
+    if total is None or now - total[0] >= _AUDIT_WINDOW_S:
+        # A new window; whatever is still unreported is said on its first row, even
+        # when that row is more than one window away.
+        total = _AUDIT_TOTAL[action] = [now, 0, 0, total[2] + total[3] if total else 0]
+    seen = _AUDIT_SEEN.get((action, source))
+    if seen is not None and now - seen[0] < _AUDIT_WINDOW_S:
+        seen[1] += 1
+        return False
+    if total[1] >= _AUDIT_GLOBAL_MAX:
+        total[2] += 1
+        return False
+    notes = []
+    if seen is not None and seen[1]:
+        notes.append(f"+{seen[1]} more from this source since its last row")
+    if total[3]:
+        notes.append(f"+{total[3]} more held back by the per-minute cap")
+    total[3] = 0
+    if notes:
+        detail = f"{detail} ({'; '.join(notes)})" if detail else f"({'; '.join(notes)})"
+    _audit(actor, action, target=target, detail=detail, ip=ip, severity=severity)
+    total[1] += 1
+    if len(_AUDIT_SEEN) > 10000:    # cap memory: keep what is still inside its minute
+        for key in [k for k, v in _AUDIT_SEEN.items() if now - v[0] >= _AUDIT_WINDOW_S]:
+            del _AUDIT_SEEN[key]
+        if len(_AUDIT_SEEN) > 10000:
+            _AUDIT_SEEN.clear()
+    _AUDIT_SEEN[(action, source)] = [now, 0]
+    return True
+
+def _ip_bucket(ip: Optional[str]) -> str:
+    """The address a limiter counts a caller as: an IPv4 address as it is, an IPv6
+    one as its /64. One connection is handed a whole /64, so counting single IPv6
+    addresses would let a caller start every limit afresh by changing the last half
+    of theirs."""
+    try:
+        addr = ipaddress.ip_address(ip or "")
+    except ValueError:
+        return ip or "?"
+    if addr.version == 6:
+        if addr.ipv4_mapped:
+            return str(addr.ipv4_mapped)
+        return str(ipaddress.ip_network(f"{addr}/64", strict=False))
+    return str(addr)
+
 def admin_actor(request: Request) -> str:
     """The verified admin email stamped on request.state by AccessGuard."""
     return getattr(request.state, "admin_email", "admin")
@@ -1914,7 +2057,7 @@ def _log_session_refusal(request: Request) -> None:
     path = "/".join(
         "{email}" if ("@" in seg or "%40" in seg.lower())
         else "{id}" if seg.isdigit() else seg
-        for seg in request.url.path.split("/"))
+        for seg in _route_path(request).split("/"))
     now = time.time()
     if now - _REJECTION_LOGGED.get((path, reason), 0) < 60:
         return
@@ -2793,10 +2936,11 @@ def request_login_code(data: RequestCodeSchema, request: Request,
         return generic
 
     if _code_locked(email):
-        # Too many wrong codes lately: stop issuing, and say nothing different.
-        _audit(email, "admin_code_throttled",
-               ip=request.client.host if request.client else None,
-               severity="warning")
+        # Too many wrong codes lately: stop issuing, and say nothing different. One
+        # row a minute: anybody who knows the address can make this call all day.
+        _audit_limited(f"email:{email}", email, "admin_code_throttled",
+                       ip=request.client.host if request.client else None,
+                       severity="warning")
         return generic
 
     now = datetime.utcnow()
@@ -3123,6 +3267,26 @@ def auth_apple(req: AppleAuthRequest, db: Session = Depends(get_db)):
 SIGNUP_MIN_AGE = 18          # matches the Privacy Policy's under-18 rule
 SIGNUP_GENDERS = ("male", "female", "other")
 
+def _checked_adult_dob(raw: str) -> str:
+    """A date of birth (YYYY-MM-DD) that is not in the future, makes the person at
+    least SIGNUP_MIN_AGE and no more than 120; the 400 to send otherwise. One rule
+    for sign-up and for a later change of the date: the gate used to be enforced
+    only at sign-up, so an account made at 18 could say it was born last year
+    (audit 2026-10-31, finding 28)."""
+    dob = validate_date_str(raw, "Date of birth")
+    birth = datetime.strptime(dob, "%Y-%m-%d")
+    today = datetime.now()
+    age = today.year - birth.year - ((today.month, today.day) < (birth.month, birth.day))
+    if birth > today:
+        raise HTTPException(status_code=400, detail="Date of birth can't be in the future")
+    if age < SIGNUP_MIN_AGE:
+        raise HTTPException(
+            status_code=400,
+            detail=f"You must be at least {SIGNUP_MIN_AGE} to use GoYo")
+    if age > 120:
+        raise HTTPException(status_code=400, detail="Enter a valid date of birth")
+    return dob
+
 class SignupCodeRequest(BaseModel):
     signup_ticket: str
 
@@ -3227,18 +3391,7 @@ def signup_complete(req: SignupCompleteRequest, request: Request,
     if len(first_name) < 2 or len(last_name) < 1:
         raise HTTPException(status_code=400,
                             detail="Enter your first and last name")
-    dob = validate_date_str(req.dob, "Date of birth")
-    birth = datetime.strptime(dob, "%Y-%m-%d")
-    today = datetime.now()
-    age = today.year - birth.year - ((today.month, today.day) < (birth.month, birth.day))
-    if birth > today:
-        raise HTTPException(status_code=400, detail="Date of birth can't be in the future")
-    if age < SIGNUP_MIN_AGE:
-        raise HTTPException(
-            status_code=400,
-            detail=f"You must be at least {SIGNUP_MIN_AGE} to use GoYo")
-    if age > 120:
-        raise HTTPException(status_code=400, detail="Enter a valid date of birth")
+    dob = _checked_adult_dob(req.dob)
     gender = sanitize_text(req.gender or "").strip().lower()
     if gender not in SIGNUP_GENDERS:
         raise HTTPException(status_code=400, detail="Select your gender")
@@ -4261,7 +4414,7 @@ def update_user_profile(email: str, data: UserDataUpdateSchema, db: Session = De
     if data.phone_no is not None:
         user.phone_no = validate_phone(data.phone_no)
     if data.dob is not None:
-        dob = validate_date_str(data.dob, "Date of birth") if data.dob.strip() else None
+        dob = _checked_adult_dob(data.dob) if data.dob.strip() else None
         user.dob = dob
         if user.connect_profile and dob:
             user.connect_profile.dob = dob
@@ -4660,12 +4813,24 @@ class SupportSendSchema(BaseModel):
     email: str
     text: str
 
+# Every message is a row in an inbox somebody reads, and there was no limit on how many
+# one account could add (audit 2026-10-31, finding 11). Somebody asking for help sends
+# a handful; the busiest account production has seen sent one.
+_SUPPORT_BURST_LIMIT = 15           # messages per window per account
+_SUPPORT_BURST_WINDOW_S = 600.0
+_SUPPORT_DAY_LIMIT = 60             # ...and per day
+_SUPPORT_DAY_WINDOW_S = 86400.0
+
 @app.post("/api/app/support/messages")
 def send_support_message(data: SupportSendSchema, request: Request,
                          db: Session = Depends(get_db)):
     """Ask a question. Requires a session token — support threads are tied to
     an account so the reply has somewhere to go."""
-    require_self(request, data.email)
+    who = require_self(request, data.email)
+    # Counted only once the token is proven, or a stranger could spend somebody
+    # else's allowance by posting in their name.
+    _spend("support", who, _SUPPORT_BURST_LIMIT, _SUPPORT_BURST_WINDOW_S)
+    _spend("support_day", who, _SUPPORT_DAY_LIMIT, _SUPPORT_DAY_WINDOW_S)
     text = sanitize_text(data.text).strip()[:SUPPORT_MAX_LEN]
     if not text:
         raise HTTPException(status_code=400, detail="Message is empty")
@@ -5117,9 +5282,56 @@ def _ip_rate_limited(store: dict, ip: str, limit: int, window_s: float) -> bool:
     store[ip] = hits
     return False
 
+# One scheme for the endpoints that cost something (audit 2026-10-31, finding 11):
+# trip planning fans out to Nominatim, OSRM and Overpass, the place searches to
+# Nominatim and Photon, and support messages, feedback and telemetry are rows in a
+# database that holds 21 MB today. Each limiter is a named store of sliding windows
+# in _RATE_STORES. In memory and per worker, like every limiter here; production runs
+# one worker. The production volumes quoted beside the limits were read on 2026-10-31.
+_RATE_STORES: dict = {}     # limiter name -> {key: [timestamps]}
+
+def _spend(name: str, key: str, limit: int, window_s: float,
+           detail: str = "Too many requests — try again in a few minutes") -> None:
+    """Count one call against `key` in the limiter `name`, or raise 429 when `key`
+    has already made `limit` of them in the last `window_s` seconds. Everybody at
+    once is one key ("*"): a budget for the whole service."""
+    if _ip_rate_limited(_RATE_STORES.setdefault(name, {}), key, limit, window_s):
+        raise HTTPException(status_code=429, detail=detail,
+                            headers={"Retry-After": str(int(window_s))})
+
+def _ration(name: str, request: Request, per_account: int, per_ip: int,
+            window_s: float) -> None:
+    """`_spend` for whoever is asking. A signed-in caller is counted by account, so
+    travellers behind one carrier address do not share an allowance; everyone else
+    by address (`_ip_bucket`), with the larger allowance an address needs for that."""
+    who = (bearer_email(request) or "").strip().lower()
+    if who:
+        _spend(name, f"acct:{who}", per_account, window_s)
+    else:
+        ip = request.client.host if request.client else None
+        _spend(name, f"ip:{_ip_bucket(ip)}", per_ip, window_s)
+
+def _spend_budget(name: str, cost: int, budget: int, window_s: float) -> bool:
+    """Take `cost` from the service-wide budget `name` for the current window, or
+    take nothing and return False when it would not fit. A fixed window: the count
+    starts again when the window turns."""
+    now = time.time()
+    store = _RATE_STORES.setdefault(name, {})
+    entry = store.get("*")
+    if entry is None or now - entry[0] >= window_s:
+        entry = store["*"] = [now, 0]
+    if entry[1] + cost > budget:
+        return False
+    entry[1] += cost
+    return True
+
 _FEEDBACK_HITS: dict = {}           # ip -> [timestamps]
 _FEEDBACK_LIMIT = 5                 # messages per window per IP
 _FEEDBACK_WINDOW_S = 600.0
+# ...and across every address, since an address is cheap to change. The busiest hour
+# production has seen is 2 messages; every row is one somebody has to read.
+_FEEDBACK_GLOBAL_LIMIT = 60         # messages per window, everybody
+_FEEDBACK_GLOBAL_WINDOW_S = 3600.0
 
 @app.post("/api/app/feedback")
 def send_feedback(data: FeedbackSendSchema, request: Request,
@@ -5132,12 +5344,15 @@ def send_feedback(data: FeedbackSendSchema, request: Request,
     -- never from the body. Rate-limited per IP like telemetry, but far more
     tightly, since every accepted message is a row someone has to read.
     """
-    ip = request.client.host if request.client else "?"
+    ip = _ip_bucket(request.client.host if request.client else None)
     if _ip_rate_limited(_FEEDBACK_HITS, ip, _FEEDBACK_LIMIT, _FEEDBACK_WINDOW_S):
         raise HTTPException(status_code=429, detail="Slow down")
     text = sanitize_text(data.text).strip()[:FEEDBACK_MAX_LEN]
     if not text:
         raise HTTPException(status_code=400, detail="Feedback is empty")
+    # Only a message that would become a row spends the shared allowance.
+    _spend("feedback_all", "*", _FEEDBACK_GLOBAL_LIMIT, _FEEDBACK_GLOBAL_WINDOW_S,
+           detail="Slow down")
     kind = data.kind if data.kind in FEEDBACK_KINDS else "other"
     user_email = (bearer_email(request) or "").strip().lower() or None
     row = AppFeedback(
@@ -5580,13 +5795,25 @@ _FEEDBACK_EXPORT_COLUMNS = (
     "device_model", "install_id", "from_account", "fixed_in", "resolution",
     "admin_note", "first_response_at", "resolved_at", "updated_at", "text")
 
+def _csv_cell(value):
+    """A spreadsheet runs a cell that opens with =, +, - or @ (or with a tab or a
+    carriage return in front of one) as a formula: a HYPERLINK to a tracking
+    address, or on older Excel a DDE command. Tester text is typed by anyone
+    (POST /api/app/feedback is open), so such a cell gets a leading apostrophe,
+    which the spreadsheet shows as plain text and does not run (audit 2026-10-31,
+    finding 14). Numbers and empty cells pass through."""
+    if isinstance(value, str) and value.startswith(("=", "+", "-", "@", "\t", "\r")):
+        return "'" + value
+    return value
+
 def _feedback_export_row(r: AppFeedback) -> list:
-    return [r.id, r.created_at, r.kind, r.status, r.priority, r.severity,
-            r.assignee_email, r.screen, r.platform, r.app_version,
-            r.os_version, r.device_model, r.install_id,
-            "yes" if r.user_email else "no", r.fixed_in, r.resolution,
-            r.admin_note, r.first_response_at, r.resolved_at, r.updated_at,
-            r.text]
+    return [_csv_cell(v) for v in (
+        r.id, r.created_at, r.kind, r.status, r.priority, r.severity,
+        r.assignee_email, r.screen, r.platform, r.app_version,
+        r.os_version, r.device_model, r.install_id,
+        "yes" if r.user_email else "no", r.fixed_in, r.resolution,
+        r.admin_note, r.first_response_at, r.resolved_at, r.updated_at,
+        r.text)]
 
 @app.get("/api/admin/feedback/export.csv")
 def admin_export_feedback(actor: str = Depends(admin_actor),
@@ -6088,6 +6315,14 @@ def places_in_bounds(south: float, north: float, west: float, east: float,
     )
     return rows
 
+_OWN_UPLOAD_RE = re.compile(r"/uploads/[A-Za-z0-9._-]+")
+
+def _own_upload_url(url: Optional[str]) -> Optional[str]:
+    """`url` if it is one of our own stored uploads (/uploads/<file name>), else
+    None: no outside address, no query string or fragment, no `..`."""
+    url = (url or "").strip()
+    return url if _OWN_UPLOAD_RE.fullmatch(url) and ".." not in url else None
+
 @app.post("/api/app/places", response_model=PlaceSchema)
 def save_app_place(place: PlaceCreateSchema, request: Request,
                    db: Session = Depends(get_db)):
@@ -6115,10 +6350,17 @@ def save_app_place(place: PlaceCreateSchema, request: Request,
         dist_m = calculate_haversine_km(
             place.latitude, place.longitude, other.latitude, other.longitude) * 1000.0
         if dist_m < MIN_PLACE_SPACING_M:
-            raise HTTPException(
-                status_code=400,
-                detail=f"'{other.place_name}' is only {int(dist_m)} m away — new places must be at least {MIN_PLACE_SPACING_M} m apart",
-            )
+            if other.status == "approved":
+                # Public already, so naming it tells the traveller why.
+                detail = (f"'{other.place_name}' is only {int(dist_m)} m away — "
+                          f"new places must be at least {MIN_PLACE_SPACING_M} m apart")
+            else:
+                # Somebody's submission that nobody has approved: neither its name
+                # nor how far away it is is ours to give out, and probing
+                # coordinates would map them (audit 2026-10-31, finding 12).
+                detail = ("Another place is already that close — new places must "
+                          f"be at least {MIN_PLACE_SPACING_M} m apart")
+            raise HTTPException(status_code=400, detail=detail)
 
     # Daily quota: 10 submissions per contributor per (server) day.
     today = datetime.utcnow().strftime("%Y-%m-%d")
@@ -6133,8 +6375,23 @@ def save_app_place(place: PlaceCreateSchema, request: Request,
             detail=f"Daily limit reached — you can add up to {MAX_PLACES_PER_DAY} places a day",
         )
 
-    # rating / num_ratings are derived from user ratings, never set directly
-    db_place = Place(**place.model_dump(exclude={"category_ids", "rating", "num_ratings"}))
+    # Built from the fields a traveller really supplies, not from the whole body
+    # (audit 2026-10-31, finding 12). It used to be Place(**place.model_dump(...)),
+    # so a submission could carry the admin's seed baseline (a rating that real
+    # ratings cannot move, once approved) and any outside image address (a tracking
+    # beacon for everyone who opens the spot, the reviewing admin included).
+    # rating / num_ratings are derived from user ratings, never set directly.
+    # is_paid stays: the app's submit sheet has a Paid toggle, and an admin reviews
+    # the place before it shows to anyone.
+    db_place = Place(
+        latitude=place.latitude, longitude=place.longitude,
+        place_name=place.place_name, description=place.description,
+        is_paid=bool(place.is_paid),
+        opening_time=place.opening_time, closing_time=place.closing_time,
+        is_24_hours=bool(place.is_24_hours),
+        image_url=_own_upload_url(place.image_url),
+        seed_rating=0.0, seed_count=0,
+        created_by=place.created_by)
     db_place.status = "pending"
     db_place.created_at = datetime.utcnow().isoformat()
     if place.category_ids:
@@ -6595,8 +6852,19 @@ def _places_in_bbox(db: Session, bounds):
         .all()
     )
 
+# The three place-search routes (this, /api/app/geocode and /api/app/areas/search) all
+# resolve free text through Nominatim, with Photon behind it, and none needs a sign-in
+# (audit 2026-10-31, finding 11). One shared allowance each for whoever is asking, per
+# account when there is a token and per address when there is not. The wizard waits
+# 400 ms after the last keystroke before it asks, so a person types a handful of
+# searches a minute; answers are cached for a day, so only new text reaches Nominatim.
+_GEO_ACCOUNT_LIMIT = 60             # searches per window per account
+_GEO_IP_LIMIT = 120                 # ...per address, for callers with no token
+_GEO_WINDOW_S = 60.0
+
 @app.get("/api/app/places/search")
-def search_places_in_area(location: str, unit: str = "mi", db: Session = Depends(get_db)):
+def search_places_in_area(request: Request, location: str, unit: str = "mi",
+                          db: Session = Depends(get_db)):
     """Geocode `location` and return the places contained in that area's
     boundary, sorted server-side: rating descending, ties broken by
     distance to the area centre, then by review count.
@@ -6606,6 +6874,7 @@ def search_places_in_area(location: str, unit: str = "mi", db: Session = Depends
     prefers the Scottish town over the US counties when the spots are
     in Scotland). Boundary polygons are fetched lazily — only for
     candidates whose bounding box has any spots at all."""
+    _ration("geo", request, _GEO_ACCOUNT_LIMIT, _GEO_IP_LIMIT, _GEO_WINDOW_S)
     if unit not in UNIT_TO_KM:
         raise HTTPException(status_code=400, detail=f"Unsupported unit '{unit}'. Use one of: {', '.join(UNIT_TO_KM)}")
 
@@ -8115,6 +8384,16 @@ def redact_contact_details(value: str) -> str:
 _TELEMETRY_HITS: dict = {}          # ip -> [timestamps]
 _TELEMETRY_LIMIT = 30               # batches per window per IP
 _TELEMETRY_WINDOW_S = 60.0
+# What the database is asked to HOLD, not just how often it is asked. A batch is up to
+# 200 events of up to ~5 KB each, so one address at its limit could write about 30 MB
+# a minute, and an address is cheap to change. So: a budget of stored bytes per hour
+# across every address. A row counts its text plus _TELEMETRY_ROW_OVERHEAD for the
+# other columns and their indexes. The busiest hour production has seen comes to about
+# 70 KB by this measure; 2 MB is thirty times that. Telemetry is lossy by design (the
+# app drops a batch the server refuses), so running out costs reports and nothing else.
+_TELEMETRY_BUDGET_BYTES = 2 * 1024 * 1024
+_TELEMETRY_BUDGET_WINDOW_S = 3600.0
+_TELEMETRY_ROW_OVERHEAD = 200
 
 @app.post("/api/app/telemetry")
 def ingest_telemetry(batch: TelemetryBatchSchema, request: Request,
@@ -8127,20 +8406,20 @@ def ingest_telemetry(batch: TelemetryBatchSchema, request: Request,
     so there is no ownership to prove. It stays anonymous but is rate-limited
     per IP (plus the batch cap and 90-day sweep below) so it can't be flooded.
     """
-    ip = request.client.host if request.client else "?"
+    ip = _ip_bucket(request.client.host if request.client else None)
     if _ip_rate_limited(_TELEMETRY_HITS, ip, _TELEMETRY_LIMIT, _TELEMETRY_WINDOW_S):
         raise HTTPException(status_code=429, detail="Slow down")
     if not batch.events:
         return {"status": "ok", "accepted": 0}
     now = datetime.now().isoformat()
-    accepted = 0
+    rows = []
     for e in batch.events[:TELEMETRY_MAX_BATCH]:
         # "signin" is deliberately separate from "error": a failed sign-in is
         # usually a configuration problem on our side, and burying it among
         # crashes is how it goes unnoticed.
         if e.kind not in ("error", "metric", "api", "signin"):
             continue
-        db.add(TelemetryEvent(
+        rows.append(TelemetryEvent(
             install_id=sanitize_text(batch.install_id).strip()[:64],
             app_version=sanitize_text(batch.app_version).strip()[:20],
             platform=sanitize_text(batch.platform).strip()[:20],
@@ -8162,9 +8441,16 @@ def ingest_telemetry(batch: TelemetryBatchSchema, request: Request,
             occurred_at=sanitize_text(e.at).strip()[:40] or now,
             created_at=now,
         ))
-        accepted += 1
+    # Priced before anything is stored: a batch that does not fit what is left of the
+    # hour's budget is refused whole, and takes nothing from it.
+    cost = sum(len(r.name or "") + len(r.message or "") + len(r.stack or "")
+               + len(r.context or "") + _TELEMETRY_ROW_OVERHEAD for r in rows)
+    if not _spend_budget("telemetry_bytes", cost, _TELEMETRY_BUDGET_BYTES,
+                         _TELEMETRY_BUDGET_WINDOW_S):
+        raise HTTPException(status_code=429, detail="Slow down")
+    db.add_all(rows)
     db.commit()
-    return {"status": "ok", "accepted": accepted}
+    return {"status": "ok", "accepted": len(rows)}
 
 @app.get("/api/app/categories", response_model=List[CategorySchema])
 def get_categories(response: Response, db: Session = Depends(get_db)):
@@ -8721,12 +9007,27 @@ def _effective_preferences(db: Session, email: str | None) -> dict:
         return {}
 
 
+# A plan fans out to Nominatim, OSRM and Overpass, and the route is open to anyone
+# (audit 2026-10-31, finding 11). Counted per account when the request carries a token
+# and per address when it does not -- the wizard sends none, so for now the address
+# allowance is the one that matters, and it is the larger. A person plans a few trips
+# in a sitting; production has logged 13 slow or failed plans in all. And one budget
+# across everybody, sized to what those free services will bear from this server, so
+# a caller who changes address cannot get GoYo's own address banned.
+_PLAN_ACCOUNT_LIMIT = 20            # plans per window per account
+_PLAN_IP_LIMIT = 30                 # ...per address, for callers with no token
+_PLAN_WINDOW_S = 600.0
+_PLAN_GLOBAL_LIMIT = 30             # plans a minute, everybody
+_PLAN_GLOBAL_WINDOW_S = 60.0
+
 @app.post("/api/app/itinerary/plan")
 def plan_itinerary(payload: dict, request: Request, db: Session = Depends(get_db)):
     """New (v2) planner pipeline, exposed as a thin adapter over
     itinerary.plan.plan_trip(). See the module-level comment above for what
     this route does and does not own.
     """
+    _ration("plan", request, _PLAN_ACCOUNT_LIMIT, _PLAN_IP_LIMIT, _PLAN_WINDOW_S)
+    _spend("plan_all", "*", _PLAN_GLOBAL_LIMIT, _PLAN_GLOBAL_WINDOW_S)
     try:
         requirements = build_requirements(payload)
     except RequirementsError as e:
@@ -9926,7 +10227,7 @@ def _dhash_image(data: bytes, hash_size: int = 8):
         from io import BytesIO as _BIO
         with PILImage.open(_BIO(data)) as img:
             img = img.convert("L").resize((hash_size + 1, hash_size), PILImage.LANCZOS)
-            pixels = list(img.getdata())
+            pixels = list(img.get_flattened_data())
         bits = []
         for row in range(hash_size):
             for col in range(hash_size):
@@ -10058,21 +10359,37 @@ def _email_for_public_id(db: Session, public_id: str) -> Optional[str]:
     return p.user_email if p else None
 
 def _resolve_subject(db: Session, public_id: Optional[str],
-                     legacy_email: Optional[str], label: str = "traveller") -> str:
-    """Accept either the new handle or the old raw email.
+                     label: str = "traveller") -> str:
+    """The account behind a profile handle, or the 4xx to send.
 
-    Installed builds still send an email they were given before handles
-    existed, and breaking Connect for everyone who has not updated would be a
-    worse outcome than a short overlap. New clients send `..._id`.
+    Handles only (audit 2026-10-31, finding 13). Builds from before handles were
+    allowed to send the raw email they had been given, which answered "does this
+    address have a Connect profile?" for anyone (a 404 or not) and let a like or a
+    message be aimed at an address that was only guessed. Every build in use sends
+    handles: they have since build +5 (14 August), and the oldest build seen in the
+    last 45 days is +24.
     """
-    if public_id:
-        email = _email_for_public_id(db, public_id)
-        if not email:
-            raise HTTPException(status_code=404, detail=f"No such {label}")
-        return email
-    if legacy_email:
-        return legacy_email.strip().lower()
-    raise HTTPException(status_code=400, detail=f"No {label} given")
+    if not public_id:
+        raise HTTPException(status_code=400, detail=f"No {label} given")
+    email = _email_for_public_id(db, public_id)
+    if not email:
+        raise HTTPException(status_code=404, detail=f"No such {label}")
+    return email
+
+def _refuse_if_unreachable(db: Session, target: "ConnectProfile") -> None:
+    """404, the answer for a handle nobody has, when `target` has switched
+    themselves off or is under a live Connect restriction.
+
+    A handle outlives the visibility it was handed out under: without this a like
+    or an intro still reached someone who had since gone invisible (audit
+    2026-10-31, finding 13). Only the two that reach the person call it; a pass, a
+    block and a report do not. A shadowbanned traveller stays reachable on purpose:
+    their swipes and intros are dropped silently elsewhere, and a refusal here would
+    tell the sender what moderation decided."""
+    if (not target.discoverable
+            or _live_action(db, target.user_email, "connect_restricted")
+            or _live_action(db, target.user_email, "suspended")):
+        raise HTTPException(status_code=404, detail="No such traveller")
 
 # ── Daily like limits ────────────────────────────────────────────────────────
 # Two separate budgets, because the two actions mean different things. A deck
@@ -10350,8 +10667,11 @@ def upload_connect_image(email: str, category: str, request: Request,
     # anything. Full resolution helps the detector (save_upload_image
     # downscales to 1600 px), and with R2 there is no local file to inspect
     # afterwards anyway.
-    raw = file.file.read()
+    raw = file.file.read(MAX_UPLOAD_BYTES + 1)
     file.file.seek(0)
+    # Judged before anything decodes it (audit 2026-10-31, finding 10): the detector
+    # below is OpenCV, which takes any format and any size it is handed.
+    _check_image_bytes(raw)
 
     # The main Connect photo has to show an actual person — this keeps out
     # landscapes, logos and memes, not imperfect selfies.
@@ -10393,9 +10713,10 @@ def upload_connect_image(email: str, category: str, request: Request,
     return {"url": url, "category": category}
 
 @app.get("/api/app/geocode")
-def app_geocode(q: str):
+def app_geocode(request: Request, q: str):
     """Resolve a place/area name to a coordinate — powers the Connect
     'my neighbourhood' search (and any searchable-location field)."""
+    _ration("geo", request, _GEO_ACCOUNT_LIMIT, _GEO_IP_LIMIT, _GEO_WINDOW_S)
     q = (q or "").strip()
     if len(q) < 2:
         raise HTTPException(status_code=400, detail="Type at least 2 characters")
@@ -10406,7 +10727,7 @@ def app_geocode(q: str):
     return {"name": top["name"], "latitude": top["lat"], "longitude": top["lon"]}
 
 @app.get("/api/app/areas/search")
-def app_areas_search(q: str, db: Session = Depends(get_db)):
+def app_areas_search(request: Request, q: str, db: Session = Depends(get_db)):
     """Resolve free text to up to 8 candidate areas for the itinerary wizard's
     "where do you want to go" step (Edinburgh, London, Glasgow…), each tagged
     with how many approved GoYo places actually fall inside that area's real
@@ -10422,6 +10743,7 @@ def app_areas_search(q: str, db: Session = Depends(get_db)):
     only made for candidates whose bounding box already contains an approved
     place.
     """
+    _ration("geo", request, _GEO_ACCOUNT_LIMIT, _GEO_IP_LIMIT, _GEO_WINDOW_S)
     q = (q or "").strip()
     if len(q) < 2:
         raise HTTPException(status_code=400, detail="Type at least 2 characters")
@@ -10770,12 +11092,12 @@ def connect_nearby(
 # ── Full profile details (matched travellers only) ───────────────────────────
 @app.get("/api/connect/profile/{email}/details")
 def connect_profile_details(email: str, viewer: str, db: Session = Depends(get_db)):
-    # `email` may be a handle now — the client no longer has addresses. The
-    # ownership guard treats this segment as a SUBJECT, not the caller, so the
-    # match check below is what actually gates it either way.
-    resolved = _email_for_public_id(db, email)
-    if resolved:
-        email = resolved
+    # `email` is a profile handle. The ownership guard treats this segment as a
+    # SUBJECT, not the caller, so the match check below is what gates it. An address
+    # is no longer accepted (audit 2026-10-31, finding 13): the 404 for an address
+    # with no profile against the 403 for one that has a profile but no match told
+    # any signed-in traveller who was on Connect.
+    email = _resolve_subject(db, email)
     """Basic profile + travel footprint: contributions (places this user added
     to the app, with their images) and places they actually visited (completed
     itinerary days). Gated: only the person themselves or a matched traveller
@@ -10894,8 +11216,7 @@ def connect_report_message(data: MessageReportSchema, request: Request,
 # ── Swipe + mutual-opt-in matching ───────────────────────────────────────────
 class SwipeSchema(BaseModel):
     swiper_email: str
-    target_id: Optional[str] = None       # opaque handle (current clients)
-    target_email: Optional[str] = None    # legacy, pre-handle builds
+    target_id: Optional[str] = None       # opaque profile handle
     action: str  # like | pass | star
     source: str = "deck"                  # deck | nearby | search
     dwell_ms: Optional[int] = None        # time the profile was on screen
@@ -10950,7 +11271,7 @@ async def connect_swipe(data: SwipeSchema, request: Request,
         raise HTTPException(status_code=400, detail="action must be 'like', 'pass' or 'star'")
     if data.action in ("like", "star"):
         _refuse_if_restricted(db, data.swiper_email)
-    target_email = _resolve_subject(db, data.target_id, data.target_email)
+    target_email = _resolve_subject(db, data.target_id)
     source = data.source if data.source in DAILY_LIKE_LIMIT else "deck"
     if data.swiper_email == target_email:
         raise HTTPException(status_code=400, detail="Cannot swipe on yourself")
@@ -10969,6 +11290,8 @@ async def connect_swipe(data: SwipeSchema, request: Request,
                         + ". More tomorrow — it keeps Connect feeling human."))
     swiper = _get_profile_or_404(db, data.swiper_email)
     target = _get_profile_or_404(db, target_email)
+    if data.action in ("like", "star"):
+        _refuse_if_unreachable(db, target)    # a pass reaches no one
     # Discover already omits blocked travellers, but this endpoint can be
     # called directly — without this, a block could still be turned into a
     # match.
@@ -11017,7 +11340,6 @@ async def connect_swipe(data: SwipeSchema, request: Request,
 class SwipeUndoSchema(BaseModel):
     swiper_email: str
     target_id: Optional[str] = None
-    target_email: Optional[str] = None
 
 @app.post("/api/connect/swipe/undo")
 def connect_swipe_undo(data: SwipeUndoSchema, request: Request,
@@ -11025,7 +11347,7 @@ def connect_swipe_undo(data: SwipeUndoSchema, request: Request,
     """Take back a pass so the profile shows up in Discover again. Only
     passes can be undone — likes/stars may already have produced a match."""
     require_self(request, data.swiper_email)
-    target_email = _resolve_subject(db, data.target_id, data.target_email)
+    target_email = _resolve_subject(db, data.target_id)
     swipe = (
         db.query(SwipeAction)
         .filter(SwipeAction.swiper_email == data.swiper_email,
@@ -11045,7 +11367,6 @@ MAX_INTRO_WORDS = 30
 class IntroSendSchema(BaseModel):
     sender_email: str
     target_id: Optional[str] = None
-    target_email: Optional[str] = None
     text: str
 
 @app.post("/api/connect/intro")
@@ -11053,14 +11374,11 @@ async def connect_send_intro(data: IntroSendSchema, request: Request,
                              db: Session = Depends(get_db)):
     require_self(request, data.sender_email)   # messaging AS someone else
     _refuse_if_restricted(db, data.sender_email)
-    # data.target_email, not target_email: the local name is what we are
-    # assigning here, so reading it as the argument is a use-before-assignment
-    # that takes down every intro with an UnboundLocalError.
-    target_email = _resolve_subject(db, data.target_id, data.target_email)
+    target_email = _resolve_subject(db, data.target_id)
     if data.sender_email == target_email:
         raise HTTPException(status_code=400, detail="Cannot message yourself")
     sender = _get_profile_or_404(db, data.sender_email)
-    _get_profile_or_404(db, target_email)
+    _refuse_if_unreachable(db, _get_profile_or_404(db, target_email))
     if target_email in _blocked_emails(db, data.sender_email):
         raise HTTPException(status_code=403,
                             detail="You can't message this traveller")
@@ -11736,13 +12054,11 @@ async def connect_chat_send(match_id: int, data: ChatSendSchema,
 class ReportSchema(BaseModel):
     reporter_email: str
     reported_id: Optional[str] = None
-    reported_email: Optional[str] = None
     reason: str
 
 class BlockSchema(BaseModel):
     blocker_email: str
     blocked_id: Optional[str] = None
-    blocked_email: Optional[str] = None
 
 def _blocked_emails(db: Session, email: str) -> set:
     """Everyone invisible to `email` because of a block, in EITHER direction.
@@ -11766,7 +12082,7 @@ def connect_block(data: BlockSchema, request: Request,
     """Block a traveller: they disappear from your Discover and Nearby decks
     and from your matches, and neither of you can message the other."""
     require_self(request, data.blocker_email)
-    blocked_email_in = _resolve_subject(db, data.blocked_id, data.blocked_email)
+    blocked_email_in = _resolve_subject(db, data.blocked_id)
     blocker = (data.blocker_email or "").strip().lower()
     blocked = (blocked_email_in or "").strip().lower()
     if not blocked:
@@ -11798,7 +12114,7 @@ def connect_unblock(data: BlockSchema, request: Request,
     """Undo a block you made. Only the blocker can lift it — being blocked is
     not something the blocked party gets to reverse."""
     require_self(request, data.blocker_email)
-    blocked_email_in = _resolve_subject(db, data.blocked_id, data.blocked_email)
+    blocked_email_in = _resolve_subject(db, data.blocked_id)
     blocker = (data.blocker_email or "").strip().lower()
     blocked = (blocked_email_in or "").strip().lower()
     (db.query(ConnectBlock)
@@ -11879,7 +12195,7 @@ def _has_interacted(db: Session, a: str, b: str) -> bool:
 def connect_report(data: ReportSchema, request: Request,
                    db: Session = Depends(get_db)):
     require_self(request, data.reporter_email)  # framing someone else
-    reported_email = _resolve_subject(db, data.reported_id, data.reported_email)
+    reported_email = _resolve_subject(db, data.reported_id)
     if data.reporter_email == reported_email:
         raise HTTPException(status_code=400, detail="Cannot report yourself")
     _get_profile_or_404(db, data.reporter_email)

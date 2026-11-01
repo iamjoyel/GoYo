@@ -101,12 +101,12 @@ and 986 more by 10-18 (the feedback platform and the support inbox).
 | 1–77 | Imports (incl. `key_service`, `knowledge_pipeline`, `place_signals`, `preferences`, `push_service`, `retention`, `itinerary.plan`), `load_dotenv()`, `GOYO_DATABASE_URL` |
 | 78–113 | DB engine 78, `SessionLocal` 79, `Base` 80 |
 | 114–217 | Sanitization & validation helpers: `sanitize_text` 114, `deep_sanitize` 127, validators |
-| 218–466 | **Media storage backend** — R2 config 224, `_r2_client` 236, responsive image variants (`_store_variants` 297), `save_upload_image` 318 (magic-byte check, re-encode, 1600 px downscale), `delete_upload` 373, `_upload_columns` 403, `_upload_in_use` 416, `release_upload` 440 (delete only when no other row holds the key) |
+| 218–466 | **Media storage backend** — R2 config 224, `_r2_client` 236, responsive image variants (`_store_variants` 297), `_check_image_bytes` (size, magic bytes, then the header's pixel count against `MAX_UPLOAD_PIXELS`, 25 MP, all before anything decodes; `upload_connect_image` runs it before OpenCV sees a byte), `save_upload_image` 318 (that check, re-encode, 1600 px downscale), `delete_upload` 373, `_upload_columns` 403, `_upload_in_use` 416, `release_upload` 440 (delete only when no other row holds the key) |
 | 467–538 | `OwnershipGuardMiddleware` — you must prove the email you claim to act as; logs why it refused (`_log_session_refusal`) |
 | 539–614 | `SanitizationMiddleware` — sanitizes query/headers/cookies/JSON body; hardening headers on responses |
 | **615–1231** | **SQLAlchemy models** (see table below); the newest are `SupportThread` 852 and `FeedbackEvent` 921 |
 | 1232–1452 | Schema lock (`_begin_schema_lock` 1232 — Postgres advisory lock, one worker migrates at a time) → **guarded migrations** (`_ADDITIVE_COLUMNS` 1275, `_run_additive_migrations(conn, is_sqlite)` 1314: `ADD COLUMN IF NOT EXISTS` on Postgres, PRAGMA-driven for SQLite; the migration tests call this real loop) → `create_all` 1375 → `_end_schema_lock` 1451 |
-| 1453–1521 | `AccessGuardMiddleware` — admin auth (an Active Admin whose session carries `amr: "otp"`, i.e. was signed in with the emailed code; `_token_amr`), innermost so CORS wraps its 401s |
+| 1453–1521 | `AccessGuardMiddleware` — admin auth (an Active Admin whose session carries `amr: "otp"`, i.e. was signed in with the emailed code; `_token_amr`), innermost so CORS wraps its 401s; its refusals are audited through `_audit_limited`, one row per source (an IPv6 /64 counts as one) a minute. All three path-deciding layers (this, `OwnershipGuardMiddleware`, `SanitizationMiddleware`'s `/uploads` sandbox header) and `_log_session_refusal` read `_route_path(request)`, the ASGI scope's path, never `request.url.path`: Starlette built that from the Host header before 1.0.1, so `Host: x#` emptied it and skipped the admin gate |
 | 1522–1555 | `MetricsMiddleware` 1522 — in-process live performance counters; `public_docs_enabled` 1542 |
 | 1556–1631 | `app = FastAPI` 1556, middleware stack (Access → Ownership → CORS → Sanitization → GZip → **RequestBodyGuard** → Metrics; the guard is pure ASGI and refuses urlencoded bodies (415) and any body over `MAX_REQUEST_BODY_BYTES`, 9 MB (413), before anything parses them), `/` 1570 names the service (API docs off unless `GOYO_PUBLIC_DOCS`), `/uploads` R2 redirect 1584 or local mount 1604, CORS 1606 (localhost 5173–5175 in code; production adds `admin.goyonders.com` through `GOYO_CORS_ORIGINS`) |
 | 1632–1917 | `get_db` 1632, `bearer_email` 1668, **`_log_session_refusal` 1680** (one WARNING line per path + reason a minute: expired Nd ago / revoked / other account / invalid / no token — never the token or address), `require_self` 1728, Pydantic schemas 1746, JWT config (`HS256`) 1803, token revocation (`_current_token_version` 1828, `_bump_token_version` 1855 — also deletes the account's `push_devices`) + session tokens (`create_session_token` 1878, **30-day `exp`**; `decode_session_token` 1890) |
@@ -581,7 +581,14 @@ added to that list by hand or it never runs) · `ci-flutter` (analyze +
 
 Runtime dependencies are pinned to an **exact closure including transitives** —
 an unpinned `starlette` once floated to a release whose test client wanted a
-different HTTP package and broke CI on unchanged code.
+different HTTP package and broke CI on unchanged code. To bump one: edit the
+pin, build a fresh venv from `requirements-dev.txt`, and check that `pip check`
+is clean and `pip freeze` differs from the old venv's in only the packages meant
+to move; check a Linux wheel exists for each pin on amd64 AND arm64 (`pip
+download --only-binary=:all: --platform manylinux2014_x86_64`, then
+`..._aarch64`), since the image builds both and there is no Docker locally; and
+scan the pins against OSV (api.osv.dev): 0 advisories on 2026-11-01, after the
+audit-6 bump (`.claude/workflow/audit-fixes-6-7/`).
 
 ---
 
@@ -695,6 +702,35 @@ different HTTP package and broke CI on unchanged code.
   `/api/app/itinerary/plan` is not behind the ownership guard, so an email in
   the payload would let anyone plan against another traveller's learned tastes
   and read them back off the results. Guests plan fine, just unpersonalised.
+- **Expensive and abusable routes are rationed through one scheme** (`_spend` /
+  `_ration` / `_spend_budget`, stores in `_RATE_STORES`, beside `_ip_rate_limited`):
+  plan, the three place searches, support messages, and service-wide caps on feedback
+  and telemetry (stored bytes an hour). A signed-in caller is counted by account,
+  anyone else by address, and `_ip_bucket` counts an IPv6 address as its /64. Audit
+  rows an outsider can cause go through `_audit_limited` (beside `_audit`). All in
+  memory and per worker. `backend/conftest.py` clears that state around every test, and
+  looks `main` up lazily because importing it early would run it before each test
+  file sets its own `GOYO_DATABASE_URL`. Design: `.claude/workflow/audit-fixes-9-10-11/`.
+- **Connect names a traveller by profile handle, never an address.** Swipe, undo, intro,
+  block, unblock, report and `/profile/{handle}/details` all go through
+  `_resolve_subject(db, handle)` (the raw-email fallback is gone: an address was a
+  404-or-not oracle for who is on Connect). A like, star or intro also passes
+  `_refuse_if_unreachable`: a target who is not discoverable, or has a live
+  `connect_restricted`/`suspended` action, answers as an unknown handle ("No such
+  traveller"); a pass, block, unblock and report still work on anyone, and a shadowbanned
+  target is deliberately NOT refused (that would reveal moderation).
+- **A stored photo carries pixels and nothing else.** `save_upload_image` decodes and
+  rewrites every JPEG, PNG and WebP (EXIF, XMP and PNG text are dropped; the colour
+  profile is kept; the camera's rotation is baked into the pixels first); GIFs and
+  animated WebPs stay as sent; unreadable pixels are a 400. Photos stored BEFORE that
+  keep their metadata. A place submission is built from named fields
+  (`save_app_place`: seed is zero, `image_url` only if `_own_upload_url`), the feedback
+  CSV goes through `_csv_cell`, and a date of birth through `_checked_adult_dob` (sign-up
+  and the update). Design: `.claude/workflow/audit-fixes-12-to-28/`.
+- **Production database privileges** were tightened by hand, not by the app: the
+  migration is `scripts/sql/2026-11-01_revoke_unused_api_role_privileges.sql` (with its
+  rollback). `anon` and `authenticated` hold nothing in `public`; the backend still runs
+  as `postgres`, the table owner.
 - **Connect chat keys derive from `GOYO_KEY_WRAP_SECRET`,** which can never be
   rotated or lost, and `key_service.py` warns loudly while the dev default is
   in use.

@@ -512,9 +512,10 @@ def test_an_intro_still_sends():
     db.query(main.IntroMessage).delete()
     db.commit()
     _user(db, "a@x.com", "A")
-    _user(db, "b@x.com", "B")
+    b = _user(db, "b@x.com", "B")
     asyncio.run(main.connect_send_intro(
-        main.IntroSendSchema(sender_email="a@x.com", target_email="b@x.com",
+        main.IntroSendSchema(sender_email="a@x.com",
+                             target_id=main._public_id_for(db, b),
                              text="hello, fellow traveller"),
         _AuthedRequest("a@x.com"), db))
     assert db.query(main.IntroMessage).count() == 1
@@ -1098,13 +1099,14 @@ def test_a_failing_audit_write_still_closes_its_session(monkeypatch):
 def test_undo_pass_restores_a_passed_profile():
     db = _fresh_db()
     _user(db, "ann@x.com", "Ann")
-    _user(db, "ben@x.com", "Ben")
+    ben = _user(db, "ben@x.com", "Ben")
     db.add(main.SwipeAction(swiper_email="ann@x.com", target_email="ben@x.com",
                             action="pass", created_at=main._now_str(),
                             source="deck"))
     db.commit()
     resp = main.connect_swipe_undo(
-        main.SwipeUndoSchema(swiper_email="ann@x.com", target_email="ben@x.com"),
+        main.SwipeUndoSchema(swiper_email="ann@x.com",
+                             target_id=main._public_id_for(db, ben)),
         _AuthedRequest("ann@x.com"), db)
     assert resp == {"restored": True}
     assert db.query(main.SwipeAction).filter(
@@ -1116,9 +1118,10 @@ def test_undo_pass_restores_a_passed_profile():
 def test_block_records_a_block():
     db = _fresh_db()
     _user(db, "ann@x.com", "Ann")
-    _user(db, "ben@x.com", "Ben")
+    ben = _user(db, "ben@x.com", "Ben")
     resp = main.connect_block(
-        main.BlockSchema(blocker_email="ann@x.com", blocked_email="ben@x.com"),
+        main.BlockSchema(blocker_email="ann@x.com",
+                         blocked_id=main._public_id_for(db, ben)),
         _AuthedRequest("ann@x.com"), db)
     assert resp["status"] == "blocked"
     assert db.query(main.ConnectBlock).filter(
@@ -1130,12 +1133,13 @@ def test_block_records_a_block():
 def test_unblock_lifts_an_existing_block():
     db = _fresh_db()
     _user(db, "ann@x.com", "Ann")
-    _user(db, "ben@x.com", "Ben")
+    ben = _user(db, "ben@x.com", "Ben")
     db.add(main.ConnectBlock(blocker_email="ann@x.com", blocked_email="ben@x.com",
                              created_at=main._now_str()))
     db.commit()
     resp = main.connect_unblock(
-        main.BlockSchema(blocker_email="ann@x.com", blocked_email="ben@x.com"),
+        main.BlockSchema(blocker_email="ann@x.com",
+                         blocked_id=main._public_id_for(db, ben)),
         _AuthedRequest("ann@x.com"), db)
     assert resp["status"] == "unblocked"
     assert db.query(main.ConnectBlock).filter(
@@ -1146,9 +1150,10 @@ def test_unblock_lifts_an_existing_block():
 def test_report_records_a_report():
     db = _fresh_db()
     _user(db, "ann@x.com", "Ann")
-    _user(db, "ben@x.com", "Ben")
+    ben = _user(db, "ben@x.com", "Ben")
     resp = main.connect_report(
-        main.ReportSchema(reporter_email="ann@x.com", reported_email="ben@x.com",
+        main.ReportSchema(reporter_email="ann@x.com",
+                          reported_id=main._public_id_for(db, ben),
                           reason="spam"),
         _AuthedRequest("ann@x.com"), db)
     assert resp["status"] == "received"
@@ -1159,15 +1164,16 @@ def test_report_records_a_report():
 
 
 def test_undo_block_report_do_not_500_on_the_resolve_line():
-    """Regression guard for the use-before-assignment bug specifically: even
-    with the legacy email path (target_id=None), the handlers must reach a
-    normal return, not raise UnboundLocalError."""
+    """Regression guard for the use-before-assignment bug specifically: the
+    handlers must reach a normal return, not raise UnboundLocalError. (The raw
+    email path they once also took is gone: audit 2026-10-31, finding 13.)"""
     db = _fresh_db()
     _user(db, "ann@x.com", "Ann")
-    _user(db, "ben@x.com", "Ben")
+    ben = _user(db, "ben@x.com", "Ben")
     # undo with no matching pass -> restored False, must not raise
     r = main.connect_swipe_undo(
-        main.SwipeUndoSchema(swiper_email="ann@x.com", target_email="ben@x.com"),
+        main.SwipeUndoSchema(swiper_email="ann@x.com",
+                             target_id=main._public_id_for(db, ben)),
         _AuthedRequest("ann@x.com"), db)
     assert r == {"restored": False}
 

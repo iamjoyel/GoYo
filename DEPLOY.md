@@ -182,19 +182,45 @@ account-wide credential (PAT) exists anywhere on the box.
 `ghcr.io/iamjoyel/goyo-backend` anonymously because the package is public.
 Package visibility is separate from repo visibility, so it may stay public —
 in which case nothing breaks, but note the image contains `main.py`, so a
-public image undercuts a private repo. To make it genuinely private:
+public image undercuts a private repo. To make it genuinely private (security
+audit 2026-10-31, finding 15; on 2026-11-01 an anonymous request for the image's
+manifest still returned 200):
 
-1. GitHub → your profile → **Packages** → `goyo-backend` → Package settings →
-   **Change visibility** → Private.
-2. Create a token that can read it: Settings → Developer settings → **Personal
-   access tokens (classic)** → Generate → scope **`read:packages`** only.
-3. On the VM, log Docker in (paste the token at the prompt — never as an
+**Log the VM in BEFORE flipping the package.** A login works against a public
+package too, whereas flipping first makes the next `docker compose pull` fail
+with "unauthorized" until the login is done. The running container is not
+affected either way; only a pull is.
+
+1. Create a token that can read it: Settings → Developer settings → **Personal
+   access tokens (classic)** → Generate → scope **`read:packages`** only, and an
+   expiry (fine-grained tokens cannot read packages). Put the expiry in your
+   calendar: the deploy fails the day it lapses.
+2. On the VM, log Docker in (paste the token at the prompt — never as an
    argument, which `ps` would expose):
    ```
    ssh -i <key> ubuntu@79.72.82.113
    read -s -p 'token: ' T && echo "$T" | docker login ghcr.io -u iamjoyel --password-stdin && unset T
+   cd ~/GoYo && docker compose pull          # still works: the package is still public
    ```
-4. Confirm a deploy still works: `cd ~/GoYo && docker compose pull && docker compose up -d`
+3. Only now: GitHub → your profile → **Packages** → `goyo-backend` → Package
+   settings → **Change visibility** → Private. (There is no API for this; it is
+   a button.)
+4. Check both sides. From any machine, an anonymous request must now be refused
+   (it printed 200 before):
+   ```
+   TOK=$(curl -s "https://ghcr.io/token?scope=repository:iamjoyel/goyo-backend:pull" | python3 -c "import sys,json; print(json.load(sys.stdin).get('token',''))")
+   curl -s -o /dev/null -w "%{http_code}\n" -H "Authorization: Bearer $TOK" \
+     -H "Accept: application/vnd.oci.image.index.v1+json" \
+     https://ghcr.io/v2/iamjoyel/goyo-backend/manifests/latest      # expect 401, 403 or 404
+   ```
+   and on the VM `cd ~/GoYo && docker compose pull && docker compose up -d` must
+   still succeed.
+5. If a deploy ever fails with "unauthorized": the token expired or was revoked
+   (create a new one and repeat step 2), or flip the package back to Public to
+   get going again.
+
+CI is unaffected: `publish-backend.yml` pushes with the workflow's own
+`GITHUB_TOKEN`, which can write to a private package.
 
 **Unaffected:** Cloudflare Pages (the admin dashboard) authorises through the
 GitHub App and works fine with private repos. GitHub Actions keeps working —
