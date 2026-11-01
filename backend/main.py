@@ -737,8 +737,9 @@ class RequestBodyGuard:
         parses a Form/File body BEFORE the route's require_self runs, which is how
         profile-image, photos and voice were reachable by anyone. No route here
         takes a urlencoded body -- uploads are multipart, everything else is JSON --
-        so one that carries a body is refused outright (415). That also keeps the
-        bug unreachable until Starlette itself is upgraded.
+        so one that carries a body is refused outright (415). Starlette 1.3.1 fixes
+        the limits (audit finding 6); the refusal stays, since nothing here takes
+        such a body and it costs nothing.
       * Nothing capped a body's size. A declared Content-Length over the cap is
         refused without reading a byte; a body with no length (chunked), or one that
         lies about it, is counted as it arrives and cut off at the cap.
@@ -10151,7 +10152,7 @@ def _dhash_image(data: bytes, hash_size: int = 8):
         from io import BytesIO as _BIO
         with PILImage.open(_BIO(data)) as img:
             img = img.convert("L").resize((hash_size + 1, hash_size), PILImage.LANCZOS)
-            pixels = list(img.getdata())
+            pixels = list(img.get_flattened_data())
         bits = []
         for row in range(hash_size):
             for col in range(hash_size):

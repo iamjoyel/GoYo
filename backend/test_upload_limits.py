@@ -285,6 +285,7 @@ def test_a_pixel_bomb_is_refused_before_anything_decodes_it(detector, stored_nam
     assert _hash_rows() == 0
 
 
+@pytest.mark.filterwarnings("ignore::PIL.Image.DecompressionBombWarning")
 def test_an_image_pillow_only_warns_about_is_still_refused(detector):
     # 90 MP: past Pillow's limit, short of twice it, so Pillow opens it with a
     # warning and the old code decoded all of it.
@@ -376,3 +377,54 @@ def test_every_ordinary_format_still_passes_the_check(name, make):
     # Refusing a header Pillow cannot read is only safe if Pillow reads every picture
     # a phone or a browser really produces.
     assert main._check_image_bytes(make()) in ("jpg", "png", "gif", "webp")
+
+
+# -- the duplicate-photo hash --------------------------------------------------
+# upload_connect_image compares a perceptual hash of every Connect photo with every other
+# account's, to catch somebody reusing another traveller's pictures. _dhash_image swallows
+# every exception and answers None, so a library change that broke it would switch the check
+# off without a sound. Pillow 13 deprecates Image.getdata (removed in Pillow 14, due
+# 2027-10-15); these values were taken before the switch to get_flattened_data and pin the
+# answer across it.
+
+def _smooth_picture(width=200, height=150):
+    from PIL import ImageDraw
+    img = Image.new("RGB", (width, height))
+    px = img.load()
+    for y in range(height):
+        for x in range(width):
+            px[x, y] = (int(255 * x / width), int(255 * y / height), 128)
+    draw = ImageDraw.Draw(img)
+    draw.rectangle([width // 4, height // 4, width // 2, height // 2], fill=(250, 250, 20))
+    draw.ellipse([width // 2, height // 2, width - 10, height - 10], fill=(10, 10, 200))
+    return img
+
+
+def _picture_bytes(img, fmt, **save):
+    buf = io.BytesIO()
+    img.save(buf, fmt, **save)
+    return buf.getvalue()
+
+
+_PICTURE_HASH = "000018181c1a1c0c"
+
+
+def test_the_duplicate_photo_hash_is_the_one_it_always_was():
+    assert main._dhash_image(_picture_bytes(_smooth_picture(), "PNG")) == _PICTURE_HASH
+
+
+def test_the_hash_survives_resizing_and_recompression():
+    pic = _smooth_picture()
+    for raw in (_picture_bytes(pic.resize((400, 300)), "PNG"),
+                _picture_bytes(pic, "JPEG", quality=80),
+                _picture_bytes(pic, "WEBP", quality=80)):
+        assert main._dhash_image(raw) == _PICTURE_HASH
+
+
+def test_a_different_picture_hashes_differently():
+    flipped = _smooth_picture().transpose(Image.FLIP_LEFT_RIGHT)
+    assert main._dhash_image(_picture_bytes(flipped, "PNG")) == "ffffe7e7c7a7c7cf"
+
+
+def test_something_that_is_not_a_picture_has_no_hash():
+    assert main._dhash_image(b"not an image") is None
