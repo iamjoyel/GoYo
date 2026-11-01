@@ -10358,21 +10358,37 @@ def _email_for_public_id(db: Session, public_id: str) -> Optional[str]:
     return p.user_email if p else None
 
 def _resolve_subject(db: Session, public_id: Optional[str],
-                     legacy_email: Optional[str], label: str = "traveller") -> str:
-    """Accept either the new handle or the old raw email.
+                     label: str = "traveller") -> str:
+    """The account behind a profile handle, or the 4xx to send.
 
-    Installed builds still send an email they were given before handles
-    existed, and breaking Connect for everyone who has not updated would be a
-    worse outcome than a short overlap. New clients send `..._id`.
+    Handles only (audit 2026-10-31, finding 13). Builds from before handles were
+    allowed to send the raw email they had been given, which answered "does this
+    address have a Connect profile?" for anyone (a 404 or not) and let a like or a
+    message be aimed at an address that was only guessed. Every build in use sends
+    handles: they have since build +5 (14 August), and the oldest build seen in the
+    last 45 days is +24.
     """
-    if public_id:
-        email = _email_for_public_id(db, public_id)
-        if not email:
-            raise HTTPException(status_code=404, detail=f"No such {label}")
-        return email
-    if legacy_email:
-        return legacy_email.strip().lower()
-    raise HTTPException(status_code=400, detail=f"No {label} given")
+    if not public_id:
+        raise HTTPException(status_code=400, detail=f"No {label} given")
+    email = _email_for_public_id(db, public_id)
+    if not email:
+        raise HTTPException(status_code=404, detail=f"No such {label}")
+    return email
+
+def _refuse_if_unreachable(db: Session, target: "ConnectProfile") -> None:
+    """404, the answer for a handle nobody has, when `target` has switched
+    themselves off or is under a live Connect restriction.
+
+    A handle outlives the visibility it was handed out under: without this a like
+    or an intro still reached someone who had since gone invisible (audit
+    2026-10-31, finding 13). Only the two that reach the person call it; a pass, a
+    block and a report do not. A shadowbanned traveller stays reachable on purpose:
+    their swipes and intros are dropped silently elsewhere, and a refusal here would
+    tell the sender what moderation decided."""
+    if (not target.discoverable
+            or _live_action(db, target.user_email, "connect_restricted")
+            or _live_action(db, target.user_email, "suspended")):
+        raise HTTPException(status_code=404, detail="No such traveller")
 
 # ── Daily like limits ────────────────────────────────────────────────────────
 # Two separate budgets, because the two actions mean different things. A deck
@@ -11199,8 +11215,7 @@ def connect_report_message(data: MessageReportSchema, request: Request,
 # ── Swipe + mutual-opt-in matching ───────────────────────────────────────────
 class SwipeSchema(BaseModel):
     swiper_email: str
-    target_id: Optional[str] = None       # opaque handle (current clients)
-    target_email: Optional[str] = None    # legacy, pre-handle builds
+    target_id: Optional[str] = None       # opaque profile handle
     action: str  # like | pass | star
     source: str = "deck"                  # deck | nearby | search
     dwell_ms: Optional[int] = None        # time the profile was on screen
@@ -11255,7 +11270,7 @@ async def connect_swipe(data: SwipeSchema, request: Request,
         raise HTTPException(status_code=400, detail="action must be 'like', 'pass' or 'star'")
     if data.action in ("like", "star"):
         _refuse_if_restricted(db, data.swiper_email)
-    target_email = _resolve_subject(db, data.target_id, data.target_email)
+    target_email = _resolve_subject(db, data.target_id)
     source = data.source if data.source in DAILY_LIKE_LIMIT else "deck"
     if data.swiper_email == target_email:
         raise HTTPException(status_code=400, detail="Cannot swipe on yourself")
@@ -11274,6 +11289,8 @@ async def connect_swipe(data: SwipeSchema, request: Request,
                         + ". More tomorrow — it keeps Connect feeling human."))
     swiper = _get_profile_or_404(db, data.swiper_email)
     target = _get_profile_or_404(db, target_email)
+    if data.action in ("like", "star"):
+        _refuse_if_unreachable(db, target)    # a pass reaches no one
     # Discover already omits blocked travellers, but this endpoint can be
     # called directly — without this, a block could still be turned into a
     # match.
@@ -11322,7 +11339,6 @@ async def connect_swipe(data: SwipeSchema, request: Request,
 class SwipeUndoSchema(BaseModel):
     swiper_email: str
     target_id: Optional[str] = None
-    target_email: Optional[str] = None
 
 @app.post("/api/connect/swipe/undo")
 def connect_swipe_undo(data: SwipeUndoSchema, request: Request,
@@ -11330,7 +11346,7 @@ def connect_swipe_undo(data: SwipeUndoSchema, request: Request,
     """Take back a pass so the profile shows up in Discover again. Only
     passes can be undone — likes/stars may already have produced a match."""
     require_self(request, data.swiper_email)
-    target_email = _resolve_subject(db, data.target_id, data.target_email)
+    target_email = _resolve_subject(db, data.target_id)
     swipe = (
         db.query(SwipeAction)
         .filter(SwipeAction.swiper_email == data.swiper_email,
@@ -11350,7 +11366,6 @@ MAX_INTRO_WORDS = 30
 class IntroSendSchema(BaseModel):
     sender_email: str
     target_id: Optional[str] = None
-    target_email: Optional[str] = None
     text: str
 
 @app.post("/api/connect/intro")
@@ -11358,14 +11373,11 @@ async def connect_send_intro(data: IntroSendSchema, request: Request,
                              db: Session = Depends(get_db)):
     require_self(request, data.sender_email)   # messaging AS someone else
     _refuse_if_restricted(db, data.sender_email)
-    # data.target_email, not target_email: the local name is what we are
-    # assigning here, so reading it as the argument is a use-before-assignment
-    # that takes down every intro with an UnboundLocalError.
-    target_email = _resolve_subject(db, data.target_id, data.target_email)
+    target_email = _resolve_subject(db, data.target_id)
     if data.sender_email == target_email:
         raise HTTPException(status_code=400, detail="Cannot message yourself")
     sender = _get_profile_or_404(db, data.sender_email)
-    _get_profile_or_404(db, target_email)
+    _refuse_if_unreachable(db, _get_profile_or_404(db, target_email))
     if target_email in _blocked_emails(db, data.sender_email):
         raise HTTPException(status_code=403,
                             detail="You can't message this traveller")
@@ -12041,13 +12053,11 @@ async def connect_chat_send(match_id: int, data: ChatSendSchema,
 class ReportSchema(BaseModel):
     reporter_email: str
     reported_id: Optional[str] = None
-    reported_email: Optional[str] = None
     reason: str
 
 class BlockSchema(BaseModel):
     blocker_email: str
     blocked_id: Optional[str] = None
-    blocked_email: Optional[str] = None
 
 def _blocked_emails(db: Session, email: str) -> set:
     """Everyone invisible to `email` because of a block, in EITHER direction.
@@ -12071,7 +12081,7 @@ def connect_block(data: BlockSchema, request: Request,
     """Block a traveller: they disappear from your Discover and Nearby decks
     and from your matches, and neither of you can message the other."""
     require_self(request, data.blocker_email)
-    blocked_email_in = _resolve_subject(db, data.blocked_id, data.blocked_email)
+    blocked_email_in = _resolve_subject(db, data.blocked_id)
     blocker = (data.blocker_email or "").strip().lower()
     blocked = (blocked_email_in or "").strip().lower()
     if not blocked:
@@ -12103,7 +12113,7 @@ def connect_unblock(data: BlockSchema, request: Request,
     """Undo a block you made. Only the blocker can lift it — being blocked is
     not something the blocked party gets to reverse."""
     require_self(request, data.blocker_email)
-    blocked_email_in = _resolve_subject(db, data.blocked_id, data.blocked_email)
+    blocked_email_in = _resolve_subject(db, data.blocked_id)
     blocker = (data.blocker_email or "").strip().lower()
     blocked = (blocked_email_in or "").strip().lower()
     (db.query(ConnectBlock)
@@ -12184,7 +12194,7 @@ def _has_interacted(db: Session, a: str, b: str) -> bool:
 def connect_report(data: ReportSchema, request: Request,
                    db: Session = Depends(get_db)):
     require_self(request, data.reporter_email)  # framing someone else
-    reported_email = _resolve_subject(db, data.reported_id, data.reported_email)
+    reported_email = _resolve_subject(db, data.reported_id)
     if data.reporter_email == reported_email:
         raise HTTPException(status_code=400, detail="Cannot report yourself")
     _get_profile_or_404(db, data.reporter_email)

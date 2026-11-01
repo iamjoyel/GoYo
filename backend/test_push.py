@@ -813,6 +813,17 @@ def _connect_profile(email, *, shadowbanned=False):
         db.close()
 
 
+def _handle(email):
+    """The opaque profile handle Connect routes name a traveller by."""
+    db = main.SessionLocal()
+    try:
+        p = (db.query(main.ConnectProfile)
+             .filter(main.ConnectProfile.user_email == email).one())
+        return main._public_id_for(db, p)
+    finally:
+        db.close()
+
+
 def _fresh_pair(a, b):
     """No swipes, match or intro between a and b yet, in either direction."""
     x, y = sorted([a, b])
@@ -952,7 +963,7 @@ def test_a_new_match_pushes_both_travellers(fcm):
         db.close()
 
     r = client.post("/api/connect/swipe",
-                    json={"swiper_email": _SENDER, "target_email": _RECIPIENT,
+                    json={"swiper_email": _SENDER, "target_id": _handle(_RECIPIENT),
                           "action": "like"},
                     headers=_auth(_SENDER))
     assert r.status_code == 200, r.text
@@ -979,7 +990,7 @@ def test_an_intro_pushes_the_recipient_unless_the_sender_is_shadowbanned(
     _phone(_RECIPIENT, "recipient-phone")
 
     r = client.post("/api/connect/intro",
-                    json={"sender_email": _SENDER, "target_email": _RECIPIENT,
+                    json={"sender_email": _SENDER, "target_id": _handle(_RECIPIENT),
                           "text": "hello from the fort gate"},
                     headers=_auth(_SENDER))
     assert r.status_code == 200, r.text
