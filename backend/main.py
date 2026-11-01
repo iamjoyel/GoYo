@@ -11570,10 +11570,36 @@ VOICE_MAX_BYTES = 1024 * 1024          # 1 MB — ~4x a 60s AAC clip at 32 kbps
 VOICE_RETENTION_DAYS = 30
 # How long an unattached clip is left alone before it is treated as litter.
 ORPHAN_GRACE_HOURS = 24
-# Exactly what connect_voice_upload produces: /uploads/voice/<uuid4>.bin.
-# Anchored, so no traversal or query string can ride along.
+# Exactly what connect_voice_upload produces: /uploads/voice/<match id>-<uuid4>.bin.
+# Anchored, so no traversal or query string can ride along. Clips uploaded before
+# they were named for their chat have no "<match id>-" part, and still match.
 _VOICE_KEY_RE = _re.compile(
-    r"/uploads/voice/[0-9a-fA-F-]{36}\.bin")
+    r"/uploads/voice/(?:(?P<match>[0-9]{1,12})-)?"
+    r"[0-9a-fA-F]{8}(?:-[0-9a-fA-F]{4}){3}-[0-9a-fA-F]{12}\.bin")
+
+def _voice_clip_is_free_for(db: Session, match_id: int, key: str) -> bool:
+    """Whether `key` may be attached to a new message in this chat.
+
+    Retracting or expiring a message deletes the object its clip points at, so a
+    clip has to belong to exactly one message in exactly one chat. Without that,
+    a member could attach a clip someone else sent (the key is in their copy of
+    the chat), retract that message, and take the original recording out of
+    storage. Refused: a reference that is not ours, a clip recorded for another
+    chat, and a clip already on a message. The caller answers all three alike,
+    so none says where a clip actually is. A clip uploaded before keys carried
+    the chat has no chat to compare, so for those the one-message rule is all
+    there is, and the lookup has to look in every chat.
+    """
+    clip = _VOICE_KEY_RE.fullmatch(key)
+    if clip is None:
+        return False
+    chat = clip.group("match")
+    if chat is not None and int(chat) != match_id:
+        return False
+    attached = db.query(ConnectMessage.id).filter(ConnectMessage.audio_url == key)
+    if chat is not None:
+        attached = attached.filter(ConnectMessage.match_id == match_id)
+    return attached.first() is None
 
 @app.post("/api/connect/voice")
 async def connect_voice_upload(request: Request,
@@ -11616,7 +11642,9 @@ async def connect_voice_upload(request: Request,
                 status_code=400,
                 detail="Recording was not encrypted")
 
-    key = f"voice/{uuid.uuid4()}.bin"
+    # Named for the chat it is recorded for, so a send can tell a clip that
+    # belongs here from one that does not (see _voice_clip_is_free_for).
+    key = f"voice/{match_id}-{uuid.uuid4()}.bin"
     if _USE_R2:
         _r2_client().put_object(
             Bucket=R2_BUCKET, Key=key, Body=data,
@@ -11976,8 +12004,9 @@ async def connect_chat_send(match_id: int, data: ChatSendSchema,
     # startswith alone is not enough: "/uploads/voice/../profile.jpg" passes it
     # while pointing outside the prefix. The stored value is later handed to a
     # delete and served to the other traveller, so it has to be exactly the
-    # shape connect_voice_upload hands out and nothing else.
-    if audio_url and not _VOICE_KEY_RE.fullmatch(audio_url):
+    # shape connect_voice_upload hands out and nothing else -- and a clip of
+    # this chat that no message carries yet (see _voice_clip_is_free_for).
+    if audio_url and not _voice_clip_is_free_for(db, match_id, audio_url):
         raise HTTPException(status_code=400, detail="Bad recording reference")
     # A voice note carries no words, so "empty" only means empty when there is
     # no clip attached either.
