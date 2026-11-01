@@ -711,6 +711,26 @@ audit-6 bump (`.claude/workflow/audit-fixes-6-7/`).
   memory and per worker. `backend/conftest.py` clears that state around every test, and
   looks `main` up lazily because importing it early would run it before each test
   file sets its own `GOYO_DATABASE_URL`. Design: `.claude/workflow/audit-fixes-9-10-11/`.
+- **Connect names a traveller by profile handle, never an address.** Swipe, undo, intro,
+  block, unblock, report and `/profile/{handle}/details` all go through
+  `_resolve_subject(db, handle)` (the raw-email fallback is gone: an address was a
+  404-or-not oracle for who is on Connect). A like, star or intro also passes
+  `_refuse_if_unreachable`: a target who is not discoverable, or has a live
+  `connect_restricted`/`suspended` action, answers as an unknown handle ("No such
+  traveller"); a pass, block, unblock and report still work on anyone, and a shadowbanned
+  target is deliberately NOT refused (that would reveal moderation).
+- **A stored photo carries pixels and nothing else.** `save_upload_image` decodes and
+  rewrites every JPEG, PNG and WebP (EXIF, XMP and PNG text are dropped; the colour
+  profile is kept; the camera's rotation is baked into the pixels first); GIFs and
+  animated WebPs stay as sent; unreadable pixels are a 400. Photos stored BEFORE that
+  keep their metadata. A place submission is built from named fields
+  (`save_app_place`: seed is zero, `image_url` only if `_own_upload_url`), the feedback
+  CSV goes through `_csv_cell`, and a date of birth through `_checked_adult_dob` (sign-up
+  and the update). Design: `.claude/workflow/audit-fixes-12-to-28/`.
+- **Production database privileges** were tightened by hand, not by the app: the
+  migration is `scripts/sql/2026-11-01_revoke_unused_api_role_privileges.sql` (with its
+  rollback). `anon` and `authenticated` hold nothing in `public`; the backend still runs
+  as `postgres`, the table owner.
 - **Connect chat keys derive from `GOYO_KEY_WRAP_SECRET`,** which can never be
   rotated or lost, and `key_service.py` warns loudly while the dev default is
   in use.
