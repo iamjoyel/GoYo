@@ -61,7 +61,7 @@ pyasn1==0.6.5
 pyasn1_modules==0.4.2
 pycparser==3.0
 pydantic_core==2.41.5
-python-dateutil==2.9.0.post0
+python-dateutil==3.0.0
 s3transfer==0.10.4
 six==1.17.0
 typing-inspection==0.4.4
