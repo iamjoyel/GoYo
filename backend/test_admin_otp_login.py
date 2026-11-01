@@ -270,12 +270,13 @@ def test_google_sign_in_on_an_admin_account_does_not_open_the_admin_api():
                       headers=_bearer(result.session_token)).status_code == 200
 
 
-def test_refresh_keeps_a_code_session_and_cannot_upgrade_another(monkeypatch):
+def test_refresh_does_not_renew_a_code_session_and_cannot_upgrade_another(monkeypatch):
     _user(ADMIN, "owner_admin", "Admin", ADMIN_PW)
     code_token = _sign_in_with_code(monkeypatch)
-    fresh = client.post("/api/auth/refresh", headers=_bearer(code_token))
-    assert fresh.status_code == 200, fresh.text
-    assert _opens_admin_api(fresh.json()["token"])
+    # Audit finding 19: an admin's code session ends on schedule and is renewed by
+    # signing in again (test_session_limits.py), so refresh refuses it.
+    assert client.post("/api/auth/refresh",
+                       headers=_bearer(code_token)).status_code == 401
     plain = client.post("/api/auth/refresh",
                         headers=_bearer(_plain_admin_token()))
     assert plain.status_code == 200, plain.text

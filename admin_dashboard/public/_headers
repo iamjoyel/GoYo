@@ -1,0 +1,18 @@
+# Security headers for the admin dashboard, applied by Cloudflare Workers static assets
+# (wrangler.jsonc serves ./dist, and Vite copies this file there from public/).
+#
+# Audit 2026-10-31, finding 16: the dashboard sent none, so it could be put in a frame
+# (clickjacking on its destructive buttons) and had no second line if script ever got into it.
+#
+# The policy is as tight as the app allows. It runs only its own scripts, calls only the API,
+# and styles itself: Inter from Google Fonts, plus the inline style attributes React sets.
+# Images may come from any https origin because the pages show user photos hosted on our
+# media bucket and on Google. If the API origin or the font host ever changes, change it here
+# too, or the dashboard blocks its own requests.
+/*
+  Content-Security-Policy: default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline' https://fonts.googleapis.com; font-src 'self' https://fonts.gstatic.com data:; img-src 'self' data: blob: https:; connect-src 'self' https://api.goyonders.com; frame-ancestors 'none'; base-uri 'self'; form-action 'self'; object-src 'none'
+  X-Frame-Options: DENY
+  X-Content-Type-Options: nosniff
+  Referrer-Policy: no-referrer
+  Strict-Transport-Security: max-age=31536000
+  Permissions-Policy: camera=(), microphone=(), geolocation=(), payment=(), usb=()

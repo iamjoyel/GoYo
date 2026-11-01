@@ -11,8 +11,10 @@ GOYO_DATABASE_URL points at a scratch file.
 import json
 import os
 import sys
+import threading
 import time
 
+import jwt
 import pytest
 
 _SCRATCH_DB = os.path.join(os.path.dirname(os.path.abspath(__file__)),
@@ -124,3 +126,71 @@ def test_a_crafted_host_header_changes_nothing_for_the_socket():
     with client.websocket_connect(f"/ws/connect/{OWNER}", headers={"Host": "x#"}) as ws:
         ws.send_text(_first_frame(OWNER))
         assert _until(lambda: OWNER in main._connect_ws.online_emails)
+
+
+# Audit finding 19: the token was checked once, on the first frame, and a socket then stayed
+# open however long it lived: past the token's expiry, after a sign-out or a suspension revoked
+# the session, for as long as the phone kept pinging. The channel carries every chat message as
+# it arrives, so a dead session must lose it. The socket now re-reads its token every
+# WS_RECHECK_S, with the same decode every HTTP request gets.
+
+def _close_code_within(ws, seconds):
+    """The code the server closed the socket with, or None if it stayed open.
+
+    Read on another thread so a server that never closes fails the test instead of hanging it."""
+    outcome = {}
+
+    def _wait():
+        try:
+            ws.receive_text()
+        except WebSocketDisconnect as closed:
+            outcome["code"] = closed.code
+
+    waiter = threading.Thread(target=_wait, daemon=True)
+    waiter.start()
+    waiter.join(seconds)
+    return outcome.get("code")
+
+
+def _revoke(email):
+    db = main.SessionLocal()
+    try:
+        user = db.query(main.User).filter(main.User.email == email).one()
+        user.token_version = int(user.token_version or 0) + 1
+        db.commit()
+    finally:
+        db.close()
+    main._TOKEN_VERSIONS.pop(email, None)
+
+
+def test_a_socket_is_closed_when_its_session_is_revoked(monkeypatch):
+    monkeypatch.setattr(main, "WS_RECHECK_S", 0.1, raising=False)
+    with client.websocket_connect(f"/ws/connect/{OWNER}") as ws:
+        ws.send_text(_first_frame(OWNER))
+        assert _until(lambda: OWNER in main._connect_ws.online_emails)
+        _revoke(OWNER)
+        assert _close_code_within(ws, 5) == 1008, \
+            "a revoked session kept its live channel open"
+    assert _until(lambda: OWNER not in main._connect_ws.online_emails)
+
+
+def test_a_socket_is_closed_when_its_token_expires(monkeypatch):
+    monkeypatch.setattr(main, "WS_RECHECK_S", 0.1, raising=False)
+    short = jwt.encode({"sub": OWNER, "tv": 0, "exp": int(time.time()) + 2},
+                       main.JWT_SECRET_KEY, algorithm=main.JWT_ALGORITHM)
+    with client.websocket_connect(f"/ws/connect/{OWNER}") as ws:
+        ws.send_text(json.dumps({"token": short}))
+        assert _until(lambda: OWNER in main._connect_ws.online_emails)
+        assert _close_code_within(ws, 8) == 1008, \
+            "a token past its expiry kept its live channel open"
+    assert _until(lambda: OWNER not in main._connect_ws.online_emails)
+
+
+def test_a_live_session_keeps_its_socket_across_the_rechecks(monkeypatch):
+    monkeypatch.setattr(main, "WS_RECHECK_S", 0.1, raising=False)
+    with client.websocket_connect(f"/ws/connect/{OWNER}") as ws:
+        ws.send_text(_first_frame(OWNER))
+        assert _until(lambda: OWNER in main._connect_ws.online_emails)
+        assert _close_code_within(ws, 1) is None      # a second of rechecks, none refuses
+        ws.send_text("ping")                          # and it still takes frames
+        assert OWNER in main._connect_ws.online_emails

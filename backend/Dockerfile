@@ -1,7 +1,11 @@
 # GoYo backend — production image.
 # Build:  docker build -t goyo-backend backend/
 # Run:    docker run -p 8000:8000 -v goyo-data:/app/data goyo-backend
-FROM python:3.13-slim
+# Pinned to a digest, not just a tag (audit 2026-10-31, finding 24): a tag moves, so the
+# same Dockerfile built a different image next month with nobody having chosen it. The
+# digest is the multi-platform index, so amd64 and arm64 both resolve from it. Dependabot
+# (.github/dependabot.yml) proposes the next one as a pull request that builds first.
+FROM python:3.13-slim@sha256:2d44738ebf4ce5f63b9d9ea871e9c7cfdc0426f7b0c97cac915fd88ded1d86bb
 
 # opencv-python-headless needs libglib even without a display.
 RUN apt-get update \
@@ -12,21 +16,32 @@ WORKDIR /app
 COPY requirements.txt .
 RUN pip install --no-cache-dir -r requirements.txt
 
+# The app runs as an unprivileged user, not root (audit 2026-10-31, finding 24), so code
+# running inside the container does not run as root there. It owns /app and nothing else,
+# and /app is where everything the server writes lands: uploads/ and coin_secret.key,
+# each only when the bucket or GOYO_COIN_SECRET is not configured, and goyo.db, which
+# only the SQLite development default creates. HOME is /app too, so a library that
+# caches under ~ finds somewhere it may write. Created after pip, which needs root.
+RUN useradd --system --uid 10001 --home-dir /app --shell /usr/sbin/nologin goyo \
+    && chown goyo:goyo /app
+
 # Every module, not just main.py. This copied a single file until key_service
 # was split out and the image shipped without it — the container started, every
 # worker died on the import, and the API served 502 until it was noticed. A
 # glob costs nothing and cannot go stale the next time a module is added.
-COPY *.py .
+COPY --chown=goyo:goyo *.py .
 
 # ...except a glob does not match a DIRECTORY, so when the itinerary planner
 # moved into a package the image shipped without it and produced exactly the
 # same outage: container up, every worker dead on `import itinerary`, 502s.
 # Package directories must be listed. Add the next one here too.
-COPY itinerary/ ./itinerary/
+COPY --chown=goyo:goyo itinerary/ ./itinerary/
 # Every package needs its own COPY: `COPY *.py .` takes the top-level modules
 # and nothing else, so adding knowledge/ without this line built an image whose
 # main.py imported a module that was not in it, and every worker died on start.
-COPY knowledge/ ./knowledge/
+COPY --chown=goyo:goyo knowledge/ ./knowledge/
+
+USER goyo
 
 # goyo.db / uploads / coin_secret.key land in the working directory —
 # mount a volume over /app/data and run from there to persist state.

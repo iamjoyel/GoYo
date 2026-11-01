@@ -1791,13 +1791,19 @@ _METRICS = {
 class MetricsMiddleware(BaseHTTPMiddleware):
     async def dispatch(self, request, call_next):
         t0 = time.time()
-        response = await call_next(request)
+        try:
+            response = await call_next(request)
+        except Exception:
+            _note_server_error()    # an unhandled error is a 500 the counts below never see
+            raise
         try:
             ms = (time.time() - t0) * 1000.0
             _METRICS["requests"] += 1
             _METRICS["latency_sum_ms"] += ms
             if response.status_code >= 400:
                 _METRICS["errors"] += 1
+            if response.status_code >= 500:
+                _note_server_error()
             _METRICS["recent"].append(time.time())
             hr = datetime.now().strftime("%Y-%m-%dT%H:00")
             _METRICS["hourly"][hr] = _METRICS["hourly"].get(hr, 0) + 1
@@ -1872,19 +1878,30 @@ else:
 
     app.mount("/uploads", CachedStaticFiles(directory="uploads"), name="uploads")
 
-# CORS: only the known local frontends (admin 5173, website 5174, flutter
-# web preview 5175). Native mobile apps don't send Origin, so they're
-# unaffected. Extend via GOYO_CORS_ORIGINS (comma-separated) when deploying.
-_cors_origins = [
-    o for base in ("http://localhost", "http://127.0.0.1")
-    for o in (f"{base}:5173", f"{base}:5174", f"{base}:5175")
-] + [o for o in os.getenv("GOYO_CORS_ORIGINS", "").split(",") if o]
+# CORS. Native mobile apps don't send Origin, so only browsers matter, and the
+# browser clients are the admin dashboard and the local dev servers (admin 5173,
+# website 5174, flutter web preview 5175). The local origins are for development:
+# a server on a managed database is production, and a page on somebody's own
+# localhost has no business reading it (audit 2026-10-31, finding 25). Extend via
+# GOYO_CORS_ORIGINS (comma-separated) when deploying -- the dashboard's origin
+# belongs there -- and add http://localhost:5173 to it to run the dashboard
+# against a production API on purpose.
+def _cors_origins_for(database_url: str, extra: str) -> list:
+    local = [] if not database_url.startswith("sqlite") else [
+        o for base in ("http://localhost", "http://127.0.0.1")
+        for o in (f"{base}:5173", f"{base}:5174", f"{base}:5175")]
+    return local + [o.strip() for o in extra.split(",") if o.strip()]
+
+_cors_origins = _cors_origins_for(SQLALCHEMY_DATABASE_URL,
+                                  os.getenv("GOYO_CORS_ORIGINS", ""))
+# The methods and headers the dashboard sends. Accept, Accept-Language,
+# Content-Language and Content-Type are always allowed on top of these.
 app.add_middleware(
     CORSMiddleware,
     allow_origins=_cors_origins,
     allow_credentials=True,
-    allow_methods=["*"],
-    allow_headers=["*"],
+    allow_methods=["GET", "POST", "PUT", "PATCH", "DELETE"],
+    allow_headers=["Authorization", "Content-Type"],
 )
 
 # Data sanitization on every request (query, headers, cookies, JSON body)
@@ -1910,6 +1927,72 @@ def get_db():
     finally:
         db.close()
 
+# ── Alerts ───────────────────────────────────────────────────────────────────
+# Audit 2026-10-31, finding 18: the audit trail was there, but only a person who opened
+# the dashboard saw it, and nothing watched the service itself. With GOYO_ALERT_EMAIL
+# set, a short email goes out for the few events worth being woken for: a critical audit
+# row (a locked admin sign-in, a promotion to Admin, a failed purge, a chat key that will
+# not open), a successful admin sign-in, a flood of refused admin calls, and a burst of
+# server errors. Unset, nothing is sent. Each kind is capped, so the alert cannot become a
+# way to mail-bomb the owner, and delivery runs on its own thread, so a slow or broken
+# mail provider never holds up or breaks the request that raised it. The mail names the
+# event and where it came from, never the traveller it concerned: that stays in the log.
+ALERT_EMAIL = os.getenv("GOYO_ALERT_EMAIL", "").strip()
+_ALERT_CAPS = {"critical": (6, 3600), "admin_login": (10, 3600),
+               "flood": (1, 1800), "errors": (1, 1800)}    # kind -> (mails, per seconds)
+_ALERT_SENT: dict = {}                                       # kind -> send times in its window
+_ALERT_LOCK = threading.Lock()
+ERROR_ALERT_COUNT = 20          # server errors inside the window that make a burst
+ERROR_ALERT_WINDOW_S = 300
+_ERRORS_SEEN: deque = deque(maxlen=200)
+
+def _run_in_background(fn, *args) -> None:
+    threading.Thread(target=fn, args=args, daemon=True).start()
+
+def _deliver_alert(subject: str, lines: list) -> None:
+    try:
+        from html import escape
+        send_email(ALERT_EMAIL, subject,
+                   "".join(f"<p>{escape(line)}</p>" for line in lines))
+    except Exception:
+        pass            # an alert that cannot be sent is not worth a second failure
+
+def _alert(kind: str, subject: str, lines: list) -> None:
+    """Email ALERT_EMAIL, when there is one, within this kind's cap. Never raises and
+    never waits for the mail provider."""
+    if not ALERT_EMAIL:
+        return
+    try:
+        cap, window = _ALERT_CAPS[kind]
+        now = time.time()
+        with _ALERT_LOCK:
+            sent = [t for t in _ALERT_SENT.get(kind, ()) if now - t < window]
+            if len(sent) >= cap:
+                _ALERT_SENT[kind] = sent
+                return
+            sent.append(now)
+            _ALERT_SENT[kind] = sent
+        _run_in_background(_deliver_alert, subject, lines)
+    except Exception:
+        pass
+
+def _alert_flood(action: str, why: str) -> None:
+    _alert("flood", f"GoYo alert: {action} flood",
+           [f"Event: {action}", f"{why}.",
+            "Only some are written to the audit log, one row per source a minute; "
+            "the rows say how many were held back."])
+
+def _note_server_error() -> None:
+    """Count one 5xx. A burst of them is the service itself failing."""
+    now = time.time()
+    _ERRORS_SEEN.append(now)
+    recent = sum(1 for t in _ERRORS_SEEN if now - t < ERROR_ALERT_WINDOW_S)
+    if recent >= ERROR_ALERT_COUNT:
+        _alert("errors", "GoYo alert: the API is returning errors",
+               [f"{recent} server errors (HTTP 5xx) in the last "
+                f"{ERROR_ALERT_WINDOW_S // 60} minutes.",
+                "Look at the backend logs: docker compose logs --tail 200 backend"])
+
 def _audit(actor: str, action: str, target: Optional[str] = None,
            detail: Optional[str] = None, ip: Optional[str] = None,
            severity: str = "info"):
@@ -1934,6 +2017,17 @@ def _audit(actor: str, action: str, target: Optional[str] = None,
             db.close()
     except Exception:
         pass
+    # After the write and outside its try: a database that cannot take the row is
+    # exactly when the owner most needs to hear about it.
+    if severity == "critical" or action == "admin_login":
+        critical = severity == "critical"
+        _alert("critical" if critical else "admin_login",
+               f"GoYo alert: {action}" if critical else "GoYo: admin sign-in",
+               [f"Event: {action} ({severity})", f"Who: {actor or 'system'}",
+                f"From: {ip or 'unknown'}",
+                f"When: {datetime.now().isoformat(timespec='seconds')} (server time)"]
+               + ([f"Detail: {detail}"] if detail else [])
+               + ["The audit log in the admin dashboard has the rest."])
 
 # Audit rows anybody on the internet can cause (audit 2026-10-31, finding 9). An
 # `admin_auth_denied` row was written for EVERY refused /api/admin request and that
@@ -1945,6 +2039,7 @@ def _audit(actor: str, action: str, target: Optional[str] = None,
 # like the other limiters; production runs one worker.
 _AUDIT_WINDOW_S = 60.0
 _AUDIT_GLOBAL_MAX = 20      # rows of ONE action per window across every source
+_FLOOD_ALERT_HELD = 50      # one source held back this often in a window: a flood, alert
 _AUDIT_SEEN: dict = {}      # (action, source) -> [window start, held back]
 _AUDIT_TOTAL: dict = {}     # action -> [window start, written, held back, carried]
 
@@ -1965,9 +2060,13 @@ def _audit_limited(source: str, actor: str, action: str,
     seen = _AUDIT_SEEN.get((action, source))
     if seen is not None and now - seen[0] < _AUDIT_WINDOW_S:
         seen[1] += 1
+        if seen[1] == _FLOOD_ALERT_HELD:
+            _alert_flood(action, f"One source made {_FLOOD_ALERT_HELD}+ of them inside a minute")
         return False
     if total[1] >= _AUDIT_GLOBAL_MAX:
         total[2] += 1
+        if total[2] == 1:
+            _alert_flood(action, f"More than {_AUDIT_GLOBAL_MAX} sources inside a minute")
         return False
     notes = []
     if seen is not None and seen[1]:
@@ -2044,6 +2143,8 @@ def _log_session_refusal(request: Request) -> None:
                 reason = "signup ticket"
             elif exp is not None and exp < time.time():
                 reason = f"expired {int((time.time() - exp) // 86400)}d ago"
+            elif _session_too_old(claims):
+                reason = "session too old"
             else:
                 # Only now the version, which may cost a query: a stuck client
                 # repeats an expired token every poll.
@@ -2217,8 +2318,44 @@ def _bump_token_version(db: Session, user: "User") -> None:
         PushDevice.user_email == (user.email or "").strip().lower()
     ).delete(synchronize_session=False)
 
+# ── Absolute session limits ─────────────────────────────────────────────────
+# A session used to last as long as it was used: refresh swapped any live token
+# for 30 fresh days, so a token lifted once stayed good indefinitely, and the
+# dashboard's code-signed session was the same 30 days sitting in localStorage.
+# Every token now carries `auth_time`, when the sign-in that began the session
+# happened. A re-issue carries it forward and never resets it; only a fresh
+# sign-in stamps it. A session ends SESSION_MAX_DAYS after that however often
+# it was renewed, and an admin's code-signed one ends ADMIN_SESSION_HOURS after
+# it and cannot be renewed at all. A token minted before the claim existed has
+# none: it keeps working, and its first renewal starts the clock, so shipping
+# this signed nobody out.
+def _env_positive_int(name: str, default: int) -> int:
+    try:
+        value = int(os.getenv(name, "") or default)
+    except ValueError:
+        return default
+    return value if value > 0 else default
+
+SESSION_MAX_DAYS = _env_positive_int("GOYO_SESSION_MAX_DAYS", 180)
+ADMIN_SESSION_HOURS = _env_positive_int("GOYO_ADMIN_SESSION_HOURS", 12)
+
+def _session_limit_s(amr: Optional[str]) -> int:
+    return (ADMIN_SESSION_HOURS * 3600 if amr == "otp"
+            else SESSION_MAX_DAYS * 86400)
+
+def _session_too_old(claims: dict) -> bool:
+    """Whether the sign-in that began this session is past its absolute limit."""
+    began = claims.get("auth_time")
+    if began is None:
+        return False                    # minted before the claim existed
+    try:
+        return time.time() - int(began) > _session_limit_s(claims.get("amr"))
+    except (TypeError, ValueError):
+        return True                     # not a time: a claim we never wrote
+
 def create_session_token(email: str, token_version: int = 0,
-                         expires=None, amr: Optional[str] = None) -> str:
+                         expires=None, amr: Optional[str] = None,
+                         auth_time=None) -> str:
     # `expires` is a JWT `exp` (epoch seconds) carried over from a token being
     # re-issued, so a re-issue never lengthens the credential it replaces.
     #
@@ -2227,11 +2364,19 @@ def create_session_token(email: str, token_version: int = 0,
     # a Google/Apple session on an Admin-role account is an app session and nothing
     # more. Every re-issue of a session passes its `amr` on and none ever grants one:
     # a minting path that forgets it costs an admin a fresh sign-in, never access.
+    #
+    # `auth_time` is carried the same way (see "Absolute session limits"): a re-issue
+    # passes the presented token's on, so it can never push the session past its
+    # limit, and a path that forgets costs nothing worse than restarting the clock
+    # for that one session. Whatever `expires` says, the token never outlives it.
+    now = int(time.time())
+    began = int(auth_time) if auth_time else now
+    exp = int(expires) if expires is not None else now + 30 * 86400
     payload = {
         "sub": email,
         "tv": int(token_version or 0),
-        "exp": (expires if expires is not None
-                else datetime.utcnow() + timedelta(days=30))
+        "exp": min(exp, began + _session_limit_s(amr)),
+        "auth_time": began,
     }
     if amr:
         payload["amr"] = amr
@@ -2246,6 +2391,8 @@ def decode_session_token(token: str) -> Optional[str]:
         email = payload.get("sub")
         if not email:
             return None
+        if _session_too_old(payload):
+            return None
         # Tokens minted before this claim existed carry no "tv" and read as 0,
         # which matches the NULL the migration leaves on existing rows -- so
         # shipping revocation did not invalidate anybody's live session.
@@ -2256,15 +2403,20 @@ def decode_session_token(token: str) -> Optional[str]:
     except jwt.PyJWTError:
         return None
 
+def _token_claims(token: str) -> dict:
+    """The claims of a session token a route is about to re-issue, or {}. Reads
+    only: callers have already had decode_session_token check the signature,
+    expiry, revocation and age."""
+    try:
+        return jwt.decode(token, JWT_SECRET_KEY, algorithms=[JWT_ALGORITHM])
+    except jwt.PyJWTError:
+        return {}
+
 def _token_amr(token: str) -> Optional[str]:
     """How a session token says it was signed in ("otp" = the emailed code), or
     None. Reads the claim only: callers have already had decode_session_token
     check the signature, expiry and revocation."""
-    try:
-        return jwt.decode(token, JWT_SECRET_KEY,
-                          algorithms=[JWT_ALGORITHM]).get("amr")
-    except jwt.PyJWTError:
-        return None
+    return _token_claims(token).get("amr")
 
 # ── Sign-up tickets ─────────────────────────────────────────────────────────
 # When Google/Apple verifies an email we've never seen, we do NOT create the
@@ -3076,13 +3228,14 @@ def reset_password(request: Request, data: PasswordResetSchema,
     _bump_token_version(db, user)
     db.commit()
     _audit(email, "password_changed", ip=ip, severity="info")
-    # The session that made the change stays signed in AND keeps how it signed in:
-    # an admin's code session must still open the admin API afterwards.
+    # The session that made the change stays signed in AND keeps how it signed in
+    # (an admin's code session must still open the admin API afterwards) and when
+    # it began (a password change must not restart the clock it is measured by).
+    carried = _token_claims(request.headers.get("authorization", "")[7:].strip())
     return {"status": "success", "message": "Password updated",
             "token": create_session_token(
                 user.email, user.token_version,
-                amr=_token_amr(
-                    request.headers.get("authorization", "")[7:].strip()))}
+                amr=carried.get("amr"), auth_time=carried.get("auth_time"))}
 
 class LogoutSchema(BaseModel):
     # Hand this session's token back at the new version (the passkey's copy).
@@ -3150,7 +3303,8 @@ def logout(request: Request, data: Optional[LogoutSchema] = None,
                         "token": create_session_token(
                             user.email, row_tv + 1,
                             expires=claims["exp"],
-                            amr=claims.get("amr"))}
+                            amr=claims.get("amr"),
+                            auth_time=claims.get("auth_time"))}
     return {"status": "ok"}
 
 @app.post("/api/auth/refresh")
@@ -3163,14 +3317,17 @@ def refresh_session(request: Request, db: Session = Depends(get_db)):
     October 2026 the three testers who joined on 7 September found Home saying
     "We couldn't reach GoYo" over a working connection, and only reinstalling
     got them back in. The app now swaps its token here once it is a week old,
-    so a session ends after 30 days unused, at sign-out, or on revocation --
-    not 30 days after sign-in.
+    so a session ends after 30 days unused, at sign-out, on revocation, or
+    SESSION_MAX_DAYS after the sign-in that began it -- not 30 days after
+    sign-in. The renewal keeps that sign-in's `auth_time` and never outlives
+    it (see "Absolute session limits").
 
-    Only a live token is renewed. Expired, revoked, Suspended, unknown, a
-    signup ticket or no token at all is 401. The version is the row's, read
-    FOR UPDATE, never bearer_email's 30 s cache -- the same rule as logout's
-    re-issue -- or a token revoked on another worker would come back to life
-    here.
+    Only a live token is renewed. Expired, revoked, Suspended, unknown, too
+    old, a signup ticket or no token at all is 401, and so is an admin's
+    code-signed session: that one is renewed by signing in again. The version
+    is the row's, read FOR UPDATE, never bearer_email's 30 s cache -- the same
+    rule as logout's re-issue -- or a token revoked on another worker would
+    come back to life here.
 
     Unlike logout this stays behind the /api/auth/* limiter: a 429 costs
     nothing, because the app keeps the token it has and tries again later.
@@ -3184,6 +3341,8 @@ def refresh_session(request: Request, db: Session = Depends(get_db)):
         claims = jwt.decode(raw, JWT_SECRET_KEY, algorithms=[JWT_ALGORITHM])
     except jwt.PyJWTError:
         raise invalid       # expired since bearer_email read it
+    if claims.get("amr") == "otp":
+        raise invalid       # an admin's session ends on schedule; the code renews it
     # The token's own `sub`, exactly as it was minted from users.email.
     user = (db.query(User).filter(User.email == claims.get("sub"))
             .with_for_update().first())
@@ -3191,8 +3350,10 @@ def refresh_session(request: Request, db: Session = Depends(get_db)):
     if (user is None or user.status == "Suspended"
             or int(claims.get("tv", 0) or 0) != row_tv):
         raise invalid
-    # Passes on how the session signed in; never grants it (see create_session_token).
-    token = create_session_token(user.email, row_tv, amr=claims.get("amr"))
+    # Passes on how the session signed in and when; never grants either (see
+    # create_session_token). A token from before `auth_time` existed starts its clock here.
+    token = create_session_token(user.email, row_tv, amr=claims.get("amr"),
+                                 auth_time=claims.get("auth_time"))
     db.commit()     # releases the row lock; nothing was written
     return {"token": token}
 
@@ -3200,7 +3361,7 @@ class AdminEmailSchema(BaseModel):
     new_email: str
 
 @app.put("/api/admin/login-email")
-def change_admin_login_email(data: AdminEmailSchema,
+def change_admin_login_email(data: AdminEmailSchema, request: Request,
                              actor: str = Depends(admin_actor),
                              db: Session = Depends(get_db)):
     """Change the signed-in admin's login email (where sign-in codes go).
@@ -3220,9 +3381,25 @@ def change_admin_login_email(data: AdminEmailSchema,
     _audit(new_email, "admin_login_email_changed", severity="info")
     # The caller got through AccessGuardMiddleware, so its session is the
     # code-signed kind; the new token must be too or the dashboard locks itself out.
+    # It also keeps when the session began, so renaming the login buys no extra hours.
+    carried = _token_claims(request.headers.get("authorization", "")[7:].strip())
     return {"status": "ok", "email": new_email,
             "token": create_session_token(new_email, user.token_version,
-                                          amr="otp")}
+                                          amr="otp",
+                                          auth_time=carried.get("auth_time"))}
+
+def _require_verified_email(claims: dict, provider: str) -> None:
+    """401 unless the provider says it verified the address in the token.
+
+    Both providers send the claim as a boolean or as the string "true"/"false"
+    (Apple's is a string). A token without it says nothing about the address, so
+    it is refused rather than waved through: Google's check was `is False`,
+    which let a missing claim pass, and Apple's was never read (audit
+    2026-10-31, finding 22). A sign-in wrongly refused costs one retry; one
+    wrongly accepted binds a stranger's address to an account."""
+    if claims.get("email_verified") not in (True, "true"):
+        raise HTTPException(status_code=401,
+                            detail=f"{provider} email is not verified")
 
 def _oauth_result(db: Session, provider: str, email: Optional[str],
                   name: Optional[str], picture: Optional[str]) -> AuthResponse:
@@ -3249,8 +3426,7 @@ def auth_google(req: GoogleAuthRequest, db: Session = Depends(get_db)):
     """Verify a Google ID token. Existing account → session token; new email →
     signup ticket (the account is created at the end of the sign-up flow)."""
     info = _verify_google_token(req.id_token)
-    if info.get("email_verified") is False:
-        raise HTTPException(status_code=401, detail="Google email is not verified")
+    _require_verified_email(info, "Google")
     return _oauth_result(db, "google", info.get("email"), info.get("name"),
                          info.get("picture"))
 
@@ -3259,6 +3435,7 @@ def auth_apple(req: AppleAuthRequest, db: Session = Depends(get_db)):
     """Verify an Apple identity token. Existing account → session token; new
     email → signup ticket."""
     claims = _verify_apple_token(req.identity_token)
+    _require_verified_email(claims, "Apple")
     # Apple only sends the name on the very first authorization, via the client.
     name = " ".join(p for p in [req.given_name, req.family_name] if p) or None
     return _oauth_result(db, "apple", claims.get("email"), name, None)
@@ -4763,6 +4940,8 @@ def update_travel_prefs(email: str, data: TravelPrefsSchema,
     return _travel_prefs_payload(user)
 
 # ── Refer a friend ───────────────────────────────────────────────────────────
+SITE_URL = "https://goyonders.com"
+
 @app.get("/api/app/users/{email}/referral")
 def get_referral_info(email: str, db: Session = Depends(get_db)):
     """The user's shareable referral code + invite copy. Exposes reward
@@ -4789,15 +4968,20 @@ def get_referral_info(email: str, db: Session = Depends(get_db)):
             "joined": (r.created_at or "")[:10],
             "active": bool(u and u.status == "Active"),
         })
+    # Our own site, whose home page carries the Play badge. These links named
+    # goyo.app, a domain nothing here owns or serves, so every invite sent its
+    # recipient to whoever held it (audit 2026-10-31, finding 23). The code is in
+    # the text as well: that is how a friend enters it at sign-up.
+    link = f"{SITE_URL}/?ref={code}"
     return {
         "code": code,
         "reward_coins": REFERRAL_REWARD,
         "friends_joined": len(rows),
         "friends": friends,
-        "share_link": f"https://goyo.app/join?ref={code}",
+        "share_link": link,
         "share_text": (
             f"Join me on GoYo — discover and complete amazing travel spots! "
-            f"Use my code {code} when you sign up: https://goyo.app/join?ref={code}"
+            f"Use my code {code} when you sign up: {link}"
         ),
     }
 
@@ -11570,10 +11754,36 @@ VOICE_MAX_BYTES = 1024 * 1024          # 1 MB — ~4x a 60s AAC clip at 32 kbps
 VOICE_RETENTION_DAYS = 30
 # How long an unattached clip is left alone before it is treated as litter.
 ORPHAN_GRACE_HOURS = 24
-# Exactly what connect_voice_upload produces: /uploads/voice/<uuid4>.bin.
-# Anchored, so no traversal or query string can ride along.
+# Exactly what connect_voice_upload produces: /uploads/voice/<match id>-<uuid4>.bin.
+# Anchored, so no traversal or query string can ride along. Clips uploaded before
+# they were named for their chat have no "<match id>-" part, and still match.
 _VOICE_KEY_RE = _re.compile(
-    r"/uploads/voice/[0-9a-fA-F-]{36}\.bin")
+    r"/uploads/voice/(?:(?P<match>[0-9]{1,12})-)?"
+    r"[0-9a-fA-F]{8}(?:-[0-9a-fA-F]{4}){3}-[0-9a-fA-F]{12}\.bin")
+
+def _voice_clip_is_free_for(db: Session, match_id: int, key: str) -> bool:
+    """Whether `key` may be attached to a new message in this chat.
+
+    Retracting or expiring a message deletes the object its clip points at, so a
+    clip has to belong to exactly one message in exactly one chat. Without that,
+    a member could attach a clip someone else sent (the key is in their copy of
+    the chat), retract that message, and take the original recording out of
+    storage. Refused: a reference that is not ours, a clip recorded for another
+    chat, and a clip already on a message. The caller answers all three alike,
+    so none says where a clip actually is. A clip uploaded before keys carried
+    the chat has no chat to compare, so for those the one-message rule is all
+    there is, and the lookup has to look in every chat.
+    """
+    clip = _VOICE_KEY_RE.fullmatch(key)
+    if clip is None:
+        return False
+    chat = clip.group("match")
+    if chat is not None and int(chat) != match_id:
+        return False
+    attached = db.query(ConnectMessage.id).filter(ConnectMessage.audio_url == key)
+    if chat is not None:
+        attached = attached.filter(ConnectMessage.match_id == match_id)
+    return attached.first() is None
 
 @app.post("/api/connect/voice")
 async def connect_voice_upload(request: Request,
@@ -11616,7 +11826,9 @@ async def connect_voice_upload(request: Request,
                 status_code=400,
                 detail="Recording was not encrypted")
 
-    key = f"voice/{uuid.uuid4()}.bin"
+    # Named for the chat it is recorded for, so a send can tell a clip that
+    # belongs here from one that does not (see _voice_clip_is_free_for).
+    key = f"voice/{match_id}-{uuid.uuid4()}.bin"
     if _USE_R2:
         _r2_client().put_object(
             Bucket=R2_BUCKET, Key=key, Body=data,
@@ -11976,8 +12188,9 @@ async def connect_chat_send(match_id: int, data: ChatSendSchema,
     # startswith alone is not enough: "/uploads/voice/../profile.jpg" passes it
     # while pointing outside the prefix. The stored value is later handed to a
     # delete and served to the other traveller, so it has to be exactly the
-    # shape connect_voice_upload hands out and nothing else.
-    if audio_url and not _VOICE_KEY_RE.fullmatch(audio_url):
+    # shape connect_voice_upload hands out and nothing else -- and a clip of
+    # this chat that no message carries yet (see _voice_clip_is_free_for).
+    if audio_url and not _voice_clip_is_free_for(db, match_id, audio_url):
         raise HTTPException(status_code=400, detail="Bad recording reference")
     # A voice note carries no words, so "empty" only means empty when there is
     # no clip attached either.
@@ -14156,6 +14369,8 @@ class _ConnectWSManager:
 _connect_ws = _ConnectWSManager()
 
 WS_AUTH_TIMEOUT_S = 10
+# How often a connected socket reads its token again (see the loop below).
+WS_RECHECK_S = 60
 
 @app.websocket("/ws/connect/{email}")
 async def connect_websocket(websocket: WebSocket, email: str):
@@ -14196,7 +14411,22 @@ async def connect_websocket(websocket: WebSocket, email: str):
     await _connect_ws.register(claimed, websocket, accept=False)
     try:
         while True:
-            await websocket.receive_text()  # client pings; content ignored
+            try:
+                await asyncio.wait_for(websocket.receive_text(),   # pings; content ignored
+                                       timeout=WS_RECHECK_S)
+            except asyncio.TimeoutError:
+                pass                      # a quiet minute still gets the check below
+            # The first frame's token is read again on every wake with the decode an HTTP
+            # request gets, so a token that has expired, been revoked (a sign-out, a
+            # suspension) or outlived its session limit loses the channel that carries
+            # every chat message as it arrives. It used to be checked once.
+            if (decode_session_token(token) or "").strip().lower() != claimed:
+                _connect_ws.unregister(claimed, websocket)
+                try:
+                    await websocket.close(code=1008)    # policy violation
+                except RuntimeError:
+                    pass                  # the phone had already gone
+                return
     except WebSocketDisconnect:
         _connect_ws.unregister(claimed, websocket)
 

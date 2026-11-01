@@ -1,0 +1,15 @@
+# Security headers for the public website, applied by Cloudflare Workers static assets
+# (wrangler.jsonc serves ./dist, and Vite copies this file there from public/).
+#
+# Audit 2026-10-31, finding 16: the site sent none. It is a static page set with no forms
+# that post anywhere and no network calls, so the policy is close to "only ourselves": its
+# own scripts, styles (plus the inline style attributes the animation library sets), images
+# and fonts. The JSON-LD blocks in the pages are data, not scripts, and are not blocked.
+# If the site ever embeds a video or calls an API, widen the policy here in the same change.
+/*
+  Content-Security-Policy: default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; font-src 'self' data:; img-src 'self' data: blob:; connect-src 'self'; frame-ancestors 'none'; base-uri 'self'; form-action 'self'; object-src 'none'
+  X-Frame-Options: DENY
+  X-Content-Type-Options: nosniff
+  Referrer-Policy: strict-origin-when-cross-origin
+  Strict-Transport-Security: max-age=31536000
+  Permissions-Policy: camera=(), microphone=(), geolocation=(), payment=(), usb=()

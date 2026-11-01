@@ -54,7 +54,9 @@ All are read by `backend/main.py`; template in `backend/.env.example`.
 | `GOYO_DATABASE_URL` | bundled SQLite | **isolated managed DB** (see §3) |
 | `GOYO_JWT_SECRET` | baked-in dev string ⚠️ | **strong random** (`secrets.token_urlsafe(48)`) |
 | `GOYO_SEED_SAMPLE` | `1` | **`0`** |
-| `GOYO_CORS_ORIGINS` | — | your admin + website domains |
+| `GOYO_CORS_ORIGINS` | — | your admin dashboard's origin (the website makes no API calls) |
+| `GOYO_ALERT_EMAIL` | — (no alerts) | where to email critical events, admin sign-ins, floods and error bursts (§9) |
+| `GOYO_SESSION_MAX_DAYS`, `GOYO_ADMIN_SESSION_HOURS` | `180`, `12` | optional: how long a sign-in lasts however often it is renewed |
 | `GOOGLE_CLIENT_IDS` | — | real OAuth client IDs (§8) |
 | `APPLE_CLIENT_IDS` | `com.goyonders.goyo` | your Apple service ID |
 | `WEB_CONCURRENCY` | `1` | `2`–`4` per host |
@@ -94,8 +96,8 @@ Three clients point at `http://…:8000`. Change to your HTTPS API domain:
 
 | File | Line | Change |
 |---|---|---|
-| `flutter_app/lib/api_config.dart` | 7/11/14 | `https://api.goyo.app` for all platforms |
-| `admin_dashboard/src/api.ts` | `API_ORIGIN` | `https://api.goyo.app` |
+| `flutter_app/lib/api_config.dart` | 7/11/14 | `https://api.goyonders.com` for all platforms |
+| `admin_dashboard/src/api.ts` | `API_ORIGIN` | `https://api.goyonders.com` |
 | Marketing website | — | makes no backend calls (no change) |
 
 The Flutter app talks to the dev backend over USB (`adb reverse`) today; a
@@ -170,8 +172,12 @@ Sign-in is code-complete but needs real client IDs:
   Uncomment the SSH deploy job + add `DEPLOY_*` secrets to auto-ship.
 - **Load balancing**: run 2–4 workers per host (`WEB_CONCURRENCY`) behind
   nginx/cloud LB; scale horizontally to more hosts once on Postgres.
-- **Monitoring**: add health checks, logging/metrics, and error tracking
-  (e.g. Sentry) — none are wired yet.
+- **Monitoring**: with `GOYO_ALERT_EMAIL` set, the backend emails on critical
+  audit events (a locked admin sign-in, a promotion to Admin, a failed purge, a
+  chat key that will not open), every admin sign-in, a flood of refused admin
+  calls and a burst of server errors; each kind is capped. Not wired, and not
+  something the repo can do: an uptime check on `https://api.goyonders.com/`
+  (it answers 200 with the service name), and error tracking such as Sentry.
 
 ---
 
