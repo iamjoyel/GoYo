@@ -447,26 +447,49 @@ def save_upload_image(file: UploadFile) -> str:
     # Cost control: photos display at phone sizes — cap the long edge at
     # 1600 px and re-encode, cutting storage and bandwidth several-fold.
     # (GIFs skipped: resizing would drop their animation frames.)
+    #
+    # Every JPEG, PNG and WebP is written again, not only the large ones: an image of
+    # 1600 px or less used to be stored byte for byte, so whatever the phone (or the
+    # cropper, which copies the GPS tags into its output) left in it was published
+    # with it: the latitude and longitude of a selfie, the camera, the time. Writing
+    # it again keeps the pixels and the colour profile and drops the rest (audit
+    # 2026-10-31, finding 20).
     decoded = None
     if kind in ("jpg", "png", "webp"):
+        from io import BytesIO
+        from PIL import Image as _Img, ImageOps as _ImgOps
         try:
-            from io import BytesIO
-            from PIL import Image as _Img
             img = _Img.open(BytesIO(data))
             img.load()
+        except Exception:
+            # The header was readable (_check_image_bytes) but the pixels are not.
+            # Nothing can be written again, and keeping the original would keep its
+            # metadata, so it is refused.
+            raise HTTPException(status_code=400,
+                                detail="That file is not a valid image")
+        if getattr(img, "is_animated", False):
+            # An animated WebP stays as sent, like a GIF: one frame written again
+            # would end the animation. The derivatives are made from its first frame.
+            decoded = img
+        else:
+            # The camera's rotation lives in the metadata about to be dropped, and a
+            # browser applies it from there: put it into the pixels first, or the
+            # picture is shown on its side.
+            img = _ImgOps.exif_transpose(img)
             if max(img.size) > 1600:
                 img.thumbnail((1600, 1600))
-                fmt = {"jpg": "JPEG", "png": "PNG", "webp": "WEBP"}[kind]
-                if fmt == "JPEG" and img.mode not in ("RGB", "L"):
-                    img = img.convert("RGB")
-                out = BytesIO()
-                img.save(out, fmt,
-                         **({"optimize": True} if fmt == "PNG"
-                            else {"quality": 85}))
-                data = out.getvalue()
+            fmt = {"jpg": "JPEG", "png": "PNG", "webp": "WEBP"}[kind]
+            options = {"optimize": True} if fmt == "PNG" else {"quality": 85}
+            icc = img.info.get("icc_profile")
+            if fmt == "JPEG" and img.mode not in ("RGB", "L"):
+                img = img.convert("RGB")
+                icc = None             # a CMYK or palette profile does not fit RGB
+            if fmt == "JPEG" and icc:
+                options["icc_profile"] = icc   # PNG and WebP carry theirs unasked
+            out = BytesIO()
+            img.save(out, fmt, **options)
+            data = out.getvalue()
             decoded = img      # reused for the derivatives, decoded only once
-        except Exception:
-            pass  # unreadable pixels: keep the original (already validated)
 
     file_name = f"{uuid.uuid4()}.{kind}"
     _put_object(file_name, data,

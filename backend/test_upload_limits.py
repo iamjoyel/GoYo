@@ -295,12 +295,13 @@ def test_an_image_pillow_only_warns_about_is_still_refused(detector):
     assert detector.calls == []
 
 
-def test_the_pixel_cap_is_exactly_the_cap(stored_names):
+def test_the_pixel_cap_is_exactly_the_cap():
+    # At the validator, because a header-only file has no pixels to write again, and a
+    # picture whose pixels cannot be read is refused by save_upload_image (finding 20).
     width = 5000
-    at_cap = main.save_upload_image(_Upload(_png_claiming(width, MAX_PIXELS // width)))
-    assert at_cap.startswith("/uploads/")
+    assert main._check_image_bytes(_png_claiming(width, MAX_PIXELS // width)) == "png"
     with pytest.raises(HTTPException) as refused:
-        main.save_upload_image(_Upload(_png_claiming(width, MAX_PIXELS // width + 1)))
+        main._check_image_bytes(_png_claiming(width, MAX_PIXELS // width + 1))
     assert refused.value.status_code == 400
     assert "megapixels" in refused.value.detail
 
