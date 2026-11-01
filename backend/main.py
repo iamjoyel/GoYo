@@ -4852,6 +4852,8 @@ def update_travel_prefs(email: str, data: TravelPrefsSchema,
     return _travel_prefs_payload(user)
 
 # ── Refer a friend ───────────────────────────────────────────────────────────
+SITE_URL = "https://goyonders.com"
+
 @app.get("/api/app/users/{email}/referral")
 def get_referral_info(email: str, db: Session = Depends(get_db)):
     """The user's shareable referral code + invite copy. Exposes reward
@@ -4878,15 +4880,20 @@ def get_referral_info(email: str, db: Session = Depends(get_db)):
             "joined": (r.created_at or "")[:10],
             "active": bool(u and u.status == "Active"),
         })
+    # Our own site, whose home page carries the Play badge. These links named
+    # goyo.app, a domain nothing here owns or serves, so every invite sent its
+    # recipient to whoever held it (audit 2026-10-31, finding 23). The code is in
+    # the text as well: that is how a friend enters it at sign-up.
+    link = f"{SITE_URL}/?ref={code}"
     return {
         "code": code,
         "reward_coins": REFERRAL_REWARD,
         "friends_joined": len(rows),
         "friends": friends,
-        "share_link": f"https://goyo.app/join?ref={code}",
+        "share_link": link,
         "share_text": (
             f"Join me on GoYo — discover and complete amazing travel spots! "
-            f"Use my code {code} when you sign up: https://goyo.app/join?ref={code}"
+            f"Use my code {code} when you sign up: {link}"
         ),
     }
 

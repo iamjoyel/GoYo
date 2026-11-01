@@ -94,8 +94,8 @@ Three clients point at `http://…:8000`. Change to your HTTPS API domain:
 
 | File | Line | Change |
 |---|---|---|
-| `flutter_app/lib/api_config.dart` | 7/11/14 | `https://api.goyo.app` for all platforms |
-| `admin_dashboard/src/api.ts` | `API_ORIGIN` | `https://api.goyo.app` |
+| `flutter_app/lib/api_config.dart` | 7/11/14 | `https://api.goyonders.com` for all platforms |
+| `admin_dashboard/src/api.ts` | `API_ORIGIN` | `https://api.goyonders.com` |
 | Marketing website | — | makes no backend calls (no change) |
 
 The Flutter app talks to the dev backend over USB (`adb reverse`) today; a
