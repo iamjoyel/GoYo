@@ -17,9 +17,17 @@ services:
     restart: unless-stopped
     expose:
       - "8000"          # internal only; Caddy is the public entrypoint
+    # The server needs no Linux capability (it listens on 8000, as an unprivileged
+    # user) and nothing in it may gain one (audit 2026-10-31, finding 24).
+    cap_drop:
+      - ALL
+    security_opt:
+      - no-new-privileges:true
 
   caddy:
-    image: caddy:2
+    # Pinned to a digest, as backend/Dockerfile's base image is: `caddy:2` moved under
+    # every `docker compose pull`. Dependabot proposes the next digest.
+    image: caddy:2@sha256:36c24ad91a7ff7bc4c87fe22bfa8df3c4b18da0773d73fc12ee2c52b98c0bb7e
     restart: unless-stopped
     ports:
       - "80:80"

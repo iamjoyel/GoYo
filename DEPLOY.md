@@ -124,6 +124,20 @@ does not re-read it:
 docker compose restart caddy && docker compose logs --tail 20 caddy
 ```
 
+**The first deploy that runs the backend as an unprivileged user** (the image's
+`USER goyo`, uid 10001, with `cap_drop: ALL` and `no-new-privileges` in
+`docker-compose.yml`; audit finding 24) should be watched, since nothing in CI starts
+the container. Confirm it came up clean:
+```
+docker compose ps && docker compose exec backend id -u     # 10001, not 0
+docker compose logs --tail 40 backend                      # no "Permission denied"
+curl -s https://api.goyonders.com/                         # {"service":"GoYo App API"}
+```
+If it crash-loops or logs `Permission denied`, something it writes is outside `/app`.
+Put the previous image back (every push is also tagged `sha-<short>`): set
+`image: ghcr.io/iamjoyel/goyo-backend:sha-<previous>` in `docker-compose.yml`,
+`docker compose up -d`, and report the path from the log.
+
 **After any deploy that adds a DB column**, confirm the migration actually
 applied — the startup ALTERs are best-effort and silently skip on failure:
 ```
