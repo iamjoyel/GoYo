@@ -53,10 +53,8 @@ def teardown_module(module):
 
 
 def _reset_state():
-    # By name, so the file loads (and fails on behaviour) before the state exists.
-    getattr(main, "_ALERT_SENT", {}).clear()
-    getattr(main, "_ERRORS_SEEN", []).clear() if hasattr(
-        getattr(main, "_ERRORS_SEEN", []), "clear") else None
+    main._ALERT_SENT.clear()
+    main._ERRORS_SEEN.clear()
     main._AUDIT_SEEN.clear()
     main._AUDIT_TOTAL.clear()
 

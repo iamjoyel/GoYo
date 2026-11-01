@@ -107,9 +107,9 @@ and 986 more by 10-18 (the feedback platform and the support inbox).
 | **615–1231** | **SQLAlchemy models** (see table below); the newest are `SupportThread` 852 and `FeedbackEvent` 921 |
 | 1232–1452 | Schema lock (`_begin_schema_lock` 1232 — Postgres advisory lock, one worker migrates at a time) → **guarded migrations** (`_ADDITIVE_COLUMNS` 1275, `_run_additive_migrations(conn, is_sqlite)` 1314: `ADD COLUMN IF NOT EXISTS` on Postgres, PRAGMA-driven for SQLite; the migration tests call this real loop) → `create_all` 1375 → `_end_schema_lock` 1451 |
 | 1453–1521 | `AccessGuardMiddleware` — admin auth (an Active Admin whose session carries `amr: "otp"`, i.e. was signed in with the emailed code; `_token_amr`), innermost so CORS wraps its 401s; its refusals are audited through `_audit_limited`, one row per source (an IPv6 /64 counts as one) a minute. All three path-deciding layers (this, `OwnershipGuardMiddleware`, `SanitizationMiddleware`'s `/uploads` sandbox header) and `_log_session_refusal` read `_route_path(request)`, the ASGI scope's path, never `request.url.path`: Starlette built that from the Host header before 1.0.1, so `Host: x#` emptied it and skipped the admin gate |
-| 1522–1555 | `MetricsMiddleware` 1522 — in-process live performance counters; `public_docs_enabled` 1542 |
-| 1556–1631 | `app = FastAPI` 1556, middleware stack (Access → Ownership → CORS → Sanitization → GZip → **RequestBodyGuard** → Metrics; the guard is pure ASGI and refuses urlencoded bodies (415) and any body over `MAX_REQUEST_BODY_BYTES`, 9 MB (413), before anything parses them), `/` 1570 names the service (API docs off unless `GOYO_PUBLIC_DOCS`), `/uploads` R2 redirect 1584 or local mount 1604, CORS 1606 (localhost 5173–5175 in code; production adds `admin.goyonders.com` through `GOYO_CORS_ORIGINS`) |
-| 1632–1917 | `get_db` 1632, `bearer_email` 1668, **`_log_session_refusal` 1680** (one WARNING line per path + reason a minute: expired Nd ago / revoked / other account / invalid / no token — never the token or address), `require_self` 1728, Pydantic schemas 1746, JWT config (`HS256`) 1803, token revocation (`_current_token_version` 1828, `_bump_token_version` 1855 — also deletes the account's `push_devices`) + session tokens (`create_session_token` 1878, **30-day `exp`**; `decode_session_token` 1890) |
+| 1522–1555 | `MetricsMiddleware` 1522 — in-process live performance counters, and the 5xx count behind the error-burst alert (`_note_server_error`; an exception that escapes a route counts too); `public_docs_enabled` 1542 |
+| 1556–1631 | `app = FastAPI` 1556, middleware stack (Access → Ownership → CORS → Sanitization → GZip → **RequestBodyGuard** → Metrics; the guard is pure ASGI and refuses urlencoded bodies (415) and any body over `MAX_REQUEST_BODY_BYTES`, 9 MB (413), before anything parses them), `/` 1570 names the service (API docs off unless `GOYO_PUBLIC_DOCS`), `/uploads` R2 redirect 1584 or local mount 1604, CORS (`_cors_origins_for`: the localhost 5173–5175 dev origins only with a SQLite database, a managed database admits just `GOYO_CORS_ORIGINS`; methods GET/POST/PUT/PATCH/DELETE, headers Authorization and Content-Type) |
+| 1632–1917 | `get_db` 1632, `bearer_email` 1668, **`_log_session_refusal` 1680** (one WARNING line per path + reason a minute: expired Nd ago / revoked / other account / invalid / no token — never the token or address), `require_self` 1728, Pydantic schemas 1746, JWT config (`HS256`) 1803, token revocation (`_current_token_version` 1828, `_bump_token_version` 1855 — also deletes the account's `push_devices`) + session tokens (`create_session_token` 1878, **30-day `exp`, capped by the absolute session limit**: every token carries `auth_time`, a re-issue (refresh, logout, password or login-email change) carries it on and never resets it, a session ends `SESSION_MAX_DAYS` (180) after its sign-in and an admin's code-signed one `ADMIN_SESSION_HOURS` (12) after it, the latter unrefreshable; `_session_too_old`; `decode_session_token` 1890 refuses an over-age session whatever its `exp`). Above `_audit`: the alert block (`GOYO_ALERT_EMAIL`, `_alert`, capped per kind, on its own thread) — critical audit rows, admin sign-ins, `_audit_limited` floods, 5xx bursts |
 | 1918–1949 | Sign-up tickets (30-min `typ:"signup"` JWT that `decode_session_token` refuses): `create_signup_ticket` 1918, `decode_signup_ticket` 1931 |
 | 1950–1997 | Transactional email (Resend) 1950 + email-code admin login |
 | 1998–2321 | Social sign-in (Google 1998, Apple 2010) verification and upsert; request schemas ~2102 |
@@ -136,14 +136,14 @@ and 986 more by 10-18 (the feedback platform and the support inbox).
 | 9109–9472 | Moderation: language filter 9111, face check (`image_has_person` 9204), trust tuning 9264, opaque handles 9403–9444, like limits 9445, profile helpers |
 | 9473–10221 | Connect profile CRUD 9473–9757, geocode/areas 9758, discovery 9851, search 9955, likes 10007, nearby 10055, full details 10104, report-message 10183 |
 | 10222–10479 | Swipe + mutual matching 10230, undo 10328, intros 10357–10479 |
-| 10480–10774 | Matches 10480, voice notes 10565, chat 10621–10774 (edit 10716, delete 10746) |
+| 10480–10774 | Matches 10480, voice notes 10565 (a clip's key is `voice/<match id>-<uuid>.bin` and it attaches to one message of that chat only: `_voice_clip_is_free_for`; clips from before the match id was in the name still send once), chat 10621–10774 (edit 10716, delete 10746) |
 | 10775–11037 | **Key custody** — `_master_key_for` 10775, master key 10811, chat keys 10824, moderation read `_readable_for_moderation` 10883; message like 10925; chat send 10953 |
 | 11038–11262 | Reports & automated moderation 11038, block/unblock 11065–11174, report 11175, mesh reports 11217 |
 | 9090–9341 | **Secure Nearby & safety models** (11 tables, below), just before the Connect `create_all` |
 | 10508 | `_create_match` — the one place a match is created, with bell/push/WS; `connect_swipe` and "Add on Connect" both call it |
 | 11567–13211 | **Secure Nearby & safety** — helpers (`_caller` Bearer-only, `_live_action`, `_nearby_eligible`, `_refuse_if_restricted`, `_restricted_subjects`, `_blocked_emails_ci`, `_client_time` UTC→local) · device keys + certificates 11787 · preferences + match keys 12038 · block sync 12133 (`block_hash`) · Connect mutes 12255 · safety reports 12302 (`_feed_safety_queue` for the old routes) · link consents 12543 · restrictions + appeals 12663 · admin queue / evidence view 12736 · admin actions 13020 · admin appeals 13148 |
 | 13212–13348 | Notifications inbox, app-update notices |
-| ≈13310–13390 | WebSocket manager `_ConnectWSManager` + `@app.websocket("/ws/connect/{email}")` 13349 |
+| ≈13310–13390 | WebSocket manager `_ConnectWSManager` + `@app.websocket("/ws/connect/{email}")` 13349 (authenticates by its first frame, then reads that token again every `WS_RECHECK_S`, 60 s, and closes with 1008 on expiry, revocation or age) |
 | 11442–11541 | `backfill_coin_economy` 11442, startup calls (under the schema lock, 11524), `uvicorn.run` on 8000 |
 
 **Route prefixes:** `/api/auth/*` · `/api/admin/*` · `/api/app/*` ·
@@ -388,7 +388,9 @@ retried on every launch) · `local_itinerary_store.dart` (the manual
 **Save** — full plan JSON on disk, opens with no connection; distinct from the
 rolling 10-entry History) · `session_guard.dart` (`SessionGuard`: renews a
 token once it is a week old at `/api/auth/refresh`, on launch and resume, and
-re-saves the passkey's copy; `secure_http` reports every 401 our API gives a
+re-saves the passkey's copy (a session also ends `SESSION_MAX_DAYS` after its
+sign-in: the server refuses the renewal and the guard lets it go like any other
+refused session); `secure_http` reports every 401 our API gives a
 token-carrying request, and the guard ends the session only once the server
 has refused it. A 429, 5xx, timeout or no connection is never a verdict. Ending
 is a **soft sign-out**: only the session keys go, with `session_ended_email`
@@ -571,13 +573,18 @@ deploy silently fails while the site keeps serving the last good build.
 
 Six path-filtered GitHub Actions workflows in `.github/workflows/`:
 `ci-backend` (pytest over an explicit file list **plus** `itinerary/` and
-`knowledge/` — 1,046 pass locally plus 9 Postgres-only tests that run only in
+`knowledge/` — 1,615 pass locally (2026-11-01) plus 9 Postgres-only tests that run only in
 CI, against its `postgres:16` service; a new top-level `test_*.py` must be
 added to that list by hand or it never runs) · `ci-flutter` (analyze +
 1,096 tests + a debug APK compile) ·
 `ci-admin` (tsc + eslint + build) · `ci-website` (lint + vitest + build) ·
 `publish-backend` (multi-arch image → ghcr, on push to main and `v*` tags) ·
-`cd` (GitHub Release on `v*` tags).
+`cd` (GitHub Release on `v*` tags). Every action is pinned to a commit SHA
+(the tag stays in a comment; `.github/dependabot.yml` keeps them and the
+dependencies current, grouped, never auto-merged), the CI workflows hold
+`contents: read`, and only `cd`'s `release` job can write. The admin panel and the
+website each ship a `public/_headers` (CSP and the rest) that Workers static assets
+applies; the backend image runs as an unprivileged user on a digest-pinned base.
 
 Runtime dependencies are pinned to an **exact closure including transitives** —
 an unpinned `starlette` once floated to a release whose test client wanted a
