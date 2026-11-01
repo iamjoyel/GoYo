@@ -106,7 +106,7 @@ and 986 more by 10-18 (the feedback platform and the support inbox).
 | 539–614 | `SanitizationMiddleware` — sanitizes query/headers/cookies/JSON body; hardening headers on responses |
 | **615–1231** | **SQLAlchemy models** (see table below); the newest are `SupportThread` 852 and `FeedbackEvent` 921 |
 | 1232–1452 | Schema lock (`_begin_schema_lock` 1232 — Postgres advisory lock, one worker migrates at a time) → **guarded migrations** (`_ADDITIVE_COLUMNS` 1275, `_run_additive_migrations(conn, is_sqlite)` 1314: `ADD COLUMN IF NOT EXISTS` on Postgres, PRAGMA-driven for SQLite; the migration tests call this real loop) → `create_all` 1375 → `_end_schema_lock` 1451 |
-| 1453–1521 | `AccessGuardMiddleware` — admin auth (an Active Admin whose session carries `amr: "otp"`, i.e. was signed in with the emailed code; `_token_amr`), innermost so CORS wraps its 401s; its refusals are audited through `_audit_limited`, one row per source (an IPv6 /64 counts as one) a minute |
+| 1453–1521 | `AccessGuardMiddleware` — admin auth (an Active Admin whose session carries `amr: "otp"`, i.e. was signed in with the emailed code; `_token_amr`), innermost so CORS wraps its 401s; its refusals are audited through `_audit_limited`, one row per source (an IPv6 /64 counts as one) a minute. All three path-deciding layers (this, `OwnershipGuardMiddleware`, `SanitizationMiddleware`'s `/uploads` sandbox header) and `_log_session_refusal` read `_route_path(request)`, the ASGI scope's path, never `request.url.path`: Starlette built that from the Host header before 1.0.1, so `Host: x#` emptied it and skipped the admin gate |
 | 1522–1555 | `MetricsMiddleware` 1522 — in-process live performance counters; `public_docs_enabled` 1542 |
 | 1556–1631 | `app = FastAPI` 1556, middleware stack (Access → Ownership → CORS → Sanitization → GZip → **RequestBodyGuard** → Metrics; the guard is pure ASGI and refuses urlencoded bodies (415) and any body over `MAX_REQUEST_BODY_BYTES`, 9 MB (413), before anything parses them), `/` 1570 names the service (API docs off unless `GOYO_PUBLIC_DOCS`), `/uploads` R2 redirect 1584 or local mount 1604, CORS 1606 (localhost 5173–5175 in code; production adds `admin.goyonders.com` through `GOYO_CORS_ORIGINS`) |
 | 1632–1917 | `get_db` 1632, `bearer_email` 1668, **`_log_session_refusal` 1680** (one WARNING line per path + reason a minute: expired Nd ago / revoked / other account / invalid / no token — never the token or address), `require_self` 1728, Pydantic schemas 1746, JWT config (`HS256`) 1803, token revocation (`_current_token_version` 1828, `_bump_token_version` 1855 — also deletes the account's `push_devices`) + session tokens (`create_session_token` 1878, **30-day `exp`**; `decode_session_token` 1890) |
@@ -581,7 +581,14 @@ added to that list by hand or it never runs) · `ci-flutter` (analyze +
 
 Runtime dependencies are pinned to an **exact closure including transitives** —
 an unpinned `starlette` once floated to a release whose test client wanted a
-different HTTP package and broke CI on unchanged code.
+different HTTP package and broke CI on unchanged code. To bump one: edit the
+pin, build a fresh venv from `requirements-dev.txt`, and check that `pip check`
+is clean and `pip freeze` differs from the old venv's in only the packages meant
+to move; check a Linux wheel exists for each pin on amd64 AND arm64 (`pip
+download --only-binary=:all: --platform manylinux2014_x86_64`, then
+`..._aarch64`), since the image builds both and there is no Docker locally; and
+scan the pins against OSV (api.osv.dev): 0 advisories on 2026-11-01, after the
+audit-6 bump (`.claude/workflow/audit-fixes-6-7/`).
 
 ---
 
