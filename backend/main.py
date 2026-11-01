@@ -3289,6 +3289,19 @@ def change_admin_login_email(data: AdminEmailSchema, request: Request,
                                           amr="otp",
                                           auth_time=carried.get("auth_time"))}
 
+def _require_verified_email(claims: dict, provider: str) -> None:
+    """401 unless the provider says it verified the address in the token.
+
+    Both providers send the claim as a boolean or as the string "true"/"false"
+    (Apple's is a string). A token without it says nothing about the address, so
+    it is refused rather than waved through: Google's check was `is False`,
+    which let a missing claim pass, and Apple's was never read (audit
+    2026-10-31, finding 22). A sign-in wrongly refused costs one retry; one
+    wrongly accepted binds a stranger's address to an account."""
+    if claims.get("email_verified") not in (True, "true"):
+        raise HTTPException(status_code=401,
+                            detail=f"{provider} email is not verified")
+
 def _oauth_result(db: Session, provider: str, email: Optional[str],
                   name: Optional[str], picture: Optional[str]) -> AuthResponse:
     """Shared tail of both social sign-ins: log an existing traveller straight
@@ -3314,8 +3327,7 @@ def auth_google(req: GoogleAuthRequest, db: Session = Depends(get_db)):
     """Verify a Google ID token. Existing account → session token; new email →
     signup ticket (the account is created at the end of the sign-up flow)."""
     info = _verify_google_token(req.id_token)
-    if info.get("email_verified") is False:
-        raise HTTPException(status_code=401, detail="Google email is not verified")
+    _require_verified_email(info, "Google")
     return _oauth_result(db, "google", info.get("email"), info.get("name"),
                          info.get("picture"))
 
@@ -3324,6 +3336,7 @@ def auth_apple(req: AppleAuthRequest, db: Session = Depends(get_db)):
     """Verify an Apple identity token. Existing account → session token; new
     email → signup ticket."""
     claims = _verify_apple_token(req.identity_token)
+    _require_verified_email(claims, "Apple")
     # Apple only sends the name on the very first authorization, via the client.
     name = " ".join(p for p in [req.given_name, req.family_name] if p) or None
     return _oauth_result(db, "apple", claims.get("email"), name, None)
