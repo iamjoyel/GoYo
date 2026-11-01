@@ -3243,6 +3243,26 @@ def auth_apple(req: AppleAuthRequest, db: Session = Depends(get_db)):
 SIGNUP_MIN_AGE = 18          # matches the Privacy Policy's under-18 rule
 SIGNUP_GENDERS = ("male", "female", "other")
 
+def _checked_adult_dob(raw: str) -> str:
+    """A date of birth (YYYY-MM-DD) that is not in the future, makes the person at
+    least SIGNUP_MIN_AGE and no more than 120; the 400 to send otherwise. One rule
+    for sign-up and for a later change of the date: the gate used to be enforced
+    only at sign-up, so an account made at 18 could say it was born last year
+    (audit 2026-10-31, finding 28)."""
+    dob = validate_date_str(raw, "Date of birth")
+    birth = datetime.strptime(dob, "%Y-%m-%d")
+    today = datetime.now()
+    age = today.year - birth.year - ((today.month, today.day) < (birth.month, birth.day))
+    if birth > today:
+        raise HTTPException(status_code=400, detail="Date of birth can't be in the future")
+    if age < SIGNUP_MIN_AGE:
+        raise HTTPException(
+            status_code=400,
+            detail=f"You must be at least {SIGNUP_MIN_AGE} to use GoYo")
+    if age > 120:
+        raise HTTPException(status_code=400, detail="Enter a valid date of birth")
+    return dob
+
 class SignupCodeRequest(BaseModel):
     signup_ticket: str
 
@@ -3347,18 +3367,7 @@ def signup_complete(req: SignupCompleteRequest, request: Request,
     if len(first_name) < 2 or len(last_name) < 1:
         raise HTTPException(status_code=400,
                             detail="Enter your first and last name")
-    dob = validate_date_str(req.dob, "Date of birth")
-    birth = datetime.strptime(dob, "%Y-%m-%d")
-    today = datetime.now()
-    age = today.year - birth.year - ((today.month, today.day) < (birth.month, birth.day))
-    if birth > today:
-        raise HTTPException(status_code=400, detail="Date of birth can't be in the future")
-    if age < SIGNUP_MIN_AGE:
-        raise HTTPException(
-            status_code=400,
-            detail=f"You must be at least {SIGNUP_MIN_AGE} to use GoYo")
-    if age > 120:
-        raise HTTPException(status_code=400, detail="Enter a valid date of birth")
+    dob = _checked_adult_dob(req.dob)
     gender = sanitize_text(req.gender or "").strip().lower()
     if gender not in SIGNUP_GENDERS:
         raise HTTPException(status_code=400, detail="Select your gender")
@@ -4381,7 +4390,7 @@ def update_user_profile(email: str, data: UserDataUpdateSchema, db: Session = De
     if data.phone_no is not None:
         user.phone_no = validate_phone(data.phone_no)
     if data.dob is not None:
-        dob = validate_date_str(data.dob, "Date of birth") if data.dob.strip() else None
+        dob = _checked_adult_dob(data.dob) if data.dob.strip() else None
         user.dob = dob
         if user.connect_profile and dob:
             user.connect_profile.dob = dob
