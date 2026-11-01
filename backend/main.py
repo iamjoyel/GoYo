@@ -6291,6 +6291,14 @@ def places_in_bounds(south: float, north: float, west: float, east: float,
     )
     return rows
 
+_OWN_UPLOAD_RE = re.compile(r"/uploads/[A-Za-z0-9._-]+")
+
+def _own_upload_url(url: Optional[str]) -> Optional[str]:
+    """`url` if it is one of our own stored uploads (/uploads/<file name>), else
+    None: no outside address, no query string or fragment, no `..`."""
+    url = (url or "").strip()
+    return url if _OWN_UPLOAD_RE.fullmatch(url) and ".." not in url else None
+
 @app.post("/api/app/places", response_model=PlaceSchema)
 def save_app_place(place: PlaceCreateSchema, request: Request,
                    db: Session = Depends(get_db)):
@@ -6318,10 +6326,17 @@ def save_app_place(place: PlaceCreateSchema, request: Request,
         dist_m = calculate_haversine_km(
             place.latitude, place.longitude, other.latitude, other.longitude) * 1000.0
         if dist_m < MIN_PLACE_SPACING_M:
-            raise HTTPException(
-                status_code=400,
-                detail=f"'{other.place_name}' is only {int(dist_m)} m away — new places must be at least {MIN_PLACE_SPACING_M} m apart",
-            )
+            if other.status == "approved":
+                # Public already, so naming it tells the traveller why.
+                detail = (f"'{other.place_name}' is only {int(dist_m)} m away — "
+                          f"new places must be at least {MIN_PLACE_SPACING_M} m apart")
+            else:
+                # Somebody's submission that nobody has approved: neither its name
+                # nor how far away it is is ours to give out, and probing
+                # coordinates would map them (audit 2026-10-31, finding 12).
+                detail = ("Another place is already that close — new places must "
+                          f"be at least {MIN_PLACE_SPACING_M} m apart")
+            raise HTTPException(status_code=400, detail=detail)
 
     # Daily quota: 10 submissions per contributor per (server) day.
     today = datetime.utcnow().strftime("%Y-%m-%d")
@@ -6336,8 +6351,23 @@ def save_app_place(place: PlaceCreateSchema, request: Request,
             detail=f"Daily limit reached — you can add up to {MAX_PLACES_PER_DAY} places a day",
         )
 
-    # rating / num_ratings are derived from user ratings, never set directly
-    db_place = Place(**place.model_dump(exclude={"category_ids", "rating", "num_ratings"}))
+    # Built from the fields a traveller really supplies, not from the whole body
+    # (audit 2026-10-31, finding 12). It used to be Place(**place.model_dump(...)),
+    # so a submission could carry the admin's seed baseline (a rating that real
+    # ratings cannot move, once approved) and any outside image address (a tracking
+    # beacon for everyone who opens the spot, the reviewing admin included).
+    # rating / num_ratings are derived from user ratings, never set directly.
+    # is_paid stays: the app's submit sheet has a Paid toggle, and an admin reviews
+    # the place before it shows to anyone.
+    db_place = Place(
+        latitude=place.latitude, longitude=place.longitude,
+        place_name=place.place_name, description=place.description,
+        is_paid=bool(place.is_paid),
+        opening_time=place.opening_time, closing_time=place.closing_time,
+        is_24_hours=bool(place.is_24_hours),
+        image_url=_own_upload_url(place.image_url),
+        seed_rating=0.0, seed_count=0,
+        created_by=place.created_by)
     db_place.status = "pending"
     db_place.created_at = datetime.utcnow().isoformat()
     if place.category_ids:
