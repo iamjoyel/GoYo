@@ -313,20 +313,32 @@ _MIME_BY_KIND = {"jpg": "image/jpeg", "png": "image/png",
                  "gif": "image/gif", "webp": "image/webp"}
 
 _r2 = None
+def _r2_config():
+    """botocore Config for R2. From botocore 1.36 every upload is sent as an
+    `aws-chunked` body with a CRC32 trailer (and Content-MD5 is dropped) unless
+    told otherwise; R2 documents only Content-MD5 for PutObject. `when_required`
+    keeps the plain signed PUT that R2 is known to accept."""
+    from botocore.config import Config as _BotoConfig
+    return _BotoConfig(
+        signature_version="s3v4",
+        request_checksum_calculation="when_required",
+        response_checksum_validation="when_required",
+    )
+
+
 def _r2_client():
     """Lazily build the boto3 S3 client for R2. Kept out of module import so
     dev/local runs never need boto3 installed."""
     global _r2
     if _r2 is None:
         import boto3
-        from botocore.config import Config as _BotoConfig
         _r2 = boto3.client(
             "s3",
             endpoint_url=R2_ENDPOINT,
             aws_access_key_id=R2_ACCESS_KEY_ID,
             aws_secret_access_key=R2_SECRET_ACCESS_KEY,
             region_name="auto",
-            config=_BotoConfig(signature_version="s3v4"),
+            config=_r2_config(),
         )
     return _r2
 
