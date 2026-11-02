@@ -17,7 +17,7 @@ requests==2.34.2
 google-auth==2.62.0
 python-multipart==0.0.32
 pillow==13.0.0
-opencv-python-headless==4.13.0.92
+opencv-python-headless==4.14.0.94
 numpy==2.5.4
 # Production: managed Postgres driver + Cloudflare R2 (S3) client + .env loader.
 psycopg2-binary==2.9.13
