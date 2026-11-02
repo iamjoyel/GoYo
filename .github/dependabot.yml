@@ -1,12 +1,6 @@
-# Weekly update pull requests, one per ecosystem (minor and patch updates grouped), none merged
-# on their own: each runs the normal CI first and waits for a person.
-#
-# Audit 2026-10-31, finding 26: there was no Dependabot config, so a pin stayed on a version with
-# advisories until somebody ran an audit by hand (112 across the backend pins that day). The
-# workflow actions are pinned to commit SHAs now, and this is what keeps those SHAs current.
-#
-# Flutter's pub packages are left out on purpose: Dependabot treats pub as a beta ecosystem that
-# needs an opt-in flag, and a configuration error there would stop every other entry here.
+# Dependabot version updates. Beyond the defaults: a 7-day cooldown, the backend split into web / data / aws / rest so one
+# risky stack never rides along with patch bumps, and targeted ignores (each with the reason and when to drop it).
+# No blanket major ignore.
 version: 2
 updates:
   - package-ecosystem: github-actions
@@ -15,6 +9,8 @@ updates:
       interval: weekly
     commit-message:
       prefix: "ci(deps)"
+    cooldown:
+      default-days: 7
     groups:
       actions:
         patterns: ["*"]
@@ -25,7 +21,28 @@ updates:
       interval: weekly
     commit-message:
       prefix: "chore(deps)"
+    cooldown:
+      default-days: 7
+      semver-major-days: 14
+    ignore:
+      # opencv 5 removed cv2.CascadeClassifier, which main._load_vision needs (Connect photo check). Drop once it is ported.
+      - dependency-name: "opencv-python-headless"
+        update-types: ["version-update:semver-major"]
+      # A transitive pin owned by botocore (which requires <3.0.0); the backend never imports it.
+      - dependency-name: "python-dateutil"
+    # Order matters: a package goes to the FIRST group that matches it.
     groups:
+      backend-web:
+        patterns: ["fastapi", "starlette", "uvicorn", "websockets", "pydantic", "pydantic_core", "anyio", "h11", "click", "annotated-*", "typing*"]
+        update-types: ["minor", "patch"]
+      backend-data:
+        patterns: ["SQLAlchemy", "psycopg2-binary", "greenlet"]
+        update-types: ["minor", "patch"]
+      # boto3 >= 1.36 sends R2 uploads as aws-chunked + CRC32 trailer unless the client sets
+      # request_checksum_calculation="when_required"; merge this group only with a real upload check.
+      backend-aws:
+        patterns: ["boto3", "botocore", "s3transfer", "jmespath"]
+        update-types: ["minor", "patch"]
       backend:
         update-types: ["minor", "patch"]
 
@@ -35,6 +52,10 @@ updates:
       interval: monthly
     commit-message:
       prefix: "chore(deps)"
+    ignore:
+      # Stay on the 3.13 line until ci-backend.yml's python-version and the Dockerfile move together and every pin has a wheel for it.
+      - dependency-name: "python"
+        update-types: ["version-update:semver-major", "version-update:semver-minor"]
 
   # The proxy image in docker-compose.yml (the backend's own image is `:latest` on purpose).
   - package-ecosystem: docker-compose
@@ -50,6 +71,16 @@ updates:
       interval: weekly
     commit-message:
       prefix: "chore(deps)"
+    cooldown:
+      default-days: 7
+      semver-major-days: 14
+    ignore:
+      # typescript-eslint (latest 8.72.1) caps typescript below 6.1. Drop when it supports 7.
+      - dependency-name: "typescript"
+        update-types: ["version-update:semver-major"]
+      # Types follow the Node that CI builds with (22), not the newest.
+      - dependency-name: "@types/node"
+        update-types: ["version-update:semver-major"]
     groups:
       admin:
         update-types: ["minor", "patch"]
@@ -60,6 +91,9 @@ updates:
       interval: weekly
     commit-message:
       prefix: "chore(deps)"
+    cooldown:
+      default-days: 7
+      semver-major-days: 14
     groups:
       website:
         update-types: ["minor", "patch"]
