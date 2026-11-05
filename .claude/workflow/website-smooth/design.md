@@ -96,6 +96,26 @@ Measured with real wheel and touch input in Chrome, frame by frame. Pages audite
 - **Real-device flicker** cannot be reproduced in headless Chrome. Verification is by frame
   timing, re-raster counts and filmed scrolls, plus the owner's own check on their device.
 
+## Changes made during the build
+
+The approach above held. The build changed these details:
+
+- **No `will-change`** (approach item 4). Keyframe scroll-driven animations of `transform`,
+  `translate`, `scale` and `opacity` already get their own composited layer while they run.
+- **The nav's scrolled state is no longer JS scroll tracking.** Its `useScroll()` was the last
+  per-frame layout read (0.9 s at 4× CPU). It is now an IntersectionObserver on a 24px strip at
+  the top of the page (`.nav-sentinel`).
+- **`view-timeline-inset: 0` everywhere.** The default (`auto`) takes `scroll-padding-top` (the
+  nav clearance), which shifted every timeline ~84px: the hero started 11% through its drift.
+- **`overflow: clip` on `.detail`, `.detail-visual` and `.page-photo`.** An overflow-hidden box is
+  a scroll container, and the timelines inside measured it and froze.
+- **On the phone rail, the card's phone and photo stand still.** The rail is a sideways
+  scroller; the card's own scale is the motion there.
+- **The story route fill is hidden** (not drawn full) in browsers without scroll timelines. The
+  track and the lit stops still show progress.
+- **The closed chat bot draws on demand, not never.** It finishes its gesture, settles to rest,
+  then draws only when its canvas resizes (`frameloop="never"` left it blank after a resize).
+
 ## Decisions (owner, 2026-11-05)
 
 1. **Device:** a laptop touchpad. That is Lenis's path: a stream of small wheel events, plus the
