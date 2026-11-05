@@ -23,7 +23,7 @@ describe('server render', () => {
     const html = await render(entry)
     expect(html).toContain('<main')
     expect(html).toContain('<h1')
-    // Unscrolled on the server; useScroll firms it up after hydration.
+    // Unscrolled on the server; an IntersectionObserver firms it up after hydration.
     expect(html).toContain('<header class="nav">')
   })
 

@@ -532,8 +532,18 @@ duration is a token in `styles/tokens.css`. Every entry renders inside
   from CSS, as Reveal does with `--reveal-travel`. `src/entries/server-render.test.js`
   renders all seven pages.
 - `m.*` entrances ship at their `initial` pose. A `(scripting: none)` rule in
-  `index.css` shows `[data-reveal]`, the hero lines, word reveals and the boarding
-  pass to no-JS visitors.
+  `index.css` shows `[data-reveal]`, the hero lines and word reveals to no-JS visitors.
+
+**Scroll-linked motion is CSS, not JS** (2026-11-05, `.claude/workflow/website-smooth/`).
+- LivePhone, ParallaxMedia, the hero drift, the boarding pass, the story route and the phone
+  rail are scroll-driven animations (`animation-timeline: view()`) in the "Scroll-linked
+  motion" block of `index.css`, behind `@supports` and reduced motion. Never add
+  `useScroll`/`useScrollProgress` per element: each one forced a layout every frame.
+- Every view timeline sets `view-timeline-inset: 0` (the default takes the nav's
+  `scroll-padding-top`). A clipping wrapper around a LivePhone or ParallaxMedia must be
+  `overflow: clip`, not `hidden`, or the timeline measures the wrapper and freezes.
+- The nav's scrolled state is an IntersectionObserver on `.nav-sentinel`.
+- Lenis (`SmoothScroll.jsx`) runs on fine pointers only: `wheelMultiplier` 0.75, `lerp` 0.08.
 
 The home page is `App.jsx`: Nav → Hero → WhyGoyo (four facts) → Showcase (five
 chapters: explore, plan, XP, offline, Connect) → Features (four-card rail/bento) →
@@ -549,7 +559,8 @@ plus a QR card from 1024px) → Footer → ChatBot.
 - `lib/faq.js` holds the FAQ, and `faq.test.js` pins `faq.html`'s JSON-LD to it.
 
 Bot "Yondr": `components/bot/` with rule-based `lib/botBrain.js`. Its Three.js
-avatar loads after the first interaction plus idle. Legal copy lives in
+avatar loads only when the chat opens; closed, it settles to rest and draws on demand
+(r3f `frameloop`), so it costs nothing while the page scrolls. Legal copy lives in
 `lib/legalContent.js` as structured blocks, kept in wording-sync with the app's
 `legal_pages.dart`.
 `components/StoreBadges.jsx` holds the one `PLAY_STORE_URL` (GoYo is **live on Google
@@ -561,7 +572,8 @@ every claim must match the Play listing, and chat is "encrypted per conversation
 `scripts/social-card.mjs`. `src/lib/seo.test.js` checks every head. Tests: vitest,
 configured in its **own `vitest.config.js`**.
 Docs: the design, plan and review records in `.claude/workflow/website-journal/`
-(the redesign) and `.claude/workflow/website-motion/` (motion and in-phone demos).
+(the redesign), `.claude/workflow/website-motion/` (motion and in-phone demos) and
+`.claude/workflow/website-smooth/` (scroll performance).
 
 ⚠️ `vite.config.js` is parsed by `wrangler deploy` — keep it free of
 `node:url` / `import.meta.url`, and never put test config in it, or every

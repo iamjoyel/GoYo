@@ -9,10 +9,10 @@ export const SPRING = { type: 'spring', bounce: 0, duration: 0.5 }
 // Larger bodies settle slower: the hero device, the boarding pass.
 export const SPRING_SLOW = { type: 'spring', bounce: 0, duration: 0.9 }
 
-// Scroll-linked motion follows scroll progress through this spring, so it
-// glides after the wheel or finger instead of stepping with each scroll event.
-// Overdamped: it settles without ever overshooting.
-export const SCROLL_SPRING = { stiffness: 170, damping: 32, mass: 0.5, restDelta: 0.0005 }
+// Scroll-linked motion is CSS scroll-driven animation (index.css), run by the
+// compositor in step with the scroll. It was a spring per element fed by
+// Motion's scroll tracking, which made the browser recompute layout every
+// frame: the stutter measured on 2026-11-05.
 
 // Entrance reveal, staggered by position so a group reads in order.
 export const reveal = (index = 0) => ({ duration: 0.7, ease: EASE_OUT, delay: index * 0.07 })

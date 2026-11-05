@@ -1,13 +1,11 @@
-import { useRef } from 'react'
-import { m, useScroll, useSpring, useTransform } from 'motion/react'
-import usePrefersReducedMotion from '../hooks/usePrefersReducedMotion.js'
+import { m } from 'motion/react'
 import { ArrowRight } from 'lucide-react'
 import Photo from './Photo.jsx'
 import LivePhone from './LivePhone.jsx'
 import CheckinDemo from './demos/CheckinDemo.jsx'
 import StoreBadges, { IosNote } from './StoreBadges.jsx'
 import useMediaQuery from '../hooks/useMediaQuery.js'
-import { EASE_OUT, SCROLL_SPRING, SPRING_SLOW } from '../lib/motion.js'
+import { EASE_OUT, SPRING_SLOW } from '../lib/motion.js'
 
 const LINES = ['Plan it.', 'Go see it.']
 
@@ -20,26 +18,19 @@ const rise = (delay) => ({
   transition: { duration: 0.7, ease: EASE_OUT, delay },
 })
 
+// Depth on scroll (the landscape drifting slower than the page, the phone
+// faster, the copy lifting away and dimming as the next section arrives) is
+// CSS scroll-driven animation on .hero-photo, .hero-inner and .hero-device in
+// index.css, run by the compositor; the photo's drift uses `translate` so it
+// composes with Motion's entrance `transform` instead of replacing it.
 export default function Hero() {
-  const ref = useRef(null)
   const wide = useMediaQuery('(min-width: 1024px)')
-  const reduce = usePrefersReducedMotion()
-  const { scrollYProgress } = useScroll({ target: ref, offset: ['start start', 'end start'] })
-  const progress = useSpring(scrollYProgress, SCROLL_SPRING)
-  // Depth on scroll: the landscape drifts slower than the page, the phone
-  // faster, and the copy lifts away and dims as the next section arrives.
-  // Phones keep the drift subtle; reduced motion switches all of it off.
-  const photoY = useTransform(progress, [0, 1], ['0%', wide ? '30%' : '15%'])
-  const deviceY = useTransform(progress, [0, 1], [0, -140])
-  const copyY = useTransform(progress, [0, 1], [0, wide ? -120 : -60])
-  const copyOpacity = useTransform(progress, [0, 0.75], [1, 0.2])
 
   return (
-    <section className="hero" id="top" ref={ref}>
+    <section className="hero" id="top">
       <div className="hero-media">
         <m.div
           className="hero-photo"
-          style={reduce ? undefined : { y: photoY }}
           initial={{ scale: 1.06 }}
           animate={{ scale: 1 }}
           transition={{ duration: 1.4, ease: EASE_OUT }}
@@ -54,7 +45,7 @@ export default function Hero() {
         <div className="hero-scrim" />
       </div>
 
-      <m.div className="wrap hero-inner" style={reduce ? undefined : { y: copyY, opacity: copyOpacity }}>
+      <div className="wrap hero-inner">
         <h1 className="hero-title">
           {LINES.map((line, i) => (
             <span className="hero-line" key={line}>
@@ -82,19 +73,19 @@ export default function Hero() {
         <m.div {...rise(0.55)}>
           <IosNote className="hero-ios" />
         </m.div>
-      </m.div>
+      </div>
 
       {wide && (
-        <m.div className="hero-device" style={reduce ? undefined : { y: deviceY }}>
+        <div className="hero-device">
           <m.div initial={{ opacity: 0, y: 80 }} animate={{ opacity: 1, y: 0 }} transition={{ ...SPRING_SLOW, delay: 0.35 }}>
-            <LivePhone tilt={10} lift={40}>
+            <LivePhone tilt={6} lift={16}>
               <CheckinDemo
                 alt="A GoYo spot card for Salisbury Crags, with +15 XP for checking in when you get there"
                 sizes="300px"
               />
             </LivePhone>
           </m.div>
-        </m.div>
+        </div>
       )}
     </section>
   )

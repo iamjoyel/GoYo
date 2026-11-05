@@ -15,7 +15,12 @@ export default function SmoothScroll() {
     if (!finePointer || reduced) return
     const lenis = new Lenis({
       autoRaf: true,
-      lerp: 0.1,
+      // Slower and calmer, as the owner asked (2026-11-05, on a laptop touchpad):
+      // each wheel step or touchpad swipe travels 75% as far, and the page eases
+      // to a stop over a longer glide. A touchpad already adds its own inertia,
+      // so a gentler lerp keeps the two from stacking into a lurch.
+      wheelMultiplier: 0.75,
+      lerp: 0.08,
       smoothWheel: true,
       allowNestedScroll: true,
       // Anchor links glide too; Lenis honours html's scroll-padding-top, which
