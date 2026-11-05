@@ -6,10 +6,12 @@ import { answer, CONTACT_MAIL_URL, QUICK_QUESTIONS } from '../../lib/botBrain.js
 import { edgeMargin, sideFor } from '../../lib/botSnap.js'
 
 // The 3D avatar pulls in three.js, which costs seconds of main thread on a
-// mid-range phone. It loads on the visitor's first interaction instead of
-// during page load; a plain mark holds its place until then.
+// mid-range phone, so it loads only when the visitor opens the chat; the
+// plain mark stands in until then. It used to load on the first interaction,
+// which is usually the first scroll: measured 2026-11-05, that froze the page
+// for 0.3 s on a laptop and about 2 s on a mid-range phone, and smooth
+// scrolling then leapt ~100px to catch up.
 const TravellerBot = lazy(() => import('./TravellerBot.jsx'))
-const WAKE_EVENTS = ['pointerdown', 'pointermove', 'keydown', 'wheel', 'touchstart']
 
 function AvatarPlaceholder() {
   return (
@@ -65,26 +67,6 @@ export default function ChatBot() {
 
   useEffect(() => () => clearTimeout(snapTimerRef.current), [])
 
-  // The first interaction only arms the load; the avatar mounts in the next
-  // idle moment, so three.js never evaluates in the middle of that first swipe.
-  useEffect(() => {
-    let idleId = 0
-    const mount = () => setAvatarReady(true)
-    const wake = () => {
-      WAKE_EVENTS.forEach((type) => window.removeEventListener(type, wake))
-      idleId =
-        'requestIdleCallback' in window
-          ? window.requestIdleCallback(mount, { timeout: 3000 })
-          : window.setTimeout(mount, 1200)
-    }
-    WAKE_EVENTS.forEach((type) => window.addEventListener(type, wake, { passive: true, once: true }))
-    return () => {
-      WAKE_EVENTS.forEach((type) => window.removeEventListener(type, wake))
-      if ('cancelIdleCallback' in window) window.cancelIdleCallback(idleId)
-      else window.clearTimeout(idleId)
-    }
-  }, [])
-
   // Keep the wrapper's position inside the viewport, using its live measured
   // size. Declared before its first use in toggle() so the React Compiler can
   // still see the memoization it depends on.
@@ -102,6 +84,8 @@ export default function ChatBot() {
   }
 
   const toggle = () => {
+    // Opening the chat is what loads the avatar (see TravellerBot above).
+    if (!open) setAvatarReady(true)
     setOpen((prev) => {
       const next = !prev
       if (next) {
@@ -416,7 +400,8 @@ export default function ChatBot() {
         {avatarReady ? (
           <AvatarBoundary>
             <Suspense fallback={<AvatarPlaceholder />}>
-              <TravellerBot gestureRef={gestureRef} />
+              {/* Animates only while the chat is open; closed, it holds still. */}
+              <TravellerBot gestureRef={gestureRef} active={open} />
             </Suspense>
           </AvatarBoundary>
         ) : (

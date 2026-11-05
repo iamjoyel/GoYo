@@ -473,12 +473,18 @@ function BotModel({ gestureRef, reduced }) {
   )
 }
 
-export default function TravellerBot({ gestureRef }) {
+/**
+ * The avatar draws frames only while `active` (the chat is open). Closed, the
+ * canvas keeps its last frame and costs nothing: a render loop running under
+ * a page that is being scrolled starves every scroll-linked animation.
+ */
+export default function TravellerBot({ gestureRef, active = true }) {
   const reduced = usePrefersReducedMotion()
 
   return (
     <Canvas
       className="cbot-canvas"
+      frameloop={active ? 'always' : 'never'}
       dpr={[1, 2]}
       camera={{ position: [0, 0.32, 6.2], fov: 30 }}
       gl={{ antialias: true, alpha: true }}
