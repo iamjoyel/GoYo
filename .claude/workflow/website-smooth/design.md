@@ -58,7 +58,7 @@ Measured with real wheel and touch input in Chrome, frame by frame. Pages audite
      lift and device lift, the boarding pass's arrival, and the Features rail card scale.
    - **Dropped:** the in-glass screen pan, as the most shimmer-prone and least visible effect.
    - **Calmer travel:** distances shrink so nothing outruns the page. LivePhone tilt 18°→10°,
-     lift 60→24px; hero copy lift 120→48px; device 140→60px.
+     lift 60→24px; hero copy lift 120→48px; device 140→60px; boarding pass 90px/28°→48px/16°.
    - **Fallback:** browsers without scroll timelines (Firefox; Safari before 26) show the same
      elements still, through `@supports`.
    - **Stays JS:** the nav's scrolled state (no target), the active-chapter swap (IntersectionObserver),

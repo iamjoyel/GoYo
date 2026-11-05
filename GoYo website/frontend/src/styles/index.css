@@ -319,8 +319,6 @@ dd {
 
 /* ─── Nav ─── */
 
-/* The full-width fixed layer carries no filter, so the backdrop inside it
-   can still cover the viewport; the glass lives on the capsule alone. */
 /* The nav firms up once this strip, the top 24px of the page, has scrolled
    out of view (an IntersectionObserver in Nav.jsx). */
 .nav-sentinel {
@@ -333,6 +331,8 @@ dd {
   pointer-events: none;
 }
 
+/* The full-width fixed layer carries no filter, so the backdrop inside it
+   can still cover the viewport; the glass lives on the capsule alone. */
 .nav {
   position: fixed;
   top: calc(var(--nav-top) + env(safe-area-inset-top));
@@ -679,7 +679,7 @@ dd {
        viewport, to its bottom doing the same): the landscape drifts slower
        than the page, the copy lifts away and dims, the phone rises faster.
        `translate` composes with Motion's entrance `transform` on the photo
-       and the phone rather than replacing it. */
+       rather than replacing it (the phone's entrance is on a child). */
     .hero {
       --hero-drift: 15%;
       --hero-copy-lift: -24px;
@@ -1458,10 +1458,8 @@ dd {
   margin-bottom: 32px;
 }
 
-/* A native scroll-snap rail: the next card peeks, and a swipe is the whole UI.
-   Positioned, so its cards can measure their scroll through it. */
+/* A native scroll-snap rail: the next card peeks, and a swipe is the whole UI. */
 .details-grid {
-  position: relative;
   display: grid;
   grid-auto-flow: column;
   grid-auto-columns: 84%;
@@ -1503,6 +1501,10 @@ dd {
   position: relative;
   flex-shrink: 0;
   height: 232px;
+  /* A clipped box, unlike a hidden one, keeps its content's minimum width
+     as a flex item: without this the marquee's max-content track stretched
+     the visual and pushed the submit card's text out of the card. */
+  min-width: 0;
   overflow: hidden;
   overflow: clip;
   background: var(--accent-soft);
