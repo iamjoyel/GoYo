@@ -321,6 +321,18 @@ dd {
 
 /* The full-width fixed layer carries no filter, so the backdrop inside it
    can still cover the viewport; the glass lives on the capsule alone. */
+/* The nav firms up once this strip, the top 24px of the page, has scrolled
+   out of view (an IntersectionObserver in Nav.jsx). */
+.nav-sentinel {
+  position: absolute;
+  top: 0;
+  left: 0;
+  width: 1px;
+  height: 24px;
+  visibility: hidden;
+  pointer-events: none;
+}
+
 .nav {
   position: fixed;
   top: calc(var(--nav-top) + env(safe-area-inset-top));
@@ -530,24 +542,13 @@ dd {
 
 /* ─── Motion primitives ─── */
 
-/* LivePhone: the body tilts in 3D inside this perspective; the screenshot
-   sits a little oversized in the glass so it can pan without an edge
-   showing (the pan never exceeds the overhang). */
+/* LivePhone: the body tilts in 3D inside this perspective. */
 .live-phone {
   perspective: 1100px;
 }
 
 .live-phone-body {
   transform-origin: 50% 60%;
-}
-
-.device-screen > .screen-pan {
-  position: absolute;
-  inset: 0;
-}
-
-.screen-pan--moving {
-  scale: 1.08;
 }
 
 /* WordReveal: each word rises out of its own mask. */
@@ -581,6 +582,228 @@ dd {
 
 .parallax img {
   object-fit: cover;
+}
+
+/* ─── Scroll-linked motion ───
+   Scroll-driven animations: each one's progress is a position in the scroll,
+   so the compositor moves it in step with the page, with no JavaScript per
+   frame and no layout read mid-frame. The keyframes are known up front, so
+   a scaled screenshot is rasterised once instead of on every change of
+   scale. Without scroll timelines everything here simply holds still.
+   Each `animation-timeline` comes after the `animation` shorthand, which
+   would otherwise reset it. View timelines would otherwise take their
+   viewport inset from scroll-padding (the room kept clear of the nav), so
+   each one sets its inset to 0 and measures the whole viewport. */
+@supports (animation-timeline: view()) {
+  /* The route draws itself as a line 60% down the viewport travels it: the
+     track's view timeline, with the viewport inset to that one line. It is a
+     reading of where you are, not decoration, so reduced motion keeps it.
+     Clipped rather than scaled, so the dashes keep their length. */
+  .story-track {
+    view-timeline: --route block;
+    view-timeline-inset: 60% 40%;
+  }
+
+  .story-route-fill {
+    animation: route-fill linear both;
+    animation-timeline: --route;
+    animation-range: cover;
+  }
+
+  @keyframes route-fill {
+    from {
+      clip-path: inset(0 0 100% 0);
+    }
+
+    to {
+      clip-path: inset(0 0 0 0);
+    }
+  }
+}
+
+@media (prefers-reduced-motion: no-preference) {
+  @supports (animation-timeline: view()) {
+    /* LivePhone: tilts up out of the page and grows to full size as it
+       arrives, stands upright through the middle of its pass, and tips back
+       and drifts ahead of the scroll as it leaves. */
+    .live-phone {
+      view-timeline: --phone block;
+      view-timeline-inset: 0;
+    }
+
+    .live-phone-body {
+      animation: live-phone linear both;
+      animation-timeline: --phone;
+      animation-range: cover;
+    }
+
+    @keyframes live-phone {
+      0% {
+        transform: translateY(var(--lift)) rotateX(var(--tilt)) scale(0.94);
+      }
+
+      40%,
+      60% {
+        transform: translateY(0) rotateX(0deg) scale(1);
+      }
+
+      100% {
+        transform: translateY(calc(var(--lift) * -0.5)) rotateX(-4deg) scale(0.97);
+      }
+    }
+
+    /* ParallaxMedia: oversized by at least its travel, the photo slides
+       against the scroll and eases back toward full frame. */
+    .parallax {
+      view-timeline: --parallax block;
+      view-timeline-inset: 0;
+    }
+
+    .parallax-inner {
+      animation: parallax linear both;
+      animation-timeline: --parallax;
+      animation-range: cover;
+    }
+
+    @keyframes parallax {
+      from {
+        transform: translateY(calc(var(--travel) * -1)) scale(var(--zoom));
+      }
+
+      to {
+        transform: translateY(var(--travel)) scale(var(--cover));
+      }
+    }
+
+    /* Hero depth, over the hero's own exit (its top reaching the top of the
+       viewport, to its bottom doing the same): the landscape drifts slower
+       than the page, the copy lifts away and dims, the phone rises faster.
+       `translate` composes with Motion's entrance `transform` on the photo
+       and the phone rather than replacing it. */
+    .hero {
+      --hero-drift: 15%;
+      --hero-copy-lift: -24px;
+      view-timeline: --hero block;
+      view-timeline-inset: 0;
+    }
+
+    .hero-photo,
+    .hero-inner,
+    .hero-device {
+      animation-timing-function: linear;
+      animation-fill-mode: both;
+      animation-timeline: --hero;
+      animation-range: exit-crossing;
+    }
+
+    .hero-photo {
+      animation-name: hero-photo;
+    }
+
+    .hero-inner {
+      animation-name: hero-copy;
+    }
+
+    .hero-device {
+      animation-name: hero-device;
+    }
+
+    @keyframes hero-photo {
+      to {
+        translate: 0 var(--hero-drift);
+      }
+    }
+
+    @keyframes hero-copy {
+      from {
+        translate: 0 0;
+        opacity: 1;
+      }
+
+      75% {
+        opacity: 0.2;
+      }
+
+      to {
+        translate: 0 var(--hero-copy-lift);
+        opacity: 0.2;
+      }
+    }
+
+    @keyframes hero-device {
+      to {
+        translate: 0 -60px;
+      }
+    }
+
+    /* The boarding pass tips up off the table and rises into place over the
+       first half of its pass through the viewport. */
+    .pass-wrap {
+      animation: pass-arrive linear both;
+      animation-timeline: view(block 0);
+      animation-range: cover 0% cover 50%;
+    }
+
+    @keyframes pass-arrive {
+      from {
+        transform: perspective(1000px) translateY(48px) rotateX(16deg);
+      }
+
+      to {
+        transform: perspective(1000px) translateY(0) rotateX(0deg);
+      }
+    }
+
+    @media (max-width: 767px) {
+      /* On the phone rail a card sits in a sideways scroller, which a view
+         timeline would measure instead of the page, so the card's own scale
+         is the motion there and what it holds stands still. */
+      .detail .live-phone-body,
+      .detail .parallax-inner {
+        animation: none;
+      }
+
+      /* The phone rail: a card grows to full size as it swipes into place
+         and eases back as it leaves, along the rail's own scroll. */
+      .detail {
+        animation: rail-card linear both;
+        animation-timeline: view(inline 0);
+        animation-range: cover;
+      }
+
+      @keyframes rail-card {
+        0%,
+        100% {
+          scale: 0.9;
+        }
+
+        40%,
+        60% {
+          scale: 1;
+        }
+      }
+    }
+
+    @media (min-width: 1024px) {
+      .hero {
+        --hero-drift: 30%;
+        --hero-copy-lift: -48px;
+      }
+    }
+  }
+
+  /* The pinned phone breathes: a slow, small drift on a timer. */
+  @media (min-width: 1024px) {
+    .story-stage-drift {
+      animation: stage-drift 9s ease-in-out infinite;
+    }
+
+    @keyframes stage-drift {
+      50% {
+        translate: 0 -8px;
+      }
+    }
+  }
 }
 
 /* ─── In-phone demos ───
@@ -1096,6 +1319,14 @@ dd {
   background: repeating-linear-gradient(to bottom, var(--accent) 0 10px, transparent 10px 18px);
 }
 
+/* The fill draws with the scroll (Scroll-linked motion). Where the browser
+   cannot tie it to the scroll, the plain track and the lit stops say enough. */
+@supports not (animation-timeline: view()) {
+  .story-route-fill {
+    display: none;
+  }
+}
+
 .story-list {
   display: grid;
   gap: 88px;
@@ -1253,7 +1484,11 @@ dd {
   flex-direction: column;
   justify-content: space-between;
   min-width: 0;
+  /* Clip, not just hide: a hidden box is a scroll container, and the
+     scroll-linked motion inside would measure it (it never scrolls) instead
+     of the page. Browsers without `clip` keep `hidden`. */
   overflow: hidden;
+  overflow: clip;
   border: 1px solid var(--line);
   border-radius: var(--r-card);
   background: var(--surface);
@@ -1269,6 +1504,7 @@ dd {
   flex-shrink: 0;
   height: 232px;
   overflow: hidden;
+  overflow: clip;
   background: var(--accent-soft);
 }
 
@@ -1861,7 +2097,11 @@ dd {
 .page-photo {
   aspect-ratio: 4 / 5;
   margin-top: 32px;
+  /* Clip, not just hide: a hidden box is a scroll container, and the
+     scroll-linked motion inside would measure it (it never scrolls) instead
+     of the page. Browsers without `clip` keep `hidden`. */
   overflow: hidden;
+  overflow: clip;
   border-radius: var(--r-card);
   background: var(--line);
 }
@@ -2226,12 +2466,12 @@ dd {
    `initial`), so hydration picks the animation up from what is already on
    screen. Without JavaScript nothing ever runs those entrances, so the ones
    that start hidden are put in place instead. Only entrances: the closed
-   phone menu and the story screens that aren't current are meant to be hidden. */
+   phone menu and the story screens that aren't current are meant to be hidden.
+   Scroll-linked motion is CSS, so it runs without JavaScript too. */
 @media (scripting: none) {
   [data-reveal],
   .hero-line > span,
-  .words .word > span,
-  .pass-wrap {
+  .words .word > span {
     opacity: 1 !important;
     transform: none !important;
   }

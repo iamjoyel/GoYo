@@ -1,7 +1,4 @@
-import { useRef } from 'react'
 import cx from 'classnames'
-import { m, useTransform } from 'motion/react'
-import usePrefersReducedMotion from '../hooks/usePrefersReducedMotion.js'
 import { BellRing, MapPinPlus, BookmarkCheck, MoonStar } from 'lucide-react'
 import LivePhone from './LivePhone.jsx'
 import ParallaxMedia from './ParallaxMedia.jsx'
@@ -9,7 +6,6 @@ import Photo from './Photo.jsx'
 import Reveal from './Reveal.jsx'
 import WordReveal from './WordReveal.jsx'
 import useMediaQuery from '../hooks/useMediaQuery.js'
-import useScrollProgress from '../hooks/useScrollProgress.js'
 
 // The app's own category chips (labels and artwork from flutter_app). The
 // widths come from the artwork's aspect ratios, as category_illustration.dart
@@ -96,8 +92,8 @@ const DETAILS = [
         screen="explore-dark"
         alt="The GoYo Explore map of Edinburgh in dark mode"
         sizes="(min-width: 1024px) 220px, 60vw"
-        tilt={10}
-        lift={30}
+        tilt={8}
+        lift={16}
       />
     ),
   },
@@ -111,29 +107,22 @@ const DETAILS = [
 
 // On the phone rail a card grows to full size as it swipes into place and
 // eases back as it leaves, so the swipe itself has weight.
-function RailCard({ rail, className, children }) {
-  const ref = useRef(null)
-  const still = usePrefersReducedMotion()
-  const progress = useScrollProgress(ref, { container: rail, axis: 'x' })
-  const scale = useTransform(progress, [0, 0.4, 0.6, 1], [0.9, 1, 1, 0.9])
-  return (
-    <m.article ref={ref} className={className} style={still ? undefined : { scale }}>
-      {children}
-    </m.article>
-  )
+// A CSS scroll-driven animation on the rail's own scroll (index.css), not a
+// JavaScript spring per card.
+function RailCard({ className, children }) {
+  return <article className={className}>{children}</article>
 }
 
 export default function Features() {
   // Phones swipe a rail, so the rail reveals as one; wider grids stagger by card.
   const grid = useMediaQuery('(min-width: 768px)')
-  const railRef = useRef(null)
   const Rail = grid ? 'div' : Reveal
 
   return (
     <section className="details" id="features">
       <div className="wrap">
         <WordReveal text="And the details that make it stick." className="section-heading" />
-        <Rail className="details-grid" ref={railRef}>
+        <Rail className="details-grid">
           {DETAILS.map(({ id, Icon, title, body, visual }, i) => {
             const className = cx('detail', `detail--${id}`, { 'detail--visual': visual })
             const content = (
@@ -153,7 +142,7 @@ export default function Features() {
                 {content}
               </Reveal>
             ) : (
-              <RailCard key={id} rail={railRef} className={className}>
+              <RailCard key={id} className={className}>
                 {content}
               </RailCard>
             )

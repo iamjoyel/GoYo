@@ -1,6 +1,6 @@
 import { useEffect, useRef, useState } from 'react'
 import cx from 'classnames'
-import { m, useMotionValueEvent, useScroll } from 'motion/react'
+import { m } from 'motion/react'
 import { Menu, X } from 'lucide-react'
 import Logo from './Logo.jsx'
 import { PlayLink } from './StoreBadges.jsx'
@@ -39,8 +39,7 @@ const MENU_VARIANTS = {
 export default function Nav({ variant = 'home' }) {
   const home = variant === 'home'
   // Unscrolled on the server, and so for the hydrating render that has to
-  // match it. useScroll measures the page as it mounts, so a page restored
-  // mid-scroll, or opened at a #section, still firms up on its first frame.
+  // match it.
   const [scrolled, setScrolled] = useState(false)
   const [menuOpen, setMenuOpen] = useState(false)
   const headerRef = useRef(null)
@@ -49,14 +48,26 @@ export default function Nav({ variant = 'home' }) {
   // False when the menu closed because focus already moved elsewhere: then
   // pulling it back to the button would undo the visitor's own Tab.
   const restoreFocusRef = useRef(true)
-  const { scrollY } = useScroll()
 
-  // The capsule firms up once content passes beneath it. Only crossing the
-  // threshold re-renders; scrolling within either side of it does not.
-  useMotionValueEvent(scrollY, 'change', (y) => {
-    const next = y > 24
-    setScrolled((prev) => (prev === next ? prev : next))
-  })
+  // The capsule firms up once content passes beneath it: once a 24px strip
+  // at the very top of the page has scrolled out of view. An observer reports
+  // only that crossing, so scrolling itself costs nothing; Motion's useScroll
+  // re-measured the whole page on every frame (2026-11-05). The first report
+  // comes as observing starts, so a page restored mid-scroll, or opened at a
+  // #section, still firms up on its first frame.
+  useEffect(() => {
+    const strip = document.createElement('div')
+    strip.className = 'nav-sentinel'
+    strip.setAttribute('aria-hidden', 'true')
+    document.body.prepend(strip)
+    // Entries come oldest first; the last is where the page is now.
+    const io = new IntersectionObserver((entries) => setScrolled(!entries.at(-1).isIntersecting))
+    io.observe(strip)
+    return () => {
+      io.disconnect()
+      strip.remove()
+    }
+  }, [])
 
   // Above the breakpoint the inline links reappear — the menu has nothing left to do
   useEffect(() => {
