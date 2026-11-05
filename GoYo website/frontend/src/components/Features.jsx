@@ -105,14 +105,6 @@ const DETAILS = [
   },
 ]
 
-// On the phone rail a card grows to full size as it swipes into place and
-// eases back as it leaves, so the swipe itself has weight.
-// A CSS scroll-driven animation on the rail's own scroll (index.css), not a
-// JavaScript spring per card.
-function RailCard({ className, children }) {
-  return <article className={className}>{children}</article>
-}
-
 export default function Features() {
   // Phones swipe a rail, so the rail reveals as one; wider grids stagger by card.
   const grid = useMediaQuery('(min-width: 768px)')
@@ -142,9 +134,11 @@ export default function Features() {
                 {content}
               </Reveal>
             ) : (
-              <RailCard key={id} className={className}>
+              // On the rail a card grows to full size as it swipes into place
+              // and eases back as it leaves: `rail-card` in index.css.
+              <article key={id} className={className}>
                 {content}
-              </RailCard>
+              </article>
             )
           })}
         </Rail>

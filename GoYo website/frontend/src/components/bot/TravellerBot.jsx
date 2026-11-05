@@ -1,4 +1,4 @@
-import { useEffect, useRef } from 'react'
+import { useEffect, useRef, useState } from 'react'
 import { Canvas, useFrame } from '@react-three/fiber'
 import { RoundedBox } from '@react-three/drei'
 import * as THREE from 'three'
@@ -248,7 +248,7 @@ function Head({ headRef, eyeL, eyeR }) {
   )
 }
 
-function BotModel({ gestureRef, reduced }) {
+function BotModel({ gestureRef, reduced, active = true, onRest }) {
   const bob = useRef()
   const torso = useRef()
   const head = useRef()
@@ -265,6 +265,9 @@ function BotModel({ gestureRef, reduced }) {
     nextBlink: 2.5,
     blinkUntil: 0,
     nextAmbient: 5,
+    lastT: 0,
+    restSince: 0,
+    resting: false,
   })
 
   useEffect(() => {
@@ -281,6 +284,19 @@ function BotModel({ gestureRef, reduced }) {
     const s = anim.current
     if (!bob.current) return
 
+    // r3f restarts its clock at 0 whenever the frame loop changes mode (the
+    // chat opening or closing). Shift the stored timers with it, so blinks and
+    // gestures carry on where they left off instead of waiting out the old time.
+    if (t < s.lastT) {
+      const shift = s.lastT - t
+      s.start -= shift
+      s.nextBlink -= shift
+      s.blinkUntil -= shift
+      s.nextAmbient -= shift
+      if (s.restSince) s.restSince -= shift
+    }
+    s.lastT = t
+
     const req = gestureRef.current
     if (req && req.id !== s.lastId) {
       s.lastId = req.id
@@ -288,7 +304,7 @@ function BotModel({ gestureRef, reduced }) {
       s.start = t
     }
 
-    if (!reduced && !s.action && t > s.nextAmbient) {
+    if (active && !reduced && !s.action && t > s.nextAmbient) {
       s.action = AMBIENT[Math.floor(Math.random() * AMBIENT.length)]
       s.start = t
     }
@@ -352,8 +368,8 @@ function BotModel({ gestureRef, reduced }) {
     if (armL.current) armL.current.rotation.z = damp(armL.current.rotation.z, lTarget, 10, dt)
     if (armR.current) armR.current.rotation.z = damp(armR.current.rotation.z, rTarget, 10, dt)
 
-    // Blink
-    if (t > s.nextBlink) {
+    // Blink (none start once the chat has closed, so it settles eyes open)
+    if (active && t > s.nextBlink) {
       s.blinkUntil = t + 0.14
       s.nextBlink = t + 2.4 + Math.random() * 2.8
     }
@@ -366,6 +382,23 @@ function BotModel({ gestureRef, reduced }) {
       const k = 1 - hopY * 0.45
       shadow.current.scale.set(k, k, 1)
       shadow.current.material.opacity = 0.22 - hopY * 0.25
+    }
+
+    // Closed, the bot finishes its gesture and blink and eases back to rest;
+    // a moment after that it reports in, and the frame loop can stop on a
+    // resting pose rather than freezing mid-wave.
+    if (active) {
+      s.restSince = 0
+      if (s.resting) {
+        s.resting = false
+        onRest?.(false)
+      }
+    } else if (!s.action && t >= s.blinkUntil && !s.resting) {
+      if (!s.restSince) s.restSince = t
+      else if (t - s.restSince > 0.6) {
+        s.resting = true
+        onRest?.(true)
+      }
     }
   })
 
@@ -474,17 +507,20 @@ function BotModel({ gestureRef, reduced }) {
 }
 
 /**
- * The avatar draws frames only while `active` (the chat is open). Closed, the
- * canvas keeps its last frame and costs nothing: a render loop running under
- * a page that is being scrolled starves every scroll-linked animation.
+ * The avatar animates only while `active` (the chat is open): a render loop
+ * running under a page that is being scrolled starves every scroll-linked
+ * animation. Closed, it settles to rest and then draws only on demand, which
+ * r3f asks for whenever the canvas is resized. A resize clears a WebGL
+ * canvas, so with the loop fully stopped the launcher would go blank.
  */
 export default function TravellerBot({ gestureRef, active = true }) {
   const reduced = usePrefersReducedMotion()
+  const [resting, setResting] = useState(false)
 
   return (
     <Canvas
       className="cbot-canvas"
-      frameloop={active ? 'always' : 'never'}
+      frameloop={active || !resting ? 'always' : 'demand'}
       dpr={[1, 2]}
       camera={{ position: [0, 0.32, 6.2], fov: 30 }}
       gl={{ antialias: true, alpha: true }}
@@ -494,7 +530,7 @@ export default function TravellerBot({ gestureRef, active = true }) {
       <directionalLight position={[2.5, 4, 3]} intensity={1.6} />
       <directionalLight position={[-3, 2, -2]} intensity={0.5} color="#bcd4ff" />
       <pointLight position={[0, 1, 3]} intensity={0.4} color="#ffe2b0" />
-      <BotModel gestureRef={gestureRef} reduced={reduced} />
+      <BotModel gestureRef={gestureRef} reduced={reduced} active={active} onRest={setResting} />
     </Canvas>
   )
 }

@@ -13,6 +13,10 @@ import DeviceFrame, { Screen } from './DeviceFrame.jsx'
  * changed, the stutter and shimmer measured on 2026-11-05. Browsers without
  * scroll timelines, and reduced motion, show the phone still.
  *
+ * Keep it out of `overflow: hidden` or `auto` wrappers (use `overflow: clip`):
+ * those are scroll containers, and its timeline would measure the wrapper,
+ * which never scrolls, so the phone would freeze at one tilt.
+ *
  * `tilt` is the entry angle in degrees; `lift` the parallax travel in px.
  * Pass `children` (an in-phone demo) to play a flow instead of a still.
  */

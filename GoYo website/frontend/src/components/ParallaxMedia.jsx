@@ -8,6 +8,10 @@ import cx from 'classnames'
  * A CSS scroll-driven animation (`parallax` in index.css) does the moving, on
  * the compositor, rather than a JavaScript spring per photo. Without scroll
  * timelines, or with reduced motion, the photo simply fills its frame.
+ *
+ * A wrapper around it that clips must use `overflow: clip`, not `hidden`: a
+ * hidden box is a scroll container, and the timeline would measure that box
+ * instead of the page, and freeze.
  */
 export default function ParallaxMedia({ children, className, travel = 4, zoom = 1.14 }) {
   // The photo must always overhang the frame by at least its travel, or an
