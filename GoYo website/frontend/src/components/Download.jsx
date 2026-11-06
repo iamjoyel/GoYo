@@ -2,6 +2,7 @@ import { m, useMotionValue, useSpring } from 'motion/react'
 import usePrefersReducedMotion from '../hooks/usePrefersReducedMotion.js'
 import { Plane } from 'lucide-react'
 import StoreBadges, { STORES } from './StoreBadges.jsx'
+import { QrPair } from './InstallQr.jsx'
 import Reveal from './Reveal.jsx'
 import WordReveal from './WordReveal.jsx'
 import { LogoMark } from './Logo.jsx'
@@ -95,14 +96,7 @@ export default function Download() {
               listing on the phone in hand. Below 1024px, or on touch, the
               badges are the way. */}
           <div className="download-qr">
-            <div className="qr-pair">
-              {STORES.map((s) => (
-                <figure key={s.id}>
-                  <img src={s.qr} alt={`QR code for GoYo on ${s.name}`} width={144} height={144} />
-                  <figcaption>{s.devices}</figcaption>
-                </figure>
-              ))}
-            </div>
+            <QrPair stores={STORES} />
             <p>Scan the matching code with your phone’s camera.</p>
           </div>
         </div>

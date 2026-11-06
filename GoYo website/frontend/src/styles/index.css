@@ -1859,7 +1859,7 @@ dd {
     flex-direction: row;
     flex-wrap: wrap;
     justify-content: center;
-    gap: 32px;
+    gap: 0 32px; /* a wrapped card's own 44px top margin is the space above it */
   }
 
   .download-ticket {

@@ -59,6 +59,21 @@ function place(card, anchor) {
 
 const noSubscribe = () => () => {}
 
+/** Both stores' codes side by side, each named by the phones it is for. The
+ *  card here and the download section's static card both draw this. */
+export function QrPair({ stores }) {
+  return (
+    <div className="qr-pair">
+      {stores.map((s) => (
+        <figure key={s.id}>
+          <img src={s.qr} alt={`QR code for GoYo on ${s.name}`} width={144} height={144} />
+          <figcaption>{s.devices}</figcaption>
+        </figure>
+      ))}
+    </div>
+  )
+}
+
 /**
  * Neither app is made for a computer, so on one any store button raises this
  * instead of leaving the page: both QR codes, App Store first, to scan with
@@ -142,14 +157,7 @@ export default function InstallQr({ anchor, stores, onClose }) {
           <button type="button" className="install-qr-close" aria-label="Close" onClick={() => onClose(true)}>
             <X aria-hidden="true" />
           </button>
-          <div className="qr-pair">
-            {stores.map((s) => (
-              <figure key={s.id}>
-                <img src={s.qr} alt={`QR code for GoYo on ${s.name}`} width={144} height={144} />
-                <figcaption>{s.devices}</figcaption>
-              </figure>
-            ))}
-          </div>
+          <QrPair stores={stores} />
           <p className="install-qr-title">Scan to get GoYo</p>
           <p className="install-qr-body">Point your phone’s camera at the matching code.</p>
           <div className="install-qr-links">

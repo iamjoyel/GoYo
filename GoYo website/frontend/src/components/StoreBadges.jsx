@@ -4,11 +4,11 @@ import InstallQr from './InstallQr.jsx'
 import useMediaQuery from '../hooks/useMediaQuery.js'
 import { devicePlatform } from '../lib/platform.js'
 
-// GoYo is live on the App Store and on Google Play. Each URL below is the
-// site's only copy of it. The badges, the nav and footer "Get the app", the
-// QR card (through STORES) and the JSON-LD (seo.test.js) all read it from
-// here. Each QR code in public/badges encodes its store's URL, so regenerate
-// that SVG if the URL changes.
+// GoYo is live on the App Store and on Google Play. The badges, the nav and
+// footer "Get the app" and the QR cards (through STORES) all read the URLs
+// below. The one other copy is the JSON-LD in index.html, which seo.test.js
+// holds to these. Each QR code in public/badges encodes its store's URL, so
+// regenerate that SVG if the URL changes.
 
 // The owner's own share link for the listing.
 export const PLAY_STORE_URL = 'https://play.google.com/store/apps/details?id=com.goyonders.goyo&pcampaignid=web_share'
@@ -61,7 +61,9 @@ export function StoreLink({ store, className, children }) {
     [anchor],
   )
   const onClick = (e) => {
-    // Read at the moment of the click, not from the last render.
+    // Read at the moment of the click, not from the last render. A Ctrl, Cmd,
+    // Shift or middle click still opens the link as asked.
+    if (e.button !== 0 || e.ctrlKey || e.metaKey || e.shiftKey) return
     if (devicePlatform(navigator) !== 'other' || !window.matchMedia(COMPUTER).matches) return
     e.preventDefault()
     // Lenis glides to a same-page anchor on any click that reaches window,
