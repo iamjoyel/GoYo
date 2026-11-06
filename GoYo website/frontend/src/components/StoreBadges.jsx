@@ -115,11 +115,6 @@ export function PlayBadge({ className }) {
   )
 }
 
-/** Where an iPhone visitor stands, said where they would look for a badge. */
-export function IosNote({ className }) {
-  return <p className={cx('ios-note', className)}>On iPhone? The iOS version is on its way.</p>
-}
-
 export default function StoreBadges({ variant = 'plain' }) {
   return (
     <div className={`store-badges store-badges--${variant}`}>

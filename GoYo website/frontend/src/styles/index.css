@@ -261,11 +261,6 @@ dd {
   transform: scale(0.97);
 }
 
-.ios-note {
-  font-size: var(--fs-small);
-  color: var(--muted);
-}
-
 /* The install card a store button raises on a computer. It unfolds from
    the button (transform-origin is set from the button as it is placed) and
    folds back into it, like the phone menu. */
@@ -1242,12 +1237,6 @@ dd {
     align-items: center;
     margin-top: 14px;
   }
-}
-
-/* Over the scrim the muted grey would vanish; the photo's own white, quieter. */
-.hero .ios-note {
-  margin-top: 14px;
-  color: rgb(252 253 254 / 0.8);
 }
 
 /* ─── Why GoYo: four facts right under the hero ───

@@ -3,7 +3,7 @@ import { ArrowRight } from 'lucide-react'
 import Photo from './Photo.jsx'
 import LivePhone from './LivePhone.jsx'
 import CheckinDemo from './demos/CheckinDemo.jsx'
-import StoreBadges, { IosNote } from './StoreBadges.jsx'
+import StoreBadges from './StoreBadges.jsx'
 import useMediaQuery from '../hooks/useMediaQuery.js'
 import { EASE_OUT, SPRING_SLOW } from '../lib/motion.js'
 
@@ -69,9 +69,6 @@ export default function Hero() {
             See how it works
             <ArrowRight aria-hidden="true" />
           </a>
-        </m.div>
-        <m.div {...rise(0.55)}>
-          <IosNote className="hero-ios" />
         </m.div>
       </div>
 

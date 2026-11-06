@@ -1,7 +1,7 @@
 import PageLayout from './PageLayout.jsx'
 import PageHeader from '../components/PageHeader.jsx'
 import Reveal from '../components/Reveal.jsx'
-import { IosNote, PlayBadge } from '../components/StoreBadges.jsx'
+import StoreBadges from '../components/StoreBadges.jsx'
 
 const SECTIONS = [
   {
@@ -39,15 +39,14 @@ export default function AboutPage() {
 
       <div className="wrap">
         <Reveal className="cta-row">
-          <p>Free on Android.</p>
-          <PlayBadge />
+          <p>Free on iPhone and Android.</p>
+          <StoreBadges />
           <a className="btn btn--ghost" href="/how-it-works">
             See how it works
           </a>
           <a className="btn btn--ghost" href="/">
             Back to home
           </a>
-          <IosNote />
         </Reveal>
       </div>
     </PageLayout>
