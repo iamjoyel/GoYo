@@ -1853,8 +1853,11 @@ dd {
 }
 
 @media (min-width: 1024px) and (hover: hover) and (pointer: fine) {
+  /* Until the row has room for both, the QR card wraps under the badges,
+     centred, rather than squeezing the pass or the codes. */
   .download-actions {
     flex-direction: row;
+    flex-wrap: wrap;
     justify-content: center;
     gap: 32px;
   }
