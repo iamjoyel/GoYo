@@ -59,14 +59,29 @@ function place(card, anchor) {
 
 const noSubscribe = () => () => {}
 
+/** Both stores' codes side by side, each named by the phones it is for. The
+ *  card here and the download section's static card both draw this. */
+export function QrPair({ stores }) {
+  return (
+    <div className="qr-pair">
+      {stores.map((s) => (
+        <figure key={s.id}>
+          <img src={s.qr} alt={`QR code for GoYo on ${s.name}`} width={144} height={144} />
+          <figcaption>{s.devices}</figcaption>
+        </figure>
+      ))}
+    </div>
+  )
+}
+
 /**
- * On a computer an Android app cannot be installed, so a Google Play button
- * raises this instead of leaving the page: a QR code to scan with the phone,
- * and the listing itself for anyone who would rather use Play's own "install
- * on a device". `anchor` is the button (null when closed); onClose(restore)
- * says whether focus should go back to it.
+ * Neither app is made for a computer, so on one any store button raises this
+ * instead of leaving the page: both QR codes, App Store first, to scan with
+ * the phone, and a link to each store's own web page for anyone who would
+ * rather start there. `stores` is STORES; `anchor` is the button (null when
+ * closed); onClose(restore) says whether focus should go back to it.
  */
-export default function InstallQr({ anchor, url, onClose, children }) {
+export default function InstallQr({ anchor, stores, onClose }) {
   const cardRef = useRef(null)
   // Nothing to portal into on the server, nor during the hydrating render.
   const client = useSyncExternalStore(noSubscribe, () => true, () => false)
@@ -142,14 +157,17 @@ export default function InstallQr({ anchor, url, onClose, children }) {
           <button type="button" className="install-qr-close" aria-label="Close" onClick={() => onClose(true)}>
             <X aria-hidden="true" />
           </button>
-          <img src="/badges/google-play-qr.svg" alt="QR code for GoYo on Google Play" width={168} height={168} />
+          <QrPair stores={stores} />
           <p className="install-qr-title">Scan to get GoYo</p>
-          <p className="install-qr-body">Point your Android phone’s camera at the code to open GoYo on Google Play.</p>
-          <a className="link-arrow" href={url} target="_blank" rel="noopener">
-            Open Google Play here
-            <ArrowRight aria-hidden="true" />
-          </a>
-          {children}
+          <p className="install-qr-body">Point your phone’s camera at the matching code.</p>
+          <div className="install-qr-links">
+            {stores.map((s) => (
+              <a key={s.id} className="link-arrow" href={s.url} target="_blank" rel="noopener">
+                Open {s.name} here
+                <ArrowRight aria-hidden="true" />
+              </a>
+            ))}
+          </div>
         </m.div>
       )}
     </AnimatePresence>,

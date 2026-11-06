@@ -2,7 +2,7 @@ import PageLayout from './PageLayout.jsx'
 import PageHeader from '../components/PageHeader.jsx'
 import Reveal from '../components/Reveal.jsx'
 import StoryScroll from '../components/StoryScroll.jsx'
-import { IosNote, PlayBadge } from '../components/StoreBadges.jsx'
+import StoreBadges from '../components/StoreBadges.jsx'
 
 const STEPS = [
   {
@@ -61,12 +61,11 @@ export default function HowItWorksPage() {
 
       <div className="wrap">
         <Reveal className="cta-row">
-          <p>GoYo is free on Android.</p>
-          <PlayBadge />
+          <p>GoYo is free on iPhone and Android.</p>
+          <StoreBadges />
           <a className="btn btn--ghost" href="/faq">
             Read the FAQ
           </a>
-          <IosNote />
         </Reveal>
       </div>
     </PageLayout>

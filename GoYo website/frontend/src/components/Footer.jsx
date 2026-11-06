@@ -1,5 +1,5 @@
 import Logo from './Logo.jsx'
-import { PlayLink } from './StoreBadges.jsx'
+import { StoreLink } from './StoreBadges.jsx'
 
 export default function Footer() {
   return (
@@ -17,7 +17,7 @@ export default function Footer() {
           <a href="/about">About</a>
           <a href="/privacy">Privacy Policy</a>
           <a href="/terms">Terms of Service</a>
-          <PlayLink>Get the app</PlayLink>
+          <StoreLink>Get the app</StoreLink>
         </nav>
         <div className="footer-meta">
           <p className="footer-note">© 2026 GoYo · Made for the road.</p>
@@ -35,6 +35,7 @@ export default function Footer() {
             </a>{' '}
             contributors
           </p>
+          <p className="footer-trademark">Apple, the Apple logo, iPhone and iPad are trademarks of Apple Inc., registered in the U.S. and other countries. App Store is a service mark of Apple Inc., registered in the U.S. and other countries.</p>
           <p className="footer-trademark">Google Play and the Google Play logo are trademarks of Google LLC.</p>
         </div>
       </div>

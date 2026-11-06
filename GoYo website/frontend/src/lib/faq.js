@@ -1,6 +1,6 @@
 // FAQ content for /faq and the home page's short list (HomeFaq picks by id).
 // faq.test.js checks the FAQPage JSON-LD in faq.html against this list, so
-// edit both together. Every claim here is one the Play listing or the app's
+// edit both together. Every claim here is one the store listings or the app's
 // code makes: no features ahead of the app, and never "end-to-end" for chat
 // (Connect's keys are recoverable so reported messages can be moderated).
 
@@ -23,7 +23,7 @@ export const FAQS = [
     id: 'platforms',
     group: 'About GoYo',
     q: 'Is GoYo on iPhone?',
-    a: 'Not yet. GoYo is on Android now, free from Google Play. The iOS version for iPhone is on its way, but it isn’t on the App Store yet.',
+    a: 'Yes. GoYo is free on the App Store for iPhone and iPad, and on Google Play for Android. On iPhone and iPad you can sign in with Apple or Google; on Android, with Google.',
   },
   {
     id: 'where',

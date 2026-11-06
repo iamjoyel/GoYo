@@ -1,7 +1,8 @@
 import { m, useMotionValue, useSpring } from 'motion/react'
 import usePrefersReducedMotion from '../hooks/usePrefersReducedMotion.js'
 import { Plane } from 'lucide-react'
-import StoreBadges, { IosNote } from './StoreBadges.jsx'
+import StoreBadges, { STORES } from './StoreBadges.jsx'
+import { QrPair } from './InstallQr.jsx'
 import Reveal from './Reveal.jsx'
 import WordReveal from './WordReveal.jsx'
 import { LogoMark } from './Logo.jsx'
@@ -40,7 +41,9 @@ function BoardingPass() {
   return (
     // The pass tips up off the table and rises into place as it scrolls in,
     // and follows the scroll back down if you reverse: a CSS scroll-driven
-    // animation on .pass-wrap (index.css), so the compositor runs it.
+    // animation on .pass-wrap (index.css), so the compositor runs it. It
+    // carries no badge: Apple forbids tilting theirs, so the badges sit flat
+    // below it.
     <div className="pass-wrap">
       <m.div
         className="pass"
@@ -66,7 +69,6 @@ function BoardingPass() {
               </div>
             ))}
           </dl>
-          <StoreBadges variant="pass" />
         </div>
         <div className="pass-stub" aria-hidden="true">
           <LogoMark size={44} />
@@ -83,18 +85,21 @@ export default function Download() {
       <div className="wrap download-inner">
         <WordReveal text="Pack GoYo before you pack anything else." className="section-heading" />
         <Reveal as="p" index={1} className="download-sub">
-          Free on Android. Your first itinerary takes about a minute.
+          Free on iPhone and Android. Your first itinerary takes about a minute.
         </Reveal>
         <div className="download-actions">
-          <BoardingPass />
-          {/* At a desk the app is a phone away: the code opens the listing on
-              the phone in hand. Below 1024px the badge itself is the way. */}
+          <div className="download-ticket">
+            <BoardingPass />
+            <StoreBadges variant="download" />
+          </div>
+          {/* At a desk the app is a phone away: each code opens its store's
+              listing on the phone in hand. Below 1024px, or on touch, the
+              badges are the way. */}
           <div className="download-qr">
-            <img src="/badges/google-play-qr.svg" alt="QR code for GoYo on Google Play" width={168} height={168} />
-            <p>Scan with your Android phone to open GoYo on Google Play.</p>
+            <QrPair stores={STORES} />
+            <p>Scan the matching code with your phone’s camera.</p>
           </div>
         </div>
-        <IosNote className="download-ios" />
       </div>
     </section>
   )

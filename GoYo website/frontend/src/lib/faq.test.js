@@ -62,6 +62,25 @@ describe('what works without signal', () => {
   })
 })
 
+describe('iPhone', () => {
+  // GoYo has been on the App Store since 2026-11-06, so no answer may still
+  // say the iPhone version is coming.
+  const platforms = faqsById(['platforms'])[0].a
+
+  it('says yes', () => {
+    expect(platforms).toMatch(/^Yes\./)
+  })
+
+  it('names both stores and what each runs on', () => {
+    expect(platforms).toMatch(/App Store for iPhone and iPad/)
+    expect(platforms).toMatch(/Google Play for Android/)
+  })
+
+  it('never says the iPhone version is still to come', () => {
+    for (const { q, a } of FAQS) expect(a, q).not.toMatch(/on its way|not yet|isn['’]t on the App Store/i)
+  })
+})
+
 describe('faq.html structured data', () => {
   it('only claims questions the page shows, with the same answers', () => {
     const byQuestion = new Map(FAQS.map((f) => [plain(f.q), plain(f.a)]))
