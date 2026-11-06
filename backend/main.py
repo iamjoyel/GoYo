@@ -3453,15 +3453,15 @@ def auth_apple(req: AppleAuthRequest, db: Session = Depends(get_db)):
     return _oauth_result(db, "apple", claims.get("email"), name, None)
 
 # ── Sign-up: confirm the email, collect the basics, create the account ───────
-SIGNUP_MIN_AGE = 18          # matches the Privacy Policy's under-18 rule
+SIGNUP_MIN_AGE = 13          # the Terms' minimum; Connect is 18+ (CONNECT_MIN_AGE)
 SIGNUP_GENDERS = ("male", "female", "other")
 
 def _checked_adult_dob(raw: str) -> str:
     """A date of birth (YYYY-MM-DD) that is not in the future, makes the person at
     least SIGNUP_MIN_AGE and no more than 120; the 400 to send otherwise. One rule
     for sign-up and for a later change of the date: the gate used to be enforced
-    only at sign-up, so an account made at 18 could say it was born last year
-    (audit 2026-10-31, finding 28)."""
+    only at sign-up, so an account could be made and then say it was born last year
+    (audit 2026-10-31, finding 28). The minimum was 18 until 2026-11-06."""
     dob = validate_date_str(raw, "Date of birth")
     birth = datetime.strptime(dob, "%Y-%m-%d")
     today = datetime.now()
@@ -10399,6 +10399,8 @@ TRUST_REPORT_PENALTY = 15.0
 TRUST_DUPLICATE_IMAGE_PENALTY = 40.0
 TRUST_SHADOWBAN_THRESHOLD = 50.0
 CONNECT_GENDERS = {"male", "female", "other"}
+# Accounts start at 13 (SIGNUP_MIN_AGE); meeting and messaging strangers does not.
+CONNECT_MIN_AGE = 18
 
 def _now_str():
     return datetime.now().strftime("%Y-%m-%d %H:%M:%S")
@@ -10442,6 +10444,23 @@ def _calculate_age(dob_str: str) -> int:
         return today.year - dob.year - ((today.month, today.day) < (dob.month, dob.day))
     except Exception:
         return 0
+
+def _connect_age_refusal(db: Session, email: str) -> Optional[JSONResponse]:
+    """The 403 for an account too young for Connect, or None to carry on.
+
+    Reads the account's date of birth, the one sign-up checked, not the card's:
+    the card's is typed on the card, so a 15-year-old could make it say 1990. An
+    account with no usable date (made before sign-up asked for one) is left to
+    the card's own check, as it always was."""
+    user = db.query(User).filter(User.email == email).first()
+    try:
+        datetime.strptime((user.dob or "") if user else "", "%Y-%m-%d")
+    except ValueError:
+        return None
+    if _calculate_age(user.dob) >= CONNECT_MIN_AGE:
+        return None
+    return _refusal(403, f"Connect is for travellers {CONNECT_MIN_AGE} and over.",
+                    "adults_only")
 
 def _discovery_profile(db: Session, p: "ConnectProfile") -> dict:
     """A profile as handed to Discover, Nearby and search.
@@ -10675,6 +10694,9 @@ def get_connect_profile(email: str, request: Request,
     who knows an email address read all of that.
     """
     require_self(request, email)
+    too_young = _connect_age_refusal(db, email)
+    if too_young:
+        return too_young
     p = _get_profile_or_404(db, email)
     out = _public_profile(db, p, is_owner=True)
     # Self view: include the personal-information fields for the edit form.
@@ -10695,14 +10717,17 @@ def upsert_connect_profile(email: str, data: ConnectProfileSchema,
     this anyone could rewrite another traveller's bio, photos, visibility
     flags and home location, or create a profile in their name."""
     require_self(request, email)
+    too_young = _connect_age_refusal(db, email)
+    if too_young:
+        return too_young
     calculated_age = data.age
     if data.dob:
         calculated_age = _calculate_age(data.dob)
-        if not (18 <= calculated_age <= 100):
-            raise HTTPException(status_code=400, detail="Age calculated from Date of Birth must be between 18 and 100")
+        if not (CONNECT_MIN_AGE <= calculated_age <= 100):
+            raise HTTPException(status_code=400, detail=f"Age calculated from Date of Birth must be between {CONNECT_MIN_AGE} and 100")
     else:
-        if not (18 <= calculated_age <= 100):
-            raise HTTPException(status_code=400, detail="Age must be between 18 and 100")
+        if not (CONNECT_MIN_AGE <= calculated_age <= 100):
+            raise HTTPException(status_code=400, detail=f"Age must be between {CONNECT_MIN_AGE} and 100")
 
     if data.gender not in CONNECT_GENDERS:
         raise HTTPException(status_code=400, detail=f"Gender must be one of: {', '.join(sorted(CONNECT_GENDERS))}")
@@ -11024,6 +11049,8 @@ def connect_discover(
     db: Session = Depends(get_db),
 ):
     me = _get_profile_or_404(db, email)
+    # A filter can narrow the ages shown, never open Discover to under-18 cards.
+    min_age = max(min_age, CONNECT_MIN_AGE)
     my_interests = {i.lower() for i in (me.interests or "").split(",") if i}
 
     # Distance origin: chosen neighbourhood centre, else my saved home.

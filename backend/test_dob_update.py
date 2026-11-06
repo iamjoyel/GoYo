@@ -1,9 +1,12 @@
 """A date of birth changed after sign-up meets the same rules as at sign-up.
 
-Security audit 2026-10-31, finding 28. The 18+ rule was enforced when an account was made
+Security audit 2026-10-31, finding 28. The age rule was enforced when an account was made
 (and when a Connect profile is saved), but PUT /api/app/user/{email} took any valid date:
-an account could be made at 18 and then say it was born last year. The update now applies
-the same three checks as sign-up: not in the future, at least 18, and not over 120.
+an account could be made and then say it was born last year. The update now applies the
+same three checks as sign-up: not in the future, at least 13, and not over 120.
+
+The minimum was 18 until 2026-11-06, when GoYo opened to anyone 13 or over. Connect
+stays 18+, and test_connect_age_gate.py holds that line.
 
 Same DB hazard as test_app_security.py: import `main` only after
 GOYO_DATABASE_URL points at a scratch file.
@@ -89,10 +92,10 @@ def _stored_dob():
         db.close()
 
 
-def test_a_date_that_makes_the_account_under_18_is_refused_and_not_stored():
-    r = _put(_years_ago(17))
+def test_a_date_that_makes_the_account_under_13_is_refused_and_not_stored():
+    r = _put(_years_ago(12))
     assert r.status_code == 400, r.text
-    assert "at least 18" in r.text
+    assert "at least 13" in r.text
     assert _stored_dob() == ORIGINAL_DOB
 
 
@@ -101,13 +104,18 @@ def test_a_child_born_last_year_is_refused():
     assert _stored_dob() == ORIGINAL_DOB
 
 
-def test_the_day_someone_turns_18_is_accepted_and_the_day_before_is_not():
-    just_18 = _years_ago(18)
-    assert _put(just_18).status_code == 200
-    assert _stored_dob() == just_18
-    one_day_short = _years_ago(18, extra_days=-1)       # turns 18 tomorrow
+def test_the_day_someone_turns_13_is_accepted_and_the_day_before_is_not():
+    just_13 = _years_ago(13)
+    assert _put(just_13).status_code == 200
+    assert _stored_dob() == just_13
+    one_day_short = _years_ago(13, extra_days=-1)       # turns 13 tomorrow
     assert _put(one_day_short).status_code == 400
-    assert _stored_dob() == just_18
+    assert _stored_dob() == just_13
+
+
+def test_a_teenager_is_a_valid_account_age():
+    assert _put(_years_ago(15)).status_code == 200
+    assert _stored_dob() == _years_ago(15)
 
 
 def test_a_date_in_the_future_is_refused():
@@ -168,9 +176,15 @@ def _signup(dob):
         "last_name": "Rivers", "dob": dob, "gender": "female"})
 
 
-def test_sign_up_still_turns_a_minor_away_with_the_same_words():
-    r = _signup(_years_ago(17))
-    assert r.status_code == 400 and "You must be at least 18 to use GoYo" in r.text
+def test_sign_up_turns_a_child_under_13_away():
+    r = _signup(_years_ago(12))
+    assert r.status_code == 400 and "You must be at least 13 to use GoYo" in r.text
+
+
+def test_sign_up_lets_a_teenager_through_to_the_code_check():
+    r = _signup(_years_ago(15))
+    assert r.status_code == 401, r.text
+    assert "Invalid or expired code" in r.text
 
 
 def test_sign_up_still_refuses_a_future_date_and_an_age_over_120():
