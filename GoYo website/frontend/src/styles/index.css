@@ -221,24 +221,39 @@ dd {
 
 /* ─── Store badges ─── */
 
+/* One height for both badges: 48px on phones, so the pair fits one row, and
+   56px from 640px. The 16px gap is at least Apple's clear space, a quarter of
+   the badge's height. */
 .store-badges {
+  --badge-h: 48px;
   display: flex;
   flex-wrap: wrap;
-  gap: 8px;
+  gap: 16px;
 }
 
-/* Google's badge artwork, drawn at its 56px. It is a picture of a button, so
-   the press feedback is the only styling it takes. */
-.play-badge {
+@media (min-width: 640px) {
+  .store-badges {
+    --badge-h: 56px;
+  }
+}
+
+/* Each store's own artwork, a picture of a button, drawn at that height. A
+   badge outside a .store-badges row is drawn at 56px. */
+.store-badge {
   display: inline-block;
   border-radius: var(--r-badge);
-  transition: transform var(--dur-press) ease-out;
 }
 
-.play-badge img {
+.store-badge img {
   display: block;
   width: auto;
-  height: 56px;
+  height: var(--badge-h, 56px);
+}
+
+/* Google's badge takes press feedback. Apple's takes none: its guidelines
+   forbid animating the badge. */
+.play-badge {
+  transition: transform var(--dur-press) ease-out;
 }
 
 .play-badge:active {
@@ -2057,6 +2072,11 @@ dd {
     justify-content: space-between;
     align-items: center;
     gap: 4px 16px;
+  }
+
+  /* The trademark lines are sentences, not items in the row. */
+  .footer-trademark {
+    flex-basis: 100%;
   }
 }
 
