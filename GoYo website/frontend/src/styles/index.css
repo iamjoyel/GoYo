@@ -221,9 +221,10 @@ dd {
 
 /* ─── Store badges ─── */
 
-/* One height for both badges: 48px on phones, so the pair fits one row, and
-   56px from 640px. The 16px gap is at least Apple's clear space, a quarter of
-   the badge's height. */
+/* One height for both badges: 48px on phones, so the pair fits one row across
+   a phone's full width (inside a padded card it may wrap), and 56px from
+   640px. The 16px gap is at least Apple's clear space, a quarter of the
+   badge's height. */
 .store-badges {
   --badge-h: 48px;
   display: flex;

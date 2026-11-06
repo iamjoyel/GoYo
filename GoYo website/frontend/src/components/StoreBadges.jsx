@@ -44,10 +44,10 @@ function usePlatform() {
 /**
  * Every store link on the site. `store` ('app-store' or 'play') makes it that
  * store's link; without one ("Get the app") it goes to the visitor's own
- * store, or to the download section when the device is not yet known. That
- * real link is all a phone, a tablet or a visitor without JavaScript gets. On
- * a computer it raises the QR card instead, so the app lands on the phone that
- * can run it.
+ * store, or to the download section when it has none, or before the device
+ * is known. That real link is all a phone, a tablet or a visitor without
+ * JavaScript gets. On a computer it raises the QR card instead, so the app
+ * lands on the phone that can run it.
  */
 export function StoreLink({ store, className, children }) {
   const platform = usePlatform()
