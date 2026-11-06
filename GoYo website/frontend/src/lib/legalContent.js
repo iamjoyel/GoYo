@@ -10,7 +10,7 @@
 export const EFFECTIVE_DATE = 'July 28, 2026'
 // Bumped whenever the text materially changes — Section 14 promises
 // this date moves, so it is part of the policy, not decoration.
-export const LAST_UPDATED = 'September 25, 2026'
+export const LAST_UPDATED = 'November 6, 2026'
 export const CONTACT_EMAIL = 'support@goyonders.com'
 export const PRIVACY_EMAIL = 'privacy@goyonders.com'
 
@@ -108,9 +108,9 @@ export const privacyPolicy = {
     { type: 'p', text: 'The GoYo mobile app does not use advertising cookies. It uses on-device local storage and session tokens to keep you signed in, remember your preferences, cache content and support offline use. Our marketing website may use a small number of essential cookies needed to make the site work. Where non-essential cookies or similar technologies are used, we will ask for your consent as required by law.' },
 
     { type: 'section', text: "8. Age Requirement and Children's Privacy" },
-    { type: 'p', text: 'GoYo is an adult service. You must be at least 18 years old to create an account, and the Service is not directed to, or intended for, children or teenagers. We ask for your date of birth during sign-up and will not create an account for anyone below this age.' },
-    { type: 'p', text: 'We do not knowingly collect personal information from anyone under 18. In line with the U.S. Children’s Online Privacy Protection Act (COPPA) and similar laws elsewhere, if we learn that we have collected personal information from a child under 13, we will delete that information as quickly as possible; we will likewise close any account we discover belongs to a person under 18 and delete the personal information associated with it.' },
-    { type: 'p', text: 'Where local law sets a higher age of majority, or a higher minimum age for consent to data processing, that higher age applies to use of the Service.' },
+    { type: 'p', text: 'You must be at least 13 years old to create a GoYo account. Connect and Offline Connect, where travellers find and message one another, are only for people aged 18 and over. We ask for your date of birth during sign-up. We will not create an account for anyone under 13, and we use your date of birth to keep Connect for adults.' },
+    { type: 'p', text: 'We do not knowingly collect personal information from anyone under 13. In line with the U.S. Children’s Online Privacy Protection Act (COPPA) and similar laws elsewhere, if we learn that we have collected personal information from a child under 13, we will close the account and delete that information as quickly as possible.' },
+    { type: 'p', text: 'Where local law sets a higher minimum age for consent to data processing, that higher age applies to use of the Service.' },
     { type: 'p', text: 'If you are a parent or guardian and believe a minor has provided us with personal information, please contact us at ' + PRIVACY_EMAIL + ' so we can remove it.' },
 
     { type: 'section', text: '9. Data Retention' },
@@ -159,7 +159,7 @@ export const termsOfService = {
     { type: 'p', text: 'By downloading, accessing or using the Service, you confirm that you accept these Terms and agree to comply with them. If you are using the Service on behalf of another person, you represent that you are authorised to accept these Terms on their behalf.' },
 
     { type: 'section', text: '2. Eligibility and Age Requirements' },
-    { type: 'p', text: 'You must be at least 18 years old to create an account and use GoYo. Where local law sets a higher age of majority, or a higher minimum age for consent to data processing, that higher age applies. By using the Service you represent and warrant that you meet these requirements. We may suspend or terminate any account we believe belongs to someone under 18.' },
+    { type: 'p', text: 'You must be at least 13 years old to create an account and use GoYo. If you are under 18, or under the age of majority where you live, you may use GoYo only with the permission of a parent or guardian, who agrees to these Terms on your behalf. Where local law sets a higher minimum age for consent to data processing, that higher age applies. You must be 18 or older to use Connect and Offline Connect. By using the Service you represent and warrant that you meet these requirements. We may suspend or terminate any account we believe belongs to someone under 13, or a Connect profile we believe belongs to someone under 18.' },
 
     { type: 'section', text: '3. Your Account' },
     { type: 'bullets', items: [
