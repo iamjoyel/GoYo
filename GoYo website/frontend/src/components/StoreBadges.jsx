@@ -64,6 +64,10 @@ export function StoreLink({ store, className, children }) {
     // Read at the moment of the click, not from the last render.
     if (devicePlatform(navigator) !== 'other' || !window.matchMedia(COMPUTER).matches) return
     e.preventDefault()
+    // Lenis glides to a same-page anchor on any click that reaches window,
+    // even a prevented one. On a computer the card is the answer, so the
+    // click goes no further.
+    e.stopPropagation()
     const button = e.currentTarget
     setAnchor((open) => (open ? null : button))
   }
