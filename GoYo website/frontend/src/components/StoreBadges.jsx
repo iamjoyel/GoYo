@@ -82,9 +82,7 @@ export function StoreLink({ store, className, children }) {
       >
         {children}
       </a>
-      <InstallQr anchor={anchor} url={PLAY_STORE_URL} stores={STORES} onClose={close}>
-        <IosNote />
-      </InstallQr>
+      <InstallQr anchor={anchor} stores={STORES} onClose={close} />
     </>
   )
 }

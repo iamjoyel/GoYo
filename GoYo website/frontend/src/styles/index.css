@@ -266,7 +266,7 @@ dd {
   color: var(--muted);
 }
 
-/* The install card a Google Play button raises on a computer. It unfolds from
+/* The install card a store button raises on a computer. It unfolds from
    the button (transform-origin is set from the button as it is placed) and
    folds back into it, like the phone menu. */
 .install-qr {
@@ -277,7 +277,7 @@ dd {
   display: grid;
   justify-items: center;
   gap: 10px;
-  width: min(300px, calc(100vw - 32px));
+  width: min(360px, calc(100vw - 32px));
   padding: 28px 24px 22px;
   border: 1px solid var(--line);
   border-radius: var(--r-card);
@@ -290,9 +290,36 @@ dd {
   outline-offset: 3px;
 }
 
-.install-qr img {
-  width: 168px;
-  height: 168px;
+/* Two codes side by side, App Store first, each named by the phones it is for. */
+.qr-pair {
+  display: grid;
+  grid-template-columns: repeat(2, auto);
+  justify-content: center;
+  gap: 20px;
+}
+
+.qr-pair figure {
+  display: grid;
+  justify-items: center;
+  gap: 6px;
+  margin: 0;
+}
+
+.qr-pair img {
+  width: 144px;
+  height: 144px;
+}
+
+.qr-pair figcaption {
+  font-size: var(--fs-small);
+  font-weight: 600;
+  color: var(--ink);
+}
+
+.install-qr-links {
+  display: grid;
+  justify-items: center;
+  gap: 4px;
 }
 
 .install-qr-title {
