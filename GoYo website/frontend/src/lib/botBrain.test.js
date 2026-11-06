@@ -2,6 +2,8 @@ import { readFileSync } from 'node:fs'
 import { describe, expect, it } from 'vitest'
 import { answer } from './botBrain.js'
 
+// Yondr answers from fixed copy, so it must tell the same story as the store badges: GoYo is on
+// the App Store for iPhone and iPad and on Google Play, and Sign in with Apple is offered on Apple devices.
 describe('Yondr on where to get GoYo', () => {
   it.each([
     'Is GoYo on iPhone?',
