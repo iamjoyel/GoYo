@@ -46,6 +46,20 @@ const List<String> kEthnicityOptions = [
   'Other',
 ];
 
+/// True for the server's answer to an account under 18: GoYo starts at 13,
+/// Connect at 18 (CONNECT_MIN_AGE in main.py), and the server reads the
+/// account's own birth date. Only that exact refusal counts; any other 403
+/// is a failed load, never "too young".
+bool connectAdultsOnly(int statusCode, String body) {
+  if (statusCode != 403) return false;
+  try {
+    final json = jsonDecode(body);
+    return json is Map && json['reason'] == 'adults_only';
+  } catch (_) {
+    return false;
+  }
+}
+
 /// Connect tab: meet fellow travellers.
 ///
 /// Two sub-pages — Discover (swipe-based user discovery with a
@@ -198,6 +212,10 @@ class _ConnectPageState extends State<ConnectPage> {
   /// between a retry and a blank onboarding form.
   bool _profileLoadFailed = false;
 
+  /// The account is under 18, so Connect is closed to it (see
+  /// [connectAdultsOnly]): neither a card form nor a retry would help.
+  bool _adultsOnly = false;
+
   Future<void> _fetchMyProfile() async {
     try {
       // Owner view (coordinates, phone, hidden fields) — the server requires
@@ -233,6 +251,12 @@ class _ConnectPageState extends State<ConnectPage> {
         // Nothing to lock yet, so a new traveller starts with it off.
         await ConnectCrypto.settleGateDefault(
             email: _email!, hasProfile: false);
+      } else if (connectAdultsOnly(res.statusCode, res.body)) {
+        // An account under 18. Nothing to lock either, and the gate stays
+        // undecided, so the door in main never asks.
+        _profile = null;
+        _profileLoadFailed = false;
+        _adultsOnly = true;
       } else {
         _profileLoadFailed = true;
       }
@@ -368,6 +392,7 @@ class _ConnectPageState extends State<ConnectPage> {
           child: CircularProgressIndicator(color: GoYo.accent));
     }
     if (_email == null) return _guestInvite();
+    if (_adultsOnly) return _adultsOnlyNotice();
     if (_profile == null && _profileLoadFailed) {
       return SafeArea(
         child: Center(
@@ -561,6 +586,29 @@ class _ConnectPageState extends State<ConnectPage> {
               ? null
               : SoftButton.secondary(
                   label: 'Plan trips without an account',
+                  icon: Icons.route_rounded,
+                  onPressed: widget.onOpenTrips,
+                ),
+        ),
+      ),
+    );
+  }
+
+  /// A signed-in traveller under 18: the rest of GoYo is theirs, so say so
+  /// and lead to it rather than leave a closed door.
+  Widget _adultsOnlyNotice() {
+    return Center(
+      child: Padding(
+        padding: const EdgeInsets.all(32),
+        child: SoftEmptyState(
+          icon: Icons.people_alt_rounded,
+          tone: SoftTone.accent,
+          title: 'Connect is for travellers 18 and over',
+          message: 'You can still explore spots, plan trips and check in.',
+          action: widget.onOpenTrips == null
+              ? null
+              : SoftButton.secondary(
+                  label: 'Plan a trip',
                   icon: Icons.route_rounded,
                   onPressed: widget.onOpenTrips,
                 ),
