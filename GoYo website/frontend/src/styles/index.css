@@ -1835,13 +1835,22 @@ dd {
   width: 100%;
 }
 
+/* The pass, then both badges flat below it, never on the tilting pass. */
+.download-ticket {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  width: 100%;
+}
+
+.download-ticket .store-badges {
+  justify-content: center;
+  margin-top: 32px;
+}
+
 /* The QR card only exists on a computer, where there is no phone in hand. */
 .download-qr {
   display: none;
-}
-
-.download-ios {
-  margin-top: 28px;
 }
 
 .pass-wrap {
@@ -1859,11 +1868,15 @@ dd {
     gap: 32px;
   }
 
+  .download-ticket {
+    flex: 0 1 680px;
+  }
+
   .download-qr {
     display: grid;
     justify-items: center;
     gap: 12px;
-    width: 224px;
+    width: 348px;
     margin-top: 44px;
     padding: 24px 20px 20px;
     border: 1px solid var(--line);
@@ -1872,11 +1885,6 @@ dd {
     box-shadow: var(--shadow-sm);
     font-size: var(--fs-small);
     color: var(--muted);
-  }
-
-  .download-qr img {
-    width: 168px;
-    height: 168px;
   }
 }
 
