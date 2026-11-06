@@ -1,6 +1,6 @@
 import { existsSync, readdirSync, readFileSync } from 'node:fs'
 import { describe, expect, it } from 'vitest'
-import { PLAY_STORE_URL } from '../components/StoreBadges.jsx'
+import { APP_STORE_URL, PLAY_STORE_URL } from '../components/StoreBadges.jsx'
 
 // What a search engine or a chat app reads before anyone opens the page.
 // Each page's head is checked as written in its HTML file (the build copies
@@ -48,6 +48,10 @@ describe.each(PAGES)('%s head', (html) => {
     expect(Number(meta(src, 'property', 'og:image:height'))).toBeGreaterThanOrEqual(630)
     expect(meta(src, 'property', 'og:image:alt')?.length).toBeGreaterThan(20)
   })
+
+  it('never says GoYo is free on Android alone', () => {
+    expect(src).not.toMatch(/Free on (Android|Google Play)\b/)
+  })
 })
 
 describe('index.html structured data', () => {
@@ -56,11 +60,11 @@ describe('index.html structured data', () => {
   )
   const app = blocks.find((b) => b['@type'] === 'MobileApplication')
 
-  it('describes the app as it is on Google Play', () => {
+  it('describes the app as it is on the App Store and Google Play', () => {
     expect(app).toBeDefined()
-    expect(app.operatingSystem).toBe('Android')
-    expect(app.installUrl).toBe(PLAY_STORE_URL)
-    expect(app.downloadUrl).toBe(PLAY_STORE_URL)
+    expect(app.operatingSystem).toBe('iOS, Android')
+    expect(app.installUrl).toEqual([APP_STORE_URL, PLAY_STORE_URL])
+    expect(app.downloadUrl).toEqual([APP_STORE_URL, PLAY_STORE_URL])
     expect(app.offers).toMatchObject({ '@type': 'Offer', price: '0' })
   })
 
