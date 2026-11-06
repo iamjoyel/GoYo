@@ -52,6 +52,13 @@ describe.each(PAGES)('%s head', (html) => {
   it('never says GoYo is free on Android alone', () => {
     expect(src).not.toMatch(/Free on (Android|Google Play)\b/)
   })
+
+  // Search results cut a description at about 155 characters, and the
+  // platforms come last, so a description that names them stays inside that.
+  it('keeps "Free on iPhone and Android" inside a search snippet', () => {
+    const description = meta(src, 'name', 'description')
+    if (description.includes('Free on iPhone and Android')) expect(description.length).toBeLessThanOrEqual(155)
+  })
 })
 
 describe('index.html structured data', () => {
