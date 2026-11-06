@@ -163,7 +163,7 @@ and build; the tests run locally.
     <div className="qr-pair">
       {stores.map((s) => (
         <figure key={s.id}>
-          <img src={s.qr} alt={`QR code for GoYo on ${s.name}`} width={128} height={128} />
+          <img src={s.qr} alt={`QR code for GoYo on ${s.name}`} width={144} height={144} />
           <figcaption>{s.devices}</figcaption>
         </figure>
       ))}
@@ -181,13 +181,13 @@ and build; the tests run locally.
     ```
   - The Tab/Shift+Tab logic is unchanged. It already collects `a[href], button`.
 - **CSS:**
-  - `.install-qr` width becomes `min(340px, calc(100vw - 32px))`.
+  - `.install-qr` width becomes `min(360px, calc(100vw - 32px))`.
   - Replace `.install-qr img { 168 }` with a shared block:
     ```css
     /* Two codes side by side, App Store first, each named by the phones it is for. */
     .qr-pair { display: grid; grid-template-columns: repeat(2, auto); justify-content: center; gap: 20px; }
     .qr-pair figure { display: grid; justify-items: center; gap: 6px; margin: 0; }
-    .qr-pair img { width: var(--qr, 128px); height: var(--qr, 128px); }
+    .qr-pair img { width: 144px; height: 144px; }
     .qr-pair figcaption { font-size: var(--fs-small); font-weight: 600; color: var(--ink); }
     .install-qr-links { display: grid; justify-items: center; gap: 4px; }
     ```
@@ -205,7 +205,7 @@ and build; the tests run locally.
   - `download-sub` becomes "Free on iPhone and Android. Your first itinerary takes about a minute."
   - `.download-actions` holds `<div className="download-ticket"><BoardingPass /><StoreBadges variant="download" /></div>`
     and then the QR card. Rewrite the QR card to map `STORES` (imported from `StoreBadges.jsx`)
-    into the same `.qr-pair` markup as Task 3, at `width={120} height={120}`, followed by
+    into the same `.qr-pair` markup as Task 3 (`width={144} height={144}`), followed by
     `<p>Scan the matching code with your phone’s camera.</p>`.
   - Remove `<IosNote className="download-ios" />` and its import.
   - The QR comment becomes: at a desk the app is a phone away; below 1024px, or on touch, the
@@ -217,7 +217,7 @@ and build; the tests run locally.
     and `.download-ticket .store-badges { justify-content: center; margin-top: 32px; }`.
   - In the `(min-width: 1024px) and (hover: hover) and (pointer: fine)` block:
     - `.download-ticket { flex: 0 1 680px; }`
-    - `.download-qr` width goes from 224px to 300px, and it gets `--qr: 120px`.
+    - `.download-qr` width goes from 224px to 348px.
     - Delete `.download-qr img { 168 }`.
 - **Verify:** `npm run lint`, `npm test`, `npm run build`. Then
   `grep -c 'class="pass-main"' dist/index.html` is 1, and that pass holds no `store-badge`:
@@ -314,6 +314,13 @@ and build; the tests run locally.
 - **Commit:** `feat(website): search and share cards name iPhone and Android`.
 
 ---
+
+## Changes during the build
+
+- 2026-11-06, before Task 3: the QR codes are 144px in both cards, not 128 or 120. jsQR could
+  not read `google-play-qr.svg` (49 units) drawn crisply at 128px. It read both codes at 140,
+  144, 148, 152, 180, 216 and 288px (`scratchpad/verify/qr-crisp.mjs`). So the computer card is
+  `min(360px, 100vw - 32px)` wide, and the static card 348px.
 
 ## Order and parallelism
 
