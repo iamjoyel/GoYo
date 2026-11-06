@@ -10,9 +10,11 @@ Branch `claude/pensive-pasteur-9a4fed`, 2026-11-06.
 - **Title:** "GoYo: Travel & Explore". The page title is "GoYo: Travel & Explore App - App Store".
 - **Price and rating:** free, rated 4+.
 - **Devices:** iPhone and iPad, iOS 15.0 or later.
-- **Mac:** "Designed for iPad. Not verified for macOS." It installs on Apple Silicon Macs running
-  macOS 12 or later. That is the default in App Store Connect; nobody opted out. The site doesn't
-  mention Macs.
+- **Mac:** the owner says GoYo is released for iPhone, iPad and Android only, not for Mac. The
+  site names only those three. The listing's compatibility section still reads "Designed for iPad.
+  Not verified for macOS" and "Requires macOS 12.0 or later and a Mac with Apple M1 chip or later"
+  (US, UK and India stores, checked twice on 2026-11-06). Apple shows that line for iPad apps that
+  Apple Silicon Macs can install.
 
 ## Per-task reviews (phase 4)
 
@@ -52,7 +54,7 @@ opened the card but also scrolled the page from 0 to about 6,200px.
 | 2 | Minor | The header said each URL has one copy, but the JSON-LD holds a second | Fixed (`c7b6ce0`) |
 | 3 | Minor | When the row wraps, the QR card sat 76px below the badges | Fixed: 44px (`c7b6ce0`) |
 | 4 | Minor | On a computer, Ctrl/Cmd/Shift/middle clicks got the card, not a new tab | Fixed (`c7b6ce0`) |
-| 5 | Nit | The `index.html` and `about.html` meta descriptions are 174 and 168 characters, so snippets may cut "Free on iPhone and Android." | Skipped: the wording is the plan's. Shortening the first sentence is the owner's call |
+| 5 | Nit | The `index.html` and `about.html` meta descriptions are 174 and 168 characters, so snippets may cut "Free on iPhone and Android." | Fixed on the owner's request (`31eeaba`): 146 and 145 characters, and a test holds any description naming the platforms to 155 |
 
 There were no critical findings.
 
@@ -63,7 +65,7 @@ There were no critical findings.
 | Check | Result |
 |---|---|
 | `npm run lint` | clean |
-| `npm test` | **9 files, 106 passed**. The baseline was 7 files and 74 tests. New: `platform.test.js` (6) and `botBrain.test.js` (9), plus 7 in StoreBadges, 3 in the FAQ and 7 in SEO |
+| `npm test` | **9 files, 113 passed** (106 before `31eeaba` added the snippet-length test on all 7 pages). The baseline was 7 files and 74 tests. New: `platform.test.js` (6) and `botBrain.test.js` (9), plus 7 in StoreBadges, 3 in the FAQ and 14 in SEO |
 | `npm run build` | 7 pages prerendered. The only warning is the old ">500 kB chunk" one |
 
 **Browser: `verify/shots.mjs`, puppeteer-core 25.16 with the installed Chrome against
@@ -105,10 +107,13 @@ Screenshots are in `screens/`.
 
 ## Left for the owner
 
-- **App Store Connect:** GoYo installs on Apple Silicon Macs ("Not verified for macOS"). If the
-  owner doesn't want that, untick it under Pricing and Availability → Mac availability.
-- **The meta description length** (finding 5).
-- **Campaign tokens:** `itscg`/`itsct` on the App Store link, if the owner wants web-referral
-  numbers in App Store Connect.
+- **Mac line on the listing:** see "The listing" above. If GoYo should not be offered on Macs,
+  the switch is in App Store Connect under Pricing and Availability → Mac availability.
+- **Campaign tracking:** the owner chose to skip it (2026-11-06). If it's wanted later, App Store
+  Connect campaign links take the form `https://apps.apple.com/app/apple-store/id6825384223?pt=<provider token>&ct=<campaign>&mt=8`.
+  - The provider token comes from App Store Connect (Analytics → Acquisition → Campaigns) once the
+    app has analytics data.
+  - `itscg`/`itsct` are Apple toolbox tags, not campaign tokens.
+  - Changing `APP_STORE_URL` means regenerating `public/badges/app-store-qr.svg`.
 - **Apple's "one badge per layout":** the home page shows the App Store badge in two sections, the
   hero and the download section, as it already does with Google's.
