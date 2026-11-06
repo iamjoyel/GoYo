@@ -63,8 +63,8 @@ describe('what works without signal', () => {
 })
 
 describe('iPhone', () => {
-  // GoYo is on the App Store since 2026-11-06, so no answer may still say
-  // the iPhone version is coming.
+  // GoYo has been on the App Store since 2026-11-06, so no answer may still
+  // say the iPhone version is coming.
   const platforms = faqsById(['platforms'])[0].a
 
   it('says yes', () => {
