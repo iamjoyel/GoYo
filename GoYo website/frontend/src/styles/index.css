@@ -1876,7 +1876,7 @@ dd {
     display: grid;
     justify-items: center;
     gap: 12px;
-    width: 348px;
+    width: 352px;
     margin-top: 44px;
     padding: 24px 20px 20px;
     border: 1px solid var(--line);
