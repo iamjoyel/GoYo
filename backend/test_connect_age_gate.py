@@ -196,3 +196,90 @@ def test_discover_never_shows_a_card_under_18_even_when_asked_to():
     assert r.status_code == 200, r.text
     assert older_id in r.text          # the query itself works
     assert young_id not in r.text
+
+
+# -- every way into Connect, not just the card (review of this change) -------------
+# An account that already holds a card and then changes its birth date to under 18
+# (PUT /api/app/user also rewrites the card's age) must lose Connect as a whole: the
+# card's existence is what every other route checks. Search never needed a card.
+
+def _card_then_turn_young(email=ADULT):
+    assert _put(email).status_code == 200
+    db = main.SessionLocal()
+    user = db.query(main.User).filter(main.User.email == email).one()
+    user.dob = _years_ago(16)
+    db.commit()
+    db.close()
+
+
+def test_search_is_closed_to_a_teenager_without_a_card():
+    r = client.get("/api/connect/search", params={"email": TEEN, "q": "sam"},
+                   headers=_auth(TEEN))
+    assert r.status_code == 403, r.text
+
+
+def test_search_never_returns_a_card_under_18():
+    assert _put(NO_DOB).status_code == 200
+    db = main.SessionLocal()
+    try:
+        young_user = main.User(user_name="youngsam", email="young.sam@example.com",
+                               password="x", role="User", status="Active",
+                               joined="2026-01-01", dob=_years_ago(16))
+        db.add(young_user)
+        db.commit()
+        young = main.ConnectProfile(
+            user_id=young_user.id, user_email="young.sam@example.com",
+            display_name="youngsam", age=16, gender="female", home_lat=55.95,
+            home_lon=-3.2, created_at=main._now_str())
+        db.add(young)
+        db.commit()
+        young_id = main._public_id_for(db, young)
+    finally:
+        db.close()
+    r = client.get("/api/connect/search", params={"email": NO_DOB, "q": "youngsam"},
+                   headers=_auth(NO_DOB))
+    assert r.status_code == 200, r.text
+    assert young_id not in r.text
+
+
+def test_a_card_holder_who_turns_young_loses_discover_matches_and_swipes():
+    assert _put(NO_DOB).status_code == 200
+    db = main.SessionLocal()
+    try:
+        target_id = main._public_id_for(db, main._get_profile_or_404(db, NO_DOB))
+    finally:
+        db.close()
+    _card_then_turn_young()
+    discover = client.get("/api/connect/discover", params={"email": ADULT},
+                          headers=_auth(ADULT))
+    assert discover.status_code == 403, discover.text
+    matches = client.get(f"/api/connect/matches/{ADULT}", headers=_auth(ADULT))
+    assert matches.status_code == 403, matches.text
+    swipe = client.post("/api/connect/swipe", headers=_auth(ADULT),
+                        json={"swiper_email": ADULT, "target_id": target_id,
+                              "action": "like"})
+    assert swipe.status_code == 403, swipe.text
+
+
+def test_a_card_holder_who_turns_young_cannot_hold_an_offline_connect_key():
+    _card_then_turn_young()
+    db = main.SessionLocal()
+    try:
+        ok, why = main._nearby_eligible(db, ADULT)
+    finally:
+        db.close()
+    assert not ok and why == "ineligible"
+
+
+def test_reporting_a_card_still_works_whoever_it_belongs_to():
+    # Safety tools look up the OTHER person's card: those lookups stay ungated,
+    # so an adult can still report or block a card left behind by a young account.
+    assert _put(NO_DOB).status_code == 200
+    _card_then_turn_young()
+    db = main.SessionLocal()
+    try:
+        young = (db.query(main.ConnectProfile)
+                 .filter(main.ConnectProfile.user_email == ADULT).one())
+        assert main._get_profile_or_404(db, ADULT).id == young.id
+    finally:
+        db.close()

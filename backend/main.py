@@ -10452,15 +10452,32 @@ def _connect_age_refusal(db: Session, email: str) -> Optional[JSONResponse]:
     the card's is typed on the card, so a 15-year-old could make it say 1990. An
     account with no usable date (made before sign-up asked for one) is left to
     the card's own check, as it always was."""
-    user = db.query(User).filter(User.email == email).first()
+    if not _too_young_for_connect(db, email):
+        return None
+    return _refusal(403, CONNECT_ADULTS_ONLY, "adults_only")
+
+CONNECT_ADULTS_ONLY = f"Connect is for travellers {CONNECT_MIN_AGE} and over."
+
+def _too_young_for_connect(db: Session, email: str) -> bool:
+    """True when the account's own date of birth makes it under CONNECT_MIN_AGE.
+    No usable date (an account from before sign-up asked) is not a refusal."""
+    user = db.query(User).filter(func.lower(User.email) == (email or "").strip().lower()).first()
     try:
-        datetime.strptime((user.dob or "") if user else "", "%Y-%m-%d")
+        born = datetime.strptime((user.dob or "") if user else "", "%Y-%m-%d")
     except ValueError:
-        return None
-    if _calculate_age(user.dob) >= CONNECT_MIN_AGE:
-        return None
-    return _refusal(403, f"Connect is for travellers {CONNECT_MIN_AGE} and over.",
-                    "adults_only")
+        return False
+    today = datetime.now()
+    age = today.year - born.year - ((today.month, today.day) < (born.month, born.day))
+    return age < CONNECT_MIN_AGE
+
+def _my_profile_or_404(db: Session, email: str) -> "ConnectProfile":
+    """The CALLER's own card, for every Connect action they take: a card held by
+    an account under 18 (its birth date changed after the card was made) opens
+    nothing. Lookups of the other person -- the one being reported, blocked or
+    swiped on -- stay on _get_profile_or_404, so safety tools reach any card."""
+    if _too_young_for_connect(db, email):
+        raise HTTPException(status_code=403, detail=CONNECT_ADULTS_ONLY)
+    return _get_profile_or_404(db, email)
 
 def _discovery_profile(db: Session, p: "ConnectProfile") -> dict:
     """A profile as handed to Discover, Nearby and search.
@@ -10882,7 +10899,7 @@ def upload_connect_image(email: str, category: str, request: Request,
     require_self(request, email)
     if category not in ("main", "profile", "traveler"):
         raise HTTPException(status_code=400, detail="category must be main, profile or traveler")
-    p = _get_profile_or_404(db, email)
+    p = _my_profile_or_404(db, email)
 
     # Read the ORIGINAL bytes once and run every check on them, before storing
     # anything. Full resolution helps the detector (save_upload_image
@@ -11048,7 +11065,7 @@ def connect_discover(
     recycle_passed: bool = False,
     db: Session = Depends(get_db),
 ):
-    me = _get_profile_or_404(db, email)
+    me = _my_profile_or_404(db, email)
     # A filter can narrow the ages shown, never open Discover to under-18 cards.
     min_age = max(min_age, CONNECT_MIN_AGE)
     my_interests = {i.lower() for i in (me.interests or "").split(",") if i}
@@ -11165,6 +11182,8 @@ def connect_search(email: str, q: str, request: Request, limit: int = 30,
     hand every discoverable traveller to anyone (audit 2026-10-31, finding 1).
     """
     me = require_self(request, email)
+    if _too_young_for_connect(db, me):
+        raise HTTPException(status_code=403, detail=CONNECT_ADULTS_ONLY)
     term = sanitize_text(q).strip().lower()
     if len(term) < 2:
         raise HTTPException(status_code=400,
@@ -11182,6 +11201,7 @@ def connect_search(email: str, q: str, request: Request, limit: int = 30,
 
     candidates = (db.query(ConnectProfile)
                   .filter(ConnectProfile.user_email != me,
+                          ConnectProfile.age >= CONNECT_MIN_AGE,
                           ConnectProfile.discoverable == True,
                           ConnectProfile.shadowbanned == False,
                           func.lower(ConnectProfile.user_email).notin_(
@@ -11227,7 +11247,7 @@ def connect_likes(email: str, request: Request, limit: int = 50,
     """
     require_self(request, email)
     me = email.strip().lower()
-    _get_profile_or_404(db, me)
+    _my_profile_or_404(db, me)
 
     blocked = _blocked_emails(db, me)
     answered = {
@@ -11274,7 +11294,7 @@ def connect_nearby(
     """Travellers physically nearest a live coordinate, closest first — powers
     the Connect 'Nearby' view. The client fills (lat, lon) from GPS; distance
     is to each person's saved home area (we never track anyone live)."""
-    me = _get_profile_or_404(db, email)
+    me = _my_profile_or_404(db, email)
     swiped = {
         s.target_email
         for s in db.query(SwipeAction).filter(SwipeAction.swiper_email == email).all()
@@ -11511,7 +11531,7 @@ async def connect_swipe(data: SwipeSchema, request: Request,
                         f"{budget['limit']} "
                         + ("search connects" if source == "search" else "likes")
                         + ". More tomorrow — it keeps Connect feeling human."))
-    swiper = _get_profile_or_404(db, data.swiper_email)
+    swiper = _my_profile_or_404(db, data.swiper_email)
     target = _get_profile_or_404(db, target_email)
     if data.action in ("like", "star"):
         _refuse_if_unreachable(db, target)    # a pass reaches no one
@@ -11600,7 +11620,7 @@ async def connect_send_intro(data: IntroSendSchema, request: Request,
     target_email = _resolve_subject(db, data.target_id)
     if data.sender_email == target_email:
         raise HTTPException(status_code=400, detail="Cannot message yourself")
-    sender = _get_profile_or_404(db, data.sender_email)
+    sender = _my_profile_or_404(db, data.sender_email)
     _refuse_if_unreachable(db, _get_profile_or_404(db, target_email))
     if target_email in _blocked_emails(db, data.sender_email):
         raise HTTPException(status_code=403,
@@ -11715,7 +11735,7 @@ def _match_or_403(db: Session, match_id: int, email: str) -> "ConnectMatch":
 
 @app.get("/api/connect/matches/{email}")
 def connect_matches(email: str, db: Session = Depends(get_db)):
-    _get_profile_or_404(db, email)
+    _my_profile_or_404(db, email)
     blocked = _blocked_emails(db, email)
     matches = (
         db.query(ConnectMatch)
@@ -12656,7 +12676,7 @@ def _nearby_eligible(db: Session, email: str) -> tuple[bool, str]:
     """
     email = (email or "").strip().lower()
     u = db.query(User).filter(func.lower(User.email) == email).first()
-    if u is None or u.status != "Active":
+    if u is None or u.status != "Active" or _too_young_for_connect(db, email):
         return False, "ineligible"
     if not db.query(ConnectProfile.id).filter(
             func.lower(ConnectProfile.user_email) == email).first():
