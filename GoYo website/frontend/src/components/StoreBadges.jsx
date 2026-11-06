@@ -28,8 +28,8 @@ export const STORES = [
 const OWN_STORE = { ios: APP_STORE_URL, android: PLAY_STORE_URL }
 const DOWNLOAD = '/#download'
 
-// A mouse or trackpad as the main pointer: a computer, where neither app can
-// be installed. An iPad with a trackpad matches it too, so StoreLink also asks
+// A mouse or trackpad as the main pointer: a computer, which neither app is
+// made for. An iPad with a trackpad matches it too, so StoreLink also asks
 // devicePlatform, which keeps the iPad on its way to the App Store.
 const COMPUTER = '(hover: hover) and (pointer: fine)'
 

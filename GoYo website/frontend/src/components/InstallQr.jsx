@@ -60,7 +60,7 @@ function place(card, anchor) {
 const noSubscribe = () => () => {}
 
 /**
- * On a computer neither app can be installed, so any store button raises this
+ * Neither app is made for a computer, so on one any store button raises this
  * instead of leaving the page: both QR codes, App Store first, to scan with
  * the phone, and a link to each store's own web page for anyone who would
  * rather start there. `stores` is STORES; `anchor` is the button (null when

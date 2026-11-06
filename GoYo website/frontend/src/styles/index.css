@@ -290,12 +290,13 @@ dd {
   outline-offset: 3px;
 }
 
-/* Two codes side by side, App Store first, each named by the phones it is for. */
+/* Two codes side by side, App Store first, each named by the phones it is for.
+   In a card too narrow for both they stack, and are never squashed. */
 .qr-pair {
-  display: grid;
-  grid-template-columns: repeat(2, auto);
+  display: flex;
+  flex-wrap: wrap;
   justify-content: center;
-  gap: 20px;
+  gap: 16px 20px;
 }
 
 .qr-pair figure {
@@ -308,6 +309,7 @@ dd {
 .qr-pair img {
   width: 144px;
   height: 144px;
+  max-width: none;
 }
 
 .qr-pair figcaption {
