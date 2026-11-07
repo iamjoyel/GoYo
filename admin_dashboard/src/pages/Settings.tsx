@@ -106,7 +106,7 @@ export function Settings() {
               <label>Role</label>
               <div><span className="badge badge-accent">{session?.role}</span></div>
             </div>
-            <button className="btn btn-ghost" onClick={() => auth.logout()}>
+            <button className="btn btn-ghost" onClick={() => api.signOut()}>
               <LogOut size={15} /> Log out of admin panel
             </button>
           </div>

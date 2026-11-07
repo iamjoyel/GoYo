@@ -1,6 +1,7 @@
 import { Fragment } from 'react';
 import { LogOut, X } from 'lucide-react';
 import { NavLink } from 'react-router-dom';
+import { api } from '../api';
 import { auth } from '../auth';
 import { NAV, NAV_GROUPS } from '../nav';
 
@@ -61,7 +62,7 @@ export function Sidebar({ isOpen, onClose }: SidebarProps) {
             <div style={{ fontSize: '0.72rem', color: 'var(--faint)' }}>{session?.role || 'Admin'}</div>
           </div>
         </div>
-        <button className="nav-item" onClick={() => auth.logout()}>
+        <button className="nav-item" onClick={() => api.signOut()}>
           <LogOut size={18} />
           <span>Log out</span>
         </button>
