@@ -37,15 +37,15 @@ the admin React app's own logic, `Safety.tsx`, and admin RBAC.
 | # | Finding | Sev | Location | Root cause | Fix | Status |
 |---|---|---|---|---|---|---|
 | A1 | **Signing out does not end the session.** The 12-hour admin token stays valid after "Log out". | **High** | `auth.ts:27-30`; buttons at `Sidebar.tsx:64`, `Topbar.tsx:111`, `Settings.tsx:109` | `auth.logout()` clears `localStorage` and fires a DOM event. The backend's `POST /api/auth/logout` (`main.py:3256`) revokes server-side — the panel never calls it. | Call the logout endpoint, then clear local state. | **Fixed** |
-| A2 | **The user list discloses home address, phone, DOB and gender for every traveller** — none of which the page renders. | Medium | `main.py:4047` (`UserSchema`, `main.py:2200-2218`); consumer `Users.tsx:36` | `response_model=List[UserSchema]` returns the full profile; the table shows only name, email, role, status, joined. | A narrow `AdminUserRow` schema with the five rendered fields. | Open |
+| A2 | **The user list discloses home address, phone, DOB and gender for every traveller** — none of which the page renders. | Medium | `main.py:4047` (`UserSchema`, `main.py:2200-2218`); consumer `Users.tsx:36` | `response_model=List[UserSchema]` returns the full profile; the table shows only name, email, role, status, joined. | A narrow `AdminUserRow` schema with the five rendered fields. | **Fixed** |
 | A3 | **A GDPR deletion request can be driven into an arbitrary status.** | Medium | `main.py:4200-4209` | `status: str` is a bare query parameter written straight to `req.status` with no vocabulary check. | Validate against the allowed set, as `users/{id}/status` does at `main.py:4119`. | **Fixed** |
 | A4 | **Rewriting the app's home screen for every traveller writes no audit row, and no field has a length cap.** | Medium | `main.py:4429-4449` | Route declares no `admin_actor` and calls no `_audit`; `hero_title`/`hero_subtitle`/`categories`/`hero_image` are written unbounded. | Add the actor dependency, an audit row, and length caps. | **Fixed** |
 | A5 | **A safety report can be assigned to anyone — or to free text.** The moderation queue is the one assignee surface with no validation. | Medium | `main.py:14026-14028` | `r.assigned_to = data.assigned_to.strip()[:120]`. Feedback (`main.py:5872`) and Support (`main.py:5406`) both whitelist against `_active_admin_addresses`; Safety does not. | Reuse `_active_admin_addresses`, as the siblings do. | **Fixed** |
-| A6 | **No rate limiting on `/api/admin/*` at all** — including the 50,000-row CSV export and the all-travellers notice fan-out. | Medium | `main.py:1744` (limiter scoped to `/api/auth/`), export at `main.py:6014` | The gate's limiter branch covers `/api/auth/` only; the `/api/admin` branch imposes no budget. | A modest per-account budget on the export and the notice fan-out. | Open |
+| A6 | **No rate limiting on `/api/admin/*` at all** — including the 50,000-row CSV export and the all-travellers notice fan-out. | Medium | `main.py:1744` (limiter scoped to `/api/auth/`), export at `main.py:6014` | The gate's limiter branch covers `/api/auth/` only; the `/api/admin` branch imposes no budget. | A modest per-account budget on the export and the notice fan-out. | **Fixed** |
 | A7 | **Replying to support fabricates a thread for any address.** | Low | `main.py:5269-5294` | No existence check. The sibling `PATCH /support/{email}` (`main.py:5417-5427`) **does** guard this, with a comment explaining why: *"a typo in the address writes a stranger's email into support_threads."* | Apply the same guard to reply. | **Fixed** |
-| A8 | **Admin image upload writes no audit row and has no actor.** | Low | `main.py:3622-3625` | Three-line handler with no `admin_actor`, no `_audit`. | Add both. | Open |
-| A9 | **A `Pending` admin gets a valid OTP token and is then refused.** | Low | issuer `main.py:3099`/`3190` (`status != "Suspended"`) vs gate `main.py:1768` (`status == "Active"`) | The two checks disagree. | Align the issuer with the gate. | Open |
-| A10 | **Server-supplied image URLs are rendered verbatim.** A stored `image_url` beginning `http` goes straight into `<img src>`; CSP allows `img-src https:`. | Low | `api.ts:35-38`; sinks in `ContentManager.tsx` ×7, `Locations.tsx` ×3 | Pass-through by design. Reachable only by an admin who can already set the field, so impact is a beacon, not script execution. | Restrict to the API origin and R2, or tighten `img-src`. | Open |
+| A8 | **Admin image upload writes no audit row and has no actor.** | Low | `main.py:3622-3625` | Three-line handler with no `admin_actor`, no `_audit`. | Add both. | **Fixed** |
+| A9 | **A `Pending` admin gets a valid OTP token and is then refused.** | Low | issuer `main.py:3099`/`3190` (`status != "Suspended"`) vs gate `main.py:1768` (`status == "Active"`) | The two checks disagree. | Align the issuer with the gate. | **Fixed** |
+| A10 | **Server-supplied image URLs are rendered verbatim.** A stored `image_url` beginning `http` goes straight into `<img src>`; CSP allows `img-src https:`. | Low | `api.ts:35-38`; sinks in `ContentManager.tsx` ×7, `Locations.tsx` ×3 | Pass-through by design. Reachable only by an admin who can already set the field, so impact is a beacon, not script execution. | Restrict to the API origin and R2, or tighten `img-src`. | **Fixed** |
 
 ### Evidence for the four I reproduced
 
@@ -211,6 +211,26 @@ These need you, not code:
 5. **A2** — narrow the user payload.
 6. **B3–B6**, then **C1** when traffic justifies it.
 
-Nothing here is fixed yet. Name the numbers you want and I will take them
-through the 7-phase workflow, with mandatory review for anything touching
-auth or moderation.
+**A1, A3, A4, A5 and A7** were fixed first, merged `135913a` and deployed
+2026-11-07 (`.claude/workflow/admin-audit-fixes/`). **A2, A6, A8, A9 and
+A10** followed in a second pass (`.claude/workflow/admin-audit-fixes-2/`),
+which also closed two things the pass itself turned up:
+
+- **`joined` is a nullable column** and the response model declared it `str`,
+  so one row without a joined date failed validation for the whole list and
+  the Users page 500'd rather than showing a blank cell. `UserSchema` had the
+  same shape. Found by the full suite, not by reading.
+- **`update_user_role` had no status check**, so an account that was Pending,
+  Suspended or soft-deleted could be promoted to Admin — and once the A9 fix
+  aligned the emailed-code door with the gate, that would have created an
+  administrator who is mailed no code and accepted by nothing. Refused now,
+  with a 400 naming the status.
+
+A6 is narrower than "rate limit `/api/admin/*`": a blanket ceiling was
+considered and rejected, because these counters live in one worker, so a
+global limit is either loose enough to be decorative or tight enough to lock
+the owner out of their own back office. The two shapes where the *number* of
+requests is itself the harm — bulk extraction and irreversible fan-out — are
+what is capped. The reasoning sits in the helper's own comment.
+
+Still open: **B1-B6**, **E1**, **E2**, **D1**, and the Vitest harness.
