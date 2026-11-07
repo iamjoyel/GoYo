@@ -108,7 +108,7 @@ export function Topbar({ toggleSidebar }: TopbarProps) {
               <button className="dropdown-item" onClick={() => { setUserOpen(false); navigate('/settings'); }}>
                 Account settings
               </button>
-              <button className="dropdown-item danger" onClick={() => auth.logout()}>
+              <button className="dropdown-item danger" onClick={() => api.signOut()}>
                 <LogOut size={16} /> Log out
               </button>
             </div>

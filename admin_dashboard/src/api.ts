@@ -596,6 +596,40 @@ export const api = {
     axios.post<{ status: string; message: string }>(`${API_ORIGIN}/api/auth/request-code`, { email }).then(res => res.data),
   verifyCode: (email: string, code: string) =>
     axios.post<AdminUser>(`${API_ORIGIN}/api/auth/verify-code`, { email, code }).then(res => res.data),
+  /**
+   * Sign out properly: revoke the session on the server, then drop it here.
+   *
+   * `auth.logout()` on its own only clears localStorage, so the token stayed
+   * valid for the rest of its 12 hours and anyone who had lifted it kept
+   * admin access (audit 2026-11-07, A1). The backend route exists for exactly
+   * this reason — its docstring was written when the phone app had the same
+   * bug — and the panel simply never called it.
+   *
+   * The local teardown runs in `finally`: a failed revoke must not strand the
+   * admin signed in on this machine. The server-side session then lives out
+   * its 12 hours, which is the old behaviour, not a new failure.
+   *
+   * Deliberately NOT wired into the 401 interceptor below, which keeps
+   * calling `auth.logout()`: revoking with a token the server has already
+   * refused would fire a pointless request, and a 401 on that request would
+   * re-enter the interceptor.
+   */
+  signOut: async () => {
+    try {
+      // An explicit timeout, because axios waits forever by default. The
+      // `finally` below only runs once this settles, so a connection that is
+      // accepted and then never answered -- a stalled worker, a captive
+      // portal -- would otherwise leave Log out doing visibly nothing, with
+      // no way out. Five seconds is far more than a token-version bump needs,
+      // and on timeout the catch runs and the local teardown still happens.
+      await axios.post(`${API_ORIGIN}/api/auth/logout`, {}, { timeout: 5000 });
+    } catch {
+      // Already expired, revoked, or the network is down — signing out of
+      // this browser is still the right outcome.
+    } finally {
+      auth.logout();
+    }
+  },
   changeLoginEmail: (new_email: string) =>
     axios.put<{ status: string; email: string; token: string }>(`${ADMIN}/login-email`, { new_email }).then(res => res.data),
 

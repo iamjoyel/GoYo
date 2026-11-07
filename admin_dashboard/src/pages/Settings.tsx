@@ -106,8 +106,14 @@ export function Settings() {
               <label>Role</label>
               <div><span className="badge badge-accent">{session?.role}</span></div>
             </div>
-            <button className="btn btn-ghost" onClick={() => auth.logout()}>
-              <LogOut size={15} /> Log out of admin panel
+            {/* "everywhere", not "of admin panel": signing out revokes the
+                session server-side by bumping the account's token version,
+                which ends every session it has — a second dashboard, and the
+                GoYo app if this address is signed in there. A token carries
+                no device identity, so it cannot be narrower than that, and
+                the label should not imply it is. */}
+            <button className="btn btn-ghost" onClick={() => api.signOut()}>
+              <LogOut size={15} /> Log out everywhere
             </button>
           </div>
         </div>

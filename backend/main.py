@@ -2704,14 +2704,33 @@ class DestinationCreateSchema(BaseModel):
     price: str
     image_url: Optional[str] = None
 
+# Caps on the app's home screen. Sized far above any real value -- the live
+# hero is a few words and a sentence -- so nothing legitimate is truncated;
+# they exist because the route had none at all and accepted a 5,000-character
+# title (audit 2026-11-07, A4). `List[str]` rather than a bare `list` for the
+# same reason the caps are here: the route joins these with a comma, so a
+# non-string used to be a 500 where it should be a 422.
+CONFIG_HERO_TITLE_MAX = 200
+CONFIG_HERO_SUBTITLE_MAX = 500
+CONFIG_HERO_IMAGE_MAX = 500
+CONFIG_CATEGORIES_MAX = 50
+CONFIG_CATEGORY_LEN_MAX = 60
+
 class ConfigUpdateSchema(BaseModel):
-    hero_title: str
-    hero_subtitle: str
-    categories: list
-    hero_image: Optional[str] = None
+    hero_title: str = Field(..., max_length=CONFIG_HERO_TITLE_MAX)
+    hero_subtitle: str = Field(..., max_length=CONFIG_HERO_SUBTITLE_MAX)
+    categories: List[str] = Field(..., max_length=CONFIG_CATEGORIES_MAX)
+    hero_image: Optional[str] = Field(None, max_length=CONFIG_HERO_IMAGE_MAX)
     # Top Destinations source: 'manual' (admin-curated list) or 'auto'
     # (top 5 rated spots in the traveller's own country).
     dest_mode: Optional[str] = None
+
+    @model_validator(mode="after")
+    def _check_category_lengths(self):
+        if any(len(c) > CONFIG_CATEGORY_LEN_MAX for c in self.categories):
+            raise ValueError(
+                f"each category must be {CONFIG_CATEGORY_LEN_MAX} characters or fewer")
+        return self
 
 class CategorySchema(BaseModel):
     id: int
@@ -4197,10 +4216,25 @@ def get_deletion_requests(db: Session = Depends(get_db)):
     reqs = db.query(DeletionRequest).all()
     return [{"id": r.id, "user": r.user_name, "email": r.email, "reason": r.reason, "date": r.date, "status": r.status} for r in reqs]
 
+# The whole vocabulary of DeletionRequest.status: the model's default
+# (Pending), the two outcomes, and nothing else. The dashboard's
+# pending-deletions tile counts the exact string "Pending", and the panel
+# filters on these three, so anything else makes a request invisible to both.
+DELETION_REQUEST_STATUSES = ("Pending", "Approved", "Rejected")
+
 @app.put("/api/admin/deletion-requests/{req_id}/status")
 def update_deletion_request(req_id: int, status: str,
                             actor: str = Depends(admin_actor),
                             db: Session = Depends(get_db)):
+    if status not in DELETION_REQUEST_STATUSES:
+        # Checked before the row is fetched, so a refused call changes
+        # nothing. This took a bare query string and wrote it straight
+        # through (audit 2026-11-07, A3): a request set to anything else
+        # left the Pending filter AND the dashboard's pending count, so it
+        # sat in the table unactioned with nobody told it was there.
+        raise HTTPException(
+            status_code=422,
+            detail=f"status must be one of {', '.join(DELETION_REQUEST_STATUSES)}")
     req = db.query(DeletionRequest).filter(DeletionRequest.id == req_id).first()
     if not req:
         raise HTTPException(status_code=404, detail="Request not found")
@@ -4427,25 +4461,46 @@ def get_config(db: Session = Depends(get_db)):
     }
 
 @app.put("/api/admin/content/config")
-def update_config(config: ConfigUpdateSchema, db: Session = Depends(get_db)):
+def update_config(config: ConfigUpdateSchema,
+                  actor: str = Depends(admin_actor),
+                  db: Session = Depends(get_db)):
+    """The app's home screen: hero, category chips and the destinations mode.
+
+    Audited because this is the widest-reach write on the admin surface --
+    every traveller sees the result on open -- and it was the one content
+    route that recorded neither who changed it nor what changed (audit
+    2026-11-07, A4). The row names the keys, not the prose: the trail says a
+    change happened and who made it, and the values live in app_config.
+    """
+    changed = []
+
     def update_key(key, value):
         db_conf = db.query(AppConfig).filter(AppConfig.key == key).first()
         if not db_conf:
             db_conf = AppConfig(key=key, value=value)
             db.add(db_conf)
+            changed.append(key)
         else:
+            if db_conf.value != value:
+                changed.append(key)
             db_conf.value = value
-            
+
+    # Validated before anything is written, so a bad dest_mode cannot leave
+    # the hero half-updated behind it.
+    if config.dest_mode and config.dest_mode not in ("manual", "auto"):
+        raise HTTPException(status_code=400, detail="dest_mode must be 'manual' or 'auto'")
+
     update_key('hero_title', config.hero_title)
     update_key('hero_subtitle', config.hero_subtitle)
     update_key('categories', ','.join(config.categories))
     if config.hero_image:
         update_key('hero_image', config.hero_image)
     if config.dest_mode:
-        if config.dest_mode not in ("manual", "auto"):
-            raise HTTPException(status_code=400, detail="dest_mode must be 'manual' or 'auto'")
         update_key('dest_mode', config.dest_mode)
     db.commit()
+    _audit(actor, "content_config_update",
+           target=", ".join(changed) if changed else "no change",
+           detail=f"dest_mode={config.dest_mode}" if config.dest_mode else None)
     return {"status": "success"}
 
 # User App Home Endpoint
@@ -5274,6 +5329,24 @@ def admin_support_reply(data: SupportReplySchema,
     if not text:
         raise HTTPException(status_code=400, detail="Reply is empty")
     email = data.email.strip().lower()
+    # The same rule the sibling PATCH applies (and the detail GET before it):
+    # no messages and no thread row is not a conversation. Without this a typo
+    # in the address fabricated one -- an admin's words stored against a
+    # stranger, plus a support_threads row keyed on their email (audit
+    # 2026-11-07, A7). Checked BEFORE anything is added, so a refused reply
+    # writes nothing. It is "messages OR a row", not "messages", so a
+    # conversation whose messages were purged can still be answered.
+    #
+    # This is therefore not the way to START a conversation with someone who
+    # has never written in: the reply box only ever opens on an existing
+    # thread, and the broadcast notice composer is the tool for reaching
+    # everyone else.
+    known = (db.query(SupportMessage.id)
+               .filter(SupportMessage.user_email == email).first() is not None
+             or db.query(SupportThread.user_email)
+                  .filter(SupportThread.user_email == email).first() is not None)
+    if not known:
+        raise HTTPException(status_code=404, detail="No such conversation")
     db.add(SupportMessage(user_email=email, sender="support", text=text,
                           created_at=datetime.now().isoformat(), read=False))
     # The traveller's questions are answered — stop them counting as waiting.
@@ -14024,7 +14097,20 @@ def admin_update_safety_report(report_id: int, data: SafetyReportPatch,
         raise HTTPException(status_code=422, detail="Unknown status")
     changes = []
     if data.assigned_to is not None:
-        r.assigned_to = data.assigned_to.strip()[:120] or None
+        asked = sanitize_text(data.assigned_to or "").strip()
+        if asked:
+            # Whitelisted against the Active Admins, exactly as the Feedback
+            # board and the Support inbox already do. This queue was the one
+            # that took any string (audit 2026-11-07, A5), and it is the most
+            # sensitive of the three: a report handed to someone who cannot
+            # sign in looks owned while nobody owns it.
+            assignee = _active_admin_addresses(db).get(asked.lower())
+            if assignee is None:
+                raise HTTPException(status_code=400,
+                                    detail="Assignee must be an active admin")
+        else:
+            assignee = None     # an explicit blank hands the report back
+        r.assigned_to = assignee
         changes.append("assignee")
     if data.resolution is not None:
         r.resolution = sanitize_text(data.resolution).strip()[:1000] or None

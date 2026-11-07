@@ -596,6 +596,16 @@ def test_the_literal_reply_route_is_not_swallowed_by_the_address_route():
     is added below it."""
     address = "zsupp_routeorder@test.com"
     _cohort()
+    # A real conversation to answer. Reply refuses an address that has never
+    # written in (audit 2026-11-07, A7) -- this test is about which ROUTE the
+    # path resolves to, so it needs a reply that would succeed on its merits,
+    # or a 404 from the guard would look exactly like the address route having
+    # swallowed the literal one.
+    # Dated in the PAST, unlike this file's 2027 cohort: the reply below is
+    # stamped with the real clock, so a 2027 question would sort after its
+    # own answer and the transcript assertion would read backwards.
+    _message(address, "user", "does the route still resolve?",
+             "2026-01-01T08:00:00", False)
     res = client.post("/api/admin/support/reply",
                       json={"email": address, "text": "still routed"},
                       headers=_headers())
@@ -603,7 +613,8 @@ def test_the_literal_reply_route_is_not_swallowed_by_the_address_route():
     assert res.json()["status"] == "sent"
     body = client.get(f"/api/admin/support/{address}",
                       headers=_headers()).json()
-    assert [m["text"] for m in body["messages"]] == ["still routed"]
+    assert [m["text"] for m in body["messages"]] == [
+        "does the route still resolve?", "still routed"]
 
 
 def test_an_admin_token_is_required():
