@@ -2217,6 +2217,36 @@ class UserSchema(BaseModel):
     class Config:
         from_attributes = True
 
+class AdminUserRow(BaseModel):
+    """What the admin Users page shows -- and nothing else.
+
+    `UserSchema` carries the whole profile: home address, phone number, date
+    of birth, gender. The admin list answered with `List[UserSchema]`, so
+    every page load sent all of it, for every traveller on the platform, to a
+    table that renders name, email, role, status and joined date -- and the
+    three sibling routes returning the same record (create, status, role) did
+    the same, to callers that discard the body entirely. Nothing read those
+    fields. They were simply in the browser, in devtools, and in any HAR an
+    admin ever saved (audit 2026-11-07, A2).
+
+    `id` is here because the row's own buttons act on it. The app's
+    GET /api/app/user/{email} keeps `UserSchema`: that is a person reading
+    their own record, which is the screen those fields exist for.
+    """
+    id: int
+    user_name: str
+    email: str
+    role: str
+    status: str
+    # Nullable in the table (`joined = Column(String)`), and pydantic rejects
+    # a None against `str` -- so a single row without a joined date fails
+    # validation for the WHOLE response and the Users page 500s instead of
+    # listing anybody. Optional here; the cell simply renders empty.
+    joined: Optional[str] = None
+
+    class Config:
+        from_attributes = True
+
 class LoginSchema(BaseModel):
     email: str
     password: str
@@ -2946,7 +2976,7 @@ def seed_data():
 # cannot forget the check. The app never called it; the admin panel's "Add user"
 # form did, and that form is how a second admin is onboarded (add the user, then
 # promote the role), so it moved rather than going.
-@app.post("/api/admin/users", response_model=UserSchema)
+@app.post("/api/admin/users", response_model=AdminUserRow)
 def register_user(user: RegisterSchema, actor: str = Depends(admin_actor),
                   db: Session = Depends(get_db)):
     # Format validation: username is letters/numbers/_ only; email must be
@@ -2995,6 +3025,53 @@ def register_user(user: RegisterSchema, actor: str = Depends(admin_actor),
             _apply_referral(db, email, user.referral_code)
     _audit(actor, "user_create", target=email)
     return new_user
+
+# Per-admin budgets for the few admin calls that are expensive or final.
+# AccessGuardMiddleware rate-limits /api/auth/ per IP; its /api/admin branch
+# imposed no budget of any kind, so one stolen admin token could pull the whole
+# feedback table as fast as the network allowed, or push a notification to
+# every traveller on the platform in a loop (audit 2026-11-07, A6).
+#
+# Deliberately narrow. A blanket ceiling on all of /api/admin/* was considered
+# and rejected: these counters live in one worker, so a global limit is either
+# loose enough to be decorative or tight enough to lock the owner out of their
+# own back office, and the panel's own polling sits close to any threshold
+# worth having. Bulk extraction and irreversible fan-out are the two shapes
+# where the NUMBER of requests is itself the harm, so those are what is capped.
+_ADMIN_BUDGETS: dict = {}           # (name, actor) -> [timestamps]
+
+# Up to FEEDBACK_EXPORT_MAX rows of tester free-text, admin notes, device
+# models and install ids per request. Twenty an hour is well past a day's
+# honest use of the Feedback board, and a hard stop on a scripted pull.
+ADMIN_EXPORT_BUDGET = 20
+ADMIN_EXPORT_WINDOW_S = 3600.0
+# A notice is pinned in the notification centre and pushed to every registered
+# phone, and nothing takes it back. The fan-out reaches everyone at once, so it
+# gets the tighter of the two; answering people one at a time is support work.
+ADMIN_BROADCAST_BUDGET = 6
+ADMIN_NOTICE_BUDGET = 60
+ADMIN_NOTICE_WINDOW_S = 3600.0
+
+
+def _admin_budget(name: str, actor: str, limit: int, window_s: float,
+                  message: str) -> None:
+    """Spend one of `actor`'s `limit` calls of `name` in the window, or 429.
+
+    Counted per admin rather than per IP: the point is to cap what one
+    *account* can take out or send, and behind the gate an admin's address is
+    the only stable identity there is. The call that gets through is counted,
+    so `limit` is the number that succeed inside a window.
+    """
+    key = (name, (actor or "?").strip().lower())
+    now = time.time()
+    hits = [t for t in _ADMIN_BUDGETS.get(key, []) if now - t < window_s]
+    if len(hits) >= limit:
+        raise HTTPException(status_code=429, detail=message)
+    hits.append(now)
+    if len(_ADMIN_BUDGETS) > 10000:        # cap memory under abuse
+        _ADMIN_BUDGETS.clear()
+    _ADMIN_BUDGETS[key] = hits
+
 
 # Per-account sign-in lockout. The per-IP limiter in AccessGuardMiddleware stops
 # one host spraying many accounts; this stops many hosts (or one behind a NAT)
@@ -3114,8 +3191,11 @@ def request_login_code(data: RequestCodeSchema, request: Request,
     generic = {"status": "ok",
                "message": "If that address can sign in, a code is on its way."}
     user = db.query(User).filter(User.email == email).first()
-    # Only admins use the code login — silently no-op for everyone else.
-    if not user or user.role != "Admin" or user.status == "Suspended":
+    # Only admins use the code login — silently no-op for everyone else. And
+    # only an ACTIVE one, because that is what AccessGuardMiddleware asks for
+    # when the token comes back (audit 2026-11-07, A9): mailing a code to a
+    # Pending admin only ever produced a session that 401'd on every call.
+    if not user or user.role != "Admin" or user.status != "Active":
         return generic
 
     if _code_locked(email):
@@ -3206,7 +3286,20 @@ def verify_login_code(data: VerifyCodeSchema, request: Request,
         raise invalid
 
     user = db.query(User).filter(User.email == email).first()
-    if not user or user.role != "Admin" or user.status == "Suspended":
+    # AccessGuardMiddleware's own rule: Admin AND Active. This check stopped at
+    # `!= "Suspended"`, so a Pending admin was handed a real token and then
+    # refused by the gate on every single request -- which reads as a broken
+    # panel rather than an account that is not active yet (audit 2026-11-07,
+    # A9). No recovery path is lost by tightening it: an Admin account can
+    # never be Deleted, because both delete paths refuse the role.
+    if not user or user.role != "Admin" or user.status != "Active":
+        if user is not None and user.role == "Admin":
+            # A correct code for an account that cannot use it. Worth a row,
+            # because the answer below deliberately says nothing -- and it
+            # cannot flood, since a code is only mailed to an Active admin.
+            _audit(email, "admin_code_refused", ip=ip,
+                   detail=f"account status is {user.status}, not Active",
+                   severity="warning")
         db.delete(rec); db.commit()
         raise invalid
     # Success — burn every admin code for this email and issue a session.
@@ -3639,9 +3732,20 @@ def signup_complete(req: SignupCompleteRequest, request: Request,
 
 # Admin Upload Endpoint
 @app.post("/api/admin/upload")
-def upload_file(file: UploadFile = File(...)):
+def upload_file(file: UploadFile = File(...),
+                actor: str = Depends(admin_actor)):
+    """Store an image under a random name and return its /uploads/<key> URL.
+
+    Audited like every other admin write (audit 2026-11-07, A8). This is the
+    one admin route that puts bytes of the admin's choosing on a public CDN,
+    under a URL that never expires, and it recorded nothing at all: not who,
+    not when, not what. The row carries the stored key, so a picture that
+    should not be there leads back to the session that put it there.
+    """
     # Random name + content sniffing — the client filename is never used.
-    return {"url": save_upload_image(file)}
+    url = save_upload_image(file)
+    _audit(actor, "admin_upload", target=url)
+    return {"url": url}
 
 # Admin-only view of the coin economy (the app has no coins API):
 # the global vault balance + every traveller's wallet, ranked by coins.
@@ -4063,7 +4167,7 @@ def get_audit_actions(db: Session = Depends(get_db)):
     rows = db.query(AuditLog.action).distinct().all()
     return sorted({r[0] for r in rows if r[0]})
 
-@app.get("/api/admin/users", response_model=List[UserSchema])
+@app.get("/api/admin/users", response_model=List[AdminUserRow])
 def get_users(db: Session = Depends(get_db)):
     return db.query(User).all()
 
@@ -4131,7 +4235,7 @@ def lift_ended_suspensions(db: Session) -> int:
             lifted += 1
     return lifted
 
-@app.put("/api/admin/users/{user_id}/status", response_model=UserSchema)
+@app.put("/api/admin/users/{user_id}/status", response_model=AdminUserRow)
 def update_user_status(user_id: int, data: UserStatusSchema,
                        actor: str = Depends(admin_actor),
                        db: Session = Depends(get_db)):
@@ -4157,7 +4261,7 @@ def update_user_status(user_id: int, data: UserStatusSchema,
            severity="warning" if data.status == "Suspended" else "info")
     return user
 
-@app.put("/api/admin/users/{user_id}/role", response_model=UserSchema)
+@app.put("/api/admin/users/{user_id}/role", response_model=AdminUserRow)
 def update_user_role(user_id: int, data: UserRoleSchema,
                      actor: str = Depends(admin_actor),
                      db: Session = Depends(get_db)):
@@ -5300,11 +5404,22 @@ def admin_send_notice(data: AdminNoticeSchema,
 
     one = (data.email or "").strip().lower()
     if one:
+        # Answering people one at a time is support work, so the budget here is
+        # wide; it exists so that a loop over the user list cannot become a
+        # broadcast by another route (audit 2026-11-07, A6).
+        _admin_budget("admin_notice", actor, ADMIN_NOTICE_BUDGET,
+                      ADMIN_NOTICE_WINDOW_S,
+                      "Too many notices in the last hour — try again later")
         recipients = [one] if db.query(User).filter(
             User.email == one).first() else []
         if not recipients:
             raise HTTPException(status_code=404, detail="No such user")
     else:
+        # A pinned row for every traveller plus a push to every phone they
+        # own, and nothing takes it back: the tighter of the two budgets.
+        _admin_budget("admin_broadcast", actor, ADMIN_BROADCAST_BUDGET,
+                      ADMIN_NOTICE_WINDOW_S,
+                      "Too many broadcasts in the last hour — try again later")
         # Everyone with a live account. Deleted/suspended addresses would only
         # accumulate rows nobody will ever read.
         recipients = [r[0] for r in db.query(User.email)
@@ -6109,6 +6224,11 @@ def admin_export_feedback(actor: str = Depends(admin_actor),
     Still an ordinary authenticated GET, which is why the dashboard fetches it
     with its Authorization header instead of opening it as a link.
     """
+    # Before the audit row below, which states that an admin took the table:
+    # a refused export took nothing, and must not claim otherwise.
+    _admin_budget("feedback_export", actor, ADMIN_EXPORT_BUDGET,
+                  ADMIN_EXPORT_WINDOW_S,
+                  "Too many exports in the last hour — try again later")
     # The filters go in the detail, so the record says what was taken, not
     # merely that something was. An unfiltered export is the whole table.
     applied = ", ".join(f"{k}={v}" for k, v in sorted(filters.items())

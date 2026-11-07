@@ -72,7 +72,8 @@ def _clean():
     db.query(main.LoginCode).delete()
     db.query(main.AuditLog).filter(main.AuditLog.action.in_(
         ("admin_password_login_refused", "admin_login", "admin_login_failed",
-         "admin_code_requested"))).delete(synchronize_session=False)
+         "admin_code_requested",
+         "admin_code_refused"))).delete(synchronize_session=False)
     db.commit()
     db.close()
     yield
@@ -471,3 +472,97 @@ def test_a_resend_gives_the_new_code_its_own_five_guesses(monkeypatch, fast_code
     # Four wrong guesses on the NEW code leaves it one; the old count must not carry.
     r = client.post("/api/auth/verify-code", json={"email": ADMIN, "code": code})
     assert r.status_code == 200, r.text
+
+
+# -- the issuer asks for exactly what the gate asks for ----------------------
+#
+# Audit 2026-11-07, A9. AccessGuardMiddleware wants an Active Admin; both
+# halves of the code door stopped at `!= "Suspended"`. A Pending admin was
+# therefore mailed a code, allowed to exchange it, handed a real session
+# token -- and then refused by the gate on every single request, which reads
+# as a broken panel rather than an account nobody has activated yet.
+
+
+def _set_status(email, status):
+    db = main.SessionLocal()
+    try:
+        db.query(main.User).filter(main.User.email == email).update(
+            {main.User.status: status}, synchronize_session=False)
+        db.commit()
+    finally:
+        db.close()
+
+
+@pytest.mark.parametrize("status", ["Pending", "Suspended", "Deleted"])
+def test_only_an_active_admin_is_sent_a_code(monkeypatch, status):
+    _user(ADMIN, "owner_admin", "Admin", ADMIN_PW)
+    _set_status(ADMIN, status)
+    sent = _mail(monkeypatch)
+    r = client.post("/api/auth/request-code", json={"email": ADMIN})
+    # Still the same generic answer: this route never says who can sign in.
+    assert r.status_code == 200, r.text
+    assert "on its way" in r.json()["message"]
+    assert sent == [], f"a {status} admin was mailed a sign-in code"
+
+
+@pytest.mark.parametrize("status", ["Pending", "Suspended", "Deleted"])
+def test_only_an_active_admin_can_exchange_a_code(monkeypatch, status):
+    """The code is issued while the account is Active, then it changes."""
+    _user(ADMIN, "owner_admin", "Admin", ADMIN_PW)
+    sent = _mail(monkeypatch)
+    assert client.post("/api/auth/request-code",
+                       json={"email": ADMIN}).status_code == 200
+    code = re.search(r">(\d{6})</p>", sent[-1][1]).group(1)
+    _set_status(ADMIN, status)
+
+    r = client.post("/api/auth/verify-code",
+                    json={"email": ADMIN, "code": code})
+    assert r.status_code == 401, r.text
+    # Word for word a wrong code's answer: this route must not report status.
+    assert r.json() == {"detail": "Invalid or expired code"}
+
+
+def test_a_pending_admin_is_never_handed_a_token(monkeypatch):
+    """The whole point of A9: no status the issuer accepts and the gate won't."""
+    _user(ADMIN, "owner_admin", "Admin", ADMIN_PW)
+    sent = _mail(monkeypatch)
+    client.post("/api/auth/request-code", json={"email": ADMIN})
+    code = re.search(r">(\d{6})</p>", sent[-1][1]).group(1)
+    _set_status(ADMIN, "Pending")
+    r = client.post("/api/auth/verify-code",
+                    json={"email": ADMIN, "code": code})
+    assert "token" not in r.json()
+    # And the gate would have refused that token anyway -- which is the
+    # 401-on-every-page the old behaviour produced.
+    assert not _opens_admin_api(main.create_session_token(ADMIN, amr="otp"))
+
+
+def test_the_silent_refusal_says_why_in_the_audit_trail(monkeypatch):
+    _user(ADMIN, "owner_admin", "Admin", ADMIN_PW)
+    sent = _mail(monkeypatch)
+    client.post("/api/auth/request-code", json={"email": ADMIN})
+    code = re.search(r">(\d{6})</p>", sent[-1][1]).group(1)
+    _set_status(ADMIN, "Pending")
+    client.post("/api/auth/verify-code", json={"email": ADMIN, "code": code})
+    rows = _audit_rows("admin_code_refused", ADMIN)
+    assert len(rows) == 1, "the one record that explains an otherwise mute 401"
+    assert "Pending" in (rows[0].detail or "")
+    assert rows[0].severity == "warning"
+
+
+def test_a_code_for_an_address_with_no_account_leaves_no_row(monkeypatch):
+    """The row is for an admin who cannot sign in, not for every probe."""
+    _user(ADMIN, "owner_admin", "Admin", ADMIN_PW)
+    sent = _mail(monkeypatch)
+    client.post("/api/auth/request-code", json={"email": ADMIN})
+    code = re.search(r">(\d{6})</p>", sent[-1][1]).group(1)
+    db = main.SessionLocal()
+    try:
+        db.query(main.User).filter(main.User.email == ADMIN).delete()
+        db.commit()
+    finally:
+        db.close()
+    r = client.post("/api/auth/verify-code",
+                    json={"email": ADMIN, "code": code})
+    assert r.status_code == 401
+    assert _audit_rows("admin_code_refused", ADMIN) == []

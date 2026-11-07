@@ -31,10 +31,53 @@ axios.interceptors.response.use(
   },
 );
 
-/** Resolve a backend-relative image path (e.g. /uploads/x.jpg) to a full URL. */
-export const imageUrl = (path?: string | null) => {
-  if (!path) return '';
-  return path.startsWith('http') ? path : `${API_ORIGIN}${path}`;
+/**
+ * The origins an image may be served from.
+ *
+ * Everything the panel shows was uploaded through POST /api/admin/upload and
+ * stored as a backend-relative `/uploads/<key>` path, which the API 302s to
+ * the media bucket — so these two are the only origins a real picture ever
+ * comes from. VITE_MEDIA_ORIGIN is there for a deployment that moves the
+ * bucket; it is not normally set.
+ */
+const MEDIA_ORIGINS = [
+  API_ORIGIN,
+  (import.meta.env.VITE_MEDIA_ORIGIN as string | undefined) ||
+    'https://media.goyonders.com',
+].map(origin => {
+  try {
+    return new URL(origin).origin;
+  } catch {
+    return origin;
+  }
+});
+
+/**
+ * Resolve a stored image path (e.g. /uploads/x.jpg) to a URL worth rendering.
+ *
+ * An absolute URL passes through only when it points at one of our own
+ * origins. It used to pass through whatever the field happened to hold, and
+ * the deployed CSP allowed `img-src https:`, so any absolute URL that reached
+ * a row — a hand-edited record, a restored backup, the seed block's
+ * picsum.photos links — made the admin's browser fetch from a third party,
+ * and told that third party an admin had opened the page (audit 2026-11-07,
+ * A10). Anything else returns `undefined`, the same answer a missing path
+ * gets: React then leaves the attribute off entirely, so the <img> shows its
+ * alt text and no request is made. (`''` would do the same, but React 19
+ * warns about an empty src on every render, and it is right to.)
+ */
+export const imageUrl = (path?: string | null): string | undefined => {
+  if (!path) return undefined;
+  if (!/^https?:\/\//i.test(path)) {
+    // Backend-relative, the shape save_upload_image returns.
+    return `${API_ORIGIN}${path.startsWith('/') ? path : `/${path}`}`;
+  }
+  try {
+    const url = new URL(path);
+    return MEDIA_ORIGINS.includes(url.origin) ? url.href : undefined;
+  } catch {
+    return undefined;
+  }
 };
 
 export interface SupportMessage {
@@ -364,7 +407,9 @@ export interface AdminUser {
   email: string;
   role: string;
   status: string;
-  joined: string;
+  /** Nullable in the backend's own table, so not every account has one. */
+  joined: string | null;
+  /** Only present on the /api/auth/verify-code response. */
   profile_image_url?: string | null;
   /** Only present on the /api/auth/verify-code response. */
   token?: string | null;
