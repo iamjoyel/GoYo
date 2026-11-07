@@ -616,7 +616,13 @@ export const api = {
    */
   signOut: async () => {
     try {
-      await axios.post(`${API_ORIGIN}/api/auth/logout`, {});
+      // An explicit timeout, because axios waits forever by default. The
+      // `finally` below only runs once this settles, so a connection that is
+      // accepted and then never answered -- a stalled worker, a captive
+      // portal -- would otherwise leave Log out doing visibly nothing, with
+      // no way out. Five seconds is far more than a token-version bump needs,
+      // and on timeout the catch runs and the local teardown still happens.
+      await axios.post(`${API_ORIGIN}/api/auth/logout`, {}, { timeout: 5000 });
     } catch {
       // Already expired, revoked, or the network is down — signing out of
       // this browser is still the right outcome.
