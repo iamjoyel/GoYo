@@ -23,6 +23,14 @@ Same shared-database hazard as its sibling: other modules import `main` bare,
 so a full-suite run needs GOYO_DATABASE_URL set in the shell before pytest
 starts. Nothing here asserts a table-wide absolute, and every test cleans up
 the rows it made, because CI runs the whole list against one SQLite file.
+
+**The A6 budgets are process-global and CI runs every module in one process,
+against one database, as one seeded admin.** `_ADMIN_BUDGETS` is not reset
+between modules, so the 20-per-hour export and 6-per-hour broadcast ceilings
+are shared by the whole run. The autouse fixture below clears them before and
+after each test here; a test file elsewhere that loops either route past its
+ceiling will pass alone and fail only in CI, with a 429 that looks nothing
+like the bug. If you add one, call `main._ADMIN_BUDGETS.clear()` in its setup.
 """
 import io
 import os
@@ -197,6 +205,31 @@ def test_a2_one_row_without_a_joined_date_does_not_break_the_list():
         _drop_users(undated)
 
 
+def test_a2_a_row_with_no_name_does_not_break_the_list():
+    """`user_name`, `email`, `role` and `status` are nullable columns too.
+
+    Not reachable through the app -- both insert paths set all four -- but a
+    restored dump or a hand-written fix can leave one NULL, and pydantic
+    failing on that one row would hide every other account behind a 500.
+    """
+    nameless = "zfix2_nameless@test.com"
+    _user(nameless, "zfix2nameless")
+    db = main.SessionLocal()
+    try:
+        db.query(main.User).filter(main.User.email == nameless).update(
+            {main.User.user_name: None}, synchronize_session=False)
+        db.commit()
+    finally:
+        db.close()
+    try:
+        r = client.get("/api/admin/users", headers=_admin_headers())
+        assert r.status_code == 200, r.text
+        row = next(x for x in r.json() if x["email"] == nameless)
+        assert row["user_name"] == ""
+    finally:
+        _drop_users(nameless)
+
+
 def test_a2_creating_a_user_does_not_echo_a_profile():
     created = "zfix2_created@test.com"
     _drop_users(created)
@@ -243,6 +276,53 @@ def test_a2_a_traveller_still_sees_their_own_profile(
     assert body["address"] == "7 Hidden Lane, Edinburgh"
     assert body["phone_no"] == "+44 7700 900123"
     assert body["dob"] == "1994-03-21" and body["gender"] == "female"
+
+
+# ── A9 · the role route must not mint an admin the gate refuses ─────────────
+#
+# The emailed-code door now asks for Active, like the gate. The one way left
+# to create an administrator who can never sign in was to promote an account
+# that is not Active -- which nothing stopped. Found in review of the A9 fix.
+
+@pytest.mark.parametrize("status", ["Pending", "Suspended", "Deleted"])
+def test_a9_an_inactive_account_cannot_be_promoted_to_admin(status):
+    uid = _user(_TRAVELLER, "zfix2traveller", status=status)
+    try:
+        r = client.put(f"/api/admin/users/{uid}/role",
+                       headers=_admin_headers(), json={"role": "Admin"})
+        assert r.status_code == 400, r.text
+        assert status in r.json()["detail"]
+        db = main.SessionLocal()
+        try:
+            assert db.get(main.User, uid).role == "User"
+        finally:
+            db.close()
+    finally:
+        _drop_users(_TRAVELLER)
+
+
+def test_a9_an_active_account_is_still_promotable():
+    uid = _user(_TRAVELLER, "zfix2traveller")
+    try:
+        r = client.put(f"/api/admin/users/{uid}/role",
+                       headers=_admin_headers(), json={"role": "Admin"})
+        assert r.status_code == 200, r.text
+        assert r.json()["role"] == "Admin"
+    finally:
+        _drop_users(_TRAVELLER)
+
+
+def test_a9_demoting_an_inactive_admin_is_still_allowed():
+    """The guard is about *becoming* an admin, not about ceasing to be one."""
+    _user(_ADMIN_2, "zfix2admintwo", role="Admin")
+    uid = _user(_ADMIN_2, "zfix2admintwo", role="Admin", status="Suspended")
+    try:
+        r = client.put(f"/api/admin/users/{uid}/role",
+                       headers=_admin_headers(), json={"role": "User"})
+        assert r.status_code == 200, r.text
+        assert r.json()["role"] == "User"
+    finally:
+        _drop_users(_ADMIN_2)
 
 
 # ── A8 · an upload leaves a record ───────────────────────────────────────────

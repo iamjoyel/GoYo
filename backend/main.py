@@ -5,7 +5,7 @@ from fastapi.middleware.gzip import GZipMiddleware
 from fastapi.staticfiles import StaticFiles
 from starlette.middleware.base import BaseHTTPMiddleware
 import re
-from pydantic import BaseModel, Field, model_validator
+from pydantic import BaseModel, Field, field_validator, model_validator
 import key_service
 import logging
 import knowledge_pipeline
@@ -2244,6 +2244,19 @@ class AdminUserRow(BaseModel):
     # listing anybody. Optional here; the cell simply renders empty.
     joined: Optional[str] = None
 
+    @field_validator("user_name", "email", "role", "status", mode="before")
+    @classmethod
+    def _blank_rather_than_none(cls, v):
+        """Every one of these is a nullable column too.
+
+        A row missing one is broken, but it must not take the whole page down
+        with it: pydantic rejects None against `str`, and ONE bad row fails
+        validation for the entire response, so the list 500s instead of
+        showing the other accounts. A blank cell beside a real id is the
+        recoverable answer -- the admin can see the row and fix it.
+        """
+        return "" if v is None else v
+
     class Config:
         from_attributes = True
 
@@ -3290,8 +3303,9 @@ def verify_login_code(data: VerifyCodeSchema, request: Request,
     # `!= "Suspended"`, so a Pending admin was handed a real token and then
     # refused by the gate on every single request -- which reads as a broken
     # panel rather than an account that is not active yet (audit 2026-11-07,
-    # A9). No recovery path is lost by tightening it: an Admin account can
-    # never be Deleted, because both delete paths refuse the role.
+    # A9). Nothing loses a way back in: neither delete path will touch an
+    # Admin, and promoting an account that is not Active to Admin is refused
+    # where that happens (update_user_role), so this cannot strand anybody.
     if not user or user.role != "Admin" or user.status != "Active":
         if user is not None and user.role == "Admin":
             # A correct code for an account that cannot use it. Worth a row,
@@ -4274,6 +4288,16 @@ def update_user_role(user_id: int, data: UserRoleSchema,
         admin_count = db.query(User).filter(User.role == "Admin").count()
         if admin_count <= 1:
             raise HTTPException(status_code=400, detail="Cannot demote the last admin")
+    if data.role == "Admin" and user.status != "Active":
+        # The admin gate wants Admin AND Active, and so now does the emailed-code
+        # door (audit 2026-11-07, A9). Promoting a Suspended, Pending or
+        # soft-Deleted account would therefore mint an administrator who can
+        # never sign in: no code is mailed and none is accepted. Refuse here and
+        # say so, rather than creating the account and leaving the next person
+        # to work out why the panel will not let them in.
+        raise HTTPException(
+            status_code=400,
+            detail=f"Activate the account first — it is {user.status}")
     old = user.role
     user.role = data.role
     db.commit()
