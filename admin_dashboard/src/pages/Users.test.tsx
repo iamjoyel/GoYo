@@ -15,7 +15,10 @@ const mocks = vi.hoisted(() => ({
 
 vi.mock('../api', async importOriginal => {
   const actual = await importOriginal<typeof import('../api')>();
-  return { ...actual, api: { ...actual.api, ...mocks } };
+  const { strictApi } = await import('../test/api-mock');
+  // strictApi, not `{ ...actual.api, ...mocks }`: anything this file forgets
+  // to stub must fail here rather than quietly reach the network.
+  return { ...actual, api: strictApi(actual.api, mocks) };
 });
 
 const user = (over: Partial<AdminUser> & { id: number }): AdminUser => ({

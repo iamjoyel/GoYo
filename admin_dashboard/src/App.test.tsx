@@ -5,17 +5,25 @@ import { auth } from './auth';
 import type { AdminSession } from './auth';
 
 /**
- * The Dashboard is whatever renders behind the session guard, and it asks for
- * stats the moment it mounts. A promise that never settles leaves it on its
- * spinner, which is what we want: these tests are about *which* of the two
- * trees App chooses, not about anything inside either one.
+ * Everything the signed-in tree asks for on mount.
+ *
+ * The Dashboard wants stats; a promise that never settles leaves it on its
+ * spinner, which is what we want, because these tests are about *which* of
+ * the two trees App chooses rather than anything inside either one. Topbar
+ * wants the deletion queue -- easy to miss, and leaving it out is what made
+ * this suite send real requests to localhost:8000.
  */
+const mocks = vi.hoisted(() => ({
+  getStats: () => new Promise(() => {}),
+  getDeletionRequests: () => Promise.resolve([]),
+}));
+
 vi.mock('./api', async importOriginal => {
   const actual = await importOriginal<typeof import('./api')>();
-  return {
-    ...actual,
-    api: { ...actual.api, getStats: () => new Promise(() => {}) },
-  };
+  const { strictApi } = await import('./test/api-mock');
+  // strictApi, not `{ ...actual.api, ...mocks }`: anything this file forgets
+  // to stub must fail here rather than quietly reach the network.
+  return { ...actual, api: strictApi(actual.api, mocks) };
 });
 
 const SESSION: AdminSession = {
