@@ -87,12 +87,12 @@ request — but it is a workflow failure, not a failed deletion.
 
 | # | Finding | Sev | Location | Status |
 |---|---|---|---|---|
-| B1 | **An outage on Content Manager reads as "No highlights yet."** Three of four loads are discarded with `.catch(() => {})`; the page has no loading state and never imports `LoadError`. | Medium | `ContentManager.tsx:31-37` | Open |
-| B2 | Same shape on the Analytics audit panel: a failed load renders "No audit events yet." | Low | `Analytics.tsx:67,79` | Open |
-| B3 | **Feedback's pager disagrees with itself** — `disabled` reads `shown.page`, the click steps `query.page`. A second Next before the first answer overshoots. | Low | `Feedback.tsx:1382-1392` | Open |
-| B4 | Escape in the Feedback detail sheet discards whatever is being typed. `Modal.tsx:28-30` guards this; `DetailDrawer` hand-rolls its own and does not. | Low | `Feedback.tsx:350-354` | Open |
-| B5 | A safety report's Resolution field never re-syncs after save, so a server-normalised value is not shown. | Low | `Safety.tsx:420` | Open |
-| B6 | **Destructive actions with no confirmation**: promoting a user to Admin, rejecting a deletion request (approve *is* confirmed), and deciding an appeal — which the UI itself calls final. | Low | `Users.tsx:196`, `DeletionRequests.tsx:115`, `Safety.tsx:652-657` | Open |
+| B1 | **An outage on Content Manager reads as "No highlights yet."** Three of four loads are discarded with `.catch(() => {})`; the page has no loading state and never imports `LoadError`. | Medium | `ContentManager.tsx:31-37` | **Fixed** |
+| B2 | Same shape on the Analytics audit panel: a failed load renders "No audit events yet." | Low | `Analytics.tsx:67,79` | **Fixed** |
+| B3 | **Feedback's pager disagrees with itself** — `disabled` reads `shown.page`, the click steps `query.page`. A second Next before the first answer overshoots. | Low | `Feedback.tsx:1382-1392` | **Fixed** |
+| B4 | Escape in the Feedback detail sheet discards whatever is being typed. `Modal.tsx:28-30` guards this; `DetailDrawer` hand-rolls its own and does not. | Low | `Feedback.tsx:350-354` | **Fixed** |
+| B5 | A safety report's Resolution field never re-syncs after save, so a server-normalised value is not shown. | Low | `Safety.tsx:420` | **Fixed** |
+| B6 | **Destructive actions with no confirmation**: promoting a user to Admin, rejecting a deletion request (approve *is* confirmed), and deciding an appeal — which the UI itself calls final. | Low | `Users.tsx:196`, `DeletionRequests.tsx:115`, `Safety.tsx:652-657` | **Fixed** |
 
 B1 and B2 are **recurring bug shape #2** (network failure stated as fact) — the
 same defect finding F6 fixed across five pages on 2026-10-16. Content Manager
@@ -100,6 +100,24 @@ and the Analytics audit panel were missed in that sweep.
 
 B3 is the defect fixed in `Support.tsx:500-520` last session, where the fix
 carries a comment explaining it. Feedback was never updated to match.
+
+**All six were fixed on 2026-11-08** (`.claude/workflow/admin-audit-fixes-3/`,
+merged `fc6ac63`, live on the panel the same day). Two things came out of
+doing it that this report had not recorded:
+
+- **B1 is not cosmetic.** `config` falls back to empty strings and
+  `api.saveConfig` is a full `PUT`, so after a failed config load the form
+  showed blanks that looked like real content, and both **Save changes** and
+  the one-click destinations toggle would have written them over the live
+  home page for every traveller in the app — hero title, subtitle, categories
+  and image. That is recurring shape #6 sitting underneath shape #2. Both
+  write paths now refuse to run from defaults.
+- **Locations had the same bug one modal further in**, found by grepping B1's
+  siblings rather than by this audit: `getCategories` swallowed its failure,
+  so the category manager said *"No categories yet — add one above."* and
+  invited an admin to re-create categories that already exist. Fixed with the
+  rest. The sweep's own lesson, again: when fixing one surface, grep for its
+  siblings.
 
 ---
 
@@ -233,4 +251,4 @@ the owner out of their own back office. The two shapes where the *number* of
 requests is itself the harm — bulk extraction and irreversible fan-out — are
 what is capped. The reasoning sits in the helper's own comment.
 
-Still open: **B1-B6**, **E1**, **E2**, **D1**, and the Vitest harness.
+Still open: **E1**, **E2**, **D1**, and the Vitest harness.
