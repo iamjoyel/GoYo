@@ -1,0 +1,214 @@
+import axios, { AxiosError } from 'axios';
+import type { AxiosAdapter, AxiosResponse, InternalAxiosRequestConfig } from 'axios';
+import { afterAll, beforeAll, beforeEach, describe, expect, it } from 'vitest';
+import { api, API_ORIGIN, imageUrl } from './api';
+import { auth } from './auth';
+import type { AdminSession } from './auth';
+
+const SESSION: AdminSession = {
+  user_name: 'goyo_admin',
+  email: 'admin@goyo.com',
+  role: 'Admin',
+  token: 'test-token',
+};
+
+/**
+ * A stand-in transport, so the interceptors run exactly as they do in the
+ * browser while nothing leaves the process.
+ *
+ * Swapping the adapter rather than mocking the `axios` module is deliberate:
+ * the request and response interceptors are registered on the real axios
+ * instance when `api.ts` is imported, and a module mock would replace the
+ * very thing under test.
+ */
+const sent: InternalAxiosRequestConfig[] = [];
+let respond: (config: InternalAxiosRequestConfig) => Promise<AxiosResponse>;
+
+const reply = (config: InternalAxiosRequestConfig, status: number): AxiosResponse => ({
+  data: {}, status, statusText: '', headers: {}, config,
+});
+
+const originalAdapter = axios.defaults.adapter;
+beforeAll(() => {
+  axios.defaults.adapter = (async (config: InternalAxiosRequestConfig) => {
+    sent.push(config);
+    const response = await respond(config);
+    // An adapter owns `validateStatus`: axios's own transports call settle()
+    // inside themselves, so a stand-in that simply resolves would hand a 401
+    // back as a success and the response interceptor would never run -- which
+    // is most of what these tests are here to exercise.
+    if (config.validateStatus && !config.validateStatus(response.status)) {
+      throw new AxiosError(
+        `Request failed with status code ${response.status}`,
+        AxiosError.ERR_BAD_REQUEST,
+        config,
+        null,
+        response,
+      );
+    }
+    return response;
+  }) as AxiosAdapter;
+});
+afterAll(() => {
+  axios.defaults.adapter = originalAdapter;
+});
+beforeEach(() => {
+  sent.length = 0;
+  respond = async config => reply(config, 200);
+});
+
+const authHeader = (config: InternalAxiosRequestConfig) =>
+  config.headers.get('Authorization');
+
+describe('queryString, through the export URL that returns it unsent', () => {
+  it('leaves no trailing "?" for an empty query', () => {
+    // A bare "?" is a different string to caches, logs and ETag comparisons,
+    // for a request that filters nothing.
+    expect(api.feedbackExportUrl({})).toBe(`${API_ORIGIN}/api/admin/feedback/export.csv`);
+  });
+
+  it('serialises the values that are set', () => {
+    expect(api.feedbackExportUrl({ page: 2, page_size: 25 }))
+      .toBe(`${API_ORIGIN}/api/admin/feedback/export.csv?page=2&page_size=25`);
+  });
+
+  it('drops undefined, null and blank rather than sending them empty', () => {
+    // The backend would otherwise have to tell `status=` apart from "no
+    // status filter", which is a distinction nobody wants to maintain twice.
+    expect(api.feedbackExportUrl({ q: '', status: undefined, kind: '   ', page: 1 }))
+      .toBe(`${API_ORIGIN}/api/admin/feedback/export.csv?page=1`);
+  });
+
+  it('trims the values it keeps', () => {
+    expect(api.feedbackExportUrl({ q: '  crash on rotate  ' }))
+      .toBe(`${API_ORIGIN}/api/admin/feedback/export.csv?q=crash+on+rotate`);
+  });
+
+  it('encodes characters that would otherwise change the query', () => {
+    expect(api.feedbackExportUrl({ q: 'a&b=c' }))
+      .toBe(`${API_ORIGIN}/api/admin/feedback/export.csv?q=a%26b%3Dc`);
+  });
+
+  it('keeps a zero', () => {
+    // The emptiness check runs on the *string*, so 0 survives where a check
+    // on the raw value would have silently dropped it.
+    expect(api.feedbackExportUrl({ page: 0 }))
+      .toBe(`${API_ORIGIN}/api/admin/feedback/export.csv?page=0`);
+  });
+});
+
+describe('imageUrl', () => {
+  it('has nothing to show for an empty path', () => {
+    expect(imageUrl(undefined)).toBeUndefined();
+    expect(imageUrl(null)).toBeUndefined();
+    expect(imageUrl('')).toBeUndefined();
+  });
+
+  it('resolves a stored path against the API origin', () => {
+    expect(imageUrl('/uploads/a.png')).toBe(`${API_ORIGIN}/uploads/a.png`);
+    expect(imageUrl('uploads/a.png')).toBe(`${API_ORIGIN}/uploads/a.png`);
+  });
+
+  it('passes through our own two origins', () => {
+    expect(imageUrl(`${API_ORIGIN}/uploads/a.png`)).toBe(`${API_ORIGIN}/uploads/a.png`);
+    expect(imageUrl('https://media.goyonders.com/a.png'))
+      .toBe('https://media.goyonders.com/a.png');
+  });
+
+  /**
+   * Audit finding A10. Any absolute URL that reached a record used to be
+   * rendered, so a hand-edited row or a restored backup could make an admin's
+   * browser fetch from a third party -- telling that third party an admin had
+   * the page open. `undefined` and not `''`: React then omits the attribute
+   * instead of warning about an empty src on every render.
+   */
+  it('refuses an origin that is not ours', () => {
+    expect(imageUrl('https://evil.example/a.png')).toBeUndefined();
+    expect(imageUrl('http://tracker.test/pixel.gif')).toBeUndefined();
+  });
+
+  it('is not fooled by a lookalike host', () => {
+    expect(imageUrl('https://media.goyonders.com.evil.example/a.png')).toBeUndefined();
+    expect(imageUrl('https://evil.example/?x=https://media.goyonders.com')).toBeUndefined();
+  });
+
+  it('returns nothing for an unparseable absolute URL', () => {
+    expect(imageUrl('https://')).toBeUndefined();
+  });
+
+  it('treats a non-http string as a path, never as a scheme', () => {
+    // `javascript:` never survives as a scheme: it fails the http(s) test and
+    // is resolved as a relative path, so the worst case is a 404 image.
+    expect(imageUrl('javascript:alert(1)')).toBe(`${API_ORIGIN}/javascript:alert(1)`);
+  });
+});
+
+describe('the request interceptor', () => {
+  it('attaches the session token to our own origin', async () => {
+    auth.save(SESSION);
+    await api.getStats();
+    expect(authHeader(sent[0])).toBe('Bearer test-token');
+  });
+
+  it('sends no Authorization when signed out', async () => {
+    await api.getStats();
+    expect(authHeader(sent[0])).toBeFalsy();
+  });
+
+  it('never attaches the token to a third-party origin', async () => {
+    // The guard is `config.url?.startsWith(API_ORIGIN)`. Without it, any call
+    // this app makes elsewhere would hand over a live admin credential.
+    auth.save(SESSION);
+    await axios.get('https://example.test/anything');
+    expect(authHeader(sent[0])).toBeFalsy();
+  });
+});
+
+describe('the response interceptor', () => {
+  it('signs out on a 401 from the admin API', async () => {
+    auth.save(SESSION);
+    respond = async config => reply(config, 401);
+    await expect(api.getStats()).rejects.toThrow();
+    expect(auth.get()).toBeNull();
+  });
+
+  it('leaves the session alone on a 401 from somewhere else', async () => {
+    // Asking for a sign-in code with a stale address is a 4xx about that
+    // request, not a verdict on the session the admin already has.
+    auth.save(SESSION);
+    respond = async config => reply(config, 401);
+    await expect(api.requestCode('someone@example.com')).rejects.toThrow();
+    expect(auth.get()).toEqual(SESSION);
+  });
+
+  it('does not sign out on a server error', async () => {
+    auth.save(SESSION);
+    respond = async config => reply(config, 500);
+    await expect(api.getStats()).rejects.toThrow();
+    expect(auth.get()).toEqual(SESSION);
+  });
+});
+
+describe('signOut', () => {
+  /**
+   * Audit finding A1: the panel used to call `auth.logout()`, which clears
+   * localStorage and nothing else, so the token stayed valid server-side for
+   * the rest of its 12 hours.
+   */
+  it('revokes the session on the server before dropping it here', async () => {
+    auth.save(SESSION);
+    await api.signOut();
+    expect(sent.map(c => c.url)).toContain(`${API_ORIGIN}/api/auth/logout`);
+    expect(sent[0].method).toBe('post');
+    expect(auth.get()).toBeNull();
+  });
+
+  it('still signs out locally when the revoke fails', async () => {
+    // Expired, already revoked, or the network is down: staying signed in on
+    // this machine is the one outcome that helps nobody.
+    auth.save(SESSION);
+    respond = async () => { throw new Error('network down'); };
+    await api.signOut();
+    expect(auth.get()).toBeNull();
+  });
+});

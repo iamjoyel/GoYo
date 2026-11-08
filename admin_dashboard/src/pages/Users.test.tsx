@@ -1,0 +1,164 @@
+import { beforeEach, describe, expect, it, vi } from 'vitest';
+import { render, screen, waitFor, within } from '@testing-library/react';
+import userEvent from '@testing-library/user-event';
+import { Users } from './Users';
+import { auth } from '../auth';
+import type { AdminUser } from '../api';
+
+const mocks = vi.hoisted(() => ({
+  getUsers: vi.fn(),
+  updateUserRole: vi.fn(),
+  updateUserStatus: vi.fn(),
+  deleteUser: vi.fn(),
+  register: vi.fn(),
+}));
+
+vi.mock('../api', async importOriginal => {
+  const actual = await importOriginal<typeof import('../api')>();
+  return { ...actual, api: { ...actual.api, ...mocks } };
+});
+
+const user = (over: Partial<AdminUser> & { id: number }): AdminUser => ({
+  user_name: `user${over.id}`,
+  email: `user${over.id}@example.com`,
+  role: 'User',
+  status: 'Active',
+  joined: '2026-01-01',
+  ...over,
+});
+
+const ME = user({ id: 1, user_name: 'goyo_admin', email: 'admin@goyo.com', role: 'Admin' });
+const TRAVELLER = user({ id: 2, user_name: 'traveller', email: 'traveller@example.com' });
+const SUSPENDED = user({ id: 3, user_name: 'sam', email: 'sam@example.com', status: 'Suspended' });
+const OTHER_ADMIN = user({ id: 4, user_name: 'dana', email: 'dana@example.com', role: 'Admin' });
+
+const ROWS = [ME, TRAVELLER, SUSPENDED, OTHER_ADMIN];
+
+/**
+ * Opens the role dropdown in one account's row and returns that menu.
+ *
+ * Scoped to the row, because every other row has a trigger button carrying
+ * its own role name — a document-wide query for "Admin" matches those too.
+ */
+async function openRoleMenu(email: string, press: ReturnType<typeof userEvent.setup>) {
+  const row = (await screen.findByText(email)).closest('tr')!;
+  // Second column is Role; before it opens, its only control is the trigger.
+  const cell = within(row).getAllByRole('cell')[1];
+  await press.click(within(cell).getByRole('button'));
+  const menu = cell.querySelector('.dropdown-menu');
+  if (!menu) throw new Error(`the role menu did not open for ${email}`);
+  return menu as HTMLElement;
+}
+
+beforeEach(() => {
+  // `restoreMocks` wipes implementations between tests, so they are set here
+  // rather than once at the top.
+  mocks.getUsers.mockResolvedValue(ROWS);
+  mocks.updateUserRole.mockResolvedValue(TRAVELLER);
+  auth.save({
+    user_name: ME.user_name, email: ME.email, role: 'Admin', token: 'test-token',
+  });
+});
+
+describe('changing a role', () => {
+  it('saves a change that does not touch Admin without asking', async () => {
+    const press = userEvent.setup();
+    render(<Users />);
+    const menu = await openRoleMenu(TRAVELLER.email, press);
+
+    await press.click(within(menu).getByRole('button', { name: /^host/i }));
+
+    await waitFor(() => expect(mocks.updateUserRole).toHaveBeenCalledWith(TRAVELLER.id, 'Host'));
+    // A confirmation on every harmless change is one people learn to click
+    // through, including the one that matters.
+    expect(screen.queryByRole('dialog')).not.toBeInTheDocument();
+  });
+
+  /**
+   * Audit finding B6. Promoting someone hands over every screen in this
+   * panel -- moderation decisions, deletion requests, the lot -- and it used
+   * to be one click in a dropdown with no confirmation at all.
+   */
+  it('asks before granting admin access, and sends nothing until confirmed', async () => {
+    const press = userEvent.setup();
+    render(<Users />);
+    const menu = await openRoleMenu(TRAVELLER.email, press);
+
+    await press.click(within(menu).getByRole('button', { name: /^admin/i }));
+
+    const dialog = await screen.findByRole('dialog');
+    expect(within(dialog).getByRole('heading', { name: /give admin access/i }))
+      .toBeInTheDocument();
+    expect(within(dialog).getByText(/read and change everything in this panel/i))
+      .toBeInTheDocument();
+    expect(mocks.updateUserRole).not.toHaveBeenCalled();
+
+    await press.click(within(dialog).getByRole('button', { name: /give admin access/i }));
+    await waitFor(() => expect(mocks.updateUserRole).toHaveBeenCalledWith(TRAVELLER.id, 'Admin'));
+  });
+
+  it('cancelling the promotion sends nothing', async () => {
+    const press = userEvent.setup();
+    render(<Users />);
+    const menu = await openRoleMenu(TRAVELLER.email, press);
+    await press.click(within(menu).getByRole('button', { name: /^admin/i }));
+
+    const dialog = await screen.findByRole('dialog');
+    await press.click(within(dialog).getByRole('button', { name: /cancel/i }));
+
+    expect(mocks.updateUserRole).not.toHaveBeenCalled();
+    await waitFor(() => expect(screen.queryByRole('dialog')).not.toBeInTheDocument());
+  });
+
+  it('asks before taking admin access away', async () => {
+    const press = userEvent.setup();
+    render(<Users />);
+    const menu = await openRoleMenu(OTHER_ADMIN.email, press);
+
+    await press.click(within(menu).getByRole('button', { name: /^user/i }));
+
+    const dialog = await screen.findByRole('dialog');
+    expect(within(dialog).getByRole('heading', { name: /remove admin access/i }))
+      .toBeInTheDocument();
+    expect(mocks.updateUserRole).not.toHaveBeenCalled();
+  });
+
+  /**
+   * The gate wants Admin AND Active, and since A9 so does the emailed-code
+   * door, so the backend refuses this with a 400. Offering it anyway walked
+   * an admin through a confirmation to reach an error toast.
+   */
+  it('will not offer Admin for an account that is not Active', async () => {
+    const press = userEvent.setup();
+    render(<Users />);
+    const menu = await openRoleMenu(SUSPENDED.email, press);
+
+    const adminItem = within(menu).getByRole('button', { name: /^admin/i });
+    expect(adminItem).toBeDisabled();
+    expect(adminItem).toHaveAttribute('title', expect.stringContaining('Suspended'));
+    // The harmless ones stay available.
+    expect(within(menu).getByRole('button', { name: /^host/i })).toBeEnabled();
+  });
+});
+
+describe('the list itself', () => {
+  it('tells a failed load from an empty one', async () => {
+    mocks.getUsers.mockRejectedValue(new Error('network down'));
+    render(<Users />);
+
+    expect(await screen.findByText(/could not be loaded/i)).toBeInTheDocument();
+    // "No users match your search." would be a claim about the data.
+    expect(screen.queryByText(/no users match/i)).not.toBeInTheDocument();
+  });
+
+  it('does not own the role dropdown for the signed-in admin', async () => {
+    const press = userEvent.setup();
+    render(<Users />);
+    const row = (await screen.findByText(ME.email)).closest('tr')!;
+    const cells = within(row).getAllByRole('cell');
+    expect(within(cells[1]).getByRole('button')).toBeDisabled();
+    // Nothing to open, so nothing to confirm.
+    await press.click(within(cells[1]).getByRole('button'));
+    expect(screen.queryByRole('dialog')).not.toBeInTheDocument();
+  });
+});
