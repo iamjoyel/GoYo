@@ -15,6 +15,10 @@ export function DeletionRequests() {
   const [filter, setFilter] = useState('All');
   const [loadError, setLoadError] = useState('');
   const [approveTarget, setApproveTarget] = useState<DeletionRequest | null>(null);
+  // Reject was the one button on the card that acted on a single click, and it
+  // refuses an erasure request: the person is told no and has to ask again.
+  // Approve has always asked; this is the same question on the other button.
+  const [rejectTarget, setRejectTarget] = useState<DeletionRequest | null>(null);
 
   const fetchRequests = useCallback(() => {
     api.getDeletionRequests()
@@ -112,7 +116,7 @@ export function DeletionRequests() {
 
               {req.status === 'Pending' && (
                 <div style={{ display: 'flex', gap: 10, padding: '0 20px 20px' }}>
-                  <button className="btn btn-ghost" style={{ flex: 1 }} onClick={() => setStatus(req.id, 'Rejected')}>
+                  <button className="btn btn-ghost" style={{ flex: 1 }} onClick={() => setRejectTarget(req)}>
                     <XCircle size={15} /> Reject
                   </button>
                   <button className="btn btn-danger" style={{ flex: 1 }} onClick={() => setApproveTarget(req)}>
@@ -135,6 +139,18 @@ export function DeletionRequests() {
           setApproveTarget(null);
         }}
         onCancel={() => setApproveTarget(null)}
+      />
+
+      <ConfirmDialog
+        isOpen={rejectTarget !== null}
+        title="Reject deletion request"
+        message={`Reject ${rejectTarget?.user}'s request to delete their account (${rejectTarget?.email})? They are refused and would have to ask again. These requests carry a legal clock.`}
+        confirmLabel="Reject request"
+        onConfirm={() => {
+          if (rejectTarget) setStatus(rejectTarget.id, 'Rejected');
+          setRejectTarget(null);
+        }}
+        onCancel={() => setRejectTarget(null)}
       />
     </div>
   );

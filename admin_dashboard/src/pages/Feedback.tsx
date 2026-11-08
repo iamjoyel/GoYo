@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
-  ChevronDown, ChevronRight, ChevronUp, Copy, Download, Inbox, Lightbulb, Search, X,
+  ChevronDown, ChevronRight, ChevronUp, Copy, Download, Inbox, Lightbulb, Search,
 } from 'lucide-react';
 import { api, blobErrorMessage, errorMessage, FEEDBACK_PRIORITIES, FEEDBACK_SEVERITIES } from '../api';
 import type {
@@ -10,6 +10,7 @@ import type {
 import { ConfirmDialog } from '../components/ConfirmDialog';
 import { useToast } from '../components/toast-context';
 import { LoadError } from '../components/LoadError';
+import { Modal } from '../components/Modal';
 
 const STATUSES: FeedbackStatus[] = ['New', 'Planned', 'Fixed', "Won't fix"];
 
@@ -345,35 +346,31 @@ function DetailDrawer({ id, detail, error, assigneeNames, onClose, onOpen, onRet
   onRetry: () => void;
   onSave: (item: FeedbackItem, patch: Patch) => Promise<boolean>;
 }) {
-  // On the window rather than the sheet, so it still closes while the focus
-  // is inside a select the browser is drawing over everything.
-  useEffect(() => {
-    const onKey = (e: KeyboardEvent) => { if (e.key === 'Escape') onClose(); };
-    window.addEventListener('keydown', onKey);
-    return () => window.removeEventListener('keydown', onKey);
-  }, [onClose]);
-
   const item = detail?.item;
 
+  // The three BlurInputs further down -- Fixed in, Resolution, Internal note --
+  // are uncontrolled and commit on blur, so dismissing the sheet while one of
+  // them still had focus dropped whatever had been typed, with no toast and no
+  // trace. Escape did it, and so did the X and the backdrop. Blurring first
+  // lets the field save itself through the same onSave the list below uses,
+  // and only then does the sheet close.
+  const close = () => {
+    const el = document.activeElement;
+    if (el instanceof HTMLElement) el.blur();
+    onClose();
+  };
+
+  // This sheet used to hand-roll the overlay and its own Escape listener, and
+  // the copy drifted from the original: Modal ignores Escape during an IME
+  // composition, ignores it while a field has focus, and answers it only on
+  // the topmost overlay -- so Escape in the bulk-confirm dialog that renders
+  // over this sheet closes that dialog alone. The copy guarded none of the
+  // three. Using the component is what stops the two diverging again.
+  // `width` is Modal's own prop for exactly this: 720 rather than the
+  // stylesheet's 480, because the sheet carries two columns of triage
+  // controls plus a history, and `.modal` still caps it at the viewport.
   return (
-    <div className="modal-overlay" onMouseDown={e => { if (e.target === e.currentTarget) onClose(); }}>
-      <div
-        className="modal"
-        role="dialog"
-        aria-modal="true"
-        aria-label={`Feedback #${id}`}
-        // Wider than the stylesheet's 480px: this sheet carries two columns of
-        // triage controls plus a history. `.modal` caps it at the viewport, so
-        // the number only applies where there is room for it.
-        style={{ width: 720 }}
-      >
-        <div className="modal-head">
-          <h3>Feedback #{id}</h3>
-          <button className="icon-btn" onClick={onClose} aria-label="Close">
-            <X size={18} />
-          </button>
-        </div>
-        <div className="modal-body">
+    <Modal isOpen title={`Feedback #${id}`} onClose={close} width={720} closeOnEscape>
           {error ? (
             <LoadError message={error} onRetry={onRetry} />
           ) : !item || !detail ? (
@@ -600,9 +597,7 @@ function DetailDrawer({ id, detail, error, assigneeNames, onClose, onOpen, onRet
               </div>
             )}
           </>)}
-        </div>
-      </div>
-    </div>
+    </Modal>
   );
 }
 
@@ -1377,17 +1372,24 @@ export function Feedback() {
                   {PAGE_SIZES.map(n => <option key={n} value={n}>{n}</option>)}
                 </select>
               </label>
+              {/* Both the disabled state and the step come from the page the
+                  server last reported, never from the pending `query` — the same
+                  fix Support.tsx carries, where this was found first. Reading
+                  one from each made a second click before the first answer
+                  arrived step twice: Next, Next on a two-page list asked for
+                  page 3, got an empty table and bounced back off the clamp.
+                  Stepping from `shown` makes that second click idempotent. */}
               <button
                 className="btn btn-ghost btn-sm"
                 disabled={shown.page <= 1}
-                onClick={() => update({ page: query.page - 1 })}
+                onClick={() => update({ page: shown.page - 1 })}
               >
                 Previous
               </button>
               <button
                 className="btn btn-ghost btn-sm"
                 disabled={shown.page >= pageCount}
-                onClick={() => update({ page: query.page + 1 })}
+                onClick={() => update({ page: shown.page + 1 })}
               >
                 Next
               </button>

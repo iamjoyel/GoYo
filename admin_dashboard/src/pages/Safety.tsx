@@ -417,7 +417,6 @@ function TriageControls({ report, busy, onSave }: {
   report: SafetyReport; busy: boolean;
   onSave: (patch: { status?: SafetyStatus; assigned_to?: string; resolution?: string }) => Promise<void>;
 }) {
-  const [resolution, setResolution] = useState(report.resolution ?? '');
   const me = auth.get()?.email ?? '';
   return (
     <div className="field">
@@ -429,9 +428,20 @@ function TriageControls({ report, busy, onSave }: {
         </select>
         <button className="btn btn-ghost btn-sm" disabled={busy || report.assigned_to === me}
                 onClick={() => onSave({ assigned_to: me })}>Assign to me</button>
-        <input className="input" style={{ flex: 1, minWidth: 200 }} value={resolution} maxLength={1000}
-               placeholder="Resolution note (internal)" onChange={e => setResolution(e.target.value)}
-               onBlur={() => { if (resolution !== (report.resolution ?? '')) onSave({ resolution }); }} />
+        {/* Keyed on the value the server holds, so a successful save remounts
+            the field showing what was actually stored, and a failed one leaves
+            the typed text in place to retry. The note used to be seeded from
+            the first render and never re-synced, so a trimmed or truncated
+            value — or another admin's edit arriving on the refetch — stayed
+            hidden behind the text that had been typed. Same device as the
+            BlurInput on the Feedback sheet. */}
+        <input className="input" key={`resolution-${report.id}-${report.resolution ?? ''}`}
+               style={{ flex: 1, minWidth: 200 }} defaultValue={report.resolution ?? ''} maxLength={1000}
+               placeholder="Resolution note (internal)"
+               onBlur={e => {
+                 const next = e.currentTarget.value;
+                 if (next !== (report.resolution ?? '')) onSave({ resolution: next });
+               }} />
       </div>
       {report.resolved_at && (
         <p style={{ fontSize: '0.78rem', color: 'var(--faint)' }}>
@@ -610,6 +620,10 @@ function AppealDecision({ appeal, onClose, onDecided }: {
   const toast = useToast();
   const [note, setNote] = useState('');
   const [busy, setBusy] = useState(false);
+  // "A decision is final; each action can be appealed once" -- which the sheet
+  // says two lines under these buttons, and until now said beside two controls
+  // that acted on a single click.
+  const [confirming, setConfirming] = useState<'Upheld' | 'Overturned' | null>(null);
   const selfReview = !!appeal.action
     && appeal.action.actor.toLowerCase() === (auth.get()?.email ?? '').toLowerCase();
 
@@ -649,15 +663,33 @@ function AppealDecision({ appeal, onClose, onDecided }: {
         <textarea className="input" rows={3} value={note} maxLength={1000}
                   placeholder="Decision note — they will read this" onChange={e => setNote(e.target.value)} />
         <div style={{ display: 'flex', gap: 8, marginTop: 8 }}>
-          <button className="btn btn-success btn-sm" disabled={busy || !note.trim()} onClick={() => decide('Overturned')}>
+          <button className="btn btn-success btn-sm" disabled={busy || !note.trim()} onClick={() => setConfirming('Overturned')}>
             <Undo2 size={14} /> Overturn and lift the action
           </button>
-          <button className="btn btn-ghost btn-sm" disabled={busy || !note.trim()} onClick={() => decide('Upheld')}>
+          <button className="btn btn-ghost btn-sm" disabled={busy || !note.trim()} onClick={() => setConfirming('Upheld')}>
             Uphold
           </button>
         </div>
         <p style={{ fontSize: '0.78rem', color: 'var(--faint)' }}>A decision is final; each action can be appealed once.</p>
       </>)}
+      {/* Rendered over the appeal sheet rather than beside it: Modal lets only
+          the topmost overlay answer Escape, so Escape here dismisses this
+          question and leaves the decision note behind it untouched. */}
+      <ConfirmDialog
+        isOpen={confirming !== null}
+        title={confirming === 'Overturned' ? 'Overturn this action?' : 'Uphold this action?'}
+        message={confirming === 'Overturned'
+          ? `The action is lifted now, and they are shown your note: “${note.trim()}”. A decision is final — this appeal cannot be reopened.`
+          : `The action stays in force, and they are shown your note: “${note.trim()}”. A decision is final — this appeal cannot be reopened.`}
+        confirmLabel={confirming === 'Overturned' ? 'Overturn and lift' : 'Uphold'}
+        danger={confirming === 'Upheld'}
+        onConfirm={() => {
+          const asked = confirming;
+          setConfirming(null);
+          if (asked) decide(asked);
+        }}
+        onCancel={() => setConfirming(null)}
+      />
     </Modal>
   );
 }

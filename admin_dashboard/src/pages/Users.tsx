@@ -23,6 +23,7 @@ export function Users() {
   const [page, setPage] = useState(1);
   const [roleMenuFor, setRoleMenuFor] = useState<number | null>(null);
   const [deleteTarget, setDeleteTarget] = useState<AdminUser | null>(null);
+  const [roleTarget, setRoleTarget] = useState<{ user: AdminUser; role: string } | null>(null);
 
   const [addOpen, setAddOpen] = useState(false);
   const [addForm, setAddForm] = useState({ user_name: '', email: '', password: '' });
@@ -69,9 +70,22 @@ export function Users() {
       .catch(err => toast.error(errorMessage(err)));
   };
 
+  // Admin on either side of the change is the one role move with consequences
+  // beyond this row -- it hands over, or takes away, every screen in this
+  // panel, from moderation to deletion requests. `User <-> Host` stays a
+  // single click on purpose: a confirmation people meet on every harmless
+  // change is one they learn to click through, including this one.
   const changeRole = (user: AdminUser, role: string) => {
     setRoleMenuFor(null);
     if (role === user.role) return;
+    if (role === 'Admin' || user.role === 'Admin') {
+      setRoleTarget({ user, role });
+      return;
+    }
+    applyRole(user, role);
+  };
+
+  const applyRole = (user: AdminUser, role: string) => {
     api.updateUserRole(user.id, role)
       .then(() => {
         toast.success(`${user.user_name} is now a ${role}`);
@@ -296,6 +310,21 @@ export function Users() {
         confirmLabel="Delete user"
         onConfirm={confirmDelete}
         onCancel={() => setDeleteTarget(null)}
+      />
+
+      <ConfirmDialog
+        isOpen={roleTarget !== null}
+        title={roleTarget?.role === 'Admin' ? 'Give admin access' : 'Remove admin access'}
+        message={!roleTarget ? '' : roleTarget.role === 'Admin'
+          ? `Make ${roleTarget.user.user_name} (${roleTarget.user.email}) an admin? They will be able to read and change everything in this panel, including moderation decisions and deletion requests. The account has to be Active, and they sign in with a code emailed to that address.`
+          : `Take admin access away from ${roleTarget.user.user_name} (${roleTarget.user.email}) and make them a ${roleTarget.role}? Their access ends straight away — the next screen they open here will refuse them.`}
+        confirmLabel={roleTarget?.role === 'Admin' ? 'Give admin access' : 'Remove access'}
+        onConfirm={() => {
+          const asked = roleTarget;
+          setRoleTarget(null);
+          if (asked) applyRole(asked.user, asked.role);
+        }}
+        onCancel={() => setRoleTarget(null)}
       />
     </div>
   );

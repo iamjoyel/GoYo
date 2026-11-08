@@ -1,8 +1,9 @@
 import { useEffect, useState } from 'react';
 import { Search } from 'lucide-react';
-import { api } from '../api';
+import { api, errorMessage } from '../api';
 import type { Analytics as AnalyticsData, AuditEntry, DayPoint } from '../api';
 import { DonutChart, BarList, AreaChart, Sparkline } from '../components/Charts';
+import { LoadError } from '../components/LoadError';
 
 type Series = 'sessions_by_day' | 'dau_by_day' | 'visits_by_day' | 'active_installs_by_day';
 const SERIES_LABEL: Record<Series, string> = {
@@ -47,6 +48,13 @@ export function Analytics() {
   const [auditQuery, setAuditQuery] = useState('');
   const [auditAction, setAuditAction] = useState('');
   const [error, setError] = useState('');
+  // Both audit requests used to discard their failure, so an outage drew "No
+  // audit events yet." and an empty action filter -- a failed request stated
+  // as a fact about the log. Bumping `auditNonce` is what the retry button
+  // does; the effect below already owns the request and its `active` guard.
+  const [auditError, setAuditError] = useState('');
+  const [actionsError, setActionsError] = useState(false);
+  const [auditNonce, setAuditNonce] = useState(0);
   const [series, setSeries] = useState<Series>('sessions_by_day');
 
   useEffect(() => {
@@ -64,7 +72,10 @@ export function Analytics() {
   // new _audit() call site appears here without anyone maintaining a list.
   useEffect(() => {
     let active = true;
-    api.getAuditActions().then(a => { if (active) setAuditActions(a); }).catch(() => {});
+    api.getAuditActions().then(
+      a => { if (active) { setAuditActions(a); setActionsError(false); } },
+      () => { if (active) setActionsError(true); },
+    );
     return () => { active = false; };
   }, []);
 
@@ -75,13 +86,20 @@ export function Analytics() {
     let active = true;
     const load = () => {
       api.getAudit(60, { q: auditQuery, action: auditAction })
-        .then(a => { if (active) setAudit(a); })
-        .catch(() => {});
+        .then(
+          a => { if (active) { setAudit(a); setAuditError(''); } },
+          // Remembered, not swallowed. The rows already on screen are left
+          // alone, so one failed 20-second refresh does not blank a log that
+          // did load -- it only stops the table claiming to be current.
+          (err: unknown) => {
+            if (active) setAuditError(errorMessage(err, 'Could not load the audit log'));
+          },
+        );
     };
     const debounce = setTimeout(load, auditQuery ? 300 : 0);
     const timer = setInterval(load, 20000);
     return () => { active = false; clearTimeout(debounce); clearInterval(timer); };
-  }, [auditQuery, auditAction]);
+  }, [auditQuery, auditAction, auditNonce]);
 
   if (error) return <div className="panel"><div className="empty-state">{error}</div></div>;
   if (!data) return <div className="spinner" />;
@@ -319,7 +337,9 @@ export function Analytics() {
               value={auditAction}
               onChange={e => setAuditAction(e.target.value)}
             >
-              <option value="">All actions</option>
+              {/* Says so when the list itself failed, rather than offering an
+                  empty dropdown that reads as "nothing has been done here". */}
+              <option value="">{actionsError ? 'All actions (list unavailable)' : 'All actions'}</option>
               {auditActions.map(a => <option key={a} value={a}>{a}</option>)}
             </select>
             {(auditQuery || auditAction) && (
@@ -332,11 +352,23 @@ export function Analytics() {
             )}
           </div>
         </div>
+        {/* Stale rather than current, and said out loud: the poll keeps this
+            table live, so silence during an outage would present the last
+            rows that loaded as the latest ones there are. */}
+        {auditError && audit.length > 0 && (
+          <p style={{ margin: '0 16px 8px', fontSize: '0.78rem', color: 'var(--danger)' }}>
+            Could not refresh — these are the last rows that loaded.
+          </p>
+        )}
         <div className="table-wrap panel-scroll">
-          {audit.length === 0
+          {auditError && audit.length === 0
+            ? <LoadError message={auditError} onRetry={() => setAuditNonce(n => n + 1)} />
+            : audit.length === 0
             ? <div className="empty-state" style={{ padding: 24 }}>
                 {/* An audit log must never let "nothing matched your filter"
-                    read as "this person did nothing". */}
+                    read as "this person did nothing" -- and must not let a
+                    request that failed read as either of them, which is what
+                    it did before the error above this was kept. */}
                 {auditQuery || auditAction
                   ? 'No audit events match this filter.'
                   : 'No audit events yet.'}
