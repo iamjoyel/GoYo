@@ -251,4 +251,7 @@ the owner out of their own back office. The two shapes where the *number* of
 requests is itself the harm — bulk extraction and irreversible fan-out — are
 what is capped. The reasoning sits in the helper's own comment.
 
-Still open: **E1**, **E2**, **D1**, and the Vitest harness.
+Still open: **E1**, **E2** and **D1**. The Vitest harness was built on
+2026-11-08 (merged `04b0c4b`): 59 tests over 7 files, each regression test
+first run against the code it describes and required to fail — see
+`.claude/workflow/admin-vitest/`.
