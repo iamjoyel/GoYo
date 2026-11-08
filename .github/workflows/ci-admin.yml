@@ -7,7 +7,7 @@ on:
   pull_request:
     paths: ['admin_dashboard/**', '.github/workflows/ci-admin.yml']
 
-# Lint and build only: the token needs to read the repository and nothing else.
+# Lint, test and build: the token needs to read the repository and nothing else.
 permissions:
   contents: read
 
@@ -31,6 +31,12 @@ jobs:
 
       - name: Lint
         run: npm run lint
+
+      # The panel's own suite. It went in after three rounds of fixes had been
+      # verified only by hand in a browser; see
+      # .claude/workflow/admin-vitest/plan.md for what it is there to hold.
+      - name: Test
+        run: npm run test:run
 
       - name: Type-check and build
         run: npm run build
