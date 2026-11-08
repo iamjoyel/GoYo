@@ -55,6 +55,11 @@ export function Analytics() {
   const [auditError, setAuditError] = useState('');
   const [actionsError, setActionsError] = useState(false);
   const [auditNonce, setAuditNonce] = useState(0);
+  // Which filter the rows on screen actually answer. A failed load leaves the
+  // previous result in place, and if the filter has moved on since, those rows
+  // are not merely stale -- they are the answer to a different question, with
+  // the new filter still showing in the controls above them.
+  const [shownFor, setShownFor] = useState('');
   const [series, setSeries] = useState<Series>('sessions_by_day');
 
   useEffect(() => {
@@ -77,7 +82,7 @@ export function Analytics() {
       () => { if (active) setActionsError(true); },
     );
     return () => { active = false; };
-  }, []);
+  }, [auditNonce]);
 
   // The audit fetch is separate because it carries the filters, and the server
   // does the filtering — see api.getAudit. Typing waits for a pause before
@@ -87,7 +92,12 @@ export function Analytics() {
     const load = () => {
       api.getAudit(60, { q: auditQuery, action: auditAction })
         .then(
-          a => { if (active) { setAudit(a); setAuditError(''); } },
+          a => {
+            if (!active) return;
+            setAudit(a);
+            setAuditError('');
+            setShownFor(`${auditQuery}\u0000${auditAction}`);
+          },
           // Remembered, not swallowed. The rows already on screen are left
           // alone, so one failed 20-second refresh does not blank a log that
           // did load -- it only stops the table claiming to be current.
@@ -357,7 +367,9 @@ export function Analytics() {
             rows that loaded as the latest ones there are. */}
         {auditError && audit.length > 0 && (
           <p style={{ margin: '0 16px 8px', fontSize: '0.78rem', color: 'var(--danger)' }}>
-            Could not refresh — these are the last rows that loaded.
+            {shownFor === `${auditQuery}\u0000${auditAction}`
+              ? 'Could not refresh — these are the last rows that loaded.'
+              : 'Could not load this filter — the rows below answer the previous one, not this.'}
           </p>
         )}
         <div className="table-wrap panel-scroll">

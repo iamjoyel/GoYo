@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useMemo, useState } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import type { ChangeEvent } from 'react';
 import { Plus, Edit2, Trash2, Save, Image as ImageIcon, Upload, X, Search, MapPin, Star, Wand2, ListChecks } from 'lucide-react';
 import { api, imageUrl, errorMessage } from '../api';
@@ -58,17 +58,31 @@ export function ContentManager() {
   const [placeQuery, setPlaceQuery] = useState('');
   const [savingDestMode, setSavingDestMode] = useState(false);
 
+  // Retry is offered in up to three panels at once, all calling the same
+  // fetchData, so two batches can be in flight together. Without this the
+  // slower one wins: a batch that failed could land after a batch that
+  // succeeded and put a LoadError back over data already on screen, taking
+  // the Save button with it. Only the newest batch may write. Same device as
+  // Safety.tsx's requestSeq.
+  const requestSeq = useRef(0);
+
   const fetchData = useCallback(() => {
     // Nothing is set before the requests go out: this runs straight from an
     // effect, and a synchronous setState there cascades renders (the
     // react-hooks/set-state-in-effect rule Users.tsx spells out). Both
     // outcomes settle in their own callback instead.
+    const seq = ++requestSeq.current;
     const failures: string[] = [];
     const settle = <T,>(
       key: Section, fallback: string, req: Promise<T>, apply: (value: T) => void,
     ) => req.then(
-      value => { apply(value); setErrors(e => (e[key] ? { ...e, [key]: '' } : e)); },
+      value => {
+        if (seq !== requestSeq.current) return;
+        apply(value);
+        setErrors(e => (e[key] ? { ...e, [key]: '' } : e));
+      },
       (err: unknown) => {
+        if (seq !== requestSeq.current) return;
         const msg = errorMessage(err, fallback);
         failures.push(msg);
         setErrors(e => ({ ...e, [key]: msg }));
@@ -81,6 +95,7 @@ export function ContentManager() {
       settle('config', 'Failed to load the home page configuration', api.getConfig(), setConfig),
       settle('places', 'Failed to load the added spots', api.getPlaces(), setPlaces),
     ]).then(() => {
+      if (seq !== requestSeq.current) return;
       setLoading(false);
       // One toast for the batch: four of them stacked for a single outage is
       // noise, and the panels now carry the detail anyway.

@@ -206,11 +206,27 @@ export function Users() {
                           </button>
                           {roleMenuFor === user.id && (
                             <div className="dropdown-menu" style={{ minWidth: 140, left: 0, right: 'auto' }}>
-                              {ROLES.map(r => (
-                                <button key={r} className="dropdown-item" onClick={() => changeRole(user, r)}>
-                                  {r} {r === user.role && '✓'}
-                                </button>
-                              ))}
+                              {ROLES.map(r => {
+                                // The gate wants Admin AND Active, so the backend
+                                // refuses promoting an account that is not Active
+                                // (audit A9/R2). Offering it anyway would walk
+                                // someone through a confirmation to reach a 400.
+                                const blocked = r === 'Admin' && user.status !== 'Active';
+                                return (
+                                  <button
+                                    key={r}
+                                    className="dropdown-item"
+                                    disabled={blocked}
+                                    title={blocked
+                                      ? `Activate the account first — it is ${user.status}`
+                                      : undefined}
+                                    style={blocked ? { opacity: 0.4, cursor: 'not-allowed' } : undefined}
+                                    onClick={() => changeRole(user, r)}
+                                  >
+                                    {r} {r === user.role && '✓'}
+                                  </button>
+                                );
+                              })}
                             </div>
                           )}
                         </div>
