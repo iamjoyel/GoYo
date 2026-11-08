@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useMemo, useState } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import type { ChangeEvent } from 'react';
 import { Plus, Edit2, Trash2, Save, Image as ImageIcon, Upload, X, Search, MapPin, Star, Wand2, ListChecks } from 'lucide-react';
 import { api, imageUrl, errorMessage } from '../api';
@@ -6,6 +6,13 @@ import type { Highlight, Destination, HomeConfig, Place } from '../api';
 import { Modal } from '../components/Modal';
 import { ConfirmDialog } from '../components/ConfirmDialog';
 import { useToast } from '../components/toast-context';
+import { LoadError } from '../components/LoadError';
+
+/** The four things this page loads, each of which can fail on its own. */
+type Section = 'highlights' | 'destinations' | 'config' | 'places';
+const NO_ERRORS: Record<Section, string> = {
+  highlights: '', destinations: '', config: '', places: '',
+};
 
 export function ContentManager() {
   const toast = useToast();
@@ -15,6 +22,30 @@ export function ContentManager() {
   const [config, setConfig] = useState<HomeConfig>({ hero_title: '', hero_subtitle: '', categories: [], hero_image: '' });
   const [categoryInput, setCategoryInput] = useState('');
   const [savingConfig, setSavingConfig] = useState(false);
+  const [loading, setLoading] = useState(true);
+  /**
+   * Which of the four loads failed, remembered per section.
+   *
+   * Three of them were discarded with `.catch(() => {})`, so an outage drew
+   * "No highlights yet." and "No destinations yet." -- a network failure
+   * stated as a fact about the content. That is the defect finding F6 fixed
+   * across five other pages; this one was missed.
+   *
+   * The configuration is the dangerous one. `config` falls back to empty
+   * strings and an empty category list, and `api.saveConfig` is a full PUT of
+   * that object, so a failed load left a form that looked like real, empty
+   * content and would write the blanks over the live home page -- hero title,
+   * subtitle, categories and image -- for every traveller in the app. Both
+   * Save changes and the one-click destinations toggle did it.
+   *
+   * Per section rather than one flag, so a single failed request does not make
+   * the other three claim they failed too.
+   */
+  const [errors, setErrors] = useState<Record<Section, string>>(NO_ERRORS);
+
+  // Null while the configuration is unknown, so the destinations toggle
+  // highlights neither side instead of showing Manual as the live setting.
+  const destMode = errors.config ? null : (config.dest_mode ?? 'manual');
 
   const [hlModal, setHlModal] = useState(false);
   const [hlForm, setHlForm] = useState<Partial<Highlight>>({});
@@ -27,14 +58,55 @@ export function ContentManager() {
   const [placeQuery, setPlaceQuery] = useState('');
   const [savingDestMode, setSavingDestMode] = useState(false);
 
+  // Retry is offered in up to three panels at once, all calling the same
+  // fetchData, so two batches can be in flight together. Without this the
+  // slower one wins: a batch that failed could land after a batch that
+  // succeeded and put a LoadError back over data already on screen, taking
+  // the Save button with it. Only the newest batch may write. Same device as
+  // Safety.tsx's requestSeq.
+  const requestSeq = useRef(0);
+
   const fetchData = useCallback(() => {
-    api.getHighlights().then(setHighlights).catch(err => toast.error(errorMessage(err, 'Failed to load highlights')));
-    api.getDestinations().then(setDestinations).catch(() => {});
-    api.getConfig().then(setConfig).catch(() => {});
-    api.getPlaces().then(setPlaces).catch(() => {});
+    // Nothing is set before the requests go out: this runs straight from an
+    // effect, and a synchronous setState there cascades renders (the
+    // react-hooks/set-state-in-effect rule Users.tsx spells out). Both
+    // outcomes settle in their own callback instead.
+    const seq = ++requestSeq.current;
+    const failures: string[] = [];
+    const settle = <T,>(
+      key: Section, fallback: string, req: Promise<T>, apply: (value: T) => void,
+    ) => req.then(
+      value => {
+        if (seq !== requestSeq.current) return;
+        apply(value);
+        setErrors(e => (e[key] ? { ...e, [key]: '' } : e));
+      },
+      (err: unknown) => {
+        if (seq !== requestSeq.current) return;
+        const msg = errorMessage(err, fallback);
+        failures.push(msg);
+        setErrors(e => ({ ...e, [key]: msg }));
+      },
+    );
+    // Not returned: useEffect(fetchData) wants void, not a promise.
+    void Promise.all([
+      settle('highlights', 'Failed to load highlights', api.getHighlights(), setHighlights),
+      settle('destinations', 'Failed to load destinations', api.getDestinations(), setDestinations),
+      settle('config', 'Failed to load the home page configuration', api.getConfig(), setConfig),
+      settle('places', 'Failed to load the added spots', api.getPlaces(), setPlaces),
+    ]).then(() => {
+      if (seq !== requestSeq.current) return;
+      setLoading(false);
+      // One toast for the batch: four of them stacked for a single outage is
+      // noise, and the panels now carry the detail anyway.
+      if (failures.length === 1) toast.error(failures[0]);
+      else if (failures.length > 1) toast.error('Parts of this page could not be loaded');
+    });
   }, [toast]);
 
   useEffect(fetchData, [fetchData]);
+
+  const retry = () => { setLoading(true); fetchData(); };
 
   const placeById = useCallback(
     (id?: number | null) => places.find(p => p.id === id),
@@ -62,6 +134,10 @@ export function ContentManager() {
 
   // ----- Config -----
   const saveConfig = () => {
+    // Never PUT the empty defaults over the live home page. The button is
+    // hidden while the configuration is unknown; this is the guard that does
+    // not depend on the markup staying that way.
+    if (errors.config) return;
     setSavingConfig(true);
     api.saveConfig(config)
       .then(() => toast.success('Home page configuration saved'))
@@ -116,6 +192,10 @@ export function ContentManager() {
 
   // ----- Top Destinations mode -----
   const setDestMode = (mode: 'manual' | 'auto') => {
+    // This PUTs the whole configuration, so one click on a toggle would wipe
+    // the hero and the categories if the load had failed. Same guard as
+    // saveConfig, for the same reason.
+    if (errors.config) return;
     if (config.dest_mode === mode) return;
     setSavingDestMode(true);
     api.saveConfig({ ...config, dest_mode: mode })
@@ -181,10 +261,18 @@ export function ContentManager() {
         <div className="panel" style={{ gridColumn: '1 / -1' }}>
           <div className="panel-head">
             <h2>Home Page Configuration</h2>
-            <button className="btn btn-primary btn-sm" onClick={saveConfig} disabled={savingConfig}>
-              <Save size={15} /> {savingConfig ? 'Saving…' : 'Save changes'}
-            </button>
+            {/* No Save button while the configuration is unknown: the fields
+                below would be showing their empty defaults, and saving is a
+                full PUT that would write those blanks over the live page. */}
+            {!errors.config && (
+              <button className="btn btn-primary btn-sm" onClick={saveConfig} disabled={savingConfig || loading}>
+                <Save size={15} /> {savingConfig ? 'Saving…' : 'Save changes'}
+              </button>
+            )}
           </div>
+          {loading ? <div className="spinner" /> : errors.config ? (
+            <LoadError message={errors.config} onRetry={retry} />
+          ) : (
           <div className="panel-body">
             <div className="grid-2">
               <div>
@@ -243,6 +331,7 @@ export function ContentManager() {
               </div>
             </div>
           </div>
+          )}
         </div>
 
         {/* Highlights */}
@@ -251,7 +340,11 @@ export function ContentManager() {
             <h2>App Highlights</h2>
             <button className="btn btn-ghost btn-sm" onClick={() => openHl()}><Plus size={15} /> Add</button>
           </div>
-          {highlights.length === 0 ? (
+          {loading ? (
+            <div className="spinner" />
+          ) : errors.highlights ? (
+            <LoadError message={errors.highlights} onRetry={retry} />
+          ) : highlights.length === 0 ? (
             <div className="empty-state">No highlights yet.</div>
           ) : (
             <div className="panel-scroll">
@@ -290,30 +383,38 @@ export function ContentManager() {
           <div className="panel-head">
             <h2>Top Destinations</h2>
             <div style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
+              {/* Dead while the configuration is unknown, and showing neither
+                  side as live: `destMode` is null then, so this reports what
+                  was loaded rather than what the defaults happen to be. Each
+                  click is a full PUT of the configuration. */}
               <div style={{ display: 'inline-flex', border: '1px solid var(--border)', borderRadius: 8, overflow: 'hidden' }}>
                 <button
                   className="btn btn-sm"
-                  disabled={savingDestMode}
+                  disabled={savingDestMode || loading || !!errors.config}
                   onClick={() => setDestMode('auto')}
                   style={{
                     borderRadius: 0, border: 'none',
-                    background: (config.dest_mode ?? 'manual') === 'auto' ? 'var(--accent)' : 'transparent',
-                    color: (config.dest_mode ?? 'manual') === 'auto' ? '#fff' : 'var(--muted)',
+                    background: destMode === 'auto' ? 'var(--accent)' : 'transparent',
+                    color: destMode === 'auto' ? '#fff' : 'var(--muted)',
                   }}
-                  title="The app shows each traveller the top 5 rated spots in their country"
+                  title={errors.config
+                    ? 'The home page configuration could not be loaded, so this cannot be changed'
+                    : 'The app shows each traveller the top 5 rated spots in their country'}
                 >
                   <Wand2 size={13} /> Automatic
                 </button>
                 <button
                   className="btn btn-sm"
-                  disabled={savingDestMode}
+                  disabled={savingDestMode || loading || !!errors.config}
                   onClick={() => setDestMode('manual')}
                   style={{
                     borderRadius: 0, border: 'none',
-                    background: (config.dest_mode ?? 'manual') === 'manual' ? 'var(--accent)' : 'transparent',
-                    color: (config.dest_mode ?? 'manual') === 'manual' ? '#fff' : 'var(--muted)',
+                    background: destMode === 'manual' ? 'var(--accent)' : 'transparent',
+                    color: destMode === 'manual' ? '#fff' : 'var(--muted)',
                   }}
-                  title="Travellers see the curated list below"
+                  title={errors.config
+                    ? 'The home page configuration could not be loaded, so this cannot be changed'
+                    : 'Travellers see the curated list below'}
                 >
                   <ListChecks size={13} /> Manual
                 </button>
@@ -321,7 +422,7 @@ export function ContentManager() {
               <button className="btn btn-ghost btn-sm" onClick={() => openDest()}><Plus size={15} /> Add</button>
             </div>
           </div>
-          {(config.dest_mode ?? 'manual') === 'auto' && (
+          {destMode === 'auto' && (
             <div style={{
               margin: '0 16px 12px', padding: '10px 12px', fontSize: '0.8rem',
               // --accent-soft is not a token here; --accent-tint is.
@@ -334,7 +435,11 @@ export function ContentManager() {
               used as a fallback when the country can't be determined.
             </div>
           )}
-          {destinations.length === 0 ? (
+          {loading ? (
+            <div className="spinner" />
+          ) : errors.destinations ? (
+            <LoadError message={errors.destinations} onRetry={retry} />
+          ) : destinations.length === 0 ? (
             <div className="empty-state">No destinations yet.</div>
           ) : (
             <div className="panel-scroll">
@@ -398,7 +503,11 @@ export function ContentManager() {
                 />
               </div>
               <div style={{ marginTop: 8, maxHeight: 220, overflowY: 'auto', border: '1px solid var(--border)', borderRadius: 8 }}>
-                {matchingPlaces.length === 0 ? (
+                {errors.places ? (
+                  <div className="empty-state" style={{ padding: 16 }}>
+                    The added spots could not be loaded, so there is nothing to pick from here.
+                  </div>
+                ) : matchingPlaces.length === 0 ? (
                   <div className="empty-state" style={{ padding: 16 }}>No spots match your search.</div>
                 ) : (
                   matchingPlaces.map(p => (

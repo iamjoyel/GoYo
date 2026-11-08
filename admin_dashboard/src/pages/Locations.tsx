@@ -96,8 +96,17 @@ export function Locations() {
       .finally(() => setLoading(false));
   }, [toast]);
 
+  // Remembered rather than swallowed. The category manager's empty state
+  // reads "No categories yet — add one above.", so a failed load invited
+  // someone to re-create categories that already exist: the same trap the
+  // LoadError component was written for on this page's place list, one modal
+  // further in. Found by grepping B1's siblings, not by the audit.
+  const [catError, setCatError] = useState('');
   const fetchCategories = useCallback(() => {
-    api.getCategories().then(setCategories).catch(() => {});
+    api.getCategories().then(
+      list => { setCategories(list); setCatError(''); },
+      (err: unknown) => setCatError(errorMessage(err, 'Could not load the categories')),
+    );
   }, []);
 
   useEffect(() => {
@@ -832,10 +841,14 @@ export function Locations() {
 
         {/* Existing */}
         <div style={{ fontWeight: 700, fontSize: '0.8rem', marginBottom: 8 }}>
-          Existing categories ({categories.length})
+          {/* No count while the load has failed: "(0)" is a claim about the
+              data, and the one thing known here is that nothing is known. */}
+          Existing categories{catError ? '' : ` (${categories.length})`}
         </div>
         <div style={{ maxHeight: 320, overflowY: 'auto', display: 'flex', flexDirection: 'column', gap: 8 }}>
-          {categories.length === 0 && (
+          {catError ? (
+            <LoadError message={catError} onRetry={fetchCategories} />
+          ) : categories.length === 0 && (
             <div className="empty-state" style={{ padding: 20, fontSize: 13 }}>No categories yet — add one above.</div>
           )}
           {categories.map(cat => {
