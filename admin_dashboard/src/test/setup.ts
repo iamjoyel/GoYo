@@ -19,8 +19,14 @@ import { afterEach, beforeEach } from 'vitest';
  *
  * Raising the ceiling costs nothing when a test passes -- it only ever delays
  * a failure that was going to happen anyway.
+ *
+ * Raised again to 15 s after measuring real conditions: with several builds
+ * sharing this machine, main's OWN suite failed 11 tests at the 5 s ceiling.
+ * jsdom and user-event are CPU-bound and vitest runs files in parallel, so
+ * every file crawls when the cores are busy. The tests were not wrong; the
+ * budget was.
  */
-configure({ asyncUtilTimeout: 5000 });
+configure({ asyncUtilTimeout: 10000 });
 
 // jsdom keeps one window -- and therefore one localStorage -- for a whole
 // file, so without this a test that signs in decides what the next one sees.

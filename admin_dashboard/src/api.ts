@@ -632,9 +632,23 @@ export const api = {
   // Changing your own password. current_password is proof the session holder
   // knows the password being replaced -- the backend verifies it there rather
   // than here, so a stolen admin tab cannot rotate the password on its own.
+  /**
+   * Change the password -- and hand back the token that replaces the one it
+   * just revoked.
+   *
+   * Bumping `token_version` is HOW a password change locks out whoever had
+   * the old password, so it necessarily kills this tab's token too; the
+   * backend re-issues one at the new version (carrying `amr` and
+   * `auth_time`) precisely so the tab that made the change stays signed in.
+   * Typed, because that token went unsaved for want of anything in the
+   * signature saying it was there to save.
+   */
   resetPassword: (email: string, current_password: string, new_password: string) =>
     axios
-      .post(`${API_ORIGIN}/api/auth/reset-password`, { email, current_password, new_password })
+      .post<{ status: string; message: string; token: string }>(
+        `${API_ORIGIN}/api/auth/reset-password`,
+        { email, current_password, new_password },
+      )
       .then(res => res.data),
   // Email-code sign-in
   requestCode: (email: string) =>
