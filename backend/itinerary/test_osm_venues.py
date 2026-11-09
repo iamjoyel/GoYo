@@ -296,3 +296,27 @@ def test_the_cooldown_never_hides_an_answer_already_cached(monkeypatch):
 
     osm_venues._venues_paused_until = time.time() + 999
     assert osm_venues.find_food_venues(55.95, -3.19, 800, 5) == first
+
+
+def test_the_tags_travel_needs_are_checked_against_are_kept(monkeypatch):
+    tagged = {"elements": [{
+        "type": "node", "id": 9, "lat": 51.5, "lon": -0.14,
+        "tags": {"amenity": "restaurant", "name": "Green Bowl", "wheelchair": "yes",
+                 "diet:vegan": "only", "diet:halal": "no", "opening_hours": "Mo-Su 10:00-22:00"},
+    }]}
+    monkeypatch.setattr(osm_venues, "_fetch_overpass", lambda url, query, timeout: tagged)
+
+    venue = find_food_venues(51.5, -0.14, radius_m=500, limit=10)[0]
+
+    assert venue["wheelchair"] == "yes"
+    assert venue["diet"] == {"vegan": "only", "halal": "no"}
+
+
+def test_a_venue_without_those_tags_carries_none_not_a_guess(monkeypatch):
+    monkeypatch.setattr(osm_venues, "_fetch_overpass", _fake_fetch_ok)
+
+    venue = next(v for v in find_food_venues(51.5015, -0.1400, radius_m=500, limit=10)
+                 if v["name"] == "Corner Cafe")
+
+    assert venue["wheelchair"] is None
+    assert venue["diet"] == {}

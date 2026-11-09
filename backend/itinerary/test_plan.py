@@ -1746,3 +1746,97 @@ def test_a_saved_spot_in_a_crowded_day_is_not_lost_to_a_filler_elsewhere():
     placed = {c.place_id for bucket in buckets for c in bucket[:3]}
     assert {1, 2, 3, 4} <= placed, (
         f"a saved spot was left out of every day: {[[c.place_id for c in b] for b in buckets]}")
+
+
+# --------------------------------------------------------------------------
+# travel needs, end to end: a stated need changes the plan wherever the data
+# allows, and the plan says plainly which needs it could not check
+# --------------------------------------------------------------------------
+
+def _needs_plan(travel_mode="driving", mobility_needs=(), dietary_needs=()):
+    """One day, two spots 2 km apart, a lunch, and two places to eat near
+    every stop: the nearest has no tags, a slightly further one is tagged
+    vegan, halal and step-free."""
+    rows = [
+        _place_row(1, "Old Gate", 0.010, 0.010, ["Castle"]),
+        _place_row(2, "Long Garden", 0.030, 0.010, ["Park"]),
+    ]
+    hours = {1: _always_open(), 2: _always_open()}
+
+    def venue_fn(lat, lon):
+        return [
+            {"name": "Nearest Grill", "lat": lat + 0.0001, "lon": lon, "kind": "restaurant",
+             "cuisine": None, "wheelchair": None, "diet": {}},
+            {"name": "Open Table", "lat": lat + 0.0004, "lon": lon, "kind": "restaurant",
+             "cuisine": None, "wheelchair": "yes",
+             "diet": {"vegan": "yes", "halal": "yes"}},
+        ]
+
+    def travel_fn(from_lat, from_lon, to_lat, to_lon, mode):
+        dist_km = (abs(to_lat - from_lat) + abs(to_lon - from_lon)) * 100.0
+        return dist_km, dist_km * (12.0 if mode == "walking" else 3.0)
+
+    requirements = TripRequirements(
+        area=_wide_area(), start_date="2026-07-01", end_date="2026-07-01",
+        day_windows=[("09:00", "17:00")], start_location={"lat": 0.010, "lon": 0.0},
+        travel_mode=travel_mode, include_meals=True, pace="relaxed",
+        mobility_needs=list(mobility_needs), dietary_needs=list(dietary_needs),
+    )
+    return plan_trip(requirements, rows, hours, {"Castle": 120, "Park": 120},
+                     travel_fn=travel_fn, venue_fn=venue_fn)
+
+
+def _meal_names(plan):
+    return [leg.name for day in plan.days for leg in day.legs if leg.kind == "meal"]
+
+
+def _needs_summary(plan):
+    return {entry["need"]: entry for entry in plan.summary.get("needs", [])}
+
+
+def test_a_plan_without_needs_has_no_needs_summary():
+    assert "needs" not in _needs_plan().summary
+
+
+def test_each_diet_or_access_need_changes_where_the_plan_eats():
+    baseline = _meal_names(_needs_plan())
+    assert baseline and all(name == "Nearest Grill" for name in baseline)
+    for kwargs in ({"dietary_needs": ["vegan"]}, {"dietary_needs": ["halal"]},
+                   {"mobility_needs": ["wheelchair accessible"]}):
+        with_need = _meal_names(_needs_plan(**kwargs))
+        assert with_need != baseline, kwargs
+        assert all(name == "Open Table" for name in with_need), kwargs
+
+
+def test_no_long_walks_changes_a_walking_plan():
+    def modes(plan):
+        return [leg.mode for day in plan.days for leg in day.legs if leg.kind == "travel"]
+    without = modes(_needs_plan(travel_mode="walking"))
+    capped = modes(_needs_plan(travel_mode="walking", mobility_needs=["no long walks"]))
+    assert "transit" not in without
+    assert "transit" in capped
+    assert _needs_summary(_needs_plan(travel_mode="walking", mobility_needs=["no long walks"])
+                          )["no long walks"]["status"] == "applied"
+
+
+def test_wheelchair_is_flagged_because_goyo_spots_carry_no_access_data():
+    plan = _needs_plan(mobility_needs=["wheelchair accessible"])
+    spots = [leg for day in plan.days for leg in day.legs if leg.kind == "spot"]
+    assert spots and all(leg.unverified_needs == ["wheelchair accessible"] for leg in spots)
+    entry = _needs_summary(plan)["wheelchair accessible"]
+    assert entry["status"] != "verified"
+    assert entry["note"]
+
+
+def test_a_confirmed_diet_is_verified_and_an_uncheckable_one_is_named():
+    plan = _needs_plan(dietary_needs=["vegan", "no seafood"])
+    summary = _needs_summary(plan)
+    assert summary["vegan"]["status"] == "verified"
+    assert summary["no seafood"]["status"] == "not_verified"
+
+
+def test_a_diet_nothing_nearby_confirms_is_flagged_not_claimed():
+    plan = _needs_plan(dietary_needs=["kosher"])
+    meals = [leg for day in plan.days for leg in day.legs if leg.kind == "meal"]
+    assert meals and all("kosher" in leg.unverified_needs for leg in meals)
+    assert _needs_summary(plan)["kosher"]["status"] == "not_verified"

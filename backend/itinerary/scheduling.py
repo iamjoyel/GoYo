@@ -51,6 +51,7 @@ from __future__ import annotations
 import math
 from dataclasses import dataclass, field
 
+from . import needs
 from .types import Candidate, Day, Leg, TripRequirements
 
 # --------------------------------------------------------------------------
@@ -165,14 +166,14 @@ def build_day(
 
     leftover: list[Candidate] = []
     for index, candidate in enumerate(ordered):
-        travel_distance_km, travel_minutes_raw = travel_fn(
-            cursor.lat, cursor.lon, candidate.lat, candidate.lon, requirements.travel_mode)
+        travel_distance_km, travel_minutes_raw, leg_mode = _timed_hop(
+            cursor, candidate.lat, candidate.lon, requirements, travel_fn)
         # A hostile/buggy travel_fn returning a fraction or a negative
         # number must not corrupt the schedule -- round and floor at 0
         # rather than propagate either into every downstream leg.
         travel_minutes = max(0, round(travel_minutes_raw))
 
-        buffers = _compute_buffers(cursor.time_min, weekday, travel_minutes, requirements.travel_mode, candidate)
+        buffers = _compute_buffers(cursor.time_min, weekday, travel_minutes, leg_mode, candidate)
         total_buffer_minutes = sum(buffers.values())
 
         # Every leg kind uses the same convention: arrival_hhmm is when the
@@ -209,8 +210,10 @@ def build_day(
             departure_hhmm=_format_hhmm(travel_leg_end_min),
             duration_minutes=travel_minutes,
             distance_km=travel_distance_km,
-            note=f"{travel_distance_km:.1f} km by {requirements.travel_mode} (estimate)",
+            note=_travel_note(travel_distance_km, leg_mode, requirements),
+            mode=leg_mode,
         ))
+        _count_hop(cursor, travel_distance_km, leg_mode, requirements)
         cursor.legs.append(Leg(
             kind="spot",
             name=candidate.name,
@@ -221,6 +224,9 @@ def build_day(
             departure_hhmm=_format_hhmm(spot_departure_min),
             duration_minutes=visit_minutes,
             buffers=buffers,
+            # GoYo's places record no access or diet facts, so a need that
+            # applies to a spot is always an unconfirmed one (needs.py).
+            unverified_needs=needs.spot_unverified(candidate, requirements),
         ))
         cursor.time_min = spot_departure_min
         cursor.lat, cursor.lon = candidate.lat, candidate.lon
@@ -263,6 +269,8 @@ def build_day(
             f"window closes at {window[1]}."
         )
 
+    _add_needs_warnings(day, cursor)
+
     return day
 
 
@@ -288,6 +296,10 @@ class _Cursor:
     # than dropped quietly -- a traveller who asked for meal breaks and got
     # none deserves to be told why.
     skipped_meals: list = field(default_factory=list)
+    # "No long walks" bookkeeping (needs.py): km walked so far today, and how
+    # many hops were timed by transit instead because walking was too far.
+    walked_km: float = 0.0
+    rerouted_hops: int = 0
 
 
 # --------------------------------------------------------------------------
@@ -340,7 +352,7 @@ def _maybe_serve_meals(cursor: _Cursor, requirements: TripRequirements, window_e
         return
 
     if not cursor.lunch_done and cursor.time_min >= _LUNCH_START_MIN and cursor.time_min < window_end_min:
-        if not _insert_meal(cursor, "Lunch", venue_fn, window_end_min, expansion):
+        if not _insert_meal(cursor, "Lunch", venue_fn, window_end_min, expansion, requirements):
             cursor.skipped_meals.append("Lunch")
         cursor.lunch_done = True
 
@@ -353,7 +365,7 @@ def _maybe_serve_meals(cursor: _Cursor, requirements: TripRequirements, window_e
         and cursor.time_min >= _DINNER_START_MIN
         and cursor.time_min < window_end_min
     ):
-        if not _insert_meal(cursor, "Dinner", venue_fn, window_end_min, expansion):
+        if not _insert_meal(cursor, "Dinner", venue_fn, window_end_min, expansion, requirements):
             cursor.skipped_meals.append("Dinner")
         cursor.dinner_done = True
 
@@ -373,7 +385,7 @@ def _ensure_remaining_meals(cursor: _Cursor, requirements: TripRequirements, win
         _absorb_wait_into_previous_leg(cursor, _LUNCH_START_MIN)
         cursor.time_min = max(cursor.time_min, _LUNCH_START_MIN)
         if cursor.time_min < window_end_min:
-            if not _insert_meal(cursor, "Lunch", venue_fn, window_end_min, expansion):
+            if not _insert_meal(cursor, "Lunch", venue_fn, window_end_min, expansion, requirements):
                 cursor.skipped_meals.append("Lunch")
             cursor.lunch_done = True
 
@@ -381,7 +393,7 @@ def _ensure_remaining_meals(cursor: _Cursor, requirements: TripRequirements, win
         _absorb_wait_into_previous_leg(cursor, _DINNER_START_MIN)
         cursor.time_min = max(cursor.time_min, _DINNER_START_MIN)
         if cursor.time_min < window_end_min:
-            if not _insert_meal(cursor, "Dinner", venue_fn, window_end_min, expansion):
+            if not _insert_meal(cursor, "Dinner", venue_fn, window_end_min, expansion, requirements):
                 cursor.skipped_meals.append("Dinner")
             cursor.dinner_done = True
 
@@ -429,7 +441,8 @@ def _absorb_wait_into_previous_leg(cursor: _Cursor, target_min: int) -> None:
     cursor.time_min = target_min
 
 
-def _insert_meal(cursor: _Cursor, label: str, venue_fn, window_end_min: int, expansion=None) -> bool:
+def _insert_meal(cursor: _Cursor, label: str, venue_fn, window_end_min: int, expansion=None,
+                 requirements: TripRequirements | None = None) -> bool:
     """Serve a meal at the cursor, or report that it would not fit.
 
     A meal used to be committed as a fixed block the moment its START fell
@@ -448,11 +461,31 @@ def _insert_meal(cursor: _Cursor, label: str, venue_fn, window_end_min: int, exp
     bonus = getattr(expansion, "meal_bonus_minutes", 0) if expansion else 0
     minutes = min(_MEAL_DURATION_MINUTES + max(0, bonus), available)
 
-    venue = _nearest_named_venue(cursor.lat, cursor.lon, venue_fn)
+    wanted = needs.meal_needs(requirements) if requirements is not None else []
+    venue, all_refused = _nearest_named_venue(cursor.lat, cursor.lon, venue_fn, wanted)
+    verified: list[str] = []
+    unverified: list[str] = []
     if venue is not None:
         name = venue["name"]
         lat, lon = venue["lat"], venue["lon"]
         note = "nearest OSM food venue to the traveller at this hour"
+        if wanted:
+            # Only what the venue's own tags confirm is claimed; everything
+            # else the traveller asked for is said to be unconfirmed.
+            verified = [n for n in wanted if needs.venue_verdict(venue, n) == "yes"]
+            unverified = [n for n in wanted if n not in verified]
+            note = "nearby place to eat"
+            if verified:
+                note += f" listed as {', '.join(verified)} on OpenStreetMap"
+            if unverified:
+                note += f"; not confirmed: {', '.join(unverified)} -- check before you go"
+    elif all_refused:
+        # Every nearby venue's tags say it does NOT suit the traveller, so
+        # none is named -- a plain break, where they choose for themselves.
+        name = f"{label} break"
+        lat, lon = cursor.lat, cursor.lon
+        note = ("meal break -- no place to eat nearby is listed as suitable "
+                "for your needs on OpenStreetMap")
     else:
         # venue_fn is None, returned nothing usable, or raised -- either
         # way this leg must still exist. A meal break with no discoverable
@@ -472,30 +505,48 @@ def _insert_meal(cursor: _Cursor, label: str, venue_fn, window_end_min: int, exp
         departure_hhmm=_format_hhmm(departure_min),
         duration_minutes=minutes,
         note=note,
+        verified_needs=verified,
+        unverified_needs=unverified,
     ))
     cursor.time_min = departure_min
     cursor.lat, cursor.lon = lat, lon
     return True
 
 
-def _nearest_named_venue(lat: float, lon: float, venue_fn) -> dict | None:
-    """The closest named venue_fn() result to (lat, lon), or None for any
-    reason at all -- venue_fn is None, returns [], returns venues with no
-    usable name, or raises. Matches osm_venues.find_food_venues()'s own
-    "never fail the caller" contract: a flaky lookup degrades to a
-    generic meal leg instead of breaking the whole day's build."""
+def _nearest_named_venue(lat: float, lon: float, venue_fn, wanted=()) -> tuple[dict | None, bool]:
+    """The best named venue_fn() result near (lat, lon), and whether every
+    named venue was ruled out by `wanted` (the traveller's needs).
+
+    With no needs this is simply the closest one. With needs, a venue whose
+    OSM tags say "no" to any of them is never chosen, and the rest are ranked
+    by how many needs they CONFIRM, then by distance -- so a vegan traveller
+    walks a little further to the place tagged vegan rather than being sent
+    to the nearest grill.
+
+    (None, False) for any failure at all -- venue_fn is None, returns [],
+    returns venues with no usable name, or raises. Matches
+    osm_venues.find_food_venues()'s own "never fail the caller" contract: a
+    flaky lookup degrades to a generic meal leg instead of breaking the
+    whole day's build."""
     if venue_fn is None:
-        return None
+        return None, False
     try:
         venues = venue_fn(lat, lon)
     except Exception:
-        return None
+        return None, False
     if not venues:
-        return None
+        return None, False
     named = [v for v in venues if v.get("name")]
     if not named:
-        return None
-    return min(named, key=lambda v: _haversine_km(lat, lon, v["lat"], v["lon"]))
+        return None, False
+    wanted = list(wanted)
+    allowed = [v for v in named if not needs.refuses_any(v, wanted)]
+    if not allowed:
+        return None, True
+    return min(allowed, key=lambda v: (
+        -needs.confirmed_count(v, wanted),
+        _haversine_km(lat, lon, v["lat"], v["lon"]),
+    )), False
 
 
 # --------------------------------------------------------------------------
@@ -587,8 +638,8 @@ def _add_closing_stay(cursor: _Cursor, end_loc: dict, requirements: TripRequirem
     the day always makes it "home", even if that pushes past the window
     (getting back to lodging is not optional the way an extra sightseeing
     stop is)."""
-    travel_distance_km, travel_minutes_raw = travel_fn(
-        cursor.lat, cursor.lon, end_loc["lat"], end_loc["lon"], requirements.travel_mode)
+    travel_distance_km, travel_minutes_raw, leg_mode = _timed_hop(
+        cursor, end_loc["lat"], end_loc["lon"], requirements, travel_fn)
     travel_minutes = max(0, round(travel_minutes_raw))
 
     # Same arrival=leg-start / departure=leg-end convention as every other
@@ -604,8 +655,10 @@ def _add_closing_stay(cursor: _Cursor, end_loc: dict, requirements: TripRequirem
         departure_hhmm=_format_hhmm(travel_leg_end_min),
         duration_minutes=travel_minutes,
         distance_km=travel_distance_km,
-        note=f"{travel_distance_km:.1f} km by {requirements.travel_mode} (estimate)",
+        note=_travel_note(travel_distance_km, leg_mode, requirements),
+        mode=leg_mode,
     ))
+    _count_hop(cursor, travel_distance_km, leg_mode, requirements)
     cursor.legs.append(Leg(
         kind="stay",
         name=end_loc.get("name") or "End",
@@ -616,6 +669,75 @@ def _add_closing_stay(cursor: _Cursor, end_loc: dict, requirements: TripRequirem
         duration_minutes=0,
     ))
     cursor.time_min = travel_leg_end_min
+
+
+# --------------------------------------------------------------------------
+# travel needs -- see needs.py for what each one can be checked against
+# --------------------------------------------------------------------------
+
+def _timed_hop(cursor: _Cursor, to_lat: float, to_lon: float,
+               requirements: TripRequirements, travel_fn) -> tuple:
+    """(distance_km, minutes, mode) for the hop from the cursor.
+
+    On a walking trip with "no long walks", a hop that is too long to walk --
+    on its own, or on top of what the day has walked already -- is timed by
+    transit instead. The stop is kept: the traveller chose it, and losing it
+    would be the bigger surprise. Nothing is counted here; the hop may still
+    not fit the day (see _count_hop)."""
+    mode = requirements.travel_mode
+    distance_km, minutes = travel_fn(cursor.lat, cursor.lon, to_lat, to_lon, mode)
+    if needs.limits_walking(requirements) and needs.too_far_to_walk(distance_km, cursor.walked_km):
+        mode = needs.WALK_FALLBACK_MODE
+        distance_km, minutes = travel_fn(cursor.lat, cursor.lon, to_lat, to_lon, mode)
+    return distance_km, minutes, mode
+
+
+def _count_hop(cursor: _Cursor, distance_km: float, mode: str,
+               requirements: TripRequirements) -> None:
+    """Book a hop that made it into the day: walked distance towards the
+    day's cap, or one more hop switched away from walking."""
+    if mode == "walking":
+        if math.isfinite(distance_km):
+            cursor.walked_km += max(0.0, distance_km)
+    elif mode != requirements.travel_mode:
+        cursor.rerouted_hops += 1
+
+
+def _travel_note(distance_km: float, mode: str, requirements: TripRequirements) -> str:
+    note = f"{distance_km:.1f} km by {mode} (estimate)"
+    if mode != requirements.travel_mode:
+        note += " -- too far to walk, so timed by public transport"
+    return note
+
+
+def _add_needs_warnings(day: Day, cursor: _Cursor) -> None:
+    """Say, in the day's own notes, what the traveller's needs changed and
+    which named places could not be confirmed for them. Day.warnings is
+    what every app build already shows, so this reaches travellers before
+    any app update does."""
+    if cursor.rerouted_hops:
+        count = cursor.rerouted_hops
+        day.warnings.append(
+            f"{count} {'hop is' if count == 1 else 'hops are'} too far for a short walk, "
+            f"so {'it is' if count == 1 else 'they are'} timed by public transport instead "
+            "-- GoYo can't confirm a bus or tram runs there."
+        )
+
+    unconfirmed: list[str] = []
+    names: list[str] = []
+    for leg in day.legs:
+        if leg.kind != "meal" or not leg.unverified_needs:
+            continue
+        for need in leg.unverified_needs:
+            if need not in unconfirmed:
+                unconfirmed.append(need)
+        if leg.name not in names:
+            names.append(leg.name)
+    if names:
+        day.warnings.append(
+            f"Not confirmed for {', '.join(unconfirmed)}: {', '.join(names)}. "
+            "Check before you go."
+        )
 
 
 # --------------------------------------------------------------------------

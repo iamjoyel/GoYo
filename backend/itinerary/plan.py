@@ -90,7 +90,7 @@ from typing import Callable
 
 import dataclasses
 
-from . import (composer, discovery, enrichment, expansion, filtering, repair,
+from . import (composer, discovery, enrichment, expansion, filtering, needs, repair,
                routing, scheduling, scoring, validation)
 from .types import Area, Candidate, Day, Plan, TripRequirements
 
@@ -395,6 +395,11 @@ def plan_trip(
     capacity_note = _unfilled_days_note(days, requirements)
     if capacity_note:
         summary["capacity_note"] = capacity_note
+    # Every need the traveller stated, with what this plan could and could not
+    # confirm about it (needs.py). Absent when they stated none.
+    stated_needs = needs.summarise(requirements, days)
+    if stated_needs:
+        summary["needs"] = stated_needs
 
     plan = Plan(
         schema_version=2, days=days,

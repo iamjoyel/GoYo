@@ -80,6 +80,7 @@ from __future__ import annotations
 import pytest
 
 # This import is the RED failure: itinerary/scheduling.py does not exist yet.
+from itinerary import needs
 from itinerary.scheduling import build_day
 from itinerary.types import Area, Candidate, Day, TripRequirements
 
@@ -637,3 +638,168 @@ def test_a_day_that_could_not_fit_several_spots_says_so_once():
 
     about_time = [w for w in day.warnings if "fit" in w.lower() or "time" in w.lower()]
     assert len(about_time) == 1, about_time
+
+
+# --------------------------------------------------------------------------
+# travel needs -- a stated need changes the day wherever there is data for
+# it, and is flagged as unconfirmed wherever there is not
+# --------------------------------------------------------------------------
+
+def _lunch_day(requirements, venues):
+    ordered = [_candidate(place_id=1, lat=0.02, lon=0.0, visit_minutes=180)]
+    return build_day(
+        date="2026-07-01", weekday=WEDNESDAY, window=("09:00", "15:00"),
+        start_loc=_start_loc(), end_loc=None, ordered=ordered,
+        requirements=requirements, travel_fn=_fake_travel_fn,
+        venue_fn=lambda lat, lon: list(venues),
+    )
+
+
+def _osm_venue(name, lat, wheelchair=None, cuisine=None, **diet):
+    return {"name": name, "lat": lat, "lon": 0.0, "kind": "restaurant",
+            "cuisine": cuisine, "wheelchair": wheelchair, "diet": dict(diet)}
+
+
+_NEAR_UNTAGGED = _osm_venue("Burger Shack", 0.0201)
+_FURTHER_VEGAN = _osm_venue("Green Bowl", 0.0205, vegan="yes")
+_FURTHER_HALAL = _osm_venue("Saffron House", 0.0205, halal="yes")
+_FURTHER_STEP_FREE = _osm_venue("Level Cafe", 0.0205, wheelchair="yes")
+
+
+def _meal_leg(day):
+    return next(leg for leg in day.legs if leg.kind == "meal")
+
+
+def test_with_no_needs_the_nearest_venue_is_still_chosen():
+    day = _lunch_day(_requirements(include_meals=True), [_FURTHER_VEGAN, _NEAR_UNTAGGED])
+    assert _meal_leg(day).name == "Burger Shack"
+    assert _meal_leg(day).unverified_needs == []
+
+
+def test_a_vegan_traveller_gets_the_venue_osm_lists_as_vegan():
+    without = _lunch_day(_requirements(include_meals=True), [_NEAR_UNTAGGED, _FURTHER_VEGAN])
+    vegan = _lunch_day(_requirements(include_meals=True, dietary_needs=["vegan"]),
+                       [_NEAR_UNTAGGED, _FURTHER_VEGAN])
+    assert _meal_leg(without).name != _meal_leg(vegan).name
+    assert _meal_leg(vegan).name == "Green Bowl"
+    assert _meal_leg(vegan).verified_needs == ["vegan"]
+    assert _meal_leg(vegan).unverified_needs == []
+
+
+def test_a_halal_traveller_gets_the_venue_osm_lists_as_halal():
+    halal = _lunch_day(_requirements(include_meals=True, dietary_needs=["halal"]),
+                       [_NEAR_UNTAGGED, _FURTHER_HALAL])
+    assert _meal_leg(halal).name == "Saffron House"
+
+
+def test_a_wheelchair_user_gets_the_venue_osm_lists_as_wheelchair_accessible():
+    step_free = _lunch_day(
+        _requirements(include_meals=True, mobility_needs=["wheelchair accessible"]),
+        [_NEAR_UNTAGGED, _FURTHER_STEP_FREE])
+    assert _meal_leg(step_free).name == "Level Cafe"
+
+
+def test_a_venue_tagged_no_is_never_chosen_even_when_nearest():
+    refuses = _osm_venue("Steakhouse", 0.0201, vegan="no")
+    day = _lunch_day(_requirements(include_meals=True, dietary_needs=["vegan"]),
+                     [refuses, _osm_venue("Plain Cafe", 0.0205)])
+    assert _meal_leg(day).name == "Plain Cafe"
+
+
+def test_when_nothing_confirms_the_need_the_meal_says_so_instead_of_claiming_it():
+    day = _lunch_day(_requirements(include_meals=True, dietary_needs=["vegan"]), [_NEAR_UNTAGGED])
+    meal = _meal_leg(day)
+    assert meal.name == "Burger Shack"
+    assert meal.unverified_needs == ["vegan"]
+    assert meal.verified_needs == []
+    assert "not confirmed" in meal.note.lower()
+    assert any("vegan" in w.lower() and "burger shack" in w.lower() for w in day.warnings)
+
+
+def test_when_every_venue_refuses_the_need_the_meal_is_a_plain_break():
+    day = _lunch_day(_requirements(include_meals=True, dietary_needs=["halal"]),
+                     [_osm_venue("Pork Pit", 0.0201, halal="no")])
+    meal = _meal_leg(day)
+    assert meal.name == "Lunch break"
+    assert meal.verified_needs == []
+
+
+def test_every_spot_is_flagged_unverified_for_wheelchair_access():
+    day = _lunch_day(_requirements(mobility_needs=["wheelchair accessible"]), [])
+    spot = next(leg for leg in day.legs if leg.kind == "spot")
+    assert spot.unverified_needs == ["wheelchair accessible"]
+
+
+def test_no_needs_leaves_spot_legs_unflagged():
+    day = _lunch_day(_requirements(), [])
+    spot = next(leg for leg in day.legs if leg.kind == "spot")
+    assert spot.unverified_needs == []
+
+
+def _walk_travel_fn(modes_asked=None):
+    """Mode-aware fake: walking is 12 min/km, anything else 3 min/km."""
+    def travel_fn(from_lat, from_lon, to_lat, to_lon, mode):
+        if modes_asked is not None:
+            modes_asked.append(mode)
+        dist_km = (abs(to_lat - from_lat) + abs(to_lon - from_lon)) * 100.0
+        return dist_km, dist_km * (12.0 if mode == "walking" else 3.0)
+    return travel_fn
+
+
+def _walking_day(requirements, modes_asked=None):
+    # Two stops 2 km and then 0.5 km apart: the first hop is a long walk.
+    ordered = [_candidate(place_id=1, lat=0.02, lon=0.0, visit_minutes=30),
+               _candidate(place_id=2, lat=0.025, lon=0.0, visit_minutes=30)]
+    return build_day(
+        date="2026-07-01", weekday=WEDNESDAY, window=("09:00", "18:00"),
+        start_loc=_start_loc(), end_loc=None, ordered=ordered,
+        requirements=requirements, travel_fn=_walk_travel_fn(modes_asked),
+    )
+
+
+def _travel_legs(day):
+    return [leg for leg in day.legs if leg.kind == "travel"]
+
+
+def test_travel_legs_say_which_mode_they_were_timed_by():
+    day = _walking_day(_requirements(travel_mode="walking"))
+    assert [leg.mode for leg in _travel_legs(day)] == ["walking", "walking"]
+
+
+def test_no_long_walks_switches_a_long_hop_to_public_transport():
+    without = _walking_day(_requirements(travel_mode="walking"))
+    capped = _walking_day(_requirements(travel_mode="walking", mobility_needs=["no long walks"]))
+    assert [leg.mode for leg in _travel_legs(capped)] == ["transit", "walking"]
+    # The plan is genuinely different: the long hop no longer takes a walk's time.
+    assert _travel_legs(capped)[0].duration_minutes < _travel_legs(without)[0].duration_minutes
+    assert any("public transport" in w for w in capped.warnings)
+
+
+def test_no_long_walks_keeps_every_walked_hop_under_the_caps():
+    day = _walking_day(_requirements(travel_mode="walking", mobility_needs=["no long walks"]))
+    walked = [leg.distance_km for leg in _travel_legs(day) if leg.mode == "walking"]
+    assert all(km <= needs.MAX_WALK_LEG_KM for km in walked)
+    assert sum(walked) <= needs.MAX_WALK_DAY_KM
+
+
+def test_no_long_walks_never_changes_a_driving_trip():
+    asked = []
+    _walking_day(_requirements(travel_mode="driving", mobility_needs=["no long walks"]), asked)
+    assert set(asked) == {"driving"}
+
+
+def test_the_day_total_cap_switches_hops_once_the_day_has_walked_enough():
+    # Six 0.8 km hops and a 0.8 km walk home: each one short, 5.6 km together.
+    ordered = [_candidate(place_id=i, lat=0.008 * i, lon=0.0, visit_minutes=10)
+               for i in range(1, 7)]
+    day = build_day(
+        date="2026-07-01", weekday=WEDNESDAY, window=("09:00", "18:00"),
+        start_loc=_start_loc(), end_loc=_start_loc(lat=0.056), ordered=ordered,
+        requirements=_requirements(travel_mode="walking", mobility_needs=["no long walks"]),
+        travel_fn=_walk_travel_fn(),
+    )
+    walked = [leg.distance_km for leg in _travel_legs(day) if leg.mode == "walking"]
+    assert sum(walked) <= needs.MAX_WALK_DAY_KM
+    assert any(leg.mode == "transit" for leg in _travel_legs(day))
+    # The walk home is held to the same total.
+    assert _travel_legs(day)[-1].mode == "transit"

@@ -177,13 +177,16 @@ Defined 615–1231, 8572–9022 and 9090–9341. Grouped by domain:
   `support_messages` `support_threads` (lazy: no row = Open, unassigned)
   `app_feedback` `feedback_events` (per-item triage history) `telemetry_events`
 
-### `backend/itinerary/` — the planning pipeline (16 modules)
+### `backend/itinerary/` — the planning pipeline (17 modules)
 
 `requirements` → `discovery` → `enrichment` → `filtering` → `scoring` →
 `routing` (day clustering + within-day order) → `scheduling` (real timeline) →
 `validation` → `repair`, composed by `plan.py` (1,459 lines — the only module
 that wires the stages together). Supporting: `hours` (weekly opening hours),
-`weather` (Open-Meteo + suitability), `osm_venues` (Overpass, meal venues only),
+`weather` (Open-Meteo + suitability), `osm_venues` (Overpass, meal venues only,
+with their raw `wheelchair`/`diet:*` tags), `needs` (what wheelchair, no long
+walks and diet needs can be checked against; an untagged venue is unknown,
+never a yes; every stated need gets a `summary.needs` verdict),
 `expansion` (how a day spends leftover time), `composer` (the seam where an LLM
 may choose day grouping/themes — `DeterministicComposer` is the default *and*
 the permanent fallback), `types`. Each has a paired `test_*.py`.

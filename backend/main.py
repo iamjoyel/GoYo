@@ -18,6 +18,7 @@ import dataclasses
 from itinerary.plan import plan_trip
 from itinerary.requirements import RequirementsError, build_requirements
 from itinerary import osm_venues as itinerary_osm_venues
+from itinerary import needs as itinerary_needs
 from itinerary import weather as itinerary_weather
 from sqlalchemy import create_engine, Column, Integer, String, Boolean, Float, UniqueConstraint, ForeignKey, Table, Text, case, text, func, and_, or_, exists, select, literal, cast
 from sqlalchemy.exc import IntegrityError
@@ -9363,6 +9364,10 @@ def _fetch_route_info(lat1, lon1, lat2, lon2, mode="driving"):
 
 _PLAN_VENUE_RADIUS_M = 1000  # meal-venue search radius around the traveller's position
 _PLAN_VENUE_LIMIT = 5
+# With a diet or wheelchair need the scheduler picks the venue whose OSM tags
+# CONFIRM it (itinerary/needs.py), and five venues in Overpass order rarely
+# include that one. Same query and same cache -- only the slice is wider.
+_PLAN_VENUE_LIMIT_WITH_NEEDS = 100
 _PLAN_FALLBACK_SPEED_KMH = 30.0  # matches itinerary/plan.py's own _default_travel_fn
 
 # How long one plan may spend looking up places to eat, in total.
@@ -9574,7 +9579,10 @@ def plan_itinerary(payload: dict, request: Request, db: Session = Depends(get_db
 
     venue_fn = None
     if requirements.include_meals:
-        def venue_fn(lat, lon, _radius=_PLAN_VENUE_RADIUS_M, _limit=_PLAN_VENUE_LIMIT):
+        _venue_limit = (_PLAN_VENUE_LIMIT_WITH_NEEDS if itinerary_needs.meal_needs(requirements)
+                        else _PLAN_VENUE_LIMIT)
+
+        def venue_fn(lat, lon, _radius=_PLAN_VENUE_RADIUS_M, _limit=_venue_limit):
             # A budget for the WHOLE request, not per call. The circuit
             # breaker in osm_venues catches an Overpass that is failing; this
             # catches one that is merely slow, which is the commoner case and

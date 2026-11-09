@@ -148,8 +148,13 @@ def _as_coords(lat, lon) -> tuple[float, float] | None:
 
 
 def _to_venue(element: dict) -> dict | None:
-    """Shape one raw Overpass element into {name, lat, lon, kind, cuisine},
-    or None when it isn't usable (no name, no coordinates)."""
+    """Shape one raw Overpass element into {name, lat, lon, kind, cuisine,
+    wheelchair, diet}, or None when it isn't usable (no name, no coordinates).
+
+    `wheelchair` and `diet` (the `diet:*` tags, keyed without the prefix) are
+    the raw tag values, copied and never interpreted here -- needs.py decides
+    what they confirm. Most venues carry neither, and that is kept as None /
+    {} rather than filled in: an untagged venue is unknown, not suitable."""
     tags = element.get("tags") or {}
     name = tags.get("name")
     if not name:
@@ -164,6 +169,10 @@ def _to_venue(element: dict) -> dict | None:
         "lon": lon,
         "kind": tags.get("amenity"),
         "cuisine": tags.get("cuisine"),
+        "wheelchair": tags.get("wheelchair"),
+        "diet": {key[len("diet:"):]: value for key, value in tags.items()
+                 if isinstance(key, str) and key.startswith("diet:")
+                 and isinstance(value, str)},
     }
 
 
@@ -172,8 +181,9 @@ def find_food_venues(lat: float, lon: float, radius_m: int, limit: int) -> list[
 
     Queries Overpass for amenity=restaurant|cafe|fast_food within radius_m
     metres and returns up to `limit` dicts shaped
-    {name, lat, lon, kind, cuisine}. `cuisine` may be None -- OSM tagging of
-    it is optional and inconsistent.
+    {name, lat, lon, kind, cuisine, wheelchair, diet}. `cuisine` and
+    `wheelchair` may be None and `diet` empty -- OSM tagging of them is
+    optional and inconsistent (see _to_venue).
 
     Any failure at all -- every mirror down, a timeout, a response that
     doesn't parse as the expected Overpass shape -- returns [] rather than

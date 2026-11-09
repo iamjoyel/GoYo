@@ -499,3 +499,35 @@ def test_the_layer_can_be_switched_off_entirely(monkeypatch):
     response = client.post(_plan_url(), json=_plan_payload(mode="quick"))
     assert response.status_code == 200
     assert response.json()["summary"]["knowledge"]["enabled"] is False
+
+
+# ── Travel needs reach the meal lookup ───────────────────────────────────────
+
+def _venue_limits_asked(monkeypatch, **payload):
+    _stub_network(monkeypatch)
+    limits = []
+
+    def fake_venues(lat, lon, radius_m, limit):
+        limits.append(limit)
+        return []
+
+    monkeypatch.setattr(main.itinerary_osm_venues, "find_food_venues", fake_venues)
+    response = client.post(_plan_url(), json=_plan_payload(**payload))
+    assert response.status_code == 200, response.text
+    return limits, response.json()
+
+
+def test_a_diet_need_looks_past_the_first_five_venues(monkeypatch):
+    """Five venues in Overpass order rarely include the one that is tagged
+    vegan, even when the full cached answer has several. The lookup is the
+    same call and the same cache either way; only the slice is wider."""
+    plain, _ = _venue_limits_asked(monkeypatch)
+    vegan, body = _venue_limits_asked(monkeypatch, dietary_needs=["Vegan"])
+    assert plain and vegan
+    assert max(vegan) > max(plain)
+    assert {entry["need"] for entry in body["summary"]["needs"]} == {"vegan"}
+
+
+def test_a_plan_with_no_needs_carries_no_needs_summary(monkeypatch):
+    _, body = _venue_limits_asked(monkeypatch)
+    assert "needs" not in body["summary"]
