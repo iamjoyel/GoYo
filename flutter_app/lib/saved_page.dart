@@ -451,15 +451,13 @@ class _SavedPageState extends State<SavedPage> {
       case 'cycling':
       case 'bike':
         return Icons.directions_bike;
+      // A walking trip's long hops are timed by transit when the traveller
+      // asked for no long walks; showing them as a drive would be wrong.
       case 'transit':
       case 'bus':
         return Icons.directions_bus;
       case 'train':
         return Icons.directions_railway;
-      // A walking trip's long hops are timed by transit when the traveller
-      // asked for no long walks; showing them as a drive would be wrong.
-      case 'transit':
-        return Icons.directions_transit;
       case 'driving':
       case 'drive':
       default:
@@ -481,8 +479,6 @@ class _SavedPageState extends State<SavedPage> {
         return 'bus';
       case 'train':
         return 'train';
-      case 'transit':
-        return 'transit';
       case 'driving':
       case 'drive':
       default:
