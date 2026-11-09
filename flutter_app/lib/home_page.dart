@@ -487,7 +487,12 @@ class _HomePageState extends State<HomePage> {
       final prefs = await SharedPreferences.getInstance();
       final email = prefs.getString('user_email');
 
-      final records = <Map<String, dynamic>>[...await LocalItineraryStore.list()];
+      // Tagged: their negative ids look exactly like guest History ones, and
+      // opening the trip has to know which store to keep its ticks in.
+      final records = <Map<String, dynamic>>[
+        for (final rec in await LocalItineraryStore.list())
+          {...rec, 'device_save': true},
+      ];
       if (email == null || email.isEmpty) {
         records.addAll(await GuestStore.history());
       } else {
@@ -574,7 +579,7 @@ class _HomePageState extends State<HomePage> {
 
   /// Loads the upcoming itinerary into the shared planner state and opens
   /// the itinerary view — same restore path as the planner's History sheet.
-  void _openUpcomingTrip() {
+  Future<void> _openUpcomingTrip() async {
     final rec = _upcomingTrip;
     if (rec == null) return;
     final g = ItineraryGlobalState.instance;
@@ -585,16 +590,24 @@ class _HomePageState extends State<HomePage> {
         : null;
     g.selectedDayIndex = 0;
     g.hasUnsavedReorder = false;
-    g.completedDays
-      ..clear()
-      ..addAll((rec['completed_days'] as List? ?? []).cast<int>());
-    // Server records have positive ids; device-local saves are negative.
-    final id = rec['id'];
-    g.activeHistoryId = (id is int && id > 0) ? id : null;
+    // Which record this is: the Save button's device copy, or History
+    // (server ids positive, guest ones negative). Every negative id used to
+    // be read as a device save, so a guest trip's ticks went nowhere.
+    final id = rec['id'] is int ? rec['id'] as int : null;
+    final onDevice = rec['device_save'] == true;
+    final ticksLoaded = g.beginTrip(
+      historyId: onDevice ? null : id,
+      localSaveId: onDevice ? id : null,
+      completedDays: (rec['completed_days'] as List? ?? []).cast<int>(),
+    );
     // The trip's own answers -- area, dates, daily window -- so "Edit trip"
     // shows what it was built from instead of an empty questionnaire.
     restoreTripAnswers(g.lastPayload);
     ProximityAlertService.instance.syncWithPlan();
+    // Its stop ticks come from prefs: open once they are in, so the timeline
+    // does not draw the trip unticked first.
+    await ticksLoaded;
+    if (!mounted) return;
     widget.onOpenItinerary?.call();
   }
 
