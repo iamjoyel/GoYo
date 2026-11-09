@@ -441,6 +441,7 @@ class _SavedPageState extends State<SavedPage> {
       case 'cycling':
       case 'bike':
         return Icons.directions_bike;
+      case 'transit':
       case 'bus':
         return Icons.directions_bus;
       case 'train':
@@ -460,6 +461,8 @@ class _SavedPageState extends State<SavedPage> {
       case 'cycling':
       case 'bike':
         return 'cycle';
+      case 'transit':
+        return 'transit';
       case 'bus':
         return 'bus';
       case 'train':
@@ -2808,6 +2811,24 @@ class _SavedPageState extends State<SavedPage> {
                 style: GoYoType.caption,
               ),
             ],
+            // A transit trip's times are the planner's estimate, not a
+            // timetable -- said where the travel total is read.
+            if (summary['travel_notice'] is String) ...[
+              const SizedBox(height: 8),
+              Row(
+                key: const Key('trip-travel-notice'),
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [
+                  Icon(Icons.schedule_rounded,
+                      size: GoYoIconSize.small, color: GoYo.accent),
+                  const SizedBox(width: 6),
+                  Expanded(
+                    child: Text(summary['travel_notice'] as String,
+                        style: GoYoType.caption),
+                  ),
+                ],
+              ),
+            ],
           ],
         ),
       ),
@@ -2968,15 +2989,16 @@ class _SavedPageState extends State<SavedPage> {
   }
 
   Widget _buildTimelineTravelBadge(ItineraryLeg travelLeg) {
-    final icon = getTravelIcon(travelLeg.mode);
-    final modeName = formatTravelMode(travelLeg.mode).toLowerCase();
+    final mode = legTravelMode(travelLeg, _builtPlan?.summary);
+    final icon = getTravelIcon(mode);
+    final modeName = formatTravelMode(mode).toLowerCase();
     final badgeText = travelBadgeText(
       distanceKm: travelLeg.distanceKm,
       durationMinutes: travelLeg.durationMinutes,
       modeName: modeName,
     );
     final walkable =
-        isWalkableHop(distanceKm: travelLeg.distanceKm, mode: travelLeg.mode);
+        isWalkableHop(distanceKm: travelLeg.distanceKm, mode: mode);
 
     return Padding(
       padding: EdgeInsets.only(left: _gutter, right: _gutter, top: 2, bottom: 2),
@@ -3780,6 +3802,18 @@ String compactDuration(int? minutes) {
   if (hours == 0) return '${mins}m';
   if (mins == 0) return '${hours}h';
   return '${hours}h ${mins}m';
+}
+
+/// The mode a travel leg was planned for: its own, else the plan's.
+///
+/// v2 legs carry no mode of their own, so every hop fell through to "Drive"
+/// and a car icon -- a transit or walking trip labelled every hop a drive.
+/// The planner names the trip's mode in `summary.travel_mode`. Null when
+/// neither says, which the badge still shows as it always has.
+String? legTravelMode(ItineraryLeg leg, Map<String, dynamic>? summary) {
+  if (leg.mode != null && leg.mode!.isNotEmpty) return leg.mode;
+  final planMode = summary?['travel_mode'];
+  return planMode is String && planMode.isNotEmpty ? planMode : null;
 }
 
 /// What a travel card says between two stops: "5.5 km * 10 min drive".
