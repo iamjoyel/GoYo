@@ -1282,7 +1282,7 @@ export function Feedback() {
                           type="button"
                           className="link-btn"
                           style={{ color: 'var(--muted)', fontWeight: 400 }}
-                          aria-label={`Open feedback #${item.id}`}
+                          aria-label={`Open feedback #${item.id}, ${shortDate(item.created_at)}`}
                           title={item.created_at}
                           onClick={() => openDetail(item.id)}
                         >

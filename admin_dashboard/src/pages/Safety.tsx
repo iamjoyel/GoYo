@@ -219,8 +219,37 @@ function ReportsTab() {
               </thead>
               <tbody>
                 {list.items.map(r => (
-                  <tr key={r.id} style={{ cursor: 'pointer' }} onClick={() => setOpenId(r.id)}>
-                    <td title={r.created_at}>{timeAgo(r.created_at)}</td>
+                  <tr
+                    key={r.id}
+                    style={{ cursor: 'pointer' }}
+                    onClick={e => {
+                      // The row's own button is a real control: a click on it
+                      // has already done this, and a click that merely ends a
+                      // drag over an address somebody is copying is not a
+                      // request to open anything. Same two guards the Feedback
+                      // table carries, for the same reasons.
+                      if ((e.target as HTMLElement).closest('button, a, input, select, textarea, label')) return;
+                      if (window.getSelection()?.toString()) return;
+                      setOpenId(r.id);
+                    }}
+                  >
+                    <td>
+                      {/* Opening a report was a click on the row and nothing
+                          else, so a keyboard could not do it at all. One focus
+                          stop per row rather than a tabIndex on the <tr>: this
+                          is the same action as a real control, so it is one --
+                          exactly how the Feedback table solves it. */}
+                      <button
+                        type="button"
+                        className="link-btn"
+                        style={{ color: 'var(--muted)', fontWeight: 400 }}
+                        aria-label={`Open report #${r.id}, filed ${timeAgo(r.created_at)}`}
+                        title={r.created_at}
+                        onClick={() => setOpenId(r.id)}
+                      >
+                        {timeAgo(r.created_at)}
+                      </button>
+                    </td>
                     <td>{SOURCE_LABEL[r.source] ?? r.source}</td>
                     <td>{r.reason}</td>
                     <td>{r.reporter}</td>
@@ -591,8 +620,35 @@ function AppealsTab() {
               <thead><tr><th>Filed</th><th>Person</th><th>Action</th><th>Status</th><th>Decided by</th></tr></thead>
               <tbody>
                 {rows.map(a => (
-                  <tr key={a.id} style={{ cursor: 'pointer' }} onClick={() => setOpen(a)}>
-                    <td>{timeAgo(a.created_at)}</td>
+                  <tr
+                    key={a.id}
+                    style={{ cursor: 'pointer' }}
+                    onClick={e => {
+                      // The row's own button is a real control: a click on it
+                      // has already done this, and a click that merely ends a
+                      // drag over an address somebody is copying is not a
+                      // request to open anything. Same two guards the Feedback
+                      // table carries, for the same reasons.
+                      if ((e.target as HTMLElement).closest('button, a, input, select, textarea, label')) return;
+                      if (window.getSelection()?.toString()) return;
+                      setOpen(a);
+                    }}
+                  >
+                    <td>
+                      {/* Same as the reports table above: appeals were mouse
+                          only too, and a decision that cannot be reached from
+                          the keyboard cannot be reached by everyone. */}
+                      <button
+                        type="button"
+                        className="link-btn"
+                        style={{ color: 'var(--muted)', fontWeight: 400 }}
+                        aria-label={`Open appeal #${a.id}, filed ${timeAgo(a.created_at)}`}
+                        title={a.created_at}
+                        onClick={() => setOpen(a)}
+                      >
+                        {timeAgo(a.created_at)}
+                      </button>
+                    </td>
                     <td>{a.user_email}</td>
                     <td>{a.action ? `${KIND_LABEL[a.action.kind]} · ${a.action.category}` : '—'}</td>
                     <td><span className={a.status === 'Open' ? 'badge badge-warning' : 'badge badge-neutral'}>{a.status}</span></td>
