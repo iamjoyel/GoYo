@@ -134,7 +134,6 @@ export default function Support() {
    * this rebuild exists to remove.
    */
   const loadDetail = useCallback((email: string) => {
-    openEmail.current = email;
     setDetailError('');
     api.supportThread(email)
       .then(data => { if (openEmail.current === email) setDetail(data); })
@@ -149,6 +148,12 @@ export default function Support() {
 
   /** Open a conversation — one selection, one request. */
   const openThread = useCallback((email: string) => {
+    // The ONE place the open conversation moves. `openEmail` exists only
+    // because an async callback cannot read current state, so it has to
+    // mirror `selected` exactly -- and it used to be reassigned by
+    // loadDetail as well, which is how a refresh for a conversation the
+    // admin had already left could make itself "the open one" again.
+    openEmail.current = email;
     setSelected(email);
     // Cleared rather than left in place, so the pane cannot show the previous
     // traveller's messages under the new one's name for a moment.
@@ -218,16 +223,26 @@ export default function Support() {
 
   const send = async () => {
     const text = reply.trim();
-    if (!text || !selected || sending) return;
+    // Captured, not read again after the await: this is who the reply was
+    // written for, and it stays the recipient even if the admin moves on
+    // while it is in flight.
+    const to = selected;
+    if (!text || !to || sending) return;
     setSending(true);
     try {
-      await api.supportReply(selected, text);
-      setReply('');
+      await api.supportReply(to, text);
       toast.success('Reply sent');
-      // Two requests, and both earn their place: the conversation, to show the
-      // message that was just sent, and the list, because a reply clears this
-      // thread's unread count and the `waiting` figure in the header.
-      loadDetail(selected);
+      // Only if that conversation is still the one on screen. Clearing the
+      // box and reloading the transcript unconditionally meant a reply sent
+      // to one traveller wiped a half-typed answer to another and pulled
+      // their transcript out from under them -- leaving the pane showing one
+      // conversation while the reply box was still addressed to the other.
+      if (openEmail.current === to) {
+        setReply('');
+        loadDetail(to);
+      }
+      // Always: a reply clears this thread's unread count and the `waiting`
+      // figure in the header, whichever conversation is now open.
       load();
     } catch (err) {
       toast.error(errorMessage(err, 'Could not send the reply'));
@@ -309,7 +324,16 @@ export default function Support() {
         ? 'No conversations match this filter.'
         : `No ${query.status.toLowerCase()} conversations.`;
 
-  const thread = detail?.thread ?? null;
+  /**
+   * The loaded conversation, and only when it is the one `selected` names.
+   *
+   * The transcript and the reply box now come from the same state, so the
+   * pane cannot show one traveller's messages above a box addressed to
+   * another -- the pairing the guards above make unlikely, this makes
+   * impossible. A mismatch renders the spinner until the right one lands.
+   */
+  const openDetail = detail && detail.thread.email === selected ? detail : null;
+  const thread = openDetail?.thread ?? null;
   const resolved = thread?.status === 'Resolved';
 
   return (
@@ -533,7 +557,7 @@ export default function Support() {
             </div>
           ) : detailError ? (
             <LoadError message={detailError} onRetry={() => loadDetail(selected)} />
-          ) : !detail || !thread ? (
+          ) : !openDetail || !thread ? (
             <div className="spinner" />
           ) : (
             <>
@@ -594,14 +618,14 @@ export default function Support() {
                 </div>
               </div>
               <div className="panel-body panel-scroll-sm">
-                {detail.messages.length === 0 ? (
+                {openDetail.messages.length === 0 ? (
                   /* Reachable, and not a failed load: a conversation whose
                      messages were purged keeps the thread record the list is
                      showing, so it can still be opened. */
                   <div className="empty-state" style={{ padding: 16 }}>
                     No messages in this conversation.
                   </div>
-                ) : detail.messages.map((m, i) => (
+                ) : openDetail.messages.map((m, i) => (
                   <div
                     key={i}
                     style={{
