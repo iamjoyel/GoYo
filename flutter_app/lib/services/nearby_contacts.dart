@@ -81,8 +81,12 @@ class NearbyContacts {
 
   Future<void> load() async {
     if (_loaded) return;
+    final generation = _generation;
     try {
       final prefs = await SharedPreferences.getInstance();
+      // Signed out while waiting: what prefs hold now is not for whoever
+      // is next, and the next load reads it afresh.
+      if (generation != _generation) return;
       final m = prefs.getString(_modeKey);
       // Discoverable is never brought back by a restart: it is a choice for
       // the next hour, not a setting. It comes back as Trusted.
@@ -340,6 +344,7 @@ class NearbyContacts {
   Future<void> seedOnce(
       Future<List<(String, String)>> Function() talkedBothWays) async {
     final flag = '${_key}_seeded';
+    final generation = _generation;
     try {
       final prefs = await SharedPreferences.getInstance();
       if (prefs.getBool(flag) ?? false) return;
@@ -352,6 +357,8 @@ class NearbyContacts {
         next[node] =
             NearbyConnection(node, shown.isEmpty ? 'Traveller' : shown, now);
       }
+      // Signed out meanwhile: these are the last account's people.
+      if (generation != _generation) return;
       if (next.length != connections.value.length) {
         connections.value = next;
         await _persist();
@@ -391,6 +398,18 @@ class NearbyContacts {
     muted.value = on ? {...muted.value, node} : ({...muted.value}..remove(node));
     await _persist();
   }
+
+  /// Sign-out: forget the account's connections, requests and mode held in
+  /// memory, so the next [load] reads the next account's prefs. They used to
+  /// stay loaded, so the next account saw them, and its first save wrote
+  /// them into its own prefs.
+  void forgetAccount() {
+    _generation++;
+    resetForTest();
+  }
+
+  /// Bumped by [forgetAccount], so a load or seed in flight stops short.
+  int _generation = 0;
 
   @visibleForTesting
   void resetForTest() {

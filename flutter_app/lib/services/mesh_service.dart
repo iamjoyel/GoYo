@@ -184,6 +184,9 @@ class MeshKeys {
       MeshCrypto.sessionKey(peerPublicKey);
   Future<String> nodeIdFor(List<int> publicKey) =>
       MeshCrypto.nodeIdFor(publicKey);
+
+  /// Drop the identity held in memory (sign-out).
+  void forget() => MeshCrypto.forget();
 }
 
 /// What the radio tells the service.
@@ -580,6 +583,10 @@ class MeshService {
   /// Bumped whenever the radio is torn down, so a start that a suspend or a
   /// switch-off overtook does not mark it running.
   int _radioEpoch = 0;
+
+  /// Bumped by [signOut], so a start or history read the last account began
+  /// cannot put its people back.
+  int _accountEpoch = 0;
   final Map<String, Object> _discovered = {}; // scan id → Peripheral
   final Map<String, MeshLink> _links = {}; // live links (also used for relay)
   bool _resuming = false;
@@ -619,6 +626,7 @@ class MeshService {
 
   // ── Lifecycle ──────────────────────────────────────────────────────────────
   Future<bool> enable(String displayName) async {
+    final account = _accountEpoch;
     _myName = displayName.trim().isEmpty ? 'GoYo traveller' : displayName.trim();
 
     // Always request Bluetooth permission when enabling.
@@ -645,6 +653,11 @@ class MeshService {
     // Identity too: our own announce echoing back has to be recognised as
     // ours, and a broadcast sent at once has to carry our node id.
     await _loadIdentity();
+    // Signed out while it got ready: that account's start, not the next's.
+    if (account != _accountEpoch) {
+      _forgetAccount();
+      return false;
+    }
 
     try {
       _subs.addAll(_io.listen(_events));
@@ -660,6 +673,15 @@ class MeshService {
         await _startRadio();
       } finally {
         _resuming = false;
+      }
+      // Signed out while the radio started. [signOut]'s stop may have gone
+      // out before the start landed, so stop it again now it has.
+      if (account != _accountEpoch) {
+        try {
+          await _io.stopRadio();
+        } catch (_) {}
+        _forgetAccount();
+        return false;
       }
       _catchUpMode();
       _pruneTimer =
@@ -849,6 +871,23 @@ class MeshService {
     for (final link in _links.values.toList()) {
       unawaited(_io.disconnect(link));
     }
+    // Before the stop is awaited: while it runs, a phone writing to us
+    // opened a new link (that needs [active]) and the timers kept linking and
+    // announcing. At sign-out that re-read the identity the account was
+    // leaving, ahead of the wipe.
+    active.value = false;
+    _pruneTimer?.cancel();
+    _pruneTimer = null;
+    _meshTimer?.cancel();
+    _meshTimer = null;
+    _announceTimer?.cancel();
+    _announceTimer = null;
+    _batteryTimer?.cancel();
+    _batteryTimer = null;
+    _scanTimer?.cancel();
+    _scanTimer = null;
+    _suspendTimer?.cancel();
+    _suspendTimer = null;
     try {
       await _io.stopRadio();
     } catch (_) {}
@@ -856,20 +895,8 @@ class MeshService {
       await s.cancel();
     }
     _subs.clear();
-    _pruneTimer?.cancel();
-    _pruneTimer = null;
-    _meshTimer?.cancel();
-    _meshTimer = null;
-    _announceTimer?.cancel();
-    _announceTimer = null;
     await _batterySub?.cancel();
     _batterySub = null;
-    _batteryTimer?.cancel();
-    _batteryTimer = null;
-    _scanTimer?.cancel();
-    _scanTimer = null;
-    _suspendTimer?.cancel();
-    _suspendTimer = null;
     _saver = false;
     _scanOn = true;
     _announceCount = 0;
@@ -881,9 +908,57 @@ class MeshService {
     _heard.clear();
     _routes.clear();
     log.value = const [];
-    active.value = false;
     status.value = 'Off';
     _publishNearby();
+  }
+
+  /// The account is signing out, its session ended, or it was deleted: switch
+  /// Offline Connect off and let go of everything it holds for the account.
+  ///
+  /// Sign-out used to leave all of it running. The radio kept advertising,
+  /// the conversations stayed in memory, and so did the identity, so the next
+  /// account to sign in without a restart handshook as the last one, among
+  /// the last one's connections and blocks.
+  ///
+  /// Everything held in memory goes before the first await. The callers wipe
+  /// prefs straight after calling this, and nothing of this account may be
+  /// written into the next one's. History on disk needs nothing here:
+  /// `OfflineStore` follows the signed-in account by itself.
+  Future<void> signOut() async {
+    _accountEpoch++;
+    // Off, links told to go, and the radio stop on its way. Up to its first
+    // await, this runs now.
+    final stopping = disable();
+    _links.clear();
+    _routes.clear();
+    _heard.clear();
+    _peers.clear();
+    _discovered.clear();
+    _reasm.clear();
+    _shunned.clear();
+    _requesting.clear();
+    _conversations.clear();
+    _pubKeys.clear();
+    _seen.clear();
+    _seenOrder.clear();
+    _forgetAccount();
+    _myName = 'GoYo traveller';
+    recentThreads.value = const [];
+    _publishNearby();
+    await stopping;
+  }
+
+  /// What a start loads for the account -- the identity, connections and
+  /// blocks -- so the next start reads them again. Also where a start that a
+  /// sign-out overtook ends: it loaded them after [signOut] had let go, and
+  /// after a session the server ended prefs still hold that account's.
+  void _forgetAccount() {
+    _keys.forget();
+    _myNodeId = '';
+    _myPub = null;
+    _announceSeq = 0;
+    contacts.forgetAccount();
+    MeshBlocks.instance.forgetAccount();
   }
 
   Future<void> openSettings() => openAppSettings();
@@ -1508,10 +1583,14 @@ class MeshService {
   /// Load saved conversations (call on open, even before enabling Bluetooth),
   /// and bring back any message a previous session left waiting to send.
   Future<void> loadThreads() async {
+    final account = _accountEpoch;
     await contacts.seedOnce(_talkedBothWays);
+    if (account != _accountEpoch) return;
     await _refreshThreads();
     try {
-      for (final node in await _history.meshPendingNodes()) {
+      final pending = await _history.meshPendingNodes();
+      if (account != _accountEpoch) return;
+      for (final node in pending) {
         conversationFor(node);
       }
     } catch (_) {/* nothing re-queued; each conversation still loads it */}
@@ -1535,12 +1614,15 @@ class MeshService {
   }
 
   Future<void> _refreshThreads() async {
+    final account = _accountEpoch;
     final List<Map<String, dynamic>> rows;
     try {
       rows = await _history.meshThreads();
     } catch (_) {
       return;
     }
+    // Read for the account that signed out meanwhile.
+    if (account != _accountEpoch) return;
     recentThreads.value = [
       for (final r in rows)
         if (!MeshBlocks.instance.isBlocked(r['peer_node'] as String?))

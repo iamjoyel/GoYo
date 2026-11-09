@@ -32,6 +32,12 @@ class TestMeshKeys extends MeshKeys {
   @override
   Future<SecretKey> sessionKey(Uint8List peerPublicKey) async =>
       MeshCrypto.sessionKeyWith(await _keyPair, peerPublicKey);
+
+  /// How often the service let go of the identity (a sign-out).
+  int forgets = 0;
+
+  @override
+  void forget() => forgets++;
 }
 
 /// [OfflineStore]'s rules in memory: unique per (peer_node, msg_id).
@@ -144,8 +150,17 @@ class FakeLinkIO implements MeshLinkIO {
     advertised = advertise;
   }
 
+  int radioStops = 0;
+
+  /// Holds a stop open until completed, to see what happens while it runs.
+  Completer<void>? stopGate;
+
   @override
-  Future<void> stopRadio() async {}
+  Future<void> stopRadio() async {
+    radioStops++;
+    final gate = stopGate;
+    if (gate != null) await gate.future;
+  }
 
   @override
   Future<void> setScanning(bool on) async {}

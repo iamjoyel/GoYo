@@ -16,19 +16,27 @@ class MeshCrypto {
   static final _cipher = Chacha20.poly1305Aead();
   static SimpleKeyPair? _pair;
 
+  /// The saved seed [_pair] was made from. The pair is only reused while
+  /// prefs still hold that seed, so the identity follows the account: once
+  /// sign-out's `prefs.clear()` takes the seed, the next use makes a new one.
+  /// Caching it regardless kept the last account's identity for the rest of
+  /// the run, and the next account to sign in handshook as them.
+  static String? _pairSeed;
+
   static Future<SimpleKeyPair> _keyPair() async {
-    if (_pair != null) return _pair!;
     final prefs = await SharedPreferences.getInstance();
-    final saved = prefs.getString('mesh_identity_seed');
-    final List<int> seed;
-    if (saved != null) {
-      seed = base64Decode(saved);
-    } else {
+    var saved = prefs.getString('mesh_identity_seed');
+    final pair = _pair;
+    if (pair != null && saved != null && saved == _pairSeed) return pair;
+    if (saved == null) {
       final r = Random.secure();
-      seed = List<int>.generate(32, (_) => r.nextInt(256));
-      await prefs.setString('mesh_identity_seed', base64Encode(seed));
+      saved = base64Encode(List<int>.generate(32, (_) => r.nextInt(256)));
+      await prefs.setString('mesh_identity_seed', saved);
     }
-    return _pair = await keyPairFromSeed(seed);
+    final made = await keyPairFromSeed(base64Decode(saved));
+    _pair = made;
+    _pairSeed = saved;
+    return made;
   }
 
   /// The identity a 32-byte [seed] produces. Public so the mesh tests can stand
@@ -52,9 +60,14 @@ class MeshCrypto {
         .join();
   }
 
-  static String? _nodeId;
-  static Future<String> nodeId() async =>
-      _nodeId ??= await nodeIdFor(await publicKey());
+  /// Ours, from the identity prefs hold now (see [_pairSeed]).
+  static Future<String> nodeId() async => nodeIdFor(await publicKey());
+
+  /// Let go of the identity held in memory, at sign-out.
+  static void forget() {
+    _pair = null;
+    _pairSeed = null;
+  }
 
   /// Derive the shared session key from the peer's public key.
   static Future<SecretKey> sessionKey(Uint8List peerPublicKey) async =>

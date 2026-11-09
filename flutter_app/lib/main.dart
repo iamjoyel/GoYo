@@ -27,6 +27,8 @@ import 'services/auth_service.dart';
 import 'services/avatar_cache.dart';
 import 'services/guest_store.dart';
 import 'services/mesh_report_queue.dart';
+import 'services/mesh_service.dart';
+import 'services/offline_store.dart';
 import 'services/offline_visit_queue.dart';
 import 'services/orientation_rule.dart';
 import 'services/proximity_alert_service.dart';
@@ -92,6 +94,9 @@ void main() async {
     // Same pattern for reports filed on the offline mesh — they are written to
     // disk when there is no signal and delivered to moderation once there is.
     MeshReportQueue.instance.init();
+    // Offline Connect history is kept per account now. The one file every
+    // account used to share goes, rather than to whoever is signed in.
+    unawaited(OfflineStore.instance.dropLegacy());
     // Phone notifications. Not awaited: nothing on the first frame depends on
     // Firebase, and a tap that cold-started the app is left on AppRouting for
     // the shell to pick up once it knows who is signed in (see _onOpenTab).
@@ -614,6 +619,8 @@ class _MainScreenState extends State<MainScreen> {
     unawaited(ConnectCrypto.forgetCachedKeys()
         .then((_) => ConnectCrypto.bindAccount(null)));
     ConnectService.instance.disconnect();
+    // As at sign-out: Offline Connect stops and forgets the account.
+    unawaited(MeshService.instance.signOut());
     // The dead session cannot unregister this phone's push row, so this
     // deletes the token at Google: a signed-out phone gets no account pushes.
     PushService.instance.signOut();
@@ -657,6 +664,10 @@ class _MainScreenState extends State<MainScreen> {
     // The websocket was authenticated as the person signing out and stayed
     // open until somebody else signed in, still delivering their messages.
     ConnectService.instance.disconnect();
+    // Offline Connect likewise: its radio kept advertising, and its
+    // conversations, connections and identity stayed in memory for the next
+    // account. Before prefs.clear(), which its memory half finishes ahead of.
+    unawaited(MeshService.instance.signOut());
     // Before prefs.clear(): it unregisters with the session it registered
     // under, then deletes the token at Google (see PushService.signOut).
     PushService.instance.signOut();
