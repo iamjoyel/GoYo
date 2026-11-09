@@ -18,6 +18,12 @@ export default defineConfig({
     include: ['src/**/*.test.{ts,tsx}'],
     // Spies and mock state are reset between tests, so a mocked api call
     // cannot carry its return value or its call count into the next one.
+    // Vitest kills a test at 5 s by default, BELOW the RTL wait below -- so
+    // a slow test died with an opaque "Test timed out" instead of the
+    // useful "unable to find element". This ceiling sits above it so the
+    // informative error always wins, and high enough to survive a machine
+    // running several builds at once.
+    testTimeout: 30000,
     restoreMocks: true,
     clearMocks: true,
   },

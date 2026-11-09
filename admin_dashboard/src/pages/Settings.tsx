@@ -60,7 +60,14 @@ export function Settings() {
       // The backend verifies `current` against the stored hash and 401s if it
       // is wrong. Verifying by calling login() first, as this used to, spent an
       // attempt from the 8-per-5-minutes failure budget on every typo.
-      await api.resetPassword(session.email, current, password);
+      const res = await api.resetPassword(session.email, current, password);
+      // The change revoked the old token, so this tab is holding a dead one
+      // until the replacement is stored. Without this the very next protected
+      // request 401s and the interceptor signs the admin out -- immediately
+      // after they entered their current password correctly, which reads as
+      // the change having failed. The login-email change beside this one has
+      // always re-saved its token; this path was simply missed.
+      auth.save({ ...session, token: res.token });
       toast.success('Password updated successfully');
       setCurrent('');
       setPassword('');
