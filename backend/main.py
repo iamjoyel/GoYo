@@ -3,6 +3,8 @@ from fastapi.responses import RedirectResponse, JSONResponse, StreamingResponse
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.middleware.gzip import GZipMiddleware
 from fastapi.staticfiles import StaticFiles
+from fastapi.encoders import jsonable_encoder
+from fastapi.exceptions import RequestValidationError
 from starlette.middleware.base import BaseHTTPMiddleware
 import re
 from pydantic import BaseModel, Field, field_validator, model_validator
@@ -23,7 +25,7 @@ from sqlalchemy import create_engine, Column, Integer, String, Boolean, Float, U
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.declarative import declarative_base
 from sqlalchemy.orm import sessionmaker, Session, relationship, selectinload
-from typing import List, Optional
+from typing import Annotated, List, Optional
 import asyncio
 import base64
 import bcrypt
@@ -1854,6 +1856,25 @@ app.add_middleware(AccessGuardMiddleware)
 # claims to act as an email it cannot prove with a session token.
 app.add_middleware(OwnershipGuardMiddleware)
 
+def _json_safe(value):
+    """`value` with every NaN / Infinity replaced by its string, recursively."""
+    if isinstance(value, float) and not math.isfinite(value):
+        return str(value)
+    if isinstance(value, dict):
+        return {k: _json_safe(v) for k, v in value.items()}
+    if isinstance(value, (list, tuple)):
+        return [_json_safe(v) for v in value]
+    return value
+
+@app.exception_handler(RequestValidationError)
+async def _request_validation_error(request: Request, exc: RequestValidationError):
+    # FastAPI's own handler, except that it echoes each refused `input` back
+    # verbatim. When the input is NaN or Infinity the JSON encoder raises
+    # (JSON has no literal for them), so refusing a non-finite coordinate
+    # became a 500 instead of the 422 it should be.
+    return JSONResponse(status_code=422,
+                        content={"detail": _json_safe(jsonable_encoder(exc.errors()))})
+
 @app.get("/")
 def root():
     # Only somewhere that exists: with the docs off this used to redirect to a
@@ -2821,9 +2842,19 @@ class AdminPlaceSchema(PlaceSchema):
     created_by: Optional[str] = None
     rejection_reason: Optional[str] = None
 
+# Client-sent coordinates and GPS accuracy, refused (422) unless they are a real
+# point on Earth. A bare float accepts NaN, "NaN" and Infinity, and a NaN
+# coordinate makes every distance NaN -- and `NaN > limit` is False, so the
+# check-in presence, accuracy and travel-speed checks all passed (security
+# report 2026-11-09). Request schemas only: a response schema with these would
+# turn one bad stored row into a 500 on the whole list.
+Latitude = Annotated[float, Field(ge=-90, le=90, allow_inf_nan=False)]
+Longitude = Annotated[float, Field(ge=-180, le=180, allow_inf_nan=False)]
+AccuracyM = Annotated[float, Field(ge=0, allow_inf_nan=False)]
+
 class PlaceCreateSchema(BaseModel):
-    latitude: float
-    longitude: float
+    latitude: Latitude
+    longitude: Longitude
     place_name: str
     image_url: Optional[str] = None
     description: Optional[str] = None
@@ -8597,9 +8628,9 @@ def user_progress(db: Session, email: str):
 
 class VisitClaimSchema(BaseModel):
     user_email: str
-    lat: float          # raw client coordinates — server decides everything else
-    lon: float
-    accuracy_m: Optional[float] = None
+    lat: Latitude       # raw client coordinates — server decides everything else
+    lon: Longitude
+    accuracy_m: Optional[AccuracyM] = None
     # Store-and-forward: when a claim was validated offline (hill top, no
     # signal) and synced later, this is the ISO UTC time the user was
     # actually AT the spot. Clamped server-side; absent = claimed live.
@@ -8622,14 +8653,19 @@ def claim_place_visit(place_id: int, claim: VisitClaimSchema,
     ).first():
         raise HTTPException(status_code=400, detail="You already completed this place")
 
-    # Unreliable fixes can't prove presence.
-    if claim.accuracy_m is not None and claim.accuracy_m > 150:
+    # Unreliable fixes can't prove presence. Every check below is written
+    # `not (value <= limit)` so a NaN that still gets here (from a stored
+    # place or visit) is a refusal: `NaN > limit` is False and would pass.
+    if claim.accuracy_m is not None and not (claim.accuracy_m <= 150):
         raise HTTPException(status_code=422, detail="GPS signal too weak — move to open sky and retry")
 
     # 1. Presence: within the place's completion ring, computed server-side.
     radius = completion_radius_m(place)
     dist_m = calculate_haversine_km(claim.lat, claim.lon, place.latitude, place.longitude) * 1000.0
-    if dist_m > radius:
+    if not (dist_m <= radius):
+        if not math.isfinite(dist_m):
+            raise HTTPException(status_code=422,
+                                detail="This spot has no valid location, so it can't be completed yet")
         raise HTTPException(
             status_code=422,
             detail=f"You are {int(dist_m)} m away — get within {int(radius)} m to complete this spot",
@@ -8664,7 +8700,7 @@ def claim_place_visit(place_id: int, claim: VisitClaimSchema,
             last_time = datetime.fromisoformat(last.visited_at)
             hours = max(abs((visit_time - last_time).total_seconds()), 1.0) / 3600.0
             travel_km = calculate_haversine_km(last.lat, last.lon, claim.lat, claim.lon)
-            if travel_km / hours > MAX_TRAVEL_SPEED_KMH:
+            if not (travel_km / hours <= MAX_TRAVEL_SPEED_KMH):
                 raise HTTPException(
                     status_code=422,
                     detail="Impossible travel speed detected — claim rejected",
@@ -10926,8 +10962,9 @@ class ConnectProfileSchema(BaseModel):
     show_gender: bool = True
     bio: str = ""
     interests: List[str] = []
-    lat: float
-    lon: float
+    # The saved home every other traveller's Discover / Nearby measures to.
+    lat: Latitude
+    lon: Longitude
     location_name: str = ""
     discoverable: bool = True
     job_title: Optional[str] = ""
