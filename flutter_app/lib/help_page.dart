@@ -17,7 +17,11 @@ import 'services/secure_http.dart' as http;
 /// leads and the conversation sits underneath it — reached by anyone the
 /// answers did not help, rather than being the only route.
 class HelpPage extends StatefulWidget {
-  const HelpPage({super.key});
+  /// A message to start the box with, for a request the app already knows
+  /// the shape of (a date-of-birth correction). The traveller still sends it.
+  final String? draft;
+
+  const HelpPage({super.key, this.draft});
 
   @override
   State<HelpPage> createState() => _HelpPageState();
@@ -118,6 +122,7 @@ class _HelpPageState extends State<HelpPage> {
   @override
   void initState() {
     super.initState();
+    _input.text = widget.draft ?? '';
     _load();
   }
 

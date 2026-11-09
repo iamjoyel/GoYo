@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useMemo, useState } from 'react';
-import { Search, ShieldCheck, ShieldOff, Trash2, UserPlus, ChevronDown } from 'lucide-react';
+import { Search, ShieldCheck, ShieldOff, Trash2, UserPlus, ChevronDown, CalendarDays } from 'lucide-react';
 import { api, errorMessage } from '../api';
 import type { AdminUser } from '../api';
 import { Modal } from '../components/Modal';
@@ -24,6 +24,10 @@ export function Users() {
   const [roleMenuFor, setRoleMenuFor] = useState<number | null>(null);
   const [deleteTarget, setDeleteTarget] = useState<AdminUser | null>(null);
   const [roleTarget, setRoleTarget] = useState<{ user: AdminUser; role: string } | null>(null);
+  // A date-of-birth correction, asked for in Help. The stored date is never
+  // shown here (the rows carry none); support types the corrected one.
+  const [dobTarget, setDobTarget] = useState<AdminUser | null>(null);
+  const [dobValue, setDobValue] = useState('');
 
   const [addOpen, setAddOpen] = useState(false);
   const [addForm, setAddForm] = useState({ user_name: '', email: '', password: '' });
@@ -106,6 +110,20 @@ export function Users() {
         toast.error(errorMessage(err));
         setDeleteTarget(null);
       });
+  };
+
+  const saveDob = () => {
+    if (!dobTarget || !dobValue) return;
+    const target = dobTarget;
+    setSaving(true);
+    api.correctUserDob(target.id, dobValue)
+      .then(() => {
+        toast.success(`Date of birth corrected for ${target.user_name}`);
+        setDobTarget(null);
+        setDobValue('');
+      })
+      .catch(err => toast.error(errorMessage(err)))
+      .finally(() => setSaving(false));
   };
 
   const createUser = () => {
@@ -252,6 +270,14 @@ export function Users() {
                             {user.status === 'Suspended' ? <ShieldCheck size={16} /> : <ShieldOff size={16} />}
                           </button>
                           <button
+                            className="icon-btn"
+                            title="Correct date of birth"
+                            aria-label="Correct date of birth"
+                            onClick={() => { setDobValue(''); setDobTarget(user); }}
+                          >
+                            <CalendarDays size={16} />
+                          </button>
+                          <button
                             className="icon-btn danger"
                             title="Delete user"
                             onClick={() => setDeleteTarget(user)}
@@ -316,6 +342,31 @@ export function Users() {
         <div className="field" style={{ marginBottom: 0 }}>
           <label>Password</label>
           <input className="input" type="password" value={addForm.password} onChange={e => setAddForm({ ...addForm, password: e.target.value })} placeholder="Minimum 6 characters" />
+        </div>
+      </Modal>
+
+      <Modal
+        isOpen={dobTarget !== null}
+        onClose={() => setDobTarget(null)}
+        title="Correct date of birth"
+        footer={
+          <>
+            <button className="btn btn-ghost" onClick={() => setDobTarget(null)}>Cancel</button>
+            <button className="btn btn-primary" onClick={saveDob} disabled={saving || !dobValue}>
+              {saving ? 'Saving…' : 'Save date'}
+            </button>
+          </>
+        }
+      >
+        <p style={{ marginTop: 0, color: 'var(--muted)' }}>
+          For {dobTarget?.user_name} ({dobTarget?.email}). Use the date from their request in
+          Support. It must make them at least 13; under 18 closes Connect to them.
+        </p>
+        <div className="field" style={{ marginBottom: 0 }}>
+          <label htmlFor="dob-correction">Corrected date of birth</label>
+          <input id="dob-correction" className="input" type="date" value={dobValue}
+            max={new Date().toISOString().slice(0, 10)}
+            onChange={e => setDobValue(e.target.value)} />
         </div>
       </Modal>
 

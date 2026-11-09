@@ -4307,6 +4307,38 @@ def update_user_role(user_id: int, data: UserRoleSchema,
            severity="critical" if data.role == "Admin" else "warning")
     return user
 
+class UserDobSchema(BaseModel):
+    dob: str                       # YYYY-MM-DD
+
+@app.put("/api/admin/users/{user_id}/dob", response_model=AdminUserRow)
+def correct_user_dob(user_id: int, data: UserDobSchema,
+                     actor: str = Depends(admin_actor),
+                     db: Session = Depends(get_db)):
+    """Support's correction of a date of birth, the one way it changes.
+
+    The traveller cannot change a stored date (PUT /api/app/user refuses it,
+    since clearing one let an under-18 account into Connect); a genuine mistake
+    arrives in Help and is put right here. The new date meets the sign-up rules,
+    the Connect card follows it, and neither date is echoed back or written to
+    the audit row: the panel's user rows carry no birth dates (audit A2)."""
+    user = db.query(User).filter(User.id == user_id).first()
+    if not user:
+        raise HTTPException(status_code=404, detail="User not found")
+    if not (data.dob or "").strip():
+        raise HTTPException(status_code=400, detail="Enter the corrected date of birth")
+    dob = _checked_adult_dob(data.dob.strip())
+    had_one = bool((user.dob or "").strip())
+    user.dob = dob
+    if user.connect_profile:
+        user.connect_profile.dob = dob
+        user.connect_profile.age = _calculate_age(dob)
+    db.commit()
+    db.refresh(user)
+    _audit(actor, "user_dob_corrected", target=user.email,
+           detail="date of birth corrected by support" if had_one
+           else "date of birth set by support", severity="warning")
+    return user
+
 @app.delete("/api/admin/users/{user_id}")
 def delete_user(user_id: int, actor: str = Depends(admin_actor),
                 db: Session = Depends(get_db)):
@@ -4786,11 +4818,23 @@ def update_user_profile(email: str, data: UserDataUpdateSchema, db: Session = De
     if data.phone_no is not None:
         user.phone_no = validate_phone(data.phone_no)
     if data.dob is not None:
-        dob = _checked_adult_dob(data.dob) if data.dob.strip() else None
-        user.dob = dob
-        if user.connect_profile and dob:
-            user.connect_profile.dob = dob
-            user.connect_profile.age = _calculate_age(dob)
+        # The date sign-up checked is the account's for good: clearing it let an
+        # under-18 account pass as one with no date and type an adult age on its
+        # Connect card (report, 2026-11-09). Corrections go through support. An
+        # account that never had a date may set one, once, under sign-up's rules.
+        wanted = data.dob.strip()
+        stored = (user.dob or "").strip()
+        if stored and wanted != stored:
+            raise HTTPException(
+                status_code=403,
+                detail="Your date of birth can only be changed by GoYo support. "
+                       "Open Help and send us a message.")
+        if not stored and wanted:
+            dob = _checked_adult_dob(wanted)
+            user.dob = dob
+            if user.connect_profile:
+                user.connect_profile.dob = dob
+                user.connect_profile.age = _calculate_age(dob)
     if data.gender is not None:
         gender = sanitize_text(data.gender).strip()[:30]
         user.gender = gender
@@ -10954,8 +10998,15 @@ def upsert_connect_profile(email: str, data: ConnectProfileSchema,
     too_young = _connect_age_refusal(db, email)
     if too_young:
         return too_young
+    # The account's date of birth, once stored, is the only one: the card shows
+    # it and cannot replace or clear it (corrections go through support), so a
+    # date typed on the card is neither checked nor kept.
+    account = db.query(User).filter(User.email == email).first()
+    account_dob = ((account.dob or "").strip() if account else "")
     calculated_age = data.age
-    if data.dob:
+    if account_dob:
+        calculated_age = _calculate_age(account_dob)
+    elif data.dob:
         calculated_age = _calculate_age(data.dob)
         if not (CONNECT_MIN_AGE <= calculated_age <= 100):
             raise HTTPException(status_code=400, detail=f"Age calculated from Date of Birth must be between {CONNECT_MIN_AGE} and 100")
@@ -11075,7 +11126,11 @@ def upsert_connect_profile(email: str, data: ConnectProfileSchema,
     p.languages = ",".join(languages)
     p.ethnicity = data.ethnicity.strip() if data.ethnicity else ""
     p.diet = data.diet.strip() if data.diet else ""
-    p.dob = data.dob.strip() if data.dob else ""
+    if account_dob:
+        p.dob = account_dob
+        p.age = _calculate_age(account_dob)
+    else:
+        p.dob = data.dob.strip() if data.dob else ""
     p.drinking = data.drinking.strip() if data.drinking else "Prefer not to say"
     p.smoking = data.smoking.strip() if data.smoking else "Prefer not to say"
     p.drugs = data.drugs.strip() if data.drugs else "Prefer not to say"
@@ -11099,7 +11154,8 @@ def upsert_connect_profile(email: str, data: ConnectProfileSchema,
             # The validated value, not the raw one -- this is the traveller's
             # account phone number, shared with the personal-info screen.
             user.phone_no = phone
-        user.dob = data.dob.strip() if data.dob else ""
+        if not account_dob and p.dob:
+            user.dob = p.dob      # an account with no date takes the card's, once
         user.gender = data.gender
 
     db.commit()
