@@ -45,3 +45,9 @@ to per-task subagents. Review is the `/code-review high` pass in phase 6.
 
 ### Task 7 — docs
 - `backend/itinerary/__init__.py` docstring, `CODEBASE_MAP.md` package line.
+
+## Baseline (cac565f, before any change)
+
+The whole `ci-backend.yml` pytest list (SQLite, `GOYO_SEED_SAMPLE=0`, R2 and
+Resend blanked): **1699 passed, 9 skipped, 0 failed** in 21 min. The two
+expected R2 failures did not appear on this machine.
