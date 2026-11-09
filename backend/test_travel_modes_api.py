@@ -195,3 +195,14 @@ def test_with_the_router_down_transit_still_is_not_the_cars_estimate(monkeypatch
     km_transit, transit = main._fetch_route_info(35.0, 135.7, 35.05, 135.75, "transit")
     assert km_driving == km_transit
     assert transit > driving
+
+
+def test_if_routing_itself_breaks_a_walk_is_still_timed_as_a_walk(monkeypatch):
+    # _plan_travel_fn's last line of defence used to time every mode at
+    # 30 km/h, so a broken router quietly made a walking trip a car trip.
+    def broken(*args, **kwargs):
+        raise RuntimeError("router adapter bug")
+
+    monkeypatch.setattr(main, "get_route_info", broken)
+    km, minutes = main._plan_travel_fn(35.0, 135.7, 35.01, 135.71, "walking")
+    assert minutes == round(km / 4.5 * 60)

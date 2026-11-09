@@ -473,6 +473,11 @@ class TestTravelMode:
         for accepted in ("driving", "transit", "walking", "cycling"):
             assert accepted in message
 
+    def test_the_refusal_does_not_echo_a_huge_value_back(self):
+        with pytest.raises(RequirementsError) as excinfo:
+            build_requirements(_payload(travel_mode="x" * 10_000))
+        assert len(str(excinfo.value)) < 200
+
     def test_budget_level_is_lowercased(self):
         result = build_requirements(_payload(budget_level="HIGH"))
         assert result.budget_level == "high"

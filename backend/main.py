@@ -9394,8 +9394,13 @@ def _plan_travel_fn(from_lat, from_lon, to_lat, to_lon, mode):
         return get_route_info(from_lat, from_lon, to_lat, to_lon, mode)
     except Exception:
         dist_km = calculate_haversine_km(from_lat, from_lon, to_lat, to_lon)
-        minutes = max(1, round((dist_km / _PLAN_FALLBACK_SPEED_KMH) * 60))
-        return dist_km, minutes
+        try:
+            # Still the mode's own pace: a car-speed guess here would be a
+            # walking or transit trip timed by car with nothing to say so.
+            return dist_km, itinerary_travel_time.minutes_for(mode, dist_km)
+        except Exception:
+            minutes = max(1, round((dist_km / _PLAN_FALLBACK_SPEED_KMH) * 60))
+            return dist_km, minutes
 
 def _plan_place_rows(db: Session, bbox) -> tuple[list[dict], list]:
     """Approved Place rows inside `bbox`, adapted to the plain dicts

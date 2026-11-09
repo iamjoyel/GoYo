@@ -2,6 +2,7 @@ import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_app/app_theme.dart';
 import 'package:flutter_app/itinerary_wizard.dart';
+import 'package:flutter_app/models/itinerary_state.dart';
 import 'package:flutter_app/models/place_model.dart';
 import 'package:flutter_app/saved_page.dart';
 import 'package:flutter_app/widgets/soft.dart';
@@ -106,6 +107,29 @@ void main() {
       extraBufferMinutes: 0,
     );
     expect(payload['travel_mode'], 'transit');
+  });
+
+  group('restoreTripAnswers', () {
+    // Rebuilds (remove a spot, reorder) send the global travel mode. If
+    // reopening a saved trip leaves it at its 'driving' default, a transit
+    // trip edited after an app restart is quietly re-planned by car.
+    setUp(() => ItineraryGlobalState.instance.travelMode = 'driving');
+
+    test('a reopened transit trip keeps planning by transit', () {
+      restoreTripAnswers({'travel_mode': 'transit'});
+      expect(ItineraryGlobalState.instance.travelMode, 'transit');
+    });
+
+    test('a trip saved by a build that sent "bus" comes back as transit', () {
+      restoreTripAnswers({'travel_mode': 'bus'});
+      expect(ItineraryGlobalState.instance.travelMode, 'transit');
+    });
+
+    test('a payload with no mode leaves the current one alone', () {
+      ItineraryGlobalState.instance.travelMode = 'walking';
+      restoreTripAnswers({'pace': 'relaxed'});
+      expect(ItineraryGlobalState.instance.travelMode, 'walking');
+    });
   });
 
   group('legTravelMode', () {

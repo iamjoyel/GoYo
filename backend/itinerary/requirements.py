@@ -470,7 +470,7 @@ def _build_travel_mode(raw: object) -> str:
         if lowered in TRAVEL_MODES:
             return lowered
     raise RequirementsError(
-        f"travel_mode {raw!r} is not one this planner knows; "
+        f"travel_mode {repr(raw)[:40]} is not one this planner knows; "
         f"use one of: {', '.join(TRAVEL_MODES)}")
 
 
