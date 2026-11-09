@@ -1,5 +1,5 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest';
-import { render, screen, waitFor, within } from '@testing-library/react';
+import { fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import { Users } from './Users';
 import { auth } from '../auth';
@@ -11,6 +11,7 @@ const mocks = vi.hoisted(() => ({
   updateUserStatus: vi.fn(),
   deleteUser: vi.fn(),
   register: vi.fn(),
+  correctUserDob: vi.fn(),
 }));
 
 vi.mock('../api', async importOriginal => {
@@ -163,5 +164,46 @@ describe('the list itself', () => {
     // Nothing to open, so nothing to confirm.
     await press.click(within(cells[1]).getByRole('button'));
     expect(screen.queryByRole('dialog')).not.toBeInTheDocument();
+  });
+});
+
+describe('correcting a date of birth', () => {
+  // Travellers can no longer change a stored date of birth (clearing one let an
+  // under-18 account into Connect); support corrects it from here, after a
+  // request in Help. The panel is given the new date, never shown the old one.
+  async function openCorrection(email: string, press: ReturnType<typeof userEvent.setup>) {
+    const row = (await screen.findByText(email)).closest('tr')!;
+    await press.click(within(row).getByRole('button', { name: /correct date of birth/i }));
+    return screen.getByRole('dialog');
+  }
+
+  it('saves the corrected date for that account', async () => {
+    mocks.correctUserDob.mockResolvedValue(TRAVELLER);
+    const press = userEvent.setup();
+    render(<Users />);
+    const dialog = await openCorrection(TRAVELLER.email, press);
+
+    const field = within(dialog).getByLabelText(/corrected date of birth/i);
+    // A date input takes a whole value, not keystrokes.
+    fireEvent.change(field, { target: { value: '1999-07-08' } });
+    await press.click(within(dialog).getByRole('button', { name: /save date/i }));
+
+    await waitFor(() => expect(mocks.correctUserDob).toHaveBeenCalledWith(TRAVELLER.id, '1999-07-08'));
+  });
+
+  it('will not save without a date', async () => {
+    const press = userEvent.setup();
+    render(<Users />);
+    const dialog = await openCorrection(TRAVELLER.email, press);
+
+    expect(within(dialog).getByRole('button', { name: /save date/i })).toBeDisabled();
+    expect(mocks.correctUserDob).not.toHaveBeenCalled();
+  });
+
+  it('names the account it is changing', async () => {
+    const press = userEvent.setup();
+    render(<Users />);
+    const dialog = await openCorrection(TRAVELLER.email, press);
+    expect(within(dialog).getByText(new RegExp(TRAVELLER.email))).toBeInTheDocument();
   });
 });

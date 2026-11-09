@@ -701,6 +701,9 @@ export const api = {
     axios.put<AdminUser>(`${ADMIN}/users/${id}/status`, { status }).then(res => res.data),
   updateUserRole: (id: number, role: string) =>
     axios.put<AdminUser>(`${ADMIN}/users/${id}/role`, { role }).then(res => res.data),
+  // Support's correction after a request in Help; the answer carries no date.
+  correctUserDob: (id: number, dob: string) =>
+    axios.put<AdminUser>(`${ADMIN}/users/${id}/dob`, { dob }).then(res => res.data),
   deleteUser: (id: number) => axios.delete(`${ADMIN}/users/${id}`).then(res => res.data),
 
   // Deletion requests
