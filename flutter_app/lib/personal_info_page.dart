@@ -10,6 +10,17 @@ import 'dart:convert';
 import 'api_config.dart';
 import 'services/field_limits.dart';
 import 'widgets/soft.dart';
+import 'help_page.dart';
+
+/// The message Help opens with when someone asks to correct their date of
+/// birth. The date is the account's for good once set (the server refuses a
+/// change, so clearing it cannot open Connect to an under-18 account), so a
+/// genuine mistake is support's to fix, and this says what to fix.
+String dobChangeRequestDraft({required String email, required String currentDob}) =>
+    'Please correct the date of birth on my GoYo account.\n'
+    'Account email: $email\n'
+    'Date of birth on my account: ${currentDob.isEmpty ? 'not set' : currentDob}\n'
+    'Correct date of birth: ';
 
 class PersonalInfoPage extends StatefulWidget {
   const PersonalInfoPage({super.key});
@@ -152,7 +163,6 @@ class _PersonalInfoPageState extends State<PersonalInfoPage> {
   bool _savingField = false;
   bool _isEditingPhone = false;
   bool _isEditingAddress = false;
-  bool _isEditingDob = false;
   bool _isEditingGender = false;
 
   void _closeAllEditors() {
@@ -160,7 +170,6 @@ class _PersonalInfoPageState extends State<PersonalInfoPage> {
     _isEditingUserName = false;
     _isEditingPhone = false;
     _isEditingAddress = false;
-    _isEditingDob = false;
     _isEditingGender = false;
   }
 
@@ -575,88 +584,9 @@ class _PersonalInfoPageState extends State<PersonalInfoPage> {
     );
   }
 
+  /// Shown, never edited: a correction goes to support through the "?",
+  /// with the request already written (see [dobChangeRequestDraft]).
   Widget _buildDobSection() {
-    if (_isEditingDob) {
-      return Column(
-        crossAxisAlignment: CrossAxisAlignment.start,
-        children: [
-          Text(
-            'Date of Birth',
-            style: GoYoType.strong,
-          ),
-          const SizedBox(height: 15),
-          GestureDetector(
-            onTap: () async {
-              DateTime initialDate = DateTime.now().subtract(const Duration(days: 18 * 365));
-              if (_dob.isNotEmpty) {
-                initialDate = DateTime.tryParse(_dob) ?? initialDate;
-              }
-              final date = await showDatePicker(
-                context: context,
-                initialDate: initialDate,
-                firstDate: DateTime.now().subtract(const Duration(days: 100 * 365)),
-                lastDate: DateTime.now(),
-              );
-              if (date != null) {
-                setState(() {
-                  _dob = "${date.year.toString().padLeft(4, '0')}-${date.month.toString().padLeft(2, '0')}-${date.day.toString().padLeft(2, '0')}";
-                });
-              }
-            },
-            child: Container(
-              padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 15),
-              decoration: BoxDecoration(
-                color: GoYo.surfaceInset,
-                border: Border.all(color: GoYo.lineStrong),
-                borderRadius: BorderRadius.circular(GoYoRadius.control),
-              ),
-              child: Row(
-                mainAxisAlignment: MainAxisAlignment.spaceBetween,
-                children: [
-                  Text(
-                    _dob.isNotEmpty ? _dob : 'Select Date of Birth',
-                    style: GoYoType.body.copyWith(
-                      color: _dob.isNotEmpty ? GoYo.ink : GoYo.textMuted,
-                      ),
-                  ),
-                  Icon(Icons.calendar_today_rounded, size: GoYoIconSize.regular, color: GoYo.textMuted),
-                ],
-              ),
-            ),
-          ),
-          const SizedBox(height: 15),
-          Row(
-            mainAxisAlignment: MainAxisAlignment.end,
-            children: [
-              TextButton(
-                onPressed: () => setState(() => _isEditingDob = false),
-                child: Text(
-                  'Cancel',
-                  style: TextStyle(color: GoYo.textMuted),
-                ),
-              ),
-              const SizedBox(width: 10),
-              ElevatedButton(
-                onPressed: _savingField
-                    ? null
-                    : () async {
-                        setState(() => _savingField = true);
-                        final ok = await _saveUserData({'dob': _dob});
-                        if (!mounted) return;
-                        setState(() => _savingField = false);
-                        if (!ok) return _saveFailed();
-                        setState(() {
-                          _isEditingDob = false;
-                        });
-                      },
-                child: const Text('Save'),
-              ),
-            ],
-          ),
-        ],
-      );
-    }
-
     return Row(
       mainAxisAlignment: MainAxisAlignment.spaceBetween,
       crossAxisAlignment: CrossAxisAlignment.start,
@@ -677,15 +607,18 @@ class _PersonalInfoPageState extends State<PersonalInfoPage> {
             ],
           ),
         ),
-        SoftButton.tertiary(
-          compact: true,
-          label: _dob.isEmpty ? 'Add' : 'Edit',
-          onPressed: () {
-            setState(() {
-              _closeAllEditors();
-              _isEditingDob = true;
-            });
-          },
+        SoftIconButton(
+          icon: Icons.help_outline_rounded,
+          tooltip: 'Ask support to correct your date of birth',
+          iconColor: GoYo.accent,
+          onPressed: () => Navigator.push(
+            context,
+            MaterialPageRoute(
+              builder: (_) => HelpPage(
+                draft: dobChangeRequestDraft(email: _email, currentDob: _dob),
+              ),
+            ),
+          ),
         ),
       ],
     );
