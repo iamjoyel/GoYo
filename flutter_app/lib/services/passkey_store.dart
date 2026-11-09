@@ -47,14 +47,25 @@ class PasskeyStore {
   ///
   /// Returns null when the token is missing even though the metadata says
   /// enabled — a half-record can only produce a shortcut that fails, so it is
-  /// cleaned up here rather than surfaced.
+  /// cleaned up here rather than surfaced. A keystore read that fails is not
+  /// that: it also returns null, but clears nothing, so the next read can
+  /// still find the passkey.
   Future<PasskeyRecord?> read() async {
     final prefs = await SharedPreferences.getInstance();
     if (prefs.getBool(_kEnabled) != true) return null;
     final email = prefs.getString(_kEmail) ?? '';
     if (email.isEmpty) return null;
 
-    final token = await _readToken(prefs);
+    final String? token;
+    try {
+      token = await _readToken(prefs);
+    } catch (e) {
+      // An iOS keychain read before the first unlock throws, as can a
+      // transient Android keystore error. Treated as a missing token, it
+      // used to delete the passkey for good.
+      debugPrint('PasskeyStore: secure read failed ($e)');
+      return null;
+    }
     if (token == null || token.isEmpty) {
       await clear();
       return null;
@@ -95,6 +106,25 @@ class PasskeyStore {
     } catch (_) {/* nothing stored, or keystore unavailable */}
   }
 
+  /// Runs [wipe], a `SharedPreferences.clear()`, without taking the passkey
+  /// with it: its metadata is put back exactly as it was, and the token is in
+  /// the keystore, which a prefs wipe never reaches.
+  ///
+  /// Not read() then save(): a keystore read that fails just then returns
+  /// null, and the wipe would take a passkey nothing ever judged.
+  Future<void> keepAcross(Future<void> Function() wipe) async {
+    final prefs = await SharedPreferences.getInstance();
+    final enabled = prefs.getBool(_kEnabled);
+    final email = prefs.getString(_kEmail);
+    final name = prefs.getString(_kName);
+    final legacy = prefs.getString(_kToken);
+    await wipe();
+    if (enabled != null) await prefs.setBool(_kEnabled, enabled);
+    if (email != null) await prefs.setString(_kEmail, email);
+    if (name != null) await prefs.setString(_kName, name);
+    if (legacy != null) await prefs.setString(_kToken, legacy);
+  }
+
   /// True when a passkey is enrolled for [email] specifically — the settings
   /// toggle should not read as "on" for a different account's passkey.
   Future<bool> isEnabledFor(String email) async {
@@ -110,6 +140,8 @@ class PasskeyStore {
   /// upgrading still has it there, so move it into the keystore once and
   /// delete the plaintext copy — otherwise the very credential this change
   /// exists to protect would sit in the clear indefinitely.
+  ///
+  /// Throws when the keystore read fails; null means it found nothing.
   Future<String?> _readToken(SharedPreferences prefs) async {
     final legacy = prefs.getString(_kToken);
     if (legacy != null && legacy.isNotEmpty) {
@@ -117,12 +149,7 @@ class PasskeyStore {
       await prefs.remove(_kToken);
       return legacy;
     }
-    try {
-      return await _secure.read(key: _kToken);
-    } catch (e) {
-      debugPrint('PasskeyStore: secure read failed ($e)');
-      return null;
-    }
+    return _secure.read(key: _kToken);
   }
 
   Future<void> _write(String key, String value) async {

@@ -329,7 +329,7 @@ void main() {
       final body = slice(
         code('lib/login_page.dart'),
         'Future<void> _completePasskeySignIn(',
-        'Future<void> _forgetPasskey(',
+        'Widget build(BuildContext context)',
       );
 
       final wait = body.indexOf('await AuthService.instance.pendingRevocation');

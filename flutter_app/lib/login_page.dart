@@ -1,13 +1,10 @@
-import 'dart:convert';
 import 'package:flutter/foundation.dart'
     show defaultTargetPlatform, kIsWeb, TargetPlatform;
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
-import 'services/secure_http.dart' as http;  // pinned client (SSL pinning + sanitizers)
 import 'package:shared_preferences/shared_preferences.dart';
 import 'package:sign_in_with_apple/sign_in_with_apple.dart'
     show AppleLogoPainter;
-import 'api_config.dart';
 import 'app_theme.dart';
 import 'widgets/biometric_auth_sheet.dart';
 import 'widgets/feedback_popover.dart';
@@ -15,6 +12,7 @@ import 'services/app_sync.dart';
 import 'services/auth_service.dart';
 import 'services/guest_store.dart';
 import 'services/settings_service.dart';
+import 'services/passkey_sign_in.dart';
 import 'services/passkey_store.dart';
 import 'services/session_guard.dart';
 import 'signup_flow_page.dart';
@@ -94,11 +92,12 @@ class _LoginPageState extends State<LoginPage> {
     });
   }
 
-  void _showError(String message) {
+  void _showError(String message, {SnackBarAction? action}) {
     if (!mounted) return;
     ScaffoldMessenger.of(context).showSnackBar(
       SnackBar(
         content: Text(message),
+        action: action,
         behavior: SnackBarBehavior.floating,
         backgroundColor: GoYo.inverseSurface,
         shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(GoYoRadius.chip)),
@@ -237,9 +236,21 @@ class _LoginPageState extends State<LoginPage> {
     );
   }
 
+  /// Said when the lookup got no verdict; the passkey is still there.
+  void _showUnreachable() => _showError(
+        "Couldn't reach GoYo. Please try again.",
+        // Through the biometric challenge again, never straight to the lookup.
+        // The snackbar can outlive this page (a sign-in another way).
+        action: SnackBarAction(
+            label: 'Try again',
+            onPressed: () {
+              if (mounted) _loginWithPasskey();
+            }),
+      );
+
   /// Passkey sign-in only ever resumes an account that already exists — it
-  /// never creates one. If the account is gone, the passkey is cleared and the
-  /// traveller is sent back to Google / Apple.
+  /// never creates one. Only an answer proving the passkey dead clears it
+  /// (PasskeySignIn): a 429, a 5xx, a timeout or no connection keeps it.
   Future<void> _completePasskeySignIn() async {
     setState(() => _isLoading = true);
     try {
@@ -247,30 +258,44 @@ class _LoginPageState extends State<LoginPage> {
       // a fresh one (AuthService.revokeSession); the old one is dead on the
       // server, or about to be, so reading the passkey now would spend it.
       await AuthService.instance.pendingRevocation;
-      // Restore the session token BEFORE the lookup: /api/app/user/{email} is
-      // token-gated now, so an unauthenticated check would 401 and look like
-      // a deleted account.
       final record = await PasskeyStore.instance.read();
       if (record == null) {
-        await _forgetPasskey();
+        // Not cleared here: read() already swept a half-record, and a
+        // keystore read that failed keeps the passkey for the next try.
+        if (mounted) setState(() => _hasPasskey = false);
         _showError('Your passkey is no longer available. Please sign in again.');
         return;
       }
-      final prefs0 = await SharedPreferences.getInstance();
-      await prefs0.setString('session_token', record.token);
-
-      final res = await http
-          .get(Uri.parse('${ApiConfig.baseUrl}/api/app/user/$_passkeyEmail'))
-          .timeout(const Duration(seconds: 20));
-      if (res.statusCode != 200) {
-        await _forgetPasskey();
-        // A 401 here is almost always the 30-day session token expiring, not a
-        // deleted account — saying "no longer available" sent people hunting
-        // for a problem that didn't exist.
-        _showError(res.statusCode == 401
-            ? 'Your passkey has expired. Please sign in again.'
-            : 'That account is no longer available. Please sign in again.');
+      if (record.email != _passkeyEmail) {
+        // Enrolled again for another account since the shortcut was drawn:
+        // the lookup and the sign-in must name the same one.
+        await _checkDevicePasskey();
+        _showError('Your passkey was updated. Please try again.');
         return;
+      }
+      final prefs0 = await SharedPreferences.getInstance();
+
+      // /api/app/user/{email} is token-gated, so the lookup carries the
+      // passkey's token itself.
+      final lookup = await PasskeySignIn.instance.check(record);
+      switch (lookup.verdict) {
+        case PasskeyVerdict.live:
+          break;
+        case PasskeyVerdict.refused:
+          // Cleared by check(). Almost always the 30-day token expiring, not
+          // a deleted account -- saying "no longer available" sent people
+          // hunting for a problem that didn't exist.
+          if (mounted) setState(() => _hasPasskey = false);
+          _showError('Your passkey has expired. Please sign in again.');
+          return;
+        case PasskeyVerdict.accountGone:
+          if (mounted) setState(() => _hasPasskey = false);
+          _showError(
+              'That account is no longer available. Please sign in again.');
+          return;
+        case PasskeyVerdict.unreachable:
+          _showUnreachable();
+          return;
       }
       // As for Google and Apple, settle a session that ended on its own --
       // but only now the passkey has worked: settled first, a refused passkey
@@ -279,7 +304,7 @@ class _LoginPageState extends State<LoginPage> {
       // session token, so the token goes back after it.
       await SessionGuard.settleEndedSession(_passkeyEmail);
       await prefs0.setString('session_token', record.token);
-      final data = jsonDecode(res.body) as Map<String, dynamic>;
+      final data = lookup.profile!;
       final userName = (data['user_name'] ?? '').toString();
       final first = (data['first_name'] ?? '').toString();
 
@@ -299,15 +324,10 @@ class _LoginPageState extends State<LoginPage> {
       SettingsService.instance.recordLoginEvent();
       _announceSignedIn();
     } catch (_) {
-      _showError('Could not reach the GoYo server. Check your connection.');
+      _showUnreachable();
     } finally {
       if (mounted) setState(() => _isLoading = false);
     }
-  }
-
-  Future<void> _forgetPasskey() async {
-    await PasskeyStore.instance.clear();
-    if (mounted) setState(() => _hasPasskey = false);
   }
 
   @override
