@@ -4307,6 +4307,38 @@ def update_user_role(user_id: int, data: UserRoleSchema,
            severity="critical" if data.role == "Admin" else "warning")
     return user
 
+class UserDobSchema(BaseModel):
+    dob: str                       # YYYY-MM-DD
+
+@app.put("/api/admin/users/{user_id}/dob", response_model=AdminUserRow)
+def correct_user_dob(user_id: int, data: UserDobSchema,
+                     actor: str = Depends(admin_actor),
+                     db: Session = Depends(get_db)):
+    """Support's correction of a date of birth, the one way it changes.
+
+    The traveller cannot change a stored date (PUT /api/app/user refuses it,
+    since clearing one let an under-18 account into Connect); a genuine mistake
+    arrives in Help and is put right here. The new date meets the sign-up rules,
+    the Connect card follows it, and neither date is echoed back or written to
+    the audit row: the panel's user rows carry no birth dates (audit A2)."""
+    user = db.query(User).filter(User.id == user_id).first()
+    if not user:
+        raise HTTPException(status_code=404, detail="User not found")
+    if not (data.dob or "").strip():
+        raise HTTPException(status_code=400, detail="Enter the corrected date of birth")
+    dob = _checked_adult_dob(data.dob.strip())
+    had_one = bool((user.dob or "").strip())
+    user.dob = dob
+    if user.connect_profile:
+        user.connect_profile.dob = dob
+        user.connect_profile.age = _calculate_age(dob)
+    db.commit()
+    db.refresh(user)
+    _audit(actor, "user_dob_corrected", target=user.email,
+           detail="date of birth corrected by support" if had_one
+           else "date of birth set by support", severity="warning")
+    return user
+
 @app.delete("/api/admin/users/{user_id}")
 def delete_user(user_id: int, actor: str = Depends(admin_actor),
                 db: Session = Depends(get_db)):
