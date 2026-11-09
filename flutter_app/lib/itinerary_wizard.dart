@@ -724,6 +724,7 @@ class _ItineraryWizardPageState extends State<ItineraryWizardPage> {
     });
     final mode = _labelFor(s.travelMode, {
       'driving': 'own/rental car',
+      'transit': 'public transit',
       'bus': 'public transit',
       'walking': 'on foot',
       'cycling': 'cycling',
@@ -1723,23 +1724,9 @@ class _ItineraryWizardPageState extends State<ItineraryWizardPage> {
         ),
         const SizedBox(height: 10),
         _fieldLabel('Getting around'),
-        Wrap(
-          spacing: 8,
-          runSpacing: 8,
-          children: [
-            _chip('Own / rental car', s.travelMode == 'driving',
-                () => setState(() => s.travelMode = 'driving'),
-                icon: Icons.directions_car_rounded),
-            _chip('Public transit', s.travelMode == 'bus',
-                () => setState(() => s.travelMode = 'bus'),
-                icon: Icons.directions_bus_rounded),
-            _chip('On foot', s.travelMode == 'walking',
-                () => setState(() => s.travelMode = 'walking'),
-                icon: Icons.directions_walk_rounded),
-            _chip('Cycling', s.travelMode == 'cycling',
-                () => setState(() => s.travelMode = 'cycling'),
-                icon: Icons.directions_bike_rounded),
-          ],
+        TravelModeChoice(
+          selected: s.travelMode,
+          onChanged: (mode) => setState(() => s.travelMode = mode),
         ),
       ],
     );
@@ -2165,4 +2152,68 @@ Map<String, dynamic> buildItineraryPlanPayload({
     'free_time_ratio': structured ? 0.0 : 0.3,
     'extra_buffer_minutes': extraBufferMinutes,
   };
+}
+
+/// What the wizard tells a traveller who picks public transit. GoYo has no
+/// timetable data, so those times are the planner's estimate (see
+/// backend/itinerary/travel_time.py), and the traveller hears it here, beside
+/// the choice, rather than discovering it on the bus.
+const transitEstimateNotice =
+    'Transit times will be estimates. GoYo has no timetables, so each hop '
+    'allows for a walk to a stop, a wait and the ride. Check live times '
+    'before you set off.';
+
+/// The wizard's "Getting around" choice.
+///
+/// Each chip sends the planner's own word for its mode -- the vocabulary in
+/// backend/itinerary/requirements.py's TRAVEL_MODES. "Public transit" used
+/// to send "bus", which the planner did not know, so it planned by car and
+/// said nothing. "bus" still reads as transit here, for a trip state an older
+/// build left behind.
+class TravelModeChoice extends StatelessWidget {
+  const TravelModeChoice({
+    super.key,
+    required this.selected,
+    required this.onChanged,
+  });
+
+  final String selected;
+  final ValueChanged<String> onChanged;
+
+  static const _modes = [
+    ('driving', 'Own / rental car', Icons.directions_car_rounded),
+    ('transit', 'Public transit', Icons.directions_bus_rounded),
+    ('walking', 'On foot', Icons.directions_walk_rounded),
+    ('cycling', 'Cycling', Icons.directions_bike_rounded),
+  ];
+
+  @override
+  Widget build(BuildContext context) {
+    final current = selected == 'bus' ? 'transit' : selected;
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.stretch,
+      children: [
+        Wrap(
+          spacing: 8,
+          runSpacing: 8,
+          children: [
+            for (final (mode, label, icon) in _modes)
+              SoftChip(
+                label: label,
+                icon: icon,
+                selected: current == mode,
+                onTap: () => onChanged(mode),
+              ),
+          ],
+        ),
+        if (current == 'transit') ...[
+          const SizedBox(height: GoYoSpace.md),
+          const SoftNotice.info(
+            icon: Icons.schedule_rounded,
+            message: transitEstimateNotice,
+          ),
+        ],
+      ],
+    );
+  }
 }

@@ -502,6 +502,14 @@ void restoreTripAnswers(Map<String, dynamic>? payload) {
     g.startTime = window.start;
     g.endTime = window.end;
   }
+
+  // Rebuilds send the global mode, so a reopened transit trip left on the
+  // 'driving' default was re-planned by car the first time it was edited.
+  // Builds up to 48 saved "bus" for transit.
+  final mode = payload?['travel_mode'];
+  if (mode is String && mode.isNotEmpty) {
+    g.travelMode = mode == 'bus' ? 'transit' : mode;
+  }
 }
 
 

@@ -451,6 +451,7 @@ class _SavedPageState extends State<SavedPage> {
       case 'cycling':
       case 'bike':
         return Icons.directions_bike;
+      case 'transit':
       case 'bus':
         return Icons.directions_bus;
       case 'train':
@@ -474,6 +475,8 @@ class _SavedPageState extends State<SavedPage> {
       case 'cycling':
       case 'bike':
         return 'cycle';
+      case 'transit':
+        return 'transit';
       case 'bus':
         return 'bus';
       case 'train':
@@ -2120,6 +2123,8 @@ class _SavedPageState extends State<SavedPage> {
                     MaterialPageRoute(
                       builder: (_) => ItineraryMapPage(
                         plan: _builtPlan!,
+                        travelMode: tripTravelMode(
+                            _builtPlan!.summary, _lastPayload),
                         userEmail: _userEmail ?? '',
                         completedPlaceIds:
                             ProgressSync.instance.completedPlaceIds,
@@ -2875,6 +2880,24 @@ class _SavedPageState extends State<SavedPage> {
                 style: GoYoType.caption,
               ),
             ],
+            // A transit trip's times are the planner's estimate, not a
+            // timetable -- said where the travel total is read.
+            if (summary['travel_notice'] is String) ...[
+              const SizedBox(height: 8),
+              Row(
+                key: const Key('trip-travel-notice'),
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [
+                  Icon(Icons.schedule_rounded,
+                      size: GoYoIconSize.small, color: GoYo.accent),
+                  const SizedBox(width: 6),
+                  Expanded(
+                    child: Text(summary['travel_notice'] as String,
+                        style: GoYoType.caption),
+                  ),
+                ],
+              ),
+            ],
           ],
         ),
       ),
@@ -3041,8 +3064,9 @@ class _SavedPageState extends State<SavedPage> {
   }
 
   Widget _buildTimelineTravelBadge(ItineraryLeg travelLeg) {
-    final icon = getTravelIcon(travelLeg.mode);
-    final modeName = formatTravelMode(travelLeg.mode).toLowerCase();
+    final mode = legTravelMode(travelLeg, _builtPlan?.summary, _lastPayload);
+    final icon = getTravelIcon(mode);
+    final modeName = formatTravelMode(mode).toLowerCase();
     final badgeText = travelBadgeText(
       distanceKm: travelLeg.distanceKm,
       durationMinutes: travelLeg.durationMinutes,
@@ -3052,7 +3076,7 @@ class _SavedPageState extends State<SavedPage> {
     // planner may have taken this very hop off foot to keep the day's walking
     // inside their limit.
     final walkable = !_askedForNoLongWalks() &&
-        isWalkableHop(distanceKm: travelLeg.distanceKm, mode: travelLeg.mode);
+        isWalkableHop(distanceKm: travelLeg.distanceKm, mode: mode);
 
     return Padding(
       padding: EdgeInsets.only(left: _gutter, right: _gutter, top: 2, bottom: 2),
@@ -3856,6 +3880,19 @@ String compactDuration(int? minutes) {
   if (hours == 0) return '${mins}m';
   if (mins == 0) return '${hours}h';
   return '${hours}h ${mins}m';
+}
+
+/// The mode a travel leg was planned for: its own, else the trip's.
+///
+/// v2 legs carry no mode of their own, so every hop fell through to "Drive"
+/// and a car icon -- a transit or walking trip labelled every hop a drive.
+/// The trip's mode is on file in the plan's summary or the request it was
+/// built from ([travelModeOnFile]). Null when nothing says, which the badge
+/// still shows as it always has.
+String? legTravelMode(ItineraryLeg leg, Map<String, dynamic>? summary,
+    [Map<String, dynamic>? payload]) {
+  if (leg.mode != null && leg.mode!.isNotEmpty) return leg.mode;
+  return travelModeOnFile(summary, payload);
 }
 
 /// What a travel card says between two stops: "5.5 km * 10 min drive".

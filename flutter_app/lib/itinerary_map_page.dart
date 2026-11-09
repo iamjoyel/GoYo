@@ -77,9 +77,15 @@ class ItineraryMapPage extends StatefulWidget {
   final Set<int> completedPlaceIds;
   final Set<int> completedDays;
 
+  /// The mode the trip was planned for ([tripTravelMode]). It sets the
+  /// minutes the map shows and the directions Google Maps is asked for --
+  /// both used to be driving whatever the traveller chose.
+  final String travelMode;
+
   const ItineraryMapPage({
     super.key,
     required this.plan,
+    this.travelMode = kDefaultTravelMode,
     required this.userEmail,
     this.completedPlaceIds = const {},
     this.completedDays = const {},
@@ -186,6 +192,17 @@ class _ItineraryMapPageState extends State<ItineraryMapPage> {
         day.dayIndex, stops, _mealsForDay(day),
         [for (final s in stops) s.point], _straightKm(stops), null);
     }
+    final mode = widget.travelMode;
+    if (!drawsRoadRoute(mode)) {
+      // No router here knows transit, and a car route labelled transit is
+      // the lie this page used to tell. The day keeps its straight-line
+      // seed and shows the planner's own (estimated) travel minutes.
+      for (final day in widget.plan.days) {
+        _routes[day.dayIndex]?.durationMin = plannedTravelMinutes(day);
+      }
+      if (mounted) setState(() => _routing = false);
+      return;
+    }
     if (mounted) setState(() {});
     // Upgrade each day to a real road route (best effort).
     for (final day in widget.plan.days) {
@@ -196,7 +213,7 @@ class _ItineraryMapPageState extends State<ItineraryMapPage> {
         setState(() {
           route.geometry = result.$1;
           route.distanceKm = result.$2;
-          route.durationMin = result.$3;
+          route.durationMin = mapRouteMinutes(mode, result.$2, result.$3);
           route.routed = true;
         });
       }
@@ -224,7 +241,9 @@ class _ItineraryMapPageState extends State<ItineraryMapPage> {
   }
 
   /// OSRM public server: real road polyline + driving distance/time.
-  /// Returns (geometry, km, minutes) or null on any failure.
+  /// Returns (geometry, km, minutes) or null on any failure. The server
+  /// serves the car profile only, so the minutes are the car's; callers
+  /// turn them into the trip's own with [mapRouteMinutes].
   Future<(List<LatLng>, double, int)?> _osrmRoute(
       List<_RouteStop> stops) async {
     final coords =
@@ -378,23 +397,8 @@ class _ItineraryMapPageState extends State<ItineraryMapPage> {
 
   // ── Google Maps hand-off for the visible day ──────────────────────────
 
-  Uri _googleMapsUri(List<_RouteStop> stops) {
-    String pt(_RouteStop s) =>
-        '${s.point.latitude.toStringAsFixed(6)},${s.point.longitude.toStringAsFixed(6)}';
-    final origin = stops.first, destination = stops.last;
-    var middle = stops.sublist(1, stops.length - 1);
-    const maxWp = 9;
-    if (middle.length > maxWp) {
-      final step = middle.length / maxWp;
-      middle = [for (var i = 0; i < maxWp; i++) middle[(i * step).floor()]];
-    }
-    return Uri.parse(
-      'https://www.google.com/maps/dir/?api=1'
-      '&origin=${pt(origin)}&destination=${pt(destination)}'
-      '${middle.isEmpty ? '' : '&waypoints=${middle.map(pt).join('|')}'}'
-      '&travelmode=driving',
-    );
-  }
+  Uri _googleMapsUri(List<_RouteStop> stops) => googleMapsDirectionsUri(
+      [for (final s in stops) s.point], widget.travelMode);
 
   Future<void> _openGoogleMaps(List<_RouteStop> stops) async {
     final ok = await openInMaps(_googleMapsUri(stops));
@@ -704,8 +708,13 @@ class _ItineraryMapPageState extends State<ItineraryMapPage> {
                     _routing
                         ? '…'
                         : '${routed ? '' : '~'}${km.toStringAsFixed(1)} km'),
+                // "~" too when the minutes are the planner's transit
+                // estimate: the only way a day has minutes but no route.
                 _stat(Icons.schedule_rounded,
-                    _routing ? '…' : _fmtDurationOrUnknown(minutes)),
+                    _routing
+                        ? '…'
+                        : '${routed || minutes == null ? '' : '~'}'
+                            '${_fmtDurationOrUnknown(minutes)}'),
                 _stat(Icons.check_circle_rounded, '$done done',
                     color: _routeGreen),
               ],
@@ -717,6 +726,15 @@ class _ItineraryMapPageState extends State<ItineraryMapPage> {
                   : 'Day ${_selectedDay + 1} · tap a spot to complete it',
               style: GoYoType.caption,
             ),
+            if (!drawsRoadRoute(widget.travelMode)) ...[
+              const SizedBox(height: 4),
+              Text(
+                'Transit times are estimates. Google Maps has live times.',
+                key: const Key('map-transit-estimate'),
+                style: GoYoType.caption,
+                textAlign: TextAlign.center,
+              ),
+            ],
             const SizedBox(height: 12),
             SoftButton.primary(
               label: 'Open route in Google Maps',
@@ -830,4 +848,75 @@ class _ItineraryMapPageState extends State<ItineraryMapPage> {
         child: Icon(Icons.restaurant_rounded,
             size: GoYoIconSize.small, color: GoYo.onBrass),
       );
+}
+
+// ── Travel mode: the trip's own, for minutes and hand-off ───────────────
+
+/// Walking and cycling paces, matching backend/itinerary/travel_time.py, so
+/// the map and the timeline agree on how long a walk takes.
+const double _walkingKmh = 4.5;
+const double _cyclingKmh = 15.0;
+
+/// Whether the map can draw a real road route for [mode]. OSRM's public
+/// server routes cars, and its road line is a fair path for feet and bikes
+/// too; nothing here knows buses or trains, so transit gets none rather
+/// than a car route under its name.
+bool drawsRoadRoute(String mode) => mode != 'transit';
+
+/// The minutes the map shows for a routed day: the router's own for a car,
+/// the road distance at the trip's pace otherwise. Null for transit, which
+/// the map does not route (see [plannedTravelMinutes]).
+int? mapRouteMinutes(String mode, double roadKm, int routedDrivingMinutes) {
+  int atPace(double kmh) => math.max(1, (roadKm / kmh * 60).round());
+  switch (mode) {
+    case 'walking':
+      return atPace(_walkingKmh);
+    case 'cycling':
+      return atPace(_cyclingKmh);
+    case 'transit':
+      return null;
+    default:
+      return routedDrivingMinutes;
+  }
+}
+
+/// The planner's own travel minutes for [day] -- for transit, its labelled
+/// estimate. Null when no travel leg says how long it takes.
+int? plannedTravelMinutes(ItineraryDay day) {
+  final legs = day.legs
+      .where((l) => l.type == 'travel' && l.durationMinutes != null)
+      .toList();
+  if (legs.isEmpty) return null;
+  return legs.fold<int>(0, (sum, l) => sum + l.durationMinutes!);
+}
+
+/// Google Maps' name for a trip's travel mode.
+String googleMapsTravelMode(String mode) => switch (mode) {
+      'walking' => 'walking',
+      'cycling' => 'bicycling',
+      'transit' => 'transit',
+      _ => 'driving',
+    };
+
+/// The "Open route in Google Maps" link for a day's [points], in order.
+///
+/// It always said travelmode=driving, so a walking trip opened driving
+/// directions. Google accepts at most nine waypoints, so a longer day is
+/// sampled evenly between its first and last stop.
+Uri googleMapsDirectionsUri(List<LatLng> points, String mode) {
+  String pt(LatLng p) =>
+      '${p.latitude.toStringAsFixed(6)},${p.longitude.toStringAsFixed(6)}';
+  final origin = points.first, destination = points.last;
+  var middle = points.sublist(1, points.length - 1);
+  const maxWp = 9;
+  if (middle.length > maxWp) {
+    final step = middle.length / maxWp;
+    middle = [for (var i = 0; i < maxWp; i++) middle[(i * step).floor()]];
+  }
+  return Uri.parse(
+    'https://www.google.com/maps/dir/?api=1'
+    '&origin=${pt(origin)}&destination=${pt(destination)}'
+    '${middle.isEmpty ? '' : '&waypoints=${middle.map(pt).join('|')}'}'
+    '&travelmode=${googleMapsTravelMode(mode)}',
+  );
 }

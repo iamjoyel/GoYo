@@ -402,6 +402,37 @@ class ItineraryDay {
   }
 }
 
+/// The travel modes the planner knows -- backend/itinerary/requirements.py's
+/// TRAVEL_MODES. Builds up to 48 sent "bus" for transit.
+const kTravelModes = {'driving', 'transit', 'walking', 'cycling'};
+
+/// The stated mode for a trip that names none: one saved before plans
+/// carried their mode, built from a request that carried none either. It is
+/// what the planner itself assumes when no mode is sent.
+const kDefaultTravelMode = 'driving';
+
+/// The mode a trip was planned for, or null when nothing on file says.
+///
+/// The plan's own `summary.travel_mode` first (the planner writes it, after
+/// aliases), then the request the plan was built from -- every v2 request
+/// carried one, so trips saved before plans did still know. A value outside
+/// [kTravelModes] is skipped rather than trusted.
+String? travelModeOnFile(
+    Map<String, dynamic>? summary, Map<String, dynamic>? payload) {
+  for (final raw in [summary?['travel_mode'], payload?['travel_mode']]) {
+    if (raw is! String) continue;
+    final mode = raw.trim().toLowerCase();
+    final canonical = mode == 'bus' ? 'transit' : mode;
+    if (kTravelModes.contains(canonical)) return canonical;
+  }
+  return null;
+}
+
+/// [travelModeOnFile], or [kDefaultTravelMode] when nothing says.
+String tripTravelMode(
+        Map<String, dynamic>? summary, Map<String, dynamic>? payload) =>
+    travelModeOnFile(summary, payload) ?? kDefaultTravelMode;
+
 /// One spot the engine could not fit inside the travel dates/daily window.
 class UnscheduledSpot {
   final int placeId;

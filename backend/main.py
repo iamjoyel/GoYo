@@ -22,6 +22,7 @@ from itinerary.requirements import RequirementsError, build_requirements
 from itinerary import osm_venues as itinerary_osm_venues
 from itinerary import needs as itinerary_needs
 from itinerary import weather as itinerary_weather
+from itinerary import travel_time as itinerary_travel_time
 from sqlalchemy import create_engine, Column, Integer, String, Boolean, Float, UniqueConstraint, ForeignKey, Table, Text, case, text, func, and_, or_, exists, select, literal, cast
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.declarative import declarative_base
@@ -9361,13 +9362,20 @@ def get_route_info(lat1, lon1, lat2, lon2, mode="driving"):
     return result
 
 def _fetch_route_info(lat1, lon1, lat2, lon2, mode="driving"):
-    osrm_profile = "driving"
-    if mode in ["walking", "cycling"]:
-        osrm_profile = mode
+    """(road km, minutes) for one hop by `mode`.
+
+    The public OSRM server serves the car profile ONLY: asked for walking,
+    cycling or foot it answers with the car's route and the car's minutes
+    (measured 2026-11-09). So it is asked for the car every time, its
+    distance is used for every mode, and its minutes only for driving; every
+    other mode's minutes come from itinerary/travel_time.py. Asking for the
+    mode's own profile used to label car times "walking", and "transit" had
+    no branch at all -- a transit trip was a driving trip.
+    """
     # https, not http: this carries a traveller's origin and destination, and
     # was the only cleartext request in the system. The app already uses TLS
     # for the same host (itinerary_map_page.dart).
-    url = f"https://router.project-osrm.org/route/v1/{osrm_profile}/{lon1},{lat1};{lon2},{lat2}?overview=false"
+    url = f"https://router.project-osrm.org/route/v1/driving/{lon1},{lat1};{lon2},{lat2}?overview=false"
     try:
         req = urllib.request.Request(url, headers={'User-Agent': 'GoYo-ItineraryBuilder/1.0'})
         with urllib.request.urlopen(req, timeout=1.5) as response:
@@ -9375,16 +9383,14 @@ def _fetch_route_info(lat1, lon1, lat2, lon2, mode="driving"):
             if data.get("code") == "Ok" and data.get("routes"):
                 route = data["routes"][0]
                 dist_km = round(route["distance"] / 1000.0, 2)
-                dur_mins = round(route["duration"] / 60.0)
-                return dist_km, max(1, dur_mins)
+                driving_mins = route["duration"] / 60.0
+                return dist_km, itinerary_travel_time.minutes_for(
+                    mode, dist_km, routed_driving_minutes=driving_mins)
     except Exception:
         pass
     dist_km = calculate_haversine_km(lat1, lon1, lat2, lon2)
     route_dist = round(dist_km * 1.35, 2)
-    speeds = {"driving": 45.0, "cycling": 15.0, "walking": 4.5}
-    speed = speeds.get(mode, 45.0)
-    dur_mins = max(1, round((route_dist / speed) * 60))
-    return route_dist, dur_mins
+    return route_dist, itinerary_travel_time.minutes_for(mode, route_dist)
 
 # ── New pipeline (Task C11): itinerary/plan.plan_trip as a thin HTTP adapter ─
 # All planning logic lives in itinerary/ (see that package's own __init__.py
@@ -9429,8 +9435,13 @@ def _plan_travel_fn(from_lat, from_lon, to_lat, to_lon, mode):
         return get_route_info(from_lat, from_lon, to_lat, to_lon, mode)
     except Exception:
         dist_km = calculate_haversine_km(from_lat, from_lon, to_lat, to_lon)
-        minutes = max(1, round((dist_km / _PLAN_FALLBACK_SPEED_KMH) * 60))
-        return dist_km, minutes
+        try:
+            # Still the mode's own pace: a car-speed guess here would be a
+            # walking or transit trip timed by car with nothing to say so.
+            return dist_km, itinerary_travel_time.minutes_for(mode, dist_km)
+        except Exception:
+            minutes = max(1, round((dist_km / _PLAN_FALLBACK_SPEED_KMH) * 60))
+            return dist_km, minutes
 
 def _plan_place_rows(db: Session, bbox) -> tuple[list[dict], list]:
     """Approved Place rows inside `bbox`, adapted to the plain dicts
@@ -9655,6 +9666,14 @@ def plan_itinerary(payload: dict, request: Request, db: Session = Depends(get_db
     )
     _mark("plan_trip")
     plan_dict = dataclasses.asdict(plan)
+    # The mode every travel time was worked out for -- after aliases, so an
+    # old build's "bus" visibly comes back as "transit" -- and, for transit,
+    # the sentence saying those times are estimates. GoYo has no timetable
+    # data; the times must never pass for routed ones.
+    plan_summary = plan_dict.setdefault("summary", {})
+    plan_summary["travel_mode"] = requirements.travel_mode
+    if requirements.travel_mode == "transit":
+        plan_summary["travel_notice"] = itinerary_travel_time.TRANSIT_NOTICE
     # print, not log: uvicorn's logging config does not pick up this
     # module's logger, and the maintenance sweep already reports this way.
     print(f"[itinerary] timings {_timings} total={sum(_timings.values()):.2f}s "
