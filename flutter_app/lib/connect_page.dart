@@ -9,6 +9,8 @@ import 'package:shared_preferences/shared_preferences.dart';
 import 'api_config.dart';
 import 'app_theme.dart';
 import 'connect_search_page.dart';
+import 'help_page.dart';
+import 'personal_info_page.dart' show dobChangeRequestDraft;
 import 'nearby_mesh_page.dart';
 import 'services/auth_service.dart';
 import 'package:flutter/services.dart';
@@ -663,6 +665,13 @@ class _ProfileSetupFormState extends State<_ProfileSetupForm> {
   String? _education;
   String? _diet;
   DateTime? _dob;
+  /// The account's date of birth, once read. The server takes the card's age
+  /// from it and ignores the card's own date, so while it is set the form
+  /// shows it read-only. Null: not read yet, failed, or the account has none.
+  String? _accountDob;
+  /// True once [_fetchAccountDob] has finished, so the picker cannot be
+  /// opened in the moment before the account's date arrives.
+  bool _accountDobChecked = false;
   final List<String> _languages = [];
   List<String> _languageSuggestions = [];
   String _drinking = 'Prefer not to say';
@@ -751,6 +760,7 @@ class _ProfileSetupFormState extends State<_ProfileSetupForm> {
     _lockMessages = ConnectCrypto.gateEnabled;
 
     _fetchLatest();
+    _fetchAccountDob();
 
     if (e != null) {
       _gender = e['gender'] ?? 'other';
@@ -811,7 +821,7 @@ class _ProfileSetupFormState extends State<_ProfileSetupForm> {
           _lon = (e['lon'] as num?)?.toDouble();
           _education = e['education']?.toString().isEmpty == true ? null : e['education'];
           _diet = e['diet']?.toString().isEmpty == true ? null : e['diet'];
-          if (e['dob'] != null && e['dob'].toString().isNotEmpty) {
+          if (_accountDob == null && e['dob'] != null && e['dob'].toString().isNotEmpty) {
             _dob = DateTime.tryParse(e['dob']);
           }
           _languages.clear();
@@ -832,6 +842,27 @@ class _ProfileSetupFormState extends State<_ProfileSetupForm> {
         });
       }
     } catch (_) {}
+  }
+
+  /// Reads the account's date of birth. Any failure leaves [_accountDob]
+  /// null and the picker in place, which is harmless: the server still
+  /// decides the card's age from the account.
+  Future<void> _fetchAccountDob() async {
+    try {
+      final res = await http.get(
+          Uri.parse('${ApiConfig.baseUrl}/api/app/user/'
+              '${Uri.encodeComponent(widget.email)}'),
+          headers: await AuthService.authHeaders());
+      if (res.statusCode == 200) {
+        final dob = (jsonDecode(res.body)['dob'] ?? '').toString().trim();
+        final parsed = DateTime.tryParse(dob);
+        if (dob.isNotEmpty && parsed != null) {
+          _accountDob = dob;
+          _dob = parsed;
+        }
+      }
+    } catch (_) {}
+    if (mounted) setState(() => _accountDobChecked = true);
   }
 
   Future<void> _loadDp() async {
@@ -1500,8 +1531,32 @@ class _ProfileSetupFormState extends State<_ProfileSetupForm> {
         _label(_calculatedAge != null
             ? 'Date of Birth (Age: $_calculatedAge)'
             : 'Date of Birth'),
+        if (_accountDob != null)
+          // The account's date, read-only: a correction goes through support,
+          // the same "?" as Personal information.
+          Row(
+            children: [
+              Expanded(child: Text(_accountDob!, style: GoYoType.body)),
+              SoftIconButton(
+                icon: Icons.help_outline_rounded,
+                tooltip: 'Ask support to correct your date of birth',
+                iconColor: GoYo.accent,
+                onPressed: () => Navigator.push(
+                  context,
+                  MaterialPageRoute(
+                    builder: (_) => HelpPage(
+                      draft: dobChangeRequestDraft(
+                          email: widget.email, currentDob: _accountDob!),
+                    ),
+                  ),
+                ),
+              ),
+            ],
+          )
+        else
         SoftPressable(
           onTap: () async {
+            if (!_accountDobChecked) return;
             final date = await showDatePicker(
               context: context,
               initialDate: _dob ??
