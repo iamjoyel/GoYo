@@ -439,9 +439,39 @@ class TestEnumFallbacks:
         result = build_requirements(_payload(travel_mode="WALKING"))
         assert result.travel_mode == "walking"
 
-    def test_unknown_travel_mode_falls_back_to_default(self):
-        result = build_requirements(_payload(travel_mode="teleport"))
-        assert result.travel_mode == "driving"
+    def test_a_missing_travel_mode_defaults_to_driving(self):
+        # No choice made is not a choice lost: the default is fine here.
+        assert build_requirements(_payload()).travel_mode == "driving"
+        assert build_requirements(_payload(travel_mode=None)).travel_mode == "driving"
+
+
+class TestTravelMode:
+    """travel_mode is the one enum that may NOT fall back.
+
+    A wrong pace still gives a plan the traveller can see is too busy. A wrong
+    travel mode gives a plan whose every travel time is wrong, and nothing on
+    screen says so -- which is how "Public transit" quietly became a driving
+    itinerary: the app sent "bus", this module knew "transit", and the
+    fallback turned the traveller's choice into "driving".
+    """
+
+    @pytest.mark.parametrize("mode", ["driving", "transit", "walking", "cycling"])
+    def test_every_canonical_mode_comes_through(self, mode):
+        assert build_requirements(_payload(travel_mode=mode)).travel_mode == mode
+
+    def test_bus_from_builds_up_to_48_is_read_as_transit(self):
+        assert build_requirements(_payload(travel_mode="bus")).travel_mode == "transit"
+        assert build_requirements(_payload(travel_mode=" Bus ")).travel_mode == "transit"
+
+    @pytest.mark.parametrize("mode", ["teleport", "", "   ", 7, ["transit"], True])
+    def test_an_unrecognised_mode_is_refused_not_driven(self, mode):
+        with pytest.raises(RequirementsError) as excinfo:
+            build_requirements(_payload(travel_mode=mode))
+        message = str(excinfo.value)
+        assert "travel_mode" in message
+        # The message names what IS accepted, so a caller can fix the request.
+        for accepted in ("driving", "transit", "walking", "cycling"):
+            assert accepted in message
 
     def test_budget_level_is_lowercased(self):
         result = build_requirements(_payload(budget_level="HIGH"))

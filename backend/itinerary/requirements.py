@@ -14,11 +14,14 @@ Two philosophies operate side by side on purpose:
     caller's mistake and raise `RequirementsError` with a message a human
     could act on -- these are cases where silently guessing would produce a
     plan the traveller didn't ask for.
-  - Enum-shaped fields (pace/travel_mode/budget_level) and free-form list
+  - Enum-shaped fields (pace/budget_level) and free-form list
     entries fall back to a sane default instead of raising, because the
     app's request shape will outlive this backend build: a future app
     version sending a pace this build has never heard of must still get a
     plan, not a 500.
+  - travel_mode is the exception: an unknown mode raises, because guessing
+    one is exactly the "plan the traveller didn't ask for" case above
+    (see _build_travel_mode).
 
 Pure module: no DB session, no main.py import, no third-party imports (see
 itinerary/types.py's module docstring for why the whole package holds to
@@ -65,12 +68,20 @@ _FILL_STRATEGY_VALUES = ("expand", "add_places")
 _DEFAULT_FILL_STRATEGY = "expand"
 
 _PACE_VALUES = {"relaxed", "balanced", "packed"}
-_TRAVEL_MODE_VALUES = {"driving", "walking", "transit", "cycling"}
 _BUDGET_LEVEL_VALUES = {"low", "medium", "high"}
 
 _DEFAULT_PACE = "relaxed"
-_DEFAULT_TRAVEL_MODE = "driving"
 _DEFAULT_BUDGET_LEVEL = "medium"
+
+# The one enum that does NOT fall back -- see _build_travel_mode. Every leg's
+# travel time depends on it, so a value lost to a default is a whole plan of
+# wrong times with nothing on screen to say so.
+TRAVEL_MODES = ("driving", "transit", "walking", "cycling")
+# Values older apps send for a canonical mode. Builds up to 1.0.1+48 send
+# "bus" for the wizard's "Public transit" choice; they are in travellers'
+# hands for good, so the alias stays.
+_TRAVEL_MODE_ALIASES = {"bus": "transit"}
+_DEFAULT_TRAVEL_MODE = "driving"
 
 _FREE_TIME_RATIO_MIN, _FREE_TIME_RATIO_MAX = 0.0, 0.5
 _EXTRA_BUFFER_MIN, _EXTRA_BUFFER_MAX = 0, 120
@@ -115,8 +126,7 @@ def build_requirements(payload: dict) -> TripRequirements:
         day_place_ids=day_place_ids,
         day_themes=day_themes,
         pace=_normalize_enum(payload.get("pace"), _PACE_VALUES, _DEFAULT_PACE),
-        travel_mode=_normalize_enum(
-            payload.get("travel_mode"), _TRAVEL_MODE_VALUES, _DEFAULT_TRAVEL_MODE),
+        travel_mode=_build_travel_mode(payload.get("travel_mode")),
         budget_level=_normalize_enum(
             payload.get("budget_level"), _BUDGET_LEVEL_VALUES, _DEFAULT_BUDGET_LEVEL),
         interests=_normalize_string_list(payload.get("interests")),
@@ -437,6 +447,31 @@ def _normalize_enum(raw: object, allowed: set[str], default: str) -> str:
         if lowered in allowed:
             return lowered
     return default
+
+
+# --------------------------------------------------------------------------
+# travel_mode (refused when unrecognised, never guessed)
+# --------------------------------------------------------------------------
+
+def _build_travel_mode(raw: object) -> str:
+    """The canonical travel mode for `raw`, or a RequirementsError.
+
+    Absent (None) means the caller made no choice, and driving is the
+    documented default. Anything else must be a mode in TRAVEL_MODES or an
+    alias an older app sends: "Public transit" once arrived as "bus", fell
+    back to driving here, and the traveller got a driving plan with no hint
+    that their choice had been lost.
+    """
+    if raw is None:
+        return _DEFAULT_TRAVEL_MODE
+    if isinstance(raw, str):
+        lowered = raw.strip().lower()
+        lowered = _TRAVEL_MODE_ALIASES.get(lowered, lowered)
+        if lowered in TRAVEL_MODES:
+            return lowered
+    raise RequirementsError(
+        f"travel_mode {raw!r} is not one this planner knows; "
+        f"use one of: {', '.join(TRAVEL_MODES)}")
 
 
 # --------------------------------------------------------------------------
