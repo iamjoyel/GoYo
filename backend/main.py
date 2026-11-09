@@ -12417,6 +12417,59 @@ def connect_master_key(data: MasterKeySchema, request: Request,
     return {"master_key": key_service.b64(master)}
 
 
+def _existing_master_key(db: Session, email: str) -> Optional[bytes]:
+    """This traveller's master key if they already have one, else None.
+
+    Never creates one, so it never commits: safe inside the chat-key lock. A
+    row that will not open refuses loudly, as _master_key_for does.
+    """
+    email = email.strip().lower()
+    row = db.query(UserMasterKey).filter(
+        UserMasterKey.user_email == email).first()
+    if row is None:
+        return None
+    master = key_service.unwrap_master(email, row.wrapped_key)
+    if master is None:
+        _audit("system", "master_key_unwrap_failed", target=email,
+               severity="critical")
+        raise HTTPException(
+            status_code=500,
+            detail="Encryption keys are unavailable — please contact support")
+    return master
+
+
+def _open_own_chat_key(email: str, match_id: int, master: bytes,
+                       row: "ChatKey") -> dict:
+    """The caller's stored copy, opened for the response — or a loud 500."""
+    chat_key = key_service.unwrap_chat_key(email, match_id, master,
+                                           row.wrapped_key)
+    if chat_key is not None:
+        return {"chat_key": key_service.b64(chat_key)}
+    _audit("system", "chat_key_unwrap_failed", target=email,
+           detail=f"match {match_id}", severity="critical")
+    raise HTTPException(status_code=500,
+                        detail="Encryption keys are unavailable")
+
+
+# Serialises the first chat-key request for each conversation (see
+# connect_chat_key). The two-int advisory-lock key space, keyed on the match,
+# which never overlaps the single-bigint schema and vault locks.
+_CHAT_KEY_LOCK_CLASS = 0x476F436B   # "GoCk"; any constant below 2**31
+
+
+def _lock_chat_key(db: Session, match_id: int) -> None:
+    """Hold this conversation's key lock until the transaction ends.
+
+    Transaction-scoped, like the schema and vault locks: the commit that
+    writes the key releases it, as does the rollback when a request dies.
+    SQLite has no advisory locks; there the rows connect_chat_key writes
+    collide on their unique constraint instead, and the loser reads again.
+    """
+    if db.get_bind().dialect.name == "postgresql":
+        db.execute(text("SELECT pg_advisory_xact_lock(:c, :m)"),
+                   {"c": _CHAT_KEY_LOCK_CLASS, "m": int(match_id)})
+
+
 @app.post("/api/connect/chat/{match_id}/key")
 def connect_chat_key(match_id: int, data: MasterKeySchema, request: Request,
                      db: Session = Depends(get_db)):
@@ -12434,46 +12487,69 @@ def connect_chat_key(match_id: int, data: MasterKeySchema, request: Request,
     mine = db.query(ChatKey).filter(ChatKey.match_id == match_id,
                                     ChatKey.user_email == email).first()
     if mine is not None:
-        chat_key = key_service.unwrap_chat_key(email, match_id, master,
-                                               mine.wrapped_key)
-        if chat_key is not None:
+        return _open_own_chat_key(email, match_id, master, mine)
+
+    # No copy for this participant yet. When both people opened a new chat at
+    # the same moment, each request used to find no key on either side and
+    # mint its own; the unique rule is per participant, so both rows went in
+    # and neither side could read the other again. So the first key is made
+    # under the conversation's lock, looked for again once it is held, and
+    # written for both sides in one go. Nothing between the lock and the
+    # commit may commit: that would release it. Key rows are stored under
+    # lower-case emails, so the other side is looked up the same way.
+    other = (match.user_b if (match.user_a or "").strip().lower() == email
+             else match.user_a)
+    other = (other or "").strip().lower()
+    for _attempt in range(2):
+        _lock_chat_key(db, match_id)
+        rows = {r.user_email: r for r in db.query(ChatKey).filter(
+            ChatKey.match_id == match_id,
+            ChatKey.user_email.in_((email, other))).all()}
+        if email in rows:
+            # Another device of ours, or the other side, got here first while
+            # this request waited. Nothing pending: the commit just ends the
+            # transaction, and the lock with it.
+            db.commit()
+            return _open_own_chat_key(email, match_id, master, rows[email])
+
+        # If the other side already has a copy, the conversation HAS a key and
+        # we must reissue that same key — minting a new one would make
+        # everything already sent unreadable for one of them.
+        theirs = rows.get(other)
+        their_master = _existing_master_key(db, other)
+        chat_key = None
+        if theirs is not None and their_master is not None:
+            chat_key = key_service.unwrap_chat_key(
+                other, match_id, their_master, theirs.wrapped_key)
+        if theirs is not None and chat_key is None:
+            # Their copy exists but will not open, so the key minted below
+            # splits the conversation. Unavoidable, but never silent.
+            _audit("system", "chat_key_unwrap_failed", target=other,
+                   detail=f"match {match_id}: re-keyed for {email}",
+                   severity="critical")
+        if chat_key is None:
+            chat_key = key_service.new_key()
+
+        # The same key, wrapped for each participant who has a master key.
+        # Fixed order, so two writers without the lock (SQLite) collide on the
+        # same row first rather than each holding one the other wants.
+        holders = {email: master}
+        if theirs is None and their_master is not None:
+            holders[other] = their_master
+        for who in sorted(holders):
+            db.add(ChatKey(match_id=match_id, user_email=who,
+                           wrapped_key=key_service.wrap_chat_key(
+                               who, match_id, holders[who], chat_key),
+                           created_at=_now_str()))
+        try:
+            db.commit()
             return {"chat_key": key_service.b64(chat_key)}
-        _audit("system", "chat_key_unwrap_failed", target=email,
-               detail=f"match {match_id}", severity="critical")
-        raise HTTPException(status_code=500,
-                            detail="Encryption keys are unavailable")
-
-    # No copy for this participant yet. If the other side already has one, the
-    # conversation HAS a key and we must reissue that same key — minting a new
-    # one would make everything already sent unreadable for one of them.
-    other = match.user_b if match.user_a == email else match.user_a
-    theirs = db.query(ChatKey).filter(ChatKey.match_id == match_id,
-                                      ChatKey.user_email == other).first()
-    chat_key = None
-    if theirs is not None:
-        their_master = _master_key_for(db, other)
-        chat_key = key_service.unwrap_chat_key(other, match_id, their_master,
-                                               theirs.wrapped_key)
-    if chat_key is None:
-        chat_key = key_service.new_key()
-
-    db.add(ChatKey(match_id=match_id, user_email=email,
-                   wrapped_key=key_service.wrap_chat_key(
-                       email, match_id, master, chat_key),
-                   created_at=_now_str()))
-    try:
-        db.commit()
-    except IntegrityError:
-        # Two devices asked at once; the other transaction won. Read its row.
-        db.rollback()
-        mine = db.query(ChatKey).filter(ChatKey.match_id == match_id,
-                                        ChatKey.user_email == email).first()
-        if mine is None:
-            raise HTTPException(status_code=500,
-                                detail="Encryption keys are unavailable")
-        chat_key = key_service.unwrap_chat_key(email, match_id, master,
-                                               mine.wrapped_key)
-    return {"chat_key": key_service.b64(chat_key)}
+        except IntegrityError:
+            # Another request wrote one of these rows first -- only possible
+            # where the lock is a no-op. Look again: its key is the one.
+            db.rollback()
+    raise HTTPException(status_code=500,
+                        detail="Encryption keys are unavailable")
 
 
 def _readable_for_moderation(db: Session, match_id: int, sender_email: str,
