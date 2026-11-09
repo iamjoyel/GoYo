@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useMemo, useState } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import type { ChangeEvent } from 'react';
 import { Plus, Edit2, Trash2, X, MapPin, Clock, Star, Search, Upload, CheckCircle2, XCircle, Hourglass } from 'lucide-react';
 import { api, imageUrl, errorMessage } from '../api';
@@ -68,6 +68,23 @@ export function Locations() {
   const [lastAdmissionMinutes, setLastAdmissionMinutes] = useState('');
   const [hoursLoading, setHoursLoading] = useState(false);
   const [hoursSaving, setHoursSaving] = useState(false);
+  /**
+   * Why the week on screen cannot be trusted, when it cannot.
+   *
+   * A failed load used to leave `emptyWeekHours()` sitting in an enabled
+   * editor, and saving that sends seven days of `opens: null, closes: null,
+   * closed: false` -- "open, hours unknown" every day -- straight over a real
+   * schedule. The toast had long since faded.
+   */
+  const [hoursError, setHoursError] = useState('');
+  /**
+   * Which hours request the editor is currently showing.
+   *
+   * Open place A, open place B before A answers, and A's response landed in
+   * B's editor with no check at all -- and the next save wrote A's schedule
+   * onto B. Bumped on every open, so only the newest request may write.
+   */
+  const hoursSeq = useRef(0);
 
   const [catModal, setCatModal] = useState(false);
   const [catEditing, setCatEditing] = useState<Record<number, { name: string; minutes: number; points: number }>>({});
@@ -179,6 +196,26 @@ export function Locations() {
     }
   };
 
+  const loadHours = (placeId: number) => {
+    const seq = ++hoursSeq.current;
+    setHoursError('');
+    setHoursLoading(true);
+    api.getPlaceHours(placeId)
+      .then(res => {
+        if (seq !== hoursSeq.current) return;
+        setWeekHours(res.hours.map(h => ({ ...h, opens: h.opens || '', closes: h.closes || '' })));
+        setLastAdmissionMinutes(res.last_admission_minutes != null ? String(res.last_admission_minutes) : '');
+      })
+      .catch(err => {
+        if (seq !== hoursSeq.current) return;
+        // Remembered rather than toasted: the editor is open in front of the
+        // admin, and a toast that fades leaves a blank week looking like this
+        // place's real hours.
+        setHoursError(errorMessage(err, 'Failed to load weekly hours'));
+      })
+      .finally(() => { if (seq === hoursSeq.current) setHoursLoading(false); });
+  };
+
   const openPlace = (place: Place | null = null) => {
     if (place) {
       setPlaceForm({
@@ -200,15 +237,13 @@ export function Locations() {
       });
       setWeekHours(emptyWeekHours());
       setLastAdmissionMinutes('');
-      setHoursLoading(true);
-      api.getPlaceHours(place.id)
-        .then(res => {
-          setWeekHours(res.hours.map(h => ({ ...h, opens: h.opens || '', closes: h.closes || '' })));
-          setLastAdmissionMinutes(res.last_admission_minutes != null ? String(res.last_admission_minutes) : '');
-        })
-        .catch(err => toast.error(errorMessage(err, 'Failed to load weekly hours')))
-        .finally(() => setHoursLoading(false));
+      loadHours(place.id);
     } else {
+      // Bumped here too: a load still in flight for the place that was open a
+      // moment ago must not drop its hours into a brand new one's form.
+      hoursSeq.current += 1;
+      setHoursError('');
+      setHoursLoading(false);
       setPlaceForm(EMPTY_FORM);
       setWeekHours(emptyWeekHours());
       setLastAdmissionMinutes('');
@@ -221,9 +256,13 @@ export function Locations() {
   };
 
   const saveWeekHours = () => {
-    if (!placeForm.id) return;
+    const id = placeForm.id;
+    // Never write the blank default week over a schedule we failed to read,
+    // and never write one we have not finished reading.
+    if (!id || hoursError || hoursLoading) return;
+    const seq = hoursSeq.current;
     setHoursSaving(true);
-    api.savePlaceHours(placeForm.id, {
+    api.savePlaceHours(id, {
       last_admission_minutes: lastAdmissionMinutes.trim() ? parseInt(lastAdmissionMinutes, 10) : null,
       hours: weekHours.map(h => ({
         weekday: h.weekday,
@@ -237,11 +276,17 @@ export function Locations() {
       })),
     })
       .then(res => {
-        setWeekHours(res.hours.map(h => ({ ...h, opens: h.opens || '', closes: h.closes || '' })));
-        setLastAdmissionMinutes(res.last_admission_minutes != null ? String(res.last_admission_minutes) : '');
+        // The save itself stands -- it went to `id`. Only the editor needs
+        // the identity check, because by now it may be showing another place.
+        if (seq === hoursSeq.current) {
+          setWeekHours(res.hours.map(h => ({ ...h, opens: h.opens || '', closes: h.closes || '' })));
+          setLastAdmissionMinutes(res.last_admission_minutes != null ? String(res.last_admission_minutes) : '');
+        }
         toast.success('Weekly hours saved');
       })
       .catch(err => toast.error(errorMessage(err, 'Could not save weekly hours')))
+      // Always cleared: this is a busy flag, and leaving it set would strand
+      // the Save button of whichever place is open now.
       .finally(() => setHoursSaving(false));
   };
 
@@ -695,6 +740,14 @@ export function Locations() {
               </span>
               {hoursLoading ? (
                 <div className="spinner" />
+              ) : hoursError ? (
+                /* The editor and its Save button go together: with the real
+                   schedule unknown, there must be nothing here that can
+                   overwrite it. */
+                <LoadError
+                  message={hoursError}
+                  onRetry={() => { if (placeForm.id) loadHours(placeForm.id); }}
+                />
               ) : (
                 <>
                   {weekHours.map(entry => (
