@@ -334,3 +334,11 @@ def test_a_card_with_no_date_does_not_clear_the_account_date():
 def test_an_account_with_no_date_still_takes_the_cards():
     assert _put(NO_DOB, dob="1985-03-03", age=41).status_code == 200
     assert _account_dob(NO_DOB) == "1985-03-03"
+
+
+def test_a_stale_card_date_does_not_block_saving_an_adults_card():
+    # The card's date is ignored once the account has one, so it is not checked
+    # either: an old build's form holding a wrong date must still save.
+    r = _put(ADULT, dob=_years_ago(16), age=16)
+    assert r.status_code == 200, r.text
+    assert _card_row(ADULT).dob == _account_dob(ADULT)

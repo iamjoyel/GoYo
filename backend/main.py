@@ -10966,8 +10966,15 @@ def upsert_connect_profile(email: str, data: ConnectProfileSchema,
     too_young = _connect_age_refusal(db, email)
     if too_young:
         return too_young
+    # The account's date of birth, once stored, is the only one: the card shows
+    # it and cannot replace or clear it (corrections go through support), so a
+    # date typed on the card is neither checked nor kept.
+    account = db.query(User).filter(User.email == email).first()
+    account_dob = ((account.dob or "").strip() if account else "")
     calculated_age = data.age
-    if data.dob:
+    if account_dob:
+        calculated_age = _calculate_age(account_dob)
+    elif data.dob:
         calculated_age = _calculate_age(data.dob)
         if not (CONNECT_MIN_AGE <= calculated_age <= 100):
             raise HTTPException(status_code=400, detail=f"Age calculated from Date of Birth must be between {CONNECT_MIN_AGE} and 100")
@@ -11087,10 +11094,6 @@ def upsert_connect_profile(email: str, data: ConnectProfileSchema,
     p.languages = ",".join(languages)
     p.ethnicity = data.ethnicity.strip() if data.ethnicity else ""
     p.diet = data.diet.strip() if data.diet else ""
-    # The account's date of birth, once stored, is the only one: the card shows
-    # it and cannot replace or clear it (corrections go through support).
-    account = db.query(User).filter(User.email == email).first()
-    account_dob = ((account.dob or "").strip() if account else "")
     if account_dob:
         p.dob = account_dob
         p.age = _calculate_age(account_dob)
