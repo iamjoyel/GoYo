@@ -1,3 +1,5 @@
+import 'dart:async';
+
 import 'package:flutter/material.dart';
 import 'app_theme.dart';
 import 'package:shared_preferences/shared_preferences.dart';
@@ -11,6 +13,8 @@ import 'services/auth_service.dart';
 import 'models/itinerary_state.dart';
 import 'services/account_caches.dart';
 import 'services/app_sync.dart';
+import 'services/mesh_service.dart';
+import 'services/offline_store.dart';
 import 'services/passkey_store.dart';
 import 'services/push_service.dart';
 import 'services/load_state.dart';
@@ -432,6 +436,10 @@ class _LoginSecurityPageState extends State<LoginSecurityPage> {
         // account they belong to and sit in the keystore indefinitely.
         await ConnectCrypto.forgetCachedKeys();
         await ConnectCrypto.bindAccount(null);
+        // Offline Connect too: off, nothing of the account left in memory,
+        // and its history deleted while prefs still say whose it is.
+        unawaited(MeshService.instance.signOut());
+        await OfflineStore.instance.deleteAccountHistory();
         if (!mounted) return;
         final navigator = Navigator.of(context, rootNavigator: true);
         // Unlike sign-out, deletion must take the passkey with it — and

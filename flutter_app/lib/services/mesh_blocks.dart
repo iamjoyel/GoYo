@@ -38,8 +38,11 @@ class MeshBlocks {
   /// arrive is already filtered.
   Future<void> load() async {
     if (_loaded) return;
+    final generation = _generation;
     try {
       final prefs = await SharedPreferences.getInstance();
+      // Signed out while waiting: the next load reads the next account's.
+      if (generation != _generation) return;
       final raw = prefs.getString(_prefsKey);
       if (raw != null) {
         final decoded = jsonDecode(raw) as Map<String, dynamic>;
@@ -80,6 +83,17 @@ class MeshBlocks {
       await prefs.setString(_prefsKey, jsonEncode(_blocked));
     } catch (_) {/* best effort; the in-memory list still applies this run */}
   }
+
+  /// Sign-out: forget the account's blocks held in memory, so the next
+  /// [load] reads the next account's prefs instead of keeping these (and
+  /// writing them into its prefs on the next block).
+  void forgetAccount() {
+    _generation++;
+    resetForTest();
+  }
+
+  /// Bumped by [forgetAccount], so a load in flight stops short.
+  int _generation = 0;
 
   /// Drop the in-memory state so the next [load] genuinely re-reads disk —
   /// the only way to exercise the "block survives a restart" guarantee without
