@@ -8,8 +8,11 @@ and the shared `TripRequirements`, and returns the next type in the chain
     1. requirements — parse/normalize the raw trip ask into TripRequirements.
     2. discovery     — pull candidate places for the trip's Area.
     3. enrichment    — attach hours, ratings, weather suitability, etc.
-    4. filtering     — drop candidates that fail hard constraints (mobility,
-                        dietary, must-see/avoid lists, budget).
+    4. filtering     — drop candidates that fail hard constraints (never open,
+                        cost, distance). Mobility and dietary needs are
+                        NOT filters: GoYo's places record no access or diet
+                        data, so needs.py flags them, and scheduling applies
+                        them where there is data (walk lengths, OSM meal tags).
     5. scoring       — rank surviving candidates against interests/pace.
     6. routing       — work out travel times/distances between candidates.
     7. scheduling    — lay scored, routed candidates onto day Legs.

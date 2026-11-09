@@ -445,6 +445,10 @@ class _SavedPageState extends State<SavedPage> {
         return Icons.directions_bus;
       case 'train':
         return Icons.directions_railway;
+      // A walking trip's long hops are timed by transit when the traveller
+      // asked for no long walks; showing them as a drive would be wrong.
+      case 'transit':
+        return Icons.directions_transit;
       case 'driving':
       case 'drive':
       default:
@@ -464,6 +468,8 @@ class _SavedPageState extends State<SavedPage> {
         return 'bus';
       case 'train':
         return 'train';
+      case 'transit':
+        return 'transit';
       case 'driving':
       case 'drive':
       default:
@@ -2699,6 +2705,16 @@ class _SavedPageState extends State<SavedPage> {
     final plan = _builtPlan;
     if (plan == null) return const [];
     final capacity = plan.summary?['capacity_note'];
+    // What the plan could and could not confirm about each need the traveller
+    // stated (backend itinerary/needs.py). First, because a diet or access
+    // need left unconfirmed is the one note they cannot afford to miss.
+    final needs = plan.summary?['needs'];
+    final needLines = [
+      if (needs is List)
+        for (final entry in needs)
+          if (entry is Map && entry['note'] is String && (entry['note'] as String).isNotEmpty)
+            entry['note'] as String,
+    ];
     final dayWarnings = [
       for (final day in plan.days)
         if (day.warnings.isNotEmpty)
@@ -2710,6 +2726,12 @@ class _SavedPageState extends State<SavedPage> {
           ),
     ];
     return [
+      TripNote(
+        icon: Icons.accessibility_new_rounded,
+        tint: GoYo.brass,
+        title: 'Your travel needs',
+        lines: needLines,
+      ),
       TripNote(
         icon: Icons.auto_fix_high_rounded,
         tint: GoYo.accent,
@@ -2967,6 +2989,12 @@ class _SavedPageState extends State<SavedPage> {
     );
   }
 
+  bool _askedForNoLongWalks() {
+    final needs = _builtPlan?.summary?['needs'];
+    return needs is List &&
+        needs.any((entry) => entry is Map && entry['need'] == 'no long walks');
+  }
+
   Widget _buildTimelineTravelBadge(ItineraryLeg travelLeg) {
     final icon = getTravelIcon(travelLeg.mode);
     final modeName = formatTravelMode(travelLeg.mode).toLowerCase();
@@ -2975,7 +3003,10 @@ class _SavedPageState extends State<SavedPage> {
       durationMinutes: travelLeg.durationMinutes,
       modeName: modeName,
     );
-    final walkable =
+    // Never suggest walking to someone who asked for no long walks: the
+    // planner may have taken this very hop off foot to keep the day's walking
+    // inside their limit.
+    final walkable = !_askedForNoLongWalks() &&
         isWalkableHop(distanceKm: travelLeg.distanceKm, mode: travelLeg.mode);
 
     return Padding(

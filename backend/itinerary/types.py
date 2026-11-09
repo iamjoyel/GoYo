@@ -169,6 +169,16 @@ class Leg:
     # to read and showed the duration alone. Same figure as the note, as a
     # number the client can format itself.
     distance_km: float | None = None
+    # Travel legs only: the mode this hop was timed by. Usually the trip's own
+    # travel_mode, but a walking trip with "no long walks" times a long hop
+    # by transit instead (needs.py), and the app has to be able to tell.
+    mode: str | None = None
+    # The traveller's stated needs (needs.py) this leg's place is CONFIRMED to
+    # meet by real data, and the ones it is not. A need in neither list does
+    # not apply here. Empty when the traveller stated none -- and "not in
+    # verified" never means "fine": unconfirmed is said out loud.
+    verified_needs: list[str] = field(default_factory=list)
+    unverified_needs: list[str] = field(default_factory=list)
 
 
 @dataclass
