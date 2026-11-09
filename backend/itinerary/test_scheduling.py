@@ -722,6 +722,36 @@ def test_when_every_venue_refuses_the_need_the_meal_is_a_plain_break():
     meal = _meal_leg(day)
     assert meal.name == "Lunch break"
     assert meal.verified_needs == []
+    assert "suitable for your needs" in meal.note
+
+
+def test_a_diet_need_osm_cannot_tag_is_not_repeated_on_every_meal():
+    day = _lunch_day(_requirements(include_meals=True, dietary_needs=["no seafood"]),
+                     [_NEAR_UNTAGGED])
+    assert _meal_leg(day).unverified_needs == []
+    assert not any("no seafood" in w for w in day.warnings)
+
+
+def test_no_long_walks_keeps_the_walk_to_a_meal_inside_the_days_limit():
+    # Lunch falls after the fourth stop (2 km walked), and the only venue is
+    # about 1.7 km from there in a straight line -- past the per-walk limit,
+    # and past what is left of the day's 3 km.
+    ordered = [_candidate(place_id=1, lat=0.005, lon=0.0, visit_minutes=60),
+               _candidate(place_id=2, lat=0.010, lon=0.0, visit_minutes=60),
+               _candidate(place_id=3, lat=0.015, lon=0.0, visit_minutes=60),
+               _candidate(place_id=4, lat=0.020, lon=0.0, visit_minutes=60),
+               _candidate(place_id=5, lat=0.025, lon=0.0, visit_minutes=60)]
+    far_venue = _osm_venue("Hilltop Cafe", 0.035)
+    day = build_day(
+        date="2026-07-01", weekday=WEDNESDAY, window=("09:00", "18:00"),
+        start_loc=_start_loc(), end_loc=None, ordered=ordered,
+        requirements=_requirements(travel_mode="walking", include_meals=True,
+                                   mobility_needs=["no long walks"]),
+        travel_fn=_walk_travel_fn(), venue_fn=lambda lat, lon: [far_venue],
+    )
+    meal = _meal_leg(day)
+    assert meal.name == "Lunch break"
+    assert "walking limit" in meal.note
 
 
 def test_every_spot_is_flagged_unverified_for_wheelchair_access():

@@ -462,12 +462,20 @@ def _insert_meal(cursor: _Cursor, label: str, venue_fn, window_end_min: int, exp
     minutes = min(_MEAL_DURATION_MINUTES + max(0, bonus), available)
 
     wanted = needs.meal_needs(requirements) if requirements is not None else []
-    venue, all_refused = _nearest_named_venue(cursor.lat, cursor.lon, venue_fn, wanted)
+    # A meal leg has no travel leg of its own, so on a walking trip with "no
+    # long walks" the walk to the venue is held to what is left of the day's
+    # walking here -- measured in a straight line, the only distance known.
+    max_km = None
+    if requirements is not None and needs.limits_walking(requirements):
+        max_km = min(needs.MAX_WALK_LEG_KM, needs.MAX_WALK_DAY_KM - cursor.walked_km)
+    venue, ruled_out = _nearest_named_venue(cursor.lat, cursor.lon, venue_fn, wanted, max_km)
     verified: list[str] = []
     unverified: list[str] = []
     if venue is not None:
         name = venue["name"]
         lat, lon = venue["lat"], venue["lon"]
+        if requirements is not None and requirements.travel_mode == "walking":
+            cursor.walked_km += _haversine_km(cursor.lat, cursor.lon, lat, lon)
         note = "nearest OSM food venue to the traveller at this hour"
         if wanted:
             # Only what the venue's own tags confirm is claimed; everything
@@ -479,13 +487,16 @@ def _insert_meal(cursor: _Cursor, label: str, venue_fn, window_end_min: int, exp
                 note += f" listed as {', '.join(verified)} on OpenStreetMap"
             if unverified:
                 note += f"; not confirmed: {', '.join(unverified)} -- check before you go"
-    elif all_refused:
-        # Every nearby venue's tags say it does NOT suit the traveller, so
-        # none is named -- a plain break, where they choose for themselves.
+    elif ruled_out:
+        # Every nearby venue is tagged as NOT suiting the traveller, or is
+        # past their walking limit, so none is named -- a plain break where
+        # they are, and they choose for themselves.
         name = f"{label} break"
         lat, lon = cursor.lat, cursor.lon
         note = ("meal break -- no place to eat nearby is listed as suitable "
-                "for your needs on OpenStreetMap")
+                "for your needs on OpenStreetMap"
+                if ruled_out == "refused" else
+                "meal break -- no place to eat is within your walking limit from here")
     else:
         # venue_fn is None, returned nothing usable, or raised -- either
         # way this leg must still exist. A meal break with no discoverable
@@ -513,9 +524,11 @@ def _insert_meal(cursor: _Cursor, label: str, venue_fn, window_end_min: int, exp
     return True
 
 
-def _nearest_named_venue(lat: float, lon: float, venue_fn, wanted=()) -> tuple[dict | None, bool]:
-    """The best named venue_fn() result near (lat, lon), and whether every
-    named venue was ruled out by `wanted` (the traveller's needs).
+def _nearest_named_venue(lat: float, lon: float, venue_fn, wanted=(),
+                         max_km: float | None = None) -> tuple[dict | None, str]:
+    """The best named venue_fn() result near (lat, lon), and -- when there is
+    none -- why every named venue was ruled out: "refused" by `wanted` (the
+    traveller's needs) or "too_far" past `max_km` (their walking limit).
 
     With no needs this is simply the closest one. With needs, a venue whose
     OSM tags say "no" to any of them is never chosen, and the rest are ranked
@@ -523,30 +536,34 @@ def _nearest_named_venue(lat: float, lon: float, venue_fn, wanted=()) -> tuple[d
     walks a little further to the place tagged vegan rather than being sent
     to the nearest grill.
 
-    (None, False) for any failure at all -- venue_fn is None, returns [],
+    (None, "") for any failure at all -- venue_fn is None, returns [],
     returns venues with no usable name, or raises. Matches
     osm_venues.find_food_venues()'s own "never fail the caller" contract: a
     flaky lookup degrades to a generic meal leg instead of breaking the
     whole day's build."""
     if venue_fn is None:
-        return None, False
+        return None, ""
     try:
         venues = venue_fn(lat, lon)
     except Exception:
-        return None, False
+        return None, ""
     if not venues:
-        return None, False
+        return None, ""
     named = [v for v in venues if v.get("name")]
     if not named:
-        return None, False
+        return None, ""
     wanted = list(wanted)
     allowed = [v for v in named if not needs.refuses_any(v, wanted)]
     if not allowed:
-        return None, True
+        return None, "refused"
+    if max_km is not None:
+        allowed = [v for v in allowed if _haversine_km(lat, lon, v["lat"], v["lon"]) <= max_km]
+        if not allowed:
+            return None, "too_far"
     return min(allowed, key=lambda v: (
         -needs.confirmed_count(v, wanted),
         _haversine_km(lat, lon, v["lat"], v["lon"]),
-    )), False
+    )), ""
 
 
 # --------------------------------------------------------------------------
@@ -685,6 +702,15 @@ def _timed_hop(cursor: _Cursor, to_lat: float, to_lon: float,
     would be the bigger surprise. Nothing is counted here; the hop may still
     not fit the day (see _count_hop)."""
     mode = requirements.travel_mode
+    if needs.limits_walking(requirements):
+        # A walk is never shorter than the straight line, so a hop already
+        # over the limit as the crow flies need not ask for a walking route
+        # only to throw it away.
+        crow_km = _haversine_km(cursor.lat, cursor.lon, to_lat, to_lon)
+        if needs.too_far_to_walk(crow_km, cursor.walked_km):
+            mode = needs.WALK_FALLBACK_MODE
+            distance_km, minutes = travel_fn(cursor.lat, cursor.lon, to_lat, to_lon, mode)
+            return distance_km, minutes, mode
     distance_km, minutes = travel_fn(cursor.lat, cursor.lon, to_lat, to_lon, mode)
     if needs.limits_walking(requirements) and needs.too_far_to_walk(distance_km, cursor.walked_km):
         mode = needs.WALK_FALLBACK_MODE
@@ -706,7 +732,7 @@ def _count_hop(cursor: _Cursor, distance_km: float, mode: str,
 def _travel_note(distance_km: float, mode: str, requirements: TripRequirements) -> str:
     note = f"{distance_km:.1f} km by {mode} (estimate)"
     if mode != requirements.travel_mode:
-        note += " -- too far to walk, so timed by public transport"
+        note += " -- over your walking limit, so timed by public transport"
     return note
 
 
@@ -717,10 +743,13 @@ def _add_needs_warnings(day: Day, cursor: _Cursor) -> None:
     any app update does."""
     if cursor.rerouted_hops:
         count = cursor.rerouted_hops
+        # Either cap can be the reason -- a long hop, or a short one after the
+        # day has already walked its limit -- so the line names both.
         day.warnings.append(
-            f"{count} {'hop is' if count == 1 else 'hops are'} too far for a short walk, "
-            f"so {'it is' if count == 1 else 'they are'} timed by public transport instead "
-            "-- GoYo can't confirm a bus or tram runs there."
+            f"{count} {'hop is' if count == 1 else 'hops are'} timed by public transport "
+            f"instead, to keep each walk to {needs.MAX_WALK_LEG_KM:g} km and the day's "
+            f"walking to {needs.MAX_WALK_DAY_KM:g} km -- GoYo can't confirm a bus or tram "
+            "runs there."
         )
 
     unconfirmed: list[str] = []

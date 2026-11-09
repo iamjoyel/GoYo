@@ -78,10 +78,12 @@ def test_a_venue_from_an_older_cache_without_tags_is_unknown():
 # which needs apply where
 # --------------------------------------------------------------------------
 
-def test_meal_needs_are_the_diet_needs_plus_wheelchair():
+def test_meal_needs_are_the_checkable_diet_needs_plus_wheelchair():
+    # "no seafood" has no OSM tag, so no meal could ever confirm it; the plan
+    # summary says so once instead of every meal saying it.
     req = _requirements(mobility_needs=["wheelchair accessible", "no long walks"],
                         dietary_needs=["vegan", "no seafood"])
-    assert needs.meal_needs(req) == ["vegan", "no seafood", "wheelchair accessible"]
+    assert needs.meal_needs(req) == ["vegan", "wheelchair accessible"]
 
 
 def test_no_needs_means_no_meal_needs():
@@ -185,6 +187,14 @@ def test_no_long_walks_is_applied_on_a_walking_trip():
     req = _requirements(travel_mode="walking", mobility_needs=["no long walks"])
     out = _by_need(needs.summarise(req, [Day(day_index=0, date="2026-07-01")]))
     assert out["no long walks"]["status"] == "applied"
+
+
+def test_no_long_walks_on_a_driving_trip_claims_nothing_it_did_not_do():
+    # Nothing in a driving plan is changed for it, and the walk to a place to
+    # eat is not measured -- so it is not "applied".
+    req = _requirements(travel_mode="driving", mobility_needs=["no long walks"])
+    out = _by_need(needs.summarise(req, [Day(day_index=0, date="2026-07-01")]))
+    assert out["no long walks"]["status"] == "not_verified"
 
 
 def test_no_long_walks_on_transit_is_not_verified():

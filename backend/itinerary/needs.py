@@ -75,10 +75,12 @@ _FOOD_CATEGORIES = {"restaurant", "cafe", "bar", "pub", "fast food", "bakery"}
 # --------------------------------------------------------------------------
 
 def meal_needs(requirements: TripRequirements) -> list[str]:
-    """Needs a place to eat is checked against: every diet need, plus
-    wheelchair access. Order is stable (diet first) so notes read the same
-    way every time."""
-    out = list(requirements.dietary_needs)
+    """Needs a place to eat is checked against: every diet need OSM has a tag
+    for, plus wheelchair access. A diet need with no tag ("no seafood") is
+    left out -- nothing could ever confirm it, and summarise() already says
+    so once for the whole plan rather than on every meal. Order is stable
+    (diet first) so notes read the same way every time."""
+    out = [need for need in requirements.dietary_needs if need in _DIET_TAGS]
     if WHEELCHAIR in requirements.mobility_needs:
         out.append(WHEELCHAIR)
     return out
@@ -86,7 +88,8 @@ def meal_needs(requirements: TripRequirements) -> list[str]:
 
 def limits_walking(requirements: TripRequirements) -> bool:
     """True when hops are walked AND the traveller asked for short walks. On
-    every other mode the only walking is the fixed parking-to-door buffer."""
+    every other mode the only walking is the fixed parking-to-door buffer
+    and the walk to a place to eat."""
     return (requirements.travel_mode == "walking"
             and NO_LONG_WALKS in requirements.mobility_needs)
 
@@ -110,7 +113,7 @@ def spot_unverified(candidate: Candidate, requirements: TripRequirements) -> lis
         out.append(WHEELCHAIR)
     categories = {name.strip().lower() for name in candidate.category_names}
     if categories & _FOOD_CATEGORIES:
-        out = list(requirements.dietary_needs) + out
+        out = [need for need in requirements.dietary_needs if need in _DIET_TAGS] + out
     return out
 
 
@@ -210,16 +213,16 @@ def _walking_verdict(requirements: TripRequirements) -> dict:
     mode = requirements.travel_mode
     if mode == "walking":
         return {"need": NO_LONG_WALKS, "status": "applied",
-                "note": (f"No long walks: each walk is {MAX_WALK_LEG_KM:g} km or less, and "
-                         f"{MAX_WALK_DAY_KM:g} km at most in a day. Longer hops are timed by public "
-                         "transport, which GoYo can't confirm runs there.")}
-    if mode == "driving":
-        return {"need": NO_LONG_WALKS, "status": "applied",
-                "note": "No long walks: you're going by car, so the only walking planned "
-                        "is to and from parking."}
+                "note": (f"No long walks: each walk is kept to {MAX_WALK_LEG_KM:g} km or less, "
+                         f"and the day's walking to {MAX_WALK_DAY_KM:g} km. Other hops are timed "
+                         "by public transport, which GoYo can't confirm runs there. The walk "
+                         "to a place to eat is measured in a straight line, so it can be a "
+                         "little longer.")}
+    # Off foot nothing in the plan is changed for it, so it is not "applied":
+    # the walk from parking or a stop, and to a place to eat, is not measured.
     return {"need": NO_LONG_WALKS, "status": "not_verified",
-            "note": "No long walks: GoYo doesn't know how far the walk to and from "
-                    "stops or bike parking is. Check before you go."}
+            "note": "No long walks: GoYo doesn't measure the walk from parking or a "
+                    "stop, or to a place to eat, so check before you go."}
 
 
 def _uncheckable(need: str) -> dict:
