@@ -243,7 +243,7 @@ function ReportsTab() {
                         type="button"
                         className="link-btn"
                         style={{ color: 'var(--muted)', fontWeight: 400 }}
-                        aria-label={`Open report #${r.id}`}
+                        aria-label={`Open report #${r.id}, filed ${timeAgo(r.created_at)}`}
                         title={r.created_at}
                         onClick={() => setOpenId(r.id)}
                       >
@@ -642,7 +642,7 @@ function AppealsTab() {
                         type="button"
                         className="link-btn"
                         style={{ color: 'var(--muted)', fontWeight: 400 }}
-                        aria-label={`Open appeal #${a.id}`}
+                        aria-label={`Open appeal #${a.id}, filed ${timeAgo(a.created_at)}`}
                         title={a.created_at}
                         onClick={() => setOpen(a)}
                       >

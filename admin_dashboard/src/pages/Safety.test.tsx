@@ -1,5 +1,5 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest';
-import { render, screen, waitFor, within } from '@testing-library/react';
+import { render, screen, within } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import Safety from './Safety';
 import { auth } from '../auth';
@@ -92,7 +92,7 @@ beforeEach(() => {
 describe('reaching a safety report without a mouse', () => {
   it('offers a real, named control in the row', async () => {
     render(<Safety />);
-    const open = await screen.findByRole('button', { name: `Open report #${REPORT.id}` });
+    const open = await screen.findByRole('button', { name: new RegExp(`^Open report #${REPORT.id},`) });
     expect(open).toBeInTheDocument();
     // Reachable by tab, not just reachable by assistive technology.
     open.focus();
@@ -102,7 +102,7 @@ describe('reaching a safety report without a mouse', () => {
   it('opens the report from the keyboard', async () => {
     const press = userEvent.setup();
     render(<Safety />);
-    const open = await screen.findByRole('button', { name: `Open report #${REPORT.id}` });
+    const open = await screen.findByRole('button', { name: new RegExp(`^Open report #${REPORT.id},`) });
 
     open.focus();
     await press.keyboard('{Enter}');
@@ -117,7 +117,7 @@ describe('reaching a safety report without a mouse', () => {
     // the only way in.
     const press = userEvent.setup();
     render(<Safety />);
-    await screen.findByRole('button', { name: `Open report #${REPORT.id}` });
+    await screen.findByRole('button', { name: new RegExp(`^Open report #${REPORT.id},`) });
 
     // Scoped to the row: 'harassment' is also one of the filter options.
     const row = screen.getByText(REPORT.reporter).closest('tr')!;
@@ -134,11 +134,11 @@ describe('reaching an appeal without a mouse', () => {
     // mouse-only.
     const press = userEvent.setup();
     render(<Safety />);
-    await screen.findByRole('button', { name: `Open report #${REPORT.id}` });
+    await screen.findByRole('button', { name: new RegExp(`^Open report #${REPORT.id},`) });
 
     await press.click(screen.getByRole('button', { name: /^appeals$/i }));
 
-    const open = await screen.findByRole('button', { name: `Open appeal #${APPEAL.id}` });
+    const open = await screen.findByRole('button', { name: new RegExp(`^Open appeal #${APPEAL.id},`) });
     open.focus();
     expect(document.activeElement).toBe(open);
   });
@@ -146,9 +146,9 @@ describe('reaching an appeal without a mouse', () => {
   it('opens the appeal from the keyboard', async () => {
     const press = userEvent.setup();
     render(<Safety />);
-    await screen.findByRole('button', { name: `Open report #${REPORT.id}` });
+    await screen.findByRole('button', { name: new RegExp(`^Open report #${REPORT.id},`) });
     await press.click(screen.getByRole('button', { name: /^appeals$/i }));
-    const open = await screen.findByRole('button', { name: `Open appeal #${APPEAL.id}` });
+    const open = await screen.findByRole('button', { name: new RegExp(`^Open appeal #${APPEAL.id},`) });
 
     open.focus();
     await press.keyboard('{Enter}');
