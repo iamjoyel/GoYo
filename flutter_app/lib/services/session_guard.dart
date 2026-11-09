@@ -129,14 +129,11 @@ class SessionGuard {
       await prefs.remove(endedEmailKey);
       return;
     }
-    final passkey = await PasskeyStore.instance.read();
     AccountCaches.clearBeforeWipe();
-    await prefs.clear();
+    await PasskeyStore.instance.keepAcross(() async {
+      await prefs.clear();
+    });
     AccountCaches.clearAfterWipe();
-    if (passkey != null) {
-      await PasskeyStore.instance.save(
-          email: passkey.email, name: passkey.name, token: passkey.token);
-    }
   }
 
   /// Renew the stored token if it is a week old. Never throws.

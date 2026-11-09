@@ -68,7 +68,8 @@ void main() {
     final settle =
         passkey.indexOf('SessionGuard.settleEndedSession(_passkeyEmail)');
     expect(settle, isNonNegative);
-    expect(settle, greaterThan(passkey.indexOf('res.statusCode != 200')));
+    expect(settle,
+        greaterThan(passkey.indexOf('case PasskeyVerdict.unreachable:')));
     expect(
         passkey.indexOf("setString('session_token', record.token)", settle),
         isNonNegative,
