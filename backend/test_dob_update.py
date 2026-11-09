@@ -8,6 +8,11 @@ same three checks as sign-up: not in the future, at least 13, and not over 120.
 The minimum was 18 until 2026-11-06, when GoYo opened to anyone 13 or over. Connect
 stays 18+, and test_connect_age_gate.py holds that line.
 
+Since 2026-11-09 a STORED date can't be changed or cleared through this route at all:
+clearing one let an under-18 account pass as an account with no date and type an
+adult age on its Connect card. Corrections go to support. An account that never had a
+date may set one once, under the sign-up rules.
+
 Same DB hazard as test_app_security.py: import `main` only after
 GOYO_DATABASE_URL points at a scratch file.
 """
@@ -92,50 +97,111 @@ def _stored_dob():
         db.close()
 
 
-def test_a_date_that_makes_the_account_under_13_is_refused_and_not_stored():
+def _blank_dob():
+    """An account from before sign-up asked for a birth date."""
+    db = main.SessionLocal()
+    user = db.query(main.User).filter(main.User.email == EMAIL).one()
+    user.dob = None
+    db.commit()
+    db.close()
+
+
+# -- a stored date of birth is support's to change, not the account's ------------
+# Report of 2026-11-09: an under-18 account could clear its birth date, be treated as
+# an older account with no date, and type an adult age on its Connect card. The date
+# sign-up checked is now the account's for good; a correction goes through Help.
+
+def test_a_stored_date_of_birth_cannot_be_changed():
+    r = _put(_years_ago(40))
+    assert r.status_code == 403, r.text
+    assert "support" in r.json()["detail"].lower()
+    assert _stored_dob() == ORIGINAL_DOB
+
+
+def test_a_stored_date_of_birth_cannot_be_cleared():
+    for blank in ("", "   "):
+        r = _put(blank)
+        assert r.status_code == 403, r.text
+        assert _stored_dob() == ORIGINAL_DOB
+
+
+def test_a_child_date_is_refused_like_any_other_change():
+    assert _put(_years_ago(1)).status_code == 403
+    assert _stored_dob() == ORIGINAL_DOB
+
+
+def test_sending_the_same_date_again_is_not_a_change():
+    # Older builds save the field they show; an unchanged date must still save.
+    assert _put(ORIGINAL_DOB).status_code == 200
+    assert _stored_dob() == ORIGINAL_DOB
+
+
+def test_a_changed_date_leaves_the_connect_card_alone():
+    db = main.SessionLocal()
+    user = db.query(main.User).filter(main.User.email == EMAIL).one()
+    db.add(main.ConnectProfile(user_id=user.id, user_email=EMAIL, display_name="G",
+                               dob=ORIGINAL_DOB, age=36, gender="female",
+                               created_at=main._now_str()))
+    db.commit()
+    db.close()
+    assert _put(_years_ago(15)).status_code == 403
+    db = main.SessionLocal()
+    try:
+        profile = (db.query(main.ConnectProfile)
+                   .filter(main.ConnectProfile.user_email == EMAIL).one())
+        assert profile.dob == ORIGINAL_DOB and profile.age == 36
+    finally:
+        db.close()
+
+
+# -- an account with no date may set one, once, under the sign-up rules ----------
+
+def test_an_account_with_no_date_cannot_set_one_under_13():
+    _blank_dob()
     r = _put(_years_ago(12))
     assert r.status_code == 400, r.text
     assert "at least 13" in r.text
-    assert _stored_dob() == ORIGINAL_DOB
-
-
-def test_a_child_born_last_year_is_refused():
-    assert _put(_years_ago(1)).status_code == 400
-    assert _stored_dob() == ORIGINAL_DOB
+    assert _stored_dob() is None
 
 
 def test_the_day_someone_turns_13_is_accepted_and_the_day_before_is_not():
+    _blank_dob()
+    one_day_short = _years_ago(13, extra_days=-1)       # turns 13 tomorrow
+    assert _put(one_day_short).status_code == 400
+    assert _stored_dob() is None
     just_13 = _years_ago(13)
     assert _put(just_13).status_code == 200
     assert _stored_dob() == just_13
-    one_day_short = _years_ago(13, extra_days=-1)       # turns 13 tomorrow
-    assert _put(one_day_short).status_code == 400
-    assert _stored_dob() == just_13
-
-
-def test_a_teenager_is_a_valid_account_age():
-    assert _put(_years_ago(15)).status_code == 200
-    assert _stored_dob() == _years_ago(15)
 
 
 def test_a_date_in_the_future_is_refused():
+    _blank_dob()
     r = _put((date.today() + timedelta(days=3)).isoformat())
     assert r.status_code == 400, r.text
     assert "future" in r.text
-    assert _stored_dob() == ORIGINAL_DOB
+    assert _stored_dob() is None
 
 
 def test_an_age_over_120_is_refused():
+    _blank_dob()
     assert _put(_years_ago(130)).status_code == 400
-    assert _stored_dob() == ORIGINAL_DOB
+    assert _stored_dob() is None
 
 
 def test_something_that_is_not_a_date_is_still_refused():
+    _blank_dob()
     assert _put("last tuesday").status_code == 400
-    assert _stored_dob() == ORIGINAL_DOB
+    assert _stored_dob() is None
 
 
-def test_an_ordinary_adult_date_still_updates_the_account_and_the_connect_age():
+def test_clearing_a_date_that_was_never_set_changes_nothing():
+    _blank_dob()
+    assert _put("").status_code == 200
+    assert _stored_dob() is None
+
+
+def test_a_first_date_sets_the_account_and_the_connect_age_then_locks():
+    _blank_dob()
     db = main.SessionLocal()
     user = db.query(main.User).filter(main.User.email == EMAIL).one()
     # User.connect_profile joins on user_id, not on the address.
@@ -153,6 +219,8 @@ def test_an_ordinary_adult_date_still_updates_the_account_and_the_connect_age():
         assert profile.dob == new_dob and profile.age == 40
     finally:
         db.close()
+    assert _put(_years_ago(20)).status_code == 403
+    assert _stored_dob() == new_dob
 
 
 def test_leaving_the_date_out_changes_nothing():

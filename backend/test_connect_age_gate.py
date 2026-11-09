@@ -283,3 +283,54 @@ def test_reporting_a_card_still_works_whoever_it_belongs_to():
         assert main._get_profile_or_404(db, ADULT).id == young.id
     finally:
         db.close()
+
+
+def test_a_teenager_cannot_clear_their_birth_date_to_get_into_connect():
+    # The reported bypass (2026-11-09): clear the account's date, then make a card
+    # with an adult one. The clear is refused, so the card is too.
+    clear = client.put(f"/api/app/user/{TEEN}", json={"dob": ""}, headers=_auth(TEEN))
+    assert clear.status_code == 403, clear.text
+    r = _put(TEEN, dob="1990-01-01", age=36)
+    assert r.status_code == 403, r.text
+    assert r.json()["reason"] == "adults_only"
+    assert not _has_card(TEEN)
+
+
+# -- the card save no longer writes the account's date ---------------------------
+# Saving a card used to copy its typed date onto the account, and an empty one
+# cleared it: a second way round "only support changes a date of birth".
+
+def _account_dob(email):
+    db = main.SessionLocal()
+    try:
+        return db.query(main.User).filter(main.User.email == email).one().dob
+    finally:
+        db.close()
+
+
+def _card_row(email):
+    db = main.SessionLocal()
+    try:
+        return (db.query(main.ConnectProfile)
+                .filter(main.ConnectProfile.user_email == email).one())
+    finally:
+        db.close()
+
+
+def test_a_card_with_another_date_leaves_the_account_date_and_follows_it():
+    stored = _account_dob(ADULT)
+    assert _put(ADULT, dob="1960-05-05", age=66).status_code == 200
+    assert _account_dob(ADULT) == stored
+    card = _card_row(ADULT)
+    assert card.dob == stored and card.age == 25
+
+
+def test_a_card_with_no_date_does_not_clear_the_account_date():
+    stored = _account_dob(ADULT)
+    assert _put(ADULT).status_code == 200
+    assert _account_dob(ADULT) == stored
+
+
+def test_an_account_with_no_date_still_takes_the_cards():
+    assert _put(NO_DOB, dob="1985-03-03", age=41).status_code == 200
+    assert _account_dob(NO_DOB) == "1985-03-03"
