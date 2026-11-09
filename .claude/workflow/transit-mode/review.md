@@ -17,3 +17,17 @@ Eight findings. None critical.
 Deviation from the standing workflow: tasks were small (≤ 40 lines each), so I
 implemented them in this session instead of one subagent per task. The
 `/code-review` pass stood in for the per-task review stages.
+
+## Second pass: route map follows the trip's mode (added scope)
+
+I reviewed the map-page commit myself against the same angles. Nothing critical or major came up.
+
+- `googleMapsDirectionsUri` with a single point would throw (`sublist(1, 0)`).
+  That can't happen: the button is disabled below 2 stops, as it was before.
+  No change.
+- Walking and cycling geometry is still OSRM's car road line. The distance is
+  fine, but footpaths can differ. Recorded as a follow-up; a real fix needs a
+  router that serves foot and bike profiles (owner's call).
+- `plannedTravelMinutes` also counts hops to meals and the trip home, which the
+  map's stop line doesn't draw. That's acceptable for a figure already
+  marked `~`.

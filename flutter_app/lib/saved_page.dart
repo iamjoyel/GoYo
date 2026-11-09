@@ -2072,6 +2072,8 @@ class _SavedPageState extends State<SavedPage> {
                     MaterialPageRoute(
                       builder: (_) => ItineraryMapPage(
                         plan: _builtPlan!,
+                        travelMode: tripTravelMode(
+                            _builtPlan!.summary, _lastPayload),
                         userEmail: _userEmail ?? '',
                         completedPlaceIds:
                             ProgressSync.instance.completedPlaceIds,
@@ -2989,7 +2991,7 @@ class _SavedPageState extends State<SavedPage> {
   }
 
   Widget _buildTimelineTravelBadge(ItineraryLeg travelLeg) {
-    final mode = legTravelMode(travelLeg, _builtPlan?.summary);
+    final mode = legTravelMode(travelLeg, _builtPlan?.summary, _lastPayload);
     final icon = getTravelIcon(mode);
     final modeName = formatTravelMode(mode).toLowerCase();
     final badgeText = travelBadgeText(
@@ -3804,16 +3806,17 @@ String compactDuration(int? minutes) {
   return '${hours}h ${mins}m';
 }
 
-/// The mode a travel leg was planned for: its own, else the plan's.
+/// The mode a travel leg was planned for: its own, else the trip's.
 ///
 /// v2 legs carry no mode of their own, so every hop fell through to "Drive"
 /// and a car icon -- a transit or walking trip labelled every hop a drive.
-/// The planner names the trip's mode in `summary.travel_mode`. Null when
-/// neither says, which the badge still shows as it always has.
-String? legTravelMode(ItineraryLeg leg, Map<String, dynamic>? summary) {
+/// The trip's mode is on file in the plan's summary or the request it was
+/// built from ([travelModeOnFile]). Null when nothing says, which the badge
+/// still shows as it always has.
+String? legTravelMode(ItineraryLeg leg, Map<String, dynamic>? summary,
+    [Map<String, dynamic>? payload]) {
   if (leg.mode != null && leg.mode!.isNotEmpty) return leg.mode;
-  final planMode = summary?['travel_mode'];
-  return planMode is String && planMode.isNotEmpty ? planMode : null;
+  return travelModeOnFile(summary, payload);
 }
 
 /// What a travel card says between two stops: "5.5 km * 10 min drive".

@@ -94,3 +94,28 @@ hand-off (`travelmode=driving` is hard-coded; follow-up), the map polyline
 - A future app build that sends a new mode to an old backend gets a 400 —
   intended; the app must ship the mode after the backend learns it.
 - Transit constants are rough; they are labelled as such everywhere.
+
+## Addendum: the route map follows the trip's mode (owner report, same day)
+
+> "Walking and cycling trips open driving directions." `itinerary_map_page.dart`
+> asked OSRM for a car route, showed the car's minutes, and its Google Maps
+> hand-off always sent `travelmode=driving`.
+
+- **Where the mode is stored.** The plan response's `summary.travel_mode` (see
+  above) is saved with the plan everywhere the app saves one: server history
+  and the local store both write `ItineraryPlan.toJson()`, which keeps
+  `summary`. The request (`payload.travel_mode`) is saved beside it too.
+- **Reading it back** (`tripTravelMode` in `models/place_model.dart`): the
+  plan's `summary.travel_mode` first, then the saved request's `travel_mode`
+  (`bus` → `transit`). If neither has one, the **stated default is
+  `driving`**, what the planner assumes when no mode is sent. Every v2
+  request carried a mode, so this only applies to legacy v1 trips.
+- **Map minutes.** Driving uses OSRM's own time. Walking and cycling use
+  OSRM's road distance at 4.5 and 15 km/h (the same paces as `travel_time.py`).
+  Transit draws **no road route**: the straight-line seed stays, the minutes are
+  the planner's own estimate (the sum of the day's travel legs), both figures
+  get a `~`, and a caption says the times are estimates and Google Maps has live
+  times.
+- **Hand-off.** `travelmode` is `driving | walking | bicycling | transit`, taken
+  from the trip's mode. Google's docs name no mode that drops waypoints; the
+  9-waypoint cap stays.
