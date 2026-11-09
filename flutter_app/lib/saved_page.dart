@@ -244,7 +244,11 @@ class _SavedPageState extends State<SavedPage> {
   List<CategoryModel> _allCategories = [];
   String? _userEmail;
   // Device-local save id for the plan on screen (null = not saved locally).
-  int? _localSaveId;
+  // Global, like the History id: the Home card opens trips too, and a copy
+  // kept here outlived the trip it belonged to.
+  int? get _localSaveId => ItineraryGlobalState.instance.activeLocalSaveId;
+  set _localSaveId(int? val) =>
+      ItineraryGlobalState.instance.activeLocalSaveId = val;
 
   // Saved-spots search (token prefix, same matcher as the Explore page).
   final TextEditingController _savedSearchController = TextEditingController();
@@ -381,6 +385,11 @@ class _SavedPageState extends State<SavedPage> {
   /// a timeline spot, [day]+[leg] link a successful completion back to the
   /// itinerary strike.
   void _openSpotSheet(PlaceModel place, {ItineraryDay? day, ItineraryLeg? leg}) {
+    // Only a check-in made in THIS sheet ticks the stop. The account-wide set
+    // also holds places checked in on earlier trips, and onChanged fires for
+    // a save or a rating too -- so bookmarking such a place here struck it.
+    final checkedInBefore =
+        ProgressSync.instance.completedPlaceIds.contains(place.id);
     showPlaceSheet(
       context,
       place,
@@ -393,6 +402,7 @@ class _SavedPageState extends State<SavedPage> {
           if (day != null &&
               leg != null &&
               leg.placeId != null &&
+              !checkedInBefore &&
               ProgressSync.instance.completedPlaceIds.contains(leg.placeId)) {
             _markSpotDone(day, leg);
           }
@@ -601,6 +611,8 @@ class _SavedPageState extends State<SavedPage> {
         };
         final savedScheduled = scheduledIds.where(savedIds.contains).toSet();
 
+        // A new trip: no record yet, nothing ticked.
+        ItineraryGlobalState.instance.beginTrip();
         setState(() {
           _builtPlan = plan;
           _lastPayload = payload;
@@ -611,8 +623,6 @@ class _SavedPageState extends State<SavedPage> {
           restoreTripAnswers(payload);
           _selectedDayIndex = 0;
           _hasUnsavedReorder = false;
-          _completedDays.clear();
-          _activeHistoryId = null;
           // Reflect the auto-picked spots in the manual selector too, so
           // Regenerate and reordering keep working on the same trip.
           _selectedItineraryPlaceIds
@@ -621,7 +631,6 @@ class _SavedPageState extends State<SavedPage> {
           _mustSeePlaceIds
             ..clear()
             ..addAll(savedScheduled);
-          _localSaveId = null;
         });
         ProximityAlertService.instance.syncWithPlan();
         _autoSaveToHistory(quickDestination: areaName);
@@ -684,26 +693,15 @@ class _SavedPageState extends State<SavedPage> {
 
   // ── Spot completion (shared with the full view) ────────────────────────
 
-  Set<String> get _completedSpots =>
-      ItineraryGlobalState.instance.completedSpots;
-
-  String _spotKey(int dayIndex, ItineraryLeg leg) =>
-      '$dayIndex:${leg.placeId ?? leg.name}';
-
   /// Only spots the user personally marked visited count as done —
-  /// completing a whole day does NOT strike its spots.
-  bool _isSpotDone(int dayIndex, ItineraryLeg leg) =>
-      _completedSpots.contains(_spotKey(dayIndex, leg));
-
-  List<ItineraryLeg> _daySpotLegs(ItineraryDay day) =>
-      day.legs.where((l) => l.type == 'spot').toList();
+  /// completing a whole day does NOT strike its spots. Per trip: see
+  /// spotCompletionKey.
+  bool _isSpotDone(ItineraryDay day, ItineraryLeg leg) =>
+      ItineraryGlobalState.instance.isSpotDone(day, leg);
 
   void _markSpotDone(ItineraryDay day, ItineraryLeg leg) {
-    _completedSpots.add(_spotKey(day.dayIndex, leg));
-    ItineraryGlobalState.instance.persistCompletedSpots();
     // Last spot marked — the whole day is done.
-    final allDone = _daySpotLegs(day)
-        .every((l) => _completedSpots.contains(_spotKey(day.dayIndex, l)));
+    final allDone = ItineraryGlobalState.instance.markSpotDone(day, leg);
     if (allDone && !_completedDays.contains(day.dayIndex)) {
       _toggleDayComplete(day.dayIndex);
     }
@@ -731,6 +729,7 @@ class _SavedPageState extends State<SavedPage> {
   Future<void> _autoSaveToHistory({String? quickDestination}) async {
     if (_builtPlan == null) return;
     final name = _autoHistoryName(quickDestination: quickDestination);
+    final generation = ItineraryGlobalState.instance.tripGeneration;
 
     if (_userEmail == null) {
       final rec = await GuestStore.addHistory(
@@ -739,9 +738,7 @@ class _SavedPageState extends State<SavedPage> {
         plan: _builtPlan!.toJson(),
         evictOldest: true,
       );
-      if (mounted && rec != null) {
-        setState(() => _activeHistoryId = rec['id'] as int);
-      }
+      if (rec != null) _adoptHistoryId(rec['id'] as int, generation);
       return;
     }
     try {
@@ -755,13 +752,26 @@ class _SavedPageState extends State<SavedPage> {
           'plan': _builtPlan!.toJson(),
         }),
       );
-      if (mounted && res.statusCode == 200) {
-        setState(() => _activeHistoryId = jsonDecode(res.body)['id']);
+      if (res.statusCode == 200) {
+        _adoptHistoryId(jsonDecode(res.body)['id'] as int, generation);
         await ApiCache.instance.invalidate('/itineraries');
       }
     } catch (e) {
       debugPrint('Auto history save failed: $e');
     }
+  }
+
+  /// The History save of the trip that was on screen at [generation] came
+  /// back with its record id. If the traveller has opened another trip since,
+  /// that trip is not this record and must not take its id -- or its ticks.
+  void _adoptHistoryId(int id, int generation) {
+    final g = ItineraryGlobalState.instance;
+    if (g.tripGeneration != generation) return;
+    g.activeHistoryId = id;
+    // Ticks made while the save was out had no record to go to until now.
+    g.persistCompletedSpots();
+    if (_completedDays.isNotEmpty) _syncCompletedDays();
+    if (mounted) setState(() {});
   }
 
   /// The Save button: keeps the itinerary on this device so it opens
@@ -806,16 +816,22 @@ class _SavedPageState extends State<SavedPage> {
         ],
       ),
     );
-    if (name == null || name.isEmpty) return;
+    if (name == null || name.isEmpty || _builtPlan == null) return;
 
+    // The record holds the trip on screen now; only that trip adopts it.
+    final generation = ItineraryGlobalState.instance.tripGeneration;
     final rec = await LocalItineraryStore.save(
       name: name,
       payload: _lastPayload ?? {},
       plan: _builtPlan!.toJson(),
       completedDays: _completedDays.toList(),
     );
+    if (ItineraryGlobalState.instance.tripGeneration != generation) return;
+    _localSaveId = rec['id'] as int;
+    // The device copy starts with the ticks the trip already has.
+    ItineraryGlobalState.instance.persistCompletedSpots();
     if (!mounted) return;
-    setState(() => _localSaveId = rec['id'] as int);
+    setState(() {});
     ScaffoldMessenger.of(context).showSnackBar(const SnackBar(
         content: Text('Saved on this device — available offline.')));
   }
@@ -833,8 +849,15 @@ class _SavedPageState extends State<SavedPage> {
         ),
       ),
     );
+    // The wizard built a new trip: no record yet, nothing ticked -- except
+    // after Edit trip, which is the same journey and keeps the stops already
+    // visited (the old record keeps its own copy).
+    if (built == true) {
+      final g = ItineraryGlobalState.instance;
+      g.beginTrip(completedSpots: edit ? g.completedSpots.toList() : const []);
+    }
     if (built == true && mounted) {
-      setState(() => _localSaveId = null);
+      setState(() {});
       ProximityAlertService.instance.syncWithPlan();
       await _autoSaveToHistory();
     }
@@ -1024,10 +1047,12 @@ class _SavedPageState extends State<SavedPage> {
                         compact: true,
                         onPressed: () async {
                           await LocalItineraryStore.clear();
+                          await ItineraryGlobalState.instance
+                              .forgetTripMarks(isLocalTripKey);
                           setSheetState(() => records.clear());
-                          if (mounted) {
-                            setState(() => _localSaveId = null);
-                          }
+                          // Global now, so even with this page gone.
+                          _localSaveId = null;
+                          if (mounted) setState(() {});
                         },
                       ),
                   ],
@@ -1109,12 +1134,17 @@ class _SavedPageState extends State<SavedPage> {
                                   onPressed: () async {
                                     await LocalItineraryStore.delete(
                                         rec['id']);
+                                    await ItineraryGlobalState.instance
+                                        .forgetTripMarks((key) =>
+                                            key ==
+                                            localTripKey(rec['id'] as int));
                                     setSheetState(() =>
                                         records.removeAt(i));
-                                    if (mounted &&
-                                        _localSaveId == rec['id']) {
-                                      setState(
-                                          () => _localSaveId = null);
+                                    // Global now, so even with this page
+                                    // gone.
+                                    if (_localSaveId == rec['id']) {
+                                      _localSaveId = null;
+                                      if (mounted) setState(() {});
                                     }
                                   },
                                   icon: Icon(
@@ -1265,16 +1295,21 @@ class _SavedPageState extends State<SavedPage> {
         ? Map<String, dynamic>.from(rec['payload'])
         : null;
 
+    // This record's ids and day ticks; its stop ticks follow from prefs.
+    final id = rec['id'] as int?;
+    final ticksLoaded = ItineraryGlobalState.instance.beginTrip(
+      historyId: fromLocal ? null : id,
+      localSaveId: fromLocal ? id : null,
+      completedDays: (rec['completed_days'] as List? ?? []).cast<int>(),
+    );
+    ticksLoaded.then((_) {
+      if (mounted) setState(() {});
+    });
     setState(() {
       _builtPlan = plan;
       _lastPayload = payload;
       _selectedDayIndex = 0;
       _hasUnsavedReorder = false;
-      _completedDays
-        ..clear()
-        ..addAll((rec['completed_days'] as List? ?? []).cast<int>());
-      _activeHistoryId = fromLocal ? null : rec['id'];
-      _localSaveId = fromLocal ? rec['id'] : null;
       // The trip's own answers -- dates so rebuild/reorder keep working, and
       // the area and daily window so "Edit trip" shows what it was built
       // from. Shared with the Home screen's card, which restores the same
@@ -1331,6 +1366,8 @@ class _SavedPageState extends State<SavedPage> {
           Future<void> deleteRecord(int id) async {
             if (id < 0) {
               await GuestStore.deleteHistory(id);
+              await ItineraryGlobalState.instance
+                  .forgetTripMarks((key) => key == historyTripKey(id));
               setSheetState(() => records.removeWhere((r) => r['id'] == id));
               if (_activeHistoryId == id) {
                 setState(() => _activeHistoryId = null);
@@ -1342,6 +1379,8 @@ class _SavedPageState extends State<SavedPage> {
                   Uri.parse('${ApiConfig.baseUrl}/api/app/itineraries/$id'));
               if (res.statusCode == 200) {
                 await ApiCache.instance.invalidate('/itineraries');
+                await ItineraryGlobalState.instance
+                    .forgetTripMarks((key) => key == historyTripKey(id));
                 setSheetState(
                     () => records.removeWhere((r) => r['id'] == id));
                 if (_activeHistoryId == id) {
@@ -1354,6 +1393,9 @@ class _SavedPageState extends State<SavedPage> {
           Future<void> clearAll() async {
             if (_userEmail == null) {
               await GuestStore.clearHistory();
+              // Guest History ids are the negative ones.
+              await ItineraryGlobalState.instance
+                  .forgetTripMarks(isGuestHistoryKey);
               setSheetState(() => records.clear());
               setState(() => _activeHistoryId = null);
               return;
@@ -1363,6 +1405,9 @@ class _SavedPageState extends State<SavedPage> {
                   '${ApiConfig.baseUrl}/api/app/users/$_userEmail/itineraries'));
               if (res.statusCode == 200) {
                 await ApiCache.instance.invalidate('/itineraries');
+                // Server History ids are the positive ones.
+                await ItineraryGlobalState.instance
+                    .forgetTripMarks(isServerHistoryKey);
                 setSheetState(() => records.clear());
                 setState(() => _activeHistoryId = null);
               }
@@ -3142,7 +3187,7 @@ class _SavedPageState extends State<SavedPage> {
     final durationStr =
         compactDuration(spotLeg.visitDurationMinutes ?? spotLeg.durationMinutes);
     final arrival = _formatTime12Hour(spotLeg.arrivalTime);
-    final done = _isSpotDone(day.dayIndex, spotLeg);
+    final done = _isSpotDone(day, spotLeg);
 
     Widget cardContent(SoftPressState s) => SoftSurface(
       radius: GoYoRadius.card,

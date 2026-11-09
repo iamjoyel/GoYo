@@ -1,3 +1,6 @@
+import 'dart:async';
+import 'dart:convert';
+
 import 'package:flutter/material.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 import '../widgets/time_window.dart';
@@ -75,26 +78,132 @@ class ItineraryGlobalState {
   Map<String, dynamic>? lastPayload;
   int selectedDayIndex = 0;
   bool hasUnsavedReorder = false;
-  // Day-completion ticks for the current plan; persisted to history when the
-  // plan was saved/loaded there (activeHistoryId != null).
+  // Day-completion ticks for the current plan; synced to every stored record
+  // of it (activeHistoryId, activeLocalSaveId).
   final Set<int> completedDays = {};
-  // Per-spot completion within the current plan, keyed "dayIndex:placeId".
-  // Device-local: survives restarts via SharedPreferences.
+  // Per-stop "visited" ticks for the trip on screen ONLY, as
+  // [spotCompletionKey]s. Device-local, kept per stored record of the trip
+  // (see [tripRecordKeys]) so they survive restarts.
   final Set<String> completedSpots = {};
+  // The trip's History record: a server id (positive) or a guest one
+  // (negative, GuestStore).
   int? activeHistoryId;
+  // The trip's copy under the Save button (LocalItineraryStore), if any.
+  int? activeLocalSaveId;
+  // Bumped by every trip switch, so work started for one trip -- its
+  // History save, a load of its ticks -- can tell the traveller moved on.
+  int tripGeneration = 0;
 
-  static const _spotsPrefKey = 'itinerary_completed_spots';
+  // The old device-wide set, keyed "dayIndex:placeId" with no trip in it: a
+  // tick in one trip showed in every trip that visits the same place on the
+  // same day number, and could complete that trip's day. It cannot be
+  // attributed to a trip, so it is dropped rather than guessed.
+  static const _legacySpotsPrefKey = 'itinerary_completed_spots';
+  static const _spotsPrefKey = 'itinerary_completed_spots_by_trip';
+  // Records whose ticks are kept, oldest dropped first. History holds 10 and
+  // the Save button has no cap, so this is headroom, not a target.
+  static const _maxTripsKept = 60;
 
-  Future<void> loadCompletedSpots() async {
-    final prefs = await SharedPreferences.getInstance();
-    completedSpots
+  /// The store keys of every record the trip on screen lives in.
+  List<String> get tripRecordKeys => [
+        if (activeHistoryId != null) historyTripKey(activeHistoryId!),
+        if (activeLocalSaveId != null) localTripKey(activeLocalSaveId!),
+      ];
+
+  /// Make another trip the one on screen: its records, its day ticks and,
+  /// once loaded, its stop ticks. Every path that switches trips -- a fresh
+  /// build, History, the Save list, the Home card -- comes through here.
+  /// [completedSpots] seeds ticks carried over, as Edit trip does.
+  Future<void> beginTrip({
+    int? historyId,
+    int? localSaveId,
+    Iterable<int> completedDays = const [],
+    Iterable<String> completedSpots = const [],
+  }) {
+    tripGeneration++;
+    activeHistoryId = historyId;
+    activeLocalSaveId = localSaveId;
+    this.completedDays
       ..clear()
-      ..addAll(prefs.getStringList(_spotsPrefKey) ?? []);
+      ..addAll(completedDays);
+    this.completedSpots
+      ..clear()
+      ..addAll(completedSpots);
+    return loadCompletedSpots();
   }
 
-  Future<void> persistCompletedSpots() async {
+  static Map<String, List<String>> _readSpotStore(SharedPreferences prefs) {
+    final raw = prefs.getString(_spotsPrefKey);
+    if (raw == null) return {};
+    try {
+      final decoded = jsonDecode(raw);
+      if (decoded is! Map) return {};
+      return {
+        for (final e in decoded.entries)
+          if (e.value is List)
+            e.key.toString(): [for (final v in e.value as List) v.toString()],
+      };
+    } catch (_) {
+      return {};
+    }
+  }
+
+  /// Read the stop ticks of the trip on screen in. A load that comes back
+  /// after the traveller opened another trip is thrown away.
+  Future<void> loadCompletedSpots() async {
+    final generation = tripGeneration;
+    final keys = tripRecordKeys;
     final prefs = await SharedPreferences.getInstance();
-    await prefs.setStringList(_spotsPrefKey, completedSpots.toList());
+    if (prefs.containsKey(_legacySpotsPrefKey)) {
+      await prefs.remove(_legacySpotsPrefKey);
+    }
+    if (generation != tripGeneration) return;
+    final store = _readSpotStore(prefs);
+    for (final key in keys) {
+      completedSpots.addAll(store[key] ?? const []);
+    }
+  }
+
+  /// Write the stop ticks to every record of the trip on screen. Until the
+  /// trip has one (its History save is still out, or failed offline) they
+  /// live in memory only, as its day ticks do.
+  Future<void> persistCompletedSpots() async {
+    final keys = tripRecordKeys;
+    if (keys.isEmpty) return;
+    final ticks = completedSpots.toList();
+    final prefs = await SharedPreferences.getInstance();
+    final store = _readSpotStore(prefs);
+    for (final key in keys) {
+      // Merged, not replaced: a stop is never unticked, and a mark made
+      // before this trip's load came back holds only itself in memory.
+      final merged = {...?store.remove(key), ...ticks};
+      // Re-inserted last, so the trip touched most recently is kept longest.
+      if (merged.isNotEmpty) store[key] = merged.toList();
+    }
+    while (store.length > _maxTripsKept) {
+      store.remove(store.keys.first);
+    }
+    await prefs.setString(_spotsPrefKey, jsonEncode(store));
+  }
+
+  /// Drop the stored ticks of deleted records ([which] picks their keys).
+  Future<void> forgetTripMarks(bool Function(String key) which) async {
+    final prefs = await SharedPreferences.getInstance();
+    final store = _readSpotStore(prefs)..removeWhere((key, _) => which(key));
+    await prefs.setString(_spotsPrefKey, jsonEncode(store));
+  }
+
+  bool isSpotDone(ItineraryDay day, ItineraryLeg leg) =>
+      completedSpots.contains(spotCompletionKey(day, leg));
+
+  /// Tick [leg] of [day] in the trip on screen and save it. Returns whether
+  /// every stop of that day is now ticked.
+  bool markSpotDone(ItineraryDay day, ItineraryLeg leg) {
+    completedSpots.add(spotCompletionKey(day, leg));
+    unawaited(persistCompletedSpots());
+    return day.legs
+        .where((l) => l.type == 'spot')
+        .every((l) => isSpotDone(day, l));
   }
   // Quick build inputs.
   final TextEditingController quickLocationController = TextEditingController();
@@ -149,9 +258,12 @@ class ItineraryGlobalState {
     selectedDayIndex = 0;
     hasUnsavedReorder = false;
     completedDays.clear();
+    // Memory only: the ticks stay with their trips on this device, as the
+    // trips do. (Saving here used to empty the one device-wide set.)
     completedSpots.clear();
-    persistCompletedSpots();
     activeHistoryId = null;
+    activeLocalSaveId = null;
+    tripGeneration++;
     quickLocationController.text = '';
     party = 'solo';
     travelNeeds.clear();
@@ -163,6 +275,33 @@ class ItineraryGlobalState {
     dayStartLocs.clear();
     dayEndLocs.clear();
   }
+}
+
+
+/// Store keys for a trip's records: History (server ids positive, guest ones
+/// negative) and the Save button's device copy, whose negative ids are a
+/// separate sequence and so get their own prefix.
+String historyTripKey(int id) => 'history:$id';
+String localTripKey(int id) => 'local:$id';
+bool isLocalTripKey(String key) => key.startsWith('local:');
+bool isGuestHistoryKey(String key) => key.startsWith('history:-');
+bool isServerHistoryKey(String key) =>
+    key.startsWith('history:') && !isGuestHistoryKey(key);
+
+/// One stop of one day, within whichever trip is on screen.
+///
+/// The place id (the name for a placeless leg) keeps the tick on its stop
+/// when the day is reordered. The same place twice on one day is two stops,
+/// so a repeat carries its ordinal: "0:45", then "0:45#1".
+String spotCompletionKey(ItineraryDay day, ItineraryLeg leg) {
+  String stop(ItineraryLeg l) => '${l.placeId ?? l.name}';
+  final id = stop(leg);
+  var repeat = 0;
+  for (final l in day.legs) {
+    if (identical(l, leg)) break;
+    if (l.type == 'spot' && stop(l) == id) repeat++;
+  }
+  return repeat == 0 ? '${day.dayIndex}:$id' : '${day.dayIndex}:$id#$repeat';
 }
 
 
