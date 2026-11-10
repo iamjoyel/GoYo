@@ -165,3 +165,72 @@ describe('opening a second place before the first answers', () => {
     expect((body as { hours: PlaceHourEntry[] }).hours[0].opens).toBe('11:00');
   });
 });
+
+/**
+ * Coordinates are stored at seven decimal places (~1.1 cm). They used to be
+ * rounded to four on the way in, about 11 m, which is enough to move a
+ * doorway into the middle of the road.
+ */
+describe('coordinate precision', () => {
+  const at = (id: number, name: string, lat: number, lon: number): Place =>
+    ({ ...place(id, name), latitude: lat, longitude: lon });
+
+  it('shows a precise coordinate in full', async () => {
+    mocks.getPlaces.mockResolvedValue([at(9, 'Precise spot', 55.9444321, -3.1883749)]);
+    render(<Locations />);
+
+    await screen.findByText('Precise spot');
+    // The row appends the description to the same node, so match on the
+    // rendered text rather than a whole-element equality.
+    expect(document.body.textContent).toContain('55.9444321, -3.1883749');
+  });
+
+  it('still reads as a coordinate for a place saved before seven decimals', async () => {
+    // Four decimals is the floor, so an older row keeps its shape instead of
+    // collapsing to "55.94" -- and is not padded to 55.9444000 either, which
+    // would claim precision the row does not have.
+    mocks.getPlaces.mockResolvedValue([
+      at(10, 'Legacy spot', 55.9444, -3.1999),
+      at(11, 'Round spot', 55.5, -3),
+    ]);
+    render(<Locations />);
+
+    await screen.findByText('Legacy spot');
+    expect(document.body.textContent).toContain('55.9444, -3.1999');
+    expect(document.body.textContent).toContain('55.5000, -3.0000');
+    expect(document.body.textContent).not.toContain('55.9444000');
+  });
+
+  it('lets the form step to seven decimals', async () => {
+    const press = userEvent.setup();
+    render(<Locations />);
+    await openEditor(press, FORT.place_name);
+
+    const lat = screen.getByPlaceholderText('55.9444321');
+    const lon = screen.getByPlaceholderText('-3.1883749');
+    // At 0.0001 the browser marked every precise value :invalid and the
+    // spinner snapped a pin back onto an 11 m grid.
+    expect(lat).toHaveAttribute('step', '0.0000001');
+    expect(lon).toHaveAttribute('step', '0.0000001');
+  });
+
+  it('sends what was typed, to the last decimal', async () => {
+    mocks.updatePlace.mockResolvedValue(at(1, FORT.place_name, 55.9444321, -3.1883749));
+    const press = userEvent.setup();
+    render(<Locations />);
+    await openEditor(press, FORT.place_name);
+
+    const lat = screen.getByPlaceholderText('55.9444321');
+    const lon = screen.getByPlaceholderText('-3.1883749');
+    await press.clear(lat);
+    await press.type(lat, '55.9444321');
+    await press.clear(lon);
+    await press.type(lon, '-3.1883749');
+    await press.click(screen.getByRole('button', { name: /save location/i }));
+
+    await waitFor(() => expect(mocks.updatePlace).toHaveBeenCalled());
+    const [, payload] = mocks.updatePlace.mock.calls[0];
+    expect((payload as { latitude: number }).latitude).toBe(55.9444321);
+    expect((payload as { longitude: number }).longitude).toBe(-3.1883749);
+  });
+});

@@ -30,6 +30,22 @@ interface PlaceForm {
 
 const WEEKDAY_LABELS = ['Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat', 'Sun'];
 
+/**
+ * How a stored coordinate is written out.
+ *
+ * At least four decimals, so a place saved before we kept seven still reads
+ * as a coordinate rather than "55.94"; at most seven, because that is what is
+ * stored now (~1.1 cm). Deliberately not a fixed seven: padding an older
+ * 4 dp row to 55.9444000 would claim a precision it does not have.
+ * `useGrouping` off -- a longitude is not a quantity.
+ */
+const COORD_FORMAT = new Intl.NumberFormat('en-US', {
+  minimumFractionDigits: 4,
+  maximumFractionDigits: 7,
+  useGrouping: false,
+});
+const formatCoord = (value: number) => COORD_FORMAT.format(value);
+
 // Empty full-week shape the editor starts from — matches the always-7-entries
 // contract of GET/PUT .../hours (weekday 0=Monday ... 6=Sunday).
 const emptyWeekHours = (): PlaceHourEntry[] =>
@@ -438,7 +454,7 @@ export function Locations() {
                   </span>
                 </div>
                 <div className="sub">
-                  {item.latitude.toFixed(4)}, {item.longitude.toFixed(4)}
+                  {formatCoord(item.latitude)}, {formatCoord(item.longitude)}
                   {item.created_by ? ` — submitted by ${item.created_by}` : ''}
                   {item.description ? ` — ${item.description.length > 60 ? item.description.slice(0, 60) + '…' : item.description}` : ''}
                 </div>
@@ -519,7 +535,7 @@ export function Locations() {
                   )}
                 </div>
                 <div className="sub">
-                  {item.latitude.toFixed(4)}, {item.longitude.toFixed(4)}
+                  {formatCoord(item.latitude)}, {formatCoord(item.longitude)}
                   {item.description ? ` — ${item.description.length > 80 ? item.description.slice(0, 80) + '…' : item.description}` : ''}
                 </div>
                 {item.status === 'rejected' && item.rejection_reason && (
@@ -569,11 +585,15 @@ export function Locations() {
         <div className="grid-2">
           <div className="field">
             <label>Latitude</label>
-            <input type="number" step="0.0001" className="input" value={placeForm.latitude ?? ''} onChange={e => setPlaceForm({ ...placeForm, latitude: e.target.value })} placeholder="55.9486" />
+            {/* Seven decimals, ~1.1 cm, matching what the backend stores. The
+                step is advisory -- there is no form submit to block on it --
+                but at 0.0001 it marked every precise coordinate :invalid and
+                made the spinner snap a pin back onto an 11 m grid. */}
+            <input type="number" step="0.0000001" className="input" value={placeForm.latitude ?? ''} onChange={e => setPlaceForm({ ...placeForm, latitude: e.target.value })} placeholder="55.9444321" />
           </div>
           <div className="field">
             <label>Longitude</label>
-            <input type="number" step="0.0001" className="input" value={placeForm.longitude ?? ''} onChange={e => setPlaceForm({ ...placeForm, longitude: e.target.value })} placeholder="-3.1999" />
+            <input type="number" step="0.0000001" className="input" value={placeForm.longitude ?? ''} onChange={e => setPlaceForm({ ...placeForm, longitude: e.target.value })} placeholder="-3.1883749" />
           </div>
         </div>
         {placeForm.id && (

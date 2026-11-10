@@ -923,9 +923,9 @@ class _ExplorePageState extends State<ExplorePage>
 
     final nameCtrl = TextEditingController(text: placeName);
     final latCtrl =
-        TextEditingController(text: point.latitude.toStringAsFixed(4));
+        TextEditingController(text: point.latitude.toStringAsFixed(7));
     final lonCtrl =
-        TextEditingController(text: point.longitude.toStringAsFixed(4));
+        TextEditingController(text: point.longitude.toStringAsFixed(7));
     final descCtrl = TextEditingController();
     int? categoryId;
     String? imageUrl;
