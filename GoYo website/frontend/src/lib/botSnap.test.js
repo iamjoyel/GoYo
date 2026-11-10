@@ -1,7 +1,7 @@
 import { describe, it, expect } from 'vitest'
 import { edgeMargin, sideFor } from './botSnap.js'
 
-// The bot is 104px wide (.cbot-fab in chatbot.css); 84px on small screens.
+// Representative measured launcher width; sideFor works for any wrapper size.
 const W = 104
 
 describe('edgeMargin', () => {

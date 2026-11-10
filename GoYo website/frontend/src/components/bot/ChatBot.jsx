@@ -1,65 +1,27 @@
-import { Component, lazy, Suspense, useCallback, useEffect, useRef, useState } from 'react'
+import { lazy, Suspense, useCallback, useEffect, useId, useRef, useState } from 'react'
 import cx from 'classnames'
-import { X, Send, Mail } from 'lucide-react'
-import { LogoMark } from '../Logo.jsx'
-import { answer, CONTACT_MAIL_URL, QUICK_QUESTIONS } from '../../lib/botBrain.js'
+import YondrChat from './YondrChat.jsx'
+import YondrStaticAvatar from './YondrStaticAvatar.jsx'
+import AvatarFallback from './AvatarFallback.jsx'
 import { edgeMargin, sideFor } from '../../lib/botSnap.js'
 
-// The 3D avatar pulls in three.js, which costs seconds of main thread on a
-// mid-range phone, so it loads only when the visitor opens the chat; the
-// plain mark stands in until then. It used to load on the first interaction,
-// which is usually the first scroll: measured 2026-11-05, that froze the page
-// for 0.3 s on a laptop and about 2 s on a mid-range phone, and smooth
-// scrolling then leapt ~100px to catch up.
-const TravellerBot = lazy(() => import('./TravellerBot.jsx'))
-
-function AvatarPlaceholder() {
-  return (
-    <span className="cbot-fab-placeholder" aria-hidden="true">
-      <LogoMark size={34} />
-    </span>
-  )
-}
-
-// If the avatar's chunk fails to load (a flaky connection, or a tab opened
-// before a deploy replaced it), keep the mark instead of losing the page.
-class AvatarBoundary extends Component {
-  state = { failed: false }
-
-  static getDerivedStateFromError() {
-    return { failed: true }
-  }
-
-  render() {
-    return this.state.failed ? <AvatarPlaceholder /> : this.props.children
-  }
-}
-
-// A bot parked against the top edge stays clear of the floating nav capsule.
+// Load Three.js only when chat opens; keep scrolling free of a hidden render loop.
+const YondrAvatar = lazy(() => import('./YondrAvatar.jsx'))
 const NAV_CLEARANCE = 88
-
-const GREETING =
-  'Hey! I’m Yondr, GoYo’s travel bot. Ask me anything about the app, or tap a question below.'
-
 const POS_STORAGE_KEY = 'yondr-bot-pos'
 const DRAG_THRESHOLD_PX = 4
-// Matches the left/top transition in chatbot.css, so the class is dropped as
-// the glide finishes rather than lingering and animating the next drag.
 const SNAP_MS = 280
+const IDLE_MOTION = { name: 'idle', id: 0 }
 
 export default function ChatBot() {
   const [open, setOpen] = useState(false)
-  const [messages, setMessages] = useState([])
-  const [typing, setTyping] = useState(false)
-  const [input, setInput] = useState('')
+  const [hasOpened, setHasOpened] = useState(false)
+  const [motion, setMotion] = useState({ name: 'idle', id: 0 })
   const [overShowcase, setOverShowcase] = useState(false)
   const [pos, setPos] = useState(null)
   const [snapping, setSnapping] = useState(false)
-  const [avatarReady, setAvatarReady] = useState(false)
-  const gestureRef = useRef({ name: null, id: 0 })
-  const listRef = useRef(null)
-  const inputRef = useRef(null)
-  const timerRef = useRef(null)
+  const panelId = useId()
+  const launcherRef = useRef(null)
   const wrapRef = useRef(null)
   const dragRef = useRef(null)
   const draggedRef = useRef(false)
@@ -67,79 +29,41 @@ export default function ChatBot() {
 
   useEffect(() => () => clearTimeout(snapTimerRef.current), [])
 
-  // Keep the wrapper's position inside the viewport, using its live measured
-  // size. Declared before its first use in toggle() so the React Compiler can
-  // still see the memoization it depends on.
   const clampToViewport = useCallback((left, top) => {
     const el = wrapRef.current
-    const w = el ? el.offsetWidth : 0
-    const h = el ? el.offsetHeight : 0
-    const maxLeft = Math.max(0, window.innerWidth - w)
-    const maxTop = Math.max(0, window.innerHeight - h)
+    const maxLeft = Math.max(0, window.innerWidth - (el?.offsetWidth || 0))
+    const maxTop = Math.max(0, window.innerHeight - (el?.offsetHeight || 0))
     return { left: Math.min(Math.max(left, 0), maxLeft), top: Math.min(Math.max(top, 0), maxTop) }
   }, [])
 
-  const gesture = (name) => {
-    gestureRef.current = { name, id: gestureRef.current.id + 1 }
-  }
+  const gesture = useCallback(name => setMotion(previous => ({ name, id: previous.id + 1 })), [])
+  const close = useCallback(() => {
+    setOpen(false)
+    // The launcher is hidden in the compact landscape layout until React commits.
+    requestAnimationFrame(() => launcherRef.current?.focus())
+  }, [])
 
   const toggle = () => {
-    // Opening the chat is what loads the avatar (see TravellerBot above).
-    if (!open) setAvatarReady(true)
-    setOpen((prev) => {
-      const next = !prev
-      if (next) {
-        gesture('wave')
-        if (messages.length === 0) {
-          setMessages([{ role: 'bot', text: GREETING }])
-        }
-      }
-      return next
-    })
+    if (open) close()
+    else {
+      setHasOpened(true)
+      setOpen(true)
+      gesture('hello')
+    }
   }
 
-  const send = (raw) => {
-    const text = raw.trim()
-    if (!text || typing) return
-    setInput('')
-    setMessages((m) => [...m, { role: 'user', text }])
-    setTyping(true)
-    const delay = 550 + Math.min(700, text.length * 12)
-    timerRef.current = setTimeout(() => {
-      const a = answer(text)
-      setMessages((m) => [...m, { role: 'bot', text: a.reply, mail: a.mail }])
-      setTyping(false)
-      gesture(a.gesture || 'nod')
-    }, delay)
-  }
-
-  useEffect(() => () => clearTimeout(timerRef.current), [])
-
-  // Dev-only: lets tests trigger gestures from the console.
   useEffect(() => {
     if (!import.meta.env.DEV) return
     window.__yondrGesture = gesture
-    return () => {
-      delete window.__yondrGesture
-    }
-  }, [])
+    return () => { delete window.__yondrGesture }
+  }, [gesture])
 
-  // Keep the newest message in view.
-  useEffect(() => {
-    const el = listRef.current
-    if (el) el.scrollTop = el.scrollHeight
-  }, [messages, typing])
-
-  // Focus the input when the panel opens; Escape closes it.
   useEffect(() => {
     if (!open) return
-    inputRef.current?.focus()
-    const onKey = (e) => {
-      if (e.key === 'Escape') setOpen(false)
-    }
+    const onKey = event => { if (event.key === 'Escape') close() }
     window.addEventListener('keydown', onKey)
     return () => window.removeEventListener('keydown', onKey)
-  }, [open])
+  }, [open, close])
 
   // A parked bot is anchored to the edges it rests against, not positioned by
   // left/top. That is what stops the panel leaving the screen: anchored right,
@@ -153,11 +77,15 @@ export default function ChatBot() {
     const margin = edgeMargin(vw)
     const vSide = top + height / 2 < vh / 2 ? 'top' : 'bottom'
     const vInset = vSide === 'top' ? top : vh - (top + height)
+    const minInset = vSide === 'top' ? NAV_CLEARANCE : margin
+    const otherInset = vSide === 'top' ? margin : NAV_CLEARANCE
+    const launcherHeight = parseFloat(getComputedStyle(wrapRef.current).getPropertyValue('--ynd-launcher-height')) || 94
+    const maxInset = Math.max(minInset, vh - Math.max(launcherHeight, height) - otherInset)
     return {
       hSide: sideFor(left, width, vw),
       hInset: margin,
       vSide,
-      vInset: Math.max(vSide === 'top' ? NAV_CLEARANCE : margin, vInset),
+      vInset: Math.min(maxInset, Math.max(minInset, vInset)),
     }
   }, [])
 
@@ -177,10 +105,14 @@ export default function ChatBot() {
           // may be a different width than when this was saved. A position saved
           // before the floating nav existed may sit beneath it, so the top edge
           // gets the same clearance a fresh drag would.
+          const margin = edgeMargin(window.innerWidth)
+          const minInset = saved.vSide === 'top' ? NAV_CLEARANCE : margin
+          const otherInset = saved.vSide === 'top' ? margin : NAV_CLEARANCE
+          const maxInset = Math.max(minInset, window.innerHeight - node.offsetHeight - otherInset)
           setPos({
             ...saved,
             hInset: edgeMargin(window.innerWidth),
-            vInset: saved.vSide === 'top' ? Math.max(NAV_CLEARANCE, saved.vInset) : saved.vInset,
+            vInset: Math.min(maxInset, Math.max(minInset, saved.vInset)),
           })
         }
       } catch {
@@ -224,6 +156,7 @@ export default function ChatBot() {
       startY: e.clientY,
       originLeft: rect.left,
       originTop: rect.top,
+      panelClearance: parseFloat(getComputedStyle(wrap).getPropertyValue('--ynd-panel-clearance')),
       dragging: false,
       lastPos: null,
     }
@@ -237,7 +170,10 @@ export default function ChatBot() {
     const dy = e.clientY - drag.startY
     if (!drag.dragging && Math.hypot(dx, dy) < DRAG_THRESHOLD_PX) return
     drag.dragging = true
-    drag.lastPos = clampToViewport(drag.originLeft + dx, drag.originTop + dy)
+    drag.lastPos = {
+      ...clampToViewport(drag.originLeft + dx, drag.originTop + dy),
+      panelClearance: drag.panelClearance,
+    }
     setPos(drag.lastPos)
   }
 
@@ -306,107 +242,50 @@ export default function ChatBot() {
       : { left: pos.left, top: pos.top, right: 'auto', bottom: 'auto' }
     : undefined
 
+  // Subtract the parked inset, navigation and launcher from the available height.
+  // pos is null during prerender, so window is only read on the client.
+  const panelInset = pos?.hSide
+    ? pos.vInset + (pos.vSide === 'top' ? edgeMargin(window.innerWidth) : NAV_CLEARANCE)
+    : NAV_CLEARANCE + 20
+
   return (
     <div
       ref={setWrapRef}
-      className={cx('cbot', {
+      className={cx('cbot ynd-widget', {
         'cbot--hidden': overShowcase && !open,
         'cbot--snapping': snapping,
-        // Children hug the right edge by default; parked left they must hug the
-        // left, or opening the panel widens the box and shoves the bot sideways.
         'cbot--left': pos?.hSide === 'left',
+        'cbot--open': open,
       })}
-      style={wrapperStyle}
+      style={{ ...wrapperStyle, '--ynd-panel-clearance': `${pos?.panelClearance ?? panelInset}px` }}
     >
-      {open && (
-        <div className="cbot-panel" role="dialog" aria-label="Chat with Yondr, the GoYo travel bot">
-          <header className="cbot-head">
-            <div className="cbot-head-text">
-              <strong>Yondr</strong>
-              <span>GoYo’s travel bot</span>
-            </div>
-            <button className="cbot-close" type="button" onClick={() => setOpen(false)} aria-label="Close chat">
-              <X size={16} strokeWidth={2.4} />
-            </button>
-          </header>
-
-          <div className="cbot-msgs" ref={listRef}>
-            {messages.map((m, i) => (
-              <div key={i} className={cx('cbot-msg', `cbot-msg--${m.role}`)}>
-                {m.text}
-                {m.mail && (
-                  <a className="cbot-mail" href={CONTACT_MAIL_URL}>
-                    <Mail size={13} strokeWidth={2.3} /> Email the GoYo crew
-                  </a>
-                )}
-              </div>
-            ))}
-            {typing && (
-              <div className="cbot-msg cbot-msg--bot cbot-typing" aria-label="Yondr is typing">
-                <i />
-                <i />
-                <i />
-              </div>
-            )}
-          </div>
-
-          <div className="cbot-chips">
-            {QUICK_QUESTIONS.map((q) => (
-              <button key={q} type="button" onClick={() => send(q)}>
-                {q}
-              </button>
-            ))}
-          </div>
-
-          <form
-            className="cbot-form"
-            onSubmit={(e) => {
-              e.preventDefault()
-              send(input)
-            }}
-          >
-            <input
-              ref={inputRef}
-              value={input}
-              onChange={(e) => setInput(e.target.value)}
-              onKeyDown={(e) => {
-                if (e.key === 'Enter') {
-                  e.preventDefault()
-                  send(input)
-                }
-              }}
-              placeholder="Ask about the app…"
-              aria-label="Your question"
-              maxLength={200}
-            />
-            <button type="submit" aria-label="Send" disabled={!input.trim() || typing}>
-              <Send size={15} strokeWidth={2.4} />
-            </button>
-          </form>
+      {hasOpened && (
+        <div id={panelId} role="dialog" aria-label="Chat with Yondr, the GoYo travel bot" hidden={!open}>
+          <YondrChat onMotion={gesture} onClose={close} autoFocus={open} />
         </div>
       )}
-
       <button
-        className="cbot-fab"
+        ref={launcherRef}
+        className="ynd-launcher"
         type="button"
         onClick={handleFabClick}
         onPointerDown={onFabPointerDown}
         onPointerMove={onFabPointerMove}
-        onPointerUp={(e) => endDrag(e, false)}
-        onPointerCancel={(e) => endDrag(e, true)}
+        onPointerUp={event => endDrag(event, false)}
+        onPointerCancel={event => endDrag(event, true)}
         aria-expanded={open}
+        aria-controls={hasOpened ? panelId : undefined}
         aria-label={open ? 'Close chat' : 'Chat with Yondr, the GoYo travel bot'}
       >
-        {avatarReady ? (
-          <AvatarBoundary>
-            <Suspense fallback={<AvatarPlaceholder />}>
-              {/* Animates only while the chat is open; closed, it holds still. */}
-              <TravellerBot gestureRef={gestureRef} active={open} />
-            </Suspense>
-          </AvatarBoundary>
-        ) : (
-          <AvatarPlaceholder />
-        )}
+        <span className="ynd-launcher__avatar" aria-hidden="true">
+          {hasOpened ? (
+            <AvatarFallback>
+              <Suspense fallback={<YondrStaticAvatar />}>
+                <YondrAvatar motion={open ? motion : IDLE_MOTION} paused={!open} />
+              </Suspense>
+            </AvatarFallback>
+          ) : <YondrStaticAvatar />}
+        </span>
       </button>
     </div>
   )

@@ -1,399 +1,49 @@
-/* ────────────────────────────────────────────────
-   Yondr: the floating 3D travel bot and its chat panel
-   Colours, radii and layers come from tokens.css.
-   ──────────────────────────────────────────────── */
+@import './yondr.css';
 
-/* The resting inset mirrors edgeMargin() in lib/botSnap.js, so a parked bot
-   lands exactly where an undragged one sits; the safe area only ever widens it. */
-.cbot {
-  position: fixed;
+/* Approved Yondr UI with the site's existing drag and edge-snap behavior. */
+.cbot.ynd-widget {
+  --ynd-launcher-width: 84px;
+  --ynd-launcher-height: 94px;
   right: max(clamp(12px, 2.6vw, 26px), env(safe-area-inset-right));
   bottom: max(clamp(10px, 2vw, 20px), env(safe-area-inset-bottom));
   z-index: var(--z-bot);
-  display: flex;
-  flex-direction: column;
-  align-items: flex-end;
-  gap: 8px;
-  transition:
-    opacity 0.25s ease,
-    transform 0.25s ease,
-    visibility 0.25s ease;
+  transition: opacity 0.25s ease, transform 0.25s ease, visibility 0.25s ease;
 }
-
-/* Only while gliding to a side after a drag: transitioning left/top all the
-   time would make the bot lag the finger during the drag itself. */
-.cbot--snapping {
-  transition:
-    opacity 0.25s ease,
-    transform 0.25s ease,
-    visibility 0.25s ease,
-    left 0.28s var(--ease-out),
-    right 0.28s var(--ease-out),
-    top 0.28s var(--ease-out),
-    bottom 0.28s var(--ease-out);
+.cbot.cbot--snapping {
+  transition: opacity 0.25s ease, transform 0.25s ease, visibility 0.25s ease,
+    left 0.28s var(--ease-out), right 0.28s var(--ease-out),
+    top 0.28s var(--ease-out), bottom 0.28s var(--ease-out);
 }
-
-/* Parked on the left the children must hug that edge: with the default
-   flex-end, opening the panel widens the box and shoves the bot sideways. */
-.cbot--left {
-  align-items: flex-start;
-}
-
-/* Steps aside while the showcase plays (the panel stays visible if open). */
-.cbot--hidden {
-  opacity: 0;
-  transform: translateY(12px) scale(0.94);
-  visibility: hidden;
-  pointer-events: none;
-}
-
-/* Launcher: the bot itself is the button */
-
-.cbot-fab {
-  position: relative;
-  /* Only the drag handle suppresses panning. On the wrapper it would also cover
-     the open panel, whose message list scrolls, and kill that scroll on touch. */
-  touch-action: none;
-  width: 84px;
-  height: 94px;
-  padding: 0;
-  border: none;
-  background: transparent;
-  cursor: pointer;
-  transition: translate var(--dur-quick) var(--ease-out);
-}
-
-/* A soft contact shadow grounds the bot on the page. */
-.cbot-fab::before {
-  content: '';
-  position: absolute;
-  left: 50%;
-  bottom: 4px;
-  width: 64px;
-  height: 18px;
-  border-radius: 50%;
-  background: radial-gradient(ellipse at center, rgb(var(--navy-rgb) / 0.2) 0%, transparent 70%);
-  translate: -50% 0;
-}
-
-.cbot-fab:focus-visible {
-  outline: 2px solid var(--accent);
-  outline-offset: 4px;
-  border-radius: var(--r-card);
-}
-
-/* Shown until the 3D avatar has loaded (it mounts once the page is idle). */
-.cbot-fab-placeholder {
-  position: absolute;
-  left: 50%;
-  bottom: 14px;
-  display: grid;
-  place-items: center;
-  width: 56px;
-  height: 56px;
-  border-radius: var(--r-pill);
-  background: var(--surface);
-  box-shadow: var(--shadow-sm);
-  translate: -50% 0;
-}
-
-.cbot-canvas {
-  width: 100% !important;
-  height: 100% !important;
-}
-
-/* Panel */
-
-.cbot-panel {
-  display: flex;
-  flex-direction: column;
-  width: min(340px, calc(100vw - 24px));
-  height: min(480px, calc(100dvh - 150px));
-  overflow: hidden;
-  border: 1px solid var(--line);
-  border-radius: var(--r-card);
-  background: var(--glass-bg-strong);
-  box-shadow: var(--shadow-lg);
-  -webkit-backdrop-filter: blur(20px) saturate(180%);
-  backdrop-filter: blur(20px) saturate(180%);
-  transform-origin: bottom right;
-  animation: panelIn 0.3s var(--ease-out) both;
-}
-
-.cbot--left .cbot-panel {
-  transform-origin: bottom left;
-}
-
-@keyframes panelIn {
-  from {
-    opacity: 0;
-    transform: translateY(14px) scale(0.97);
-  }
-}
-
-.cbot-head {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  padding: 12px 12px 12px 16px;
-  border-bottom: 1px solid var(--line);
-}
-
-.cbot-head-text strong {
-  display: block;
-  font-family: var(--font-display);
-  font-size: 1rem;
-  font-weight: 700;
-}
-
-.cbot-head-text span {
-  display: block;
-  font-size: 0.8125rem;
-  color: var(--muted);
-}
-
-.cbot-close {
-  display: grid;
-  place-items: center;
-  width: 44px;
-  height: 44px;
-  border: 0;
-  border-radius: var(--r-pill);
-  background: transparent;
-  color: var(--muted);
-  cursor: pointer;
-  transition:
-    color var(--dur-quick) ease,
-    background-color var(--dur-quick) ease;
-}
-
-.cbot-close:active {
-  background: rgb(var(--navy-rgb) / 0.06);
-}
-
-/* Messages */
-
-.cbot-msgs {
-  display: flex;
-  flex: 1;
-  flex-direction: column;
-  gap: 9px;
-  min-height: 0;
-  padding: 14px;
-  overflow-y: auto;
-  scrollbar-color: var(--line) transparent;
-  scrollbar-width: thin;
-}
-
-.cbot-msg {
-  max-width: 86%;
-  padding: 10px 13px;
-  border-radius: 16px;
-  font-size: 1rem;
-  line-height: 1.5;
-}
-
-.cbot-msg--bot {
-  align-self: flex-start;
-  border: 1px solid var(--line);
-  border-top-left-radius: 4px;
-  background: var(--page);
-}
-
-.cbot-msg--user {
-  align-self: flex-end;
-  border-bottom-right-radius: 4px;
-  background: var(--accent-fill);
-  font-weight: 500;
-}
-
-.cbot-mail {
-  display: inline-flex;
-  align-items: center;
-  gap: 6px;
-  min-height: 40px;
-  margin-top: 9px;
-  padding: 0 14px;
-  border-radius: var(--r-pill);
-  background: var(--accent-soft);
-  color: var(--accent);
-  font-size: 0.875rem;
-  font-weight: 600;
-}
-
-.cbot-typing {
-  display: inline-flex;
-  align-items: center;
-  gap: 4px;
-  padding: 13px 14px;
-}
-
-.cbot-typing i {
-  width: 6px;
-  height: 6px;
-  border-radius: 50%;
-  background: var(--muted);
-  animation: typingBounce 1.1s infinite;
-}
-
-.cbot-typing i:nth-child(2) {
-  animation-delay: 0.15s;
-}
-
-.cbot-typing i:nth-child(3) {
-  animation-delay: 0.3s;
-}
-
-@keyframes typingBounce {
-  0%,
-  60%,
-  100% {
-    transform: translateY(0);
-    opacity: 0.5;
-  }
-  30% {
-    transform: translateY(-4px);
-    opacity: 1;
-  }
-}
-
-/* Quick questions */
-
-.cbot-chips {
-  display: flex;
-  flex-wrap: wrap;
-  gap: 6px;
-  padding: 4px 12px 8px;
-}
-
-.cbot-chips button {
-  min-height: 44px;
-  padding: 0 12px;
-  border: 1px solid var(--line);
-  border-radius: var(--r-pill);
-  background: var(--surface);
-  color: var(--ink);
-  font-size: 0.8125rem;
-  font-weight: 500;
-  cursor: pointer;
-  transition:
-    color var(--dur-quick) ease,
-    border-color var(--dur-quick) ease,
-    background-color var(--dur-quick) ease;
-}
-
-.cbot-chips button:active {
-  background: var(--accent-soft);
-}
-
-/* Input: 16px, so iOS never zooms the page when it takes focus. */
-
-.cbot-form {
-  display: flex;
-  gap: 8px;
-  padding: 10px 12px 12px;
-  border-top: 1px solid var(--line);
-}
-
-.cbot-form input {
-  flex: 1;
-  min-width: 0;
-  min-height: 44px;
-  padding: 0 16px;
-  border: 1px solid var(--line);
-  border-radius: var(--r-pill);
-  background: var(--surface);
-  color: var(--ink);
-  font-family: var(--font-body);
-  font-size: 1rem;
-}
-
-.cbot-form input::placeholder {
-  color: var(--muted);
-}
-
-.cbot-form input:focus-visible {
-  outline: 2px solid var(--accent);
-  outline-offset: 0;
-  border-color: transparent;
-}
-
-.cbot-form button {
-  display: grid;
-  flex-shrink: 0;
-  place-items: center;
-  width: 44px;
-  height: 44px;
-  border: none;
-  border-radius: 50%;
-  background: var(--accent-fill);
-  color: var(--ink);
-  cursor: pointer;
-  transition:
-    transform var(--dur-press) ease-out,
-    background-color var(--dur-quick) ease;
-}
-
-.cbot-form button:active:not(:disabled) {
-  transform: scale(0.94);
-}
-
-.cbot-form button:disabled {
-  opacity: 0.45;
-  cursor: default;
-}
-
+.cbot.cbot--left { align-items: flex-start; }
+.cbot.cbot--hidden { opacity: 0; transform: translateY(12px) scale(0.94); visibility: hidden; pointer-events: none; }
+.cbot .ynd-launcher { touch-action: none; user-select: none; }
+.cbot .ynd-launcher__avatar { pointer-events: none; }
+.cbot > div[role='dialog'] { width: min(392px, calc(100vw - 2 * clamp(12px, 2.6vw, 26px))); }
+.cbot .ynd-chat { height: min(620px, calc(100dvh - var(--ynd-panel-clearance, 108px) - var(--ynd-launcher-height) - 12px)); }
+.cbot .ynd-chat__header, .cbot .ynd-chat__footer { flex-shrink: 0; }
+.cbot .ynd-composer input:focus-visible { outline: none; }
 @media (min-width: 768px) {
-  .cbot-fab {
-    width: 104px;
-    height: 116px;
-  }
-
-  .cbot-msg {
-    font-size: 0.9375rem;
-  }
+  .cbot.ynd-widget { --ynd-launcher-width: 104px; --ynd-launcher-height: 116px; }
 }
-
-@media (hover: hover) and (pointer: fine) {
-  .cbot-fab:hover {
-    translate: 0 -3px;
+/* Give landscape phones and short windows usable conversation space. */
+@media (max-height: 600px) {
+  .cbot.cbot--open > div[role='dialog'] {
+    position: fixed;
+    top: 80px;
+    bottom: max(8px, env(safe-area-inset-bottom));
+    right: max(12px, env(safe-area-inset-right));
+    width: min(392px, calc(100vw - 24px));
   }
-
-  .cbot-close:hover {
-    color: var(--ink);
-    background: rgb(var(--navy-rgb) / 0.05);
-  }
-
-  .cbot-chips button:hover {
-    border-color: var(--accent);
-    color: var(--accent);
-  }
-
-  .cbot-form button:hover:not(:disabled) {
-    background: var(--accent-fill-hover);
-  }
+  .cbot.cbot--left > div[role='dialog'] { left: max(12px, env(safe-area-inset-left)); right: auto; }
+  .cbot.cbot--open .ynd-launcher { display: none; }
+  .cbot .ynd-chat { height: 100%; }
+  .cbot .ynd-chat__header { min-height: 62px; padding: 7px 12px; }
+  .cbot .ynd-chat__portrait { flex-basis: 36px; height: 36px; }
+  .cbot .ynd-chat__body { padding: 14px 18px; }
+  .cbot .ynd-chat__footer { padding: 7px 12px; }
+  .cbot .ynd-followups { display: none; }
+  .cbot .ynd-chat__note { margin-top: 5px; }
 }
-
 @media (prefers-reduced-motion: reduce) {
-  .cbot,
-  .cbot--snapping {
-    transition: none;
-  }
-
-  .cbot-panel {
-    animation: none;
-  }
-
-  .cbot-typing i {
-    animation: none;
-    opacity: 0.7;
-  }
-}
-
-@media (prefers-reduced-transparency: reduce) {
-  .cbot-panel {
-    background: var(--surface);
-    -webkit-backdrop-filter: none;
-    backdrop-filter: none;
-  }
+  .cbot.ynd-widget, .cbot.cbot--snapping { transition: none; }
 }
