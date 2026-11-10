@@ -30,8 +30,6 @@ interface PlaceForm {
 
 const WEEKDAY_LABELS = ['Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat', 'Sun'];
 
-// Empty full-week shape the editor starts from — matches the always-7-entries
-// contract of GET/PUT .../hours (weekday 0=Monday ... 6=Sunday).
 /**
  * How a stored coordinate is written out.
  *
@@ -48,6 +46,8 @@ const COORD_FORMAT = new Intl.NumberFormat('en-US', {
 });
 const formatCoord = (value: number) => COORD_FORMAT.format(value);
 
+// Empty full-week shape the editor starts from — matches the always-7-entries
+// contract of GET/PUT .../hours (weekday 0=Monday ... 6=Sunday).
 const emptyWeekHours = (): PlaceHourEntry[] =>
   Array.from({ length: 7 }, (_, weekday) => ({ weekday, opens: '', closes: '', closed: false }));
 
