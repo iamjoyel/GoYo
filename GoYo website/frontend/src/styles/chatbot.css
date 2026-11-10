@@ -14,6 +14,8 @@
   flex-direction: column;
   align-items: flex-end;
   gap: 8px;
+  /* The launcher's height, which the panel's default budget below subtracts. */
+  --cbot-fab-h: 94px;
   transition:
     opacity 0.25s ease,
     transform 0.25s ease,
@@ -55,7 +57,7 @@
      the open panel, whose message list scrolls, and kill that scroll on touch. */
   touch-action: none;
   width: 84px;
-  height: 94px;
+  height: var(--cbot-fab-h);
   padding: 0;
   border: none;
   background: transparent;
@@ -108,7 +110,17 @@
   display: flex;
   flex-direction: column;
   width: min(340px, calc(100vw - 24px));
-  height: min(480px, calc(100dvh - 150px));
+  /* ChatBot.jsx sets --cbot-panel-h (panelHeight() in lib/botSnap.js) once it
+     has measured the window. Until then, and for a bot never dragged, the same
+     budget: the window less the nav capsule (88) and the gap (8), the
+     launcher, and the bottom inset, so the header never slides under the nav. */
+  height: var(
+    --cbot-panel-h,
+    min(
+      480px,
+      calc(100dvh - 96px - var(--cbot-fab-h) - max(clamp(10px, 2vw, 20px), env(safe-area-inset-bottom)))
+    )
+  );
   overflow: hidden;
   border: 1px solid var(--line);
   border-radius: var(--r-card);
@@ -344,9 +356,12 @@
 }
 
 @media (min-width: 768px) {
+  .cbot {
+    --cbot-fab-h: 116px;
+  }
+
   .cbot-fab {
     width: 104px;
-    height: 116px;
   }
 
   .cbot-msg {
@@ -371,6 +386,50 @@
 
   .cbot-form button:hover:not(:disabled) {
     background: var(--accent-fill-hover);
+  }
+}
+
+/* A short window (a phone on its side, a squashed laptop window): stacked, the
+   launcher and the nav would leave the panel less height than its header,
+   chips and input need, and focusing the input would scroll the header out.
+   So the panel sits beside the launcher and the chips become one row that
+   scrolls sideways. ChatBot.jsx reads the flex direction to size the panel. */
+@media (max-height: 560px) {
+  .cbot,
+  .cbot--left {
+    flex-direction: row;
+    align-items: flex-end;
+  }
+
+  .cbot--left {
+    flex-direction: row-reverse;
+  }
+
+  .cbot--top {
+    align-items: flex-start;
+  }
+
+  .cbot-panel {
+    width: min(340px, calc(100vw - 140px));
+    height: var(--cbot-panel-h, min(480px, calc(100dvh - 88px - max(clamp(10px, 2vw, 20px), env(safe-area-inset-bottom)))));
+  }
+
+  .cbot-chips {
+    flex-wrap: nowrap;
+    overflow-x: auto;
+    scrollbar-width: none;
+  }
+
+  .cbot-chips button {
+    flex: none;
+  }
+}
+
+/* Shorter still (a small phone on its side), even one row of chips leaves the
+   replies a sliver, so they give way to the conversation; typing still works. */
+@media (max-height: 360px) {
+  .cbot-chips {
+    display: none;
   }
 }
 

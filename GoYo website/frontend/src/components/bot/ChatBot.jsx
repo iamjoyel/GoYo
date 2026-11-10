@@ -3,7 +3,7 @@ import cx from 'classnames'
 import { X, Send, Mail } from 'lucide-react'
 import { LogoMark } from '../Logo.jsx'
 import { answer, CONTACT_MAIL_URL, QUICK_QUESTIONS } from '../../lib/botBrain.js'
-import { edgeMargin, sideFor } from '../../lib/botSnap.js'
+import { edgeMargin, sideFor, panelHeight, parkedInset, boxHeight } from '../../lib/botSnap.js'
 
 // The 3D avatar pulls in three.js, which costs seconds of main thread on a
 // mid-range phone, so it loads only when the visitor opens the chat; the
@@ -47,6 +47,19 @@ const DRAG_THRESHOLD_PX = 4
 // the glide finishes rather than lingering and animating the next drag.
 const SNAP_MS = 280
 
+// The window, the launcher's height (94px on phones, 116px from 768px up) and
+// whether the panel sits beside the launcher (a short window, chatbot.css),
+// measured together whenever the window changes, so the CSS stays the one
+// place those breakpoints live.
+function measure(wrap) {
+  return {
+    w: window.innerWidth,
+    h: window.innerHeight,
+    fab: wrap.querySelector('.cbot-fab')?.offsetHeight || 0,
+    beside: getComputedStyle(wrap).flexDirection.startsWith('row'),
+  }
+}
+
 export default function ChatBot() {
   const [open, setOpen] = useState(false)
   const [messages, setMessages] = useState([])
@@ -56,6 +69,10 @@ export default function ChatBot() {
   const [pos, setPos] = useState(null)
   const [snapping, setSnapping] = useState(false)
   const [avatarReady, setAvatarReady] = useState(false)
+  // The window (and launcher) size the parked position is drawn against, kept in
+  // state so a resize redraws it. Null until mounted, which leaves the CSS
+  // defaults.
+  const [viewport, setViewport] = useState(null)
   const gestureRef = useRef({ name: null, id: 0 })
   const listRef = useRef(null)
   const inputRef = useRef(null)
@@ -169,6 +186,7 @@ export default function ChatBot() {
     (node) => {
       wrapRef.current = node
       if (!node) return
+      setViewport(measure(node))
       try {
         const saved = JSON.parse(localStorage.getItem(POS_STORAGE_KEY))
         const sides = ['left', 'right'].includes(saved?.hSide) && ['top', 'bottom'].includes(saved?.vSide)
@@ -190,20 +208,18 @@ export default function ChatBot() {
     [],
   )
 
-  // A resize or rotation would otherwise leave a parked bot floating inside the
-  // new viewport, so re-park it on the nearer side rather than only clamping.
+  // A parked bot keeps its sides and its saved inset through a resize or
+  // rotation; the render below fits them to the new window. Re-parking from the
+  // wrapper's box used to measure the open panel too, which could flip the bot
+  // to the other edge and leave the panel off the screen.
   useEffect(() => {
-    const onResize = () =>
-      setPos((p) => {
-        if (!p) return p
-        const el = wrapRef.current
-        if (!el || !p.hSide) return p
-        const r = el.getBoundingClientRect()
-        return parkedAt(r.left, r.top, r.width, r.height)
-      })
+    const onResize = () => {
+      if (wrapRef.current) setViewport(measure(wrapRef.current))
+      setPos((p) => (p?.hSide ? { ...p, hInset: edgeMargin(window.innerWidth) } : p))
+    }
     window.addEventListener('resize', onResize)
     return () => window.removeEventListener('resize', onResize)
-  }, [parkedAt])
+  }, [])
 
   const onFabPointerDown = (e) => {
     if (e.pointerType === 'mouse' && e.button !== 0) return
@@ -294,17 +310,30 @@ export default function ChatBot() {
 
   // Mid-drag the bot is positioned freely by left/top; once parked it is anchored
   // to the two edges it rests against so the box can only ever grow inward, and
-  // never closer to them than a notch or home indicator allows.
-  const wrapperStyle = pos
-    ? pos.hSide
-      ? {
-          [pos.hSide]: `max(${pos.hInset}px, env(safe-area-inset-${pos.hSide}))`,
-          [pos.hSide === 'left' ? 'right' : 'left']: 'auto',
-          [pos.vSide]: `max(${pos.vInset}px, env(safe-area-inset-${pos.vSide}))`,
-          [pos.vSide === 'top' ? 'bottom' : 'top']: 'auto',
-        }
-      : { left: pos.left, top: pos.top, right: 'auto', bottom: 'auto' }
-    : undefined
+  // never closer to them than a notch or home indicator allows. The inset and
+  // the panel's height are worked out here, from the box's size right now (open
+  // or closed) and the window it is in: the inset was saved for the small
+  // launcher, and the open panel adds up to 480px to it, which used to push the
+  // header or the input off the screen.
+  let wrapperStyle
+  if (pos && viewport) {
+    const margin = edgeMargin(viewport.w)
+    const panel = panelHeight(viewport.h, margin, NAV_CLEARANCE, viewport.fab, viewport.beside)
+    const sizing = { '--cbot-panel-h': `${panel}px` }
+    if (pos.hSide) {
+      const box = boxHeight(open, viewport.fab, panel, viewport.beside)
+      const vInset = parkedInset(pos.vSide, pos.vInset, box, viewport.h, margin, NAV_CLEARANCE)
+      wrapperStyle = {
+        ...sizing,
+        [pos.hSide]: `max(${pos.hInset}px, env(safe-area-inset-${pos.hSide}))`,
+        [pos.hSide === 'left' ? 'right' : 'left']: 'auto',
+        [pos.vSide]: `max(${vInset}px, env(safe-area-inset-${pos.vSide}))`,
+        [pos.vSide === 'top' ? 'bottom' : 'top']: 'auto',
+      }
+    } else {
+      wrapperStyle = { ...sizing, left: pos.left, top: pos.top, right: 'auto', bottom: 'auto' }
+    }
+  }
 
   return (
     <div
@@ -315,6 +344,9 @@ export default function ChatBot() {
         // Children hug the right edge by default; parked left they must hug the
         // left, or opening the panel widens the box and shoves the bot sideways.
         'cbot--left': pos?.hSide === 'left',
+        // Beside the launcher (a short window), the two line up on the edge the
+        // bot is anchored to, so opening never moves the launcher.
+        'cbot--top': pos?.vSide === 'top',
       })}
       style={wrapperStyle}
     >
