@@ -3,11 +3,13 @@ import 'package:flutter/services.dart';
 import 'package:flutter_app/app_theme.dart';
 import 'package:flutter_app/models/place_model.dart';
 import 'package:flutter_app/models/trailhead.dart';
+import 'package:flutter_app/services/map_chooser.dart';
 import 'package:flutter_app/widgets/place_sheet.dart';
 import 'package:flutter_app/widgets/slide_to_complete.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:google_fonts/google_fonts.dart';
 import 'package:latlong2/latlong.dart';
+import 'package:map_launcher/map_launcher.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 
 /// The Trailhead card on the spot sheet. A spot with trailheads switched off
@@ -58,8 +60,12 @@ void main() {
     Future<List<Trailhead>?> Function(int) fetch, {
     List<int>? calls,
     List<String>? snacks,
+    MapDiscovery? discoverMaps,
   }) =>
       PlaceSheetDeps(
+        // No maps app unless a test says otherwise, so Navigate takes the
+        // browser fallback, which has no platform to open in a test.
+        discoverMaps: discoverMaps ?? (_, _) async => [],
         userEmail: 'ada@example.com',
         savedPlaceIds: <int>{},
         completedPlaceIds: <int>{},
@@ -159,5 +165,71 @@ void main() {
     expect(find.text('Salisbury Crags'), findsNothing); // the sheet is gone
     // No maps app in a test, so the honest second message follows.
     expect(snacks, ['Opening Google Maps…', 'Could not open Maps']);
+  });
+
+  group('with two maps apps installed', () {
+    late List<LocationCoords> launched;
+    setUp(() => launched = []);
+
+    MapDiscovery twoApps() => (destination, _) async => [
+          for (final map in [MapApp.google, MapApp.waze])
+            SupportedMap.launchable(
+              map: map,
+              isInstalled: true,
+              launcher: () async => launched.add(destination),
+            ),
+        ];
+
+    testWidgets('Navigate to Trailhead asks first, and a cancel leaves the sheet open',
+        (tester) async {
+      final snacks = <String>[];
+      await open(tester, spot(),
+          deps((_) async => [main], snacks: snacks, discoverMaps: twoApps()));
+      await tester.ensureVisible(find.text('Navigate to Trailhead'));
+      await tester.tap(find.text('Navigate to Trailhead'));
+      await tester.pumpAndSettle();
+      expect(find.text('Choose Application'), findsOneWidget);
+      expect(find.text('Salisbury Crags'), findsWidgets,
+          reason: 'the sheet is still behind the list');
+
+      await tester.tapAt(const Offset(10, 10));
+      await tester.pumpAndSettle();
+      expect(find.text('Choose Application'), findsNothing);
+      expect(find.text('Salisbury Crags'), findsWidgets);
+      expect(launched, isEmpty);
+      expect(snacks, isEmpty);
+    });
+
+    testWidgets('a chosen app closes the sheet, is named, and gets the trailhead',
+        (tester) async {
+      final snacks = <String>[];
+      await open(tester, spot(),
+          deps((_) async => [main], snacks: snacks, discoverMaps: twoApps()));
+      await tester.ensureVisible(find.text('Navigate to Trailhead'));
+      await tester.tap(find.text('Navigate to Trailhead'));
+      await tester.pumpAndSettle();
+      await tester.tap(find.text('Waze'));
+      await tester.pumpAndSettle();
+      expect(find.text('Salisbury Crags'), findsNothing); // the sheet is gone
+      expect(snacks, ['Opening Waze…']);
+      expect(launched.single.lat, 55.95);
+      expect(launched.single.lng, -3.17);
+      expect(launched.single.title, 'Holyrood Park Main Entrance');
+    });
+
+    testWidgets("the spot's own Navigate sends the spot and its name", (tester) async {
+      final snacks = <String>[];
+      await open(tester, spot(enabled: false),
+          deps((_) async => null, snacks: snacks, discoverMaps: twoApps()));
+      await tester.tap(find.byTooltip('Navigate'));
+      await tester.pumpAndSettle();
+      expect(find.text('Choose Application'), findsOneWidget);
+      await tester.tap(find.text('Google Maps'));
+      await tester.pumpAndSettle();
+      expect(snacks, ['Opening Google Maps…']);
+      expect(launched.single.lat, 55.9445);
+      expect(launched.single.lng, -3.1619);
+      expect(launched.single.title, 'Salisbury Crags');
+    });
   });
 }
