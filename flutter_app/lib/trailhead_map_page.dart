@@ -17,6 +17,22 @@ import 'services/tile_cache.dart';
 import 'widgets/safe_map_camera.dart';
 import 'widgets/soft.dart';
 
+/// Whether the route map should keep listening for the traveller after its
+/// first ask. Not only on a fix: under trees at the trailhead the first one
+/// can time out (or come back coarse), and it was the end of the dot for the
+/// whole walk, though stage 2 is exactly where it is wanted. Only a refusal,
+/// location switched off, or a state Geolocator cannot name stops it.
+bool followPositionAfter(LocationResult located) {
+  if (located.ok) return true;
+  return switch (located.denial) {
+    LocationDenial.noFix ||
+    LocationDenial.accuracyOff ||
+    LocationDenial.approximateOnly =>
+      true,
+    _ => false,
+  };
+}
+
 /// The route map behind "View Routes" and the card's thumbnail: the walk
 /// from a trailhead to the spot, and the traveller on it once their position
 /// is known. Pushed over the spot sheet, so Back lands on the card again.
@@ -77,14 +93,16 @@ class _TrailheadMapPageState extends State<TrailheadMapPage> {
     }
   }
 
-  /// One ask through the app's own flow. A refusal or no fix shows nothing
-  /// and says nothing: the map is still worth having, and a snack on every
-  /// visit would nag a traveller who has already said no.
+  /// One ask through the app's own flow. A refusal shows nothing and says
+  /// nothing: the map is still worth having, and a snack on every visit
+  /// would nag a traveller who has already said no. A slow first fix is not
+  /// a refusal, so the page follows the stream anyway (see
+  /// [followPositionAfter]).
   Future<void> _startLocation() async {
     final located = await getLocation();
-    if (!mounted || !located.ok) return;
-    final p = located.position!;
-    _show(LatLng(p.latitude, p.longitude));
+    if (!mounted || !followPositionAfter(located)) return;
+    final p = located.position;
+    if (p != null) _show(LatLng(p.latitude, p.longitude));
     _follow(Geolocator.getPositionStream(
       locationSettings: const LocationSettings(
         accuracy: LocationAccuracy.high,

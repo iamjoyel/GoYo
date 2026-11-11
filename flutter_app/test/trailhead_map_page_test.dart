@@ -5,6 +5,7 @@ import 'package:flutter/services.dart';
 import 'package:flutter_app/app_theme.dart';
 import 'package:flutter_app/models/place_model.dart';
 import 'package:flutter_app/models/trailhead.dart';
+import 'package:flutter_app/services/location_access.dart';
 import 'package:flutter_app/services/maps_launcher.dart';
 import 'package:flutter_app/trailhead_map_page.dart';
 import 'package:flutter_map/flutter_map.dart';
@@ -17,6 +18,19 @@ import 'package:latlong2/latlong.dart';
 /// position is known. No tiles and no platform in these tests.
 void main() {
   setUpAll(() => GoogleFonts.config.allowRuntimeFetching = false);
+
+  // Under trees at the trailhead the first fix can time out; the walk is
+  // where the dot matters, so only a refusal stops the page following.
+  test('keeps following after a slow first fix, not after a refusal', () {
+    for (final d in [LocationDenial.noFix, LocationDenial.accuracyOff,
+        LocationDenial.approximateOnly]) {
+      expect(followPositionAfter(LocationResult.failure(d)), isTrue, reason: '$d');
+    }
+    for (final d in [LocationDenial.servicesOff, LocationDenial.denied,
+        LocationDenial.deniedForever, LocationDenial.unknown]) {
+      expect(followPositionAfter(LocationResult.failure(d)), isFalse, reason: '$d');
+    }
+  });
 
   final place = PlaceModel(id: 7, latitude: 55.9445, longitude: -3.1619, placeName: 'Salisbury Crags');
 
