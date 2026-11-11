@@ -1923,14 +1923,31 @@ def _json_safe(value):
         return [_json_safe(v) for v in value]
     return value
 
+_ECHO_MAX_ITEMS = 20
+
+def _trim_echo(value):
+    """`value` with every list longer than _ECHO_MAX_ITEMS replaced by a
+    count, recursively. A refused 20,001-point route echoed every point back
+    (about 1 MB), and a missing field's input is the whole body, points and
+    all; the field and the reason are what the caller needs."""
+    if isinstance(value, (list, tuple)):
+        if len(value) > _ECHO_MAX_ITEMS:
+            return f"<list of {len(value)} items>"
+        return [_trim_echo(v) for v in value]
+    if isinstance(value, dict):
+        return {k: _trim_echo(v) for k, v in value.items()}
+    return value
+
 @app.exception_handler(RequestValidationError)
 async def _request_validation_error(request: Request, exc: RequestValidationError):
     # FastAPI's own handler, except that it echoes each refused `input` back
     # verbatim. When the input is NaN or Infinity the JSON encoder raises
     # (JSON has no literal for them), so refusing a non-finite coordinate
     # became a 500 instead of the 422 it should be.
+    errors = [{**e, "input": _trim_echo(e["input"])} if "input" in e else e
+              for e in exc.errors()]
     return JSONResponse(status_code=422,
-                        content={"detail": _json_safe(jsonable_encoder(exc.errors()))})
+                        content={"detail": _json_safe(jsonable_encoder(errors))})
 
 @app.get("/")
 def root():

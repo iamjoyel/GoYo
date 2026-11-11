@@ -464,6 +464,32 @@ def test_more_than_20000_points_is_a_422(net):
     assert net.calls == []
 
 
+def test_a_refused_long_route_is_not_echoed_back(net):
+    # The 422 used to repeat every refused input: the whole 20,001-point
+    # list, about 1 MB back to an admin who only needs the field and why.
+    _pid, tid, start, spot = _spot_and_trailhead()
+    points = _line(start, spot, n=20_001)
+    res = client.post(f"/api/admin/trailheads/{tid}/routes",
+                      json={"name": "x", "source": "pasted", "points": points},
+                      headers=_admin_headers())
+    assert res.status_code == 422
+    assert len(res.content) < 10_000
+    detail = res.json()["detail"]
+    assert any(e["loc"][-1] == "points" and e["type"] == "too_long" for e in detail)
+    assert any(e.get("input") == "<list of 20001 items>" for e in detail)
+
+
+def test_a_missing_field_does_not_echo_the_whole_body_either(net):
+    # A missing field's `input` is the whole body, points and all.
+    _pid, tid, start, spot = _spot_and_trailhead()
+    res = client.post(f"/api/admin/trailheads/{tid}/routes",
+                      json={"source": "pasted", "points": _line(start, spot, n=5_000)},
+                      headers=_admin_headers())
+    assert res.status_code == 422
+    assert len(res.content) < 10_000
+    assert any(e["loc"][-1] == "name" for e in res.json()["detail"])
+
+
 def test_20000_points_fit_the_json_body_cap_and_are_accepted(net):
     """The dashboard sends full-precision doubles; 20,000 of them must still
     fit the 2 MB JSON cap, or the cap and the limit disagree."""
