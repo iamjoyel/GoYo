@@ -139,7 +139,9 @@ def resample(points, every_m: float = 25.0, max_samples: int = 300) -> list:
     return out
 
 
-def _is_height(value) -> bool:
+def is_height(value) -> bool:
+    """A real, finite number. bool is excluded: True is an int to Python but
+    never a height."""
     return (isinstance(value, (int, float)) and not isinstance(value, bool)
             and math.isfinite(value))
 
@@ -157,7 +159,7 @@ def elevation_gain_m(elevations, hysteresis_m: float = 2.0) -> float | None:
     unmeasured climb is not a flat one (recurring bug shape 1).
     """
     values = list(elevations)
-    if not values or not all(_is_height(v) for v in values):
+    if not values or not all(is_height(v) for v in values):
         return None
     gain = 0.0
     low = peak = float(values[0])
