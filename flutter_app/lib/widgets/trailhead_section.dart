@@ -294,7 +294,10 @@ class TrailThumbnail extends StatelessWidget {
   final List<LatLng> path;
   final VoidCallback? onTap;
 
-  static const Size size = Size(96, 80);
+  // 72 x 60, the same shape as the first 96 x 80: at that size the card's
+  // name column was ~2 dp short of "Holyrood Park Main Entrance" on a
+  // 411 dp phone, and it wrapped onto two lines.
+  static const Size size = Size(72, 60);
 
   /// Room round the line for the pin's head above the end point.
   static const double _padding = GoYoSpace.md + 2;

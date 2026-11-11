@@ -74,7 +74,9 @@ void main() {
 
     expect(find.byType(CustomPaint), findsWidgets);
     expect(find.bySemanticsLabel('Route map'), findsOneWidget);
-    expect(tester.getSize(find.byType(TrailThumbnail)), const Size(96, 80));
+    // 72 x 60: at 96 x 80 "Holyrood Park Main Entrance" wrapped onto two
+    // lines on a 411 dp phone (owner, 2026-11-11).
+    expect(tester.getSize(find.byType(TrailThumbnail)), const Size(72, 60));
 
     await tester.tap(find.byType(TrailThumbnail));
     await tester.pumpAndSettle();
