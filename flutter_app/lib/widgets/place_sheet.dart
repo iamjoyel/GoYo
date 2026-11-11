@@ -9,16 +9,20 @@ import '../api_config.dart';
 import '../app_theme.dart';
 import '../models/place_hours.dart';
 import '../models/place_model.dart';
+import '../models/trailhead.dart';
 import '../services/api_cache.dart';
 import '../services/app_sync.dart';
 import '../services/offline_visit_queue.dart';
 import '../services/saved_spots_store.dart';
 import '../services/secure_http.dart' as http;
+import '../services/trailheads_source.dart';
+import '../trailhead_map_page.dart';
 import 'category_illustration.dart';
 import 'celebration_overlay.dart';
 import 'place_image.dart';
 import 'slide_to_complete.dart';
 import 'soft.dart';
+import 'trailhead_section.dart';
 import 'weekly_hours_popover.dart';
 import '../services/json_body.dart';
 import '../services/location_access.dart';
@@ -50,8 +54,14 @@ class PlaceSheetDeps {
   /// Every host gets [fetchWeekHours] unless it passes its own (tests do).
   final Future<WeekHours?> Function(int placeId) fetchHours;
 
+  /// The spot's trailheads, or null when they could not be loaded. Asked
+  /// for only when the spot has them switched on; [fetchTrailheadsFor]
+  /// unless a host passes its own (tests do).
+  final Future<List<Trailhead>?> Function(int placeId) fetchTrailheads;
+
   PlaceSheetDeps({
     Future<WeekHours?> Function(int placeId)? fetchHours,
+    Future<List<Trailhead>?> Function(int placeId)? fetchTrailheads,
     required this.userEmail,
     required this.savedPlaceIds,
     required this.completedPlaceIds,
@@ -64,7 +74,8 @@ class PlaceSheetDeps {
     required this.toggleSave,
     required this.showSnack,
     this.onChanged,
-  }) : fetchHours = fetchHours ?? fetchWeekHours;
+  })  : fetchHours = fetchHours ?? fetchWeekHours,
+        fetchTrailheads = fetchTrailheads ?? fetchTrailheadsFor;
 
   /// Self-contained deps for hosts outside the Explore page. Uses the same
   /// backend endpoints and completion rules (server-side GPS verification).
@@ -273,16 +284,22 @@ void _sharePlace(PlaceSheetDeps deps, PlaceModel place) {
 Future<bool> _launchMaps(double latitude, double longitude) =>
     openInMaps(mapsSearchUri(latitude, longitude));
 
-/// Close the sheet and hand the coordinate to the maps app.
+/// Close the sheet and hand the spot to the maps app.
+Future<void> _navigateTo(
+        BuildContext ctx, PlaceSheetDeps deps, PlaceModel place) =>
+    _navigateToPoint(ctx, deps, place.latitude, place.longitude);
+
+/// Close the sheet and hand the coordinate to the maps app: the spot, or a
+/// trailhead.
 ///
 /// Both navigate buttons announced "Opening Google Maps…" and then threw the
 /// result away, so a hand-off that failed looked exactly like one that worked.
 /// The snack now has to be told whether it was telling the truth.
-Future<void> _navigateTo(
-    BuildContext ctx, PlaceSheetDeps deps, PlaceModel place) async {
+Future<void> _navigateToPoint(BuildContext ctx, PlaceSheetDeps deps,
+    double latitude, double longitude) async {
   Navigator.pop(ctx);
   deps.showSnack('Opening Google Maps…');
-  if (!await _launchMaps(place.latitude, place.longitude)) {
+  if (!await _launchMaps(latitude, longitude)) {
     deps.showSnack('Could not open Maps');
   }
 }
@@ -352,6 +369,11 @@ void showPlaceSheet(
   WeekHours? week;
   bool hoursRequested = false;
   final hoursKey = GlobalKey();
+  // The spot's trailheads, asked for once and only when switched on. Null
+  // until they arrive, and for good if the load fails: no card, no error.
+  List<Trailhead>? trailheads;
+  bool trailheadsRequested = false;
+  int? selectedTrailheadId;
 
   // Worked out once, not per rebuild: DraggableScrollableSheet compares its
   // snap sizes by identity and re-snaps whenever the list is a new one.
@@ -391,6 +413,14 @@ void showPlaceSheet(
           hoursRequested = true;
           deps.fetchHours(place.id).then((w) {
             if (w != null && ctx.mounted) setSheetState(() => week = w);
+          });
+        }
+        if (!trailheadsRequested && place.trailheadsEnabled) {
+          trailheadsRequested = true;
+          deps.fetchTrailheads(place.id).then((list) {
+            if (list != null && ctx.mounted) {
+              setSheetState(() => trailheads = list);
+            }
           });
         }
         final hoursLine = spotHoursLine(place, week, DateTime.now());
@@ -766,6 +796,37 @@ void showPlaceSheet(
                     place.description!.isNotEmpty) ...[
                   const SizedBox(height: 14),
                   _Description(text: place.description!),
+                ],
+                // ── Where the walk starts. The card opens on the
+                //    recommended trailhead and its primary route.
+                if (trailheads != null && trailheads!.isNotEmpty) ...[
+                  const SizedBox(height: 18),
+                  Builder(builder: (_) {
+                    final list = trailheads!;
+                    final selected = list.firstWhere(
+                      (t) => t.id == selectedTrailheadId,
+                      orElse: () => list.firstWhere((t) => t.isRecommended,
+                          orElse: () => list.first),
+                    );
+                    return TrailheadSection(
+                      place: place,
+                      trailheads: list,
+                      selected: selected,
+                      onSelect: (t) =>
+                          setSheetState(() => selectedTrailheadId = t.id),
+                      onNavigate: (t) =>
+                          _navigateToPoint(ctx, deps, t.lat, t.lon),
+                      // Over the sheet, not instead of it: Back comes
+                      // home to the card.
+                      onViewRoutes: (t) =>
+                          Navigator.of(ctx, rootNavigator: true).push(
+                        MaterialPageRoute<void>(
+                          builder: (_) =>
+                              TrailheadMapPage(place: place, trailhead: t),
+                        ),
+                      ),
+                    );
+                  }),
                 ],
                 const SizedBox(height: 18),
                 // ── The task: long slide-to-complete bar with a compact
