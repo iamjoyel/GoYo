@@ -325,6 +325,7 @@ Pages (root of `lib/`), largest first:
 | `app_theme.dart` | 1027 | **Design tokens** — `GoYoRadius`, `GoYoMotion`, `GoYoType`, `GoYoLayout`, palette, `ThemeController` |
 | `signup_flow_page.dart` | 895 | 4-step sign-up (name → dob → gender → email code + Terms tick) |
 | `itinerary_map_page.dart` | 833 | "Full" view: OSRM polylines, start/end pins, Google Maps hand-off |
+| `trailhead_map_page.dart` | 375 | **Hiking route map** (2026-11-11): behind the Trailhead card's View Routes / thumbnail, pushed over the spot sheet; route polyline (dotted straight line with no route), start/spot/You markers, route chips, live position (`followPositionAfter`: a slow first fix still follows the stream, only a refusal stops it), Maps hand-off to the trailhead |
 | `profile_page.dart` | 808 | Profile hub, XP/level |
 | `login_page.dart` | 638 | Social sign-in only (Google on Android, +Apple on iOS) + passkey shortcut |
 | `nearby_mesh_page.dart` | 532 | Offline Nearby: Conversations + Nearby now (one row per person), Blocked; Diagnostics in debug builds only |
@@ -425,7 +426,7 @@ from**: `SoftSurface`, `SoftPressable`, `SoftButton`, `SoftIconButton`,
 `SoftSkeleton`, `SoftEmptyState`… — never a raw `BoxShadow`) ·
 `place_sheet.dart` (982 — **THE** one spot sheet, used by
 Explore, route map, itinerary timeline and saved grid; `DraggableScrollableSheet`
-with a 4-line "Read more" description) · `message_bubble.dart` (562) ·
+with a 4-line "Read more" description; the Trailhead section sits below the description, fetched only when `trailheadsEnabled`) · `trailhead_section.dart` (the Trailhead card: recommended pill, `TrailThumbnail` painting the real path, distance line, Navigate to Trailhead / View Routes, "See all trailheads" `ActionPopover`; model in `models/trailhead.dart`, fetch in `services/trailheads_source.dart`, memory-only 1 h) · `message_bubble.dart` (562) ·
 `action_popover.dart` (378 — **the shared iOS-style context menu**;
 use this, never a new bottom sheet, for action lists) · `offline_banner.dart`
 (`OfflineBannerLayer`: the one offline banner, which grows the page's top
@@ -495,7 +496,7 @@ link like `/users` serves `index.html`), rebuilt by Workers Builds on push.
   filters, sorts, counts and pages, the browser holds one page; filter bar,
   sortable headers, bulk bar, detail sheet, CSV export fetched as a blob with
   the Authorization header), `Locations.tsx` 928 (place CRUD + review
-  approve/reject), `Support.tsx` 658 (**paginated inbox** with resolve/assign;
+  approve/reject; "Enable trailheads" box), `components/TrailheadsPanel.tsx` (a spot's trailheads + routes, drift warning when a route no longer starts/ends where it should) and `components/RouteEditor.tsx` (OSM / GPX / paste / draw tabs, preview before Save; Leaflet map in lazy `RouteMap.tsx`, its own chunk; GPX parsed in the browser by `lib/trailPoints.ts`), `Support.tsx` 658 (**paginated inbox** with resolve/assign;
   the 30 s poll refreshes the list only, the transcript loads per selection),
   `ContentManager.tsx` 487, `Analytics.tsx` 379 (hand-built SVG charts, no
   charting dependency; "Active tester devices"), `Users.tsx` 302,
