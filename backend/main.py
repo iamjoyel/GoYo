@@ -3046,6 +3046,9 @@ class RouteIn(BaseModel):
 
 class RouteUpdate(BaseModel):
     name: Optional[TrailName] = None
+    # Sent when the path is replaced from another source (a drawn line swapped
+    # for a GPX), so the row says where its current path came from.
+    source: Optional[RouteSource] = None
     terrain: Optional[str] = None
     points: Optional[RoutePoints] = None
     is_primary: Optional[bool] = None
@@ -3065,6 +3068,15 @@ def _stored_path(route) -> list:
         return []
     return path if isinstance(path, list) else []
 
+def _admin_route_out(r) -> dict:
+    return {
+        "id": r.id, "trailhead_id": r.trailhead_id, "name": r.name,
+        "source": r.source, "terrain": r.terrain or "normal",
+        "is_primary": bool(r.is_primary), "sort_order": r.sort_order or 0,
+        "path": _stored_path(r), "distance_m": r.distance_m,
+        "elevation_gain_m": r.elevation_gain_m, "duration_min": r.duration_min,
+    }
+
 def _trailhead_out(th, routes, with_path_ele=False) -> dict:
     """One trailhead and its routes, in the order given.
 
@@ -3080,14 +3092,7 @@ def _trailhead_out(th, routes, with_path_ele=False) -> dict:
             "latitude": th.latitude, "longitude": th.longitude,
             "is_recommended": bool(th.is_recommended),
             "sort_order": th.sort_order or 0,
-            "routes": [{
-                "id": r.id, "trailhead_id": r.trailhead_id, "name": r.name,
-                "source": r.source, "terrain": r.terrain or "normal",
-                "is_primary": bool(r.is_primary), "sort_order": r.sort_order or 0,
-                "path": _stored_path(r), "distance_m": r.distance_m,
-                "elevation_gain_m": r.elevation_gain_m,
-                "duration_min": r.duration_min,
-            } for r in routes],
+            "routes": [_admin_route_out(r) for r in routes],
         }
     out_routes = []
     for r in routes:
@@ -9677,6 +9682,193 @@ def delete_admin_trailhead(trailhead_id: int, actor: str = Depends(admin_actor),
     _audit(actor, "trailhead_delete", target=_place_name(db, place_id),
            detail=f"#{trailhead_id} · {name} · {n_routes} route(s)", severity="warning")
     return {"status": "success", "deleted_routes": n_routes}
+
+# ── Admin: hiking routes and their previews ──────────────────────────────────
+# Overpass and Open-Meteo are reached only from here, while an admin waits on
+# a preview or a save; the app only ever reads stored rows.
+
+# The User-Agent the planner's Overpass and Nominatim calls send, so OSM
+# operators can attribute this traffic to GoYo too.
+_TRAILS_USER_AGENT = "GoYo-App/1.0"
+# An Overpass answer for a padded box around a city-edge hill is a few MB; a
+# body far past that is not a footpath network worth parsing.
+_TRAILS_MAX_RESPONSE_BYTES = 16 * 1024 * 1024
+
+def _trails_http_get(url, *, params=None, data=None, timeout=20):
+    """trails/'s network seam: parsed JSON as a dict, or None. Never raises.
+
+    `data` is form-encoded and POSTed (Overpass, the way
+    itinerary/osm_venues.py asks it); otherwise a GET with `params` in the
+    query string (Open-Meteo). Every failure (timeout, HTTP error, a body
+    that is not a JSON object, an oversized one) is None, which trails/
+    turns into a named reason or a route saved without a climb.
+    """
+    try:
+        headers = {"User-Agent": _TRAILS_USER_AGENT}
+        if data is not None:
+            req = urllib.request.Request(
+                url, data=urllib.parse.urlencode(data).encode("utf-8"), headers=headers)
+        else:
+            if params:
+                url = f"{url}?{urllib.parse.urlencode(params)}"
+            req = urllib.request.Request(url, headers=headers)
+        with urllib.request.urlopen(req, timeout=timeout) as resp:
+            raw = resp.read(_TRAILS_MAX_RESPONSE_BYTES + 1)
+        if len(raw) > _TRAILS_MAX_RESPONSE_BYTES:
+            return None
+        body = pyjson.loads(raw.decode("utf-8"))
+        return body if isinstance(body, dict) else None
+    except Exception:  # noqa: BLE001 -- the seam's contract is "never raises"
+        return None
+
+_ROUTE_FIELDS = (
+    ("name", "name", _or_none), ("source", "source", _or_none),
+    ("terrain", "terrain", _or_none), ("is_primary", "primary", _yes_no),
+    ("distance_m", "metres", _or_none), ("elevation_gain_m", "climb", _or_none),
+    ("duration_min", "minutes", _or_none))
+
+def _route_snapshot(r) -> dict:
+    return {k: getattr(r, k) for k, _l, _r in _ROUTE_FIELDS}
+
+def _route_or_404(db: Session, route_id: int):
+    r = db.query(HikingRoute).filter(HikingRoute.id == route_id).first()
+    if not r:
+        raise HTTPException(status_code=404, detail="Not found")
+    return r
+
+def _summarise_route(points, terrain) -> dict:
+    # `_trails_http_get` is looked up here, at call time, so a test can
+    # replace it on the module.
+    try:
+        return trails_summarise(points, terrain, _trails_http_get)
+    except ValueError as exc:   # fewer than 2 points; the schema stops it first
+        raise HTTPException(status_code=422, detail=str(exc))
+
+def _apply_summary(r, summary: dict):
+    r.path = pyjson.dumps(summary["path"])
+    r.distance_m = summary["distance_m"]
+    r.elevation_gain_m = summary["elevation_gain_m"]
+    r.duration_min = summary["duration_min"]
+    r.terrain = summary["terrain"]
+
+@app.post("/api/admin/trailheads/{trailhead_id}/routes")
+def create_admin_route(trailhead_id: int, data: RouteIn,
+                       actor: str = Depends(admin_actor),
+                       db: Session = Depends(get_db)):
+    _trailhead_or_404(db, trailhead_id)
+    # Hand the pooled connection back while the height lookup runs (up to
+    # three 10 s calls): fifteen connections serve the whole API.
+    db.rollback()
+    summary = _summarise_route(data.points, data.terrain)
+    th = _trailhead_or_404(db, trailhead_id)
+    siblings = db.query(HikingRoute).filter(HikingRoute.trailhead_id == trailhead_id).all()
+    # The first route is primary, so a trailhead with routes always has one
+    # for the card; asking for it moves it from the others.
+    primary = data.is_primary or not any(r.is_primary for r in siblings)
+    if primary:
+        for r in siblings:
+            r.is_primary = False
+    now = datetime.utcnow().isoformat()
+    route = HikingRoute(trailhead_id=trailhead_id, name=data.name, source=data.source,
+                        is_primary=primary,
+                        sort_order=max((r.sort_order or 0 for r in siblings), default=-1) + 1,
+                        created_at=now, updated_at=now)
+    _apply_summary(route, summary)
+    db.add(route)
+    db.commit()
+    db.refresh(route)
+    _audit(actor, "hiking_route_create", target=_place_name(db, th.place_id),
+           detail=f"#{route.id} · {route.name} · trailhead #{trailhead_id} · "
+                  f"{route.source} · {route.distance_m} m")
+    return _admin_route_out(route)
+
+@app.put("/api/admin/routes/{route_id}")
+def update_admin_route(route_id: int, data: RouteUpdate,
+                       actor: str = Depends(admin_actor),
+                       db: Session = Depends(get_db)):
+    """Partial. New points are summarised again from scratch; a terrain-only
+    change re-times the stored distance and climb without a lookup."""
+    route = _route_or_404(db, route_id)
+    before = _route_snapshot(route)
+    # Only what was sent, and a null changes nothing: every field here has a value.
+    changes = {k: v for k, v in data.model_dump(exclude_unset=True).items()
+               if v is not None}
+    terrain = changes.get("terrain", route.terrain)
+    if "points" in changes:
+        db.rollback()   # the connection goes back to the pool for the lookup
+        summary = _summarise_route(data.points, terrain)
+        route = _route_or_404(db, route_id)
+        _apply_summary(route, summary)
+    elif "terrain" in changes:
+        route.terrain = terrain
+        # None stays None: an unmeasured climb is never timed as flat.
+        route.duration_min = trails_hike_minutes(route.distance_m,
+                                                 route.elevation_gain_m, terrain)
+    for key in ("name", "source"):
+        if key in changes:
+            setattr(route, key, changes[key])
+    if "is_primary" in changes:
+        if changes["is_primary"]:
+            (db.query(HikingRoute)
+             .filter(HikingRoute.trailhead_id == route.trailhead_id,
+                     HikingRoute.id != route.id)
+             .update({HikingRoute.is_primary: False}, synchronize_session=False))
+        route.is_primary = changes["is_primary"]
+    route.updated_at = datetime.utcnow().isoformat()
+    db.commit()
+    db.refresh(route)
+    th = db.query(Trailhead).filter(Trailhead.id == route.trailhead_id).first()
+    _audit(actor, "hiking_route_update",
+           target=_place_name(db, th.place_id) if th else None,
+           detail=_audit_changes(route.id, before, _route_snapshot(route), _ROUTE_FIELDS)
+                  + (" · path replaced" if "points" in changes else ""))
+    return _admin_route_out(route)
+
+@app.delete("/api/admin/routes/{route_id}")
+def delete_admin_route(route_id: int, actor: str = Depends(admin_actor),
+                       db: Session = Depends(get_db)):
+    route = _route_or_404(db, route_id)
+    trailhead_id, name, was_primary = route.trailhead_id, route.name, bool(route.is_primary)
+    db.delete(route)
+    db.flush()
+    if was_primary:
+        # The trailhead keeps a primary route while it has any.
+        nxt = (db.query(HikingRoute).filter(HikingRoute.trailhead_id == trailhead_id)
+               .order_by(HikingRoute.sort_order, HikingRoute.id).first())
+        if nxt:
+            nxt.is_primary = True
+    db.commit()
+    th = db.query(Trailhead).filter(Trailhead.id == trailhead_id).first()
+    _audit(actor, "hiking_route_delete",
+           target=_place_name(db, th.place_id) if th else None,
+           detail=f"#{route_id} · {name} · trailhead #{trailhead_id}", severity="warning")
+    return {"status": "success"}
+
+@app.post("/api/admin/routes/preview")
+def preview_admin_route(data: RoutePreviewIn):
+    """The summary a save would store for these points, with
+    `elevation_source`. Nothing is written: the admin's Save is the
+    verification step."""
+    return _summarise_route(data.points, data.terrain)
+
+@app.post("/api/admin/trailheads/{trailhead_id}/routes/osm-preview")
+def preview_admin_osm_route(trailhead_id: int, db: Session = Depends(get_db)):
+    """The mapped footpath from the trailhead to its spot, summarised, or
+    `{"reason": ...}` with a 200 when there is none: "nothing connects" is an
+    answer the admin reads and then draws, pastes or uploads instead, not an
+    error. Nothing is written."""
+    th = _trailhead_or_404(db, trailhead_id)
+    place = db.query(Place).filter(Place.id == th.place_id).first()
+    if not place:
+        raise HTTPException(status_code=404, detail="Not found")
+    start, end = (th.latitude, th.longitude), (place.latitude, place.longitude)
+    # Up to three Overpass mirrors at 20 s, then the height lookup: none of it
+    # needs the database.
+    db.rollback()
+    found = trails_osm_route(start, end, _trails_http_get)
+    if not found.points:
+        return {"reason": found.reason or "No mapped footpath connects the trailhead to the spot"}
+    return _summarise_route(found.points, found.terrain)
 
 # Itinerary Calculation Engine
 def calculate_haversine_km(lat1, lon1, lat2, lon2):
