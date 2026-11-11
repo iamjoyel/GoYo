@@ -16,6 +16,11 @@ import 'package:url_launcher/url_launcher.dart';
 Uri mapsSearchUri(double latitude, double longitude) => Uri.parse(
     'https://www.google.com/maps/search/?api=1&query=$latitude,$longitude');
 
+/// A Google Maps directions link to one coordinate, from wherever the
+/// traveller is. Navigate's last resort when no maps app is installed.
+Uri mapsDirectionsUri(double latitude, double longitude) => Uri.parse(
+    'https://www.google.com/maps/dir/?api=1&destination=$latitude,$longitude');
+
 /// Open [url] in the device's maps app, reporting whether anything opened.
 ///
 /// [canLaunchUrl] is asked first, because a true answer lets the link go to
