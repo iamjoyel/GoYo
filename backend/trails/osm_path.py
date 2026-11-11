@@ -10,6 +10,7 @@ guessing, and the admin falls back to GPX, a paste or a drawing.
 from __future__ import annotations
 
 import heapq
+import itertools
 import math
 from dataclasses import dataclass, field
 
@@ -50,6 +51,20 @@ _OVERPASS_QUERY_TIMEOUT_S = 15
 _OVERPASS_HTTP_TIMEOUT_S = 20
 
 _M_PER_DEG_LAT = 111_320.0
+
+# Snapping picks the nearest graph node, but OSM puts nodes only where a
+# way bends: a straight footway can run 300 m between two, so a spot 40 m
+# beside its middle read as "more than 150 m from any footpath". Segments
+# longer than this get virtual nodes every <= 25 m, which makes the nearest
+# node the nearest point on the path to within about 12 m.
+DENSIFY_M = 25.0
+
+# Off-path metres (trailhead or spot to the node the walk joins at) cost
+# more than path metres. At 1x the search would cut a straight line across
+# up to 150 m of open ground to a node further along and skip the path.
+# At weight w the cheapest join sits h / sqrt(w*w - 1) along from the
+# nearest point for an offset h: about a third of it at 3x.
+_OFF_PATH_WEIGHT = 3.0
 
 
 def build_query(a, b, pad_m: float = 600) -> str:
@@ -100,9 +115,36 @@ def _coord(element):
     return (float(lat), float(lon))
 
 
-def parse_graph(osm_json):
+def _is_virtual(nid) -> bool:
+    # OSM ids are JSON numbers; a virtual node is a `(u, v, i)` tuple, the
+    # i-th point between u and v, so the two can never collide.
+    return isinstance(nid, tuple)
+
+
+def _densify(nodes, u, v, every_m):
+    """The ids from u to v with virtual nodes added so no step is longer
+    than `every_m`. Interpolated in degrees: a step is 25 m, far too short
+    for the curve of the earth to matter."""
+    if not every_m:
+        return [u, v]
+    pieces = math.ceil(haversine_m(nodes[u], nodes[v]) / every_m)
+    if pieces <= 1:
+        return [u, v]
+    (lat_u, lon_u), (lat_v, lon_v) = nodes[u], nodes[v]
+    chain = [u]
+    for i in range(1, pieces):
+        t = i / pieces
+        nid = (u, v, i)
+        nodes[nid] = (lat_u + (lat_v - lat_u) * t, lon_u + (lon_v - lon_u) * t)
+        chain.append(nid)
+    chain.append(v)
+    return chain
+
+
+def parse_graph(osm_json, densify_m: float | None = DENSIFY_M):
     """Nodes `{id: (lat, lon)}` and a two-way adjacency list
-    `{id: [(other_id, cost, terrain), ...]}` from an Overpass answer.
+    `{id: [(other_id, cost, terrain), ...]}` from an Overpass answer, long
+    segments split by virtual nodes (`densify_m=None` leaves them whole).
 
     Each element is checked on its own: one malformed row costs that row,
     never the graph, and nothing here raises on a bad body.
@@ -140,9 +182,11 @@ def parse_graph(osm_json):
             # the segments that touch it.
             if u == v or u not in nodes or v not in nodes:
                 continue
-            cost = haversine_m(nodes[u], nodes[v]) * weight
-            edges.setdefault(u, []).append((v, cost, terrain))
-            edges.setdefault(v, []).append((u, cost, terrain))
+            chain = _densify(nodes, u, v, densify_m)
+            for p, q in zip(chain, chain[1:]):
+                cost = haversine_m(nodes[p], nodes[q]) * weight
+                edges.setdefault(p, []).append((q, cost, terrain))
+                edges.setdefault(q, []).append((p, cost, terrain))
     return nodes, edges
 
 
@@ -165,13 +209,16 @@ class PathResult:
     reason: str | None = None
 
 
-def _nearest(nodes, edges, point):
-    best, best_d = None, math.inf
+def _within(nodes, edges, point, snap_m):
+    """`{node: metres}` for every network node within `snap_m` of point.
+    All of them, not the nearest: the nearest can be a stub joined to
+    nothing while a connected path runs a few metres further away."""
+    near = {}
     for nid in edges:
         d = haversine_m(point, nodes[nid])
-        if d < best_d:
-            best, best_d = nid, d
-    return best, best_d
+        if d <= snap_m:
+            near[nid] = d
+    return near
 
 
 def _route_terrain(metres_by_terrain) -> str:
@@ -184,48 +231,69 @@ def _route_terrain(metres_by_terrain) -> str:
 
 
 def find_path(osm_json, start, end, snap_m: float = 150) -> PathResult:
-    """The cheapest walk (Dijkstra) between the mapped nodes nearest each
-    end, or a named reason when there is none."""
+    """The cheapest walk (Dijkstra) from any network node within `snap_m`
+    of the trailhead to any within `snap_m` of the spot, the off-path legs
+    at each end counted in, or a named reason when there is none."""
     nodes, edges = parse_graph(osm_json)
     start, end = (start[0], start[1]), (end[0], end[1])
 
-    src, d_src = _nearest(nodes, edges, start)
-    if src is None or d_src > snap_m:
+    sources = _within(nodes, edges, start, snap_m)
+    if not sources:
         return PathResult(
             reason=f"The trailhead is more than {snap_m:g} m from any mapped footpath")
-    dst, d_dst = _nearest(nodes, edges, end)
-    if dst is None or d_dst > snap_m:
+    targets = _within(nodes, edges, end, snap_m)
+    if not targets:
         return PathResult(
             reason=f"The spot is more than {snap_m:g} m from any mapped footpath")
 
-    best = {src: 0.0}
+    # The counter breaks cost ties: an OSM id and a virtual tuple id do not
+    # compare.
+    seq = itertools.count()
+    best: dict = {}
+    heap = []
+    for nid, d in sources.items():
+        best[nid] = d * _OFF_PATH_WEIGHT
+        heap.append((best[nid], next(seq), nid))
+    heapq.heapify(heap)
     prev: dict = {}
-    heap = [(0.0, src)]
+    goal, goal_cost = None, math.inf
     while heap:
-        cost, u = heapq.heappop(heap)
-        if u == dst:
+        cost, _n, u = heapq.heappop(heap)
+        # Every node still queued costs at least this much before its own
+        # off-path leg, so none of them can finish cheaper.
+        if cost >= goal_cost:
             break
         if cost > best[u]:
             continue
+        if u in targets:
+            total = cost + targets[u] * _OFF_PATH_WEIGHT
+            if total < goal_cost:
+                goal, goal_cost = u, total
         for v, step, terrain in edges[u]:
             c = cost + step
             if c < best.get(v, math.inf):
                 best[v] = c
                 prev[v] = (u, terrain)
-                heapq.heappush(heap, (c, v))
-    if dst not in best:
+                heapq.heappush(heap, (c, next(seq), v))
+    if goal is None:
         return PathResult(reason="No mapped footpath connects the trailhead to the spot")
 
-    chain = [dst]
+    # A seed nothing improved on has no prev: that is where the walk joined.
+    chain = [goal]
     metres: dict = {}
-    while chain[-1] != src:
+    while chain[-1] in prev:
         u, terrain = prev[chain[-1]]
         # Metres, not cost: a road's 1.3x is a preference, not distance.
         metres[terrain] = metres.get(terrain, 0.0) + haversine_m(
             nodes[u], nodes[chain[-1]])
         chain.append(u)
     chain.reverse()
-    return PathResult(points=[start] + [nodes[n] for n in chain] + [end],
+    # Interior virtual nodes lie on straight OSM segments and add nothing to
+    # the line; the first and last stay, because they are where it joins.
+    last = len(chain) - 1
+    kept = [nodes[n] for i, n in enumerate(chain)
+            if i in (0, last) or not _is_virtual(n)]
+    return PathResult(points=[start] + kept + [end],
                       terrain=_route_terrain(metres))
 
 

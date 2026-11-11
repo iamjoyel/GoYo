@@ -63,8 +63,11 @@ def _neighbours(edges, nid):
 
 # ---- the graph ----------------------------------------------------------
 
+# The structure tests read the graph undensified, so a neighbour is still
+# the next OSM node; densification has tests of its own below.
+
 def test_edges_run_both_ways():
-    nodes, edges = parse_graph(fixture())
+    nodes, edges = parse_graph(fixture(), densify_m=None)
     assert 2 in _neighbours(edges, 1) and 1 in _neighbours(edges, 2)
     assert 4 in _neighbours(edges, 2) and 2 in _neighbours(edges, 4)
     assert nodes[1] == N[1]
@@ -85,7 +88,7 @@ def test_a_private_or_unwalkable_way_is_left_out():
 
 
 def test_a_steps_way_is_rough():
-    _nodes, edges = parse_graph(fixture())
+    _nodes, edges = parse_graph(fixture(), densify_m=None)
     by_pair = {(2, other): terrain for other, _c, terrain in edges[2]}
     assert by_pair[(2, 4)] == "rough"
     assert by_pair[(2, 1)] == "normal"
@@ -93,7 +96,7 @@ def test_a_steps_way_is_rough():
 
 def test_roads_cost_more_per_metre_than_footpaths():
     from trails.geometry import haversine_m
-    _nodes, edges = parse_graph(fixture())
+    _nodes, edges = parse_graph(fixture(), densify_m=None)
     footway = {o: c for o, c, _t in edges[1]}[2]
     road = {o: c for o, c, _t in edges[1]}[3]
     assert footway == pytest.approx(haversine_m(N[1], N[2]))
@@ -111,9 +114,35 @@ def test_a_malformed_answer_is_an_empty_graph(body):
 
 def test_a_way_through_a_missing_node_keeps_its_other_segments():
     nodes = {k: v for k, v in N.items() if k != 3}
-    _nodes, edges = parse_graph(_osm(nodes, [(12, [1, 3, 4, 5], {"highway": "service"})]))
+    _nodes, edges = parse_graph(_osm(nodes, [(12, [1, 3, 4, 5], {"highway": "service"})]),
+                                densify_m=None)
     assert _neighbours(edges, 4) == {5}
     assert 1 not in edges
+
+
+def test_a_long_segment_is_split_into_short_virtual_steps():
+    from trails.geometry import haversine_m
+    nodes, edges = parse_graph(fixture())   # 1-2 is about 111 m
+    virtual = [n for n in _neighbours(edges, 1) if not isinstance(n, int)]
+    assert len(virtual) == 2   # one on the footway to 2, one on the road to 3
+    for n in virtual:
+        assert haversine_m(nodes[1], nodes[n]) <= 25.0
+    # Walking the footway's virtual chain costs what the segment did.
+    at, total, seen = 1, 0.0, {1}
+    while at != 2:
+        nxt, cost = next((o, c) for o, c, _t in edges[at]
+                         if o not in seen and (o == 2 or (
+                             isinstance(o, tuple) and o[:2] in ((1, 2), (2, 1)))))
+        total, at = total + cost, nxt
+        seen.add(nxt)
+    assert total == pytest.approx(haversine_m(N[1], N[2]))
+
+
+def test_virtual_ids_never_collide_with_osm_ids():
+    nodes, _edges = parse_graph(fixture())
+    osm_ids = set(N)
+    extra = set(nodes) - osm_ids
+    assert extra and not any(isinstance(n, int) for n in extra)
 
 
 # ---- terrain ------------------------------------------------------------
@@ -215,6 +244,54 @@ def test_a_far_spot_gets_the_snap_reason():
     # n6 is only on the foot=no way, so it is not in the network at all.
     result = find_path(fixture(), TRAILHEAD, N[6])
     assert result.reason == "The spot is more than 150 m from any mapped footpath"
+
+
+# A straight footway whose two nodes are 300 m apart, running north.
+_LONG = {
+    30: (55.9600, -3.2000),
+    31: (55.9627, -3.2000),
+}
+# 40 m east of its midpoint: about 155 m from either node.
+_BESIDE_MIDDLE = (55.96135, -3.2000 + 40 / 62_340)
+
+
+def test_a_spot_beside_the_middle_of_a_long_segment_routes():
+    osm = _osm(_LONG, [(30, [30, 31], {"highway": "footway"})])
+    trailhead = (55.95998, -3.20003)
+    result = find_path(osm, trailhead, _BESIDE_MIDDLE)
+    assert result.reason is None
+    from trails.geometry import haversine_m
+    assert result.points[0] == trailhead and result.points[-1] == _BESIDE_MIDDLE
+    assert result.points[1] == _LONG[30]
+    # It leaves the footway beside the spot, not at a node 155 m away.
+    assert haversine_m(result.points[-2], _BESIDE_MIDDLE) < 50
+    # Only the joining points survive: the interior virtual steps are on
+    # the straight segment and add nothing to the line.
+    assert len(result.points) == 4
+
+
+def test_a_nearer_isolated_stub_does_not_hijack_the_route():
+    nodes = dict(N)
+    # A 17 m stub 6 m west of the trailhead, joined to nothing. n1 on the
+    # real network is about 14 m away.
+    nodes[40] = (55.94995, -3.19030)
+    nodes[41] = (55.95010, -3.19030)
+    trailhead = (55.94995, -3.19020)
+    osm = _osm(nodes, BASE_WAYS + [(40, [40, 41], {"highway": "path"})])
+    result = find_path(osm, trailhead, SPOT)
+    assert result.reason is None
+    assert result.points == [trailhead, N[1], N[2], N[4], SPOT]
+
+
+def test_a_nearer_isolated_stub_by_the_spot_does_not_end_the_route_either():
+    nodes = dict(N)
+    nodes[42] = (55.95205, -3.19025)
+    nodes[43] = (55.95220, -3.19025)
+    osm = _osm(nodes, BASE_WAYS + [(41, [42, 43], {"highway": "path"})])
+    spot = (55.95205, -3.19015)
+    result = find_path(osm, TRAILHEAD, spot)
+    assert result.reason is None
+    assert result.points == [TRAILHEAD, N[1], N[2], N[4], spot]
 
 
 def test_an_empty_answer_reads_as_no_footpath_near_the_trailhead():
