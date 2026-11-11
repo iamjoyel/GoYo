@@ -473,6 +473,9 @@ export interface Place {
   // Optional admin seed baseline for the average rating (e.g. 4.5 from 122).
   seed_rating?: number;
   seed_count?: number;
+  // Optional so a backend that predates trailheads still type-checks here;
+  // missing reads as off.
+  trailheads_enabled?: boolean;
   categories: Category[];
 }
 
@@ -489,6 +492,8 @@ export interface PlacePayload {
   seed_rating?: number | null;
   seed_count?: number | null;
   category_ids: number[];
+  // The backend updates with exclude_unset, so leaving this out changes nothing.
+  trailheads_enabled?: boolean;
 }
 
 export interface PlaceHourEntry {
@@ -505,6 +510,72 @@ export interface PlaceHours {
   last_admission_minutes?: number | null;
   hours: PlaceHourEntry[]; // always exactly 7 entries, one per weekday
 }
+
+// [lat, lon, elevation]. Elevation is null when the source had none; a route
+// is never given a made-up height.
+export type TrailPoint = [number, number, number | null];
+export type RouteSource = 'osm' | 'gpx' | 'pasted' | 'drawn';
+export type RouteTerrain = 'normal' | 'rough' | 'very_rough';
+
+export interface HikingRoute {
+  id: number;
+  trailhead_id: number;
+  name: string;
+  source: RouteSource;
+  terrain: RouteTerrain;
+  is_primary: boolean;
+  sort_order: number;
+  path: TrailPoint[];
+  distance_m: number;
+  // Null when no heights could be found, and the time with it: an unknown
+  // climb is not a flat walk, so never show these as 0.
+  elevation_gain_m: number | null;
+  duration_min: number | null;
+}
+
+export interface Trailhead {
+  id: number;
+  place_id: number;
+  name: string;
+  description: string | null;
+  latitude: number;
+  longitude: number;
+  is_recommended: boolean;
+  sort_order: number;
+  routes: HikingRoute[];
+}
+
+export interface TrailheadPayload {
+  name: string;
+  description?: string | null;
+  latitude: number;
+  longitude: number;
+  is_recommended: boolean;
+}
+
+export interface RoutePayload {
+  name: string;
+  source: RouteSource;
+  terrain: RouteTerrain;
+  points: TrailPoint[];
+  is_primary: boolean;
+}
+
+/** What a preview returns: the simplified path and its stats, nothing stored. */
+export interface RouteSummary {
+  path: TrailPoint[];
+  distance_m: number;
+  elevation_gain_m: number | null;
+  duration_min: number | null;
+  terrain: RouteTerrain;
+  // Where the heights came from, e.g. the GPX itself or the terrain dataset;
+  // null when there are none.
+  elevation_source: string | null;
+}
+
+// The OSM import names why it found nothing ("No mapped footpath reaches the
+// spot") rather than guessing a path.
+export type OsmPreview = RouteSummary | { reason: string };
 
 export interface DeletionRequest {
   id: number;
@@ -758,6 +829,26 @@ export const api = {
   getPlaceHours: (placeId: number) => axios.get<PlaceHours>(`${ADMIN}/places/${placeId}/hours`).then(res => res.data),
   savePlaceHours: (placeId: number, data: PlaceHours) =>
     axios.put<PlaceHours>(`${ADMIN}/places/${placeId}/hours`, data).then(res => res.data),
+  // Trailheads and their hiking routes. None of these ever moves the place's
+  // own coordinates: check-in stays at the spot.
+  getTrailheads: (placeId: number) =>
+    axios.get<Trailhead[]>(`${ADMIN}/places/${placeId}/trailheads`).then(res => res.data),
+  createTrailhead: (placeId: number, data: TrailheadPayload) =>
+    axios.post<Trailhead>(`${ADMIN}/places/${placeId}/trailheads`, data).then(res => res.data),
+  // Partial on purpose: the backend writes exactly the fields sent.
+  updateTrailhead: (id: number, data: Partial<TrailheadPayload>) =>
+    axios.put<Trailhead>(`${ADMIN}/trailheads/${id}`, data).then(res => res.data),
+  deleteTrailhead: (id: number) => axios.delete(`${ADMIN}/trailheads/${id}`).then(res => res.data),
+  createRoute: (trailheadId: number, data: RoutePayload) =>
+    axios.post<HikingRoute>(`${ADMIN}/trailheads/${trailheadId}/routes`, data).then(res => res.data),
+  updateRoute: (id: number, data: Partial<Omit<RoutePayload, 'source'>>) =>
+    axios.put<HikingRoute>(`${ADMIN}/routes/${id}`, data).then(res => res.data),
+  deleteRoute: (id: number) => axios.delete(`${ADMIN}/routes/${id}`).then(res => res.data),
+  // Both previews are stateless: nothing is saved until createRoute.
+  previewRoute: (data: { points: TrailPoint[]; terrain: RouteTerrain }) =>
+    axios.post<RouteSummary>(`${ADMIN}/routes/preview`, data).then(res => res.data),
+  previewOsmRoute: (trailheadId: number) =>
+    axios.post<OsmPreview>(`${ADMIN}/trailheads/${trailheadId}/routes/osm-preview`).then(res => res.data),
   // Admin-only, uncached — the panel edits categories and must see them fresh.
   getCategories: () => axios.get<Category[]>(`${ADMIN}/categories`).then(res => res.data),
   createCategory: (data: { name: string; icon_name?: string; default_spending_minutes?: number; points?: number }) =>
