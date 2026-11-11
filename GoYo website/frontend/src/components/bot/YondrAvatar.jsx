@@ -219,14 +219,19 @@ function Robot({ motion, still, pointer, view }) {
     // Soft attack and release avoid a snap when the gesture ends or is replaced.
     const envelope = duration ? smoothstep(progress, 0, 0.16) * (1 - smoothstep(progress, 0.72, 1)) : 0
     const t = s.idle
-    const gazeX = still ? 0 : pointer.current.y * 0.12
-    const gazeY = still ? 0 : pointer.current.x * 0.2
-    let hx = gazeX, hy = gazeY, hz = 0
+    const gazeX = still ? 0 : pointer.current.y * 0.18
+    const gazeY = still ? 0 : pointer.current.x * 0.36
+    // Keep the resting guide alive even when nobody is moving the pointer.
+    // The small look-around fades out while a conversation gesture plays.
+    const idleWeight = still ? 0 : 1 - envelope
+    let hx = gazeX + Math.sin(t * 0.7) * 0.025 * idleWeight
+    let hy = gazeY + Math.sin(t * 0.5) * 0.065 * idleWeight
+    let hz = Math.sin(t * 0.6) * 0.025 * idleWeight
     let lz = -0.17, rz = 0.17, lx = 0, rx = 0, le = -0.08, re = -0.08
     let lean = 0, lift = 0, eyeY = 1, mouthScale = 1
 
     if (motion.name === 'hello') {
-      hz = 0.12 * envelope
+      hz += 0.12 * envelope
       hy += -0.12 * envelope
       lz -= (2.02 + (still ? 0.05 : Math.sin(elapsed * 11) * 0.2)) * envelope
       lx = -0.18 * envelope
@@ -235,14 +240,14 @@ function Robot({ motion, still, pointer, view }) {
     } else if (motion.name === 'listen') {
       hx += 0.1 * envelope
       hy += (still ? 0.12 : Math.sin(elapsed * 2.0) * 0.19) * envelope
-      hz = -0.2 * envelope
+      hz -= 0.2 * envelope
       lean = 0.055 * envelope
       eyeY = 1 + 0.12 * envelope
       rz += 0.13 * envelope
     } else if (motion.name === 'think') {
       hx -= 0.18 * envelope
       hy -= 0.23 * envelope
-      hz = 0.15 * envelope
+      hz += 0.15 * envelope
       // Lift forward, then fold the forearm upward in front of the chest.
       // Keeping shoulder roll small avoids sweeping the hand through the body.
       rz -= 0.47 * envelope
@@ -254,7 +259,7 @@ function Robot({ motion, still, pointer, view }) {
       // Exactly two broad head nods during the middle of the gesture.
       const nodPhase = clamp((progress - 0.12) / 0.7, 0, 1)
       hx += (still ? 0.19 : Math.sin(nodPhase * Math.PI * 4) * 0.23) * envelope
-      hz = -0.055 * envelope
+      hz -= 0.055 * envelope
       lift = (still ? 0 : Math.sin(nodPhase * Math.PI * 2) ** 2 * 0.035) * envelope
       eyeY = 1 - 0.4 * envelope
       mouthScale = 1 + 0.25 * envelope
@@ -311,7 +316,6 @@ function Robot({ motion, still, pointer, view }) {
   )
 }
 
-
 class AvatarBoundary extends Component {
   state = { failed: false }
   static getDerivedStateFromError() { return { failed: true } }
@@ -321,14 +325,12 @@ class AvatarBoundary extends Component {
 function ContextGuard({ onLost }) {
   const canvas = useThree((state) => state.gl.domElement)
   useEffect(() => {
-    // Keep a recognizable avatar if the browser discards the GPU context.
-    // The static fallback lasts until remount; the conversation stays usable.
-    const handleLost = (event) => {
+    const handleLoss = (event) => {
       event.preventDefault()
       onLost(true)
     }
-    canvas.addEventListener('webglcontextlost', handleLost)
-    return () => canvas.removeEventListener('webglcontextlost', handleLost)
+    canvas.addEventListener('webglcontextlost', handleLoss)
+    return () => canvas.removeEventListener('webglcontextlost', handleLoss)
   }, [canvas, onLost])
   return null
 }
@@ -338,12 +340,35 @@ function ContextGuard({ onLost }) {
  * Increment id to replay a gesture. All four ease back to idle automatically.
  * Static rendering honors OS reduced motion, explicit pause and background tabs.
  */
-export default function YondrAvatar({ motion = STILL, paused = false, className = '', view = 'front' }) {
+export default function YondrAvatar({ motion = STILL, paused = false, className = '', view = 'front', trackPointer = 'stage' }) {
   const reduced = useSyncExternalStore(subscribeMotion, getReducedMotion, getFalse)
   const visible = useSyncExternalStore(subscribeVisibility, getVisible, getTrue)
   const [contextLost, setContextLost] = useState(false)
   const pointer = useRef({ x: 0, y: 0 })
   const still = paused || reduced || !visible
+
+  useEffect(() => {
+    if (trackPointer !== 'page' || still || contextLost) return
+    const reset = () => { pointer.current = { x: 0, y: 0 } }
+    const follow = (event) => {
+      if (event.pointerType === 'touch') return
+      pointer.current = {
+        x: clamp((event.clientX / window.innerWidth) * 2 - 1, -1, 1),
+        y: clamp((event.clientY / window.innerHeight) * 2 - 1, -1, 1),
+      }
+    }
+    const leave = (event) => { if (!event.relatedTarget) reset() }
+    // Listen on the page so the transparent launcher can keep its drag handling.
+    window.addEventListener('pointermove', follow, { passive: true })
+    window.addEventListener('pointerout', leave, { passive: true })
+    window.addEventListener('blur', reset)
+    return () => {
+      window.removeEventListener('pointermove', follow)
+      window.removeEventListener('pointerout', leave)
+      window.removeEventListener('blur', reset)
+      reset()
+    }
+  }, [trackPointer, still, contextLost])
 
   return (
     <div
@@ -352,14 +377,14 @@ export default function YondrAvatar({ motion = STILL, paused = false, className 
       aria-label="Yondr, GoYo’s friendly explorer robot"
       style={{ width: '100%', height: '100%', minHeight: 0 }}
       onPointerMove={(event) => {
-        if (still || event.pointerType === 'touch') return
+        if (trackPointer !== 'stage' || still || event.pointerType === 'touch') return
         const rect = event.currentTarget.getBoundingClientRect()
         pointer.current = {
           x: clamp(((event.clientX - rect.left) / rect.width) * 2 - 1, -1, 1),
           y: clamp(((event.clientY - rect.top) / rect.height) * 2 - 1, -1, 1),
         }
       }}
-      onPointerLeave={() => { pointer.current = { x: 0, y: 0 } }}
+      onPointerLeave={() => { if (trackPointer === 'stage') pointer.current = { x: 0, y: 0 } }}
     >
       <AvatarBoundary>
         {contextLost ? <YondrStaticAvatar /> : <Canvas

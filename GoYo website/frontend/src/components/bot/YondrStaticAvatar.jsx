@@ -1,6 +1,5 @@
 import logoMark from './assets/goyonder-mark.png'
 
-// Full-body lightweight launcher before Three.js loads, and a graphics fallback.
 export default function YondrStaticAvatar() {
   return (
     <svg viewBox="0 0 260 300" width="100%" height="100%" aria-hidden="true" style={{ display: 'block' }}>
@@ -33,3 +32,4 @@ export default function YondrStaticAvatar() {
     </svg>
   )
 }
+

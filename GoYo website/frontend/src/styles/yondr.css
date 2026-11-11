@@ -85,10 +85,12 @@
 .ynd-widget .ynd-chat { height: min(620px, calc(100dvh - 130px)); }
 .ynd-widget .ynd-chat__header { gap: 5px; padding-left: 16px; }
 .ynd-widget .ynd-chat__identity h2 span { display: none; }
-.ynd-launcher { display: block; flex: none; width: var(--ynd-launcher-width, 84px); height: var(--ynd-launcher-height, 94px); padding: 0; border: 0; border-radius: 20px; background: transparent; color: var(--ynd-ink); box-shadow: none; }
-.ynd-launcher__avatar { display: block; width: 100%; height: 100%; background: transparent; }
+.ynd-launcher { display: flex; align-items: center; gap: 10px; min-height: 68px; padding: 6px 19px 6px 9px; border: 1px solid #d6e4df; border-radius: 40px; background: #fff; color: var(--ynd-ink); box-shadow: 0 8px 24px #0f1b3b12; }
+.ynd-launcher__avatar { display: block; width: 48px; height: 48px; border-radius: 50%; overflow: hidden; background: #eef5f0; }
 .ynd-launcher__avatar > svg { width: 100%; height: 100%; }
-.ynd-launcher .ynd-avatar-fallback svg { max-width: 100%; max-height: 100%; }
+.ynd-launcher > span:nth-child(2) { text-align: left; font-weight: 600; font-size: 12px; }
+.ynd-launcher small { display: block; margin-top: 2px; font-size: 9px; font-weight: 400; color: var(--ynd-muted); }
+.ynd-launcher__dot { width: 7px; height: 7px; border-radius: 50%; background: var(--ynd-deep); margin-left: 6px; }
 @media (max-width: 500px) {
   .ynd-widget { right: max(12px, env(safe-area-inset-right)); bottom: max(12px, env(safe-area-inset-bottom)); }
   .ynd-widget > div[role='dialog'] { width: calc(100vw - 24px); }

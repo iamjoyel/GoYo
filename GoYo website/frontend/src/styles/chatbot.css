@@ -1,49 +1,100 @@
 @import './yondr.css';
 
-/* Approved Yondr UI with the site's existing drag and edge-snap behavior. */
-.cbot.ynd-widget {
-  --ynd-launcher-width: 84px;
-  --ynd-launcher-height: 94px;
-  right: max(clamp(12px, 2.6vw, 26px), env(safe-area-inset-right));
+/* The traveller itself is the launcher. The chat keeps its approved design. */
+.cbot {
+  --cbot-launcher-height: 94px;
+  --cbot-gap: 8px;
+  --cbot-side-space: max(clamp(12px, 2.6vw, 26px), env(safe-area-inset-left), env(safe-area-inset-right));
+  position: fixed;
+  right: var(--cbot-side-space);
   bottom: max(clamp(10px, 2vw, 20px), env(safe-area-inset-bottom));
   z-index: var(--z-bot);
+  display: flex;
+  flex-direction: column;
+  align-items: flex-end;
+  gap: var(--cbot-gap);
   transition: opacity 0.25s ease, transform 0.25s ease, visibility 0.25s ease;
 }
-.cbot.cbot--snapping {
+
+.cbot--snapping {
   transition: opacity 0.25s ease, transform 0.25s ease, visibility 0.25s ease,
     left 0.28s var(--ease-out), right 0.28s var(--ease-out),
     top 0.28s var(--ease-out), bottom 0.28s var(--ease-out);
 }
-.cbot.cbot--left { align-items: flex-start; }
-.cbot.cbot--hidden { opacity: 0; transform: translateY(12px) scale(0.94); visibility: hidden; pointer-events: none; }
-.cbot .ynd-launcher { touch-action: none; user-select: none; }
-.cbot .ynd-launcher__avatar { pointer-events: none; }
-.cbot > div[role='dialog'] { width: min(392px, calc(100vw - 2 * clamp(12px, 2.6vw, 26px))); }
-.cbot .ynd-chat { height: min(620px, calc(100dvh - var(--ynd-panel-clearance, 108px) - var(--ynd-launcher-height) - 12px)); }
-.cbot .ynd-chat__header, .cbot .ynd-chat__footer { flex-shrink: 0; }
-.cbot .ynd-composer input:focus-visible { outline: none; }
+.cbot--left { align-items: flex-start; }
+.cbot--hidden { opacity: 0; transform: translateY(12px) scale(0.94); visibility: hidden; pointer-events: none; }
+
+.cbot-fab {
+  position: relative;
+  display: block;
+  flex: 0 0 auto;
+  width: 84px;
+  height: var(--cbot-launcher-height);
+  padding: 0;
+  border: 0;
+  border-radius: 0;
+  background: transparent;
+  box-shadow: none;
+  touch-action: none;
+  cursor: pointer;
+  -webkit-tap-highlight-color: transparent;
+}
+.cbot-fab:focus-visible { outline: 2px solid var(--accent); outline-offset: 3px; border-radius: 18px; }
+.cbot-fab-placeholder { display: block; width: 100%; height: 100%; background: transparent; }
+.cbot-fab .ynd-avatar-fallback { width: 100%; height: 100%; background: transparent; }
+.cbot-fab .ynd-avatar-fallback svg { width: 100%; height: 100%; max-width: 100%; max-height: 100%; }
+.cbot-fab .yondr-avatar, .cbot-fab canvas { display: block; width: 100%; height: 100%; }
+
+.cbot-panel {
+  display: flex;
+  flex: 0 0 auto;
+  width: min(392px, calc(100vw - var(--cbot-side-space) * 2));
+  height: var(--cbot-panel-height, min(620px, calc(var(--cbot-viewport-height, 100dvh) - var(--cbot-anchor-inset, 20px) - var(--cbot-opposite-inset, 88px) - var(--cbot-launcher-height) - var(--cbot-gap))));
+  min-height: 0;
+  transform-origin: bottom right;
+  animation: cbot-panel-in 0.22s var(--ease-out);
+}
+.cbot-panel[hidden] { display: none; }
+.cbot--left .cbot-panel { transform-origin: bottom left; }
+.cbot--top .cbot-panel { transform-origin: top right; }
+.cbot--left.cbot--top .cbot-panel { transform-origin: top left; }
+.cbot-panel .ynd-chat { height: 100%; min-height: 0; }
+.cbot-panel .ynd-chat__header { flex-shrink: 0; gap: 5px; padding-left: 16px; }
+.cbot-panel .ynd-chat__footer { flex-shrink: 0; }
+.cbot-panel .ynd-chat__identity h2 span { display: none; }
+
+@keyframes cbot-panel-in {
+  from { opacity: 0; transform: translateY(10px) scale(0.98); }
+  to { opacity: 1; transform: translateY(0) scale(1); }
+}
+
 @media (min-width: 768px) {
-  .cbot.ynd-widget { --ynd-launcher-width: 104px; --ynd-launcher-height: 116px; }
+  .cbot { --cbot-launcher-height: 116px; }
+  .cbot-fab { width: 104px; }
 }
-/* Give landscape phones and short windows usable conversation space. */
-@media (max-height: 600px) {
-  .cbot.cbot--open > div[role='dialog'] {
-    position: fixed;
-    top: 80px;
-    bottom: max(8px, env(safe-area-inset-bottom));
-    right: max(12px, env(safe-area-inset-right));
-    width: min(392px, calc(100vw - 24px));
-  }
-  .cbot.cbot--left > div[role='dialog'] { left: max(12px, env(safe-area-inset-left)); right: auto; }
-  .cbot.cbot--open .ynd-launcher { display: none; }
-  .cbot .ynd-chat { height: 100%; }
-  .cbot .ynd-chat__header { min-height: 62px; padding: 7px 12px; }
-  .cbot .ynd-chat__portrait { flex-basis: 36px; height: 36px; }
-  .cbot .ynd-chat__body { padding: 14px 18px; }
-  .cbot .ynd-chat__footer { padding: 7px 12px; }
-  .cbot .ynd-followups { display: none; }
-  .cbot .ynd-chat__note { margin-top: 5px; }
+
+/* A landscape phone (or its open keyboard) needs the available height for
+   conversation. The launcher returns as soon as the panel is minimized. */
+.cbot--compact.cbot--open .cbot-fab { display: none; }
+.cbot--compact .cbot-panel {
+  position: fixed;
+  top: max(88px, env(safe-area-inset-top));
+  right: max(12px, env(safe-area-inset-right));
+  left: max(12px, env(safe-area-inset-left));
+  width: min(392px, calc(100vw - max(12px, env(safe-area-inset-left)) - max(12px, env(safe-area-inset-right))));
+  height: calc(var(--cbot-viewport-height, 100dvh) - max(88px, env(safe-area-inset-top)) - max(12px, env(safe-area-inset-bottom)));
+  margin-left: auto;
+  animation: none;
 }
+.cbot--left.cbot--compact .cbot-panel { margin-left: 0; margin-right: auto; }
+.cbot--compact .ynd-chat { border-radius: 18px; }
+.cbot--compact .ynd-chat__header { min-height: 64px; padding-top: 8px; padding-bottom: 8px; }
+.cbot--compact .ynd-chat__portrait { flex-basis: 40px; height: 40px; }
+.cbot--compact .ynd-chat__body { padding-top: 18px; padding-bottom: 14px; }
+.cbot--compact .ynd-chat__footer { padding-top: 8px; padding-bottom: 8px; }
+.cbot--compact .ynd-chat__note { display: none; }
+
 @media (prefers-reduced-motion: reduce) {
-  .cbot.ynd-widget, .cbot.cbot--snapping { transition: none; }
+  .cbot, .cbot--snapping { transition: none; }
+  .cbot-panel { animation: none; }
 }

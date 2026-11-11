@@ -21,7 +21,7 @@ export default function YondrChat({ answerQuestion = answer, onMotion, onClose, 
   const field = useRef(null)
   const pending = useRef(null)
   const composing = useRef(false)
-  const programmaticFocus = useRef(false)
+  const suppressFocusMotion = useRef(false)
   const titleId = useId()
   const helpId = useId()
 
@@ -31,9 +31,11 @@ export default function YondrChat({ answerQuestion = answer, onMotion, onClose, 
   }, [messages, busy, error])
   useEffect(() => {
     if (!autoFocus) return
-    programmaticFocus.current = true
-    field.current?.focus()
-    programmaticFocus.current = false
+    // Programmatic opening focus must not replace the greeting animation.
+    suppressFocusMotion.current = true
+    field.current?.focus({ preventScroll: true })
+    suppressFocusMotion.current = false
+    if (list.current) list.current.scrollTop = list.current.scrollHeight
   }, [autoFocus])
 
   async function send(raw) {
@@ -80,9 +82,9 @@ export default function YondrChat({ answerQuestion = answer, onMotion, onClose, 
     setBusy(false)
     setError('')
     onMotion?.('hello')
-    programmaticFocus.current = true
-    field.current?.focus()
-    programmaticFocus.current = false
+    suppressFocusMotion.current = true
+    field.current?.focus({ preventScroll: true })
+    suppressFocusMotion.current = false
   }
 
   return (
@@ -129,7 +131,7 @@ export default function YondrChat({ answerQuestion = answer, onMotion, onClose, 
       <footer className="ynd-chat__footer">
         {messages.length > 0 && <div className="ynd-followups">{['Explore spots', 'Plan a trip', 'Connect'].map(question => <button type="button" key={question} disabled={busy} onClick={() => send(question)}>{question}</button>)}</div>}
         <form className="ynd-composer" onSubmit={event => { event.preventDefault(); if (!composing.current) send(input) }}>
-          <input ref={field} value={input} onChange={event => setInput(event.target.value)} onFocus={() => { if (!busy && !programmaticFocus.current) onMotion?.('listen') }} onCompositionStart={() => { composing.current = true }} onCompositionEnd={() => { composing.current = false }} onKeyDown={event => { if (event.key === 'Enter' && (event.nativeEvent.isComposing || composing.current)) event.preventDefault() }} aria-label="Ask Yondr a question" aria-describedby={helpId} placeholder="A little curious? Ask away…" maxLength={500} autoComplete="off" />
+          <input ref={field} value={input} onChange={event => setInput(event.target.value)} onFocus={() => { if (!busy && !suppressFocusMotion.current) onMotion?.('listen') }} onCompositionStart={() => { composing.current = true }} onCompositionEnd={() => { composing.current = false }} onKeyDown={event => { if (event.key === 'Enter' && (event.nativeEvent.isComposing || composing.current)) event.preventDefault() }} aria-label="Ask Yondr a question" aria-describedby={helpId} placeholder="A little curious? Ask away…" maxLength={500} autoComplete="off" />
           <button type="submit" aria-label="Send message" disabled={busy || !input.trim()}><ArrowUp size={20} strokeWidth={2} /></button>
         </form>
         <p id={helpId} className="ynd-chat__note"><span />Your guide to GoYo · Replies from the app FAQ</p>
