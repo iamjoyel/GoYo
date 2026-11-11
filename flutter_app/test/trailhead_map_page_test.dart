@@ -158,7 +158,7 @@ void main() {
     await tester.tap(find.text('Navigate to Trailhead'));
     await tester.pumpAndSettle();
     expect(opened, [mapsDirectionsUri(55.95, -3.17)]);
-    expect(find.text('Opening Google Maps…'), findsOneWidget);
+    expect(find.text('Opening Maps…'), findsOneWidget);
   });
 
   testWidgets('a maps app gets the trailhead and its name, and is the one named', (tester) async {

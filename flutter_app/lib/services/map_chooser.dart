@@ -125,6 +125,15 @@ Future<MapHandoff> chooseAndNavigate(
 
 bool _handingOff = false;
 
+/// How long the installed-apps lookup may take before Navigate falls back to
+/// the browser link. A platform-channel answer normally takes milliseconds.
+const mapDiscoveryTimeout = Duration(seconds: 3);
+
+/// How long a hand-off to the chosen app may take before it counts as failed.
+/// A plugin call that never returned has hung this phone before (Nearby's
+/// authorize, 674771f); without a bound it would hold the guard for good.
+const mapLaunchTimeout = Duration(seconds: 10);
+
 Future<MapHandoff> _chooseAndNavigate(
   BuildContext context,
   double latitude,
@@ -138,10 +147,13 @@ Future<MapHandoff> _chooseAndNavigate(
 }) async {
   List<SupportedMap> installed;
   try {
+    // Bounded, like the launch below: while this runs the double-press guard
+    // is up for every Navigate in the app, so a lookup that never answered
+    // would leave them all dead until the app was killed.
     final found = await (discover ?? _discover)(
       LocationCoords(latitude, longitude, title: title),
       mapAppsFor(platform ?? defaultTargetPlatform),
-    );
+    ).timeout(mapDiscoveryTimeout);
     // Discovery also returns apps that are NOT installed but have a web
     // link. Opening one of those opens a browser, which is not what a list
     // of apps promises.
@@ -154,7 +166,9 @@ Future<MapHandoff> _chooseAndNavigate(
   }
 
   if (installed.isEmpty) {
-    const name = 'Google Maps';
+    // "Maps", not "Google Maps": with no maps app installed this link opens
+    // in a browser, and the snack must not name an app that isn't there.
+    const name = 'Maps';
     onChosen?.call(name);
     final ok = await (fallback ?? openInMaps)(
         mapsDirectionsUri(latitude, longitude));
@@ -187,7 +201,7 @@ Future<MapHandoff> _chooseAndNavigate(
   if (choice == null) return const MapCancelled();
   onChosen?.call(choice.name);
   try {
-    await choice.show();
+    await choice.show().timeout(mapLaunchTimeout);
     return MapOpened(choice.name);
   } catch (e) {
     // MapLaunchException, or a PlatformException from the channel: either
@@ -215,8 +229,8 @@ class _AppIcon extends StatelessWidget {
         borderRadius: radius,
         border: Border.all(
           width: 0.5,
-          color: (GoYo.dark ? Colors.white : Colors.black)
-              .withValues(alpha: 0.12),
+          // The theme's own hairline, so it follows the card in both themes.
+          color: GoYo.lineStrong,
         ),
       ),
       child: ClipRRect(

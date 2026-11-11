@@ -164,7 +164,7 @@ void main() {
     await tester.pumpAndSettle();
     expect(find.text('Salisbury Crags'), findsNothing); // the sheet is gone
     // No maps app in a test, so the honest second message follows.
-    expect(snacks, ['Opening Google Maps…', 'Could not open Maps']);
+    expect(snacks, ['Opening Maps…', 'Could not open Maps']);
   });
 
   group('with two maps apps installed', () {

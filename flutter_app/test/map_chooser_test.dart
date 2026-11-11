@@ -1,4 +1,5 @@
 import 'dart:async';
+import 'dart:io';
 
 import 'package:flutter/material.dart';
 import 'package:flutter_app/services/map_chooser.dart';
@@ -86,8 +87,9 @@ void main() {
     expect(fallbackUrls, [
       Uri.parse('https://www.google.com/maps/dir/?api=1&destination=55.95,-3.17'),
     ]);
-    expect(chosen, ['Google Maps']);
-    expect(await result, isA<MapOpened>().having((r) => r.appName, 'app', 'Google Maps'));
+    // "Maps", not "Google Maps": with no maps app this link opens a browser.
+    expect(chosen, ['Maps']);
+    expect(await result, isA<MapOpened>().having((r) => r.appName, 'app', 'Maps'));
   });
 
   testWidgets('the browser fallback failing is a failure, not silence', (tester) async {
@@ -99,6 +101,48 @@ void main() {
     final result = await press(tester, (_, _) async => throw Exception('no plugin'));
     expect(fallbackUrls, hasLength(1));
     expect(await result, isA<MapOpened>());
+  });
+
+  testWidgets('a lookup that never answers falls back instead of hanging', (tester) async {
+    final result = await press(tester, (_, _) => Completer<List<SupportedMap>>().future);
+    expect(fallbackUrls, isEmpty);
+    await tester.pump(mapDiscoveryTimeout + const Duration(milliseconds: 100));
+    expect(fallbackUrls, hasLength(1));
+    expect(await result, isA<MapOpened>());
+  });
+
+  testWidgets('a launch that never returns fails, and Navigate works again after', (tester) async {
+    final hung = SupportedMap.launchable(
+      map: MapApp.waze,
+      isInstalled: true,
+      launcher: () => Completer<void>().future,
+    );
+    final first = await press(tester, discovering([hung]));
+    await tester.pump(mapLaunchTimeout + const Duration(milliseconds: 100));
+    expect(await first, isA<MapFailed>());
+
+    // The guard was released: a second press is not swallowed.
+    final second = await press(tester, discovering([app(MapApp.google)]));
+    expect(await second, isA<MapOpened>());
+    expect(launched, ['google']);
+  });
+
+  test('every app Android is asked about is declared for package visibility', () {
+    final manifest = File('android/app/src/main/AndroidManifest.xml').readAsStringSync();
+    for (final app in mapAppsFor(TargetPlatform.android)) {
+      expect(manifest, contains('android:name="${app.playStoreId}"'),
+          reason: '${app.name} would always read as not installed');
+    }
+  });
+
+  test('every app iOS is asked about has its URL scheme declared', () {
+    final plist = File('ios/Runner/Info.plist').readAsStringSync();
+    for (final app in mapAppsFor(TargetPlatform.iOS)) {
+      final scheme = app.iosScheme;
+      if (scheme == null || app == MapApp.apple) continue; // Apple Maps needs none
+      expect(plist, contains('<string>${scheme.replaceAll('://', '')}</string>'),
+          reason: '${app.name} would always read as not installed');
+    }
   });
 
   testWidgets('one app installed opens it with no list', (tester) async {
