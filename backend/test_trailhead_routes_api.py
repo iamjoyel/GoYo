@@ -406,6 +406,26 @@ def test_the_osm_preview_returns_the_mapped_path(net):
     assert _route_rows() == []
 
 
+def test_the_osm_preview_hands_back_the_points_it_measured(net):
+    # The stored path is simplified, and a simplified line is shorter: a
+    # dashboard that saved `path` would store a shorter distance than the
+    # preview showed. `points` is the unsimplified line, ready to POST.
+    from trails.osm_path import find_path
+    _pid, tid, start, spot = _spot_and_trailhead()
+    net.osm = _osm_fixture(start, spot)
+    out = client.post(f"/api/admin/trailheads/{tid}/routes/osm-preview",
+                      headers=_admin_headers()).json()
+    found = find_path(net.osm, start, spot)
+    assert out["points"] == [[round(p[0], 7), round(p[1], 7), None]
+                             for p in found.points]
+    again = client.post("/api/admin/routes/preview",
+                        json={"points": out["points"], "terrain": out["terrain"]},
+                        headers=_admin_headers())
+    assert again.status_code == 200, again.text
+    assert again.json()["distance_m"] == out["distance_m"]
+    assert again.json()["path"] == out["path"]
+
+
 def test_the_osm_preview_names_why_when_nothing_connects(net):
     _pid, tid, start, spot = _spot_and_trailhead()
     net.osm = _osm_fixture(start, spot, connected=False)

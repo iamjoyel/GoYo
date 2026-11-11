@@ -9899,7 +9899,14 @@ def preview_admin_osm_route(trailhead_id: int, db: Session = Depends(get_db)):
     found = trails_osm_route(start, end, _trails_http_get)
     if not found.points:
         return {"reason": found.reason or "No mapped footpath connects the trailhead to the spot"}
-    return _summarise_route(found.points, found.terrain)
+    # `points` is the unsimplified line for the dashboard to save: saving the
+    # simplified `path` would store a shorter distance than this preview
+    # showed. Rounded first and measured as rounded, so a save of exactly
+    # these points reproduces this summary.
+    points = [[round(p[0], 7), round(p[1], 7), None] for p in found.points]
+    summary = _summarise_route(points, found.terrain)
+    summary["points"] = points
+    return summary
 
 # Itinerary Calculation Engine
 def calculate_haversine_km(lat1, lon1, lat2, lon2):
