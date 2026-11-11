@@ -6,12 +6,14 @@ import 'package:flutter_app/app_theme.dart';
 import 'package:flutter_app/models/place_model.dart';
 import 'package:flutter_app/models/trailhead.dart';
 import 'package:flutter_app/services/location_access.dart';
+import 'package:flutter_app/services/map_chooser.dart';
 import 'package:flutter_app/services/maps_launcher.dart';
 import 'package:flutter_app/trailhead_map_page.dart';
 import 'package:flutter_map/flutter_map.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:google_fonts/google_fonts.dart';
 import 'package:latlong2/latlong.dart';
+import 'package:map_launcher/map_launcher.dart';
 
 /// The full-screen route map behind "View Routes": the route line, where
 /// the walk starts, the spot, and the traveller once (and only once) their
@@ -73,6 +75,7 @@ void main() {
     Trailhead th, {
     Stream<LatLng>? positions,
     Future<bool> Function(Uri)? openMaps,
+    MapDiscovery? discoverMaps,
   }) async {
     tester.view.physicalSize = const Size(1080, 2340);
     tester.view.devicePixelRatio = 2.625;
@@ -85,6 +88,8 @@ void main() {
         positionStream: positions ?? const Stream.empty(),
         tileLayer: const SizedBox.shrink(),
         openMaps: openMaps,
+        // No maps app unless a test says otherwise: the browser fallback.
+        discoverMaps: discoverMaps ?? (_, _) async => [],
       ),
     ));
     await tester.pumpAndSettle();
@@ -152,7 +157,25 @@ void main() {
     });
     await tester.tap(find.text('Navigate to Trailhead'));
     await tester.pumpAndSettle();
-    expect(opened, [mapsSearchUri(55.95, -3.17)]);
+    expect(opened, [mapsDirectionsUri(55.95, -3.17)]);
+    expect(find.text('Opening Google Maps…'), findsOneWidget);
+  });
+
+  testWidgets('a maps app gets the trailhead and its name, and is the one named', (tester) async {
+    final launched = <LocationCoords>[];
+    await pump(tester, twoRoutes, discoverMaps: (destination, _) async => [
+          SupportedMap.launchable(
+            map: MapApp.waze,
+            isInstalled: true,
+            launcher: () async => launched.add(destination),
+          ),
+        ]);
+    await tester.tap(find.text('Navigate to Trailhead'));
+    await tester.pumpAndSettle();
+    expect(launched.single.lat, 55.95);
+    expect(launched.single.lng, -3.17);
+    expect(launched.single.title, 'Holyrood Park Main Entrance');
+    expect(find.text('Opening Waze…'), findsOneWidget);
   });
 
   testWidgets('a hand-off that fails says so', (tester) async {

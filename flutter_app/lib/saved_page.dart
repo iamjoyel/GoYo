@@ -23,7 +23,7 @@ import 'widgets/action_popover.dart';
 import 'widgets/time_window.dart';
 import 'widgets/trip_notes_popover.dart';
 import 'widgets/place_sheet.dart';
-import 'services/maps_launcher.dart';
+import 'services/map_chooser.dart';
 import 'services/load_state.dart';
 
 /// How the page is presented:
@@ -371,13 +371,24 @@ class _SavedPageState extends State<SavedPage> {
         .showSnackBar(SnackBar(content: Text(message)));
   }
 
-  Future<void> _launchNavigation(double lat, double lon) async {
+  /// One per card, so the maps chooser unfolds from the Navigate that was
+  /// pressed. Kept rather than made per build: a new GlobalKey each build
+  /// would rebuild the button from scratch every time the grid redraws.
+  final _navigateKeys = <int, GlobalKey>{};
+
+  Future<void> _launchNavigation(PlaceModel place, GlobalKey anchorKey) async {
     // Was: `if (await canLaunchUrl(url)) launchUrl(...)` and nothing else --
     // so when canLaunchUrl answered false from an undeclared <queries> intent,
     // the Navigate button did nothing and said nothing. See openInMaps.
-    if (!await openInMaps(mapsSearchUri(lat, lon))) {
-      _snack('Could not open Maps');
-    }
+    final result = await chooseAndNavigate(
+      context,
+      place.latitude,
+      place.longitude,
+      title: place.placeName,
+      anchorKey: anchorKey,
+      onChosen: (app) => _snack('Opening $app…'),
+    );
+    if (result is MapFailed) _snack('Could not open Maps');
   }
 
   /// THE one spot popup: the shared Explore sheet (image, rating, save,
@@ -1867,6 +1878,7 @@ class _SavedPageState extends State<SavedPage> {
   }
 
   Widget _buildPlaceCardGrid(PlaceModel place) {
+    final navigateKey = _navigateKeys.putIfAbsent(place.id, GlobalKey.new);
     return SoftPressable(
       onTap: () => _openSpotSheet(place),
       builder: (context, s) => SoftSurface(
@@ -1972,12 +1984,12 @@ class _SavedPageState extends State<SavedPage> {
                       ],
                     ),
                     SoftButton.secondary(
+                      key: navigateKey,
                       label: 'Navigate',
                       icon: Icons.navigation_rounded,
                       compact: true,
                       expand: true,
-                      onPressed: () =>
-                          _launchNavigation(place.latitude, place.longitude),
+                      onPressed: () => _launchNavigation(place, navigateKey),
                     ),
                   ],
                 ),
