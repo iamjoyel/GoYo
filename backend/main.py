@@ -9893,8 +9893,8 @@ def preview_admin_osm_route(trailhead_id: int, db: Session = Depends(get_db)):
     if not place:
         raise HTTPException(status_code=404, detail="Not found")
     start, end = (th.latitude, th.longitude), (place.latitude, place.longitude)
-    # Up to three Overpass mirrors at 20 s, then the height lookup: none of it
-    # needs the database.
+    # Up to 40 s of Overpass mirrors (trails/osm_path.py's budget), then the
+    # height lookup: none of it needs the database.
     db.rollback()
     found = trails_osm_route(start, end, _trails_http_get)
     if not found.points:

@@ -12,6 +12,7 @@ from __future__ import annotations
 import heapq
 import itertools
 import math
+import time
 from dataclasses import dataclass, field
 
 from trails.geometry import haversine_m
@@ -52,10 +53,15 @@ _SAC_VERY_ROUGH = {"demanding_mountain_hiking", "alpine_hiking",
 _ROUGH_SURFACES = {"rock", "scree", "gravel", "ground", "mud"}
 
 # Overpass's own budget, and the client's a little above it so a slow
-# answer is not cut off just before it lands. Three mirrors at 20 s is the
-# worst an admin preview can wait.
+# answer is not cut off just before it lands.
 _OVERPASS_QUERY_TIMEOUT_S = 15
 _OVERPASS_HTTP_TIMEOUT_S = 20
+# All mirrors together. The preview's height lookup can take 30 s more
+# (trails/elevation.py: three 10 s calls), and a fronting proxy gives up on
+# a request near 100 s, so three mirrors at 20 s plus that (90 s) cut it too
+# fine: the admin saw a gateway error instead of a reason. 40 + 30 leaves
+# room.
+_OVERPASS_BUDGET_S = 40
 
 _M_PER_DEG_LAT = 111_320.0
 
@@ -322,13 +328,18 @@ def _usable(body) -> bool:
     return not (isinstance(remark, str) and "error" in remark.lower())
 
 
-def fetch_osm(a, b, http_get) -> dict | None:
-    """The first mirror's usable answer, or None when every mirror failed."""
+def fetch_osm(a, b, http_get, clock=time.monotonic) -> dict | None:
+    """The first mirror's usable answer, or None when every mirror failed or
+    the budget ran out. Each call's timeout is capped by what is left of it."""
     query = build_query(a, b)
+    started = clock()
     for url in OVERPASS_URLS:
+        remaining = _OVERPASS_BUDGET_S - (clock() - started)
+        if not (remaining > 0):
+            break
         try:
             body = http_get(url, data={"data": query},
-                            timeout=_OVERPASS_HTTP_TIMEOUT_S)
+                            timeout=min(_OVERPASS_HTTP_TIMEOUT_S, remaining))
         except Exception:
             # Timeout, 504, rate limit, whatever the caller's transport
             # raises: try the next mirror, as the planner does.

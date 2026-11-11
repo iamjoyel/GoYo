@@ -358,6 +358,45 @@ def test_every_mirror_failing_is_none():
     assert fetch_osm(TRAILHEAD, SPOT, fake) is None
 
 
+class FakeClock:
+    def __init__(self):
+        self.now = 1000.0
+
+    def __call__(self):
+        return self.now
+
+
+class SlowOverpass(FakeOverpass):
+    """Each answer takes `seconds` of the fake clock to arrive."""
+    def __init__(self, clock, answers):
+        super().__init__([a for a, _s in answers])
+        self.clock = clock
+        self.seconds = [sec for _a, sec in answers]
+
+    def __call__(self, url, **kw):
+        self.clock.now += self.seconds[len(self.calls)]
+        return super().__call__(url, **kw)
+
+
+def test_no_further_mirror_is_tried_once_the_budget_is_spent():
+    # A fronting proxy gives up near 100 s, and the height lookup after this
+    # can take 30 s more: the mirrors get 40 s between them.
+    clock = FakeClock()
+    fake = SlowOverpass(clock, [(TimeoutError("504"), 20), (None, 21), (fixture(), 1)])
+    assert fetch_osm(TRAILHEAD, SPOT, fake, clock=clock) is None
+    assert len(fake.calls) == 2
+
+
+def test_a_later_mirror_gets_only_what_is_left_of_the_budget():
+    clock = FakeClock()
+    fake = SlowOverpass(clock, [(None, 20), (None, 12), (fixture(), 1)])
+    assert fetch_osm(TRAILHEAD, SPOT, fake, clock=clock) == fixture()
+    timeouts = [c[3] for c in fake.calls]
+    assert timeouts[0] == 20
+    assert timeouts[1] == 20
+    assert timeouts[2] == pytest.approx(8)
+
+
 def test_osm_route_finds_the_path():
     result = osm_route(TRAILHEAD, SPOT, FakeOverpass([fixture()]))
     assert result.reason is None
