@@ -304,3 +304,25 @@ def test_areas_holding_goyo_spots_are_listed_first(monkeypatch):
     names = [a["name"] for a in res.json()["areas"]]
     assert names[0] == "The English Lake District WHS"
     assert names[1] == "Lake Constance district, Germany"
+
+
+def test_an_area_search_result_carries_the_trailheads_switch(monkeypatch):
+    # The app builds the spot sheet from this row: without the key, a spot
+    # opened from an area search never showed its Trailhead card.
+    on = _spot(f"Ben Search Test {_RUN}", lat=57.10, lon=-4.90)
+    off = _spot(f"Glen Search Test {_RUN}", lat=57.11, lon=-4.91)
+    db = main.SessionLocal()
+    try:
+        db.get(main.Place, on).trailheads_enabled = True
+        db.commit()
+    finally:
+        db.close()
+    monkeypatch.setattr(main, "geocode_area_candidates", lambda q: [
+        {"lat": 57.1, "lon": -4.9, "name": "Test Glen", "bbox": (57.0, 57.2, -5.0, -4.8),
+         "osm_type": "relation", "osm_id": 1}])
+    monkeypatch.setattr(main, "fetch_area_polygon", lambda t, i: None)
+    res = client.get("/api/app/places/search", params={"location": f"test glen {_RUN}"})
+    assert res.status_code == 200, res.text
+    rows = {r["id"]: r for r in res.json()["results"]}
+    assert rows[on]["trailheads_enabled"] is True
+    assert rows[off]["trailheads_enabled"] is False

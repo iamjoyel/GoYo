@@ -7630,6 +7630,9 @@ def search_places_in_area(request: Request, location: str, unit: str = "mi",
                 "opening_time": p.opening_time,
                 "closing_time": p.closing_time,
                 "is_24_hours": bool(p.is_24_hours),
+                # Hand-built, so PlaceSchema's key is not inherited: without it
+                # a spot opened from this search never shows its Trailhead card.
+                "trailheads_enabled": bool(p.trailheads_enabled),
                 "categories": [
                     {"id": c.id, "name": c.name, "icon_name": c.icon_name}
                     for c in p.categories
