@@ -7,6 +7,7 @@ import { Modal } from '../components/Modal';
 import { ConfirmDialog } from '../components/ConfirmDialog';
 import { useToast } from '../components/toast-context';
 import { LoadError } from '../components/LoadError';
+import { TrailheadsPanel } from '../components/TrailheadsPanel';
 
 interface PlaceForm {
   id?: number;
@@ -158,6 +159,8 @@ export function Locations() {
       (p.categories || []).some(c => c.name.toLowerCase().includes(q))
     );
   }, [places, query]);
+
+  const savedPlace = placeForm.id ? places.find(p => p.id === placeForm.id) : undefined;
 
   // User submissions awaiting review vs. everything else.
   const pendingPlaces = useMemo(
@@ -838,7 +841,18 @@ export function Locations() {
             Show a Trailhead card with starting points and hiking routes on this spot. The spot's own
             location and check-in don't change.
           </span>
+          {placeForm.trailheads_enabled && !placeForm.id && (
+            <div style={{ fontSize: '0.8rem', color: 'var(--muted)', padding: '10px 12px', background: 'var(--surface-3)', borderRadius: 'var(--radius-sm)', marginTop: 10 }}>
+              Save the spot first to add trailheads
+            </div>
+          )}
         </div>
+        {placeForm.trailheads_enabled && savedPlace && (
+          // The saved coordinates, not the form's: the map's spot marker
+          // has to be where the backend routes to, and an unsaved edit to
+          // the latitude above has not moved the spot yet.
+          <TrailheadsPanel placeId={savedPlace.id} spot={{ latitude: savedPlace.latitude, longitude: savedPlace.longitude }} />
+        )}
         <div className="field">
           <label>Categories</label>
           <select
