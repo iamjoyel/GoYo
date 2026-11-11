@@ -58,7 +58,7 @@ Spec: itinerary/hours.py must expose
 import pytest
 
 # This import is the RED failure: itinerary/hours.py does not exist yet.
-from itinerary.hours import build_weekly_hours
+from itinerary.hours import build_weekly_hours, resolve_week
 
 
 MONDAY, TUESDAY, WEDNESDAY, THURSDAY, FRIDAY, SATURDAY, SUNDAY = range(7)
@@ -327,3 +327,109 @@ def test_a_weekday_with_no_row_is_closed_when_other_days_have_rows():
     assert weekly.is_open_at(MONDAY, 10 * 60) is True
     for weekday in (TUESDAY, WEDNESDAY, THURSDAY, FRIDAY, SATURDAY, SUNDAY):
         assert weekly.is_open_at(weekday, 10 * 60) is False
+
+
+# -- Owner's rule, 2026-11-11: a day left blank uses the usual hours ------------
+#
+# The admin can set per-day hours for some days and leave others blank. A blank
+# day -- no row, or a row with neither "closed" nor a full window -- takes the
+# place's usual opening/closing time. Only when there are no usual hours either
+# is the day unlisted: shown as "Hours not listed", and, for the planner, still
+# not a day it will send anyone (as before).
+
+
+def _week(**kwargs):
+    defaults = dict(weekday_rows=[], opening_time=None, closing_time=None, is_24_hours=False)
+    defaults.update(kwargs)
+    return resolve_week(**defaults)
+
+
+def test_resolve_week_always_returns_seven_days_in_order():
+    week = _week()
+    assert [d["weekday"] for d in week] == list(range(7))
+
+
+def test_resolve_week_with_nothing_on_record_is_unlisted_every_day():
+    assert {d["kind"] for d in _week()} == {"unlisted"}
+
+
+def test_resolve_week_uses_the_usual_hours_when_there_are_no_rows():
+    week = _week(opening_time="10:00", closing_time="18:00")
+    assert all(d == {"weekday": d["weekday"], "kind": "open", "opens": "10:00", "closes": "18:00"}
+               for d in week)
+
+
+def test_resolve_week_a_closed_row_is_closed_and_a_full_row_wins():
+    week = _week(
+        weekday_rows=[
+            {"weekday": MONDAY, "opens": None, "closes": None, "closed": True},
+            {"weekday": WEDNESDAY, "opens": "10:00", "closes": "14:00", "closed": False},
+        ],
+        opening_time="09:00", closing_time="17:00",
+    )
+    assert week[MONDAY]["kind"] == "closed"
+    assert (week[WEDNESDAY]["opens"], week[WEDNESDAY]["closes"]) == ("10:00", "14:00")
+
+
+def test_resolve_week_a_blank_day_takes_the_usual_hours():
+    week = _week(
+        weekday_rows=[
+            {"weekday": MONDAY, "opens": None, "closes": None, "closed": True},
+            # A blank row, as the admin editor saves an untouched day.
+            {"weekday": TUESDAY, "opens": None, "closes": None, "closed": False},
+            # Half a window is not a window.
+            {"weekday": THURSDAY, "opens": "11:00", "closes": None, "closed": False},
+        ],
+        opening_time="09:00", closing_time="17:00",
+    )
+    for day in (TUESDAY, THURSDAY, FRIDAY, SATURDAY, SUNDAY):  # blank, half, no row
+        assert week[day] == {"weekday": day, "kind": "open", "opens": "09:00", "closes": "17:00"}
+
+
+def test_resolve_week_a_blank_day_with_no_usual_hours_is_unlisted_not_closed():
+    week = _week(weekday_rows=[
+        {"weekday": MONDAY, "opens": "09:00", "closes": "17:00", "closed": False},
+    ])
+    assert week[MONDAY]["kind"] == "open"
+    assert {week[d]["kind"] for d in range(1, 7)} == {"unlisted"}
+
+
+def test_resolve_week_keeps_an_overnight_window_as_entered():
+    week = _week(weekday_rows=[
+        {"weekday": FRIDAY, "opens": "22:00", "closes": "02:00", "closed": False},
+    ])
+    assert (week[FRIDAY]["opens"], week[FRIDAY]["closes"]) == ("22:00", "02:00")
+
+
+def test_resolve_week_24_hours_wins_every_day():
+    # The existing contract (test_24_hour_place_is_open_at_every_minute...):
+    # is_24_hours beats any row, the closed ones included.
+    week = _week(
+        weekday_rows=[{"weekday": MONDAY, "opens": None, "closes": None, "closed": True}],
+        is_24_hours=True,
+    )
+    assert {d["kind"] for d in week} == {"all_day"}
+
+
+def test_resolve_week_ignores_a_garbled_usual_time():
+    week = _week(opening_time="9am", closing_time="17:00")
+    assert {d["kind"] for d in week} == {"unlisted"}
+
+
+def test_planner_opens_a_blank_day_on_the_usual_hours():
+    # Before 2026-11-11 a day the admin left blank was CLOSED to the planner
+    # whenever any other day had a row, even with usual hours on record.
+    weekly = build_weekly_hours(
+        weekday_rows=[
+            {"weekday": MONDAY, "opens": None, "closes": None, "closed": True},
+            {"weekday": TUESDAY, "opens": None, "closes": None, "closed": False},
+        ],
+        opening_time="09:00",
+        closing_time="17:00",
+        is_24_hours=False,
+        last_admission_minutes=None,
+    )
+    assert weekly.is_open_at(MONDAY, 10 * 60) is False
+    assert weekly.is_open_at(TUESDAY, 10 * 60) is True      # blank row
+    assert weekly.is_open_at(WEDNESDAY, 10 * 60) is True    # no row
+    assert weekly.is_open_at(WEDNESDAY, 17 * 60) is False

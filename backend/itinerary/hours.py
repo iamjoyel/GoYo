@@ -158,21 +158,35 @@ class WeeklyHours:
         return total
 
 
-def build_weekly_hours(
+def _hhmm(minutes: int) -> str:
+    return f"{minutes // 60:02d}:{minutes % 60:02d}"
+
+
+def resolve_week(
     weekday_rows: list[dict],
     opening_time: str | None,
     closing_time: str | None,
     is_24_hours: bool,
-    last_admission_minutes: int | None,
-) -> WeeklyHours:
-    """Build a WeeklyHours from the raw shapes main.py hands over.
+) -> list[dict]:
+    """Each weekday's hours as a traveller should read them, Monday first.
 
-    weekday_rows takes priority. The legacy opening_time/closing_time pair
-    is only consulted when weekday_rows is completely empty, and then it
-    applies to all seven days alike.
+    The one rule for both the spot card and the planner (owner, 2026-11-11):
+
+    1. is_24_hours: every day is "all_day" (it beats every row, as before).
+    2. A row marked closed: "closed".
+    3. A row with both ends: "open" with that window, overnight ones included.
+    4. Anything else -- no row, a blank row, half a window -- takes the
+       place's usual opening_time/closing_time. With no usual hours either,
+       the day is "unlisted": unknown, never claimed to be closed.
+
+    Returns seven {"weekday", "kind", "opens", "closes"} dicts; opens and
+    closes are normalised "HH:MM" for an "open" day and None otherwise.
     """
-    rows: dict[int, _DayRow] = {}
+    usual_opens = _parse_hhmm(opening_time)
+    usual_closes = _parse_hhmm(closing_time)
+    usual = usual_opens is not None and usual_closes is not None
 
+    rows: dict[int, _DayRow] = {}
     for raw in weekday_rows:
         try:
             weekday = raw.get("weekday")
@@ -186,11 +200,48 @@ def build_weekly_hours(
             closed=bool(raw.get("closed")),
         )
 
-    if not weekday_rows:
-        legacy_opens = _parse_hhmm(opening_time)
-        legacy_closes = _parse_hhmm(closing_time)
-        for weekday in range(7):
-            rows[weekday] = _DayRow(opens=legacy_opens, closes=legacy_closes, closed=False)
+    week = []
+    for weekday in range(7):
+        row = rows.get(weekday)
+        if is_24_hours:
+            day = ("all_day", None, None)
+        elif row is not None and row.closed:
+            day = ("closed", None, None)
+        elif row is not None and row.usable:
+            day = ("open", _hhmm(row.opens), _hhmm(row.closes))
+        elif usual:
+            day = ("open", _hhmm(usual_opens), _hhmm(usual_closes))
+        else:
+            day = ("unlisted", None, None)
+        week.append({"weekday": weekday, "kind": day[0], "opens": day[1], "closes": day[2]})
+    return week
+
+
+def build_weekly_hours(
+    weekday_rows: list[dict],
+    opening_time: str | None,
+    closing_time: str | None,
+    is_24_hours: bool,
+    last_admission_minutes: int | None,
+) -> WeeklyHours:
+    """Build a WeeklyHours from the raw shapes main.py hands over.
+
+    Each day comes from resolve_week, the same rule the spot card shows: a
+    day's own row, else the usual opening_time/closing_time pair. A day with
+    neither ("unlisted") gets no window, so the planner sends nobody then,
+    as before; a place with nothing on record at all is still "unknown"
+    (hours_known=False) and reads as open.
+    """
+    rows: dict[int, _DayRow] = {}
+    for day in resolve_week(weekday_rows, opening_time, closing_time, is_24_hours):
+        if day["kind"] == "open":
+            rows[day["weekday"]] = _DayRow(
+                opens=_parse_hhmm(day["opens"]),
+                closes=_parse_hhmm(day["closes"]),
+                closed=False,
+            )
+        elif day["kind"] == "closed":
+            rows[day["weekday"]] = _DayRow(opens=None, closes=None, closed=True)
 
     # "Known" reflects whether anything is on record at all, independent of
     # whether it parsed cleanly -- a garbled string is still a place someone

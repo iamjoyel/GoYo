@@ -23,6 +23,7 @@ from itinerary import osm_venues as itinerary_osm_venues
 from itinerary import needs as itinerary_needs
 from itinerary import weather as itinerary_weather
 from itinerary import travel_time as itinerary_travel_time
+from itinerary.hours import resolve_week as itinerary_resolve_week
 from sqlalchemy import create_engine, Column, Integer, String, Boolean, Float, UniqueConstraint, ForeignKey, Table, Text, case, text, func, and_, or_, exists, select, literal, cast
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.declarative import declarative_base
@@ -8792,6 +8793,32 @@ def get_visit_photos(place_id: int, request: Request, db: Session = Depends(get_
     return [{"id": p.id,
              "user_email": p.user_email if (caller and p.user_email == caller) else None,
              "image_url": p.image_url} for p in rows]
+
+@app.get("/api/app/places/{place_id}/hours")
+def get_place_week_hours(place_id: int, request: Request, db: Session = Depends(get_db)):
+    """The spot card's week of opening hours, Monday first.
+
+    Each day comes from itinerary.hours.resolve_week, the rule the planner
+    uses too: the day's own place_hours row, else the place's usual
+    opening/closing time, else "unlisted". Visible for approved spots, and a
+    pending one only to whoever submitted it (the bearer token proves who
+    is asking); anything else is a 404, like a spot that does not exist.
+    """
+    place = db.query(Place).filter(Place.id == place_id).first()
+    caller = (bearer_email(request) or "").strip().lower()
+    visible = place is not None and (
+        place.status == "approved"
+        or (place.status == "pending" and caller
+            and (place.created_by or "").strip().lower() == caller))
+    if not visible:
+        raise HTTPException(status_code=404, detail="Not found")
+    rows = [{"weekday": h.weekday, "opens": h.opens, "closes": h.closes, "closed": bool(h.closed)}
+            for h in db.query(PlaceHours).filter(PlaceHours.place_id == place_id).all()]
+    return {
+        "days": itinerary_resolve_week(rows, place.opening_time, place.closing_time,
+                                       bool(place.is_24_hours)),
+        "last_admission_minutes": place.last_admission_minutes,
+    }
 
 # User Saved Places Endpoints
 @app.get("/api/app/users/{email}/saved-places", response_model=List[int])

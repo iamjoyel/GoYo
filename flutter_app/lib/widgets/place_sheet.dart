@@ -7,7 +7,9 @@ import '../services/maps_launcher.dart';
 
 import '../api_config.dart';
 import '../app_theme.dart';
+import '../models/place_hours.dart';
 import '../models/place_model.dart';
+import '../services/api_cache.dart';
 import '../services/app_sync.dart';
 import '../services/offline_visit_queue.dart';
 import '../services/saved_spots_store.dart';
@@ -17,6 +19,7 @@ import 'celebration_overlay.dart';
 import 'place_image.dart';
 import 'slide_to_complete.dart';
 import 'soft.dart';
+import 'weekly_hours_popover.dart';
 import '../services/json_body.dart';
 import '../services/location_access.dart';
 
@@ -43,7 +46,12 @@ class PlaceSheetDeps {
   /// the host page can rebuild its markers.
   final VoidCallback? onChanged;
 
+  /// The spot's week of opening hours, or null when it could not be loaded.
+  /// Every host gets [fetchWeekHours] unless it passes its own (tests do).
+  final Future<WeekHours?> Function(int placeId) fetchHours;
+
   PlaceSheetDeps({
+    Future<WeekHours?> Function(int placeId)? fetchHours,
     required this.userEmail,
     required this.savedPlaceIds,
     required this.completedPlaceIds,
@@ -56,7 +64,7 @@ class PlaceSheetDeps {
     required this.toggleSave,
     required this.showSnack,
     this.onChanged,
-  });
+  }) : fetchHours = fetchHours ?? fetchWeekHours;
 
   /// Self-contained deps for hosts outside the Explore page. Uses the same
   /// backend endpoints and completion rules (server-side GPS verification).
@@ -295,6 +303,32 @@ double spotSheetInitialSize(double screenHeight) {
   return (needed / screenHeight).clamp(0.72, 0.94);
 }
 
+/// A spot's week of opening hours from GET /api/app/places/{id}/hours, held
+/// in memory for the session so reopening a spot shows its week at once.
+/// Not persisted: that would leave a prefs entry for every spot ever opened,
+/// and on Android every prefs write rewrites the whole file. Null for any
+/// failure: the card then keeps its usual-hours line.
+Future<WeekHours?> fetchWeekHours(int placeId) async {
+  final body = await ApiCache.instance.get(
+    Uri.parse('${ApiConfig.baseUrl}/api/app/places/$placeId/hours'),
+    ttl: const Duration(hours: 1),
+  );
+  return body == null ? null : WeekHours.tryParse(body);
+}
+
+/// The spot card's hours line: today's hours once the week is in, the usual
+/// hours until then (or if it never comes), and nothing when neither says
+/// anything.
+String? spotHoursLine(PlaceModel place, WeekHours? week, DateTime now) {
+  if (week != null && week.anyListed) return week.todayLabel(now);
+  return place.hoursLabel;
+}
+
+/// Whether the hours line offers the week. Not when the week came back with
+/// nothing listed: a spot with only an opening time ("Opens 09:00") resolves
+/// to seven unlisted days, and a tap would contradict the line it came from.
+bool spotHoursOpenWeek(WeekHours? week) => week == null || week.anyListed;
+
 /// THE spot popup: the game-card place sheet used by the Explore map and
 /// the itinerary route map — image header, XP badge, save bookmark, rating,
 /// slide-to-complete (server-verified), photos, share and navigate.
@@ -313,6 +347,11 @@ void showPlaceSheet(
   List<Map<String, dynamic>> photos = [];
   bool photosLoaded = false;
   bool claiming = false;
+  // The week of hours, asked for once as the sheet opens so the line below
+  // can say today's hours and the popover opens with the days already in.
+  WeekHours? week;
+  bool hoursRequested = false;
+  final hoursKey = GlobalKey();
 
   // Worked out once, not per rebuild: DraggableScrollableSheet compares its
   // snap sizes by identity and re-snaps whenever the list is a new one.
@@ -348,6 +387,13 @@ void showPlaceSheet(
             if (ctx.mounted) setSheetState(() => photos = list);
           });
         }
+        if (!hoursRequested) {
+          hoursRequested = true;
+          deps.fetchHours(place.id).then((w) {
+            if (w != null && ctx.mounted) setSheetState(() => week = w);
+          });
+        }
+        final hoursLine = spotHoursLine(place, week, DateTime.now());
 
         // DraggableScrollableSheet, not a bare SingleChildScrollView inside a
         // height-capped Container. The old arrangement worked only while the
@@ -657,24 +703,63 @@ void showPlaceSheet(
                     ),
                   ],
                 ),
-                // ── Opening hours (hidden when the admin left them blank)
-                if (place.hoursLabel != null) ...[
-                  const SizedBox(height: GoYoSpace.md),
-                  Row(
-                    children: [
-                      Icon(
-                        place.is24Hours
-                            ? Icons.access_time_filled_rounded
-                            : Icons.schedule_rounded,
-                        size: GoYoIconSize.small,
-                        color: GoYo.accent,
+                // ── Opening hours (hidden when nothing is on record). Today's
+                //    hours once the week is in; a tap opens all seven days.
+                if (hoursLine != null) ...[
+                  const SizedBox(height: GoYoSpace.sm),
+                  SoftPressable(
+                    key: hoursKey,
+                    semanticLabel: spotHoursOpenWeek(week)
+                        ? 'Opening hours. $hoursLine. Double-tap for the week.'
+                        : 'Opening hours. $hoursLine.',
+                    onTap: !spotHoursOpenWeek(week) ? null : () => WeeklyHoursPopover.show(
+                      context: ctx,
+                      anchorKey: hoursKey,
+                      initial: week,
+                      usualHours: place.hoursLabel,
+                      load: () async {
+                        final w = await deps.fetchHours(place.id);
+                        if (w != null && ctx.mounted) {
+                          setSheetState(() => week = w);
+                        }
+                        return w;
+                      },
+                    ),
+                    builder: (context, s) => Padding(
+                      // Pads the row up to a full touch target without
+                      // moving its text off the column's edge.
+                      padding: const EdgeInsets.symmetric(vertical: 10),
+                      child: Row(
+                        mainAxisSize: MainAxisSize.min,
+                        children: [
+                          Icon(
+                            place.is24Hours ||
+                                    week?.today(DateTime.now()).kind ==
+                                        DayHoursKind.allDay
+                                ? Icons.access_time_filled_rounded
+                                : Icons.schedule_rounded,
+                            size: GoYoIconSize.small,
+                            color: GoYo.accent,
+                          ),
+                          const SizedBox(width: GoYoSpace.sm),
+                          Flexible(
+                            child: Text(
+                              hoursLine,
+                              style: GoYoType.strongSmall,
+                              overflow: TextOverflow.ellipsis,
+                            ),
+                          ),
+                          if (spotHoursOpenWeek(week)) ...[
+                            const SizedBox(width: 2),
+                            Icon(
+                              Icons.chevron_right_rounded,
+                              size: GoYoIconSize.small,
+                              color: GoYo.textMuted,
+                            ),
+                          ],
+                        ],
                       ),
-                      const SizedBox(width: GoYoSpace.sm),
-                      Text(
-                        place.hoursLabel!,
-                        style: GoYoType.strongSmall,
-                      ),
-                    ],
+                    ),
                   ),
                 ],
                 if (place.description != null &&
