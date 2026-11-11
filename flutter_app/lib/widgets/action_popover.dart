@@ -17,11 +17,17 @@ class PopoverAction {
   final bool destructive;
   final VoidCallback onSelected;
 
+  /// Drawn in place of [icon] when given, at the glyph's size. The maps
+  /// chooser shows each app's own icon here: a row of identical glyphs
+  /// would leave Waze and Google Maps to be told apart by reading.
+  final Widget? leading;
+
   const PopoverAction({
     required this.icon,
     required this.label,
     required this.onSelected,
     this.destructive = false,
+    this.leading,
   });
 }
 
@@ -351,7 +357,14 @@ class _RowState extends State<_Row> {
               // list can be scanned by shape rather than read word by word.
               SizedBox(
                   width: 26,
-                  child: Icon(a.icon, size: GoYoIconSize.regular, color: tint)),
+                  child: a.leading != null
+                      // Centred in the column, as the glyph is.
+                      ? Center(
+                          child: SizedBox.square(
+                              dimension: GoYoIconSize.regular,
+                              child: a.leading),
+                        )
+                      : Icon(a.icon, size: GoYoIconSize.regular, color: tint)),
               const SizedBox(width: 8),
               Expanded(
                 child: Text(
