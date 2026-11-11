@@ -1,6 +1,8 @@
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_app/app_theme.dart';
+import 'package:flutter_app/models/place_model.dart';
+import 'package:flutter_app/models/trailhead.dart';
 import 'package:flutter_app/widgets/trailhead_section.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:google_fonts/google_fonts.dart';
@@ -77,5 +79,137 @@ void main() {
     await tester.tap(find.byType(TrailThumbnail));
     await tester.pumpAndSettle();
     expect(taps, 1);
+  });
+
+  group('TrailheadSection', () {
+    final place = PlaceModel(id: 7, latitude: 55.9445, longitude: -3.1619, placeName: 'Salisbury Crags');
+
+    const main = Trailhead(
+      id: 1,
+      name: 'Holyrood Park Main Entrance',
+      description: 'Best starting point for Salisbury Crags.',
+      lat: 55.95,
+      lon: -3.17,
+      isRecommended: true,
+      routes: [
+        HikingRoute(
+          id: 11,
+          name: 'Radical Road',
+          isPrimary: true,
+          distanceM: 1120,
+          durationMin: 18,
+          elevationGainM: 85,
+          path: [LatLng(55.95, -3.17), LatLng(55.947, -3.166), LatLng(55.9445, -3.1619)],
+        ),
+      ],
+    );
+    const loch = Trailhead(
+      id: 2,
+      name: 'Dunsapie Loch',
+      lat: 55.948,
+      lon: -3.155,
+      isRecommended: false,
+      routes: [],
+    );
+
+    Future<Map<String, List<Trailhead>>> pump(
+      WidgetTester tester, {
+      List<Trailhead> trailheads = const [main, loch],
+      Trailhead selected = main,
+      double width = 371,
+    }) async {
+      final calls = <String, List<Trailhead>>{'select': [], 'navigate': [], 'routes': []};
+      await tester.pumpWidget(host(
+        SingleChildScrollView(
+          child: TrailheadSection(
+            place: place,
+            trailheads: trailheads,
+            selected: selected,
+            onSelect: calls['select']!.add,
+            onNavigate: calls['navigate']!.add,
+            onViewRoutes: calls['routes']!.add,
+          ),
+        ),
+        width: width,
+      ));
+      await tester.pumpAndSettle();
+      return calls;
+    }
+
+    testWidgets('shows the heading, the recommended pill, the name and the distance', (tester) async {
+      await pump(tester);
+      expect(find.text('Trailhead'), findsOneWidget);
+      expect(find.byIcon(Icons.hiking_rounded), findsWidgets);
+      expect(find.text('Recommended Trailhead'), findsOneWidget);
+      expect(find.text('Holyrood Park Main Entrance'), findsOneWidget);
+      expect(find.text('Best starting point for Salisbury Crags.'), findsOneWidget);
+      expect(find.text('1.1 km to spot'), findsOneWidget);
+      expect(find.text('18 min walk'), findsOneWidget);
+      // The owner dropped the mock-up's difficulty label.
+      expect(find.text('Easy access'), findsNothing);
+    });
+
+    testWidgets('a trailhead that is not the recommended one has no pill', (tester) async {
+      await pump(tester, selected: loch);
+      expect(find.text('Recommended Trailhead'), findsNothing);
+      expect(find.text('Dunsapie Loch'), findsOneWidget);
+      // No route: the straight line, and no time at all.
+      expect(find.textContaining('straight line'), findsOneWidget);
+      expect(find.textContaining('walk'), findsNothing);
+    });
+
+    testWidgets('one trailhead has no "See all" row', (tester) async {
+      await pump(tester, trailheads: const [main]);
+      expect(find.text('See all trailheads'), findsNothing);
+      expect(find.textContaining('available'), findsNothing);
+    });
+
+    testWidgets('"See all" lists every trailhead, and picking one selects it', (tester) async {
+      final calls = await pump(tester);
+      expect(find.text('2 trailheads available'), findsOneWidget);
+
+      await tester.tap(find.text('See all trailheads'));
+      await tester.pumpAndSettle();
+      // The selected one is ticked, the other is a place.
+      expect(find.byIcon(Icons.check_rounded), findsOneWidget);
+      expect(find.byIcon(Icons.place_rounded), findsOneWidget);
+
+      await tester.tap(find.text('Dunsapie Loch'));
+      await tester.pumpAndSettle();
+      expect(calls['select']!.map((t) => t.id), [2]);
+    });
+
+    testWidgets('the buttons and the thumbnail fire their callbacks', (tester) async {
+      final calls = await pump(tester);
+      await tester.tap(find.text('Navigate to Trailhead'));
+      await tester.tap(find.text('View Routes'));
+      await tester.tap(find.byType(TrailThumbnail));
+      await tester.pumpAndSettle();
+      expect(calls['navigate']!.map((t) => t.id), [1]);
+      expect(calls['routes']!.map((t) => t.id), [1, 1]);
+    });
+
+    testWidgets('fits a 320 dp phone without overflowing', (tester) async {
+      tester.view.physicalSize = const Size(320 * 3, 900 * 3);
+      tester.view.devicePixelRatio = 3;
+      addTearDown(tester.view.reset);
+      // The sheet's 20 dp gutters leave 280 dp for the section.
+      await pump(tester, width: 280);
+      expect(tester.takeException(), isNull);
+      expect(find.text('Navigate to Trailhead'), findsOneWidget);
+      // Too narrow for the two side by side: they stack, full labels intact.
+      final nav = tester.getRect(find.text('Navigate to Trailhead'));
+      final routes = tester.getRect(find.text('View Routes'));
+      expect(routes.top, greaterThan(nav.bottom));
+    });
+
+    testWidgets('side by side when there is room, as in the mock-up', (tester) async {
+      // The test font draws every glyph a full em wide, about twice Roboto,
+      // so "room" here is a tablet's width rather than a phone's.
+      await pump(tester, width: 700);
+      final nav = tester.getRect(find.text('Navigate to Trailhead'));
+      final routes = tester.getRect(find.text('View Routes'));
+      expect(routes.top, lessThan(nav.bottom));
+    });
   });
 }

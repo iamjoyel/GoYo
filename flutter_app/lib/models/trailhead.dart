@@ -90,8 +90,7 @@ abstract final class TrailheadList {
       final raw = json['trailheads'];
       if (raw is! List) return null;
       return [
-        for (final t in raw)
-          if (_trailhead(t) case final th?) th,
+        for (final t in raw) ?_trailhead(t),
       ];
     } catch (_) {
       return null;
@@ -115,8 +114,7 @@ abstract final class TrailheadList {
       isRecommended: t['is_recommended'] == true,
       routes: [
         if (routes is List)
-          for (final r in routes)
-            if (_route(r) case final route?) route,
+          for (final r in routes) ?_route(r),
       ],
     );
   }
