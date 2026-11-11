@@ -9,7 +9,9 @@ guessing, and the admin falls back to GPX, a paste or a drawing.
 
 from __future__ import annotations
 
+import heapq
 import math
+from dataclasses import dataclass, field
 
 from trails.geometry import haversine_m
 
@@ -142,3 +144,123 @@ def parse_graph(osm_json):
             edges.setdefault(u, []).append((v, cost, terrain))
             edges.setdefault(v, []).append((u, cost, terrain))
     return nodes, edges
+
+
+# A straight line longer than this is a typo'd coordinate or a different
+# walk: the box would hold every path for miles and time out on every mirror.
+MAX_SPAN_M = 15_000
+
+UNREACHABLE_REASON = (
+    "OpenStreetMap could not be reached. Try again, or use GPX, paste or draw.")
+_ORDER = ("very_rough", "rough")
+_TERRAIN_MIN_STRETCH_M = 100.0
+
+
+@dataclass
+class PathResult:
+    """`points` run trailhead -> mapped nodes -> spot, as `(lat, lon)`.
+    On failure `points` is empty, `terrain` None and `reason` says why."""
+    points: list = field(default_factory=list)
+    terrain: str | None = None
+    reason: str | None = None
+
+
+def _nearest(nodes, edges, point):
+    best, best_d = None, math.inf
+    for nid in edges:
+        d = haversine_m(point, nodes[nid])
+        if d < best_d:
+            best, best_d = nid, d
+    return best, best_d
+
+
+def _route_terrain(metres_by_terrain) -> str:
+    # The roughest class with more than 100 m of it: a short flight of steps
+    # in a park does not make the whole walk rough.
+    for terrain in _ORDER:
+        if metres_by_terrain.get(terrain, 0.0) > _TERRAIN_MIN_STRETCH_M:
+            return terrain
+    return "normal"
+
+
+def find_path(osm_json, start, end, snap_m: float = 150) -> PathResult:
+    """The cheapest walk (Dijkstra) between the mapped nodes nearest each
+    end, or a named reason when there is none."""
+    nodes, edges = parse_graph(osm_json)
+    start, end = (start[0], start[1]), (end[0], end[1])
+
+    src, d_src = _nearest(nodes, edges, start)
+    if src is None or d_src > snap_m:
+        return PathResult(
+            reason=f"The trailhead is more than {snap_m:g} m from any mapped footpath")
+    dst, d_dst = _nearest(nodes, edges, end)
+    if dst is None or d_dst > snap_m:
+        return PathResult(
+            reason=f"The spot is more than {snap_m:g} m from any mapped footpath")
+
+    best = {src: 0.0}
+    prev: dict = {}
+    heap = [(0.0, src)]
+    while heap:
+        cost, u = heapq.heappop(heap)
+        if u == dst:
+            break
+        if cost > best[u]:
+            continue
+        for v, step, terrain in edges[u]:
+            c = cost + step
+            if c < best.get(v, math.inf):
+                best[v] = c
+                prev[v] = (u, terrain)
+                heapq.heappush(heap, (c, v))
+    if dst not in best:
+        return PathResult(reason="No mapped footpath connects the trailhead to the spot")
+
+    chain = [dst]
+    metres: dict = {}
+    while chain[-1] != src:
+        u, terrain = prev[chain[-1]]
+        # Metres, not cost: a road's 1.3x is a preference, not distance.
+        metres[terrain] = metres.get(terrain, 0.0) + haversine_m(
+            nodes[u], nodes[chain[-1]])
+        chain.append(u)
+    chain.reverse()
+    return PathResult(points=[start] + [nodes[n] for n in chain] + [end],
+                      terrain=_route_terrain(metres))
+
+
+def _usable(body) -> bool:
+    if not isinstance(body, dict) or not isinstance(body.get("elements"), list):
+        return False
+    # Overpass reports its own timeouts and memory limits as a 200 with a
+    # remark and whatever partial elements it had. A partial network can
+    # invent a "no footpath connects" answer, so it counts as a failure.
+    remark = body.get("remark")
+    return not (isinstance(remark, str) and "error" in remark.lower())
+
+
+def fetch_osm(a, b, http_get) -> dict | None:
+    """The first mirror's usable answer, or None when every mirror failed."""
+    query = build_query(a, b)
+    for url in OVERPASS_URLS:
+        try:
+            body = http_get(url, data={"data": query},
+                            timeout=_OVERPASS_HTTP_TIMEOUT_S)
+        except Exception:
+            # Timeout, 504, rate limit, whatever the caller's transport
+            # raises: try the next mirror, as the planner does.
+            continue
+        if _usable(body):
+            return body
+    return None
+
+
+def osm_route(a, b, http_get) -> PathResult:
+    if haversine_m(a, b) > MAX_SPAN_M:
+        return PathResult(reason=(
+            f"The trailhead is more than {MAX_SPAN_M // 1000} km from the spot. "
+            "Check its coordinates, or use GPX, paste or draw."))
+    body = fetch_osm(a, b, http_get)
+    if body is None:
+        return PathResult(reason=UNREACHABLE_REASON)
+    return find_path(body, a, b)

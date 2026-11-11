@@ -18,7 +18,11 @@ import pytest
 from trails.osm_path import (
     OVERPASS_URLS,
     WALKABLE,
+    PathResult,
     build_query,
+    fetch_osm,
+    find_path,
+    osm_route,
     parse_graph,
     segment_terrain,
 )
@@ -155,3 +159,124 @@ def test_query_boxes_both_ends_with_padding_and_filters_access():
 def test_mirrors_match_the_planner():
     from itinerary.osm_venues import OVERPASS_URLS as planner
     assert OVERPASS_URLS == planner
+
+
+# ---- the shortest path ------------------------------------------------------
+
+TRAILHEAD = (55.94995, -3.19005)   # a few metres off n1
+SPOT = (55.95205, -3.19003)        # a few metres off n4
+
+
+def test_the_path_takes_the_footway_not_the_longer_road():
+    result = find_path(fixture(), TRAILHEAD, SPOT)
+    assert isinstance(result, PathResult)
+    assert result.reason is None
+    assert result.points == [TRAILHEAD, N[1], N[2], N[4], SPOT]
+
+
+def test_more_than_100_m_of_steps_makes_the_route_rough():
+    assert find_path(fixture(), TRAILHEAD, SPOT).terrain == "rough"
+
+
+def test_a_short_flight_of_steps_leaves_the_route_normal():
+    nodes = dict(N)
+    nodes[2] = (55.9515, -3.1900)  # steps 2-4 now about 56 m
+    osm = _osm(nodes, BASE_WAYS)
+    result = find_path(osm, TRAILHEAD, SPOT)
+    assert result.points[1:-1] == [nodes[1], nodes[2], N[4]]
+    assert result.terrain == "normal"
+
+
+def test_the_road_is_taken_when_it_is_the_only_link():
+    osm = _osm(N, [w for w in BASE_WAYS if w[0] == 12])
+    result = find_path(osm, TRAILHEAD, SPOT)
+    assert result.points[1:-1] == [N[1], N[3], N[4]]
+    assert result.terrain == "normal"
+
+
+def test_a_spot_on_a_separate_network_gets_the_connect_reason():
+    nodes = dict(N)
+    nodes[7] = (55.9600, -3.1900)
+    nodes[8] = (55.9605, -3.1900)
+    osm = _osm(nodes, BASE_WAYS + [(14, [7, 8], {"highway": "path"})])
+    result = find_path(osm, TRAILHEAD, (55.96052, -3.19001))
+    assert result.points == []
+    assert result.terrain is None
+    assert result.reason == "No mapped footpath connects the trailhead to the spot"
+
+
+def test_a_far_trailhead_gets_the_snap_reason():
+    result = find_path(fixture(), (55.9450, -3.1900), SPOT)  # ~550 m south
+    assert result.points == []
+    assert result.reason == "The trailhead is more than 150 m from any mapped footpath"
+
+
+def test_a_far_spot_gets_the_snap_reason():
+    # n6 is only on the foot=no way, so it is not in the network at all.
+    result = find_path(fixture(), TRAILHEAD, N[6])
+    assert result.reason == "The spot is more than 150 m from any mapped footpath"
+
+
+def test_an_empty_answer_reads_as_no_footpath_near_the_trailhead():
+    result = find_path({"elements": []}, TRAILHEAD, SPOT)
+    assert result.reason == "The trailhead is more than 150 m from any mapped footpath"
+
+
+# ---- fetching -------------------------------------------------------------------
+
+class FakeOverpass:
+    def __init__(self, answers):
+        self.answers = list(answers)
+        self.calls = []
+
+    def __call__(self, url, *, params=None, data=None, timeout=None):
+        self.calls.append((url, params, data, timeout))
+        answer = self.answers.pop(0)
+        if isinstance(answer, Exception):
+            raise answer
+        return answer
+
+
+def test_mirrors_are_tried_in_order_until_one_answers():
+    fake = FakeOverpass([None, fixture()])
+    assert fetch_osm(TRAILHEAD, SPOT, fake) == fixture()
+    assert [c[0] for c in fake.calls] == OVERPASS_URLS[:2]
+    url, params, data, timeout = fake.calls[1]
+    # Overpass takes the query as a POSTed form field, as the planner sends it.
+    assert data == {"data": build_query(TRAILHEAD, SPOT)}
+    assert timeout is not None
+
+
+def test_an_exception_or_an_overpass_error_moves_on_to_the_next_mirror():
+    timed_out = {"elements": [], "remark": "runtime error: Query timed out in \"query\""}
+    fake = FakeOverpass([TimeoutError("504"), timed_out, fixture()])
+    assert fetch_osm(TRAILHEAD, SPOT, fake) == fixture()
+    assert len(fake.calls) == 3
+
+
+def test_every_mirror_failing_is_none():
+    fake = FakeOverpass([None, ConnectionError("down"), ["not", "a", "dict"]])
+    assert fetch_osm(TRAILHEAD, SPOT, fake) is None
+
+
+def test_osm_route_finds_the_path():
+    result = osm_route(TRAILHEAD, SPOT, FakeOverpass([fixture()]))
+    assert result.reason is None
+    assert result.points[0] == TRAILHEAD and result.points[-1] == SPOT
+
+
+def test_osm_route_says_when_openstreetmap_is_unreachable():
+    result = osm_route(TRAILHEAD, SPOT, FakeOverpass([None, None, None]))
+    assert result.points == []
+    assert result.reason == (
+        "OpenStreetMap could not be reached. Try again, or use GPX, paste or draw.")
+
+
+def test_osm_route_will_not_box_a_whole_region():
+    # A typo'd trailhead 100 km off would ask Overpass for every path in
+    # between and time out on every mirror. It is refused before any call.
+    fake = FakeOverpass([])
+    result = osm_route((55.0, -3.19), SPOT, fake)
+    assert fake.calls == []
+    assert result.points == []
+    assert "15 km" in result.reason
