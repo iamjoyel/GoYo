@@ -7,7 +7,7 @@ from fastapi.encoders import jsonable_encoder
 from fastapi.exceptions import RequestValidationError
 from starlette.middleware.base import BaseHTTPMiddleware
 import re
-from pydantic import BaseModel, Field, field_validator, model_validator
+from pydantic import BaseModel, Field, StringConstraints, field_validator, model_validator
 import key_service
 import logging
 import knowledge_pipeline
@@ -24,11 +24,15 @@ from itinerary import needs as itinerary_needs
 from itinerary import weather as itinerary_weather
 from itinerary import travel_time as itinerary_travel_time
 from itinerary.hours import resolve_week as itinerary_resolve_week
+from trails.osm_path import osm_route as trails_osm_route
+from trails.summary import summarise as trails_summarise
+from trails.timing import hike_minutes as trails_hike_minutes
+from trails.timing import normalise_terrain as trails_normalise_terrain
 from sqlalchemy import create_engine, Column, Integer, String, Boolean, Float, UniqueConstraint, ForeignKey, Table, Text, case, text, func, and_, or_, exists, select, literal, cast
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.declarative import declarative_base
 from sqlalchemy.orm import sessionmaker, Session, relationship, selectinload
-from typing import Annotated, List, Optional
+from typing import Annotated, List, Literal, Optional, Tuple
 import asyncio
 import base64
 import bcrypt
@@ -2987,6 +2991,118 @@ class PlaceHoursUpdateSchema(BaseModel):
     back from a follow-up GET as a derived empty entry)."""
     last_admission_minutes: Optional[int] = None
     hours: List[PlaceHourEntrySchema] = []
+
+# ── Trailheads and hiking routes ─────────────────────────────────────────────
+# Request schemas only, as with Latitude/Longitude above: a NaN or off-Earth
+# coordinate is a 422 at the door and never a stored row. Responses are plain
+# dicts built by _trailhead_out from rows that came through these.
+TrailName = Annotated[str, StringConstraints(strip_whitespace=True, min_length=1,
+                                             max_length=120)]
+TrailDescription = Annotated[str, StringConstraints(strip_whitespace=True, max_length=600)]
+# Metres. Finite, so one "NaN" <ele> in a GPX cannot turn the climb into NaN.
+TrailElevation = Annotated[float, Field(allow_inf_nan=False)]
+# [lat, lon, ele|null], the admin's TrailPoint. Always three: the dashboard
+# sends null for a point with no height rather than leaving it off.
+RoutePoint = Tuple[Latitude, Longitude, Optional[TrailElevation]]
+# 20,000 points is a long GPX track logged every metre or two. As the
+# dashboard sends them (full-precision doubles, about 56 bytes a point) that
+# is ~1.1 MB, inside the 2 MB JSON body cap with room for the rest.
+ROUTE_POINTS_MAX = 20_000
+RoutePoints = Annotated[List[RoutePoint], Field(min_length=2, max_length=ROUTE_POINTS_MAX)]
+RouteSource = Literal["osm", "gpx", "pasted", "drawn"]
+
+def _blank_to_none(v):
+    return v or None
+
+def _known_terrain(v):
+    # Doctrine rule 2: an unknown terrain degrades to "normal", it never fails.
+    return None if v is None else trails_normalise_terrain(v)
+
+class TrailheadIn(BaseModel):
+    name: TrailName
+    description: Optional[TrailDescription] = None
+    latitude: Latitude
+    longitude: Longitude
+    is_recommended: bool = False
+    _description = field_validator("description")(_blank_to_none)
+
+class TrailheadUpdate(BaseModel):
+    """Partial: only what is sent is written (exclude_unset), and a null for
+    a required field is skipped rather than blanking it."""
+    name: Optional[TrailName] = None
+    description: Optional[TrailDescription] = None
+    latitude: Optional[Latitude] = None
+    longitude: Optional[Longitude] = None
+    is_recommended: Optional[bool] = None
+    _description = field_validator("description")(_blank_to_none)
+
+class RouteIn(BaseModel):
+    name: TrailName
+    source: RouteSource
+    terrain: str = "normal"
+    points: RoutePoints
+    is_primary: bool = False
+    _terrain = field_validator("terrain", mode="before")(_known_terrain)
+
+class RouteUpdate(BaseModel):
+    name: Optional[TrailName] = None
+    terrain: Optional[str] = None
+    points: Optional[RoutePoints] = None
+    is_primary: Optional[bool] = None
+    _terrain = field_validator("terrain", mode="before")(_known_terrain)
+
+class RoutePreviewIn(BaseModel):
+    points: RoutePoints
+    terrain: str = "normal"
+    _terrain = field_validator("terrain", mode="before")(_known_terrain)
+
+def _stored_path(route) -> list:
+    """The route's stored `[[lat, lon, ele|null]]`, or [] when the column is
+    unreadable: one bad row costs its own line on the map, not the list."""
+    try:
+        path = pyjson.loads(route.path or "[]")
+    except (TypeError, ValueError):
+        return []
+    return path if isinstance(path, list) else []
+
+def _trailhead_out(th, routes, with_path_ele=False) -> dict:
+    """One trailhead and its routes, in the order given.
+
+    with_path_ele=True is the admin's shape: every column, and the path with
+    its heights for the editor's preview. False is the app's: only what the
+    card and the map draw, each point `[lat, lon]` at 6 dp (about 10 cm),
+    and climb and time left null when they are null, never 0.
+    """
+    if with_path_ele:
+        return {
+            "id": th.id, "place_id": th.place_id, "name": th.name,
+            "description": th.description,
+            "latitude": th.latitude, "longitude": th.longitude,
+            "is_recommended": bool(th.is_recommended),
+            "sort_order": th.sort_order or 0,
+            "routes": [{
+                "id": r.id, "trailhead_id": r.trailhead_id, "name": r.name,
+                "source": r.source, "terrain": r.terrain or "normal",
+                "is_primary": bool(r.is_primary), "sort_order": r.sort_order or 0,
+                "path": _stored_path(r), "distance_m": r.distance_m,
+                "elevation_gain_m": r.elevation_gain_m,
+                "duration_min": r.duration_min,
+            } for r in routes],
+        }
+    out_routes = []
+    for r in routes:
+        path = [[round(p[0], 6), round(p[1], 6)] for p in _stored_path(r)
+                if isinstance(p, list) and len(p) >= 2]
+        out_routes.append({
+            "id": r.id, "name": r.name, "is_primary": bool(r.is_primary),
+            "distance_m": r.distance_m, "elevation_gain_m": r.elevation_gain_m,
+            "duration_min": r.duration_min, "path": path,
+        })
+    return {
+        "id": th.id, "name": th.name, "description": th.description,
+        "latitude": th.latitude, "longitude": th.longitude,
+        "is_recommended": bool(th.is_recommended), "routes": out_routes,
+    }
 
 # Whether to seed demo/sample content. Default OFF (audit 2026-10-31, finding 3):
 # the sample set includes an Admin with a known password, and a server that lost
@@ -9273,6 +9389,14 @@ def delete_admin_place(place_id: int, actor: str = Depends(admin_actor),
     visit_imgs = [vp.image_url for vp in
                   db.query(VisitPhoto).filter(VisitPhoto.place_id == place_id).all()]
     db.query(VisitPhoto).filter(VisitPhoto.place_id == place_id).delete()
+    # Postgres cascades these itself; SQLite does not, and a left-over
+    # trailhead would attach to the next spot that is given this id.
+    th_ids = [i for (i,) in db.query(Trailhead.id).filter(Trailhead.place_id == place_id)]
+    if th_ids:
+        (db.query(HikingRoute).filter(HikingRoute.trailhead_id.in_(th_ids))
+         .delete(synchronize_session=False))
+        (db.query(Trailhead).filter(Trailhead.place_id == place_id)
+         .delete(synchronize_session=False))
     db.delete(db_place)
     db.commit()
     release_upload(old_img)
@@ -9431,6 +9555,128 @@ def update_admin_place_hours(place_id: int, data: PlaceHoursUpdateSchema,
     db.commit()
     _audit(actor, "place_hours_update", target=db_place.place_name)
     return _place_hours_response(place_id, db)
+
+# ── Admin: trailheads ────────────────────────────────────────────────────────
+# None of these routes writes places.latitude/longitude: the spot's coordinate
+# stays its summit and its check-in point (test_trailheads_api pins it).
+
+_TRAILHEAD_FIELDS = (
+    ("name", "name", _or_none), ("description", "description", None),
+    ("latitude", "lat", _or_none), ("longitude", "lon", _or_none),
+    ("is_recommended", "recommended", _yes_no))
+
+def _trailhead_snapshot(th) -> dict:
+    return {k: getattr(th, k) for k, _l, _r in _TRAILHEAD_FIELDS}
+
+def _trailhead_or_404(db: Session, trailhead_id: int):
+    th = db.query(Trailhead).filter(Trailhead.id == trailhead_id).first()
+    if not th:
+        raise HTTPException(status_code=404, detail="Not found")
+    return th
+
+def _routes_by_trailhead(db: Session, trailhead_ids) -> dict:
+    """{trailhead id: [routes by sort_order, then id]}, in one query."""
+    out: dict = {}
+    if not trailhead_ids:
+        return out
+    for r in (db.query(HikingRoute)
+              .filter(HikingRoute.trailhead_id.in_(list(trailhead_ids)))
+              .order_by(HikingRoute.sort_order, HikingRoute.id)):
+        out.setdefault(r.trailhead_id, []).append(r)
+    return out
+
+def _admin_trailhead_out(db: Session, th) -> dict:
+    return _trailhead_out(th, _routes_by_trailhead(db, [th.id]).get(th.id, []),
+                          with_path_ele=True)
+
+def _place_name(db: Session, place_id) -> Optional[str]:
+    p = db.query(Place.place_name).filter(Place.id == place_id).first()
+    return p[0] if p else None
+
+@app.get("/api/admin/places/{place_id}/trailheads")
+def get_admin_trailheads(place_id: int, db: Session = Depends(get_db)):
+    if not db.query(Place.id).filter(Place.id == place_id).first():
+        raise HTTPException(status_code=404, detail="Not found")
+    ths = (db.query(Trailhead).filter(Trailhead.place_id == place_id)
+           .order_by(Trailhead.sort_order, Trailhead.id).all())
+    routes = _routes_by_trailhead(db, [t.id for t in ths])
+    return [_trailhead_out(t, routes.get(t.id, []), with_path_ele=True) for t in ths]
+
+@app.post("/api/admin/places/{place_id}/trailheads")
+def create_admin_trailhead(place_id: int, data: TrailheadIn,
+                           actor: str = Depends(admin_actor),
+                           db: Session = Depends(get_db)):
+    place_name = _place_name(db, place_id)
+    if place_name is None:
+        raise HTTPException(status_code=404, detail="Not found")
+    siblings = db.query(Trailhead).filter(Trailhead.place_id == place_id).all()
+    # The first trailhead is the recommended one, so a spot with trailheads
+    # always has one to show first; asking for it moves it from the others.
+    recommended = data.is_recommended or not any(t.is_recommended for t in siblings)
+    if recommended:
+        for t in siblings:
+            t.is_recommended = False
+    now = datetime.utcnow().isoformat()
+    th = Trailhead(place_id=place_id, name=data.name, description=data.description,
+                   latitude=round(data.latitude, COORD_DP),
+                   longitude=round(data.longitude, COORD_DP),
+                   is_recommended=recommended,
+                   sort_order=max((t.sort_order or 0 for t in siblings), default=-1) + 1,
+                   created_at=now, updated_at=now)
+    db.add(th)
+    db.commit()   # one transaction: the old recommendation never outlives the new
+    db.refresh(th)
+    _audit(actor, "trailhead_create", target=place_name,
+           detail=f"#{th.id} · {th.name} · {th.latitude}, {th.longitude}")
+    return _trailhead_out(th, [], with_path_ele=True)
+
+@app.put("/api/admin/trailheads/{trailhead_id}")
+def update_admin_trailhead(trailhead_id: int, data: TrailheadUpdate,
+                           actor: str = Depends(admin_actor),
+                           db: Session = Depends(get_db)):
+    th = _trailhead_or_404(db, trailhead_id)
+    before = _trailhead_snapshot(th)
+    # Only what was sent. A null clears the optional description and is
+    # skipped for everything else, which has no "empty" value.
+    changes = {k: v for k, v in data.model_dump(exclude_unset=True).items()
+               if v is not None or k == "description"}
+    if changes.get("is_recommended"):
+        (db.query(Trailhead)
+         .filter(Trailhead.place_id == th.place_id, Trailhead.id != th.id)
+         .update({Trailhead.is_recommended: False}, synchronize_session=False))
+    for key in ("latitude", "longitude"):
+        if key in changes:
+            changes[key] = round(changes[key], COORD_DP)
+    for key, value in changes.items():
+        setattr(th, key, value)
+    th.updated_at = datetime.utcnow().isoformat()
+    db.commit()
+    db.refresh(th)
+    _audit(actor, "trailhead_update", target=_place_name(db, th.place_id),
+           detail=_audit_changes(th.id, before, _trailhead_snapshot(th),
+                                 _TRAILHEAD_FIELDS))
+    return _admin_trailhead_out(db, th)
+
+@app.delete("/api/admin/trailheads/{trailhead_id}")
+def delete_admin_trailhead(trailhead_id: int, actor: str = Depends(admin_actor),
+                           db: Session = Depends(get_db)):
+    th = _trailhead_or_404(db, trailhead_id)
+    place_id, name, was_recommended = th.place_id, th.name, bool(th.is_recommended)
+    # Both backends: SQLite does not enforce the FK cascade.
+    n_routes = (db.query(HikingRoute).filter(HikingRoute.trailhead_id == trailhead_id)
+                .delete(synchronize_session=False))
+    db.delete(th)
+    db.flush()
+    if was_recommended:
+        # The spot keeps a recommended trailhead while it has any.
+        nxt = (db.query(Trailhead).filter(Trailhead.place_id == place_id)
+               .order_by(Trailhead.sort_order, Trailhead.id).first())
+        if nxt:
+            nxt.is_recommended = True
+    db.commit()
+    _audit(actor, "trailhead_delete", target=_place_name(db, place_id),
+           detail=f"#{trailhead_id} · {name} · {n_routes} route(s)", severity="warning")
+    return {"status": "success", "deleted_routes": n_routes}
 
 # Itinerary Calculation Engine
 def calculate_haversine_km(lat1, lon1, lat2, lon2):
