@@ -374,8 +374,8 @@ def test_an_admin_edit_keeps_the_travellers_credit_for_a_spot():
     db = main.SessionLocal()
     try:
         place = main.Place(place_name=body["place_name"],
-                           latitude=round(body["latitude"], 4),
-                           longitude=round(body["longitude"], 4),
+                           latitude=round(body["latitude"], main.COORD_DP),
+                           longitude=round(body["longitude"], main.COORD_DP),
                            status="pending", created_by="traveller@test.com")
         db.add(place)
         db.commit()

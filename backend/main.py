@@ -6677,6 +6677,20 @@ def upload_profile_image(request: Request, email: str = Form(...),
 
 # Places Endpoints
 MIN_PLACE_SPACING_M = 100     # a new spot must be ≥ this from any existing one
+
+# How precisely a pin is stored: 7 decimal places, about 1.1 cm.
+#
+# The columns are `Float` -- Postgres `double precision`, ~15 significant
+# digits -- so this has never been a storage limit, only a rounding decision
+# made on the way in. It was 4 (about 11 m), which was coarse enough to move a
+# doorway to the middle of the road.
+COORD_DP = 7
+# Two places closer together than this are the same place being added twice.
+# Rounding to 4 dp used to provide exactly this tolerance for free, by
+# collapsing everything in an ~11 m cell onto one value; now that coordinates
+# keep their precision it has to be said out loud, because exact equality
+# between two 7 dp floats matches almost nothing.
+PLACE_DUPLICATE_DEG = 0.00005
 MAX_PLACES_PER_DAY = 10       # per contributor
 
 # ── Places list cache ────────────────────────────────────────────────────
@@ -6831,8 +6845,8 @@ def save_app_place(place: PlaceCreateSchema, request: Request,
         if contains_banned_words(value):
             raise HTTPException(status_code=400, detail=f"{label} contains inappropriate language")
 
-    place.latitude = round(place.latitude, 4)
-    place.longitude = round(place.longitude, 4)
+    place.latitude = round(place.latitude, COORD_DP)
+    place.longitude = round(place.longitude, COORD_DP)
 
     # Spacing rule: at most one place per 100 m (against everything that
     # isn't rejected, including other users' pending spots).
@@ -9080,10 +9094,15 @@ def _place_detail(p: Place) -> str:
 def create_admin_place(place: PlaceCreateSchema,
                        actor: str = Depends(admin_actor),
                        db: Session = Depends(get_db)):
-    place.latitude = round(place.latitude, 4)
-    place.longitude = round(place.longitude, 4)
+    place.latitude = round(place.latitude, COORD_DP)
+    place.longitude = round(place.longitude, COORD_DP)
     
-    existing = db.query(Place).filter(Place.latitude == place.latitude, Place.longitude == place.longitude).first()
+    existing = (db.query(Place)
+                  .filter(Place.latitude.between(place.latitude - PLACE_DUPLICATE_DEG,
+                                                 place.latitude + PLACE_DUPLICATE_DEG),
+                          Place.longitude.between(place.longitude - PLACE_DUPLICATE_DEG,
+                                                  place.longitude + PLACE_DUPLICATE_DEG))
+                  .first())
     if existing:
         raise HTTPException(status_code=400, detail="Location already exists")
         
@@ -9109,8 +9128,8 @@ def update_admin_place(place_id: int, place: PlaceCreateSchema,
     if not db_place:
         raise HTTPException(status_code=404, detail="Not found")
     
-    place.latitude = round(place.latitude, 4)
-    place.longitude = round(place.longitude, 4)
+    place.latitude = round(place.latitude, COORD_DP)
+    place.longitude = round(place.longitude, COORD_DP)
 
     before = _place_snapshot(db_place)
     old_img = before["image_url"]
