@@ -9004,6 +9004,34 @@ def get_place_week_hours(place_id: int, request: Request, db: Session = Depends(
         "last_admission_minutes": place.last_admission_minutes,
     }
 
+@app.get("/api/app/places/{place_id}/trailheads")
+def get_place_trailheads(place_id: int, request: Request, db: Session = Depends(get_db)):
+    """The spot card's Trailhead section: recommended trailhead first, then
+    by the admin's order, each with its routes (primary first) as
+    `[[lat, lon]]` lines. Visibility is the hours route's, copied: approved
+    spots for everyone, a pending one only for its submitter, else 404.
+
+    An empty list when the spot has trailheads switched off, rows or not:
+    the switch is how an admin hides them without deleting their work.
+    """
+    place = db.query(Place).filter(Place.id == place_id).first()
+    caller = (bearer_email(request) or "").strip().lower()
+    visible = place is not None and (
+        place.status == "approved"
+        or (place.status == "pending" and caller
+            and (place.created_by or "").strip().lower() == caller))
+    if not visible:
+        raise HTTPException(status_code=404, detail="Not found")
+    if not place.trailheads_enabled:
+        return {"trailheads": []}
+    ths = (db.query(Trailhead).filter(Trailhead.place_id == place_id)
+           .order_by(Trailhead.sort_order, Trailhead.id).all())
+    ths.sort(key=lambda t: not t.is_recommended)   # stable: keeps the order within each
+    routes = _routes_by_trailhead(db, [t.id for t in ths])
+    return {"trailheads": [
+        _trailhead_out(t, sorted(routes.get(t.id, []), key=lambda r: not r.is_primary))
+        for t in ths]}
+
 # User Saved Places Endpoints
 @app.get("/api/app/users/{email}/saved-places", response_model=List[int])
 def get_saved_places(email: str, db: Session = Depends(get_db)):

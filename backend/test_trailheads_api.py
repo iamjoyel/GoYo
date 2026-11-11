@@ -519,3 +519,137 @@ def test_an_explicit_null_on_update_never_blanks_a_required_field():
     assert out["latitude"] == 47.001
     # description is optional, so clearing it is a real edit.
     assert out["description"] is None
+
+
+# ── B5: the app's read route ────────────────────────────────────────────────
+
+def _app_trailheads(place_id, email=None):
+    return client.get(f"/api/app/places/{place_id}/trailheads",
+                      headers=_user_headers(email) if email else {})
+
+
+def test_a_spot_with_trailheads_switched_off_serves_an_empty_list():
+    pid = _make_place()
+    th = _create_th(pid)
+    _add_route_row(th["id"])
+    res = _app_trailheads(pid)
+    assert res.status_code == 200, res.text
+    assert res.json() == {"trailheads": []}
+
+
+def test_a_legacy_null_switch_serves_an_empty_list():
+    pid = _make_place(trailheads_enabled=True)
+    _create_th(pid)
+    with main.engine.connect() as conn:
+        conn.execute(text("UPDATE places SET trailheads_enabled = NULL WHERE id = :i"),
+                     {"i": pid})
+        conn.commit()
+    assert _app_trailheads(pid).json() == {"trailheads": []}
+
+
+def test_the_app_gets_the_recommended_trailhead_first_and_a_lean_shape():
+    pid = _make_place(trailheads_enabled=True)
+    a = _create_th(pid, name="A")
+    b = _create_th(pid, name="B", latitude=47.003)
+    c = _create_th(pid, name="C", latitude=47.004, is_recommended=True)
+    side = _add_route_row(c["id"], name="Side", sort_order=0,
+                          elevation_gain_m=None, duration_min=None,
+                          path=[[47.12345678, 8.12345678, 512.3], [47.2, 8.2, None]])
+    main_route = _add_route_row(c["id"], name="Main", is_primary=True, sort_order=1)
+    res = _app_trailheads(pid)
+    assert res.status_code == 200, res.text
+    ths = res.json()["trailheads"]
+    assert [t["id"] for t in ths] == [c["id"], a["id"], b["id"]]
+    first = ths[0]
+    assert set(first) == {"id", "name", "description", "latitude", "longitude",
+                          "is_recommended", "routes"}
+    assert first["is_recommended"] is True
+    # Primary first, then by sort order.
+    assert [r["id"] for r in first["routes"]] == [main_route, side]
+    route = first["routes"][1]
+    assert set(route) == {"id", "name", "is_primary", "distance_m",
+                          "elevation_gain_m", "duration_min", "path"}
+    # No height on the wire, 6 dp, and an unknown climb and time stay null.
+    assert route["path"] == [[47.123457, 8.123457], [47.2, 8.2]]
+    assert all(len(p) == 2 for r in first["routes"] for p in r["path"])
+    assert route["elevation_gain_m"] is None
+    assert route["duration_min"] is None
+
+
+def test_a_pending_spot_is_seen_by_its_submitter_only():
+    pid = _make_place(status="pending", created_by=OWNER, trailheads_enabled=True)
+    _create_th(pid)
+    mine = _app_trailheads(pid, email=OWNER)
+    assert mine.status_code == 200, mine.text
+    assert len(mine.json()["trailheads"]) == 1
+    assert _app_trailheads(pid, email=OTHER).status_code == 404
+    assert _app_trailheads(pid).status_code == 404
+
+
+def test_a_rejected_spot_is_a_404():
+    pid = _make_place(status="rejected", created_by=OWNER, trailheads_enabled=True)
+    assert _app_trailheads(pid, email=OWNER).status_code == 404
+
+
+def test_a_missing_spot_is_a_404():
+    assert _app_trailheads(999999).status_code == 404
+
+
+def test_an_unreadable_stored_path_costs_only_that_line():
+    pid = _make_place(trailheads_enabled=True)
+    th = _create_th(pid)
+    rid = _add_route_row(th["id"])
+    db = main.SessionLocal()
+    db.query(main.HikingRoute).filter(main.HikingRoute.id == rid).update(
+        {main.HikingRoute.path: "{not json"})
+    db.commit()
+    db.close()
+    res = _app_trailheads(pid)
+    assert res.status_code == 200, res.text
+    assert res.json()["trailheads"][0]["routes"][0]["path"] == []
+
+
+def test_a_spot_without_trailheads_still_serves_its_other_routes():
+    """Smoke: the new column and tables change nothing for an ordinary spot."""
+    pid = _make_place()
+    hours = client.get(f"/api/app/places/{pid}/hours")
+    assert hours.status_code == 200, hours.text
+    assert len(hours.json()["days"]) == 7
+    photos = client.get(f"/api/app/places/{pid}/photos")
+    assert photos.status_code == 200 and photos.json() == []
+    listed = {p["id"]: p for p in client.get("/api/app/places").json()}
+    assert listed[pid]["place_name"].startswith("Hill")
+    assert _app_trailheads(pid).json() == {"trailheads": []}
+
+
+# ── B6: check-in is untouched ───────────────────────────────────────────────
+
+def _claim(place_id, lat, lon):
+    _ensure_user(OWNER)
+    return client.post(f"/api/app/places/{place_id}/visit",
+                       json={"user_email": OWNER, "lat": lat, "lon": lon,
+                             "accuracy_m": 10.0},
+                       headers=_user_headers(OWNER))
+
+
+def test_a_check_in_at_a_trailhead_a_kilometre_away_is_refused():
+    pid = _make_place(trailheads_enabled=True, latitude=56.5, longitude=-4.5)
+    # 0.009 deg of latitude is about 1 km south of the summit.
+    _create_th(pid, latitude=56.491, longitude=-4.5)
+    res = _claim(pid, 56.491, -4.5)
+    assert res.status_code == 422, res.text
+    assert "get within" in res.json()["detail"]
+    db = main.SessionLocal()
+    try:
+        assert db.query(main.PlaceVisit).count() == 0
+    finally:
+        db.close()
+
+
+def test_a_check_in_at_the_spot_still_completes_it():
+    pid = _make_place(trailheads_enabled=True, latitude=56.5, longitude=-4.5)
+    _create_th(pid, latitude=56.491, longitude=-4.5)
+    res = _claim(pid, 56.5, -4.5)
+    assert res.status_code == 200, res.text
+    assert res.json()["status"] == "completed"
+    assert res.json()["points_awarded"] == 10
