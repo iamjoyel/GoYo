@@ -9,19 +9,19 @@ uvicorn==0.54.0
 # WebSocket protocol support for uvicorn (Connect live push at /ws/connect).
 # Without it the containerised uvicorn 404s WebSocket upgrades.
 websockets==17.4
-SQLAlchemy==2.1.6
+SQLAlchemy==2.1.8
 pydantic==2.14.2
 bcrypt==5.0.0
 PyJWT==2.15.1
 requests==2.34.2
-google-auth==2.62.0
-python-multipart==0.0.32
+google-auth==2.62.1
+python-multipart==0.0.33
 pillow==13.0.0
-opencv-python-headless==4.13.0.92
+opencv-python-headless==4.14.0.94
 numpy==2.5.4
 # Production: managed Postgres driver + Cloudflare R2 (S3) client + .env loader.
 psycopg2-binary==2.9.13
-boto3==1.43.122
+boto3==1.43.123
 python-dotenv==1.2.4
 # Key wrapping for Connect chat keys (key_service). Pinned explicitly rather
 # than relied on transitively: it arrives today via another package, and a
@@ -45,8 +45,8 @@ cryptography==50.0.2
 # A dev venv carries test-only extras (pytest, httpx) that must not land here.
 annotated-doc==0.0.5
 annotated-types==0.8.0
-anyio==4.15.1
-botocore==1.43.122
+anyio==4.16.0
+botocore==1.43.123
 certifi==2026.10.23
 cffi==2.1.1
 charset-normalizer==3.5.2
