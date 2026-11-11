@@ -1259,6 +1259,11 @@ class Place(Base):
     # honest; a guess would not be.
     subcategory = Column(String, nullable=True)
     price_level = Column(Integer, nullable=True)   # 0 free .. 3 expensive
+    # Admin switch for the spot card's Trailhead section (the trailheads and
+    # hiking_routes tables). The app asks for trailheads only when it is on,
+    # so a spot without them makes no extra request. A row from before the
+    # column existed holds NULL, which reads as off everywhere.
+    trailheads_enabled = Column(Boolean, default=False)
     categories = relationship("Category", secondary=place_categories, backref="places")
     __table_args__ = (UniqueConstraint('latitude', 'longitude', name='_lat_lon_uc'),)
 
@@ -1276,6 +1281,48 @@ class PlaceHours(Base):
     closes = Column(String, nullable=True) # "HH:MM"
     closed = Column(Boolean, default=False)
     __table_args__ = (UniqueConstraint('place_id', 'weekday', name='_place_hours_weekday_uc'),)
+
+class Trailhead(Base):
+    """Where the walk to a spot starts. A spot's own latitude/longitude stay
+    its summit and its check-in point: nothing that writes these rows ever
+    writes the place's coordinates."""
+    __tablename__ = "trailheads"
+    id = Column(Integer, primary_key=True, index=True)
+    place_id = Column(Integer, ForeignKey('places.id', ondelete="CASCADE"), index=True)
+    name = Column(String)
+    description = Column(String, nullable=True)
+    latitude = Column(Float)
+    longitude = Column(Float)
+    # At most one per spot; the app shows it first with a "Recommended" pill.
+    is_recommended = Column(Boolean, default=False)
+    sort_order = Column(Integer, default=0)
+    created_at = Column(String, nullable=True)
+    updated_at = Column(String, nullable=True)
+
+class HikingRoute(Base):
+    """An admin-verified walk from a trailhead to its spot. Every stat is
+    worked out by trails.summary.summarise when the path is saved, so the
+    card's distance, climb and time mean the same thing whichever way the
+    path was made."""
+    __tablename__ = "hiking_routes"
+    id = Column(Integer, primary_key=True, index=True)
+    trailhead_id = Column(Integer, ForeignKey('trailheads.id', ondelete="CASCADE"), index=True)
+    name = Column(String)
+    source = Column(String)                # osm | gpx | pasted | drawn
+    terrain = Column(String, default="normal")   # normal | rough | very_rough
+    # At most one per trailhead: the route the card and the map show first.
+    is_primary = Column(Boolean, default=False)
+    sort_order = Column(Integer, default=0)
+    # JSON `[[lat, lon, ele|null], ...]`, already simplified to <= 2,000
+    # points (about 40 KB), so the app's read never has to.
+    path = Column(Text)
+    distance_m = Column(Integer)
+    # NULL when no heights could be had, and the time with it: an unmeasured
+    # climb is not a flat walk (recurring bug shape 1).
+    elevation_gain_m = Column(Integer, nullable=True)
+    duration_min = Column(Integer, nullable=True)
+    created_at = Column(String, nullable=True)
+    updated_at = Column(String, nullable=True)
 
 class SavedPlace(Base):
     __tablename__ = "saved_places"
@@ -1559,6 +1606,9 @@ _ADDITIVE_COLUMNS = [
     ("places", "avg_visit_minutes", "INTEGER", "INTEGER"),
     ("places", "subcategory", "VARCHAR", "VARCHAR"),
     ("places", "price_level", "INTEGER", "INTEGER"),
+    # No DEFAULT, like every entry here: existing rows get NULL, and every
+    # reader treats NULL as off (PlaceSchema, the app trailheads route).
+    ("places", "trailheads_enabled", "BOOLEAN", "BOOLEAN"),
     ("app_feedback", "priority", "VARCHAR", "VARCHAR"),
     ("app_feedback", "severity", "VARCHAR", "VARCHAR"),
     ("app_feedback", "assignee_email", "VARCHAR", "VARCHAR"),
@@ -2833,9 +2883,17 @@ class PlaceSchema(BaseModel):
     # Admin seed baseline (surfaced so the edit form can repopulate it).
     seed_rating: Optional[float] = 0.0
     seed_count: Optional[int] = 0
+    trailheads_enabled: Optional[bool] = False
     categories: List[CategorySchema] = []
     class Config:
         from_attributes = True
+
+    @field_validator("trailheads_enabled", mode="before")
+    @classmethod
+    def _null_switch_is_off(cls, v):
+        # A row from before the column existed holds NULL. The app reads the
+        # key as a yes/no, so it always gets one.
+        return bool(v)
 
 class AdminPlaceSchema(PlaceSchema):
     """PlaceSchema plus the two fields only an admin may see.
@@ -2874,6 +2932,11 @@ class PlaceCreateSchema(BaseModel):
     is_24_hours: bool = False
     category_ids: List[int] = []
     created_by: Optional[str] = None  # contributor email (app users)
+    # None, not False, so "not sent" is visible: the admin update writes only
+    # what was sent, and an older dashboard that never sends this key must
+    # leave the switch as it was. An explicit null is never written either
+    # (create stores False, update skips it).
+    trailheads_enabled: Optional[bool] = None
 
     @model_validator(mode="after")
     def _normalize_hours(self):
@@ -9104,7 +9167,8 @@ _PLACE_FIELDS = (
     ("seed_rating", "seed rating", _or_none),
     ("seed_count", "seed count", _or_none),
     ("categories", "categories", _or_none),
-    ("created_by", "contributor", _or_none))
+    ("created_by", "contributor", _or_none),
+    ("trailheads_enabled", "trailheads", _yes_no))
 
 def _place_snapshot(p: Place) -> dict:
     """What an admin edit can change, as comparable values. Categories are
@@ -9134,7 +9198,9 @@ def create_admin_place(place: PlaceCreateSchema,
         raise HTTPException(status_code=400, detail="Location already exists")
         
     # rating / num_ratings are derived (seed blended with real ratings)
-    db_place = Place(**place.model_dump(exclude={"category_ids", "rating", "num_ratings"}))
+    db_place = Place(**place.model_dump(exclude={"category_ids", "rating", "num_ratings",
+                                                 "trailheads_enabled"}),
+                     trailheads_enabled=bool(place.trailheads_enabled))
     if place.category_ids:
         db_place.categories = db.query(Category).filter(Category.id.in_(place.category_ids)).all()
     db.add(db_place)
@@ -9169,6 +9235,8 @@ def update_admin_place(place_id: int, place: PlaceCreateSchema,
     # validator always sets its four fields, so those behave as before.
     for k, v in place.model_dump(exclude={"category_ids", "rating", "num_ratings"},
                                  exclude_unset=True).items():
+        if k == "trailheads_enabled" and v is None:
+            continue   # a switch is on or off; null would read as neither
         setattr(db_place, k, v)
     if "category_ids" in place.model_fields_set and place.category_ids is not None:
         db_place.categories = db.query(Category).filter(Category.id.in_(place.category_ids)).all()
