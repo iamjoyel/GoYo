@@ -96,6 +96,15 @@ export function parsePasted(text: string): TrailPoint[] {
   return needTwo(points);
 }
 
+/** Great-circle metres between two [lat, lon] points (haversine). */
+export function distanceM(a: readonly [number, number], b: readonly [number, number]): number {
+  const rad = (d: number) => (d * Math.PI) / 180;
+  const dLat = rad(b[0] - a[0]);
+  const dLon = rad(b[1] - a[1]);
+  const h = Math.sin(dLat / 2) ** 2 + Math.cos(rad(a[0])) * Math.cos(rad(b[0])) * Math.sin(dLon / 2) ** 2;
+  return 2 * 6371000 * Math.asin(Math.min(1, Math.sqrt(h)));
+}
+
 /** "850 m" under a kilometre, "1.1 km" from there. */
 export function formatDistance(m: number): string {
   // Decided on the rounded value, so 999.7 m reads "1.0 km", not "1000 m".

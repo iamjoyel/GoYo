@@ -222,4 +222,24 @@ describe('TrailheadsPanel', () => {
 
     expect(await screen.findByRole('dialog', { name: /add a route from north car park/i })).toBeInTheDocument();
   });
+
+  it('warns when a route no longer starts at its trailhead or ends at the spot', async () => {
+    // The trailhead was moved ~1.1 km north after this route was drawn, and
+    // the route stops ~1.1 km short of the spot.
+    mocks.getTrailheads.mockResolvedValue([trailhead(7, 'North car park', {
+      latitude: 55.91,
+      routes: [route(31, 'Old line', { path: [[55.9, -3.2, null], [55.94, -3.16, null]] })],
+    })]);
+    render(<TrailheadsPanel placeId={1} spot={SPOT} />);
+
+    const north = await card('North car park');
+    expect(within(north).getByText(/starts 1\.1 km from this trailhead/i)).toBeInTheDocument();
+    expect(within(north).getByText(/ends 1\.1 km from the spot/i)).toBeInTheDocument();
+  });
+
+  it('says nothing about a route that starts and ends where it should', async () => {
+    render(<TrailheadsPanel placeId={1} spot={SPOT} />);
+    const north = await card('North car park');
+    expect(within(north).queryByText(/starts .* from this trailhead|ends .* from the spot/i)).not.toBeInTheDocument();
+  });
 });

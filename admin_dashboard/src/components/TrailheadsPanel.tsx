@@ -2,7 +2,7 @@ import { useEffect, useId, useRef, useState } from 'react';
 import { Edit2, Plus, Star, Trash2 } from 'lucide-react';
 import { api, errorMessage } from '../api';
 import type { HikingRoute, Trailhead } from '../api';
-import { formatDistance, formatDuration } from '../lib/trailPoints';
+import { distanceM, formatDistance, formatDuration } from '../lib/trailPoints';
 import { ConfirmDialog } from './ConfirmDialog';
 import { LoadError } from './LoadError';
 import { RouteEditor } from './RouteEditor';
@@ -28,7 +28,27 @@ const climbLabel = (gain: number | null) =>
 const timeLabel = (min: number | null) =>
   min != null && Number.isFinite(min) ? formatDuration(min) : 'time unknown — no elevation data';
 
-type DeleteTarget = { kind: 'trailhead'; trailhead: Trailhead } | { kind: 'route'; route: HikingRoute };
+// A route is stored as the path it was drawn on, so moving its trailhead (or
+// the spot) afterwards leaves a line that starts or ends somewhere else, with
+// a distance and time measured for that other walk. Re-summarising cannot fix
+// it: the path itself is wrong. So the panel says so, and the admin replaces
+// the path. 75 m clears GPS-logged GPX ends and an OSM import's snap to the
+// nearest mapped path.
+const DRIFT_M = 75;
+
+const driftNotes = (r: HikingRoute, th: Trailhead, spot: { latitude: number; longitude: number }) => {
+  const first = r.path[0];
+  const last = r.path[r.path.length - 1];
+  if (!first || !last) return [];
+  const notes: string[] = [];
+  const start = distanceM([first[0], first[1]], [th.latitude, th.longitude]);
+  const end = distanceM([last[0], last[1]], [spot.latitude, spot.longitude]);
+  if (start > DRIFT_M) notes.push(`Starts ${formatDistance(start)} from this trailhead`);
+  if (end > DRIFT_M) notes.push(`Ends ${formatDistance(end)} from the spot`);
+  return notes;
+};
+
+type DeleteTarget ={ kind: 'trailhead'; trailhead: Trailhead } | { kind: 'route'; route: HikingRoute };
 
 const box = {
   padding: '10px 12px',
@@ -184,8 +204,11 @@ export function TrailheadsPanel({ placeId, spot }: { placeId: number; spot: { la
     </div>
   );
 
-  const renderRoute = (r: HikingRoute) => (
-    <div key={r.id} data-route style={{ display: 'flex', alignItems: 'center', gap: 8, padding: '4px 0', fontSize: '0.8rem' }}>
+  const renderRoute = (th: Trailhead) => (r: HikingRoute) => {
+    const notes = driftNotes(r, th, spot);
+    return (
+    <div key={r.id}>
+    <div data-route style={{ display: 'flex', alignItems: 'center', gap: 8, padding: '4px 0', fontSize: '0.8rem' }}>
       <button
         className="icon-btn"
         aria-label={r.is_primary ? `${r.name} is the main route` : `Make ${r.name} the main route`}
@@ -209,7 +232,14 @@ export function TrailheadsPanel({ placeId, spot }: { placeId: number; spot: { la
         </button>
       </span>
     </div>
-  );
+    {notes.length > 0 && (
+      <div style={{ ...muted, color: 'var(--warning)', margin: '0 0 4px 30px' }}>
+        {notes.join(' · ')}. Edit the route and replace its path.
+      </div>
+    )}
+    </div>
+    );
+  };
 
   return (
     <div className="field">
@@ -259,7 +289,7 @@ export function TrailheadsPanel({ placeId, spot }: { placeId: number; spot: { la
               </div>
               <div style={{ marginLeft: 16 }}>
                 {th.routes.length === 0 && <div style={{ ...muted, padding: '4px 0' }}>No routes yet.</div>}
-                {th.routes.map(renderRoute)}
+                {th.routes.map(renderRoute(th))}
                 <button className="btn btn-ghost btn-sm" style={{ marginTop: 4 }}
                   onClick={() => setEditor({ trailhead: th, route: null })}>
                   <Plus size={14} /> Add route

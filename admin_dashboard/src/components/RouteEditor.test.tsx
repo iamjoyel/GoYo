@@ -120,6 +120,21 @@ describe('RouteEditor', () => {
     expect(saveButton()).toBeDisabled();
   });
 
+  it('saves an OpenStreetMap route from the full points it measured, not the simplified line', async () => {
+    const full = [[55.9, -3.2, null], [55.91, -3.19, null], [55.93, -3.17, null], [55.95, -3.16, null]];
+    mocks.previewOsmRoute.mockResolvedValue({ ...summary({ elevation_source: 'dem' }), points: full });
+    const press = userEvent.setup();
+    renderEditor();
+    await press.type(screen.getByLabelText(/route name/i), 'Ridge path');
+    await press.click(screen.getByRole('button', { name: /find a path on openstreetmap/i }));
+    await waitFor(() => expect(saveButton()).toBeEnabled());
+    await press.click(saveButton());
+
+    await waitFor(() => expect(mocks.createRoute).toHaveBeenCalledWith(7, expect.objectContaining({
+      source: 'osm', points: full,
+    })));
+  });
+
   it('previews the points parsed from an uploaded GPX file', async () => {
     const press = userEvent.setup();
     renderEditor();

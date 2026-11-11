@@ -170,7 +170,9 @@ export function RouteEditor({ trailhead, spot, route, onClose, onSaved }: RouteE
         // A named reason is not a failure to hide: it is why no path was
         // guessed, and the admin's cue to use another tab.
         if ('reason' in res) { setOsmReason(res.reason); return; }
-        setInput({ source: 'osm', points: res.path });
+        // The full path the preview measured; `path` is the simplified line
+        // for drawing, and saving it would store a shorter distance.
+        setInput({ source: 'osm', points: res.points ?? res.path });
         setPreview(res);
         // The roughness comes from the mapped paths' own tags.
         setTerrain(res.terrain);

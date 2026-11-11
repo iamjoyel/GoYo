@@ -575,7 +575,9 @@ export interface RouteSummary {
 
 // The OSM import names why it found nothing ("No mapped footpath reaches the
 // spot") rather than guessing a path.
-export type OsmPreview = RouteSummary | { reason: string };
+// `points` is the found path before simplifying: what the preview measured,
+// and so what Save sends, or the stored distance would come out shorter.
+export type OsmPreview = (RouteSummary & { points?: TrailPoint[] }) | { reason: string };
 
 export interface DeletionRequest {
   id: number;
