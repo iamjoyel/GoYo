@@ -23,6 +23,7 @@ interface PlaceForm {
   seed_rating: string | number;
   seed_count: string | number;
   category_ids: number[];
+  trailheads_enabled: boolean;
   // Read-only: computed (seed blended with user ratings) on the backend.
   rating?: number;
   num_ratings?: number;
@@ -64,6 +65,7 @@ const EMPTY_FORM: PlaceForm = {
   seed_rating: '',
   seed_count: '',
   category_ids: [],
+  trailheads_enabled: false,
 };
 
 export function Locations() {
@@ -248,6 +250,7 @@ export function Locations() {
         seed_rating: place.seed_rating ? place.seed_rating : '',
         seed_count: place.seed_count ? place.seed_count : '',
         category_ids: place.categories?.map(c => c.id) || [],
+        trailheads_enabled: place.trailheads_enabled ?? false,
         rating: place.rating,
         num_ratings: place.num_ratings,
       });
@@ -320,6 +323,7 @@ export function Locations() {
       seed_rating: String(placeForm.seed_rating).trim() ? parseFloat(String(placeForm.seed_rating)) : null,
       seed_count: String(placeForm.seed_count).trim() ? parseInt(String(placeForm.seed_count)) : null,
       category_ids: placeForm.category_ids,
+      trailheads_enabled: placeForm.trailheads_enabled,
     };
 
     if (!payload.place_name?.trim() || isNaN(payload.latitude) || isNaN(payload.longitude)) {
@@ -820,6 +824,20 @@ export function Locations() {
               )}
             </>
           )}
+        </div>
+        <div className="field">
+          <label style={{ display: 'flex', alignItems: 'center', gap: 8, cursor: 'pointer' }}>
+            <input
+              type="checkbox"
+              checked={placeForm.trailheads_enabled}
+              onChange={e => setPlaceForm({ ...placeForm, trailheads_enabled: e.target.checked })}
+            />
+            Enable trailheads
+          </label>
+          <span style={{ fontSize: '0.75rem', color: 'var(--muted)', marginTop: 4, display: 'block' }}>
+            Show a Trailhead card with starting points and hiking routes on this spot. The spot's own
+            location and check-in don't change.
+          </span>
         </div>
         <div className="field">
           <label>Categories</label>
