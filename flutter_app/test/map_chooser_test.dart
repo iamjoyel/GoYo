@@ -1,3 +1,5 @@
+import 'dart:async';
+
 import 'package:flutter/material.dart';
 import 'package:flutter_app/services/map_chooser.dart';
 import 'package:flutter_test/flutter_test.dart';
@@ -169,6 +171,44 @@ void main() {
     expect(find.text('Choose Application'), findsNothing);
     expect(launched, ['waze']);
     expect(await result, isA<MapOpened>());
+  });
+
+  testWidgets('a second press while the first is still deciding does nothing', (tester) async {
+    // On the spot sheet the first choice closes the sheet; a second one
+    // would close the page under it as well.
+    final results = <Future<MapHandoff>>[];
+    var lookup = Completer<void>();
+    await tester.pumpWidget(MaterialApp(
+      home: Scaffold(
+        body: Builder(
+          builder: (context) => TextButton(
+            onPressed: () => results.add(chooseAndNavigate(context, 55.95, -3.17,
+                onChosen: chosen.add,
+                // The lookup is still out when the second press lands.
+                discover: (_, _) async {
+                  await lookup.future;
+                  return [app(MapApp.waze)];
+                },
+                platform: TargetPlatform.android)),
+            child: const Text('Navigate'),
+          ),
+        ),
+      ),
+    ));
+    await tester.tap(find.text('Navigate'));
+    await tester.tap(find.text('Navigate'));
+    lookup.complete();
+    await tester.pumpAndSettle();
+    expect(launched, ['waze']);
+    expect(chosen, ['Waze']);
+    expect(await results[1], isA<MapCancelled>());
+    expect(await results[0], isA<MapOpened>());
+
+    // Once it is over, Navigate works again.
+    lookup = Completer<void>()..complete();
+    await tester.tap(find.text('Navigate'));
+    await tester.pumpAndSettle();
+    expect(launched, ['waze', 'waze']);
   });
 
   testWidgets('a launch that throws is a failure', (tester) async {

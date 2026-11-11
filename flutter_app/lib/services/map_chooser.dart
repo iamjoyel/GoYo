@@ -93,7 +93,39 @@ Future<List<SupportedMap>> _discover(
 /// [context] belongs to is safe there.
 ///
 /// [discover], [fallback] and [platform] are for tests.
+///
+/// A press while an earlier one is still deciding is a [MapCancelled]: on
+/// the spot sheet each choice closes the sheet, and a second would close
+/// the page under it too.
 Future<MapHandoff> chooseAndNavigate(
+  BuildContext context,
+  double latitude,
+  double longitude, {
+  String? title,
+  GlobalKey? anchorKey,
+  void Function(String appName)? onChosen,
+  MapDiscovery? discover,
+  Future<bool> Function(Uri url)? fallback,
+  TargetPlatform? platform,
+}) async {
+  if (_handingOff) return const MapCancelled();
+  _handingOff = true;
+  try {
+    return await _chooseAndNavigate(context, latitude, longitude,
+        title: title,
+        anchorKey: anchorKey,
+        onChosen: onChosen,
+        discover: discover,
+        fallback: fallback,
+        platform: platform);
+  } finally {
+    _handingOff = false;
+  }
+}
+
+bool _handingOff = false;
+
+Future<MapHandoff> _chooseAndNavigate(
   BuildContext context,
   double latitude,
   double longitude, {
