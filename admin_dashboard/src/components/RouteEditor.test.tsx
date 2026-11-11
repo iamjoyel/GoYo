@@ -283,7 +283,7 @@ describe('RouteEditor', () => {
     await press.click(saveButton());
 
     await waitFor(() => expect(mocks.updateRoute).toHaveBeenCalledWith(31, {
-      name: 'Ridge path', terrain: 'rough', points: GPX_POINTS,
+      name: 'Ridge path', terrain: 'rough', points: GPX_POINTS, source: 'gpx',
     }));
   });
 });

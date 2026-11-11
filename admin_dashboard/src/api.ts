@@ -841,7 +841,7 @@ export const api = {
   deleteTrailhead: (id: number) => axios.delete(`${ADMIN}/trailheads/${id}`).then(res => res.data),
   createRoute: (trailheadId: number, data: RoutePayload) =>
     axios.post<HikingRoute>(`${ADMIN}/trailheads/${trailheadId}/routes`, data).then(res => res.data),
-  updateRoute: (id: number, data: Partial<Omit<RoutePayload, 'source'>>) =>
+  updateRoute: (id: number, data: Partial<RoutePayload>) =>
     axios.put<HikingRoute>(`${ADMIN}/routes/${id}`, data).then(res => res.data),
   deleteRoute: (id: number) => axios.delete(`${ADMIN}/routes/${id}`).then(res => res.data),
   // Both previews are stateless: nothing is saved until createRoute.

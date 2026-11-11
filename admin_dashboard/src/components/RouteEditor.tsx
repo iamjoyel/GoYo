@@ -220,7 +220,9 @@ export function RouteEditor({ trailhead, spot, route, onClose, onSaved }: RouteE
     setSaving(true);
     setError('');
     const req = route
-      ? api.updateRoute(route.id, { name: trimmed, terrain, ...(sendPoints ? { points: input.points } : {}) })
+      // A new path carries its source with it: a GPX laid over an OSM import
+      // is a GPX route now, and the list says where each line came from.
+      ? api.updateRoute(route.id, { name: trimmed, terrain, ...(sendPoints ? { points: input.points, source: input.source } : {}) })
       : api.createRoute(trailhead.id, { name: trimmed, source: input.source, terrain, points: input.points, is_primary: false });
     req
       .then(saved => {
