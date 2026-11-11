@@ -35,6 +35,13 @@ WALKABLE = {"footway", "path", "track", "steps", "bridleway", "pedestrian",
 _FOOTPATHS = {"footway", "path", "track", "steps", "bridleway", "pedestrian"}
 _ROAD_WEIGHT = 1.3
 
+# OSM's access rule for a walker: foot= is the specific tag and wins over
+# the general access= in both directions, so a private estate track signed
+# foot=permissive is open, and an access=yes way tagged foot=private is not.
+_FOOT_ALLOWED = {"yes", "designated", "permissive"}
+_FOOT_BARRED = {"no", "private"}
+_ACCESS_BARRED = {"no", "private"}
+
 # sac_scale, easiest first. Everything from demanding_mountain_hiking up is
 # scrambling or worse.
 _SAC_ROUGH = {"mountain_hiking"}
@@ -80,7 +87,9 @@ def build_query(a, b, pad_m: float = 600) -> str:
     kinds = "|".join(sorted(WALKABLE))
     return (
         f"[out:json][timeout:{_OVERPASS_QUERY_TIMEOUT_S}];"
-        f'way["highway"~"^({kinds})$"]["foot"!="no"]["access"!="private"]'
+        # Only foot=no is safe to drop server-side: an access=private way
+        # can carry foot=yes, so access is judged in _walkable.
+        f'way["highway"~"^({kinds})$"]["foot"!="no"]'
         f"({south:.6f},{west:.6f},{north:.6f},{east:.6f});"
         "out body;>;out skel qt;"
     )
@@ -99,10 +108,16 @@ def segment_terrain(tags) -> str:
 
 
 def _walkable(tags) -> bool:
-    # The query already filters these, but a mirror's answer is not trusted
-    # to have applied the filter.
-    return (tags.get("highway") in WALKABLE and tags.get("foot") != "no"
-            and tags.get("access") != "private")
+    # The query already drops foot=no, but a mirror's answer is not trusted
+    # to have applied the filter, so the whole rule is applied here.
+    if tags.get("highway") not in WALKABLE:
+        return False
+    foot = tags.get("foot")
+    if foot in _FOOT_ALLOWED:
+        return True
+    if foot in _FOOT_BARRED:
+        return False
+    return tags.get("access") not in _ACCESS_BARRED
 
 
 def _coord(element):

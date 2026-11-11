@@ -145,6 +145,25 @@ def test_virtual_ids_never_collide_with_osm_ids():
     assert extra and not any(isinstance(n, int) for n in extra)
 
 
+@pytest.mark.parametrize("extra, walkable", [
+    ({}, True),
+    ({"access": "no"}, False),
+    ({"access": "private"}, False),
+    ({"access": "destination"}, True),
+    # foot= is the walker's own tag, so it overrides access= either way.
+    ({"access": "no", "foot": "yes"}, True),
+    ({"access": "private", "foot": "designated"}, True),
+    ({"access": "no", "foot": "permissive"}, True),
+    ({"foot": "no"}, False),
+    ({"foot": "private"}, False),
+    ({"access": "yes", "foot": "private"}, False),
+    ({"foot": "use_sidepath"}, True),
+])
+def test_access_tags_decide_who_may_walk_a_way(extra, walkable):
+    _nodes, edges = parse_graph(_osm(N, [(50, [1, 2], {"highway": "track", **extra})]))
+    assert bool(edges) is walkable
+
+
 # ---- terrain ------------------------------------------------------------
 
 @pytest.mark.parametrize("tags, terrain", [
@@ -169,15 +188,18 @@ def test_segment_terrain(tags, terrain):
 
 # ---- the query ----------------------------------------------------------
 
-def test_query_boxes_both_ends_with_padding_and_filters_access():
+def test_query_boxes_both_ends_with_padding_and_filters_foot_no():
     a, b = (55.9500, -3.1900), (55.9520, -3.1860)
     q = build_query(a, b, pad_m=600)
     assert q.startswith("[out:json]")
     for kind in WALKABLE:
         assert kind in q
-    assert '["foot"!="no"]' in q and '["access"!="private"]' in q
+    assert '["foot"!="no"]' in q
+    # access=private with foot=yes is a walkable way: the query must not
+    # drop it, so access is judged in parse_graph, not by Overpass.
+    assert '"access"' not in q
     assert q.endswith("out body;>;out skel qt;")
-    bbox = q[q.index('"private"]') + len('"private"]('):].split(")")[0]
+    bbox = q[q.index('"no"]') + len('"no"]('):].split(")")[0]
     south, west, north, east = (float(x) for x in bbox.split(","))
     # 600 m is about 0.0054 degrees of latitude.
     assert south == pytest.approx(55.9500 - 0.0054, abs=0.0002)
