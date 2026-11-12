@@ -28,6 +28,12 @@
 	<string>$(FLUTTER_BUILD_NUMBER)</string>
 	<key>LSRequiresIPhoneOS</key>
 	<true/>
+	<!-- Navigate offers Google Maps only when canOpenURL says it is installed,
+	     and iOS answers that only for a scheme listed here. Apple Maps needs none. -->
+	<key>LSApplicationQueriesSchemes</key>
+	<array>
+		<string>comgooglemaps</string>
+	</array>
 	<key>NSLocationWhenInUseUsageDescription</key>
 	<string>GoYo uses your location while you use the app to show spots near you, confirm a check-in when you arrive at a spot, and alert you near a spot on today's itinerary.</string>
 	<!-- Apple requires this key whenever the binary references the "always"

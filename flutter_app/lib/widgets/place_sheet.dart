@@ -3,7 +3,7 @@ import 'dart:convert';
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:image_picker/image_picker.dart';
-import '../services/maps_launcher.dart';
+import '../services/map_chooser.dart';
 
 import '../api_config.dart';
 import '../app_theme.dart';
@@ -59,7 +59,12 @@ class PlaceSheetDeps {
   /// unless a host passes its own (tests do).
   final Future<List<Trailhead>?> Function(int placeId) fetchTrailheads;
 
+  /// How Navigate finds the installed maps apps; map_launcher unless a test
+  /// passes its own.
+  final MapDiscovery? discoverMaps;
+
   PlaceSheetDeps({
+    this.discoverMaps,
     Future<WeekHours?> Function(int placeId)? fetchHours,
     Future<List<Trailhead>?> Function(int placeId)? fetchTrailheads,
     required this.userEmail,
@@ -281,27 +286,36 @@ void _sharePlace(PlaceSheetDeps deps, PlaceModel place) {
   deps.showSnack('Share message copied to clipboard');
 }
 
-Future<bool> _launchMaps(double latitude, double longitude) =>
-    openInMaps(mapsSearchUri(latitude, longitude));
+/// Hand the spot to the maps app the traveller picks.
+Future<void> _navigateTo(BuildContext ctx, PlaceSheetDeps deps,
+        PlaceModel place, GlobalKey anchorKey) =>
+    _navigateToPoint(ctx, deps, place.latitude, place.longitude,
+        place.placeName, anchorKey);
 
-/// Close the sheet and hand the spot to the maps app.
-Future<void> _navigateTo(
-        BuildContext ctx, PlaceSheetDeps deps, PlaceModel place) =>
-    _navigateToPoint(ctx, deps, place.latitude, place.longitude);
-
-/// Close the sheet and hand the coordinate to the maps app: the spot, or a
+/// Hand the coordinate to the maps app the traveller picks: the spot, or a
 /// trailhead.
+///
+/// The sheet stays open while the apps are offered and closes only once one
+/// is chosen, so a cancel leaves the traveller on the card they were reading.
 ///
 /// Both navigate buttons announced "Opening Google Maps…" and then threw the
 /// result away, so a hand-off that failed looked exactly like one that worked.
 /// The snack now has to be told whether it was telling the truth.
 Future<void> _navigateToPoint(BuildContext ctx, PlaceSheetDeps deps,
-    double latitude, double longitude) async {
-  Navigator.pop(ctx);
-  deps.showSnack('Opening Google Maps…');
-  if (!await _launchMaps(latitude, longitude)) {
-    deps.showSnack('Could not open Maps');
-  }
+    double latitude, double longitude, String title, GlobalKey anchorKey) async {
+  final result = await chooseAndNavigate(
+    ctx,
+    latitude,
+    longitude,
+    title: title,
+    anchorKey: anchorKey,
+    discover: deps.discoverMaps,
+    onChosen: (app) {
+      if (ctx.mounted) Navigator.pop(ctx);
+      deps.showSnack('Opening $app…');
+    },
+  );
+  if (result is MapFailed) deps.showSnack('Could not open Maps');
 }
 
 /// How much of a screen [screenHeight] tall the spot sheet opens to.
@@ -374,6 +388,9 @@ void showPlaceSheet(
   List<Trailhead>? trailheads;
   bool trailheadsRequested = false;
   int? selectedTrailheadId;
+  // What the maps chooser unfolds from: whichever Navigate was pressed.
+  final navigateKey = GlobalKey();
+  final trailheadNavigateKey = GlobalKey();
 
   // Worked out once, not per rebuild: DraggableScrollableSheet compares its
   // snap sizes by identity and re-snaps whenever the list is a new one.
@@ -814,8 +831,9 @@ void showPlaceSheet(
                       selected: selected,
                       onSelect: (t) =>
                           setSheetState(() => selectedTrailheadId = t.id),
-                      onNavigate: (t) =>
-                          _navigateToPoint(ctx, deps, t.lat, t.lon),
+                      navigateKey: trailheadNavigateKey,
+                      onNavigate: (t) => _navigateToPoint(ctx, deps,
+                          t.lat, t.lon, t.name, trailheadNavigateKey),
                       // Over the sheet, not instead of it: Back comes
                       // home to the card.
                       onViewRoutes: (t) =>
@@ -886,12 +904,14 @@ void showPlaceSheet(
                       // Round navigate button, filled: next to the slider it
                       // is the other primary action on the sheet.
                       SoftIconButton(
+                        key: navigateKey,
                         icon: Icons.navigation_rounded,
                         tooltip: 'Navigate',
                         filled: true,
                         circle: true,
                         size: 58,
-                        onPressed: () => _navigateTo(ctx, deps, place),
+                        onPressed: () =>
+                            _navigateTo(ctx, deps, place, navigateKey),
                       ),
                     ],
                   ),
@@ -992,11 +1012,13 @@ void showPlaceSheet(
                             ),
                             const SizedBox(width: GoYoSpace.sm),
                             SoftIconButton(
+                              key: navigateKey,
                               icon: Icons.navigation_rounded,
                               tooltip: 'Navigate',
                               filled: true,
                               circle: true,
-                              onPressed: () => _navigateTo(ctx, deps, place),
+                              onPressed: () =>
+                                  _navigateTo(ctx, deps, place, navigateKey),
                             ),
                           ],
                         ),

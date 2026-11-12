@@ -266,4 +266,25 @@ void main() {
       await shown;
     });
   });
+
+  testWidgets('a row given a leading widget shows it in place of the glyph',
+      (tester) async {
+    // The maps chooser shows each app's own icon; a glyph would make every
+    // row look the same.
+    await open(tester, [
+      PopoverAction(
+        icon: Icons.map,
+        leading: const SizedBox(key: ValueKey('app-icon')),
+        label: 'Waze',
+        onSelected: () {},
+      ),
+      act('Reply'),
+    ]);
+    expect(find.byKey(const ValueKey('app-icon')), findsOneWidget);
+    expect(find.byIcon(Icons.map), findsNothing);
+    // A row without one is exactly as before.
+    expect(find.byIcon(Icons.circle), findsOneWidget);
+    expect(
+        tester.widget<Icon>(find.byIcon(Icons.circle)).size, GoYoIconSize.regular);
+  });
 }

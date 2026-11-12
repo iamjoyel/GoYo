@@ -83,6 +83,7 @@ dependencies:
   # google-services.json is added.
   firebase_core: ^4.15.0
   firebase_messaging: ^16.7.0
+  map_launcher: 7.0.0
 
 dev_dependencies:
   flutter_test:

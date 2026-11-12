@@ -24,6 +24,7 @@ class TrailheadSection extends StatefulWidget {
     required this.onSelect,
     required this.onNavigate,
     required this.onViewRoutes,
+    this.navigateKey,
   });
 
   final PlaceModel place;
@@ -34,6 +35,10 @@ class TrailheadSection extends StatefulWidget {
   final ValueChanged<Trailhead> onSelect;
   final ValueChanged<Trailhead> onNavigate;
   final ValueChanged<Trailhead> onViewRoutes;
+
+  /// Put on the Navigate button, so the sheet's maps chooser can unfold
+  /// out of it.
+  final GlobalKey? navigateKey;
 
   @override
   State<TrailheadSection> createState() => _TrailheadSectionState();
@@ -237,6 +242,7 @@ class _TrailheadSectionState extends State<TrailheadSection> {
   /// and wasted a line on the next.
   Widget _actions(Trailhead th) {
     final navigate = SoftButton.primary(
+      key: widget.navigateKey,
       label: _navigateLabel,
       icon: Icons.near_me_outlined,
       compact: true,

@@ -148,5 +148,28 @@
             <action android:name="android.intent.action.VIEW"/>
             <data android:scheme="http"/>
         </intent>
+        <!--
+          The maps apps Navigate can offer (services/map_chooser.dart, keep the
+          two lists in step). On Android 11+ map_launcher can only see a package
+          named here: an app left off this list reads as not installed and is
+          never offered, however it is set up on the phone.
+        -->
+        <package android:name="com.google.android.apps.maps"/> <!-- Google Maps -->
+        <package android:name="com.google.android.apps.mapslite"/> <!-- Google Maps Go -->
+        <package android:name="com.waze"/> <!-- Waze -->
+        <package android:name="com.citymapper.app.release"/> <!-- Citymapper -->
+        <package android:name="com.here.app.maps"/> <!-- HERE WeGo -->
+        <package android:name="net.osmand"/> <!-- OsmAnd -->
+        <package android:name="net.osmand.plus"/> <!-- OsmAnd+ -->
+        <package android:name="com.generalmagic.magicearth"/> <!-- Magic Earth -->
+        <package android:name="com.mapswithme.maps.pro"/> <!-- MAPS.ME -->
+        <package android:name="com.huawei.maps.app"/> <!-- Petal Maps -->
+        <package android:name="com.tomtom.gplay.navapp"/> <!-- TomTom Go -->
+        <package android:name="cz.seznam.mapy"/> <!-- Mapy.cz -->
+        <package android:name="com.tranzmate"/> <!-- Moovit -->
+        <package android:name="ru.yandex.yandexmaps"/> <!-- Yandex Maps -->
+        <package android:name="ru.yandex.yandexnavi"/> <!-- Yandex Navigator -->
+        <package android:name="ru.dublgis.dgismobile"/> <!-- 2GIS -->
+        <package android:name="com.mmi.maps"/> <!-- Mappls -->
     </queries>
 </manifest>

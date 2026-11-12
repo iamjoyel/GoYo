@@ -12,7 +12,7 @@ import 'app_theme.dart';
 import 'models/place_model.dart';
 import 'models/trailhead.dart';
 import 'services/location_access.dart';
-import 'services/maps_launcher.dart';
+import 'services/map_chooser.dart';
 import 'services/tile_cache.dart';
 import 'widgets/safe_map_camera.dart';
 import 'widgets/soft.dart';
@@ -44,6 +44,7 @@ class TrailheadMapPage extends StatefulWidget {
     this.positionStream,
     this.tileLayer,
     this.openMaps,
+    this.discoverMaps,
   });
 
   final PlaceModel place;
@@ -58,8 +59,13 @@ class TrailheadMapPage extends StatefulWidget {
   /// tests pass an empty widget so nothing reaches the network.
   final Widget? tileLayer;
 
-  /// The Maps hand-off, [openInMaps] unless a test says otherwise.
+  /// The browser fallback when no maps app is installed, `openInMaps`
+  /// unless a test says otherwise.
   final Future<bool> Function(Uri url)? openMaps;
+
+  /// How the installed maps apps are found; map_launcher unless a test says
+  /// otherwise.
+  final MapDiscovery? discoverMaps;
 
   /// The "You" marker, for tests to find.
   static const youKey = ValueKey('trailhead-map-you');
@@ -170,14 +176,26 @@ class _TrailheadMapPageState extends State<TrailheadMapPage> {
     });
   }
 
+  /// What the maps chooser unfolds from.
+  final _navigateKey = GlobalKey();
+
   /// The same honest hand-off as the sheet's: the "Opening" message is
-  /// replaced by the truth when nothing opened.
+  /// replaced by the truth when nothing opened, and a cancel says nothing.
   Future<void> _navigate() async {
     final messenger = ScaffoldMessenger.of(context);
-    messenger.showSnackBar(const SnackBar(content: Text('Opening Google Maps…')));
     final th = widget.trailhead;
-    final open = widget.openMaps ?? openInMaps;
-    if (!await open(mapsSearchUri(th.lat, th.lon))) {
+    final result = await chooseAndNavigate(
+      context,
+      th.lat,
+      th.lon,
+      title: th.name,
+      anchorKey: _navigateKey,
+      discover: widget.discoverMaps,
+      fallback: widget.openMaps,
+      onChosen: (app) =>
+          messenger.showSnackBar(SnackBar(content: Text('Opening $app…'))),
+    );
+    if (result is MapFailed) {
       messenger
         ..hideCurrentSnackBar()
         ..showSnackBar(const SnackBar(content: Text('Could not open Maps')));
@@ -334,6 +352,7 @@ class _TrailheadMapPageState extends State<TrailheadMapPage> {
               Text(trailheadDistanceLine(th, _spot, route: _route), style: GoYoType.subtle),
               const SizedBox(height: GoYoSpace.md),
               SoftButton.primary(
+                key: _navigateKey,
                 label: 'Navigate to Trailhead',
                 icon: Icons.near_me_outlined,
                 expand: true,
