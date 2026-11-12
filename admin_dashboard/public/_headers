@@ -11,10 +11,12 @@
 # api.goyonders.com 302s to media.goyonders.com. Both are named because CSP is enforced
 # against a redirect's target as well as its origin. This used to allow any https origin, on
 # the strength of user photos on Google that no page actually renders (audit 2026-11-07, A10).
+# The one exception is the OpenStreetMap tile server, for the map in the hiking-route editor;
+# its route and elevation lookups go through the API, so connect-src is unchanged.
 # If the API origin, the media bucket or the font host ever changes, change it here too, or
 # the dashboard blocks its own requests.
 /*
-  Content-Security-Policy: default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline' https://fonts.googleapis.com; font-src 'self' https://fonts.gstatic.com data:; img-src 'self' data: blob: https://api.goyonders.com https://media.goyonders.com; connect-src 'self' https://api.goyonders.com; frame-ancestors 'none'; base-uri 'self'; form-action 'self'; object-src 'none'
+  Content-Security-Policy: default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline' https://fonts.googleapis.com; font-src 'self' https://fonts.gstatic.com data:; img-src 'self' data: blob: https://api.goyonders.com https://media.goyonders.com https://tile.openstreetmap.org; connect-src 'self' https://api.goyonders.com; frame-ancestors 'none'; base-uri 'self'; form-action 'self'; object-src 'none'
   X-Frame-Options: DENY
   X-Content-Type-Options: nosniff
   Referrer-Policy: no-referrer

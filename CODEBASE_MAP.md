@@ -144,6 +144,10 @@ and 986 more by 10-18 (the feedback platform and the support inbox).
 | 11567–13211 | **Secure Nearby & safety** — helpers (`_caller` Bearer-only, `_live_action`, `_nearby_eligible`, `_refuse_if_restricted`, `_restricted_subjects`, `_blocked_emails_ci`, `_client_time` UTC→local) · device keys + certificates 11787 · preferences + match keys 12038 · block sync 12133 (`block_hash`) · Connect mutes 12255 · safety reports 12302 (`_feed_safety_queue` for the old routes) · link consents 12543 · restrictions + appeals 12663 · admin queue / evidence view 12736 · admin actions 13020 · admin appeals 13148 |
 | 13212–13348 | Notifications inbox, app-update notices |
 | ≈13310–13390 | WebSocket manager `_ConnectWSManager` + `@app.websocket("/ws/connect/{email}")` 13349 (authenticates by its first frame, then reads that token again every `WS_RECHECK_S`, 60 s, and closes with 1008 on expiry, revocation or age) |
+| ≈1289–1335 | **Trailheads models** (2026-11-11): `Trailhead` 1289, `HikingRoute` 1306 (`path` is JSON `[[lat, lon, ele\|null]]`, simplified to ≤ 2,000 points; climb and time NULL when no heights); `places.trailheads_enabled` is in `_ADDITIVE_COLUMNS` (NULL reads as off) |
+| ≈2999–3110 | Trailhead/route request schemas (`TrailheadIn`/`TrailheadUpdate`/`RouteIn`/`RouteUpdate`/`RoutePreviewIn`; `RoutePoint` = `[Latitude, Longitude, finite ele\|null]`, 2–20,000 points, ~1.1 MB at most, inside the 2 MB JSON cap) and `_trailhead_out(th, routes, with_path_ele)` (admin shape with heights / app shape `[lat, lon]` at 6 dp) |
+| ≈9008 | **`GET /api/app/places/{id}/trailheads`** `get_place_trailheads` — the hours route's visibility; `{"trailheads": []}` when the switch is off; recommended first, primary route first |
+| ≈9590–9905 | **Admin trailheads** (`GET`/`POST /api/admin/places/{id}/trailheads`, `PUT`/`DELETE /api/admin/trailheads/{id}`; first is recommended, recommending is exclusive, deleting promotes the next) and **hiking routes** (`POST /api/admin/trailheads/{id}/routes`, `PUT`/`DELETE /api/admin/routes/{id}`, stateless `POST /api/admin/routes/preview` and `POST /api/admin/trailheads/{id}/routes/osm-preview`, which answers `{reason}` with a 200 when no path is found). `_trails_http_get` 9725 is the network seam (Overpass POSTed as form data, Open-Meteo GET, every failure None; tests monkeypatch it). None of these writes `places.latitude`/`longitude`, and check-in (`claim_place_visit`) is untouched |
 | 11442–11541 | `backfill_coin_economy` 11442, startup calls (under the schema lock, 11524), `uvicorn.run` on 8000 |
 
 **Route prefixes:** `/api/auth/*` · `/api/admin/*` · `/api/app/*` ·
@@ -158,7 +162,7 @@ Defined 615–1231, 8572–9022 and 9090–9341. Grouped by domain:
 - **Identity** `users` `login_codes` `login_events` `push_devices`
   `deletion_requests` `deleted_accounts` `referrals` `audit_logs`
 - **Places** `places` `place_hours` `categories` `saved_places` `place_visits`
-  `place_ratings` `visit_photos`
+  `place_ratings` `visit_photos` `trailheads` `hiking_routes`
 - **Itineraries & learning** `generated_itineraries` `itinerary_items`
   `saved_itineraries` `behaviour_events` `user_preference_profiles`
 - **Destination knowledge** `place_external_sources` `place_import_candidates`
@@ -214,6 +218,17 @@ places) → `scoring` (`online_importance`, never called a popularity rating) ·
 `types`. `backend/knowledge_pipeline.py` is the **only** place it meets
 SQLAlchemy. Runs **in front of Quick Build only**; off with
 `GOYO_KNOWLEDGE_ENABLED=0`; every failure degrades to "GoYo's own places".
+
+### `backend/trails/` — hiking routes (5 modules, pure)
+
+`geometry` (haversine length, Douglas-Peucker to ≤ 2,000 points, resampling, climb with a 2 m
+hysteresis) · `timing` (4.5 km/h + Naismith 10 min per 100 m, × terrain 1.0/1.2/1.5; None when
+the climb is unknown) · `elevation` (Open-Meteo, batches of 100, any failure None; GPX heights
+used when every point has one) · `osm_path` (Overpass foot graph + Dijkstra, named failure
+reasons) · `summary.summarise` (the one place a route's stored path and stats are worked out).
+Same rules as `itinerary/`: no FastAPI/SQLAlchemy/Pydantic, never imports main.py, the network
+arrives as an injected `http_get`. Own Dockerfile COPY; `trails/` is on the CI pytest line.
+API tests: `test_trailheads_api.py`, `test_trailhead_routes_api.py`.
 
 ### Other backend modules
 
@@ -310,6 +325,7 @@ Pages (root of `lib/`), largest first:
 | `app_theme.dart` | 1027 | **Design tokens** — `GoYoRadius`, `GoYoMotion`, `GoYoType`, `GoYoLayout`, palette, `ThemeController` |
 | `signup_flow_page.dart` | 895 | 4-step sign-up (name → dob → gender → email code + Terms tick) |
 | `itinerary_map_page.dart` | 833 | "Full" view: OSRM polylines, start/end pins, Google Maps hand-off |
+| `trailhead_map_page.dart` | 375 | **Hiking route map** (2026-11-11): behind the Trailhead card's View Routes / thumbnail, pushed over the spot sheet; route polyline (dotted straight line with no route), start/spot/You markers, route chips, live position (`followPositionAfter`: a slow first fix still follows the stream, only a refusal stops it), Maps hand-off to the trailhead |
 | `profile_page.dart` | 808 | Profile hub, XP/level |
 | `login_page.dart` | 638 | Social sign-in only (Google on Android, +Apple on iOS) + passkey shortcut |
 | `nearby_mesh_page.dart` | 532 | Offline Nearby: Conversations + Nearby now (one row per person), Blocked; Diagnostics in debug builds only |
@@ -410,7 +426,7 @@ from**: `SoftSurface`, `SoftPressable`, `SoftButton`, `SoftIconButton`,
 `SoftSkeleton`, `SoftEmptyState`… — never a raw `BoxShadow`) ·
 `place_sheet.dart` (982 — **THE** one spot sheet, used by
 Explore, route map, itinerary timeline and saved grid; `DraggableScrollableSheet`
-with a 4-line "Read more" description) · `message_bubble.dart` (562) ·
+with a 4-line "Read more" description; the Trailhead section sits below the description, fetched only when `trailheadsEnabled`) · `trailhead_section.dart` (the Trailhead card: recommended pill, `TrailThumbnail` painting the real path, distance line, Navigate to Trailhead / View Routes, "See all trailheads" `ActionPopover`; model in `models/trailhead.dart`, fetch in `services/trailheads_source.dart`, memory-only 1 h) · `message_bubble.dart` (562) ·
 `action_popover.dart` (378 — **the shared iOS-style context menu**;
 use this, never a new bottom sheet, for action lists) · `offline_banner.dart`
 (`OfflineBannerLayer`: the one offline banner, which grows the page's top
@@ -480,7 +496,7 @@ link like `/users` serves `index.html`), rebuilt by Workers Builds on push.
   filters, sorts, counts and pages, the browser holds one page; filter bar,
   sortable headers, bulk bar, detail sheet, CSV export fetched as a blob with
   the Authorization header), `Locations.tsx` 928 (place CRUD + review
-  approve/reject), `Support.tsx` 658 (**paginated inbox** with resolve/assign;
+  approve/reject; "Enable trailheads" box), `components/TrailheadsPanel.tsx` (a spot's trailheads + routes, drift warning when a route no longer starts/ends where it should) and `components/RouteEditor.tsx` (OSM / GPX / paste / draw tabs, preview before Save; Leaflet map in lazy `RouteMap.tsx`, its own chunk; GPX parsed in the browser by `lib/trailPoints.ts`), `Support.tsx` 658 (**paginated inbox** with resolve/assign;
   the 30 s poll refreshes the list only, the transcript loads per selection),
   `ContentManager.tsx` 487, `Analytics.tsx` 379 (hand-built SVG charts, no
   charting dependency; "Active tester devices"), `Users.tsx` 302,

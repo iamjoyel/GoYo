@@ -212,3 +212,66 @@ describe('signOut', () => {
     expect(auth.get()).toBeNull();
   });
 });
+
+/**
+ * Trailheads hang off a place, routes off a trailhead, and both previews are
+ * stateless. Pinned here because the panel's own tests stub `api` and would
+ * never notice a wrong path or verb.
+ */
+describe('trailhead endpoints', () => {
+  const ADMIN = `${API_ORIGIN}/api/admin`;
+  const last = () => sent[sent.length - 1];
+  const body = () => JSON.parse(String(last().data));
+
+  it('lists and creates under the place', async () => {
+    await api.getTrailheads(7);
+    expect(last().method).toBe('get');
+    expect(last().url).toBe(`${ADMIN}/places/7/trailheads`);
+
+    await api.createTrailhead(7, {
+      name: 'Dunsapie car park', description: '', latitude: 55.94, longitude: -3.15, is_recommended: true,
+    });
+    expect(last().method).toBe('post');
+    expect(last().url).toBe(`${ADMIN}/places/7/trailheads`);
+    expect(body()).toMatchObject({ name: 'Dunsapie car park', latitude: 55.94, is_recommended: true });
+  });
+
+  it('sends only the fields a trailhead update changes', async () => {
+    // The backend writes exclude_unset, so anything sent here is written.
+    await api.updateTrailhead(3, { is_recommended: true });
+    expect(last().method).toBe('put');
+    expect(last().url).toBe(`${ADMIN}/trailheads/3`);
+    expect(body()).toEqual({ is_recommended: true });
+
+    await api.deleteTrailhead(3);
+    expect(last().method).toBe('delete');
+    expect(last().url).toBe(`${ADMIN}/trailheads/3`);
+  });
+
+  it('creates, updates and deletes routes', async () => {
+    const points: [number, number, number | null][] = [[55.94, -3.15, null], [55.95, -3.16, null]];
+    await api.createRoute(3, { name: 'Main path', source: 'pasted', terrain: 'normal', points, is_primary: true });
+    expect(last().method).toBe('post');
+    expect(last().url).toBe(`${ADMIN}/trailheads/3/routes`);
+    expect(body()).toMatchObject({ source: 'pasted', points });
+
+    await api.updateRoute(5, { terrain: 'rough' });
+    expect(last().method).toBe('put');
+    expect(last().url).toBe(`${ADMIN}/routes/5`);
+    expect(body()).toEqual({ terrain: 'rough' });
+
+    await api.deleteRoute(5);
+    expect(last().method).toBe('delete');
+    expect(last().url).toBe(`${ADMIN}/routes/5`);
+  });
+
+  it('previews a path and an OSM import', async () => {
+    await api.previewRoute({ points: [[55.94, -3.15, null], [55.95, -3.16, 40]], terrain: 'normal' });
+    expect(last().method).toBe('post');
+    expect(last().url).toBe(`${ADMIN}/routes/preview`);
+
+    await api.previewOsmRoute(3);
+    expect(last().method).toBe('post');
+    expect(last().url).toBe(`${ADMIN}/trailheads/3/routes/osm-preview`);
+  });
+});

@@ -14,6 +14,7 @@ const mocks = vi.hoisted(() => ({
   deletePlace: vi.fn(),
   reviewPlace: vi.fn(),
   uploadImage: vi.fn(),
+  getTrailheads: vi.fn(),
 }));
 
 vi.mock('../api', async importOriginal => {
@@ -56,6 +57,7 @@ beforeEach(() => {
   mocks.getPlaceHours.mockResolvedValue(hoursFor('09:00'));
   mocks.savePlaceHours.mockImplementation((_id: number, data: unknown) =>
     Promise.resolve(data));
+  mocks.getTrailheads.mockResolvedValue([]);
 });
 
 const openEditor = async (press: ReturnType<typeof userEvent.setup>, name: string) => {
@@ -232,5 +234,100 @@ describe('coordinate precision', () => {
     const [, payload] = mocks.updatePlace.mock.calls[0];
     expect((payload as { latitude: number }).latitude).toBe(55.9444321);
     expect((payload as { longitude: number }).longitude).toBe(-3.1883749);
+  });
+});
+
+/**
+ * The switch for a spot's Trailhead card. It only decides whether the card
+ * shows: the spot's own coordinates, and so check-in, never move with it.
+ */
+describe('Enable trailheads', () => {
+  const box = () => screen.getByRole('checkbox', { name: /enable trailheads/i });
+  const sent = (mock: typeof mocks.updatePlace) =>
+    (mock.mock.calls[0][mock.mock.calls[0].length - 1] as { trailheads_enabled?: boolean }).trailheads_enabled;
+
+  it('is off for a place without the field, and loads no trailheads', async () => {
+    // FORT predates the field. Asking for trailheads here would be a request
+    // per spot opened for a card that is switched off.
+    const press = userEvent.setup();
+    render(<Locations />);
+    await openEditor(press, FORT.place_name);
+
+    expect(box()).not.toBeChecked();
+    expect(screen.queryByRole('heading', { name: /^trailheads$/i })).not.toBeInTheDocument();
+    expect(mocks.getTrailheads).not.toHaveBeenCalled();
+  });
+
+  it('sends trailheads_enabled: true once ticked and saved', async () => {
+    mocks.updatePlace.mockResolvedValue({ ...FORT, trailheads_enabled: true });
+    const press = userEvent.setup();
+    render(<Locations />);
+    await openEditor(press, FORT.place_name);
+
+    await press.click(box());
+    await press.click(screen.getByRole('button', { name: /save location/i }));
+
+    await waitFor(() => expect(mocks.updatePlace).toHaveBeenCalled());
+    expect(mocks.updatePlace.mock.calls[0][0]).toBe(FORT.id);
+    expect(sent(mocks.updatePlace)).toBe(true);
+  });
+
+  it('shows a place that has it on, and sends false when unticked', async () => {
+    mocks.getPlaces.mockResolvedValue([{ ...FORT, trailheads_enabled: true }, BEACH]);
+    mocks.updatePlace.mockResolvedValue(FORT);
+    const press = userEvent.setup();
+    render(<Locations />);
+    await openEditor(press, FORT.place_name);
+
+    expect(box()).toBeChecked();
+    await press.click(box());
+    await press.click(screen.getByRole('button', { name: /save location/i }));
+
+    await waitFor(() => expect(mocks.updatePlace).toHaveBeenCalled());
+    expect(sent(mocks.updatePlace)).toBe(false);
+  });
+
+  it('starts off for a new spot, even after editing one that had it on', async () => {
+    mocks.getPlaces.mockResolvedValue([{ ...FORT, trailheads_enabled: true }, BEACH]);
+    mocks.createPlace.mockResolvedValue({ ...FORT, id: 99 });
+    const press = userEvent.setup();
+    render(<Locations />);
+    await openEditor(press, FORT.place_name);
+    await press.keyboard('{Escape}');
+
+    await press.click(screen.getByRole('button', { name: /add location/i }));
+    expect(box()).not.toBeChecked();
+
+    await press.type(screen.getByPlaceholderText('e.g. Edinburgh Castle'), 'New hill');
+    await press.type(screen.getByPlaceholderText('55.9444321'), '55.95');
+    await press.type(screen.getByPlaceholderText('-3.1883749'), '-3.16');
+    await press.click(screen.getByRole('button', { name: /save location/i }));
+
+    await waitFor(() => expect(mocks.createPlace).toHaveBeenCalled());
+    expect(sent(mocks.createPlace)).toBe(false);
+  });
+
+  it('shows the trailheads of a saved spot that has it on', async () => {
+    mocks.getPlaces.mockResolvedValue([{ ...FORT, trailheads_enabled: true }, BEACH]);
+    const press = userEvent.setup();
+    render(<Locations />);
+    await openEditor(press, FORT.place_name);
+
+    expect(await screen.findByRole('heading', { name: /^trailheads$/i })).toBeInTheDocument();
+    await waitFor(() => expect(mocks.getTrailheads).toHaveBeenCalledWith(FORT.id));
+    expect(await screen.findByText(/no trailheads yet/i)).toBeInTheDocument();
+  });
+
+  it('asks for a new spot to be saved before it takes trailheads', async () => {
+    const press = userEvent.setup();
+    render(<Locations />);
+    await screen.findByText(FORT.place_name);
+    await press.click(screen.getByRole('button', { name: /add location/i }));
+
+    await press.click(box());
+
+    expect(screen.getByText('Save the spot first to add trailheads')).toBeInTheDocument();
+    expect(screen.queryByRole('heading', { name: /^trailheads$/i })).not.toBeInTheDocument();
+    expect(mocks.getTrailheads).not.toHaveBeenCalled();
   });
 });

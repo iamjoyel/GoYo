@@ -40,6 +40,9 @@ COPY --chown=goyo:goyo itinerary/ ./itinerary/
 # and nothing else, so adding knowledge/ without this line built an image whose
 # main.py imported a module that was not in it, and every worker died on start.
 COPY --chown=goyo:goyo knowledge/ ./knowledge/
+# main.py imports trails/ at startup (the hiking-route summary and the OSM
+# import), so it is the same outage again without this line.
+COPY --chown=goyo:goyo trails/ ./trails/
 
 USER goyo
 

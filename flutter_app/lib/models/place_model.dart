@@ -88,6 +88,11 @@ class PlaceModel {
   final String? closingTime;
   final bool is24Hours;
 
+  /// Whether the spot has a Trailhead card. The sheet asks for trailheads
+  /// only when this is on, so a spot without them costs no request. False
+  /// when an older server leaves the field out.
+  final bool trailheadsEnabled;
+
   PlaceModel({
     required this.id,
     required this.latitude,
@@ -104,6 +109,7 @@ class PlaceModel {
     this.openingTime,
     this.closingTime,
     this.is24Hours = false,
+    this.trailheadsEnabled = false,
   });
 
   bool get isPending => status == 'pending';
@@ -156,6 +162,7 @@ class PlaceModel {
       openingTime: json['opening_time'],
       closingTime: json['closing_time'],
       is24Hours: json['is_24_hours'] ?? false,
+      trailheadsEnabled: json['trailheads_enabled'] == true,
     );
   }
 
@@ -173,6 +180,7 @@ class PlaceModel {
       'opening_time': openingTime,
       'closing_time': closingTime,
       'is_24_hours': is24Hours,
+      'trailheads_enabled': trailheadsEnabled,
       'categories': categories?.map((c) => c.toJson()).toList(),
     };
   }
