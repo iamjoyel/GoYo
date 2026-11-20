@@ -656,14 +656,17 @@ def _media_in_use(db: Session, url: str) -> bool:
 
 
 def enqueue_media_deletion(db: Session, urls, reason: str,
-                           deleted_account_id: Optional[int] = None):
+                           deleted_account_id: Optional[int] = None,
+                           always: bool = False):
     """Queue the objects behind `urls` for deletion IN THE CALLER'S
     TRANSACTION. Call it after the rows letting go of them have been changed
     and before the commit: the job and the dropped references then land
     together or not at all. Flushes first so the in-use check sees those
     changes; an object another row still shows is left alone (a spot photo
     promoted from a visit photo is one file with two owners). Returns the job,
-    or None when nothing needs deleting. Never commits."""
+    or None when nothing needs deleting -- unless `always`, which writes an
+    empty one anyway (an account purge, so its state is recorded either way).
+    Never commits."""
     db.flush()
     keys = []
     for url in dict.fromkeys(u for u in urls if u):
@@ -671,7 +674,7 @@ def enqueue_media_deletion(db: Session, urls, reason: str,
         if not found or _media_in_use(db, url):
             continue
         keys.extend(k for k in found if k not in keys)
-    if not keys:
+    if not keys and not always:
         return None
     now = _now_str()
     job = MediaDeletionJob(reason=reason, deleted_account_id=deleted_account_id,
@@ -685,7 +688,9 @@ def enqueue_media_deletion(db: Session, urls, reason: str,
 
 def _storage_not_found(exc: Exception) -> bool:
     """A delete that failed only because the object is already gone."""
-    resp = getattr(exc, "response", None) or {}
+    resp = getattr(exc, "response", None)
+    if not isinstance(resp, dict):
+        return False
     code = str((resp.get("Error") or {}).get("Code", ""))
     status = (resp.get("ResponseMetadata") or {}).get("HTTPStatusCode")
     return code in ("NoSuchKey", "NotFound", "404") or status == 404
@@ -734,12 +739,15 @@ def _lock_media_job(db: Session, job_id: int) -> bool:
                            {"k": _MEDIA_JOB_LOCK, "j": job_id}).scalar())
 
 
-def process_media_deletion_job(db: Session, job_id: int) -> str:
+def process_media_deletion_job(db: Session, job_id: int,
+                               purge_cdn: bool = True) -> str:
     """Advance one job as far as it can go, in a transaction of its own.
 
     Returns "done", "failed" (retry scheduled), "waiting_for_cdn" (storage is
-    clear, the purge is not configured), "pending" or "busy" (another worker
-    holds it)."""
+    clear, the CDN purge is still to do), "pending" or "busy" (another worker
+    holds it, or another worker failed it and its backoff has not ended).
+    `purge_cdn=False` leaves the Cloudflare call to the worker, so a request
+    path never waits on it."""
     if not _lock_media_job(db, job_id):
         db.rollback()
         return "busy"
@@ -748,43 +756,51 @@ def process_media_deletion_job(db: Session, job_id: int) -> str:
     if job is None or job.status == "done":
         db.rollback()
         return "done"
+    # Read under the lock: the id list was read before it, and another worker
+    # may have failed this job (and set its backoff) in between.
+    if (job.next_attempt_at or "") > _now_str():
+        db.rollback()
+        return "busy"
 
     error = None
-    left = []
-    for key in pyjson.loads(job.keys or "[]"):
-        try:
-            _delete_object_key(key)
-        except Exception as exc:  # noqa: BLE001 -- kept, retried with backoff
-            error = error or _media_error_text(exc)
-            left.append(key)
-    job.keys = pyjson.dumps(left)
-    if not left and job.status == "pending":
-        # Local disk has no CDN in front of it; R2 does.
-        job.status = "cdn_pending" if _USE_R2 else "done"
-
-    outcome = job.status
-    if job.status == "cdn_pending" and error is None:
-        if cdn_purge.configured():
-            urls = [f"{R2_PUBLIC_BASE}/{k}"
-                    for k in pyjson.loads(job.all_keys or "[]")]
+    if job.status == "pending":
+        left = []
+        for key in pyjson.loads(job.keys or "[]"):
             try:
-                cdn_purge.purge_urls(urls)
-                job.status = "done"
-            except Exception as exc:  # noqa: BLE001 -- retried with backoff
-                error = _media_error_text(exc)
-        outcome = "waiting_for_cdn" if job.status == "cdn_pending" else job.status
+                _delete_object_key(key)
+            except Exception as exc:  # noqa: BLE001 -- kept, retried with backoff
+                error = error or _media_error_text(exc)
+                left.append(key)
+        job.keys = pyjson.dumps(left)
+        if not left:
+            # Local disk has no CDN in front of it, and an empty job has
+            # nothing cached; anything else served from R2 may be.
+            cached = _USE_R2 and pyjson.loads(job.all_keys or "[]")
+            job.status = "cdn_pending" if cached else "done"
+
+    if (job.status == "cdn_pending" and error is None and purge_cdn
+            and cdn_purge.configured()):
+        try:
+            cdn_purge.purge_urls([f"{R2_PUBLIC_BASE}/{k}"
+                                  for k in pyjson.loads(job.all_keys or "[]")])
+            job.status = "done"
+        except Exception as exc:  # noqa: BLE001 -- retried with backoff
+            error = _media_error_text(exc)
 
     now = datetime.now()
-    if job.status == "done":
-        job.completed_at = now.strftime("%Y-%m-%d %H:%M:%S")
-        job.last_error = None
     if error is not None:
         job.attempts = (job.attempts or 0) + 1
         job.last_error = error
         job.next_attempt_at = ((now + _media_retry_delay(job.attempts))
                                .strftime("%Y-%m-%d %H:%M:%S"))
         outcome = "failed"
-    attempts, account_id, done = job.attempts, job.deleted_account_id, job.status == "done"
+    elif job.status == "done":
+        job.completed_at = now.strftime("%Y-%m-%d %H:%M:%S")
+        job.last_error = None
+        outcome = "done"
+    else:
+        outcome = "waiting_for_cdn" if job.status == "cdn_pending" else "pending"
+    attempts, account_id = job.attempts, job.deleted_account_id
     db.commit()
 
     if error is not None:
@@ -793,15 +809,20 @@ def process_media_deletion_job(db: Session, job_id: int) -> str:
         if attempts == MEDIA_STUCK_ATTEMPTS:
             _audit("system", "media_deletion_stuck", target=f"job {job_id}",
                    detail=error, severity="critical")
-    if done and account_id is not None:
+    if outcome == "done" and account_id is not None:
         _note_account_media_erased(db, account_id)
     return outcome
 
 
 def _note_account_media_erased(db: Session, account_id: int) -> None:
-    """Audit the moment an account's last open media job closes."""
+    """Audit the moment an account's last open media job closes. Not gated on
+    purged_at: the purge commits its job before purged_at is stamped, and a
+    worker can finish the job in between."""
     rec = db.query(DeletedAccount).filter(DeletedAccount.id == account_id).first()
-    if rec is not None and account_media_state(db, rec) == "erased":
+    still_open = (db.query(MediaDeletionJob.id)
+                  .filter(MediaDeletionJob.deleted_account_id == account_id,
+                          MediaDeletionJob.status != "done").first())
+    if rec is not None and still_open is None:
         _audit("system", "account_media_erased", target=rec.email,
                detail="every stored photo and voice clip deleted, CDN purged",
                severity="info")
@@ -812,14 +833,26 @@ def account_media_state(db: Session, rec: "DeletedAccount") -> str:
     """'not_purged' while the restore window keeps the account's rows,
     'pending' while a media deletion job for it is still open, 'erased' once
     the rows are gone and so is every object they named (CDN copies included).
-    Only 'erased' is a fully purged account. An account purged before these
-    jobs existed reads 'erased'; reconcile_media.py is the check for those."""
+    Only 'erased' is a fully purged account. Every purge writes a job, even an
+    empty one, so a purged account with NO job was purged before these jobs
+    existed, by the helper that ignored storage errors: 'unverified', which
+    reconcile_media.py is the check for."""
     if not rec.purged_at:
         return "not_purged"
-    still_open = (db.query(MediaDeletionJob.id)
-                  .filter(MediaDeletionJob.deleted_account_id == rec.id,
-                          MediaDeletionJob.status != "done").first())
-    return "pending" if still_open else "erased"
+    statuses = {s for (s,) in db.query(MediaDeletionJob.status)
+                .filter(MediaDeletionJob.deleted_account_id == rec.id)}
+    if not statuses:
+        return "unverified"
+    return "erased" if statuses == {"done"} else "pending"
+
+
+def accounts_with_media_pending(db: Session) -> list:
+    """The addresses of deleted accounts whose media erasure is still open --
+    the accounts that are NOT fully purged although purged_at may be set."""
+    return sorted({e for (e,) in db.query(DeletedAccount.email)
+                   .join(MediaDeletionJob,
+                         MediaDeletionJob.deleted_account_id == DeletedAccount.id)
+                   .filter(MediaDeletionJob.status != "done")})
 
 
 def run_media_deletion_jobs(db: Session, limit: int = MEDIA_JOB_BATCH) -> dict:
@@ -855,13 +888,14 @@ def run_media_deletion_jobs(db: Session, limit: int = MEDIA_JOB_BATCH) -> dict:
 
 def _run_media_job_now(job_id: Optional[int]) -> None:
     """One attempt right after a route's commit, so a replaced photo still
-    leaves at once; whatever fails is the worker's to retry."""
+    leaves storage at once; whatever fails is the worker's to retry, and the
+    CDN purge is the worker's too, so the request never waits on Cloudflare."""
     if job_id is None:
         return
     try:
         db = SessionLocal()
         try:
-            process_media_deletion_job(db, job_id)
+            process_media_deletion_job(db, job_id, purge_cdn=False)
         finally:
             db.close()
     except Exception:  # noqa: BLE001 -- the job is durable; the worker retries
@@ -4886,7 +4920,8 @@ def admin_purge_deleted(actor: str = Depends(admin_actor),
     # The media those purges let go of, attempted now rather than next hour.
     # "open" counts jobs not yet finished: an account is fully purged only
     # once its jobs are closed (account_media_state).
-    result["media_deletion"] = run_media_deletion_jobs(db)
+    result["media_deletion"] = run_media_deletion_jobs(db, limit=20)
+    result["media_deletion"]["accounts_pending"] = accounts_with_media_pending(db)
     _audit(actor, "deletion_maintenance",
            detail=f"erased {result['purged']}, "
                   f"expired {result['ledger_expired']}, "
@@ -8796,7 +8831,8 @@ def purge_personal_data(db: Session, email: str) -> dict:
                       DeletedAccount.restored.isnot(True))
               .order_by(DeletedAccount.id.desc()).first())
     if enqueue_media_deletion(db, doomed_media, reason="account_purge",
-                              deleted_account_id=ledger.id if ledger else None):
+                              deleted_account_id=ledger.id if ledger else None,
+                              always=ledger is not None):
         counts["media_deletion_jobs"] = 1
     db.commit()
 

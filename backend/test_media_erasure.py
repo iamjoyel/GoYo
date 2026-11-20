@@ -122,6 +122,15 @@ def cdn(monkeypatch):
 
 
 @pytest.fixture(autouse=True)
+def _no_background_sweeps(monkeypatch):
+    """main starts its maintenance thread at import, and it wakes within a
+    minute: mid-test it would purge these accounts and run these jobs against
+    the stubs. It looks both functions up on every loop, so this idles it."""
+    monkeypatch.setattr(main, "run_scheduled_maintenance", lambda force=False: {})
+    monkeypatch.setattr(main, "run_media_deletion_sweep", lambda: {})
+
+
+@pytest.fixture(autouse=True)
 def _clean_db():
     db = main.SessionLocal()
     for model in (main.MediaDeletionJob, main.AuditLog, main.ConnectMessage,
@@ -421,9 +430,73 @@ def test_a_purged_account_with_no_media_is_erased(r2, cdn):
     assert main.account_media_state(db, rec) == "not_purged"
     main.run_deletion_maintenance(db)
     db.refresh(rec)
-    assert db.query(main.MediaDeletionJob).count() == 0
+    # An empty job still records the purge, so "no job" can mean "purged
+    # before jobs existed" (unverified) rather than "nothing to delete".
+    job = _job(db)
+    assert json.loads(job.all_keys) == []
+    assert main.account_media_state(db, rec) == "pending"
+    main.run_media_deletion_jobs(db)
+    db.refresh(job)
+    assert job.status == "done", "nothing stored, nothing cached"
+    assert cdn.purged == []
     assert main.account_media_state(db, rec) == "erased"
     db.close()
+
+
+def test_an_account_purged_before_jobs_existed_reads_unverified():
+    db = main.SessionLocal()
+    rec = main.DeletedAccount(email="old@x.com", user_name="Old",
+                              deleted_at="2026-09-01T00:00:00",
+                              purged_at="2026-10-01T00:00:00")
+    db.add(rec)
+    db.commit()
+    assert main.account_media_state(db, rec) == "unverified"
+    db.close()
+
+
+def test_the_erased_audit_is_written_even_before_purged_at_is_stamped(r2, cdn):
+    """purge_personal_data commits its job before run_deletion_maintenance
+    stamps purged_at; a worker can finish the job in between."""
+    db = main.SessionLocal()
+    rec, _ = _account(db)
+    main.purge_personal_data(db, rec.email)
+    main.run_media_deletion_jobs(db)
+    assert _job(db).status == "done"
+    assert db.query(main.AuditLog).filter(
+        main.AuditLog.action == "account_media_erased").count() == 1
+    db.close()
+
+
+def test_accounts_not_fully_purged_are_named(r2, cdn):
+    db = main.SessionLocal()
+    rec, _ = _account(db)
+    main.run_deletion_maintenance(db)
+    r2.fail["*"] = _client_error("InternalError", 500)
+    main.run_media_deletion_jobs(db)
+    assert main.accounts_with_media_pending(db) == ["gone@x.com"]
+    r2.fail.clear()
+    _make_due(db, _job(db))
+    main.run_media_deletion_jobs(db)
+    assert main.accounts_with_media_pending(db) == []
+    db.close()
+
+
+def test_a_job_another_worker_just_failed_is_not_retried_early(r2, cdn):
+    """The worker reads due ids before taking each job's lock; under the lock
+    it must re-read the backoff another worker may have set meanwhile."""
+    db = main.SessionLocal()
+    job = main.enqueue_media_deletion(db, ["/uploads/x1.jpg"], reason="test")
+    job.next_attempt_at = "2999-01-01 00:00:00"
+    db.commit()
+    assert main.process_media_deletion_job(db, job.id) == "busy"
+    assert r2.deleted == []
+    db.close()
+
+
+def test_a_non_dict_error_response_is_not_mistaken_for_not_found():
+    class Odd(Exception):
+        response = object()
+    assert main._storage_not_found(Odd()) is False
 
 
 # ── other paths that let go of personal media ──────────────────────────────
@@ -443,8 +516,11 @@ def test_voice_expiry_queues_the_clip_in_the_same_commit(r2):
 def test_release_upload_queues_what_no_row_still_uses(r2, cdn):
     db = main.SessionLocal()
     main.release_upload("/uploads/free1.jpg")
-    assert set(r2.deleted) == _variants("free1.jpg")
+    assert set(r2.deleted) == _variants("free1.jpg"), "storage goes at once"
+    assert _job(db).status == "cdn_pending", "the CDN purge is the worker's"
+    main.run_media_deletion_jobs(db)
     assert _job(db).status == "done"
+    assert set(cdn.purged) == {f"{PUBLIC_BASE}/{k}" for k in _variants("free1.jpg")}
     db.close()
 
 
@@ -521,6 +597,10 @@ def test_a_replaced_connect_photo_is_short_lived_and_queued(r2, cdn):
     assert r.status_code == 200, r.text
     assert {p["CacheControl"] for p in r2.puts} == {main.PERSONAL_MEDIA_CACHE_CONTROL}
     assert set(r2.deleted) == _variants("oldconnect.jpg")
+    # The request never waits on Cloudflare; the worker purges.
+    assert cdn.purged == []
+    assert _job(db).status == "cdn_pending"
+    main.run_media_deletion_jobs(db)
     assert _job(db).status == "done"
     db.close()
 
