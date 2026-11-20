@@ -86,6 +86,14 @@ def _place(rows=(), status="approved", created_by=None, **fields):
 
 
 def _hours(place_id, email=None):
+    if email:
+        # A session for an account with no users row is refused at the token.
+        db = main.SessionLocal()
+        if not db.query(main.User).filter(main.User.email == email).first():
+            db.add(main.User(user_name=email.split("@")[0], email=email,
+                             role="User", status="Active"))
+            db.commit()
+        db.close()
     headers = ({"Authorization": f"Bearer {main.create_session_token(email)}"}
                if email else {})
     return client.get(f"/api/app/places/{place_id}/hours", headers=headers)
