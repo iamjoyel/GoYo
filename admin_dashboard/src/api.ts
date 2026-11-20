@@ -762,8 +762,22 @@ export const api = {
       auth.logout();
     }
   },
-  changeLoginEmail: (new_email: string) =>
-    axios.put<{ status: string; email: string; token: string }>(`${ADMIN}/login-email`, { new_email }).then(res => res.data),
+  /**
+   * Moving the login address takes both mailboxes, never the session alone:
+   * start mails a code to the CURRENT address, verifying it mails a second
+   * code to the NEW one, and confirming that switches the address. Every call
+   * names the same `new_email`, because the backend binds each code to it.
+   *
+   * Confirming ends every session of the account, this tab's included, and
+   * hands back NO token -- unlike the password change beside it, there is
+   * nothing to save. The admin signs in again at the new address.
+   */
+  startLoginEmailChange: (new_email: string) =>
+    axios.post<LoginEmailCodeSent>(`${ADMIN}/login-email/start`, { new_email }).then(res => res.data),
+  verifyLoginEmailCurrent: (new_email: string, code: string) =>
+    axios.post<LoginEmailCodeSent>(`${ADMIN}/login-email/verify-current`, { new_email, code }).then(res => res.data),
+  confirmLoginEmailChange: (new_email: string, code: string) =>
+    axios.post<{ status: 'ok'; email: string; signed_out: true }>(`${ADMIN}/login-email/confirm`, { new_email, code }).then(res => res.data),
 
   // Dashboard
   getStats: () => axios.get<StatsResponse>(`${ADMIN}/stats`).then(res => res.data),
@@ -988,6 +1002,14 @@ export const blobErrorMessage = async (err: unknown, fallback: string) => {
   }
   return errorMessage(err, fallback);
 };
+
+/** A login-email step that mailed a code: `stage` says which mailbox it went to. */
+export interface LoginEmailCodeSent {
+  status: 'code_sent';
+  stage: 'current' | 'new';
+  new_email: string;
+  expires_in_minutes: number;
+}
 
 /** Extract a readable message from an unknown (usually axios) error. */
 export const errorMessage = (err: unknown, fallback = 'Something went wrong') => {

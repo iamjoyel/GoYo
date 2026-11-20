@@ -1,12 +1,14 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest';
-import { fireEvent, render, screen, waitFor } from '@testing-library/react';
+import { fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import { Settings } from './Settings';
 import { auth } from '../auth';
 import type { AdminSession } from '../auth';
 
 const mocks = vi.hoisted(() => ({
   resetPassword: vi.fn(),
-  changeLoginEmail: vi.fn(),
+  startLoginEmailChange: vi.fn(),
+  verifyLoginEmailCurrent: vi.fn(),
+  confirmLoginEmailChange: vi.fn(),
   signOut: vi.fn(),
 }));
 
@@ -36,8 +38,14 @@ beforeEach(() => {
   mocks.resetPassword.mockResolvedValue({
     status: 'success', message: 'Password updated', token: 'fresh-token',
   });
-  mocks.changeLoginEmail.mockResolvedValue({
-    status: 'success', email: 'new@goyo.com', token: 'email-token',
+  mocks.startLoginEmailChange.mockResolvedValue({
+    status: 'code_sent', stage: 'current', new_email: 'new@goyo.com', expires_in_minutes: 10,
+  });
+  mocks.verifyLoginEmailCurrent.mockResolvedValue({
+    status: 'code_sent', stage: 'new', new_email: 'new@goyo.com', expires_in_minutes: 10,
+  });
+  mocks.confirmLoginEmailChange.mockResolvedValue({
+    status: 'ok', email: 'new@goyo.com', signed_out: true,
   });
 });
 
@@ -91,16 +99,119 @@ describe('changing the password', () => {
   });
 });
 
+/** What axios rejects with for a 400 carrying the backend's `{detail}`. */
+const http400 = (detail: string) =>
+  Object.assign(new Error('Request failed with status code 400'), {
+    isAxiosError: true,
+    response: { status: 400, data: { detail } },
+  });
+
+const dialog = () => screen.getByRole('dialog');
+
+const openChange = () => {
+  fireEvent.click(screen.getByRole('button', { name: /change login email/i }));
+};
+
+const typeInto = (label: RegExp, value: string) => {
+  fireEvent.change(within(dialog()).getByLabelText(label), { target: { value } });
+};
+
+const press = (name: RegExp) => {
+  fireEvent.click(within(dialog()).getByRole('button', { name }));
+};
+
+/** Through the first two steps, to the code mailed to the new address. */
+const reachNewAddressStep = async () => {
+  render(<Settings />);
+  openChange();
+  typeInto(/new email address/i, 'new@goyo.com');
+  press(/email a code/i);
+  await within(dialog()).findByLabelText(/code sent to admin@goyo\.com/i);
+  typeInto(/code sent to admin@goyo\.com/i, '111111');
+  press(/^verify$/i);
+  await within(dialog()).findByLabelText(/code sent to new@goyo\.com/i);
+};
+
+/**
+ * Moving the login used to be one call on the dashboard session alone, so
+ * anyone holding the session could point future sign-in codes at a mailbox of
+ * their own. It now needs a code from the current mailbox and then one from
+ * the new mailbox, and it ends every session, this tab's included.
+ */
 describe('changing the login email', () => {
-  it('still stores its own replacement token', async () => {
-    // This path always did; the test is here so the pair cannot drift again.
+  it('proves both mailboxes in order, each bound to the same new address', async () => {
+    await reachNewAddressStep();
+    expect(mocks.startLoginEmailChange).toHaveBeenCalledWith('new@goyo.com');
+    expect(mocks.verifyLoginEmailCurrent).toHaveBeenCalledWith('new@goyo.com', '111111');
+    expect(mocks.confirmLoginEmailChange).not.toHaveBeenCalled();
+
+    typeInto(/code sent to new@goyo\.com/i, '222222');
+    press(/confirm and sign out/i);
+    await waitFor(() =>
+      expect(mocks.confirmLoginEmailChange).toHaveBeenCalledWith('new@goyo.com', '222222'));
+  });
+
+  it('keeps the session exactly as it was until the last step', async () => {
+    await reachNewAddressStep();
+    expect(auth.get()).toEqual(SESSION);
+  });
+
+  it('signs this tab out once the change is done, saving no token', async () => {
+    const loggedOut = vi.fn();
+    window.addEventListener('admin_logout', loggedOut);
+    try {
+      await reachNewAddressStep();
+      typeInto(/code sent to new@goyo\.com/i, '222222');
+      press(/confirm and sign out/i);
+
+      await within(dialog()).findByText(/sign in again with new@goyo\.com/i);
+      press(/sign in again/i);
+      expect(auth.get()).toBeNull();
+      expect(loggedOut).toHaveBeenCalled();
+    } finally {
+      window.removeEventListener('admin_logout', loggedOut);
+    }
+  });
+
+  it('shows a wrong code in the dialog and stays on that step', async () => {
+    mocks.verifyLoginEmailCurrent.mockRejectedValue(http400('That code is wrong or has expired.'));
     render(<Settings />);
-    const emailBox = screen.getByDisplayValue(SESSION.email);
-    fireEvent.change(emailBox, { target: { value: 'new@goyo.com' } });
+    openChange();
+    typeInto(/new email address/i, 'new@goyo.com');
+    press(/email a code/i);
+    await within(dialog()).findByLabelText(/code sent to admin@goyo\.com/i);
+    typeInto(/code sent to admin@goyo\.com/i, '999999');
+    press(/^verify$/i);
 
-    fireEvent.click(screen.getByRole('button', { name: /update login email/i }));
+    expect(await within(dialog()).findByRole('alert')).toHaveTextContent(/wrong or has expired/i);
+    expect(within(dialog()).getByLabelText(/code sent to admin@goyo\.com/i)).toBeInTheDocument();
+    expect(mocks.confirmLoginEmailChange).not.toHaveBeenCalled();
+    expect(auth.get()).toEqual(SESSION);
+  });
 
-    await waitFor(() => expect(auth.get()?.token).toBe('email-token'));
-    expect(auth.get()?.email).toBe('new@goyo.com');
+  it('shows a refused address in the dialog and sends no code', async () => {
+    mocks.startLoginEmailChange.mockRejectedValue(
+      http400("That address can't be used for an admin sign-in"));
+    render(<Settings />);
+    openChange();
+    typeInto(/new email address/i, 'taken@goyo.com');
+    press(/email a code/i);
+
+    expect(await within(dialog()).findByRole('alert')).toHaveTextContent(/can't be used/i);
+    expect(within(dialog()).getByLabelText(/new email address/i)).toBeInTheDocument();
+    expect(mocks.verifyLoginEmailCurrent).not.toHaveBeenCalled();
+  });
+
+  it.each([
+    ['not an address', 'nope'],
+    ['the current address', 'Admin@goyo.com'],
+  ])('sends nothing for %s', (_why, typed) => {
+    render(<Settings />);
+    openChange();
+    typeInto(/new email address/i, typed);
+    press(/email a code/i);
+
+    expect(mocks.startLoginEmailChange).not.toHaveBeenCalled();
+    expect(within(dialog()).getByRole('alert')).toBeInTheDocument();
   });
 });

@@ -1,9 +1,193 @@
 import { useState } from 'react';
+import type { FormEvent } from 'react';
 import axios from 'axios';
 import { KeyRound, ShieldCheck, LogOut, Mail } from 'lucide-react';
 import { api, errorMessage } from '../api';
 import { auth } from '../auth';
+import type { AdminSession } from '../auth';
+import { Modal } from '../components/Modal';
 import { useToast } from '../components/toast-context';
+
+type EmailStage = 'address' | 'current' | 'new' | 'done';
+
+/**
+ * Moving the login address, one mailbox at a time.
+ *
+ * This was a text box and a button: one call on the dashboard session moved
+ * the address sign-in codes go to, so anyone holding the session could point
+ * them at a mailbox of their own and stay in after the session ran out. Now a
+ * code from the CURRENT mailbox comes first, then one from the NEW mailbox,
+ * and only that last step changes anything. It also ends every session of the
+ * account, so the dialog finishes on a step that signs this tab out rather
+ * than pretending the tab is still signed in.
+ *
+ * Errors stay inside the dialog (role="alert"), beside the box they are about.
+ * A wrong code is a 400, which the response interceptor leaves alone, and the
+ * stored session is never touched before the last step.
+ */
+function LoginEmailDialog({ session, isOpen, onClose }: {
+  session: AdminSession;
+  isOpen: boolean;
+  onClose: () => void;
+}) {
+  const [stage, setStage] = useState<EmailStage>('address');
+  const [newEmail, setNewEmail] = useState('');
+  const [code, setCode] = useState('');
+  const [error, setError] = useState('');
+  const [busy, setBusy] = useState(false);
+
+  const startOver = () => {
+    setStage('address');
+    setCode('');
+    setError('');
+  };
+
+  const close = () => {
+    // Once it is done every session is over: there is no tab to go back to.
+    if (stage === 'done') {
+      auth.logout();
+      return;
+    }
+    startOver();
+    setNewEmail('');
+    onClose();
+  };
+
+  const run = async (step: () => Promise<void>) => {
+    setBusy(true);
+    setError('');
+    try {
+      await step();
+    } catch (err) {
+      setError(errorMessage(err, 'Something went wrong. Try again.'));
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const next = () => {
+    if (busy) return;
+    if (stage === 'address') {
+      const typed = newEmail.trim().toLowerCase();
+      if (!typed.includes('@') || !typed.split('@')[1]?.includes('.')) {
+        setError('Enter a valid email address');
+        return;
+      }
+      if (typed === session.email.toLowerCase()) {
+        setError('That is already your sign-in address');
+        return;
+      }
+      void run(async () => {
+        const res = await api.startLoginEmailChange(typed);
+        setNewEmail(res.new_email);
+        setCode('');
+        setStage('current');
+      });
+    } else if (stage === 'current') {
+      void run(async () => {
+        await api.verifyLoginEmailCurrent(newEmail, code.trim());
+        setCode('');
+        setStage('new');
+      });
+    } else if (stage === 'new') {
+      void run(async () => {
+        await api.confirmLoginEmailChange(newEmail, code.trim());
+        setCode('');
+        setStage('done');
+      });
+    } else {
+      auth.logout();
+    }
+  };
+
+  const submit = (e: FormEvent) => {
+    e.preventDefault();
+    next();
+  };
+
+  const codeTo = stage === 'current' ? session.email : newEmail;
+  const primary = {
+    address: busy ? 'Sending…' : 'Email a code',
+    current: busy ? 'Checking…' : 'Verify',
+    new: busy ? 'Changing…' : 'Confirm and sign out',
+    done: 'Sign in again',
+  }[stage];
+
+  return (
+    <Modal
+      isOpen={isOpen}
+      onClose={close}
+      title="Change login email"
+      footer={
+        <>
+          {stage === 'current' || stage === 'new' ? (
+            <button className="btn btn-ghost" onClick={startOver} disabled={busy}>Start over</button>
+          ) : stage === 'address' ? (
+            <button className="btn btn-ghost" onClick={close} disabled={busy}>Cancel</button>
+          ) : null}
+          <button className="btn btn-primary" onClick={next} disabled={busy}>{primary}</button>
+        </>
+      }
+    >
+      <form onSubmit={submit} noValidate>
+        {stage === 'address' && (
+          <>
+            <p style={{ color: 'var(--muted)', fontSize: '0.85rem', marginBottom: 14 }}>
+              A code goes to {session.email} first, then one to the new address.
+              Nothing changes until both are entered.
+            </p>
+            <div className="field">
+              <label htmlFor="login-email-new">New email address</label>
+              <input
+                id="login-email-new"
+                type="email"
+                className="input"
+                value={newEmail}
+                onChange={e => setNewEmail(e.target.value)}
+                autoComplete="email"
+              />
+            </div>
+          </>
+        )}
+        {(stage === 'current' || stage === 'new') && (
+          <>
+            <p style={{ color: 'var(--muted)', fontSize: '0.85rem', marginBottom: 14 }}>
+              {stage === 'current'
+                ? `To confirm it is you, enter the 6-digit code emailed to ${session.email}. The email names ${newEmail} as the new address.`
+                : `Now enter the code emailed to ${newEmail}. Confirming signs you out everywhere, including here.`}
+            </p>
+            <div className="field" key={stage}>
+              <label htmlFor="login-email-code">Code sent to {codeTo}</label>
+              <input
+                id="login-email-code"
+                className="input"
+                value={code}
+                onChange={e => setCode(e.target.value)}
+                inputMode="numeric"
+                autoComplete="one-time-code"
+                maxLength={6}
+              />
+            </div>
+          </>
+        )}
+        {stage === 'done' && (
+          <>
+            <p style={{ marginBottom: 10 }}>
+              Your sign-in address is now {newEmail}. Every session was signed out, this one included.
+            </p>
+            <p style={{ color: 'var(--muted)', fontSize: '0.85rem' }}>Sign in again with {newEmail}.</p>
+          </>
+        )}
+        {error && (
+          <p role="alert" style={{ color: 'var(--danger)', fontSize: '0.85rem', marginTop: 10 }}>
+            {error}
+          </p>
+        )}
+      </form>
+    </Modal>
+  );
+}
+
 
 export function Settings() {
   const toast = useToast();
@@ -14,32 +198,7 @@ export function Settings() {
   const [confirm, setConfirm] = useState('');
   const [saving, setSaving] = useState(false);
 
-  const [loginEmail, setLoginEmail] = useState(session?.email ?? '');
-  const [savingEmail, setSavingEmail] = useState(false);
-
-  const changeLoginEmail = async () => {
-    if (!session) return;
-    const next = loginEmail.trim().toLowerCase();
-    if (!next.includes('@') || !next.split('@')[1]?.includes('.')) {
-      toast.error('Enter a valid email address');
-      return;
-    }
-    if (next === session.email) {
-      toast.error('That is already your login email');
-      return;
-    }
-    setSavingEmail(true);
-    try {
-      const res = await api.changeLoginEmail(next);
-      // The email is the session identity, so re-save with the fresh token.
-      auth.save({ user_name: session.user_name, email: res.email, role: session.role, token: res.token });
-      toast.success('Login email updated — codes now go to ' + res.email);
-    } catch (err) {
-      toast.error(errorMessage(err, 'Failed to update login email'));
-    } finally {
-      setSavingEmail(false);
-    }
-  };
+  const [changingEmail, setChangingEmail] = useState(false);
 
   const changePassword = async () => {
     if (!session) return;
@@ -65,8 +224,8 @@ export function Settings() {
       // until the replacement is stored. Without this the very next protected
       // request 401s and the interceptor signs the admin out -- immediately
       // after they entered their current password correctly, which reads as
-      // the change having failed. The login-email change beside this one has
-      // always re-saved its token; this path was simply missed.
+      // the change having failed. (The login-email change beside this one
+      // returns no token on purpose: it signs every session out.)
       auth.save({ ...session, token: res.token });
       toast.success('Password updated successfully');
       setCurrent('');
@@ -179,21 +338,18 @@ export function Settings() {
               The address you sign in with — sign-in codes are emailed here.
             </p>
             <div className="field">
-              <label>Email address</label>
-              <input
-                type="email"
-                className="input"
-                value={loginEmail}
-                onChange={e => setLoginEmail(e.target.value)}
-                autoComplete="email"
-              />
+              <label>Current address</label>
+              <div style={{ fontWeight: 600 }}>{session?.email}</div>
             </div>
-            <button className="btn btn-primary" style={{ width: '100%' }} onClick={changeLoginEmail} disabled={savingEmail}>
-              {savingEmail ? 'Updating…' : 'Update login email'}
+            <button className="btn btn-primary" style={{ width: '100%' }} onClick={() => setChangingEmail(true)} disabled={!session}>
+              Change login email
             </button>
           </div>
         </div>
       </div>
+      {session && (
+        <LoginEmailDialog session={session} isOpen={changingEmail} onClose={() => setChangingEmail(false)} />
+      )}
     </div>
   );
 }
