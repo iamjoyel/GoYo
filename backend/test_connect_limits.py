@@ -5,6 +5,7 @@ angles: who can reach whom, how often, and whether the app can tell a read
 profile from a reflex.
 """
 import asyncio
+import json
 import os
 import sys
 
@@ -349,8 +350,8 @@ def test_old_voice_notes_are_deleted_object_and_all(tmp_path, monkeypatch):
     db.query(main.ConnectMessage).delete()
     db.commit()
 
-    deleted = []
-    monkeypatch.setattr(main, "_delete_voice_object", lambda url: deleted.append(url))
+    db.query(main.MediaDeletionJob).delete()
+    db.commit()
 
     old = (datetime.now() - timedelta(days=main.VOICE_RETENTION_DAYS + 1)
            ).strftime("%Y-%m-%d %H:%M:%S")
@@ -363,7 +364,11 @@ def test_old_voice_notes_are_deleted_object_and_all(tmp_path, monkeypatch):
     db.commit()
 
     assert main.expire_voice_notes(db) == 1
-    assert deleted == ["/uploads/voice/old.bin"], \
+    # Queued for the deletion worker in the same commit (test_media_erasure.py
+    # covers the worker itself).
+    queued = [k for job in db.query(main.MediaDeletionJob).all()
+              for k in json.loads(job.keys)]
+    assert queued == ["voice/old.bin"], \
         "deleting the row without the object leaves paid-for bytes nobody can reach"
 
     rows = {m.audio_url: m for m in db.query(main.ConnectMessage).all()}
@@ -373,40 +378,38 @@ def test_old_voice_notes_are_deleted_object_and_all(tmp_path, monkeypatch):
 
 
 def test_voice_object_keys_keep_their_prefix():
-    """delete_upload() takes a basename, which would silently miss these.
+    """A basename would silently miss these.
 
     "voice/<uuid>.bin" would become "<uuid>.bin", the R2 delete would match
     nothing, and the sweep would report success while the bytes stayed.
     """
-    seen = {}
+    seen = []
 
     class _FakeR2:
         def delete_object(self, Bucket, Key):
-            seen["key"] = Key
+            seen.append(Key)
 
-    main._delete_voice_object.__globals__["_USE_R2"] = True
-    main._delete_voice_object.__globals__["_r2_client"] = lambda: _FakeR2()
-    main._delete_voice_object.__globals__["R2_BUCKET"] = "b"
+    monkeypatch_r2 = pytest.MonkeyPatch()
+    monkeypatch_r2.setattr(main, "_USE_R2", True)
+    monkeypatch_r2.setattr(main, "_r2_client", lambda: _FakeR2())
+    monkeypatch_r2.setattr(main, "R2_BUCKET", "b")
+    monkeypatch_r2.setattr(main.cdn_purge, "configured", lambda: False)
+    db = _fresh_db()
     try:
-        main._delete_voice_object("/uploads/voice/abc-123.bin")
+        job = main.enqueue_media_deletion(db, ["/uploads/voice/abc-123.bin"],
+                                          reason="test")
+        db.commit()
+        main.process_media_deletion_job(db, job.id)
     finally:
-        main._delete_voice_object.__globals__["_USE_R2"] = False
-    assert seen["key"] == "voice/abc-123.bin"
+        monkeypatch_r2.undo()
+    assert seen == ["voice/abc-123.bin"]
 
 
 def test_a_path_outside_the_voice_prefix_is_refused():
     """Never let a stored path talk the server into deleting something else."""
-    seen = []
-    main._delete_voice_object.__globals__["_USE_R2"] = True
-    main._delete_voice_object.__globals__["_r2_client"] = lambda: (_ for _ in ()).throw(
-        AssertionError("must not reach the bucket"))
-    try:
-        for bad in ("/uploads/profile.jpg", "/uploads/voice/../profile.jpg",
-                    "", None, "https://elsewhere/x.bin"):
-            main._delete_voice_object(bad)   # must not raise, must not delete
-    finally:
-        main._delete_voice_object.__globals__["_USE_R2"] = False
-    assert seen == []
+    for bad in ("/uploads/voice/../profile.jpg", "/uploads/voice/a/../../x",
+                "", None, "https://elsewhere/x.bin"):
+        assert main.media_object_keys(bad) == [], bad
 
 
 # ── Sending a message ───────────────────────────────────────────────────────
@@ -811,12 +814,13 @@ def test_a_retracted_message_cannot_be_edited_back_into_existence():
 def test_retracting_a_voice_note_removes_the_recording_too(monkeypatch):
     db = _fresh_db()
     match = _chat_pair(db)
-    gone = []
-    monkeypatch.setattr(main, "_delete_voice_object", lambda u: gone.append(u))
+    db.query(main.MediaDeletionJob).delete()
+    db.commit()
     _send(db, match.id, text="", audio_url=VOICE_KEY, audio_secs=4)
     m = db.query(main.ConnectMessage).first()
     _delete(db, match.id, m.id)
-    assert gone == [VOICE_KEY], \
+    jobs = db.query(main.MediaDeletionJob).all()
+    assert [json.loads(j.all_keys) for j in jobs] == [[VOICE_KEY[len("/uploads/"):]]], \
         "a retracted recording of someone's voice must leave the bucket"
     assert db.query(main.ConnectMessage).first().audio_url is None
 

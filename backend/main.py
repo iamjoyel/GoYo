@@ -15,6 +15,7 @@ from fuzzy_search import rank as fuzzy_rank
 import place_signals
 import preferences
 import push_service
+import cdn_purge
 from retention import run_retention
 import dataclasses
 from itinerary.plan import plan_trip
@@ -306,7 +307,7 @@ MAX_REQUEST_BODY_BYTES = MAX_UPLOAD_BYTES + 1024 * 1024  # 9 MB
 
 # ── Media storage backend ────────────────────────────────────────────────
 # Cloudflare R2 (S3-compatible) when all five vars are set, else local disk.
-# Every upload flows through save_upload_image / delete_upload, and the DB
+# Every upload flows through save_upload_image / a MediaDeletionJob, and the DB
 # ALWAYS stores a relative "/uploads/<key>" path. In R2 mode that path is a
 # redirect to GOYO_R2_PUBLIC_BASE/<key> (see the route near the app mount),
 # so the Flutter app and admin panel need no changes to switch backends.
@@ -379,7 +380,20 @@ def variant_key(file_name: str, suffix: str) -> str:
     return f"{stem}_{suffix}.webp"
 
 
-def _put_object(file_name: str, data: bytes, content_type: str):
+# How long a CDN or a client may keep an upload. Every key is a fresh UUID and
+# never rewritten, so a public place photo can be kept for a year. A PERSONAL
+# photo (profile, Connect, visit) cannot be promised a year: it is erased when
+# its owner replaces it or their account is purged, and Cloudflare goes on
+# serving a cached copy after the bucket has deleted it, until the copy is
+# purged or expires. A day bounds that if a purge ever fails, and the edge still
+# serves the photo all day between revalidations. Voice clips set their own,
+# private one (connect_voice_upload).
+PUBLIC_MEDIA_CACHE_CONTROL = "public, max-age=31536000, immutable"
+PERSONAL_MEDIA_CACHE_CONTROL = "public, max-age=86400"
+
+
+def _put_object(file_name: str, data: bytes, content_type: str,
+                cache_control: str = PUBLIC_MEDIA_CACHE_CONTROL):
     """Store one object, R2 in production or ./uploads locally."""
     if _USE_R2:
         _r2_client().put_object(
@@ -387,7 +401,7 @@ def _put_object(file_name: str, data: bytes, content_type: str):
             Key=file_name,
             Body=data,
             ContentType=content_type,
-            CacheControl="public, max-age=31536000, immutable",
+            CacheControl=cache_control,
         )
     else:
         os.makedirs("uploads", exist_ok=True)
@@ -395,7 +409,8 @@ def _put_object(file_name: str, data: bytes, content_type: str):
             buffer.write(data)
 
 
-def _store_variants(file_name: str, img) -> None:
+def _store_variants(file_name: str, img,
+                    cache_control: str = PUBLIC_MEDIA_CACHE_CONTROL) -> None:
     """Write the _md/_th WebP derivatives beside the original.
 
     Best-effort by design: a derivative that fails to encode must never fail
@@ -411,7 +426,8 @@ def _store_variants(file_name: str, img) -> None:
                 copy = copy.convert("RGB")
             out = BytesIO()
             copy.save(out, "WEBP", quality=quality, method=4)
-            _put_object(variant_key(file_name, suffix), out.getvalue(), "image/webp")
+            _put_object(variant_key(file_name, suffix), out.getvalue(),
+                        "image/webp", cache_control)
         except Exception:
             pass
 
@@ -459,9 +475,10 @@ def _check_image_bytes(data: bytes) -> str:
     return kind
 
 
-def save_upload_image(file: UploadFile) -> str:
+def save_upload_image(file: UploadFile, personal: bool = False) -> str:
     """Validate an uploaded image and store it under a random name.
-    Returns the public /uploads/… URL."""
+    Returns the public /uploads/… URL. `personal` is for a photo of or by a
+    traveller (profile, Connect, visit): it gets the short cache lifetime."""
     data = file.file.read(MAX_UPLOAD_BYTES + 1)
     kind = _check_image_bytes(data)
 
@@ -513,42 +530,38 @@ def save_upload_image(file: UploadFile) -> str:
             decoded = img      # reused for the derivatives, decoded only once
 
     file_name = f"{uuid.uuid4()}.{kind}"
+    cache_control = (PERSONAL_MEDIA_CACHE_CONTROL if personal
+                     else PUBLIC_MEDIA_CACHE_CONTROL)
     _put_object(file_name, data,
-                _MIME_BY_KIND.get(kind, "application/octet-stream"))
+                _MIME_BY_KIND.get(kind, "application/octet-stream"),
+                cache_control)
     # GIFs are deliberately excluded: a resized frame would lose the animation.
     if decoded is not None:
-        _store_variants(file_name, decoded)
+        _store_variants(file_name, decoded, cache_control)
     return f"/uploads/{file_name}"
 
 
-def delete_upload(url: Optional[str]):
-    """Delete an upload (R2 object or local file) when its owner is replaced
-    or removed, so changed/edited images don't pile up as orphans. No-op for
-    external URLs (http…, OAuth avatars) and missing files; never raises."""
+def media_object_keys(url: Optional[str]) -> list:
+    """The exact storage keys an /uploads/ URL stands for, or [] for anything
+    that is not ours to delete (an OAuth avatar, an empty value, a path that
+    tries to climb out of the bucket).
+
+    An image is its original plus the _md/_th derivatives: deleting only the
+    original would leave them behind forever, since nothing else knows their
+    keys. A voice clip is its one object, kept under its voice/ prefix --
+    taking the basename would turn "voice/<id>.bin" into "<id>.bin" and delete
+    nothing while reporting success."""
     if not url or not isinstance(url, str) or not url.startswith("/uploads/"):
-        return
-    name = os.path.basename(url)
-    if not name or name in (".", ".."):
-        return
-    # The derivatives are part of the same upload — deleting only the original
-    # would leave _md/_th behind forever, since nothing else knows their keys.
-    names = [name] + [variant_key(name, s) for s in IMAGE_VARIANTS]
-    if _USE_R2:
-        for n in names:
-            try:
-                _r2_client().delete_object(Bucket=R2_BUCKET, Key=n)
-            except Exception:
-                pass  # already gone / transient — orphan cleanup, never fatal
-        return
-    for n in names:
-        # Per file, like the R2 branch above: one undeletable sibling (locked,
-        # already gone) must not stop the others from being cleaned up.
-        try:
-            path = os.path.join("uploads", n)
-            if os.path.isfile(path):
-                os.remove(path)
-        except OSError:
-            pass
+        return []
+    rest = url[len("/uploads/"):]
+    if rest.startswith("voice/"):
+        name = rest[len("voice/"):]
+        if not name or "/" in name or "\\" in name or ".." in name:
+            return []
+        return [rest]
+    if not rest or "/" in rest or "\\" in rest or ".." in rest:
+        return []
+    return [rest] + [variant_key(rest, s) for s in IMAGE_VARIANTS]
 
 
 def _upload_columns():
@@ -592,28 +605,267 @@ def release_upload(url: Optional[str]):
     """Delete an upload a row has let go of, unless another row still uses it.
 
     Call it AFTER the commit that drops the reference, so the check sees the
-    final state; the last row to let go is the one that deletes the file.
-    Account purge still calls delete_upload() directly: it removes files
-    before their rows on purpose, so this check would find the user's own row
-    and keep everything.
+    final state; the last row to let go is the one that deletes the file. It
+    queues a MediaDeletionJob and runs it once at once, so a storage failure
+    is retried by the worker instead of forgotten. (A personal photo's own
+    paths -- account purge, a replaced avatar or Connect photo -- queue theirs
+    in the very transaction that drops the reference instead.)
 
-    The lookup runs on its own session, like _audit: a failure there must not
-    roll back or expire the caller's rows, which the route still serialises
-    for an edit that is already committed. A failed lookup keeps the file --
-    an orphan in the bucket costs next to nothing, a deleted photo is a
-    broken card."""
-    if not url or not isinstance(url, str) or not url.startswith("/uploads/"):
+    Runs on its own session, like _audit: a failure there must not roll back
+    or expire the caller's rows, which the route still serialises for an edit
+    that is already committed. A failed lookup keeps the file -- an orphan in
+    the bucket costs next to nothing, a deleted photo is a broken card."""
+    if not media_object_keys(url):
         return
     try:
         db = SessionLocal()
         try:
-            if _upload_in_use(db, url):
+            job = enqueue_media_deletion(db, [url], reason="released")
+            if job is None:
+                db.rollback()
                 return
+            job_id = job.id
+            db.commit()
         finally:
             db.close()
     except Exception:
         return
-    delete_upload(url)
+    _run_media_job_now(job_id)
+
+
+# ── Durable media deletion ───────────────────────────────────────────────────
+# Owner report 2026-11-20: account purge deleted photos with a helper that
+# swallowed every R2 error, then deleted the rows naming them and stamped the
+# account purged. One failed delete and the photo stayed public at its media
+# URL with no record left of its key. So the keys are written down first, in
+# the transaction that drops the reference, and a worker deletes them with
+# retries; then purges the CDN's copy; then, and only then, closes the job.
+MEDIA_JOB_BATCH = 200
+MEDIA_STUCK_ATTEMPTS = 6       # a critical audit row once, at this failure
+# pg_try_advisory_xact_lock(key, job id): one worker per job across the uvicorn
+# workers. Two-int key space, like the chat-key lock; "GoMd".
+_MEDIA_JOB_LOCK = 0x476F4D64
+
+
+def _media_in_use(db: Session, url: str) -> bool:
+    """True while a row still points at this object, so it is not ours to
+    delete yet. A voice clip belongs to the one message holding its URL."""
+    if url.startswith("/uploads/voice/"):
+        return bool(db.scalar(select(exists().where(ConnectMessage.audio_url == url))))
+    return _upload_in_use(db, url)
+
+
+def enqueue_media_deletion(db: Session, urls, reason: str,
+                           deleted_account_id: Optional[int] = None):
+    """Queue the objects behind `urls` for deletion IN THE CALLER'S
+    TRANSACTION. Call it after the rows letting go of them have been changed
+    and before the commit: the job and the dropped references then land
+    together or not at all. Flushes first so the in-use check sees those
+    changes; an object another row still shows is left alone (a spot photo
+    promoted from a visit photo is one file with two owners). Returns the job,
+    or None when nothing needs deleting. Never commits."""
+    db.flush()
+    keys = []
+    for url in dict.fromkeys(u for u in urls if u):
+        found = media_object_keys(url)
+        if not found or _media_in_use(db, url):
+            continue
+        keys.extend(k for k in found if k not in keys)
+    if not keys:
+        return None
+    now = _now_str()
+    job = MediaDeletionJob(reason=reason, deleted_account_id=deleted_account_id,
+                           keys=pyjson.dumps(keys), all_keys=pyjson.dumps(keys),
+                           status="pending", attempts=0, next_attempt_at=now,
+                           created_at=now)
+    db.add(job)
+    db.flush()
+    return job
+
+
+def _storage_not_found(exc: Exception) -> bool:
+    """A delete that failed only because the object is already gone."""
+    resp = getattr(exc, "response", None) or {}
+    code = str((resp.get("Error") or {}).get("Code", ""))
+    status = (resp.get("ResponseMetadata") or {}).get("HTTPStatusCode")
+    return code in ("NoSuchKey", "NotFound", "404") or status == 404
+
+
+def _media_error_text(exc: Exception) -> str:
+    """What to keep about a failure: its type and service code, never a
+    message that could carry a URL with a signature or a token."""
+    resp = getattr(exc, "response", None) or {}
+    code = (resp.get("Error") or {}).get("Code") if isinstance(resp, dict) else None
+    if isinstance(exc, cdn_purge.CdnPurgeError):
+        return f"CdnPurgeError {exc}"[:200]
+    return f"{type(exc).__name__} {code}".strip()[:200] if code else type(exc).__name__
+
+
+def _delete_object_key(key: str) -> None:
+    """Delete one stored object. Returns once it is gone -- deleted now, or
+    already absent (404 / NoSuchKey, a missing local file). Raises otherwise."""
+    if _USE_R2:
+        try:
+            _r2_client().delete_object(Bucket=R2_BUCKET, Key=key)
+        except Exception as exc:
+            if _storage_not_found(exc):
+                return
+            raise
+        return
+    try:
+        os.remove(os.path.join("uploads", *key.split("/")))
+    except FileNotFoundError:
+        return
+
+
+def _media_retry_delay(attempts: int) -> timedelta:
+    """5 minutes after the first failure, doubling, at most a day. Never gives
+    up: the promise is erasure, so a stuck job keeps trying and is audited."""
+    return min(timedelta(minutes=5) * (2 ** min(max(attempts, 1) - 1, 12)),
+               timedelta(hours=24))
+
+
+def _lock_media_job(db: Session, job_id: int) -> bool:
+    """Take this job for this transaction, or False if another worker has it.
+    SQLite has no advisory locks and runs one worker."""
+    if _IS_SQLITE:
+        return True
+    return bool(db.execute(text("SELECT pg_try_advisory_xact_lock(:k, :j)"),
+                           {"k": _MEDIA_JOB_LOCK, "j": job_id}).scalar())
+
+
+def process_media_deletion_job(db: Session, job_id: int) -> str:
+    """Advance one job as far as it can go, in a transaction of its own.
+
+    Returns "done", "failed" (retry scheduled), "waiting_for_cdn" (storage is
+    clear, the purge is not configured), "pending" or "busy" (another worker
+    holds it)."""
+    if not _lock_media_job(db, job_id):
+        db.rollback()
+        return "busy"
+    job = (db.query(MediaDeletionJob).populate_existing()
+           .filter(MediaDeletionJob.id == job_id).first())
+    if job is None or job.status == "done":
+        db.rollback()
+        return "done"
+
+    error = None
+    left = []
+    for key in pyjson.loads(job.keys or "[]"):
+        try:
+            _delete_object_key(key)
+        except Exception as exc:  # noqa: BLE001 -- kept, retried with backoff
+            error = error or _media_error_text(exc)
+            left.append(key)
+    job.keys = pyjson.dumps(left)
+    if not left and job.status == "pending":
+        # Local disk has no CDN in front of it; R2 does.
+        job.status = "cdn_pending" if _USE_R2 else "done"
+
+    outcome = job.status
+    if job.status == "cdn_pending" and error is None:
+        if cdn_purge.configured():
+            urls = [f"{R2_PUBLIC_BASE}/{k}"
+                    for k in pyjson.loads(job.all_keys or "[]")]
+            try:
+                cdn_purge.purge_urls(urls)
+                job.status = "done"
+            except Exception as exc:  # noqa: BLE001 -- retried with backoff
+                error = _media_error_text(exc)
+        outcome = "waiting_for_cdn" if job.status == "cdn_pending" else job.status
+
+    now = datetime.now()
+    if job.status == "done":
+        job.completed_at = now.strftime("%Y-%m-%d %H:%M:%S")
+        job.last_error = None
+    if error is not None:
+        job.attempts = (job.attempts or 0) + 1
+        job.last_error = error
+        job.next_attempt_at = ((now + _media_retry_delay(job.attempts))
+                               .strftime("%Y-%m-%d %H:%M:%S"))
+        outcome = "failed"
+    attempts, account_id, done = job.attempts, job.deleted_account_id, job.status == "done"
+    db.commit()
+
+    if error is not None:
+        log.warning("[media] deletion job %s failed (attempt %s): %s",
+                    job_id, attempts, error)
+        if attempts == MEDIA_STUCK_ATTEMPTS:
+            _audit("system", "media_deletion_stuck", target=f"job {job_id}",
+                   detail=error, severity="critical")
+    if done and account_id is not None:
+        _note_account_media_erased(db, account_id)
+    return outcome
+
+
+def _note_account_media_erased(db: Session, account_id: int) -> None:
+    """Audit the moment an account's last open media job closes."""
+    rec = db.query(DeletedAccount).filter(DeletedAccount.id == account_id).first()
+    if rec is not None and account_media_state(db, rec) == "erased":
+        _audit("system", "account_media_erased", target=rec.email,
+               detail="every stored photo and voice clip deleted, CDN purged",
+               severity="info")
+    db.rollback()
+
+
+def account_media_state(db: Session, rec: "DeletedAccount") -> str:
+    """'not_purged' while the restore window keeps the account's rows,
+    'pending' while a media deletion job for it is still open, 'erased' once
+    the rows are gone and so is every object they named (CDN copies included).
+    Only 'erased' is a fully purged account. An account purged before these
+    jobs existed reads 'erased'; reconcile_media.py is the check for those."""
+    if not rec.purged_at:
+        return "not_purged"
+    still_open = (db.query(MediaDeletionJob.id)
+                  .filter(MediaDeletionJob.deleted_account_id == rec.id,
+                          MediaDeletionJob.status != "done").first())
+    return "pending" if still_open else "erased"
+
+
+def run_media_deletion_jobs(db: Session, limit: int = MEDIA_JOB_BATCH) -> dict:
+    """The worker: every job that is due, each in its own transaction under its
+    own advisory lock. Called hourly from the maintenance thread of every
+    uvicorn worker; the lock makes sure one of them handles a given job.
+    Jobs waiting on a CDN purge are only picked up once it is configured."""
+    statuses = ["pending"]
+    if _USE_R2 and cdn_purge.configured():
+        statuses.append("cdn_pending")
+    ids = [i for (i,) in db.query(MediaDeletionJob.id)
+           .filter(MediaDeletionJob.status.in_(statuses),
+                   MediaDeletionJob.next_attempt_at <= _now_str())
+           .order_by(MediaDeletionJob.next_attempt_at, MediaDeletionJob.id)
+           .limit(limit)]
+    db.rollback()
+    out = {"done": 0, "failed": 0, "waiting_for_cdn": 0, "busy": 0}
+    for job_id in ids:
+        try:
+            outcome = process_media_deletion_job(db, job_id)
+        except Exception as exc:  # noqa: BLE001 -- one bad job must not stop the rest
+            db.rollback()
+            log.error("[media] deletion job %s raised: %s", job_id,
+                      type(exc).__name__)
+            outcome = "failed"
+        if outcome in out:
+            out[outcome] += 1
+    out["open"] = (db.query(MediaDeletionJob)
+                   .filter(MediaDeletionJob.status != "done").count())
+    db.rollback()
+    return out
+
+
+def _run_media_job_now(job_id: Optional[int]) -> None:
+    """One attempt right after a route's commit, so a replaced photo still
+    leaves at once; whatever fails is the worker's to retry."""
+    if job_id is None:
+        return
+    try:
+        db = SessionLocal()
+        try:
+            process_media_deletion_job(db, job_id)
+        finally:
+            db.close()
+    except Exception:  # noqa: BLE001 -- the job is durable; the worker retries
+        pass
 
 def _route_path(request: Request) -> str:
     """The path the router will match, straight from the ASGI scope (audit 2026-10-31,
@@ -1031,7 +1283,37 @@ class DeletedAccount(Base):
     # When the personal data behind this account was actually erased (30 days
     # after deletion). Null means the restore window is still open — or, on
     # rows predating this column, that the erase never ran and is now due.
+    # It records the ROWS: the account's photos and voice clips are erased by
+    # its media_deletion_jobs, and account_media_state() is what says whether
+    # they are gone too.
     purged_at = Column(String, nullable=True)
+
+class MediaDeletionJob(Base):
+    """Objects in storage that no row points at any more and that must go.
+
+    Written in the same transaction that drops the last reference, holding the
+    exact keys (an image's original and both thumbnails, a voice clip's one
+    object), because once that commit lands nothing else remembers them. The
+    worker (run_media_deletion_jobs) deletes them with retries, then purges
+    their CDN copies, and only then closes the job.
+
+    status: pending (keys left in storage) -> cdn_pending (storage done, the
+    Cloudflare cache not yet purged) -> done. `keys` shrinks as objects go;
+    `all_keys` keeps the full list for the CDN step. `deleted_account_id` ties
+    an account purge's job to its deleted_accounts row; no address is kept
+    here."""
+    __tablename__ = "media_deletion_jobs"
+    id = Column(Integer, primary_key=True, index=True)
+    reason = Column(String)
+    deleted_account_id = Column(Integer, nullable=True, index=True)
+    keys = Column(Text, nullable=False, default="[]")
+    all_keys = Column(Text, nullable=False, default="[]")
+    status = Column(String, nullable=False, default="pending", index=True)
+    attempts = Column(Integer, nullable=False, default=0)
+    next_attempt_at = Column(String, index=True)
+    last_error = Column(String, nullable=True)
+    created_at = Column(String)
+    completed_at = Column(String, nullable=True)
 
 class DeletionRequest(Base):
     __tablename__ = "deletion_requests"
@@ -4601,9 +4883,15 @@ def admin_purge_deleted(actor: str = Depends(admin_actor),
     `purged_at` makes the sweep idempotent.
     """
     result = run_deletion_maintenance(db)
+    # The media those purges let go of, attempted now rather than next hour.
+    # "open" counts jobs not yet finished: an account is fully purged only
+    # once its jobs are closed (account_media_state).
+    result["media_deletion"] = run_media_deletion_jobs(db)
     _audit(actor, "deletion_maintenance",
            detail=f"erased {result['purged']}, "
-                  f"expired {result['ledger_expired']}", severity="info")
+                  f"expired {result['ledger_expired']}, "
+                  f"media jobs open {result['media_deletion']['open']}",
+           severity="info")
     return result
 
 @app.get("/api/admin/deletion-requests")
@@ -6871,10 +7159,13 @@ def upload_profile_image(request: Request, email: str = Form(...),
         raise HTTPException(status_code=404, detail="User not found")
 
     old_img = user.profile_image_url
-    user.profile_image_url = save_upload_image(file)
+    user.profile_image_url = save_upload_image(file, personal=True)
+    # The previous avatar is queued in the same commit that lets go of it.
+    job = enqueue_media_deletion(db, [old_img], reason="profile_photo_replaced")
+    job_id = job.id if job is not None else None
     db.commit()
     db.refresh(user)
-    delete_upload(old_img)   # remove the previous avatar
+    _run_media_job_now(job_id)
     return {"url": user.profile_image_url}
 
 # Places Endpoints
@@ -8239,22 +8530,24 @@ def purge_personal_data(db: Session, email: str) -> dict:
         if deleted:
             counts[table] = deleted
 
-    # ── Uploaded files first: rows carry the only pointer to the object in R2,
-    # so deleting the row before the file orphans the image forever.
+    # ── Uploaded files: rows carry the only pointer to the object in R2, so
+    # their URLs are collected now and queued as one MediaDeletionJob in the
+    # same commit that deletes the rows (just before it, below). Deleting the
+    # bytes here instead, ignoring errors, was how a failed R2 call left a
+    # photo public with nothing left that knew its key.
+    doomed_media = []
     user = db.query(User).filter(User.email == email).first()
     if user is not None:
-        delete_upload(user.profile_image_url)
+        doomed_media.append(user.profile_image_url)
 
     profile = (db.query(ConnectProfile)
                .filter(ConnectProfile.user_email == email).first())
     if profile is not None:
-        for url in (profile.main_image_url, profile.profile_image_url,
-                    profile.traveler_image_url):
-            delete_upload(url)
+        doomed_media += [profile.main_image_url, profile.profile_image_url,
+                         profile.traveler_image_url]
 
     photos = db.query(VisitPhoto).filter(VisitPhoto.user_email == email).all()
-    for p in photos:
-        delete_upload(p.image_url)
+    doomed_media += [p.image_url for p in photos]
 
     # ── Ratings: capture the affected places before deleting so their public
     # averages can be recomputed without this user's contribution.
@@ -8274,8 +8567,7 @@ def purge_personal_data(db: Session, email: str) -> dict:
                     .filter(or_(ConnectMessage.match_id.in_(match_ids or [-1]),
                                 ConnectMessage.sender_email == email))
                     .all() if m.audio_url]
-    for url in doomed_audio:
-        _delete_voice_object(url)
+    doomed_media += doomed_audio
     if doomed_audio:
         _n("connect_voice_objects", len(doomed_audio))
     if match_ids:
@@ -8497,6 +8789,15 @@ def purge_personal_data(db: Session, email: str) -> dict:
     if user is not None:
         db.delete(user)
         counts["users"] = 1
+    # The media job lands in the same commit as the deleted rows, tied to this
+    # account's ledger row so account_media_state() can tell when it is done.
+    ledger = (db.query(DeletedAccount)
+              .filter(func.lower(DeletedAccount.email) == email,
+                      DeletedAccount.restored.isnot(True))
+              .order_by(DeletedAccount.id.desc()).first())
+    if enqueue_media_deletion(db, doomed_media, reason="account_purge",
+                              deleted_account_id=ledger.id if ledger else None):
+        counts["media_deletion_jobs"] = 1
     db.commit()
 
     # Recompute the averages this user's ratings were part of.
@@ -8570,8 +8871,8 @@ def expire_voice_notes(db: Session) -> int:
                      ConnectMessage.audio_url != "",
                      ConnectMessage.created_at < cutoff).all())
     removed = 0
+    doomed = [msg.audio_url for msg in stale]
     for msg in stale:
-        _delete_voice_object(msg.audio_url)
         msg.audio_url = None
         msg.audio_secs = None
         # The bubble stays, so the conversation does not silently lose a turn.
@@ -8579,6 +8880,8 @@ def expire_voice_notes(db: Session) -> int:
         msg.encrypted = False
         removed += 1
     if removed:
+        # The clips go through a deletion job, written in this same commit.
+        enqueue_media_deletion(db, doomed, reason="voice_expired")
         db.commit()
     return removed
 
@@ -8622,32 +8925,6 @@ def sweep_orphaned_voice_objects(db: Session) -> int:
         _audit("system", "voice_orphans_swept",
                detail=f"{removed} unreferenced clips", severity="info")
     return removed
-
-
-def _delete_voice_object(url: Optional[str]):
-    """Remove one voice object.
-
-    Not delete_upload(): that takes os.path.basename, which would turn
-    "voice/<uuid>.bin" into "<uuid>.bin" and delete nothing in R2 while
-    reporting success — the rows would clear and the bytes would stay.
-    """
-    if not url or not url.startswith("/uploads/voice/"):
-        return
-    key = url[len("/uploads/"):]
-    if ".." in key:
-        return
-    if _USE_R2:
-        try:
-            _r2_client().delete_object(Bucket=R2_BUCKET, Key=key)
-        except Exception:
-            pass
-        return
-    try:
-        path = os.path.join("uploads", key)
-        if os.path.isfile(path):
-            os.remove(path)
-    except OSError:
-        pass
 
 
 def expire_notifications(db: Session) -> int:
@@ -8807,6 +9084,19 @@ def run_scheduled_maintenance(force: bool = False) -> dict:
     finally:
         db.close()
 
+def run_media_deletion_sweep() -> dict:
+    """The hourly pass over media_deletion_jobs, on a session of its own. Every
+    worker runs it; the per-job advisory lock keeps them off each other's jobs,
+    and it runs after the daily sweep so a purge's job is tried the same hour."""
+    db = SessionLocal()
+    try:
+        result = run_media_deletion_jobs(db)
+        if result.get("done") or result.get("failed"):
+            print(f"[maintenance] media deletion {result}")
+        return result
+    finally:
+        db.close()
+
 def _maintenance_worker():
     # Stagger the workers so they don't wake in lockstep and race the claim.
     time.sleep(random.uniform(0, 60))
@@ -8815,6 +9105,10 @@ def _maintenance_worker():
             run_scheduled_maintenance()
         except Exception as e:            # never let housekeeping kill the thread
             print(f"[maintenance] sweep failed: {e}")
+        try:
+            run_media_deletion_sweep()
+        except Exception as e:
+            print(f"[maintenance] media deletion failed: {type(e).__name__}")
         time.sleep(MAINTENANCE_CHECK_SECONDS)
 
 def start_maintenance_scheduler():
@@ -8975,7 +9269,7 @@ def add_visit_photo(
     photo = VisitPhoto(
         user_email=email,
         place_id=place_id,
-        image_url=save_upload_image(file),
+        image_url=save_upload_image(file, personal=True),
         created_at=datetime.utcnow().isoformat(),
     )
     db.add(photo)
@@ -11865,7 +12159,7 @@ def upload_connect_image(email: str, category: str, request: Request,
                    "camera.",
         )
 
-    url = save_upload_image(file)
+    url = save_upload_image(file, personal=True)
 
     # Scammer detection: the same perceptual hash on a *different* account
     # means this uploader is reusing someone else's photos.
@@ -11889,9 +12183,12 @@ def upload_connect_image(email: str, category: str, request: Request,
         old_img, p.profile_image_url = p.profile_image_url, url
     else:
         old_img, p.traveler_image_url = p.traveler_image_url, url
+    # The replaced Connect photo is queued in the commit that lets go of it.
+    job = (enqueue_media_deletion(db, [old_img], reason="connect_photo_replaced")
+           if old_img and old_img != url else None)
+    job_id = job.id if job is not None else None
     db.commit()
-    if old_img and old_img != url:
-        delete_upload(old_img)   # replaced Connect photo
+    _run_media_job_now(job_id)
     return {"url": url, "category": category}
 
 @app.get("/api/app/geocode")
@@ -12986,16 +13283,21 @@ def connect_delete_message(match_id: int, message_id: int, email: str,
     require_self(request, email)
     _match_or_403(db, match_id, email)
     msg = _own_recent_message(db, match_id, message_id, email)
+    job_id = None
     if msg.audio_url:
-        _delete_voice_object(msg.audio_url)
+        doomed = msg.audio_url
         msg.audio_url = None
         msg.audio_secs = None
+        # Queued in the commit below, and tried once straight after it.
+        job = enqueue_media_deletion(db, [doomed], reason="voice_retracted")
+        job_id = job.id if job is not None else None
     msg.text = ""
     msg.encrypted = False
     msg.deleted_at = _now_str()
     db.query(MessageLike).filter(
         MessageLike.message_id == message_id).delete(synchronize_session=False)
     db.commit()
+    _run_media_job_now(job_id)
     return {"status": "ok"}
 
 # ── Key custody ─────────────────────────────────────────────────────────────
