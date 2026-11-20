@@ -771,13 +771,16 @@ export const api = {
    * Confirming ends every session of the account, this tab's included, and
    * hands back NO token -- unlike the password change beside it, there is
    * nothing to save. The admin signs in again at the new address.
+   *
+   * A timeout on each, because the dialog will not close while one is in
+   * flight; 30 s covers the backend's own 15 s wait on the mail provider.
    */
   startLoginEmailChange: (new_email: string) =>
-    axios.post<LoginEmailCodeSent>(`${ADMIN}/login-email/start`, { new_email }).then(res => res.data),
+    axios.post<LoginEmailCodeSent>(`${ADMIN}/login-email/start`, { new_email }, { timeout: 30000 }).then(res => res.data),
   verifyLoginEmailCurrent: (new_email: string, code: string) =>
-    axios.post<LoginEmailCodeSent>(`${ADMIN}/login-email/verify-current`, { new_email, code }).then(res => res.data),
+    axios.post<LoginEmailCodeSent>(`${ADMIN}/login-email/verify-current`, { new_email, code }, { timeout: 30000 }).then(res => res.data),
   confirmLoginEmailChange: (new_email: string, code: string) =>
-    axios.post<{ status: 'ok'; email: string; signed_out: true }>(`${ADMIN}/login-email/confirm`, { new_email, code }).then(res => res.data),
+    axios.post<{ status: 'ok'; email: string; signed_out: true }>(`${ADMIN}/login-email/confirm`, { new_email, code }, { timeout: 30000 }).then(res => res.data),
 
   // Dashboard
   getStats: () => axios.get<StatsResponse>(`${ADMIN}/stats`).then(res => res.data),

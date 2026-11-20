@@ -43,6 +43,10 @@ function LoginEmailDialog({ session, isOpen, onClose }: {
   };
 
   const close = () => {
+    // Not mid-request: the answer would land on a closed dialog, and a confirm
+    // that lands there has already signed every session out. The calls carry
+    // a timeout, so this can never leave the dialog stuck open.
+    if (busy) return;
     // Once it is done every session is over: there is no tab to go back to.
     if (stage === 'done') {
       auth.logout();

@@ -1095,7 +1095,7 @@ class AdminEmailChange(Base):
     """
     __tablename__ = "admin_email_changes"
     id = Column(Integer, primary_key=True, index=True)
-    user_id = Column(Integer, index=True)
+    user_id = Column(Integer, unique=True, index=True)   # one pending change each
     old_email = Column(String)
     new_email = Column(String)
     stage = Column(String)          # "current" | "new"
@@ -3883,18 +3883,31 @@ def start_admin_email_change(data: AdminEmailStartSchema, request: Request,
     nothing is mailed to it."""
     ip = request.client.host if request.client else None
     user = _email_change_admin(db, actor)
-    new_email = (data.new_email or "").strip().lower()
-    domain = new_email.split("@")[-1] if "@" in new_email else ""
-    if "@" not in new_email or "." not in domain or len(new_email) < 6:
+    lock_key = _email_change_lock_key(user.id)
+    if _code_locked(lock_key):
+        # First, or restarting would hand out fresh guesses -- and the in-use
+        # check below would answer questions for free.
+        raise HTTPException(status_code=429, detail=_EMAIL_CHANGE_LOCKED)
+    # The shared validator (shape and the 254-character cap): this becomes the
+    # account's sign-in address and a mail recipient, so "a@b.c, x@y.z" or a
+    # 10 kB string must not get through.
+    try:
+        new_email = validate_email_format(data.new_email)
+    except HTTPException:
         raise HTTPException(status_code=400, detail="Enter a valid email address")
     if new_email == (user.email or "").strip().lower():
         raise HTTPException(status_code=400,
                             detail="That is already your sign-in address")
     if _address_taken(db, new_email, user.id):
+        # Counted like a wrong code and audited, so a session cannot use this
+        # as a silent, unlimited "does this address have an account?" oracle.
+        _audit(user.email, "admin_email_change_refused", target=new_email,
+               detail="address already belongs to an account", ip=ip,
+               severity="warning")
+        if _note_code_failure(lock_key):
+            _audit(user.email, "admin_email_change_locked", target=new_email,
+                   ip=ip, severity="critical")
         raise HTTPException(status_code=400, detail=EMAIL_CHANGE_UNAVAILABLE)
-    if _code_locked(_email_change_lock_key(user.id)):
-        # Checked here too, or restarting would hand out fresh guesses.
-        raise HTTPException(status_code=429, detail=_EMAIL_CHANGE_LOCKED)
     now = datetime.utcnow()
     pending = (db.query(AdminEmailChange)
                .filter(AdminEmailChange.user_id == user.id)
@@ -3916,7 +3929,13 @@ def start_admin_email_change(data: AdminEmailStartSchema, request: Request,
                            created_at=now.isoformat())
     code = _issue_email_change_code(row, now)
     db.add(row)
-    db.commit()
+    try:
+        db.commit()
+    except IntegrityError:
+        # Another start for this admin committed first (user_id is unique).
+        db.rollback()
+        raise HTTPException(status_code=429,
+                            detail="Wait a minute before asking for another code")
     _mail_email_change_code(
         user.email, "Confirm your GoYo admin sign-in change",
         "Someone signed in to your GoYo admin account asked to move its "
@@ -3968,18 +3987,20 @@ def confirm_admin_email_change(data: AdminEmailCodeSchema, request: Request,
         db.delete(row)
         db.commit()
         raise HTTPException(status_code=400, detail=EMAIL_CHANGE_UNAVAILABLE)
-    user = (db.query(User).filter(User.id == user.id)
-            .with_for_update().first())
-    _bump_token_version(db, user)        # every token of the account dies
-    user.email = new_email
-    (db.query(LoginCode)
-       .filter(func.lower(LoginCode.email).in_(
-           ((old_email or "").strip().lower(), new_email)))
-       .delete(synchronize_session=False))
-    (db.query(AdminEmailChange)
-       .filter(AdminEmailChange.user_id == user.id)
-       .delete(synchronize_session=False))
+    # All of it inside the try: the unique index on users.email can fire at any
+    # autoflush after the address is set, not only at the commit.
     try:
+        user = (db.query(User).filter(User.id == user.id)
+                .with_for_update().first())
+        (db.query(LoginCode)
+           .filter(func.lower(LoginCode.email).in_(
+               ((old_email or "").strip().lower(), new_email)))
+           .delete(synchronize_session=False))
+        (db.query(AdminEmailChange)
+           .filter(AdminEmailChange.user_id == user.id)
+           .delete(synchronize_session=False))
+        _bump_token_version(db, user)    # every token of the account dies
+        user.email = new_email
         db.commit()
     except IntegrityError:
         db.rollback()                    # taken between the check and the write

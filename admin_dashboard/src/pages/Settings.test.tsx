@@ -202,6 +202,27 @@ describe('changing the login email', () => {
     expect(mocks.verifyLoginEmailCurrent).not.toHaveBeenCalled();
   });
 
+  it('cannot be closed while a step is in flight', async () => {
+    // Closing used to hide the dialog while the request carried on, so a
+    // confirm landing afterwards revoked every session with nothing on screen
+    // to say so.
+    let finish: (v: unknown) => void = () => {};
+    mocks.verifyLoginEmailCurrent.mockReturnValue(new Promise(resolve => { finish = resolve; }));
+    render(<Settings />);
+    openChange();
+    typeInto(/new email address/i, 'new@goyo.com');
+    press(/email a code/i);
+    await within(dialog()).findByLabelText(/code sent to admin@goyo\.com/i);
+    typeInto(/code sent to admin@goyo\.com/i, '111111');
+    press(/^verify$/i);
+
+    press(/close/i);
+    expect(screen.getByRole('dialog')).toBeInTheDocument();
+
+    finish({ status: 'code_sent', stage: 'new', new_email: 'new@goyo.com', expires_in_minutes: 10 });
+    expect(await within(dialog()).findByLabelText(/code sent to new@goyo\.com/i)).toBeInTheDocument();
+  });
+
   it.each([
     ['not an address', 'nope'],
     ['the current address', 'Admin@goyo.com'],

@@ -496,3 +496,111 @@ def test_the_new_address_is_stored_lower_case(mail):
     assert _verify_current(token, _last_code_to(mail, ADMIN), typed).status_code == 200
     assert _confirm(token, _last_code_to(mail, NEW), NEW).status_code == 200
     assert _exists(NEW)
+
+
+# -- found in review ------------------------------------------------------------------
+
+@pytest.mark.parametrize("bad", ["a b@example.com", "x@example.io, owner@example.com",
+                                 "a" * 250 + "@example.io", "<b>@example.io"])
+def test_an_address_the_shared_validator_refuses_is_refused(mail, bad):
+    # This becomes the sign-in address and a mail recipient.
+    token = _sign_in(mail)
+    assert _start(token, bad).status_code == 400
+    assert len(mail) == 1                       # only the sign-in code
+
+
+def test_refused_in_use_addresses_count_toward_the_lock(mail, monkeypatch):
+    """Otherwise start is a free, silent "does this address have an account?"."""
+    monkeypatch.setattr(main, "_CODE_MAX_FAILURES", 3)
+    _user(TRAVELLER, "a_traveller", "User")
+    token = _sign_in(mail)
+    for _ in range(3):
+        assert _start(token, TRAVELLER).status_code == 400
+    assert _start(token, NEW).status_code == 429
+    assert len(_audit_rows("admin_email_change_refused")) == 3
+    assert _audit_rows("admin_email_change_locked")
+
+
+def test_an_admin_can_hold_only_one_pending_change():
+    db = main.SessionLocal()
+    try:
+        uid = db.query(main.User).filter(main.User.email == ADMIN).one().id
+        for target in ("first@example.com", "second@example.com"):
+            db.add(main.AdminEmailChange(user_id=uid, old_email=ADMIN,
+                                         new_email=target, stage="current"))
+        with pytest.raises(main.IntegrityError):
+            db.commit()
+        db.rollback()
+    finally:
+        db.close()
+
+
+def test_a_failed_send_never_puts_a_code_in_the_log(monkeypatch, capsys):
+    """With a provider configured, a failed send must not fall back to printing
+    the code, as the login code's rule already says."""
+    sent = []
+    monkeypatch.setattr(main, "RESEND_API_KEY", "configured")
+    monkeypatch.setattr(main, "send_email",
+                        lambda to, subject, html, sender=None:
+                        sent.append((to, subject, html)) and False)
+    token = main.create_session_token(ADMIN, 0, amr="otp")
+    assert _start(token).status_code == 200
+    first = _last_code_to(sent, ADMIN)
+    assert _verify_current(token, first).status_code == 200
+    second = _last_code_to(sent, NEW)
+    out = capsys.readouterr().out
+    assert first not in out and second not in out
+    assert "withheld" in out
+
+
+def test_a_failed_notice_does_not_undo_the_change(monkeypatch):
+    sent = []
+    monkeypatch.setattr(main, "send_email",
+                        lambda to, subject, html, sender=None:
+                        sent.append((to, subject, html)) and False)
+    token = main.create_session_token(ADMIN, 0, amr="otp")
+    assert _start(token).status_code == 200
+    assert _verify_current(token, _last_code_to(sent, ADMIN)).status_code == 200
+    r = _confirm(token, _last_code_to(sent, NEW))
+    assert r.status_code == 200, r.text
+    assert _exists(NEW) and not _exists(ADMIN)
+
+
+def test_losing_the_race_for_the_address_at_the_write_changes_nothing(mail, monkeypatch):
+    """The check passed, then another account took the address before the write:
+    the unique index refuses it, and the whole change rolls back -- revocation too."""
+    token = _sign_in(mail)
+    code = _to_new_stage(mail, token)
+    _user(NEW, "squatter", "User")
+    monkeypatch.setattr(main, "_address_taken", lambda db, email, user_id: False)
+    r = _confirm(token, code)
+    assert r.status_code == 400 and r.json() == {"detail": UNAVAILABLE}
+    assert _exists(ADMIN)
+    assert _opens_admin_api(token), "the rollback must undo the revocation too"
+
+
+def test_an_abandoned_change_is_swept_by_retention():
+    from retention import run_retention
+    db = main.SessionLocal()
+    try:
+        uid = db.query(main.User).filter(main.User.email == ADMIN).one().id
+        old = (datetime.utcnow() - timedelta(days=2)).isoformat()
+        db.add(main.AdminEmailChange(user_id=uid, old_email=ADMIN, new_email=NEW,
+                                     stage="current", expires_at=old, created_at=old))
+        db.commit()
+        run_retention(db)
+        assert db.query(main.AdminEmailChange).count() == 0
+    finally:
+        db.close()
+
+
+def test_a_live_change_survives_retention(mail):
+    from retention import run_retention
+    token = _sign_in(mail)
+    assert _start(token).status_code == 200
+    db = main.SessionLocal()
+    try:
+        run_retention(db)
+        assert db.query(main.AdminEmailChange).count() == 1
+    finally:
+        db.close()
