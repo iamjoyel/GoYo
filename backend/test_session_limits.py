@@ -252,13 +252,24 @@ def test_an_admin_session_cannot_be_refreshed():
     assert r.status_code == 401, "an admin session is renewed by signing in again"
 
 
-def test_changing_the_login_email_does_not_extend_the_admin_session():
+def test_changing_the_login_email_hands_back_no_session_to_extend(monkeypatch):
+    """The change used to re-issue a token (keeping `auth_time`, so it bought no
+    hours). It now ends every session and returns none: there is nothing left to
+    extend, and the admin signs in again at the new address."""
+    sent = []
+    monkeypatch.setattr(main, "send_email",
+                        lambda to, subject, html, sender=None:
+                        sent.append(html) or True)
+    code = lambda: re.search(r">(\d{6})</p>", sent[-1]).group(1)  # noqa: E731
     began = int(time.time()) - 10 * _HOUR
     token = _mint(ADMIN, amr="otp", auth_time=began, exp=int(time.time()) + 2 * _HOUR)
-    r = client.put("/api/admin/login-email", headers=_bearer(token),
-                   json={"new_email": "renamed.owner@example.com"})
+    new = {"new_email": "renamed.owner@example.com"}
+    assert client.post("/api/admin/login-email/start", headers=_bearer(token),
+                       json=new).status_code == 200
+    assert client.post("/api/admin/login-email/verify-current", headers=_bearer(token),
+                       json={**new, "code": code()}).status_code == 200
+    r = client.post("/api/admin/login-email/confirm", headers=_bearer(token),
+                    json={**new, "code": code()})
     assert r.status_code == 200, r.text
-    renewed = _claims(r.json()["token"])
-    assert renewed.get("auth_time") == began
-    assert renewed["exp"] <= began + ADMIN_HOURS * _HOUR + 2, \
-        "renaming the login must not buy the session more hours"
+    assert "token" not in r.json()
+    assert not _opens_admin_api(token)

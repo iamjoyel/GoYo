@@ -314,13 +314,15 @@ def test_changing_the_password_keeps_the_session_on_the_admin_api(monkeypatch):
     assert _opens_admin_api(r.json()["token"])
 
 
-def test_changing_the_login_email_keeps_the_session_on_the_admin_api(monkeypatch):
+def test_the_one_call_login_email_change_is_gone(monkeypatch):
+    # It switched the address on the session alone. The two-mailbox flow that
+    # replaced it lives in test_admin_email_change.py.
     _user(ADMIN, "owner_admin", "Admin", ADMIN_PW)
     code_token = _sign_in_with_code(monkeypatch)
     r = client.put("/api/admin/login-email", headers=_bearer(code_token),
                    json={"new_email": "renamed.owner@example.com"})
-    assert r.status_code == 200, r.text
-    assert _opens_admin_api(r.json()["token"])
+    assert r.status_code in (404, 405), r.text
+    assert _opens_admin_api(code_token)
 
 
 # -- the attempt cap holds -----------------------------------------------------
