@@ -1209,6 +1209,12 @@ class Category(Base):
     points = Column(Integer, default=10)  # XP awarded for completing a place in this category
 class User(Base):
     __tablename__ = "users"
+    # Account ids are owners now (ACCOUNT_EMAIL_COLUMNS), so one must never be
+    # handed out twice. Postgres sequences never reuse one; a plain SQLite
+    # INTEGER PRIMARY KEY reuses the highest freed id, which would let a new
+    # account inherit a deleted one's rows. Applies to newly created SQLite
+    # files (tests, a fresh dev database); Postgres ignores it.
+    __table_args__ = {"sqlite_autoincrement": True}
     id = Column(Integer, primary_key=True, index=True)
     user_name = Column(String, unique=True, index=True)
     email = Column(String, unique=True, index=True)

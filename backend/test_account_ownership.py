@@ -57,6 +57,17 @@ def test_the_registry_names_only_real_columns_and_known_kinds():
             f"{model.__tablename__}.{column} is registered but does not exist")
 
 
+def test_an_account_id_is_never_handed_out_twice(db):
+    """An id is an owner now. With SQLite's default rowid a deleted highest id
+    came back for the next account, which inherited its rows; Postgres
+    sequences never reuse one."""
+    a = _user(db, _addr("idreuse"))
+    gone = a.id
+    db.delete(a)
+    db.commit()
+    assert _user(db, _addr("idreuse-next")).id != gone
+
+
 def test_owned_tables_are_the_eleven_in_the_design():
     assert {m.__tablename__ for m in main.OWNED_MODELS} == {
         "saved_itineraries", "saved_places", "place_visits", "visit_photos",
@@ -589,11 +600,7 @@ def test_rows_follow_the_account_not_the_address(db):
     db.commit()
     theirs = client.get(f"/api/app/users/{a}/itineraries",
                         headers=_bearer(a, n.id, n.email_since)).json()
-    # Not `== []`: CI's one SQLite file is shared, other files delete users rows
-    # directly (no FK enforcement there) and SQLite reuses the freed highest id,
-    # so a new account can be handed a stale id with some other test's leftovers.
-    # Postgres sequences never reuse an id, and the FK refuses such a delete.
-    assert trip not in [t["id"] for t in theirs["itineraries"]]
+    assert theirs["itineraries"] == []
     # ...and cannot touch it by id either.
     h = _bearer(a, n.id, n.email_since)
     assert client.delete(f"/api/app/itineraries/{trip}", headers=h).status_code == 401
@@ -927,15 +934,10 @@ def test_the_decisive_one(db, renames, monkeypatch):
     newbie = main._create_oauth_user(db, old, "New", "Person", "1990-01-01", "female")
     hn = {"Authorization": "Bearer " + main.create_session_token(
         old, 0, uid=newbie.id, es=newbie.email_since)}
-    # Nothing of the renamed admin's. (Checked by what it holds rather than by
-    # `== []`: CI's shared SQLite file reuses a freed highest users.id, so a new
-    # account there can inherit some other test's orphans -- which Postgres,
-    # whose ids are never reused and whose FK refuses the delete, cannot.)
-    listed = client.get(f"/api/app/users/{old}/itineraries", headers=hn).json()
-    assert trip not in [t["id"] for t in listed["itineraries"]]
-    assert 4242 not in client.get(f"/api/app/users/{old}/saved-places", headers=hn).json()
+    assert client.get(f"/api/app/users/{old}/itineraries", headers=hn).json()["itineraries"] == []
+    assert client.get(f"/api/app/users/{old}/saved-places", headers=hn).json() == []
     progress = client.get(f"/api/app/users/{old}/progress", headers=hn).json()
-    assert 4242 not in progress["completed_place_ids"]
+    assert progress["completed_count"] == 0 and progress["total_xp"] == 0
     assert db.query(main.UserCoin).filter(main.UserCoin.user_id == newbie.id,
                                           main.UserCoin.id == wallet.id).count() == 0
     assert db.query(main.ConnectProfile).filter(

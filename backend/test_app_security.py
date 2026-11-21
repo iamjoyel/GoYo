@@ -70,10 +70,16 @@ def _auth(email):
 @pytest.fixture(autouse=True)
 def _clean_db():
     db = main.SessionLocal()
-    for model in (main.VisitPhoto, main.PlaceVisit, main.Place, main.User):
+    # Wallets too: they belong to the accounts deleted here, and an orphan
+    # would hold its address against the next account at that address.
+    for model in (main.VisitPhoto, main.PlaceVisit, main.UserCoin, main.Place,
+                  main.User):
         db.query(model).delete()
     db.commit()
     db.close()
+    # The accounts are re-created with fresh ids, so a cached session check
+    # from the previous test would name an account that is gone.
+    main._TOKEN_VERSIONS.clear()
     yield
 
 

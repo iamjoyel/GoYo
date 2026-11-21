@@ -571,7 +571,7 @@ def test_late_sign_ins_racing_the_sweep_erase_exactly_once(S, monkeypatch):
     erased = []
     real = main.purge_personal_data
     monkeypatch.setattr(main, "purge_personal_data",
-                        lambda db, e: erased.append(e) or real(db, e))
+                        lambda db, e, *a: erased.append(e) or real(db, e, *a))
     sign_in = _sign_in(email)
     # Every worker has read the user row before any of them locks: the
     # interleaving in which the old code restored a record the sweep was
@@ -619,14 +619,14 @@ def test_a_sign_in_during_cleanup_waits_and_then_respects_it(S, monkeypatch):
     inside, release = threading.Event(), threading.Event()
     real, erased = main.purge_personal_data, []
 
-    def slow_purge(db, e):
+    def slow_purge(db, e, *a):
         erased.append(threading.current_thread().name)
         # Only the sweep is slowed: a sign-in that got past the lock would
         # run straight through, finish, and fail the is_alive check below.
         if threading.current_thread().name == "sweeper":
             inside.set()
             assert release.wait(30)
-        return real(db, e)
+        return real(db, e, *a)
     monkeypatch.setattr(main, "purge_personal_data", slow_purge)
 
     outcome = {}

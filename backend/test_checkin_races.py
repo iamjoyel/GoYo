@@ -233,6 +233,12 @@ def test_simultaneous_check_ins_record_one_visit_and_pay_once(S):
         email = _email("racer")
         _user(email)
         with S() as db:
+            # The claim is written to THIS database, and a visit now belongs
+            # to an account (user_id), so the traveller must exist here too.
+            db.add(main.User(user_name=email.split("@")[0], email=email,
+                             password="x", role="User", status="Active",
+                             joined="2026-01-01"))
+            db.commit()
             pid = _place(db)
         gate = threading.Barrier(n)
         wins, refusals, errors = [], [], []
