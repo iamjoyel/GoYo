@@ -986,3 +986,79 @@ def test_each_cutover_check_can_fail(db, monkeypatch):
     assert status["checks"]["wallets_v2"] is False
     assert status["checks"]["deletions_bound"] is False
     assert status["checks"]["unique_indexes"] is True
+
+
+# ── A quarantined row never stands in its address holder's way ──────────────
+# (stage-A review of the read switch: the legacy unique indexes on user_email
+# would otherwise turn a quarantined wallet into a 500 for the address holder.)
+
+
+def _quarantine_under(db, address, *rows):
+    """Legacy rows under `address` whose single-holder proof fails (a deletion
+    record says the address may have changed hands), settled by the backfill."""
+    db.add(main.DeletedAccount(email=address, user_name="x", restored=False,
+                               deleted_at="2026-09-01T00:00:00"))
+    db.add_all(rows)
+    db.commit()
+    _settle(db)
+    for r in rows:
+        assert r.owner_state == "quarantined", r
+
+
+def test_a_quarantined_row_gives_up_its_address_but_the_review_keeps_it(db):
+    a = _addr("tomb")
+    _user(db, a)
+    w = main.UserCoin(user_email=a, coins=3, paid_levels=0)
+    _quarantine_under(db, a, w)
+    assert "@" not in w.user_email
+    review = _reviews(db, "user_coins", w.id)[0]
+    assert (review.address, review.reason) == (a, "unproven_undated")
+    # ...and the address is still not free to take while it waits.
+    assert "owned_rows" in main._address_blockers(db, a)
+
+
+def test_the_address_holder_gets_a_wallet_beside_a_quarantined_one(db):
+    a = _addr("tomb-wallet")
+    u = _user(db, a)
+    _quarantine_under(db, a, main.UserCoin(user_email=a, coins=3, paid_levels=0))
+    h = _bearer(a, u.id)
+    r = client.get(f"/api/app/users/{a}/progress", headers=h)
+    assert r.status_code == 200, r.text
+    mine = db.query(main.UserCoin).filter(main.UserCoin.user_id == u.id).one()
+    assert mine.user_email == a
+
+
+def test_saves_visits_ratings_and_learning_work_beside_quarantined_rows(db):
+    a = _addr("tomb-place")
+    u = _user(db, a)
+    pid = 5150
+    _quarantine_under(db, a,
+                      main.SavedPlace(user_email=a, place_id=pid),
+                      main.PlaceRating(user_email=a, place_id=pid, rating=4),
+                      main.UserPreferenceProfile(user_email=a, scores_json="{}"))
+    h = _bearer(a, u.id)
+    assert client.post(f"/api/app/users/{a}/saved-places/{pid}",
+                       headers=h).json() == {"status": "saved"}
+    assert client.get(f"/api/app/users/{a}/saved-places", headers=h).json() == [pid]
+    main.record_behaviour(db, a, "place_saved", weight=1.0, place_id=pid,
+                          dimensions={"Nature": 1.0})
+    assert db.query(main.UserPreferenceProfile).filter(
+        main.UserPreferenceProfile.user_id == u.id).count() == 1
+
+
+def test_an_owed_referral_with_no_referrer_account_does_not_stop_signups(db):
+    db.add(main.Referral(code="GOYO-GHOST", referrer_email=_addr("ghost-ref"),
+                         referred_email=_addr("ghost-new"), rewarded=False,
+                         created_at="2026-11-01T00:00:00"))
+    db.commit()
+    u = main._create_oauth_user(db, _addr("after-ghost"), "Ann", "B",
+                                "1990-01-01", "female")
+    assert u.id is not None
+
+
+def test_an_address_resolves_to_its_own_spelling_first(db):
+    lower = _addr("case")
+    upper = lower.replace("case", "CASE", 1)
+    lo, up = _user(db, lower), _user(db, upper)
+    assert main._account_id(db, lower) == lo.id
+    assert main._account_id(db, upper) == up.id

@@ -42,6 +42,18 @@ def norm(address: Optional[str]) -> str:
     return (address or "").strip().lower()
 
 
+def quarantined_copy(table: str, row_id: int) -> str:
+    """What a quarantined row carries instead of an address.
+
+    Its address moves to its ownership_reviews row. Left in place it would hold
+    the legacy unique indexes on user_email -- one wallet, one profile, one
+    save / visit / rating per address and place -- against the account that
+    holds the address now, so the holder could not get a wallet of their own.
+    It also keeps a rollback to the address-reading build from showing it to
+    them. Never an address: no @."""
+    return f"quarantined:{table}:{row_id}"
+
+
 def parse_day(value) -> Optional[date]:
     """The calendar day of a stored timestamp, or None.
 
@@ -242,6 +254,7 @@ def backfill(db, *, specs: Sequence[OwnedSpec], users: Iterable,
                 counts[UNOWNED] += 1
             else:
                 row.owner_state = QUARANTINED
+                row.user_email = quarantined_copy(table, row.id)
                 db.add(review_model(table_name=table, row_id=row.id,
                                     address=address, reason=reason,
                                     found_at=now()))

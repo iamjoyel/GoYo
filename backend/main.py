@@ -2493,10 +2493,15 @@ def _account_id(db: Session, email: Optional[str]) -> Optional[int]:
     the signed-in caller: decode_session_account has already tied the token to
     this account, and ADDRESS_REUSE_FENCE_S keeps a released address from being
     re-taken within the token cache's lifetime."""
-    addr = (email or "").strip().lower()
+    given = (email or "").strip()
+    addr = given.lower()
     if not addr:
         return None
-    row = db.query(User.id).filter(User.email == addr).first()
+    # The address exactly as given first: with "Joe@x" and "joe@x" both
+    # registered, each must resolve to itself, never to the other.
+    row = db.query(User.id).filter(User.email == given).first()
+    if row is None and addr != given:
+        row = db.query(User.id).filter(User.email == addr).first()
     if row is None:
         # An older users row may not be lower-case. Never guess between two.
         rows = (db.query(User.id).filter(func.lower(User.email) == addr)
@@ -8723,6 +8728,10 @@ def _settle_referrals(db: Session):
     owed = (db.query(Referral).filter(Referral.rewarded == False)
             .order_by(Referral.id.asc()).all())
     for ref in owed:
+        if _account_id(db, ref.referrer_email) is None:
+            # Nobody to pay (a legacy row, or a referrer gone since). It stays
+            # owed for review rather than failing every signup that settles.
+            continue
         if not _credit_wallet_from_vault(db, ref.referrer_email,
                                          REFERRAL_REWARD, referral=ref):
             break
@@ -11934,6 +11943,15 @@ def _address_blockers(db: Session, address: str,
         if q.first() is not None:
             out.append("owned_rows")
             break
+    else:
+        # A quarantined row keeps its address only in its review
+        # (account_ownership.quarantined_copy); until that is resolved, the
+        # address is not free for anyone new.
+        if (db.query(OwnershipReview.id)
+                .filter(OwnershipReview.address == a,
+                        OwnershipReview.resolved_at == None)     # noqa: E711
+                .first() is not None):
+            out.append("owned_rows")
     if (db.query(DeletedAccount.id)
             .filter(func.lower(DeletedAccount.email) == a,
                     or_(DeletedAccount.restored == False,      # noqa: E712
