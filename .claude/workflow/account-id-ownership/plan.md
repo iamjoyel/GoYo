@@ -28,6 +28,11 @@ one interlocking design: registry, states, locks, tokens. So:
   task text and the registry, then reviewed in stage A (a separate reviewer subagent) and
   stage B (here).
 
+**As built.**
+- **Who built it:** every task, the call-site switches (5.3–5.6) included, was built in this session. They turned out to need the same judgement as the core: what an unknown account means at each call site.
+- **Review:** a fresh stage-A subagent reviewed the read switch against its task. Its findings, and `/code-review high`'s, are in `review.md`.
+- **Extra commits:** two, `0003ace` and `aeea986`, carry the fixes from those reviews.
+
 ## Commit 1: registry + classification test (tests first)
 
 ### Task 1.1: classification test (here)

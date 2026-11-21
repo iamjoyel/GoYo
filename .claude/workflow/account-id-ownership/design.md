@@ -121,6 +121,13 @@ table, or one arriving with #93 or #94, can't re-open the bug.
 
 Only a reviewed UPDATE (template in `prod-check.md`) moves a row from `quarantined` to `owned`.
 
+**A quarantined row gives up its address** (added after the stage-A review). Its `user_email`
+becomes `quarantined:<table>:<id>`, and the address is kept only in its `ownership_reviews` row.
+Left in place, the address would hold the legacy unique indexes on `user_email` against the
+account that holds it now: one wallet and one profile per address, and one save, visit and rating
+per address and place. `_address_blockers` still refuses the address to anyone new while the
+review is open.
+
 **Positive evidence.** A NULL row becomes `owned` only on positive evidence. Otherwise it is
 quarantined with a reason:
 1. **One holder.** Exactly one account holds `lower(trim(address))`. No account gives
