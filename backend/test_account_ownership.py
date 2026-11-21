@@ -521,3 +521,103 @@ def test_new_signup_tickets_carry_iat():
     claims = jwt.decode(main.create_signup_ticket("x@own.test", "google"),
                         main.JWT_SECRET_KEY, algorithms=[main.JWT_ALGORITHM])
     assert abs(claims["iat"] - time.time()) < 60
+
+
+# ── Stages c/d: written with the owner, read by the owner ───────────────────
+
+_OWNED_NAMES = ("SavedItinerary", "SavedPlace", "PlaceVisit", "VisitPhoto",
+                "PlaceRating", "UserCoin", "GeneratedItinerary",
+                "BehaviourEvent", "UserPreferenceProfile", "LoginEvent",
+                "AppFeedback")
+
+
+def test_no_owned_table_is_looked_up_by_address_any_more():
+    """Reads, deletes and ownership checks go by user_id. The one exception is
+    marked: the legacy coin migration reads rows from before any owner existed."""
+    pattern = re.compile(r"\b(%s)\.user_email\s*(==|!=|\.in_\()" % "|".join(_OWNED_NAMES))
+    src = open(main.__file__, encoding="utf-8").read().splitlines()
+    offenders = [f"{i}: {line.strip()}" for i, line in enumerate(src, 1)
+                 if pattern.search(line) and "legacy-address-read" not in line]
+    assert not offenders, "\n".join(offenders)
+    assert "require_self(request, rec.user_email)" not in "\n".join(src)
+
+
+def _bearer(email, uid=None, es=None):
+    return {"Authorization": "Bearer " + main.create_session_token(
+        email, 0, uid=uid, es=es)}
+
+
+def _save_trip(email, headers, name="Trip"):
+    r = client.post(f"/api/app/users/{email}/itineraries",
+                    json={"name": name, "payload": {}, "plan": {"days": []}},
+                    headers=headers)
+    assert r.status_code == 200, r.text
+    return r.json()["id"]
+
+
+def test_rows_follow_the_account_not_the_address(db):
+    a, b = _addr("follow-a"), _addr("follow-b")
+    u = _user(db, a)
+    trip = _save_trip(a, _bearer(a, u.id))
+    row = db.query(main.SavedItinerary).get(trip)
+    assert (row.user_id, row.owner_state) == (u.id, "owned")
+
+    # The account moves to b (no copy refresh: ownership must not need it).
+    u.email, u.email_since = b, int(time.time())
+    db.commit()
+    main._TOKEN_VERSIONS.clear()
+    mine = client.get(f"/api/app/users/{b}/itineraries",
+                      headers=_bearer(b, u.id, u.email_since)).json()
+    assert [t["id"] for t in mine["itineraries"]] == [trip]
+
+    # A brand-new account at the old address sees nothing of it.
+    n = _user(db, a)
+    n.email_since = int(time.time())
+    db.commit()
+    theirs = client.get(f"/api/app/users/{a}/itineraries",
+                        headers=_bearer(a, n.id, n.email_since)).json()
+    assert theirs["itineraries"] == []
+    # ...and cannot touch it by id either.
+    h = _bearer(a, n.id, n.email_since)
+    assert client.delete(f"/api/app/itineraries/{trip}", headers=h).status_code == 401
+    assert client.put(f"/api/app/itineraries/{trip}/completed-days",
+                      json={"completed_days": [0]}, headers=h).status_code == 401
+
+
+def test_an_authenticated_write_with_no_account_is_refused(db):
+    a = _addr("ghost")                     # a validly signed token, no account
+    r = client.post(f"/api/app/users/{a}/itineraries",
+                    json={"name": "x", "payload": {}, "plan": {}},
+                    headers=_bearer(a))
+    assert r.status_code == 401
+    assert db.query(main.SavedItinerary).filter(
+        main.SavedItinerary.user_email == a).count() == 0
+
+
+def test_an_owner_check_never_matches_a_missing_id(db):
+    from starlette.requests import Request
+
+    def req(headers=()):
+        return Request({"type": "http", "method": "GET", "path": "/x",
+                        "headers": [(k.lower().encode(), v.encode())
+                                    for k, v in headers], "query_string": b""})
+    with pytest.raises(main.HTTPException):
+        main.require_owner(req(), None)               # nobody asking, nobody owning
+    a = _addr("nullrow")
+    u = _user(db, a)
+    signed = list(_bearer(a, u.id).items())
+    with pytest.raises(main.HTTPException):
+        main.require_owner(req(signed), None)         # a real caller, an unowned row
+    assert main.require_owner(req(signed), u.id) == u.id
+    with pytest.raises(main.HTTPException):
+        main._owned(None)
+
+
+def test_a_quarantined_row_is_invisible_to_whoever_holds_its_address(db):
+    a = _addr("q")
+    t = _trip(db, a, "2026-11-12 09:30")     # nobody holds a: quarantined
+    _settle(db)
+    u = _user(db, a)
+    listed = client.get(f"/api/app/users/{a}/itineraries",
+                        headers=_bearer(a, u.id)).json()["itineraries"]
+    assert t.id not in [x["id"] for x in listed]

@@ -75,6 +75,7 @@ def test_a_referral_is_paid_and_marked_in_one_step_and_never_twice():
     try:
         main._mint_signup_coins(db)            # make sure the vault can pay
         referrer, referred = _email("referrer"), _email("referred")
+        _add_user(db, referrer)        # a wallet belongs to an account
         main._get_coin_row(db, referrer)
         ref = main.Referral(code="GOYO-TEST", referrer_email=referrer,
                             referred_email=referred,
@@ -105,6 +106,7 @@ def test_syncing_a_settled_wallet_writes_nothing():
     db = main.SessionLocal()
     try:
         email = _email("settled")
+        _add_user(db, email)           # a wallet belongs to an account
         main._sync_coins(db, email, 0)
         salt = main._get_coin_row(db, email).salt
         main._sync_coins(db, email, 0)

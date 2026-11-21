@@ -99,8 +99,11 @@ def _place(name="Tower Bridge"):
 
 def _visit(email, place_id):
     db = main.SessionLocal()
+    # Owned by the account, as the visit route writes it.
     db.add(main.PlaceVisit(user_email=email, place_id=place_id,
-                           visited_at="2026-01-02"))
+                           visited_at="2026-01-02",
+                           user_id=main._account_id(db, email),
+                           owner_state="owned"))
     db.commit()
     db.close()
 

@@ -2483,6 +2483,56 @@ def require_self(request: Request, email: str) -> str:
             detail="Please sign in again to continue")
     return claimed
 
+# ── Owner-scoped access (ACCOUNT_EMAIL_COLUMNS, OWNED) ──────────────────────
+# Rows in the OWNED tables belong to users.id. These are the only ways in, and
+# none of them lets a missing id through: in SQLAlchemy `user_id == None`
+# compiles to IS NULL, which would match every unowned and quarantined row.
+
+def _account_id(db: Session, email: Optional[str]) -> Optional[int]:
+    """users.id of the account holding `email` now, or None. Safe to use for
+    the signed-in caller: decode_session_account has already tied the token to
+    this account, and ADDRESS_REUSE_FENCE_S keeps a released address from being
+    re-taken within the token cache's lifetime."""
+    addr = (email or "").strip().lower()
+    if not addr:
+        return None
+    row = db.query(User.id).filter(User.email == addr).first()
+    if row is None:
+        # An older users row may not be lower-case. Never guess between two.
+        rows = (db.query(User.id).filter(func.lower(User.email) == addr)
+                .limit(2).all())
+        row = rows[0] if len(rows) == 1 else None
+    return row[0] if row else None
+
+def _no_account() -> HTTPException:
+    return HTTPException(status_code=401,
+                         detail="Please sign in again to continue")
+
+def _require_account_id(db: Session, email: Optional[str]) -> int:
+    """The account behind an authenticated request, or 401. A write the server
+    cannot attribute to an account is refused, never stored unowned."""
+    uid = _account_id(db, email)
+    if uid is None:
+        raise _no_account()
+    return uid
+
+def _owned(uid: Optional[int]) -> dict:
+    """The owner columns for a new row in an OWNED table."""
+    if uid is None:
+        raise _no_account()
+    return {"user_id": uid, "owner_state": account_ownership.OWNED}
+
+def require_owner(request: Request, row_user_id: Optional[int]) -> int:
+    """401 unless the caller's own account owns the row. The caller's account
+    is the one its token is bound to (bearer_account). Either side missing is a
+    refusal: a row with no owner belongs to nobody who can ask for it."""
+    found = bearer_account(request)
+    uid = found[1] if found else None
+    if uid is None or row_user_id is None or uid != row_user_id:
+        _log_session_refusal(request)
+        raise _no_account()
+    return uid
+
 # Pydantic Schemas
 class UserSchema(BaseModel):
     id: int
@@ -4520,13 +4570,14 @@ def upload_file(file: UploadFile = File(...),
 @app.get("/api/admin/coins")
 def admin_list_coins(db: Session = Depends(get_db)):
     users = db.query(User).all()
-    rows = {r.user_email: r for r in db.query(UserCoin).all()}
+    rows = {r.user_id: r for r in db.query(UserCoin).filter(
+        UserCoin.owner_state == account_ownership.OWNED).all()}
     out = []
     awaiting = 0
     for u in users:
         if u.role == "Admin" or u.email == ADMIN_EMAIL:
             continue  # admin accounts hold no wallet
-        row = rows.get(u.email)
+        row = rows.get(u.id)
         coins = (row.coins or 0) if row else 0
         is_awaiting = bool(row.awaiting_coins) if row else False
         if is_awaiting:
@@ -5735,8 +5786,14 @@ def record_generated_itinerary(db: Session, email: str | None, *,
             return None
 
         summary = plan.get("summary") if isinstance(plan.get("summary"), dict) else {}
+        owner = _account_id(db, email) if email else None
+        if email and owner is None:
+            return None     # signed in as an account that is not there: no guessing
         record = GeneratedItinerary(
             user_email=email,
+            user_id=owner,
+            owner_state=(account_ownership.OWNED if owner is not None
+                         else account_ownership.UNOWNED),
             area_name=area_name,
             num_days=len(days),
             total_distance_km=float(summary.get("total_distance_km") or 0),
@@ -5809,21 +5866,26 @@ def record_behaviour(db: Session, email: str | None, event_type: str,
     if not email:
         return
     try:
+        uid = _account_id(db, email)
+        if uid is None:
+            return          # no account to learn for
         db.add(BehaviourEvent(
-            user_email=email, event_type=event_type, weight=float(weight),
+            user_email=email, **_owned(uid),
+            event_type=event_type, weight=float(weight),
             place_id=place_id, itinerary_id=itinerary_id,
             dimensions_json=pyjson.dumps(dimensions or {}),
             created_at=datetime.now().isoformat(),
         ))
         db.commit()
         if weight > 0 and dimensions:
-            _fold_into_profile(db, email, dimensions, float(weight))
+            _fold_into_profile(db, email, uid, dimensions, float(weight))
     except Exception as exc:  # noqa: BLE001 -- never break the real action
         db.rollback()
         print(f"[behaviour] {event_type} for {email} not recorded: {exc}")
 
 
-def _fold_into_profile(db: Session, email: str, dimensions: dict, weight: float) -> None:
+def _fold_into_profile(db: Session, email: str, uid: int, dimensions: dict,
+                       weight: float) -> None:
     """Update the stored profile in place, rather than replaying history.
 
     Replaying every event on every save would be correct but quadratic; the
@@ -5832,14 +5894,14 @@ def _fold_into_profile(db: Session, email: str, dimensions: dict, weight: float)
     scratch when the raw stream is still there.
     """
     row = (db.query(UserPreferenceProfile)
-             .filter(UserPreferenceProfile.user_email == email).first())
+             .filter(UserPreferenceProfile.user_id == uid).first())
     current = preferences.PreferenceProfile(
         scores=_loads_dict(row.scores_json) if row else {},
         events_seen=(row.events_seen or 0) if row else 0,
     )
     updated = preferences.observe(current, dimensions, weight=weight)
     if row is None:
-        row = UserPreferenceProfile(user_email=email)
+        row = UserPreferenceProfile(user_email=email, **_owned(uid))
         db.add(row)
     row.scores_json = pyjson.dumps(updated.scores)
     row.events_seen = updated.events_seen
@@ -5861,8 +5923,11 @@ def learned_profile(db: Session, email: str | None) -> preferences.PreferencePro
     """The traveller's learned profile, or an empty one for a guest."""
     if not email:
         return preferences.PreferenceProfile()
+    uid = _account_id(db, email)
+    if uid is None:
+        return preferences.PreferenceProfile()
     row = (db.query(UserPreferenceProfile)
-             .filter(UserPreferenceProfile.user_email == email).first())
+             .filter(UserPreferenceProfile.user_id == uid).first())
     if row is None:
         return preferences.PreferenceProfile()
     return preferences.PreferenceProfile(
@@ -6560,10 +6625,19 @@ def send_feedback(data: FeedbackSendSchema, request: Request,
     _spend("feedback_all", "*", _FEEDBACK_GLOBAL_LIMIT, _FEEDBACK_GLOBAL_WINDOW_S,
            detail="Slow down")
     kind = data.kind if data.kind in FEEDBACK_KINDS else "other"
-    user_email = (bearer_email(request) or "").strip().lower() or None
+    account = bearer_account(request)
+    owner = account[1] if account else None
+    if account and owner is None:
+        owner = _account_id(db, account[0])
+    # Feedback stays open to the signed-out on purpose, so a token whose account
+    # cannot be found makes it anonymous -- never an address with no owner.
+    user_email = (account[0] or "").strip().lower() if owner is not None else None
     row = AppFeedback(
         install_id=sanitize_text(data.install_id).strip()[:64],
         user_email=user_email,
+        user_id=owner,
+        owner_state=(account_ownership.OWNED if owner is not None
+                     else account_ownership.UNOWNED),
         kind=kind,
         text=text,
         screen=sanitize_text(data.screen).strip()[:60] or None,
@@ -7318,8 +7392,10 @@ def record_login_event(data: LoginEventCreateSchema, request: Request,
         location = sanitize_text(data.location).strip()[:120] or None
     ip = request.client.host if request.client else None
 
+    uid = _require_account_id(db, email)
     event = LoginEvent(
         user_email=email,
+        **_owned(uid),
         device_name=device,
         location=location,
         ip_address=ip,
@@ -7327,7 +7403,7 @@ def record_login_event(data: LoginEventCreateSchema, request: Request,
     )
     db.add(event)
     # Keep only the most recent 20 per user.
-    old = (db.query(LoginEvent).filter(LoginEvent.user_email == email)
+    old = (db.query(LoginEvent).filter(LoginEvent.user_id == uid)
            .order_by(LoginEvent.id.desc()).offset(20).all())
     for e in old:
         db.delete(e)
@@ -7337,7 +7413,8 @@ def record_login_event(data: LoginEventCreateSchema, request: Request,
 @app.get("/api/app/users/{email}/login-events")
 def list_login_events(email: str, db: Session = Depends(get_db)):
     email = (email or "").strip().lower()
-    rows = (db.query(LoginEvent).filter(LoginEvent.user_email == email)
+    uid = _require_account_id(db, email)
+    rows = (db.query(LoginEvent).filter(LoginEvent.user_id == uid)
             .order_by(LoginEvent.id.desc()).limit(20).all())
     return {
         "events": [
@@ -8213,18 +8290,20 @@ def rate_app_place(place_id: int, rating: float, user_email: str, db: Session = 
         raise HTTPException(status_code=404, detail="Place not found")
 
     user_email = user_email.strip().lower()
+    uid = _require_account_id(db, user_email)
     # Only travelers who actually completed the place may rate it.
     if not db.query(PlaceVisit).filter(
-        PlaceVisit.user_email == user_email, PlaceVisit.place_id == place_id
+        PlaceVisit.user_id == uid, PlaceVisit.place_id == place_id
     ).first():
         raise HTTPException(status_code=403, detail="Visit and complete this place before rating it")
     existing = db.query(PlaceRating).filter(
-        PlaceRating.user_email == user_email, PlaceRating.place_id == place_id
+        PlaceRating.user_id == uid, PlaceRating.place_id == place_id
     ).first()
     if existing:
         existing.rating = rating
     else:
-        db.add(PlaceRating(user_email=user_email, place_id=place_id, rating=rating))
+        db.add(PlaceRating(user_email=user_email, place_id=place_id, rating=rating,
+                           **_owned(uid)))
     db.flush()
 
     recalc_place_rating(db, db_place)
@@ -8235,7 +8314,8 @@ def rate_app_place(place_id: int, rating: float, user_email: str, db: Session = 
 @app.get("/api/app/users/{email}/ratings")
 def get_user_ratings(email: str, db: Session = Depends(get_db)):
     """All ratings this user has submitted, keyed by place."""
-    rows = db.query(PlaceRating).filter(PlaceRating.user_email == email.strip().lower()).all()
+    uid = _require_account_id(db, email)
+    rows = db.query(PlaceRating).filter(PlaceRating.user_id == uid).all()
     return [{"place_id": r.place_id, "rating": r.rating} for r in rows]
 
 # ── Gamification: visits, XP & levels ────────────────────────────────────────
@@ -8359,9 +8439,10 @@ def _get_coin_row(db: Session, email: str) -> "UserCoin":
     """The wallet, created empty on first use. May commit, so coin writers
     call it BEFORE _lock_vault -- a commit would release the lock -- and with
     nothing pending: losing the insert race rolls the session back."""
-    row = db.query(UserCoin).filter(UserCoin.user_email == email).first()
+    uid = _require_account_id(db, email)
+    row = db.query(UserCoin).filter(UserCoin.user_id == uid).first()
     if row is None:
-        row = UserCoin(user_email=email, coins=0, paid_levels=0)
+        row = UserCoin(user_email=email, coins=0, paid_levels=0, **_owned(uid))
         _seal_coin_row(row)
         db.add(row)
         try:
@@ -8370,7 +8451,7 @@ def _get_coin_row(db: Session, email: str) -> "UserCoin":
             # A new traveller's first screens call /progress more than once
             # at the same moment, and another worker created it first.
             db.rollback()
-            row = db.query(UserCoin).filter(UserCoin.user_email == email).one()
+            row = db.query(UserCoin).filter(UserCoin.user_id == uid).one()
     return row
 
 # ── The global vault (single sealed row; the only coin source) ───────────────
@@ -8468,7 +8549,8 @@ def _user_level(db: Session, email: str) -> int:
     visits = (
         db.query(PlaceVisit)
         .join(Place, Place.id == PlaceVisit.place_id)
-        .filter(PlaceVisit.user_email == email, Place.status != "rejected")
+        .filter(PlaceVisit.user_id == _require_account_id(db, email),
+                Place.status != "rejected")
         .all()
     )
     level, _, _ = level_from_xp(sum(v.points_awarded or 0 for v in visits))
@@ -8524,14 +8606,16 @@ def _fulfil_pending(db: Session):
     then travellers whose level payouts went pending while the vault was
     empty (oldest wallets first)."""
     _settle_referrals(db)
-    pending = (db.query(UserCoin)
-               .filter(UserCoin.awaiting_coins == True)
+    pending = (db.query(UserCoin, User.email)
+               .join(User, User.id == UserCoin.user_id)
+               .filter(UserCoin.awaiting_coins == True,
+                       UserCoin.owner_state == account_ownership.OWNED)
                .order_by(UserCoin.id.asc())
                .all())
-    for row in pending:
+    for _row, owner_email in pending:      # quarantined wallets wait for review
         if _reserve_left(db) <= 0:
             break
-        _sync_coins(db, row.user_email, _user_level(db, row.user_email))
+        _sync_coins(db, owner_email, _user_level(db, owner_email))
 
 def _reserve_left(db: Session) -> int:
     v = _get_vault(db)
@@ -8764,6 +8848,16 @@ def purge_personal_data(db: Session, email: str) -> dict:
     if user is not None:
         delete_upload(user.profile_image_url)
 
+    # OWNED tables go by the account, never the address. Rows nobody owns
+    # under this address (quarantined for review) are not this account's to
+    # erase -- nor anyone else's to keep -- so they wait for the owner.
+    owner = user.id if user is not None else None
+
+    def _owned_rows(model):
+        if owner is None:
+            return db.query(model).filter(literal(False))
+        return db.query(model).filter(model.user_id == owner)
+
     profile = (db.query(ConnectProfile)
                .filter(ConnectProfile.user_email == email).first())
     if profile is not None:
@@ -8771,14 +8865,13 @@ def purge_personal_data(db: Session, email: str) -> dict:
                     profile.traveler_image_url):
             delete_upload(url)
 
-    photos = db.query(VisitPhoto).filter(VisitPhoto.user_email == email).all()
+    photos = _owned_rows(VisitPhoto).all()
     for p in photos:
         delete_upload(p.image_url)
 
     # ── Ratings: capture the affected places before deleting so their public
     # averages can be recomputed without this user's contribution.
-    rated_place_ids = [r.place_id for r in db.query(PlaceRating)
-                       .filter(PlaceRating.user_email == email).all()]
+    rated_place_ids = [r.place_id for r in _owned_rows(PlaceRating).all()]
 
     # ── Connect: a 1:1 conversation with a deleted account has no future, and
     # keeping it would retain both sides' messages. Matches go with it.
@@ -8926,11 +9019,12 @@ def purge_personal_data(db: Session, email: str) -> dict:
     # App feedback is product input, like a report filed: it keeps its
     # substance and loses its sender -- including any address or number the
     # sender typed into it ("email me when it's fixed").
-    feedback = (db.query(AppFeedback)
-                .filter(AppFeedback.user_email == email).all())
+    feedback = _owned_rows(AppFeedback).all()
     for f in feedback:
         f.text = redact_contact_details(f.text)
         f.user_email = None
+        f.user_id = None            # nobody's now, by design rather than by gap
+        f.owner_state = account_ownership.UNOWNED
     _n("app_feedback_anonymised", len(feedback))
 
     # ── Activity, content and security logs owned by this user.
@@ -8949,23 +9043,17 @@ def purge_personal_data(db: Session, email: str) -> dict:
     _n("support_threads", db.query(SupportThread)
        .filter(SupportThread.user_email == email)
        .delete(synchronize_session=False))
-    _n("visit_photos", db.query(VisitPhoto)
-       .filter(VisitPhoto.user_email == email)
+    _n("visit_photos", _owned_rows(VisitPhoto)
        .delete(synchronize_session=False))
-    _n("place_visits", db.query(PlaceVisit)
-       .filter(PlaceVisit.user_email == email)
+    _n("place_visits", _owned_rows(PlaceVisit)
        .delete(synchronize_session=False))
-    _n("place_ratings", db.query(PlaceRating)
-       .filter(PlaceRating.user_email == email)
+    _n("place_ratings", _owned_rows(PlaceRating)
        .delete(synchronize_session=False))
-    _n("saved_places", db.query(SavedPlace)
-       .filter(SavedPlace.user_email == email)
+    _n("saved_places", _owned_rows(SavedPlace)
        .delete(synchronize_session=False))
-    _n("saved_itineraries", db.query(SavedItinerary)
-       .filter(SavedItinerary.user_email == email)
+    _n("saved_itineraries", _owned_rows(SavedItinerary)
        .delete(synchronize_session=False))
-    _n("login_events", db.query(LoginEvent)
-       .filter(LoginEvent.user_email == email)
+    _n("login_events", _owned_rows(LoginEvent)
        .delete(synchronize_session=False))
     # Deleting the account revoked its sessions, and that already took its
     # phones (_bump_token_version). This is the purge not leaning on it.
@@ -8976,23 +9064,19 @@ def purge_personal_data(db: Session, email: str) -> dict:
     # what we concluded from it -- so both go with the account, and the
     # profile especially: it is the one row that would otherwise outlive
     # everything it was derived from.
-    _n("behaviour_events", db.query(BehaviourEvent)
-       .filter(BehaviourEvent.user_email == email)
+    _n("behaviour_events", _owned_rows(BehaviourEvent)
        .delete(synchronize_session=False))
-    _n("user_preference_profiles", db.query(UserPreferenceProfile)
-       .filter(UserPreferenceProfile.user_email == email)
+    _n("user_preference_profiles", _owned_rows(UserPreferenceProfile)
        .delete(synchronize_session=False))
     # Children first: the item rows are found through their parent, so
     # deleting the parent first would strand them with nothing pointing at
     # them and nothing left to find them by.
-    _generated_ids = [row.id for row in db.query(GeneratedItinerary.id)
-                      .filter(GeneratedItinerary.user_email == email).all()]
+    _generated_ids = [row.id for row in _owned_rows(GeneratedItinerary).all()]
     if _generated_ids:
         _n("itinerary_items", db.query(ItineraryItem)
            .filter(ItineraryItem.generated_itinerary_id.in_(_generated_ids))
            .delete(synchronize_session=False))
-    _n("generated_itineraries", db.query(GeneratedItinerary)
-       .filter(GeneratedItinerary.user_email == email)
+    _n("generated_itineraries", _owned_rows(GeneratedItinerary)
        .delete(synchronize_session=False))
     _n("login_codes", db.query(LoginCode)
        .filter(LoginCode.email == email)
@@ -9004,8 +9088,7 @@ def purge_personal_data(db: Session, email: str) -> dict:
        .filter((Referral.referrer_email == email) |
                (Referral.referred_email == email))
        .delete(synchronize_session=False))
-    _n("user_coins", db.query(UserCoin)
-       .filter(UserCoin.user_email == email)
+    _n("user_coins", _owned_rows(UserCoin)
        .delete(synchronize_session=False))
 
     # Public map contributions survive, de-attributed.
@@ -9358,7 +9441,8 @@ def user_progress(db: Session, email: str):
     visits = (
         db.query(PlaceVisit)
         .join(Place, Place.id == PlaceVisit.place_id)
-        .filter(PlaceVisit.user_email == email, Place.status != "rejected")
+        .filter(PlaceVisit.user_id == _require_account_id(db, email),
+                Place.status != "rejected")
         .all()
     )
     total_xp = sum(v.points_awarded or 0 for v in visits)
@@ -9394,13 +9478,14 @@ def claim_place_visit(place_id: int, claim: VisitClaimSchema,
     email = (claim.user_email or "").strip().lower()
     if not email:
         raise HTTPException(status_code=401, detail="Sign in to complete places")
+    uid = _require_account_id(db, email)
 
     place = db.query(Place).filter(Place.id == place_id).first()
     if not place:
         raise HTTPException(status_code=404, detail="Place not found")
 
     if db.query(PlaceVisit).filter(
-        PlaceVisit.user_email == email, PlaceVisit.place_id == place_id
+        PlaceVisit.user_id == uid, PlaceVisit.place_id == place_id
     ).first():
         raise HTTPException(status_code=400, detail="You already completed this place")
 
@@ -9442,7 +9527,7 @@ def claim_place_visit(place_id: int, claim: VisitClaimSchema,
     # compared by real elapsed time, not sync order.
     last = (
         db.query(PlaceVisit)
-        .filter(PlaceVisit.user_email == email)
+        .filter(PlaceVisit.user_id == uid)
         .order_by(PlaceVisit.id.desc())
         .first()
     )
@@ -9462,13 +9547,18 @@ def claim_place_visit(place_id: int, claim: VisitClaimSchema,
     points = place_points(place)
     db.add(PlaceVisit(
         user_email=email,
+        **_owned(uid),
         place_id=place_id,
         visited_at=visit_time.isoformat(),
         lat=claim.lat,
         lon=claim.lon,
         points_awarded=points,
     ))
-    db.commit()
+    try:
+        db.commit()
+    except IntegrityError:
+        db.rollback()       # the same claim twice at once; ux_place_visits_owner held
+        raise HTTPException(status_code=400, detail="You already completed this place")
 
     progress = user_progress(db, email)
     return {"status": "completed", "points_awarded": points, **progress}
@@ -9490,20 +9580,22 @@ def add_visit_photo(
     # here -- otherwise anyone can post photos in another traveller's name.
     require_self(request, user_email)
     email = user_email.strip().lower()
+    uid = _require_account_id(db, email)
     if not db.query(Place).filter(Place.id == place_id).first():
         raise HTTPException(status_code=404, detail="Place not found")
     if not db.query(PlaceVisit).filter(
-        PlaceVisit.user_email == email, PlaceVisit.place_id == place_id
+        PlaceVisit.user_id == uid, PlaceVisit.place_id == place_id
     ).first():
         raise HTTPException(status_code=403, detail="Complete this place before adding photos")
     count = db.query(VisitPhoto).filter(
-        VisitPhoto.user_email == email, VisitPhoto.place_id == place_id
+        VisitPhoto.user_id == uid, VisitPhoto.place_id == place_id
     ).count()
     if count >= 3:
         raise HTTPException(status_code=400, detail="Photo limit reached (3 per place)")
 
     photo = VisitPhoto(
         user_email=email,
+        **_owned(uid),
         place_id=place_id,
         image_url=save_upload_image(file),
         created_at=datetime.utcnow().isoformat(),
@@ -9523,9 +9615,10 @@ def get_visit_photos(place_id: int, request: Request, db: Session = Depends(get_
     # Photos are public, but a contributor's email is not: only ever echo the
     # caller's own address (the client uses it to mark "your photos"); everyone
     # else's is redacted so this endpoint can't enumerate who visited a place.
-    caller = (bearer_email(request) or "").strip().lower()
+    found = bearer_account(request)
+    caller = found[1] if found else None
     return [{"id": p.id,
-             "user_email": p.user_email if (caller and p.user_email == caller) else None,
+             "user_email": p.user_email if (caller is not None and p.user_id == caller) else None,
              "image_url": p.image_url} for p in rows]
 
 @app.get("/api/app/places/{place_id}/hours")
@@ -9585,17 +9678,23 @@ def get_place_trailheads(place_id: int, request: Request, db: Session = Depends(
 # User Saved Places Endpoints
 @app.get("/api/app/users/{email}/saved-places", response_model=List[int])
 def get_saved_places(email: str, db: Session = Depends(get_db)):
-    saved = db.query(SavedPlace).filter(SavedPlace.user_email == email).all()
+    uid = _require_account_id(db, email)
+    saved = db.query(SavedPlace).filter(SavedPlace.user_id == uid).all()
     return [s.place_id for s in saved]
 
 @app.post("/api/app/users/{email}/saved-places/{place_id}")
 def save_user_place(email: str, place_id: int, db: Session = Depends(get_db)):
-    existing = db.query(SavedPlace).filter(SavedPlace.user_email == email, SavedPlace.place_id == place_id).first()
+    uid = _require_account_id(db, email)
+    existing = db.query(SavedPlace).filter(SavedPlace.user_id == uid, SavedPlace.place_id == place_id).first()
     if existing:
         return {"status": "already_saved"}
-    db_saved = SavedPlace(user_email=email, place_id=place_id)
+    db_saved = SavedPlace(user_email=email, place_id=place_id, **_owned(uid))
     db.add(db_saved)
-    db.commit()
+    try:
+        db.commit()
+    except IntegrityError:
+        db.rollback()       # a second tap won the race; ux_saved_places_owner held
+        return {"status": "already_saved"}
     # Saving a spot card is a smaller, narrower "yes" than saving a whole
     # trip -- it says something about this place, not about a kind of day --
     # so it teaches at a fraction of the weight.
@@ -9609,13 +9708,15 @@ def save_user_place(email: str, place_id: int, db: Session = Depends(get_db)):
 
 @app.delete("/api/app/users/{email}/saved-places/clear")
 def clear_user_saved_places(email: str, db: Session = Depends(get_db)):
-    db.query(SavedPlace).filter(SavedPlace.user_email == email).delete()
+    uid = _require_account_id(db, email)
+    db.query(SavedPlace).filter(SavedPlace.user_id == uid).delete()
     db.commit()
     return {"status": "cleared"}
 
 @app.delete("/api/app/users/{email}/saved-places/{place_id}")
 def unsave_user_place(email: str, place_id: int, db: Session = Depends(get_db)):
-    db_saved = db.query(SavedPlace).filter(SavedPlace.user_email == email, SavedPlace.place_id == place_id).first()
+    uid = _require_account_id(db, email)
+    db_saved = db.query(SavedPlace).filter(SavedPlace.user_id == uid, SavedPlace.place_id == place_id).first()
     if db_saved:
         db.delete(db_saved)
         db.commit()
@@ -10865,9 +10966,10 @@ def _serialize_saved_itinerary(rec: SavedItinerary, include_body: bool = True):
 
 @app.get("/api/app/users/{email}/itineraries")
 def list_saved_itineraries(email: str, db: Session = Depends(get_db)):
+    uid = _require_account_id(db, email)     # the account, not the address
     recs = (
         db.query(SavedItinerary)
-        .filter(SavedItinerary.user_email == email)
+        .filter(SavedItinerary.user_id == uid)
         .order_by(SavedItinerary.id.desc())
         .all()
     )
@@ -10882,11 +10984,12 @@ def save_itinerary_history(email: str, data: ItinerarySaveSchema, evict_oldest: 
     """History keeps the last MAX_ITINERARY_HISTORY builds. Automatic
     after-build saves pass evict_oldest=true so the history rolls (oldest
     drops off); manual saves without it still get the explicit 400."""
-    count = db.query(SavedItinerary).filter(SavedItinerary.user_email == email).count()
+    uid = _require_account_id(db, email)
+    count = db.query(SavedItinerary).filter(SavedItinerary.user_id == uid).count()
     while evict_oldest and count >= MAX_ITINERARY_HISTORY:
         oldest = (
             db.query(SavedItinerary)
-            .filter(SavedItinerary.user_email == email)
+            .filter(SavedItinerary.user_id == uid)
             .order_by(SavedItinerary.id.asc())
             .first()
         )
@@ -10902,6 +11005,7 @@ def save_itinerary_history(email: str, data: ItinerarySaveSchema, evict_oldest: 
         )
     rec = SavedItinerary(
         user_email=email,
+        **_owned(uid),
         name=data.name.strip() or "My itinerary",
         created_at=datetime.now().strftime("%Y-%m-%d %H:%M"),
         payload_json=pyjson.dumps(data.payload),
@@ -10928,7 +11032,7 @@ def update_completed_days(itinerary_id: int, data: CompletedDaysSchema,
     rec = db.query(SavedItinerary).filter(SavedItinerary.id == itinerary_id).first()
     if not rec:
         raise HTTPException(status_code=404, detail="Itinerary not found")
-    require_self(request, rec.user_email)   # editing someone else's trip
+    require_owner(request, rec.user_id)     # editing someone else's trip
     rec.completed_days = ",".join(str(d) for d in sorted(set(data.completed_days)))
     db.commit()
     return {"status": "success", "completed_days": sorted(set(data.completed_days))}
@@ -10939,14 +11043,15 @@ def delete_saved_itinerary(itinerary_id: int, request: Request,
     rec = db.query(SavedItinerary).filter(SavedItinerary.id == itinerary_id).first()
     if not rec:
         raise HTTPException(status_code=404, detail="Itinerary not found")
-    require_self(request, rec.user_email)   # deleting someone else's trip
+    require_owner(request, rec.user_id)     # deleting someone else's trip
     db.delete(rec)
     db.commit()
     return {"status": "success"}
 
 @app.delete("/api/app/users/{email}/itineraries")
 def clear_itinerary_history(email: str, db: Session = Depends(get_db)):
-    db.query(SavedItinerary).filter(SavedItinerary.user_email == email).delete()
+    uid = _require_account_id(db, email)
+    db.query(SavedItinerary).filter(SavedItinerary.user_id == uid).delete()
     db.commit()
     return {"status": "cleared"}
 
@@ -12933,7 +13038,10 @@ def connect_profile_details(email: str, viewer: str, db: Session = Depends(get_d
 
     # Traveled places: spots on itinerary days the user marked complete.
     traveled, seen = [], set()
-    for rec in db.query(SavedItinerary).filter(SavedItinerary.user_email == email).all():
+    owner = _account_id(db, email)
+    trips = (db.query(SavedItinerary).filter(SavedItinerary.user_id == owner).all()
+             if owner is not None else [])
+    for rec in trips:
         try:
             done = {int(x) for x in (rec.completed_days or "").split(",") if x}
             if not done:
@@ -16173,7 +16281,7 @@ def backfill_coin_economy():
             for lr in legacy:
                 lr_email, lr_coins, lr_granted = lr[0], lr[1] or 0, lr[2] or 0
                 row = db.query(UserCoin).filter(
-                    UserCoin.user_email == lr_email).first()
+                    UserCoin.user_email == lr_email).first()  # legacy-address-read: pre-owner rows
                 if lr_email == ADMIN_EMAIL:
                     vault_total += lr_coins        # whole reserve → vault
                     if row:
@@ -16203,7 +16311,7 @@ def backfill_coin_economy():
             for u in db.query(User).filter(User.status == "Active").all():
                 if u.role == "Admin" or u.email == ADMIN_EMAIL:
                     continue
-                row = db.query(UserCoin).filter(UserCoin.user_email == u.email).first()
+                row = db.query(UserCoin).filter(UserCoin.user_id == u.id).first()
                 if row is None:
                     _get_coin_row(db, u.email)   # create the wallet (marker)
                     if _deletion_record(db, u.email) is None:

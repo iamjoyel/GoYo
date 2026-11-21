@@ -258,8 +258,21 @@ def test_feedback_update_is_audited():
 
 # ── Account deletion ─────────────────────────────────────────────────────────
 
+def _account(email):
+    """Feedback is owned by the sender's ACCOUNT, so the sender must have one."""
+    db = main.SessionLocal()
+    try:
+        if main._account_id(db, email) is None:
+            db.add(main.User(user_name=email.split("@")[0], email=email,
+                             password="x", role="User", status="Active"))
+            db.commit()
+    finally:
+        db.close()
+
+
 def test_purge_anonymises_feedback_but_keeps_its_text():
     email = "feedback_purged@test.com"
+    _account(email)
     token = main.create_session_token(email)
     res = client.post("/api/app/feedback", json=_body(text="Keep this bug"),
                       headers={"Authorization": f"Bearer {token}"})
@@ -281,6 +294,7 @@ def test_purge_strips_contact_details_typed_into_feedback():
     """Anonymising the sender means little if they wrote their address into
     the text -- "email me at ... when it's fixed" is a natural thing to say."""
     email = "feedback_contact@test.com"
+    _account(email)
     token = main.create_session_token(email)
     res = client.post(
         "/api/app/feedback",
