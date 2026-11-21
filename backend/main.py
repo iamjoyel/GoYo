@@ -11359,6 +11359,84 @@ class ModerationAppeal(Base):
     decided_at = Column(String, nullable=True)
     decision_note = Column(Text, nullable=True)
 
+# ── Who owns a row: the account, never the address ─────────────────────────
+# Every column that names a person by address, and what an address change does
+# with it (design: .claude/workflow/account-id-ownership/design.md). A rename
+# used to move users.email and nothing else, so the renamed admin lost their
+# data and the next holder of the old address inherited it.
+#   ACCOUNT  users.email itself.
+#   OWNED    the row also carries user_id, and that is the owner; the address
+#            is a copy. Reads go by user_id. A rename refreshes the copy.
+#   MOVED    still keyed by address (mostly two-party references). A rename
+#            moves these to the new address, under the exclusive address lock.
+#   HISTORY  the address as it was at the time; never rewritten.
+# test_account_ownership fails on any address column missing from this list.
+ACCOUNT_EMAIL_COLUMNS = [
+    (User, "email", "ACCOUNT"),
+    (SavedItinerary, "user_email", "OWNED"),
+    (SavedPlace, "user_email", "OWNED"),
+    (PlaceVisit, "user_email", "OWNED"),
+    (VisitPhoto, "user_email", "OWNED"),
+    (PlaceRating, "user_email", "OWNED"),
+    (UserCoin, "user_email", "OWNED"),
+    (GeneratedItinerary, "user_email", "OWNED"),
+    (BehaviourEvent, "user_email", "OWNED"),
+    (UserPreferenceProfile, "user_email", "OWNED"),
+    (LoginEvent, "user_email", "OWNED"),
+    (AppFeedback, "user_email", "OWNED"),
+    (AppFeedback, "assignee_email", "MOVED"),
+    (ConnectProfile, "user_email", "MOVED"),
+    (SwipeAction, "swiper_email", "MOVED"),
+    (SwipeAction, "target_email", "MOVED"),
+    (ConnectMatch, "user_a", "MOVED"),
+    (ConnectMatch, "user_b", "MOVED"),
+    (ConnectMessage, "sender_email", "MOVED"),
+    (UserMasterKey, "user_email", "MOVED"),
+    (ChatKey, "user_email", "MOVED"),
+    (MessageLike, "user_email", "MOVED"),
+    (ConnectReport, "reporter_email", "MOVED"),
+    (ConnectReport, "reported_email", "MOVED"),
+    (MeshReport, "reporter_email", "MOVED"),
+    (ConnectBlock, "blocker_email", "MOVED"),
+    (ConnectBlock, "blocked_email", "MOVED"),
+    (ConnectImageHash, "user_email", "MOVED"),
+    (ConnectNotification, "user_email", "MOVED"),
+    (IntroMessage, "sender_email", "MOVED"),
+    (IntroMessage, "target_email", "MOVED"),
+    (ConnectMute, "user_email", "MOVED"),
+    (NearbyDeviceKey, "user_email", "MOVED"),
+    (NearbyKeyChallenge, "user_email", "MOVED"),
+    (NearbyPreference, "user_email", "MOVED"),
+    (NearbyBlock, "blocker_email", "MOVED"),
+    (NearbyBlock, "blocked_email", "MOVED"),
+    (NearbyLinkConsent, "uploaded_by", "MOVED"),
+    (SafetyReport, "reporter_email", "MOVED"),
+    (SafetyReport, "reported_email", "MOVED"),
+    (SafetyReport, "assigned_to", "MOVED"),
+    (RiskSignal, "subject_email", "MOVED"),
+    (ModerationAction, "subject_email", "MOVED"),   # a ban follows the account
+    (ModerationAppeal, "user_email", "MOVED"),
+    (Referral, "referrer_email", "MOVED"),
+    (Referral, "referred_email", "MOVED"),
+    (SupportMessage, "user_email", "MOVED"),
+    (SupportThread, "user_email", "MOVED"),
+    (SupportThread, "assignee_email", "MOVED"),
+    (PushDevice, "user_email", "MOVED"),
+    (Place, "created_by", "MOVED"),
+    (AuditLog, "actor", "HISTORY"),
+    (AuditLog, "target", "HISTORY"),
+    (FeedbackEvent, "actor", "HISTORY"),
+    (ModerationAction, "actor", "HISTORY"),
+    (ModerationAction, "revoked_by", "HISTORY"),
+    (ModerationAppeal, "decided_by", "HISTORY"),
+    (LoginCode, "email", "HISTORY"),            # #92 burns both addresses' codes
+    (DeletedAccount, "email", "HISTORY"),       # anti-farming ledger; work binds to user_id
+    (DeletionRequest, "email", "HISTORY"),
+    (AdminEmailChange, "old_email", "HISTORY"),
+    (AdminEmailChange, "new_email", "HISTORY"),
+]
+OWNED_MODELS = [m for m, _c, kind in ACCOUNT_EMAIL_COLUMNS if kind == "OWNED"]
+
 _schema_lock = _begin_schema_lock(engine)   # see _SCHEMA_LOCK_KEY
 Base.metadata.create_all(bind=engine)
 
