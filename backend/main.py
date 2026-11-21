@@ -4107,8 +4107,14 @@ class AdminEmailCodeSchema(BaseModel):
 def _email_change_secret(row: "AdminEmailChange", code: str) -> str:
     """What gets hashed: the code bound to its admin, both addresses and the step.
     A code therefore proves only the step of the change it was mailed for -- not
-    another change, not the other mailbox's step, not another admin's."""
-    return f"{row.user_id}|{row.old_email}|{row.new_email}|{row.stage}|{code}"
+    another change, not the other mailbox's step, not another admin's.
+
+    Digested first: bcrypt reads at most 72 bytes and the installed one raises
+    past that, so two long addresses made start a 500. A SHA-256 hex digest is
+    always 64 bytes and keeps every part of the binding; bcrypt still does the
+    slow, salted hashing of what is, underneath, a six-digit code."""
+    bound = f"{row.user_id}|{row.old_email}|{row.new_email}|{row.stage}|{code}"
+    return hashlib.sha256(bound.encode("utf-8")).hexdigest()
 
 def _email_change_lock_key(user_id: int) -> str:
     return f"email-change:{user_id}"
