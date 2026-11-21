@@ -28,7 +28,7 @@ Every finding is listed with its outcome. Each fix landed with a test that faile
 
 ## Found along the way, outside this branch
 
-- **#92 can return a 500 for long addresses (reported to the #92 session).** `_issue_email_change_code` bcrypt-hashes `user_id|old|new|stage|code`, and bcrypt refuses more than 72 bytes. So start returns 500 when the two addresses are long, for example two 32-character ones. #92's own tests patch `get_password_hash`, so they never see it, and so does this branch's decisive test. It has to be fixed in #92 before that merges.
+- **#92 can return a 500 for long addresses (reported to the #92 session).** `_issue_email_change_code` bcrypt-hashes `user_id|old|new|stage|code`, and bcrypt refuses more than 72 bytes. So start returns 500 when the two addresses are long, for example two 32-character ones. #92's own tests patch `get_password_hash`, so they never see it, and so does this branch's decisive test. **Fixed in #92** as 0c12cb5, which hashes a SHA-256 digest of the binding. It is merged into this branch (8b99d52), and the decisive test now runs real bcrypt.
 
 ## Zero critical findings open
 
