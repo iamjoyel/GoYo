@@ -25,10 +25,10 @@ import 'package:flutter/foundation.dart' show visibleForTesting;
 import 'package:flutter/services.dart';
 import 'package:http/http.dart' as http;
 import 'package:http/io_client.dart';
-import 'package:shared_preferences/shared_preferences.dart';
 
 import '../api_config.dart';
 import 'load_state.dart';
+import 'session_token_store.dart';
 import 'telemetry_service.dart';
 
 // Re-export the http API so call sites keep `http.Response`,
@@ -106,33 +106,11 @@ class _PinningClient extends http.BaseClient {
   /// it was added to close.
   static final String _apiHost = Uri.parse(ApiConfig.baseUrl).host;
 
-  bool _isOwnApi(Uri url) => url.host == _apiHost;
+  static bool _isOwnApi(Uri url) => url.host == _apiHost;
 
   @override
   Future<http.StreamedResponse> send(http.BaseRequest request) async {
-    // The backend refuses any request that names an email it cannot tie to a
-    // session, so the token rides along automatically rather than each of the
-    // ~100 call sites remembering to attach it. An explicit header wins.
-    //
-    // [used] is the token this request carries, attached here or explicitly,
-    // so a 401 can name which token was refused (see reportRejectedSession).
-    String? used;
-    if (_isOwnApi(request.url)) {
-      final explicit = request.headers.entries
-          .where((h) => h.key.toLowerCase() == 'authorization')
-          .map((h) => h.value)
-          .firstOrNull;
-      if (explicit == null) {
-        final prefs = await SharedPreferences.getInstance();
-        final token = prefs.getString('session_token') ?? '';
-        if (token.isNotEmpty) {
-          request.headers['Authorization'] = 'Bearer $token';
-          used = token;
-        }
-      } else if (explicit.toLowerCase().startsWith('bearer ')) {
-        used = explicit.substring(7).trim();
-      }
-    }
+    final used = await attachSession(request);
     if (_isPinnedHost(request.url)) {
       await _verifyPin(request.url);
     }
@@ -195,6 +173,40 @@ class _PinningClient extends http.BaseClient {
 
   @override
   void close() => _inner.close();
+}
+
+/// Attaches the session token to a request for our own API; the token the
+/// request carries, attached here or explicitly, or null. Public for tests.
+///
+/// The backend refuses any request that names an email it cannot tie to a
+/// session, so the token rides along automatically rather than each of the
+/// ~100 call sites remembering to attach it. An explicit header wins. The
+/// returned token lets a 401 name which token was refused (see
+/// reportRejectedSession).
+///
+/// A keystore that cannot be read just now sends the request without one: no
+/// token, so a 401 that follows is reported as nobody's.
+@visibleForTesting
+Future<String?> attachSession(http.BaseRequest request) async {
+  if (!_PinningClient._isOwnApi(request.url)) return null;
+  final explicit = request.headers.entries
+      .where((h) => h.key.toLowerCase() == 'authorization')
+      .map((h) => h.value)
+      .firstOrNull;
+  if (explicit != null) {
+    return explicit.toLowerCase().startsWith('bearer ')
+        ? explicit.substring(7).trim()
+        : null;
+  }
+  final String token;
+  try {
+    token = await SessionTokenStore.instance.read();
+  } on SessionTokenUnavailable {
+    return null;
+  }
+  if (token.isEmpty) return null;
+  request.headers['Authorization'] = 'Bearer $token';
+  return token;
 }
 
 /// Told when our own API refuses a session token, with that token.

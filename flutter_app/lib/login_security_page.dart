@@ -16,6 +16,7 @@ import 'services/app_sync.dart';
 import 'services/mesh_service.dart';
 import 'services/offline_store.dart';
 import 'services/passkey_store.dart';
+import 'services/session_token_store.dart';
 import 'services/push_service.dart';
 import 'services/load_state.dart';
 import 'widgets/soft.dart';
@@ -258,8 +259,12 @@ class _LoginSecurityPageState extends State<LoginSecurityPage> {
           // this way has to restore a real session, or token-gated endpoints
           // (your own Connect profile) would refuse the request afterwards.
           // It goes to the keystore, never to plain preferences.
-          final prefs = await SharedPreferences.getInstance();
-          final token = prefs.getString('session_token') ?? '';
+          String token = '';
+          try {
+            token = await SessionTokenStore.instance.read();
+          } on SessionTokenUnavailable {
+            // Unreadable just now: said below, as for no token at all.
+          }
           if (token.isEmpty) {
             messenger.showSnackBar(const SnackBar(
                 content: Text(
@@ -420,10 +425,14 @@ class _LoginSecurityPageState extends State<LoginSecurityPage> {
       );
 
       if (response.statusCode == 200) {
-        if (!mounted) return;
-        ScaffoldMessenger.of(context).showSnackBar(
-          const SnackBar(content: Text('Account deleted. Sign back in within 30 days to restore it.')),
-        );
+        // Only the message needs the page. The sign-out below must run even
+        // if it was closed while the request was out, or the deleted account
+        // stays signed in on this phone with its session token.
+        if (mounted) {
+          ScaffoldMessenger.of(context).showSnackBar(
+            const SnackBar(content: Text('Account deleted. Sign back in within 30 days to restore it.')),
+          );
+        }
         // Sign out so the deletion sticks — signing back in within 30 days
         // is what restores the account (and its coins from the reserve).
         ItineraryGlobalState.instance.clear();
@@ -440,13 +449,15 @@ class _LoginSecurityPageState extends State<LoginSecurityPage> {
         // and its history deleted while prefs still say whose it is.
         unawaited(MeshService.instance.signOut());
         await OfflineStore.instance.deleteAccountHistory();
-        if (!mounted) return;
-        final navigator = Navigator.of(context, rootNavigator: true);
         // Unlike sign-out, deletion must take the passkey with it — and
         // prefs.clear() no longer reaches the token now that it lives in the
         // keystore, so it has to be removed explicitly or it would outlive
         // the account it unlocks.
         await PasskeyStore.instance.clear();
+        // The session token too: in the keystore, out of prefs.clear()'s reach.
+        // All of it before the mounted check: a page closed meanwhile used to
+        // skip the wipe and leave the deleted account signed in.
+        await SessionTokenStore.instance.clear();
         final prefs = await SharedPreferences.getInstance();
         AccountCaches.clearBeforeWipe();
         await prefs.clear();
@@ -454,7 +465,10 @@ class _LoginSecurityPageState extends State<LoginSecurityPage> {
         // Back to the shell, which re-checks auth and starts the tabs over.
         // This used to push a fresh MainScreen, which froze the palette — see
         // _onAuthChanged in main.dart.
-        navigator.popUntil((route) => route.isFirst);
+        if (mounted) {
+          Navigator.of(context, rootNavigator: true)
+              .popUntil((route) => route.isFirst);
+        }
         AuthSync.instance.bump();
       } else {
         // "Error: Exception: Failed to submit request" is what this used to

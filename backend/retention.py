@@ -99,6 +99,16 @@ POLICIES: list[RetentionPolicy] = [
              "is asked hours later, never days."),
     ),
     RetentionPolicy(
+        name="admin_email_changes",
+        table="admin_email_changes",
+        age_field="expires_at",
+        max_age_hours=LOGIN_CODE_GRACE_HOURS,
+        why=("An admin's login-email change that was never finished. It holds "
+             "two addresses and a code that died when it expired; a change "
+             "that completes deletes its own row, so only abandoned ones are "
+             "left for this. Same grace as a login code."),
+    ),
+    RetentionPolicy(
         name="login_events",
         table="login_events",
         max_age_hours=LOGIN_EVENT_RETENTION_DAYS * 24,

@@ -101,7 +101,7 @@ and 986 more by 10-18 (the feedback platform and the support inbox).
 | 1–77 | Imports (incl. `key_service`, `knowledge_pipeline`, `place_signals`, `preferences`, `push_service`, `retention`, `itinerary.plan`), `load_dotenv()`, `GOYO_DATABASE_URL` |
 | 78–113 | DB engine 78, `SessionLocal` 79, `Base` 80 |
 | 114–217 | Sanitization & validation helpers: `sanitize_text` 114, `deep_sanitize` 127, validators |
-| 218–466 | **Media storage backend** — R2 config 224, `_r2_client` 236, responsive image variants (`_store_variants` 297), `_check_image_bytes` (size, magic bytes, then the header's pixel count against `MAX_UPLOAD_PIXELS`, 25 MP, all before anything decodes; `upload_connect_image` runs it before OpenCV sees a byte), `save_upload_image` 318 (that check, re-encode, 1600 px downscale), `delete_upload` 373, `_upload_columns` 403, `_upload_in_use` 416, `release_upload` 440 (delete only when no other row holds the key) |
+| 218–466 | **Media storage backend** — R2 config 224, `_r2_client` 236, responsive image variants (`_store_variants` 297), `_check_image_bytes` (size, magic bytes, then the header's pixel count against `MAX_UPLOAD_PIXELS`, 25 MP, all before anything decodes; `upload_connect_image` runs it before OpenCV sees a byte), `save_upload_image` 318 (that check, re-encode, 1600 px downscale; `personal=True` stores `PERSONAL_MEDIA_CACHE_CONTROL`, 1 day, instead of a year immutable), `media_object_keys` (exact keys: original + `_md`/`_th`, or `voice/<id>.bin`), `_upload_columns` 403, `_upload_in_use` 416, `release_upload` 440 (queues a deletion job only when no other row holds the key); **durable media deletion** right after: `enqueue_media_deletion` (in the caller's transaction), `process_media_deletion_job` / `run_media_deletion_jobs` (worker: retries with backoff, 404 = done, then `cdn_purge.py`, per-job `pg_try_advisory_xact_lock(0x476F4D64, id)`), `account_media_state` (an account is fully purged only once its jobs are closed). Line numbers here predate that block |
 | 467–538 | `OwnershipGuardMiddleware` — you must prove the email you claim to act as; logs why it refused (`_log_session_refusal`) |
 | 539–614 | `SanitizationMiddleware` — sanitizes query/headers/cookies/JSON body; hardening headers on responses |
 | **615–1231** | **SQLAlchemy models** (see table below); the newest are `SupportThread` 852 and `FeedbackEvent` 921 |
@@ -109,12 +109,12 @@ and 986 more by 10-18 (the feedback platform and the support inbox).
 | 1453–1521 | `AccessGuardMiddleware` — admin auth (an Active Admin whose session carries `amr: "otp"`, i.e. was signed in with the emailed code; `_token_amr`), innermost so CORS wraps its 401s; its refusals are audited through `_audit_limited`, one row per source (an IPv6 /64 counts as one) a minute. All three path-deciding layers (this, `OwnershipGuardMiddleware`, `SanitizationMiddleware`'s `/uploads` sandbox header) and `_log_session_refusal` read `_route_path(request)`, the ASGI scope's path, never `request.url.path`: Starlette built that from the Host header before 1.0.1, so `Host: x#` emptied it and skipped the admin gate |
 | 1522–1555 | `MetricsMiddleware` 1522 — in-process live performance counters, and the 5xx count behind the error-burst alert (`_note_server_error`; an exception that escapes a route counts too); `public_docs_enabled` 1542 |
 | 1556–1631 | `app = FastAPI` 1556, middleware stack (Access → Ownership → CORS → Sanitization → GZip → **RequestBodyGuard** → Metrics; the guard is pure ASGI and refuses urlencoded bodies (415) and any body over `MAX_REQUEST_BODY_BYTES`, 9 MB (413), before anything parses them), `/` 1570 names the service (API docs off unless `GOYO_PUBLIC_DOCS`), `/uploads` R2 redirect 1584 or local mount 1604, CORS (`_cors_origins_for`: the localhost 5173–5175 dev origins only with a SQLite database, a managed database admits just `GOYO_CORS_ORIGINS`; methods GET/POST/PUT/PATCH/DELETE, headers Authorization and Content-Type) |
-| 1632–1917 | `get_db` 1632, `bearer_email` 1668, **`_log_session_refusal` 1680** (one WARNING line per path + reason a minute: expired Nd ago / revoked / other account / invalid / no token — never the token or address), `require_self` 1728, Pydantic schemas 1746, JWT config (`HS256`) 1803, token revocation (`_current_token_version` 1828, `_bump_token_version` 1855 — also deletes the account's `push_devices`) + session tokens (`create_session_token` 1878, **30-day `exp`, capped by the absolute session limit**: every token carries `auth_time`, a re-issue (refresh, logout, password or login-email change) carries it on and never resets it, a session ends `SESSION_MAX_DAYS` (180) after its sign-in and an admin's code-signed one `ADMIN_SESSION_HOURS` (12) after it, the latter unrefreshable; `_session_too_old`; `decode_session_token` 1890 refuses an over-age session whatever its `exp`). Above `_audit`: the alert block (`GOYO_ALERT_EMAIL`, `_alert`, capped per kind, on its own thread) — critical audit rows, admin sign-ins, `_audit_limited` floods, 5xx bursts |
+| 1632–1917 | `get_db` 1632, `bearer_email` 1668, **`_log_session_refusal` 1680** (one WARNING line per path + reason a minute: expired Nd ago / revoked / other account / invalid / no token — never the token or address), `require_self` 1728, Pydantic schemas 1746, JWT config (`HS256`) 1803, token revocation (`_current_token_version` 1828, `_bump_token_version` 1855 — also deletes the account's `push_devices`) + session tokens (`create_session_token` 1878, **30-day `exp`, capped by the absolute session limit**: every token carries `auth_time`, a re-issue (refresh, logout, password change) carries it on and never resets it, a session ends `SESSION_MAX_DAYS` (180) after its sign-in and an admin's code-signed one `ADMIN_SESSION_HOURS` (12) after it, the latter unrefreshable; `_session_too_old`; `decode_session_token` 1890 refuses an over-age session whatever its `exp`). Above `_audit`: the alert block (`GOYO_ALERT_EMAIL`, `_alert`, capped per kind, on its own thread) — critical audit rows, admin sign-ins, `_audit_limited` floods, 5xx bursts |
 | 1918–1949 | Sign-up tickets (30-min `typ:"signup"` JWT that `decode_session_token` refuses): `create_signup_ticket` 1918, `decode_signup_ticket` 1931 |
 | 1950–1997 | Transactional email (Resend) 1950 + email-code admin login |
 | 1998–2321 | Social sign-in (Google 1998, Apple 2010) verification and upsert; request schemas ~2102 |
 | 2322–2392 | `seed_data` 2322 |
-| 2393–2902 | **Auth routes:** login 2462 (refuses the Admin role: admins sign in with the emailed code), request-code 2503, verify-code 2580, reset-password 2621, logout 2666, **refresh 2730** (live token → fresh 30 days; row version FOR UPDATE; behind the `/api/auth` limiter), admin login-email 2775, google 2817, apple 2827; password sign-up is **admin-only**: `register_user` (top of this block) is `POST /api/admin/users`, audited `user_create` (it was a public `/api/auth/register` until 2026-10-31) |
+| 2393–2902 | **Auth routes:** login 2462 (refuses the Admin role: admins sign in with the emailed code), request-code 2503, verify-code 2580, reset-password 2621, logout 2666, **refresh 2730** (live token → fresh 30 days; row version FOR UPDATE; behind the `/api/auth` limiter), **admin login-email change** (`/api/admin/login-email/start` -> `verify-current` -> `confirm`: a code to the current mailbox, then one to the new, then the switch with every session revoked and no token back; pending rows in `admin_email_changes`, codes bound to admin + both addresses + stage), google 2817, apple 2827; password sign-up is **admin-only**: `register_user` (top of this block) is `POST /api/admin/users`, audited `user_create` (it was a public `/api/auth/register` until 2026-10-31) |
 | 2903–2993 | Sign-up completion: send-code 2903, complete 2918 |
 | 2994–3765 | **Admin routes:** upload 2994, coins 3001, stats 3041, analytics 3120, audit 3369 (+ `/audit/actions` 3402), users CRUD 3413–3484, maintenance 3485, deletion-requests 3502, content (highlights/destinations/config) 3521–3765 |
 | 3766–4361 | **App/user routes:** home feed 3766, user get/put 3873/3897, username change 3950, notification prefs 3994, behaviour signals + learned profile (`record_generated_itinerary` 4019, `record_behaviour` 4121, `learned_profile` 4186, `/preference-profile` 4198), travel prefs 4238, referrals 4262, a traveller's support messages 4312–4361 |
@@ -125,7 +125,7 @@ and 986 more by 10-18 (the feedback platform and the support inbox).
 | 5847–6400 | Geocode + area containment (Nominatim, polygon fetch, point-in-polygon), `/places/search` 6247, ratings 6357. **`geocode_area_candidates` 5847 is typo-tolerant** (Photon when Nominatim finds nothing; for text a traveller typed and sees resolved); **`geocode_exact_candidates` 5875 is Nominatim only** (silent lookups, e.g. profile address → country) |
 | 6401–6449 | Gamification: XP & levels (`level_from_xp` 6406), check-in radius (150 m; 200 m for large-area categories) |
 | 6450–6781 | **Coin economy** — constants 6450, HMAC sealing (`_seal_coin_row` 6504, `_seal_vault` 6536), global vault (`_get_vault` 6550, `_lock_vault` 6587), `_credit_wallet_from_vault` 6708, referral reward |
-| 6782–7220 | Account deletion lifecycle (`_soft_delete_account` 6782 → `_restore_account` 6823 / recycle), `purge_personal_data` 6882 |
+| 6782–7220 | Account deletion lifecycle (`_soft_delete_account` 6782 → `_restore_account` 6823 inside `restore_until`, else `_erase_deleted_account`; sign-in and the sweep decide under `_lock_deletion_record`, never "recycle"), `purge_personal_data` 6882 |
 | 7221–7534 | Scheduled maintenance (voice-note expiry 7221, notification expiry 7247, `_claim_maintenance_slot` 7274, `recompute_place_signals` 7318), visit claiming 7454 |
 | 7535–7740 | Progress 7535, visit photos 7540, saved places 7591, telemetry ingest 7691 |
 | 7741–8140 | Categories 7741, admin categories 7747, admin places CRUD + review + audit 7844–~8074, place hours 8075 |
@@ -160,7 +160,7 @@ Secure Nearby block added ~1,650 — main.py is 13,491 lines, 164 HTTP routes, 5
 Defined 615–1231, 8572–9022 and 9090–9341. Grouped by domain:
 
 - **Identity** `users` `login_codes` `login_events` `push_devices`
-  `deletion_requests` `deleted_accounts` `referrals` `audit_logs`
+  `deletion_requests` `deleted_accounts` `media_deletion_jobs` `referrals` `audit_logs`
 - **Places** `places` `place_hours` `categories` `saved_places` `place_visits`
   `place_ratings` `visit_photos` `trailheads` `hiking_routes`
 - **Itineraries & learning** `generated_itineraries` `itinerary_items`
@@ -238,6 +238,7 @@ proofs of possession, small-order/non-canonical key refusal; fails closed withou
 `GOYO_NEARBY_CA_SEED`+`GOYO_NEARBY_POP_SEED`; pure) · `safety_evidence.py` (parses and
 verifies the signed GoYoMsg/2 / GoYoReq/2 envelopes and GoYoLink/2 consents; pure) · `fuzzy_search.py` (typo-tolerant word
 matching for spot search: exact > prefix > Elasticsearch-AUTO edit budget, pure) ·
+`animated_images.py` (GIF / animated WebP / APNG rebuilt from clean frames: timing, loop, transparency only; 300 frames, 25 MP decoded; `foreign_blocks` lists non-picture blocks; pure Pillow) · `reprocess_animations.py` (dry-run-by-default replacement of stored animations that still carry metadata: new key, rows moved, old key released) ·
 `place_signals.py` (honest derived
 place attributes) · `preferences.py` (behaviour → profile fold; **not saving is
 neutral, never negative**) · `retention.py` (8 policies; a `push_devices` row
@@ -246,7 +247,7 @@ builder + reply classifier; pure like `retention.py`/`preferences.py` — no
 FastAPI, SQLAlchemy or Pydantic, never imports main.py, the network arrives as
 an injected `post`) · `knowledge_pipeline.py`
 · `seed_admin.py` · `dev_sqlite.py` (the local entry point) ·
-`backfill_image_variants.py` (re-runnable R2 variant backfill). Tests: 47 files —
+`backfill_image_variants.py` (re-runnable R2 variant backfill), `reconcile_media.py` (read-only report of bucket objects no row references; deletes nothing), `cdn_purge.py` (Cloudflare purge-by-URL, off unless `GOYO_CF_ZONE_ID` + `GOYO_CF_PURGE_TOKEN`). Tests: 47 files —
 29 in `backend/` (every one listed in `ci-backend.yml`), 15 in
 `backend/itinerary/`, 3 in `backend/knowledge/`. Secure Nearby added 10 more to the CI list
 plus `test_support_nearby.py` (shared set-up, no tests; per-file `keyring()` so files
@@ -303,7 +304,7 @@ GZip (>1 KB) · WAL on SQLite / pooled Postgres · per-user indexes ·
 `/api/app/places` served from a 30 s cache with **ETag + 304** and
 `?limit=&offset=` (the signed-in `?email=` list too: a weak ETag of exactly what
 it returns, `Cache-Control: private, no-cache`, 304 carries the ETag), invalidated by `_invalidate_places_cache()` from every place
-mutation · `/uploads/*` `immutable, max-age=1y` (UUID filenames) · categories
+mutation · `/uploads/*` `immutable, max-age=1y` (UUID filenames; personal photos stored since 2026-11-20 carry `max-age=86400` on the object) · categories
 `max-age=300` · OSRM legs memoised in `_ROUTE_CACHE` (2000-entry FIFO) ·
 `WEB_CONCURRENCY=N` workers.
 
@@ -655,8 +656,9 @@ audit-6 bump (`.claude/workflow/audit-fixes-6-7/`).
   stores the spot's own `/uploads/` path, so deleting the highlight with
   `delete_upload()` deleted the spot's photo (National Museum of Scotland,
   2026-10-04: original, `_md` and `_th` all 404). Content edits go through
-  `release_upload(url)` after their commit; only account purge calls
-  `delete_upload()` directly. A new image column must be added to
+  `release_upload(url)` after their commit; personal paths (purge, replaced
+  avatar/Connect photo, voice) call `enqueue_media_deletion` before theirs, and
+  both check `_upload_in_use` first (`delete_upload` is gone). A new image column must be added to
   `_upload_columns` (a test fails if an `*image_url` column is missing).
 - **Never run `dart format` on an existing file** — keep diffs to the lines the
   change needs.

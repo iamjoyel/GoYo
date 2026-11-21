@@ -8,6 +8,7 @@ import '../api_config.dart';
 import 'auth_config.dart';
 import 'json_body.dart';
 import 'passkey_store.dart';
+import 'session_token_store.dart';
 import 'telemetry_service.dart';
 
 /// Shown when sign-in fails for a reason the traveller cannot fix themselves.
@@ -368,10 +369,15 @@ class AuthService {
 
   /// `Authorization: Bearer <session token>` for endpoints that verify the
   /// session server-side, or an empty map when there is no token (the request
-  /// then gets whatever the server serves anonymously).
+  /// then gets whatever the server serves anonymously). A keystore that
+  /// cannot be read just now counts as no token.
   static Future<Map<String, String>> authHeaders() async {
-    final prefs = await SharedPreferences.getInstance();
-    final token = prefs.getString('session_token') ?? '';
+    final String token;
+    try {
+      token = await SessionTokenStore.instance.read();
+    } on SessionTokenUnavailable {
+      return {};
+    }
     return token.isEmpty ? {} : {'Authorization': 'Bearer $token'};
   }
 

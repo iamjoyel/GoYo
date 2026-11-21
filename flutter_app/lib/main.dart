@@ -36,6 +36,7 @@ import 'services/push_service.dart';
 import 'services/settings_service.dart';
 import 'services/passkey_store.dart';
 import 'services/session_guard.dart';
+import 'services/session_token_store.dart';
 import 'services/telemetry_service.dart';
 import 'widgets/offline_banner.dart';
 
@@ -682,6 +683,9 @@ class _MainScreenState extends State<MainScreen> {
     // wipe and can go out with no token -- a no-op on the server. Only the
     // signing-out account's own passkey gets its token re-issued.
     final auth = await AuthService.authHeaders();
+    // Then the token goes, from the keystore and memory: prefs.clear() below
+    // no longer reaches it. The passkey keeps its own copy.
+    await SessionTokenStore.instance.clear();
     final ownPasskey =
         passkey != null && passkey.email == prefs.getString('user_email');
     AccountCaches.clearBeforeWipe();

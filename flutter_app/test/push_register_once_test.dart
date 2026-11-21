@@ -3,6 +3,7 @@ import 'dart:convert';
 
 import 'package:flutter_app/services/push_registration_memo.dart';
 import 'package:flutter_app/services/push_service.dart';
+import 'package:flutter_app/services/session_token_store.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:http/http.dart' as http;
 import 'package:http/testing.dart';
@@ -122,8 +123,7 @@ void main() {
   test('another session posts on its own', () async {
     final first = push.registerForTest('fcm-1');
     await pumpEventQueue();
-    await (await SharedPreferences.getInstance())
-        .setString('session_token', 'session-tok-2');
+    await SessionTokenStore.instance.write('session-tok-2');
     final second = push.registerForTest('fcm-1');
     await pumpEventQueue();
     expect(posts, hasLength(2));
@@ -206,14 +206,16 @@ void main() {
     replies.single.complete(http.Response('{}', 200));
     await first;
 
-    // main.dart's order: PushService.signOut(), then prefs.clear().
+    // main.dart's order: PushService.signOut(), then the session token and
+    // prefs.clear().
     push.signOut();
+    await SessionTokenStore.instance.clear();
     final prefs = await SharedPreferences.getInstance();
     await prefs.clear();
     // Back under the same session token, as a passkey sign-in after an
     // offline sign-out is, so only the wiped memo can make this post.
-    await prefs.setString('session_token', 'session-tok-1');
     await prefs.setString('user_email', 'ada@example.com');
+    await SessionTokenStore.instance.write('session-tok-1');
     final again = push.registerForTest('fcm-1');
     await pumpEventQueue();
     expect(posts, hasLength(2));
