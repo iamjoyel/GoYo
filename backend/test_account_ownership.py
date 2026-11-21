@@ -589,7 +589,11 @@ def test_rows_follow_the_account_not_the_address(db):
     db.commit()
     theirs = client.get(f"/api/app/users/{a}/itineraries",
                         headers=_bearer(a, n.id, n.email_since)).json()
-    assert theirs["itineraries"] == []
+    # Not `== []`: CI's one SQLite file is shared, other files delete users rows
+    # directly (no FK enforcement there) and SQLite reuses the freed highest id,
+    # so a new account can be handed a stale id with some other test's leftovers.
+    # Postgres sequences never reuse an id, and the FK refuses such a delete.
+    assert trip not in [t["id"] for t in theirs["itineraries"]]
     # ...and cannot touch it by id either.
     h = _bearer(a, n.id, n.email_since)
     assert client.delete(f"/api/app/itineraries/{trip}", headers=h).status_code == 401
@@ -688,7 +692,6 @@ def test_a_new_account_records_when_it_took_its_address(db):
 
 
 def test_deletion_work_runs_only_for_the_account_it_was_filed_for(db, monkeypatch):
-    monkeypatch.setattr(main, "delete_upload", lambda *a, **k: None)
     a = _addr("purge")
     gone = _user(db, a, status="Deleted")
     rec = main.DeletedAccount(email=a, user_name="x", restored=False,
@@ -715,7 +718,6 @@ def test_deletion_work_runs_only_for_the_account_it_was_filed_for(db, monkeypatc
 
 
 def test_a_purge_erases_the_accounts_rows_by_id_and_leaves_the_unowned(db, monkeypatch):
-    monkeypatch.setattr(main, "delete_upload", lambda *a, **k: None)
     a = _addr("purge-own")
     u = _user(db, a, status="Deleted")
     mine = main.SavedPlace(user_email=a, place_id=88, user_id=u.id,
@@ -925,10 +927,17 @@ def test_the_decisive_one(db, renames, monkeypatch):
     newbie = main._create_oauth_user(db, old, "New", "Person", "1990-01-01", "female")
     hn = {"Authorization": "Bearer " + main.create_session_token(
         old, 0, uid=newbie.id, es=newbie.email_since)}
-    assert client.get(f"/api/app/users/{old}/itineraries", headers=hn).json()["itineraries"] == []
-    assert client.get(f"/api/app/users/{old}/saved-places", headers=hn).json() == []
+    # Nothing of the renamed admin's. (Checked by what it holds rather than by
+    # `== []`: CI's shared SQLite file reuses a freed highest users.id, so a new
+    # account there can inherit some other test's orphans -- which Postgres,
+    # whose ids are never reused and whose FK refuses the delete, cannot.)
+    listed = client.get(f"/api/app/users/{old}/itineraries", headers=hn).json()
+    assert trip not in [t["id"] for t in listed["itineraries"]]
+    assert 4242 not in client.get(f"/api/app/users/{old}/saved-places", headers=hn).json()
     progress = client.get(f"/api/app/users/{old}/progress", headers=hn).json()
-    assert progress["completed_count"] == 0 and progress["total_xp"] == 0
+    assert 4242 not in progress["completed_place_ids"]
+    assert db.query(main.UserCoin).filter(main.UserCoin.user_id == newbie.id,
+                                          main.UserCoin.id == wallet.id).count() == 0
     assert db.query(main.ConnectProfile).filter(
         main.ConnectProfile.user_email == old).count() == 0
     assert db.query(main.ModerationAction).filter(

@@ -15,6 +15,7 @@ import 'services/settings_service.dart';
 import 'services/passkey_sign_in.dart';
 import 'services/passkey_store.dart';
 import 'services/session_guard.dart';
+import 'services/session_token_store.dart';
 import 'signup_flow_page.dart';
 import 'widgets/google_mark.dart';
 import 'widgets/soft.dart';
@@ -130,7 +131,9 @@ class _LoginPageState extends State<LoginPage> {
     }
     await prefs.setString('user_email', result.email);
     await prefs.setString('user_name', result.userName);
-    await prefs.setString('session_token', result.sessionToken);
+    // The keystore only. If it refuses, the session still works for this
+    // run, and nothing goes to plaintext (SessionTokenStore.write).
+    await SessionTokenStore.instance.write(result.sessionToken);
     final firstName = result.displayName.split(' ').first;
     await prefs.setString(
         'first_name', firstName.isNotEmpty ? firstName : 'Traveler');
@@ -273,8 +276,6 @@ class _LoginPageState extends State<LoginPage> {
         _showError('Your passkey was updated. Please try again.');
         return;
       }
-      final prefs0 = await SharedPreferences.getInstance();
-
       // /api/app/user/{email} is token-gated, so the lookup carries the
       // passkey's token itself.
       final lookup = await PasskeySignIn.instance.check(record);
@@ -303,7 +304,7 @@ class _LoginPageState extends State<LoginPage> {
       // wipe. A wipe (someone else's account) keeps the passkey and takes the
       // session token, so the token goes back after it.
       await SessionGuard.settleEndedSession(_passkeyEmail);
-      await prefs0.setString('session_token', record.token);
+      await SessionTokenStore.instance.write(record.token);
       final data = lookup.profile!;
       final userName = (data['user_name'] ?? '').toString();
       final first = (data['first_name'] ?? '').toString();

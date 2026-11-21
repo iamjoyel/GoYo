@@ -141,23 +141,23 @@ def test_original_is_still_capped_at_1600(stored):
 
 # ── deleting an upload must not orphan its derivatives ───────────────────────
 
-def test_delete_upload_removes_the_derivatives_too():
+def test_releasing_an_upload_removes_the_derivatives_too():
     url = main.save_upload_image(_Upload(_photo_bytes()))
     name = url.rsplit("/", 1)[1]
     keys = [name] + [main.variant_key(name, s) for s in main.IMAGE_VARIANTS]
     assert all(os.path.isfile(_path(k)) for k in keys)
 
-    main.delete_upload(url)
+    main.release_upload(url)
 
     left = [k for k in keys if os.path.isfile(_path(k))]
     assert not left, f"these were orphaned in storage: {left}"
 
 
-def test_delete_upload_still_ignores_external_urls():
+def test_releasing_still_ignores_external_urls():
     # OAuth avatars and the picsum fallback are not ours to delete.
-    main.delete_upload("https://lh3.googleusercontent.com/a/abc123")
-    main.delete_upload(None)
-    main.delete_upload("")
+    main.release_upload("https://lh3.googleusercontent.com/a/abc123")
+    main.release_upload(None)
+    main.release_upload("")
 
 
 # ── animation is preserved, so GIFs get no resized derivatives ───────────────
@@ -174,7 +174,7 @@ def test_gif_keeps_its_animation_and_gets_no_derivatives():
             assert not os.path.isfile(_path(main.variant_key(name, suffix))), \
                 "resizing a GIF would flatten it to one frame"
     finally:
-        main.delete_upload(url)
+        main.release_upload(url)
 
 
 # ── an upload two rows share is not one owner's to delete ────────────────────

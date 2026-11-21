@@ -9,6 +9,7 @@ import 'package:flutter_app/services/people_cache.dart';
 import 'package:flutter_cache_manager/flutter_cache_manager.dart';
 import 'package:flutter_app/services/secure_http.dart' as sh;
 import 'package:flutter_app/services/session_guard.dart';
+import 'package:flutter_app/services/session_token_store.dart';
 import 'package:flutter_secure_storage/flutter_secure_storage.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:http/http.dart' as http;
@@ -97,7 +98,9 @@ void main() {
       expect(sent.single.method, 'POST');
       expect(sent.single.url.path, '/api/auth/refresh');
       expect(sent.single.headers['Authorization'], 'Bearer $old');
-      expect((await prefs()).getString('session_token'), renewed);
+      expect(await SessionTokenStore.instance.read(), renewed);
+      expect((await prefs()).getString('session_token'), isNull,
+          reason: 'the fresh token goes to the keystore only');
       expect(ended, isEmpty);
     });
 
@@ -158,6 +161,7 @@ void main() {
       ];
       for (final answer in answers) {
         signedIn(old);
+        SessionTokenStore.instance.resetForTest();
         guard.resetForTest();
         guard.now = () => t0;
         guard.reportEnded = (reason, trigger, ageDays) => ended.add(reason);
@@ -169,7 +173,7 @@ void main() {
 
         await guard.renewIfDue(trigger: 'launch');
 
-        expect((await prefs()).getString('session_token'), old);
+        expect(await SessionTokenStore.instance.read(), old);
       }
       expect(sent, hasLength(answers.length));
       expect(ended, isEmpty, reason: 'only a 401 means the session is over');
@@ -180,13 +184,13 @@ void main() {
       signedIn(jwtFor(exp: t0.add(const Duration(days: 20))));
       server = (_) async {
         // A sign-in landed meanwhile; its token is the one to keep.
-        await (await prefs()).setString('session_token', 'newer');
+        await SessionTokenStore.instance.write('newer');
         return http.Response(jsonEncode({'token': renewed}), 200);
       };
 
       await guard.renewIfDue(trigger: 'launch');
 
-      expect((await prefs()).getString('session_token'), 'newer');
+      expect(await SessionTokenStore.instance.read(), 'newer');
     });
 
     test("an expired token by this phone's clock still asks the server",
@@ -197,7 +201,7 @@ void main() {
       await guard.renewIfDue(trigger: 'launch');
 
       expect(sent, hasLength(1));
-      expect((await prefs()).getString('session_token'), renewed);
+      expect(await SessionTokenStore.instance.read(), renewed);
       expect(ended, isEmpty);
     });
 
@@ -220,7 +224,10 @@ void main() {
           exp: t0.add(const Duration(days: 20))));
       await guard.renewIfDue(trigger: 'launch');
       expect(sent, isEmpty);
-      expect(ended, ['mismatch']);
+      // SessionTokenStore never hands out another account's stored token, so
+      // the guard sees none at all: 'missing' rather than 'mismatch'. Either
+      // way the session ends and Eve's token is never sent.
+      expect(ended, ['missing']);
     });
 
     test('the same account in other letters is the same account', () async {
@@ -272,7 +279,7 @@ void main() {
 
       expect(sent.single.url.path, '/api/auth/refresh');
       expect(ended, isEmpty, reason: 'the server renewed it: still live');
-      expect((await prefs()).getString('session_token'), renewed);
+      expect(await SessionTokenStore.instance.read(), renewed);
     });
 
     test('the server refusing it too ends the session', () async {
@@ -391,6 +398,10 @@ void main() {
           'first_name', 'profile_image_url', 'session_renew_attempt_at']) {
         expect(p.containsKey(key), isFalse, reason: '$key outlived it');
       }
+      expect(
+          await const FlutterSecureStorage().read(key: 'goyo_session_token'),
+          isNull,
+          reason: 'the keystore copy outlived it');
       for (final e in kept.entries) {
         expect(p.get(e.key), e.value, reason: '${e.key} was lost');
       }
@@ -441,7 +452,7 @@ void main() {
       await guard.pending;
 
       expect((await prefs()).getString('user_email'), 'bob@example.com');
-      expect((await prefs()).getString('session_token'), live);
+      expect(await SessionTokenStore.instance.read(), live);
       expect((await prefs()).containsKey(SessionGuard.endedEmailKey), isFalse);
       expect(ended, isEmpty);
     });

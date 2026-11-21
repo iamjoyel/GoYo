@@ -90,13 +90,15 @@ def test_clearing_a_list_is_possible_and_distinct_from_omitting_it(client, user)
     assert body["dietary"] == []
 
 
-def test_an_unknown_user_is_a_404_not_a_silent_empty_profile(client):
+def test_an_unknown_user_is_refused_not_a_silent_empty_profile(client):
+    # A session for an account with no users row is refused at the token now
+    # (401, test_session_fail_closed.py); it used to reach the route's 404.
     ghost = "nobody@example.com"
     client.headers["authorization"] = f"Bearer {main.create_session_token(ghost)}"
-    assert client.get(f"/api/app/user/{ghost}/travel-prefs").status_code == 404
+    assert client.get(f"/api/app/user/{ghost}/travel-prefs").status_code == 401
     assert client.put(
         f"/api/app/user/{ghost}/travel-prefs", json={"interests": []}
-    ).status_code == 404
+    ).status_code == 401
 
 
 def test_one_traveller_cannot_read_or_write_another_persons_preferences(client, user):
