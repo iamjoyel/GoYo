@@ -1086,6 +1086,27 @@ class LoginCode(Base):
     created_at = Column(String)     # ISO timestamp (for the resend cooldown)
     purpose = Column(String, default="admin", index=True)
 
+class AdminEmailChange(Base):
+    """An admin's pending change of login address, proven one mailbox at a time.
+
+    `stage` says which mailbox the live code went to: "current" (the address the
+    admin signs in with now) and then "new". `code_hash` covers the code AND this
+    row's admin, both addresses and the stage (see _email_change_secret), so a
+    code proves exactly one step of exactly one change. One row per admin: starting
+    another change replaces it. Nothing about the account changes until the last
+    step, so the current address keeps signing in while this row exists.
+    """
+    __tablename__ = "admin_email_changes"
+    id = Column(Integer, primary_key=True, index=True)
+    user_id = Column(Integer, unique=True, index=True)   # one pending change each
+    old_email = Column(String)
+    new_email = Column(String)
+    stage = Column(String)          # "current" | "new"
+    code_hash = Column(String)
+    expires_at = Column(String)     # ISO timestamp
+    attempts = Column(Integer, default=0)
+    created_at = Column(String)     # ISO timestamp (for the restart cooldown)
+
 class TelemetryEvent(Base):
     """One crash or performance sample from a device.
 
@@ -3796,36 +3817,296 @@ def refresh_session(request: Request, db: Session = Depends(get_db)):
     db.commit()     # releases the row lock; nothing was written
     return {"token": token}
 
-class AdminEmailSchema(BaseModel):
+# ── Admin login-email change: both mailboxes, never a session alone ──────────
+# PUT /api/admin/login-email used to switch the address the moment any
+# code-signed dashboard session asked, and hand back a token for the new one.
+# Nobody had to hold either mailbox, so a few minutes with somebody's session --
+# an unlocked laptop, a token lifted from localStorage -- moved the login to a
+# mailbox of the taker's choosing and kept them in after the stolen 12-hour
+# session ended, while the owner's login quietly stopped receiving codes
+# (owner's security report, 2026-11-20). Now it takes three steps:
+#   start           a code to the CURRENT address (which names the requested one)
+#   verify-current  that code -> a second code to the NEW address
+#   confirm         that code -> the switch, every session ended, no token back
+# Nothing changes until the last step, so the current address keeps signing in.
+#
+# Wrong codes are 400, never 401: the panel signs itself out on any 401 from
+# /api/admin/*, and a typo must not end the session. Codes reuse the login
+# code's hashing, lifetime, per-code attempts and the hour-long lock -- the lock
+# on its own key, so guesses here neither lock the sign-in nor are reset by it.
+from html import escape as _html_escape
+
+EMAIL_CHANGE_UNAVAILABLE = "That address can't be used for an admin sign-in"
+# The final step is switched off for now (owner decision 2026-11-21). A rename
+# moves users.email and the login codes, but trips, the wallet, Connect data and
+# the rest stay keyed to the old address, and an account that later registers
+# that address would inherit them. Until those rows are keyed to the account id
+# and follow a rename, confirm answers 409 before it writes anything. The work
+# that re-keys them lifts this by setting it to True.
+ADMIN_EMAIL_RENAME_ENABLED = False
+_EMAIL_RENAME_OFF = "Changing the login email is temporarily unavailable"
+_EMAIL_CHANGE_BAD_CODE = "That code is wrong or has expired. Start again if it keeps failing."
+_EMAIL_CHANGE_LOCKED = "Too many wrong codes. Try again in an hour."
+
+class AdminEmailStartSchema(BaseModel):
     new_email: str
 
-@app.put("/api/admin/login-email")
-def change_admin_login_email(data: AdminEmailSchema, request: Request,
-                             actor: str = Depends(admin_actor),
-                             db: Session = Depends(get_db)):
-    """Change the signed-in admin's login email (where sign-in codes go).
-    Returns a fresh token, since the email is the session identity."""
-    new_email = (data.new_email or "").strip().lower()
-    domain = new_email.split("@")[-1] if "@" in new_email else ""
-    if "@" not in new_email or "." not in domain or len(new_email) < 6:
-        raise HTTPException(status_code=400, detail="Enter a valid email address")
+class AdminEmailCodeSchema(BaseModel):
+    new_email: str
+    code: str
+
+def _email_change_secret(row: "AdminEmailChange", code: str) -> str:
+    """What gets hashed: the code bound to its admin, both addresses and the step.
+    A code therefore proves only the step of the change it was mailed for -- not
+    another change, not the other mailbox's step, not another admin's.
+
+    Digested first: bcrypt reads at most 72 bytes and the installed one raises
+    past that, so two long addresses made start a 500. A SHA-256 hex digest is
+    always 64 bytes and keeps every part of the binding; bcrypt still does the
+    slow, salted hashing of what is, underneath, a six-digit code."""
+    bound = f"{row.user_id}|{row.old_email}|{row.new_email}|{row.stage}|{code}"
+    return hashlib.sha256(bound.encode("utf-8")).hexdigest()
+
+def _email_change_lock_key(user_id: int) -> str:
+    return f"email-change:{user_id}"
+
+def _email_change_admin(db: Session, actor: str) -> "User":
     user = db.query(User).filter(User.email == actor).first()
     if not user or user.role != "Admin":
         raise HTTPException(status_code=403, detail="Admins only")
-    if new_email != actor and db.query(User).filter(User.email == new_email).first():
-        raise HTTPException(status_code=400, detail="That email is already in use")
-    user.email = new_email
-    db.query(LoginCode).filter(LoginCode.email == actor).delete()  # old address
+    return user
+
+def _address_taken(db: Session, email: str, user_id: int) -> bool:
+    # Any account but this one, whatever its role or status: one answer for all,
+    # so the refusal names nobody.
+    return db.query(User).filter(func.lower(User.email) == email,
+                                 User.id != user_id).first() is not None
+
+def _issue_email_change_code(row: "AdminEmailChange", now: datetime) -> str:
+    """A fresh code for the row's current stage. The previous code dies with the
+    hash it replaces, and the new one gets its own five tries."""
+    code = f"{secrets.randbelow(1_000_000):06d}"
+    row.code_hash = get_password_hash(_email_change_secret(row, code))
+    row.expires_at = (now + timedelta(minutes=LOGIN_CODE_TTL_MIN)).isoformat()
+    row.attempts = 0
+    return code
+
+def _mail_email_change_code(to: str, subject: str, intro: str, code: str) -> None:
+    html = (
+        "<div style='font-family:system-ui,Arial,sans-serif;max-width:440px'>"
+        f"<p>{intro}</p>"
+        f"<p style='font-size:30px;font-weight:800;letter-spacing:6px;"
+        f"color:#0f766e'>{code}</p>"
+        f"<p style='color:#555'>It expires in {LOGIN_CODE_TTL_MIN} minutes. "
+        "If you didn't ask for this, don't share the code with anyone: someone "
+        "may have access to your GoYo admin session. Use Log out everywhere in "
+        "Settings, then sign in again.</p></div>"
+    )
+    if not send_email(to, subject, html):
+        # The login code's rule: a code reaches the log only with no provider at
+        # all, never because a real send failed.
+        if not RESEND_API_KEY:
+            print(f"[email-change] {to} -> {code}  (no mail provider; dev fallback)")
+        else:
+            print("[email-change] send failed; code withheld from logs")
+
+def _pending_email_change(db: Session, user: "User", new_email: str,
+                          stage: str) -> "AdminEmailChange":
+    """The caller's pending change at `stage` for `new_email`, row-locked. A
+    missing, mismatched, expired or used-up change is the same 400 as a wrong
+    code, and an expired or used-up one is deleted."""
+    if _code_locked(_email_change_lock_key(user.id)):
+        raise HTTPException(status_code=429, detail=_EMAIL_CHANGE_LOCKED)
+    bad = HTTPException(status_code=400, detail=_EMAIL_CHANGE_BAD_CODE)
+    row = (db.query(AdminEmailChange)
+           .filter(AdminEmailChange.user_id == user.id)
+           .with_for_update().first())
+    if (row is None or row.stage != stage or row.old_email != user.email
+            or row.new_email != (new_email or "").strip().lower()):
+        raise bad
+    try:
+        expired = datetime.utcnow() > datetime.fromisoformat(row.expires_at)
+    except (TypeError, ValueError):
+        expired = True
+    if expired or (row.attempts or 0) >= LOGIN_CODE_MAX_ATTEMPTS:
+        db.delete(row)
+        db.commit()
+        raise bad
+    return row
+
+def _check_email_change_code(db: Session, user: "User", row: "AdminEmailChange",
+                             code: str, ip: Optional[str]) -> None:
+    if verify_password(_email_change_secret(row, (code or "").strip()),
+                       row.code_hash or ""):
+        return
+    row.attempts = (row.attempts or 0) + 1
+    stage = row.stage
     db.commit()
-    _audit(new_email, "admin_login_email_changed", severity="info")
-    # The caller got through AccessGuardMiddleware, so its session is the
-    # code-signed kind; the new token must be too or the dashboard locks itself out.
-    # It also keeps when the session began, so renaming the login buys no extra hours.
-    carried = _token_claims(request.headers.get("authorization", "")[7:].strip())
-    return {"status": "ok", "email": new_email,
-            "token": create_session_token(new_email, user.token_version,
-                                          amr="otp",
-                                          auth_time=carried.get("auth_time"))}
+    _audit(user.email, "admin_email_change_failed", target=row.new_email,
+           detail=f"wrong code for the {stage} address", ip=ip,
+           severity="warning")
+    if _note_code_failure(_email_change_lock_key(user.id)):
+        # Once, as the lock begins: a session is guessing at the owner's mailbox.
+        _audit(user.email, "admin_email_change_locked", target=row.new_email,
+               ip=ip, severity="critical")
+    raise HTTPException(status_code=400, detail=_EMAIL_CHANGE_BAD_CODE)
+
+@app.post("/api/admin/login-email/start")
+def start_admin_email_change(data: AdminEmailStartSchema, request: Request,
+                             actor: str = Depends(admin_actor),
+                             db: Session = Depends(get_db)):
+    """Step 1: mail a code to the CURRENT address, naming the requested one.
+    Replaces any pending change of this admin's and changes nothing else.
+
+    An address another account already holds is refused here (and again at the
+    last step, against a race) with one fixed message whoever holds it, and
+    nothing is mailed to it."""
+    ip = request.client.host if request.client else None
+    user = _email_change_admin(db, actor)
+    lock_key = _email_change_lock_key(user.id)
+    if _code_locked(lock_key):
+        # First, or restarting would hand out fresh guesses -- and the in-use
+        # check below would answer questions for free.
+        raise HTTPException(status_code=429, detail=_EMAIL_CHANGE_LOCKED)
+    # The shared validator (shape and the 254-character cap): this becomes the
+    # account's sign-in address and a mail recipient, so "a@b.c, x@y.z" or a
+    # 10 kB string must not get through.
+    try:
+        new_email = validate_email_format(data.new_email)
+    except HTTPException:
+        raise HTTPException(status_code=400, detail="Enter a valid email address")
+    if new_email == (user.email or "").strip().lower():
+        raise HTTPException(status_code=400,
+                            detail="That is already your sign-in address")
+    if _address_taken(db, new_email, user.id):
+        # Counted like a wrong code and audited, so a session cannot use this
+        # as a silent, unlimited "does this address have an account?" oracle.
+        _audit(user.email, "admin_email_change_refused", target=new_email,
+               detail="address already belongs to an account", ip=ip,
+               severity="warning")
+        if _note_code_failure(lock_key):
+            _audit(user.email, "admin_email_change_locked", target=new_email,
+                   ip=ip, severity="critical")
+        raise HTTPException(status_code=400, detail=EMAIL_CHANGE_UNAVAILABLE)
+    now = datetime.utcnow()
+    pending = (db.query(AdminEmailChange)
+               .filter(AdminEmailChange.user_id == user.id)
+               .with_for_update().first())
+    if pending and pending.created_at:
+        try:
+            too_soon = (now - datetime.fromisoformat(pending.created_at)
+                        ).total_seconds() < LOGIN_CODE_COOLDOWN_S
+        except ValueError:
+            too_soon = False
+        if too_soon:
+            raise HTTPException(status_code=429,
+                                detail="Wait a minute before asking for another code")
+    (db.query(AdminEmailChange)
+       .filter(AdminEmailChange.user_id == user.id)
+       .delete(synchronize_session=False))
+    row = AdminEmailChange(user_id=user.id, old_email=user.email,
+                           new_email=new_email, stage="current",
+                           created_at=now.isoformat())
+    code = _issue_email_change_code(row, now)
+    db.add(row)
+    try:
+        db.commit()
+    except IntegrityError:
+        # Another start for this admin committed first (user_id is unique).
+        db.rollback()
+        raise HTTPException(status_code=429,
+                            detail="Wait a minute before asking for another code")
+    _mail_email_change_code(
+        user.email, "Confirm your GoYo admin sign-in change",
+        "Someone signed in to your GoYo admin account asked to move its "
+        f"sign-in to <b>{_html_escape(new_email)}</b>. Nothing changes unless "
+        "this code is entered in the dashboard:", code)
+    _audit(user.email, "admin_email_change_requested", target=new_email,
+           ip=ip, severity="warning")
+    return {"status": "code_sent", "stage": "current", "new_email": new_email,
+            "expires_in_minutes": LOGIN_CODE_TTL_MIN}
+
+@app.post("/api/admin/login-email/verify-current")
+def verify_admin_email_change_current(data: AdminEmailCodeSchema,
+                                      request: Request,
+                                      actor: str = Depends(admin_actor),
+                                      db: Session = Depends(get_db)):
+    """Step 2: the current mailbox's code. On success that code is spent and a
+    separate one goes to the NEW address."""
+    ip = request.client.host if request.client else None
+    user = _email_change_admin(db, actor)
+    row = _pending_email_change(db, user, data.new_email, "current")
+    _check_email_change_code(db, user, row, data.code, ip)
+    row.stage = "new"
+    code = _issue_email_change_code(row, datetime.utcnow())
+    new_email = row.new_email
+    db.commit()
+    _mail_email_change_code(
+        new_email, "Confirm your new GoYo admin sign-in address",
+        "Enter this code in the GoYo dashboard to make this address your "
+        "admin sign-in:", code)
+    _audit(user.email, "admin_email_change_current_verified",
+           target=new_email, ip=ip, severity="info")
+    return {"status": "code_sent", "stage": "new", "new_email": new_email,
+            "expires_in_minutes": LOGIN_CODE_TTL_MIN}
+
+@app.post("/api/admin/login-email/confirm")
+def confirm_admin_email_change(data: AdminEmailCodeSchema, request: Request,
+                               actor: str = Depends(admin_actor),
+                               db: Session = Depends(get_db)):
+    """Step 3: the new mailbox's code. In one commit: switch the address, end
+    every session the account holds (this one too), burn every outstanding
+    sign-in code for both addresses and the pending change. Then tell the old
+    address. Returns NO token: the admin signs in again at the new address."""
+    ip = request.client.host if request.client else None
+    user = _email_change_admin(db, actor)
+    if not ADMIN_EMAIL_RENAME_ENABLED:
+        # Before the pending row is read: that read can delete an expired one,
+        # and checking the code would spend an attempt.
+        raise HTTPException(status_code=409, detail=_EMAIL_RENAME_OFF)
+    row = _pending_email_change(db, user, data.new_email, "new")
+    _check_email_change_code(db, user, row, data.code, ip)
+    old_email, new_email = user.email, row.new_email
+    if _address_taken(db, new_email, user.id):
+        db.delete(row)
+        db.commit()
+        raise HTTPException(status_code=400, detail=EMAIL_CHANGE_UNAVAILABLE)
+    # All of it inside the try: the unique index on users.email can fire at any
+    # autoflush after the address is set, not only at the commit.
+    try:
+        user = (db.query(User).filter(User.id == user.id)
+                .with_for_update().first())
+        (db.query(LoginCode)
+           .filter(func.lower(LoginCode.email).in_(
+               ((old_email or "").strip().lower(), new_email)))
+           .delete(synchronize_session=False))
+        (db.query(AdminEmailChange)
+           .filter(AdminEmailChange.user_id == user.id)
+           .delete(synchronize_session=False))
+        _bump_token_version(db, user)    # every token of the account dies
+        user.email = new_email
+        db.commit()
+    except IntegrityError:
+        db.rollback()                    # taken between the check and the write
+        raise HTTPException(status_code=400, detail=EMAIL_CHANGE_UNAVAILABLE)
+    # _bump_token_version dropped the old address's cached version; a stale one
+    # for the new address could only be another account's, but drop it anyway.
+    _TOKEN_VERSIONS.pop(new_email, None)
+    _CODE_FAILURES.pop(_email_change_lock_key(user.id), None)
+    _audit(new_email, "admin_login_email_changed", target=new_email,
+           detail=f"{old_email} -> {new_email}; every session signed out",
+           ip=ip, severity="warning")
+    notice = (
+        "<div style='font-family:system-ui,Arial,sans-serif;max-width:440px'>"
+        "<p>The sign-in address of your GoYo admin account was changed to "
+        f"<b>{_html_escape(new_email)}</b>. Sign-in codes now go there, and "
+        "every session of the account was signed out.</p>"
+        "<p style='color:#555'>If you didn't make this change, contact the GoYo "
+        "team straight away.</p></div>")
+    if not send_email(old_email, "Your GoYo admin sign-in address was changed",
+                      notice):
+        print("[email-change] could not notify the previous address")
+    return {"status": "ok", "email": new_email, "signed_out": True}
 
 def _require_verified_email(claims: dict, provider: str) -> None:
     """401 unless the provider says it verified the address in the token.
