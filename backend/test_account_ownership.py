@@ -777,3 +777,212 @@ def test_the_session_that_moved_an_address_may_write_under_it(db):
         assert u.id is not None
     finally:
         s.close()
+
+
+# ── Stage f: a rename moves the account, and leaves nothing behind ──────────
+
+import key_service
+
+_START = "/api/admin/login-email/start"
+_VERIFY = "/api/admin/login-email/verify-current"
+_CONFIRM = "/api/admin/login-email/confirm"
+
+
+@pytest.fixture
+def renames(monkeypatch):
+    """The admin email change, switched on, with the mail captured. The cutover
+    gate is DB-wide (every OWNED row settled, the vault balanced, ...) and other
+    test files share this database, so it is opened here and tested on its own
+    further down."""
+    sent = []
+    monkeypatch.setattr(main, "send_email",
+                        lambda to, subject, html, sender=None:
+                        sent.append((to, html)) or True)
+    monkeypatch.setattr(main, "ADMIN_EMAIL_RENAME_ENABLED", True)
+    monkeypatch.setattr(main, "account_cutover_status",
+                        lambda db: {"ok": True, "checks": {}})
+    monkeypatch.setattr(main, "LOGIN_CODE_COOLDOWN_S", 0)
+    # As test_admin_email_change does: bcrypt is slow, and its 72-byte limit
+    # trips over #92's code binding for long test addresses (reported there).
+    monkeypatch.setattr(main, "get_password_hash", lambda s: "h:" + s)
+    monkeypatch.setattr(main, "verify_password",
+                        lambda plain, hashed: hashed == "h:" + plain)
+    main.AccessGuardMiddleware._auth_hits.clear()
+    main._LOGIN_FAILURES.clear()
+    main._CODE_FAILURES.clear()
+    main._TOKEN_VERSIONS.clear()
+
+    def code_to(address):
+        for to, html in reversed(sent):
+            m = re.search(r">(\d{6})</p>", html)
+            if to == address and m:
+                return m.group(1)
+        raise AssertionError(f"no code mailed to {address}")
+
+    def rename(old, new):
+        assert client.post("/api/auth/request-code",
+                           json={"email": old}).status_code == 200
+        token = client.post("/api/auth/verify-code",
+                            json={"email": old, "code": code_to(old)}).json()["token"]
+        h = {"Authorization": f"Bearer {token}"}
+        assert client.post(_START, headers=h, json={"new_email": new}).status_code == 200
+        r = client.post(_VERIFY, headers=h,
+                        json={"new_email": new, "code": code_to(old)})
+        assert r.status_code == 200, r.text
+        return client.post(_CONFIRM, headers=h,
+                           json={"new_email": new, "code": code_to(new)})
+    return rename
+
+
+def _admin(db, email):
+    u = _user(db, email)
+    u.role = "Admin"
+    db.commit()
+    return u
+
+
+def _owned_by(db, model, uid, **fields):
+    row = model(**fields, **main._owned(uid))
+    db.add(row)
+    db.commit()
+    return row
+
+
+def test_the_decisive_one(db, renames, monkeypatch):
+    """Rename an admin: they keep their trips, wallet and everything else; a
+    brand-new account registering the old address starts with nothing."""
+    old, new, friend = _addr("admin-old"), _addr("admin-new"), _addr("friend")
+    admin = _admin(db, old)
+    _user(db, friend)
+    app = {"Authorization": "Bearer " + main.create_session_token(old, 0, uid=admin.id)}
+    trip = _save_trip(old, app)
+    place = _owned_by(db, main.SavedPlace, admin.id, user_email=old, place_id=4242)
+    visit = _owned_by(db, main.PlaceVisit, admin.id, user_email=old, place_id=4242,
+                      visited_at="2026-11-20T10:00:00", points_awarded=10)
+    wallet = _owned_by(db, main.UserCoin, admin.id, user_email=old, coins=15,
+                       paid_levels=3)
+    profile = main.ConnectProfile(user_email=old, user_id=admin.id,
+                                  created_at="2026-11-20 10:00:00")
+    a, b = sorted([old, friend])
+    match = main.ConnectMatch(user_a=a, user_b=b, created_at="2026-11-20 10:00:00")
+    master = key_service.new_key()
+    db.add_all([profile, match,
+                main.UserMasterKey(user_email=old, created_at="2026-11-20",
+                                   wrapped_key=key_service.wrap_master(old, master))])
+    db.commit()
+    db.add(main.ConnectMessage(match_id=match.id, sender_email=old, text="hi",
+                               created_at="2026-11-20 10:00:00"))
+    db.add(main.ModerationAction(subject_email=old, kind="warning", category="x",
+                                 reason="r", actor="mod@goyo.test",
+                                 created_at="2026-11-20 10:00:00"))
+    db.commit()
+
+    r = renames(old, new)
+    assert r.status_code == 200, r.text
+    db.expire_all()
+
+    # The renamed admin keeps everything, at the new address.
+    admin = db.query(main.User).get(admin.id)
+    assert admin.email == new and admin.email_since is not None
+    h = {"Authorization": "Bearer " + main.create_session_token(
+        new, admin.token_version, uid=admin.id, es=admin.email_since)}
+    listed = client.get(f"/api/app/users/{new}/itineraries", headers=h).json()
+    assert [t["id"] for t in listed["itineraries"]] == [trip]
+    assert client.get(f"/api/app/users/{new}/saved-places", headers=h).json() == [4242]
+    for row in (place, visit, wallet):
+        row = db.query(type(row)).get(row.id)
+        assert (row.user_id, row.user_email) == (admin.id, new)
+    assert db.query(main.ConnectProfile).get(profile.id).user_email == new
+    m = db.query(main.ConnectMatch).get(match.id)
+    assert sorted([m.user_a, m.user_b]) == sorted([new, friend])
+    assert m.user_a < m.user_b                    # looked up by the sorted pair
+    assert db.query(main.ConnectMessage).filter(
+        main.ConnectMessage.match_id == match.id).one().sender_email == new
+    mk = db.query(main.UserMasterKey).filter(main.UserMasterKey.user_email == new).one()
+    assert key_service.unwrap_master(new, mk.wrapped_key) == master
+    assert db.query(main.ModerationAction).filter(
+        main.ModerationAction.subject_email == new).count() == 1   # a ban follows
+
+    # Nothing live is left under the old address, and no old token opens it.
+    assert main._address_blockers(db, old) == ["recently_released"]
+    assert main.decode_session_token(app["Authorization"][7:]) is None
+
+    # A brand-new account at the old address starts empty.
+    monkeypatch.setattr(main, "ADDRESS_REUSE_FENCE_S", 0)
+    newbie = main._create_oauth_user(db, old, "New", "Person", "1990-01-01", "female")
+    hn = {"Authorization": "Bearer " + main.create_session_token(
+        old, 0, uid=newbie.id, es=newbie.email_since)}
+    assert client.get(f"/api/app/users/{old}/itineraries", headers=hn).json()["itineraries"] == []
+    assert client.get(f"/api/app/users/{old}/saved-places", headers=hn).json() == []
+    progress = client.get(f"/api/app/users/{old}/progress", headers=hn).json()
+    assert progress["completed_count"] == 0 and progress["total_xp"] == 0
+    assert db.query(main.ConnectProfile).filter(
+        main.ConnectProfile.user_email == old).count() == 0
+    assert db.query(main.ModerationAction).filter(
+        main.ModerationAction.subject_email == old).count() == 0
+
+
+def test_a_rename_onto_an_address_with_leftovers_changes_nothing(db, renames):
+    old, new = _addr("lo-old"), _addr("lo-new")
+    admin = _admin(db, old)
+    db.add(main.SupportMessage(user_email=new, sender="user", text="stale",
+                               created_at="2026-11-01T00:00:00"))
+    db.commit()
+    r = renames(old, new)
+    assert r.status_code == 400
+    db.expire_all()
+    assert db.query(main.User).get(admin.id).email == old
+
+
+def test_a_master_key_that_will_not_unwrap_stops_the_whole_rename(db, renames):
+    old, new = _addr("mk-old"), _addr("mk-new")
+    admin = _admin(db, old)
+    db.add(main.UserMasterKey(user_email=old, created_at="2026-11-20",
+                              wrapped_key=key_service.wrap_master(_addr("x"), key_service.new_key())))
+    trip = _trip(db, old, "2026-11-20 10:00")
+    trip.user_id, trip.owner_state = admin.id, "owned"
+    db.commit()
+    r = renames(old, new)
+    assert r.status_code == 409
+    db.expire_all()
+    assert db.query(main.User).get(admin.id).email == old
+    assert db.query(main.SavedItinerary).get(trip.id).user_email == old
+    assert db.query(main.UserMasterKey).filter(
+        main.UserMasterKey.user_email == old).count() == 1
+
+
+def test_history_keeps_the_address_it_was_written_with(db, renames):
+    old, new = _addr("hist-old"), _addr("hist-new")
+    _admin(db, old)
+    db.add(main.AuditLog(created_at="2026-11-20T00:00:00", actor=old,
+                         action="something", severity="info"))
+    db.commit()
+    assert renames(old, new).status_code == 200
+    assert db.query(main.AuditLog).filter(main.AuditLog.actor == old,
+                                          main.AuditLog.action == "something").count() == 1
+
+
+def test_renames_wait_for_the_cutover_gate(db, monkeypatch):
+    monkeypatch.setattr(main, "account_cutover_status",
+                        lambda db: {"ok": False, "checks": {"wallets_v2": False}})
+    assert main.ADMIN_EMAIL_RENAME_ENABLED is True     # the switch ships on
+    a = _addr("gated")
+    u = _admin(db, a)
+    token = main.create_session_token(a, 0, amr="otp", uid=u.id)
+    r = client.post(_CONFIRM, headers={"Authorization": f"Bearer {token}"},
+                    json={"new_email": _addr("gated-new"), "code": "000000"})
+    assert r.status_code == 409
+
+
+def test_each_cutover_check_can_fail(db, monkeypatch):
+    monkeypatch.delenv("GOYO_WALLET_SEAL", raising=False)
+    db.add(main.SavedPlace(user_email=_addr("pending"), place_id=1))   # NULL state
+    db.add(main.DeletedAccount(email=_addr("unbound"), user_name="x",
+                               restored=False, deleted_at="2026-11-01T00:00:00"))
+    db.commit()
+    status = main.account_cutover_status(db)
+    assert status["ok"] is False
+    assert status["checks"]["backfill_complete"] is False
+    assert status["checks"]["wallets_v2"] is False
+    assert status["checks"]["deletions_bound"] is False
+    assert status["checks"]["unique_indexes"] is True

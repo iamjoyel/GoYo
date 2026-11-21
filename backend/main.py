@@ -2665,12 +2665,14 @@ _TV_TTL_S = 30.0
 # being taken again for longer than that, so no entry spans a change of holder.
 _TOKEN_VERSIONS: dict = {}
 
-def _current_account(email: str):
+def _current_account(email: str, fresh: bool = False):
     """(token_version, user_id, email_since) of the account holding `email`;
-    (0, None, None) when nobody does; None when the database could not say."""
+    (0, None, None) when nobody does; None when the database could not say.
+    `fresh` skips the cache (decode_session_account, when the cache disagrees
+    with the account a token names)."""
     now = time.time()
     hit = _TOKEN_VERSIONS.get(email)
-    if hit and now - hit[1] < _TV_TTL_S:
+    if hit and not fresh and now - hit[1] < _TV_TTL_S:
         return hit[0], hit[2], hit[3]
     try:
         db = SessionLocal()
@@ -2839,6 +2841,15 @@ def decode_session_account(token: str) -> Optional[Tuple[str, Optional[int]]]:
             # before, and the token can still speak only for its own uid.
             return email, payload.get("uid")
         current, user_id, email_since = found
+        if ("uid" in payload
+                and not _token_fits_account(payload, user_id, email_since)):
+            # The cache may predate the account the token names: a new account
+            # at an address this worker last saw unheld. Ask once before saying
+            # no, or a fresh sign-up would be signed straight out again.
+            found = _current_account(email, fresh=True)
+            if found is None:
+                return email, payload.get("uid")
+            current, user_id, email_since = found
         if int(payload.get("tv", 0) or 0) != current:
             return None
         if not _token_fits_account(payload, user_id, email_since):
@@ -4067,7 +4078,7 @@ EMAIL_CHANGE_UNAVAILABLE = "That address can't be used for an admin sign-in"
 # that address would inherit them. Until those rows are keyed to the account id
 # and follow a rename, confirm answers 409 before it writes anything. The work
 # that re-keys them lifts this by setting it to True.
-ADMIN_EMAIL_RENAME_ENABLED = False
+ADMIN_EMAIL_RENAME_ENABLED = True     # still gated: account_cutover_status
 _EMAIL_RENAME_OFF = "Changing the login email is temporarily unavailable"
 _EMAIL_CHANGE_BAD_CODE = "That code is wrong or has expired. Start again if it keeps failing."
 _EMAIL_CHANGE_LOCKED = "Too many wrong codes. Try again in an hour."
@@ -4278,9 +4289,10 @@ def confirm_admin_email_change(data: AdminEmailCodeSchema, request: Request,
     address. Returns NO token: the admin signs in again at the new address."""
     ip = request.client.host if request.client else None
     user = _email_change_admin(db, actor)
-    if not ADMIN_EMAIL_RENAME_ENABLED:
+    if not ADMIN_EMAIL_RENAME_ENABLED or not account_cutover_status(db)["ok"]:
         # Before the pending row is read: that read can delete an expired one,
-        # and checking the code would spend an attempt.
+        # and checking the code would spend an attempt. The cutover gate keeps
+        # this off until every row is owned by an account, not an address.
         raise HTTPException(status_code=409, detail=_EMAIL_RENAME_OFF)
     row = _pending_email_change(db, user, data.new_email, "new")
     _check_email_change_code(db, user, row, data.code, ip)
@@ -4292,6 +4304,9 @@ def confirm_admin_email_change(data: AdminEmailCodeSchema, request: Request,
     # All of it inside the try: the unique index on users.email can fire at any
     # autoflush after the address is set, not only at the commit.
     try:
+        # Addresses first (exclusive), then the account row: the order every
+        # writer takes them in.
+        _move_account_email(db, user, old_email, new_email)
         user = (db.query(User).filter(User.id == user.id)
                 .with_for_update().first())
         (db.query(LoginCode)
@@ -8408,6 +8423,11 @@ def _load_coin_secret() -> bytes:
 
 _COIN_SECRET = _load_coin_secret()
 
+# Wallets are sealed over the account id (seal_version 2) only once this is set
+# on every worker: the build before this one verifies seals over the address and
+# would read a v2 wallet as tampered. design.md, "Wallet cutover and rollback".
+WALLET_SEAL_V2 = os.getenv("GOYO_WALLET_SEAL", "").strip().lower() == "v2"
+
 def _coin_signature(email: str, coins: int, paid_levels: int, salt: str) -> str:
     return hmac.new(
         _COIN_SECRET, f"{email}|{coins}|{paid_levels}|{salt}".encode(), hashlib.sha256
@@ -11979,6 +11999,98 @@ def _guard_address_writes(session, flush_context, instances) -> None:
 from sqlalchemy import event as _sa_event
 _sa_event.listen(SessionLocal, "after_begin", _session_opened)
 _sa_event.listen(SessionLocal, "before_flush", _guard_address_writes)
+
+def _move_account_email(db: Session, user: "User", old_email: str,
+                        new_email: str) -> None:
+    """Everything an address change does to the data, in the caller's
+    transaction (the caller then sets users.email and commits).
+
+    OWNED rows keep their owner -- it is user_id -- and only their address copy
+    is refreshed, which keeps the email-unique indexes free for whoever takes
+    the old address next. MOVED rows are re-keyed to the new address. HISTORY
+    keeps what it said. Both addresses are held exclusively first, so a write
+    racing this either committed before it (and is moved with the rest) or is
+    refused by _guard_address_writes.
+
+    Refuses, with nothing written, when the new address still has anything
+    attached, or when the Connect master key cannot be unwrapped: its wrapping
+    is derived from the address, so a key that did not move is chats lost.
+    """
+    old, new = _norm_address(old_email), _norm_address(new_email)
+    for address in sorted({old, new}):
+        _lock_address(db, address, shared=False)
+    blockers = _address_blockers(db, new, acquirer_id=user.id)
+    if blockers:
+        db.rollback()
+        _audit("system", "address_acquisition_held", target=new,
+               detail="rename: " + ",".join(blockers), severity="warning")
+        raise HTTPException(status_code=400, detail=EMAIL_CHANGE_UNAVAILABLE)
+    key = (db.query(UserMasterKey)
+           .filter(func.lower(UserMasterKey.user_email) == old).first())
+    if key is not None:
+        master = key_service.unwrap_master(old, key.wrapped_key)
+        if master is None:
+            db.rollback()
+            raise HTTPException(
+                status_code=409,
+                detail="This account's chat keys could not be moved, so nothing "
+                       "was changed. Contact the GoYo team.")
+        (db.query(UserMasterKey).filter(UserMasterKey.id == key.id)
+           .update({UserMasterKey.user_email: new,
+                    UserMasterKey.wrapped_key: key_service.wrap_master(new, master)},
+                   synchronize_session=False))
+    for model, col, kind in ACCOUNT_EMAIL_COLUMNS:
+        if kind != "MOVED" or model is UserMasterKey:
+            continue
+        column = getattr(model, col)
+        (db.query(model).filter(func.lower(column) == old)
+           .update({column: new}, synchronize_session=False))
+    # Matches are looked up by the sorted pair; the move may have broken it.
+    for mid, a, b in (db.query(ConnectMatch.id, ConnectMatch.user_a,
+                               ConnectMatch.user_b)
+                      .filter(or_(ConnectMatch.user_a == new,
+                                  ConnectMatch.user_b == new)).all()):
+        if (a or "") > (b or ""):
+            (db.query(ConnectMatch).filter(ConnectMatch.id == mid)
+               .update({ConnectMatch.user_a: b, ConnectMatch.user_b: a},
+                       synchronize_session=False))
+    for model in OWNED_MODELS:
+        (db.query(model).filter(model.user_id == user.id)
+           .update({model.user_email: new}, synchronize_session=False))
+    user.email_since = int(time.time())
+    _record_address_event(db, old, "released", user.id)
+    _record_address_event(db, new, "acquired", user.id)
+
+def account_cutover_status(db: Session) -> dict:
+    """Whether address changes may run: the account-ID cutover is finished.
+
+    The rollback table in design.md says why each matters. Renames stay off
+    (409) until every check holds; nothing here repairs anything."""
+    from sqlalchemy import inspect as _sa_inspect
+    pending = {m.__tablename__: db.query(m).filter(m.owner_state == None).count()   # noqa: E711
+               for m in OWNED_MODELS}
+    present = set()
+    inspector = _sa_inspect(db.get_bind())
+    for _name, table, _cols in _ADDITIVE_UNIQUE_INDEXES:
+        present |= {i["name"] for i in inspector.get_indexes(table)}
+    vault = db.query(GlobalVault).first()
+    in_wallets = int(db.query(func.coalesce(func.sum(UserCoin.coins), 0)).scalar() or 0)
+    checks = {
+        "backfill_complete": not any(pending.values()),
+        "unique_indexes": all(n in present for n, _t, _c in _ADDITIVE_UNIQUE_INDEXES),
+        "wallets_v2": (WALLET_SEAL_V2 and db.query(UserCoin).filter(
+            UserCoin.owner_state == account_ownership.OWNED,
+            or_(UserCoin.seal_version == None,          # noqa: E711
+                UserCoin.seal_version != 2)).count() == 0),
+        "vault_balanced": (vault is not None and (vault.total_minted or 0)
+                           == (vault.coins or 0) + in_wallets),
+        "deletions_bound": db.query(DeletedAccount).filter(
+            DeletedAccount.user_id == None,                # noqa: E711
+            or_(DeletedAccount.restored == False,          # noqa: E712
+                DeletedAccount.restored == None),          # noqa: E711
+            DeletedAccount.purged_at == None).count() == 0,  # noqa: E711
+    }
+    return {"ok": all(checks.values()), "checks": checks, "pending": pending}
 
 _schema_lock = _begin_schema_lock(engine)   # see _SCHEMA_LOCK_KEY
 Base.metadata.create_all(bind=engine)
