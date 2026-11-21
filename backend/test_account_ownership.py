@@ -815,11 +815,6 @@ def renames(monkeypatch):
     monkeypatch.setattr(main, "account_cutover_status",
                         lambda db: {"ok": True, "checks": {}})
     monkeypatch.setattr(main, "LOGIN_CODE_COOLDOWN_S", 0)
-    # As test_admin_email_change does: bcrypt is slow, and its 72-byte limit
-    # trips over #92's code binding for long test addresses (reported there).
-    monkeypatch.setattr(main, "get_password_hash", lambda s: "h:" + s)
-    monkeypatch.setattr(main, "verify_password",
-                        lambda plain, hashed: hashed == "h:" + plain)
     main.AccessGuardMiddleware._auth_hits.clear()
     main._LOGIN_FAILURES.clear()
     main._CODE_FAILURES.clear()
