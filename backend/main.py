@@ -8,6 +8,7 @@ from fastapi.exceptions import RequestValidationError
 from starlette.middleware.base import BaseHTTPMiddleware
 import re
 from pydantic import BaseModel, Field, StringConstraints, field_validator, model_validator
+import animated_images
 import key_service
 import logging
 import knowledge_pipeline
@@ -416,6 +417,15 @@ def _store_variants(file_name: str, img) -> None:
             pass
 
 
+def _sanitized_animation(data: bytes, kind: str):
+    """animated_images.sanitize_animation, with its refusal as the 400 to send.
+    Never falls back to the original: that would publish its metadata."""
+    try:
+        return animated_images.sanitize_animation(data, kind, MAX_UPLOAD_PIXELS)
+    except animated_images.AnimationRefused as refused:
+        raise HTTPException(status_code=400, detail=str(refused))
+
+
 def _check_image_bytes(data: bytes) -> str:
     """Everything that can be said about an upload from its bytes alone, before a
     decoder runs on it: the size, the type from the magic bytes, and the picture's
@@ -467,7 +477,7 @@ def save_upload_image(file: UploadFile) -> str:
 
     # Cost control: photos display at phone sizes — cap the long edge at
     # 1600 px and re-encode, cutting storage and bandwidth several-fold.
-    # (GIFs skipped: resizing would drop their animation frames.)
+    # (Animations are not resized: animated_images bounds their cost instead.)
     #
     # Every JPEG, PNG and WebP is written again, not only the large ones: an image of
     # 1600 px or less used to be stored byte for byte, so whatever the phone (or the
@@ -488,10 +498,14 @@ def save_upload_image(file: UploadFile) -> str:
             # metadata, so it is refused.
             raise HTTPException(status_code=400,
                                 detail="That file is not a valid image")
-        if getattr(img, "is_animated", False):
-            # An animated WebP stays as sent, like a GIF: one frame written again
-            # would end the animation. The derivatives are made from its first frame.
-            decoded = img
+        if kind != "jpg" and getattr(img, "is_animated", False):
+            # An animated WebP or PNG is rebuilt from its frames, keeping only their
+            # timing, the loop and transparency: one frame written again would end
+            # the animation, and stored as sent it kept its GPS (owner report,
+            # 2026-11-20). The derivatives are made from its clean first frame.
+            # (A multi-picture JPEG, MPO, also says it is animated: it is a photo,
+            # and the still path below writes its first picture.)
+            data, decoded = _sanitized_animation(data, kind)
         else:
             # The camera's rotation lives in the metadata about to be dropped, and a
             # browser applies it from there: put it into the pixels first, or the
@@ -511,6 +525,10 @@ def save_upload_image(file: UploadFile) -> str:
             img.save(out, fmt, **options)
             data = out.getvalue()
             decoded = img      # reused for the derivatives, decoded only once
+    elif kind == "gif":
+        # Every GIF, a still one too: a comment or an XMP extension rides along in
+        # either. GIFs still get no derivatives (decoded stays None).
+        data, _ = _sanitized_animation(data, kind)
 
     file_name = f"{uuid.uuid4()}.{kind}"
     _put_object(file_name, data,
@@ -692,7 +710,10 @@ class OwnershipGuardMiddleware(BaseHTTPMiddleware):
         if not claimed:
             return await call_next(request)
 
-        caller = (bearer_email(request) or "").strip().lower()
+        try:
+            caller = (bearer_email(request) or "").strip().lower()
+        except SessionCheckUnavailable:
+            return session_unavailable_response()
         if not caller or claimed != {caller}:
             _log_session_refusal(request)
             return JSONResponse(
@@ -1817,7 +1838,10 @@ class AccessGuardMiddleware(BaseHTTPMiddleware):
             elif path.startswith("/api/admin"):
                 authz = request.headers.get("authorization", "")
                 token = authz[7:] if authz.lower().startswith("bearer ") else ""
-                email = decode_session_token(token) if token else None
+                try:
+                    email = decode_session_token(token) if token else None
+                except SessionCheckUnavailable:
+                    return session_unavailable_response()
                 ok = False
                 why = None
                 if email:
@@ -1825,6 +1849,10 @@ class AccessGuardMiddleware(BaseHTTPMiddleware):
                     try:
                         u = db.query(User).filter(User.email == email).first()
                         ok = bool(u and u.role == "Admin" and u.status == "Active")
+                    except Exception:
+                        # Same rule as the version check: unknown is a 503, not
+                        # a 500, and never a pass.
+                        return session_unavailable_response()
                     finally:
                         db.close()
                     # Only a session the emailed code produced opens the admin API
@@ -2256,7 +2284,12 @@ def _log_session_refusal(request: Request) -> None:
                 # Only now the version, which may cost a query: a stuck client
                 # repeats an expired token every poll.
                 current = _current_token_version(claims.get("sub") or "")
-                if current >= 0 and int(claims.get("tv", 0) or 0) != current:
+                if current.state == TokenVersionLookup.MISSING:
+                    reason = "no account"
+                elif current.state == TokenVersionLookup.UNAVAILABLE:
+                    reason = "unverifiable"
+                elif (current.state == TokenVersionLookup.OK
+                        and int(claims.get("tv", 0) or 0) != current.version):
                     reason = "revoked"
                 else:
                     reason = "other account"
@@ -2418,32 +2451,74 @@ JWT_ALGORITHM = "HS256"
 _TV_TTL_S = 30.0
 _TOKEN_VERSIONS: dict = {}      # email -> (version, cached_at)
 
-def _current_token_version(email: str) -> int:
+def _read_token_version(email: str) -> Optional[int]:
+    """The account's token_version from the database, or None when no row
+    holds `email`. Raises whatever the database raises."""
+    db = SessionLocal()
+    try:
+        row = db.query(User.token_version).filter(
+            User.email == email).first()
+        return int(row[0] or 0) if row else None
+    finally:
+        db.close()
+
+class TokenVersionLookup:
+    """What _current_token_version found, as one of three explicit answers.
+
+    OK: `version` is the account's token_version, from the database or a cache
+    entry younger than _TV_TTL_S. MISSING: no users row holds the email.
+    UNAVAILABLE: the read failed and nothing fresh vouches for the account.
+    """
+    OK, MISSING, UNAVAILABLE = "ok", "missing", "unavailable"
+    __slots__ = ("state", "version")
+
+    def __init__(self, state: str, version: int = 0):
+        self.state = state
+        self.version = version
+
+class SessionCheckUnavailable(HTTPException):
+    """A session could not be checked: 503 with Retry-After, never 401.
+
+    Raised by decode_session_token when the lookup is UNAVAILABLE. It used to
+    answer -1 there and the decode skipped the version comparison, so during a
+    database blip a revoked token (a signed-out phone, a suspended account, a
+    password changed against a thief) was let in everywhere. Refusing with a
+    401 instead would sign every phone out over a blip -- the app ends a
+    session on a 401 alone -- so it is a 503 the app retries. Routes get it
+    from FastAPI's handler; the BaseHTTPMiddleware guards, which that handler
+    does not cover, answer it with session_unavailable_response(); the Connect
+    socket closes with 1013.
+    """
+    def __init__(self):
+        super().__init__(
+            status_code=503,
+            detail="GoYo couldn't check your session just now. Please try again in a moment.",
+            headers={"Retry-After": "5"})
+
+def session_unavailable_response() -> JSONResponse:
+    exc = SessionCheckUnavailable()
+    return JSONResponse(status_code=exc.status_code,
+                        content={"detail": exc.detail}, headers=exc.headers)
+
+def _current_token_version(email: str) -> TokenVersionLookup:
     now = time.time()
     hit = _TOKEN_VERSIONS.get(email)
     if hit and now - hit[1] < _TV_TTL_S:
-        return hit[0]
-    version = 0
+        return TokenVersionLookup(TokenVersionLookup.OK, hit[0])
     try:
-        db = SessionLocal()
-        try:
-            row = db.query(User.token_version).filter(
-                User.email == email).first()
-            # No row is version 0 too: the token then fails on its own, in the
-            # route that looks the user up.
-            version = int((row[0] if row else 0) or 0)
-        finally:
-            db.close()
+        version = _read_token_version(email)
     except Exception:
-        # A database blip must not sign the whole userbase out; fall back to
-        # accepting the token, exactly as before this existed.
-        if hit:
-            return hit[0]
-        return -1
+        # Unknown, which is neither "valid" nor "revoked". A stale entry does
+        # not vouch: it is the revocation it may have missed that matters.
+        return TokenVersionLookup(TokenVersionLookup.UNAVAILABLE)
+    if version is None:
+        # Not cached: it needs a validly signed token, so it is rare, and a
+        # remembered miss would refuse a re-created account for _TV_TTL_S.
+        return TokenVersionLookup(TokenVersionLookup.MISSING)
     if len(_TOKEN_VERSIONS) > 10000:      # cap memory under abuse
         _TOKEN_VERSIONS.clear()
     _TOKEN_VERSIONS[email] = (version, now)
-    return version
+    return TokenVersionLookup(TokenVersionLookup.OK, version)
 
 def _bump_token_version(db: Session, user: "User") -> None:
     """Invalidate every session token this account holds. Caller commits."""
@@ -2533,7 +2608,10 @@ def create_session_token(email: str, token_version: int = 0,
     return jwt.encode(payload, JWT_SECRET_KEY, algorithm=JWT_ALGORITHM)
 
 def decode_session_token(token: str) -> Optional[str]:
-    """Return the email a session token belongs to, or None if it's invalid."""
+    """Return the email a session token belongs to, or None if it's invalid.
+
+    Raises SessionCheckUnavailable (503) when its revocation cannot be checked:
+    a token is never let through unchecked, and never refused for a blip."""
     try:
         payload = jwt.decode(token, JWT_SECRET_KEY, algorithms=[JWT_ALGORITHM])
         if payload.get("typ") == "signup":
@@ -2547,7 +2625,10 @@ def decode_session_token(token: str) -> Optional[str]:
         # which matches the NULL the migration leaves on existing rows -- so
         # shipping revocation did not invalidate anybody's live session.
         current = _current_token_version(email)
-        if current >= 0 and int(payload.get("tv", 0) or 0) != current:
+        if current.state == TokenVersionLookup.UNAVAILABLE:
+            raise SessionCheckUnavailable()
+        if (current.state == TokenVersionLookup.MISSING
+                or int(payload.get("tv", 0) or 0) != current.version):
             return None
         return email
     except jwt.PyJWTError:
@@ -3717,8 +3798,11 @@ def refresh_session(request: Request, db: Session = Depends(get_db)):
     if claims.get("amr") == "otp":
         raise invalid       # an admin's session ends on schedule; the code renews it
     # The token's own `sub`, exactly as it was minted from users.email.
-    user = (db.query(User).filter(User.email == claims.get("sub"))
-            .with_for_update().first())
+    try:
+        user = (db.query(User).filter(User.email == claims.get("sub"))
+                .with_for_update().first())
+    except Exception:
+        raise SessionCheckUnavailable()     # unknown: retry, keep the token
     row_tv = int(user.token_version or 0) if user else None
     if (user is None or user.status == "Suspended"
             or int(claims.get("tv", 0) or 0) != row_tv):
@@ -15489,6 +15573,14 @@ WS_AUTH_TIMEOUT_S = 10
 # How often a connected socket reads its token again (see the loop below).
 WS_RECHECK_S = 60
 
+def _socket_session_live(token: str, claimed: str) -> Optional[bool]:
+    """True: `token` is `claimed`'s live session. False: it is not. None: it
+    cannot be checked right now (SessionCheckUnavailable)."""
+    try:
+        return (decode_session_token(token) or "").strip().lower() == claimed
+    except SessionCheckUnavailable:
+        return None
+
 @app.websocket("/ws/connect/{email}")
 async def connect_websocket(websocket: WebSocket, email: str):
     """Live push channel: match alerts and incoming chat messages.
@@ -15514,8 +15606,10 @@ async def connect_websocket(websocket: WebSocket, email: str):
                 token = str(payload.get("token") or "")
         except ValueError:
             token = raw.strip()          # tolerate a bare token frame
-        if (decode_session_token(token) or "").strip().lower() != claimed \
-                or not claimed:
+        # Off the event loop: a cache miss reads the database, and a pooler
+        # that is not answering would stall every socket and request here.
+        live = await asyncio.to_thread(_socket_session_live, token, claimed)
+        if live is False or not claimed:
             await websocket.close(code=1008)   # policy violation
             return
     except (asyncio.TimeoutError, WebSocketDisconnect, RuntimeError):
@@ -15525,7 +15619,12 @@ async def connect_websocket(websocket: WebSocket, email: str):
             pass
         return
 
-    await _connect_ws.register(claimed, websocket, accept=False)
+    # Unknown (live is None) pauses delivery rather than closing: the app resets its
+    # reconnect backoff once a socket opens, so a close here would bring every phone
+    # back every 5 s for the whole outage, each with another read of the database.
+    registered = bool(live)
+    if registered:
+        await _connect_ws.register(claimed, websocket, accept=False)
     try:
         while True:
             try:
@@ -15537,13 +15636,22 @@ async def connect_websocket(websocket: WebSocket, email: str):
             # request gets, so a token that has expired, been revoked (a sign-out, a
             # suspension) or outlived its session limit loses the channel that carries
             # every chat message as it arrives. It used to be checked once.
-            if (decode_session_token(token) or "").strip().lower() != claimed:
+            # A token that cannot be checked is paused: nothing is delivered to it
+            # until a later check vouches for it again.
+            live = await asyncio.to_thread(_socket_session_live, token, claimed)
+            if live is False:
                 _connect_ws.unregister(claimed, websocket)
                 try:
                     await websocket.close(code=1008)    # policy violation
                 except RuntimeError:
                     pass                  # the phone had already gone
                 return
+            if live is None and registered:
+                _connect_ws.unregister(claimed, websocket)
+                registered = False
+            elif live and not registered:
+                await _connect_ws.register(claimed, websocket, accept=False)
+                registered = True
     except WebSocketDisconnect:
         _connect_ws.unregister(claimed, websocket)
 
