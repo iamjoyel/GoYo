@@ -59,6 +59,9 @@ CONFIRM = "/api/admin/login-email/confirm"
 
 # By name, so the file loads (and fails on behaviour) before the model exists.
 _CHANGE_MODEL = lambda: getattr(main, "AdminEmailChange", None)  # noqa: E731
+# Read at import, before any fixture patches it: the value main.py ships with.
+_SHIPPED_RENAME_FLAG = getattr(main, "ADMIN_EMAIL_RENAME_ENABLED", None)
+RENAME_OFF = "Changing the login email is temporarily unavailable"
 
 
 def teardown_module(module):
@@ -97,6 +100,11 @@ def _clean(monkeypatch):
                         lambda plain, hashed: hashed == "h:" + plain)
     # Several sign-ins and starts per test; the cooldown has its own test.
     monkeypatch.setattr(main, "LOGIN_CODE_COOLDOWN_S", 0)
+    # The rename itself is switched off until other tables follow the address
+    # (see test_the_rename_is_switched_off_*). Everything else here tests the
+    # flow it guards, so it runs with the switch on. raising=False so the file
+    # still loads, and fails on behaviour, before the flag exists.
+    monkeypatch.setattr(main, "ADMIN_EMAIL_RENAME_ENABLED", True, raising=False)
     _reset_db()
     _user(ADMIN, "owner_admin", "Admin")
     yield
@@ -431,6 +439,55 @@ def test_an_address_taken_during_the_change_is_refused_at_the_end(mail):
 
 
 # -- success ----------------------------------------------------------------------------
+
+# -- the rename is switched off for now ---------------------------------------------------
+#
+# Owner decision 2026-11-21. A rename moves users.email and the login codes, but
+# trips, the wallet, Connect data and the rest stay keyed to the old address, and
+# an account that later registers that address would inherit them. Until rows are
+# keyed to the account id and follow a rename, the final step refuses before it
+# writes anything. One module-level flag lifts it.
+
+def test_the_rename_is_switched_off_as_shipped():
+    assert _SHIPPED_RENAME_FLAG is False
+
+
+def test_the_rename_is_switched_off_before_anything_is_written(mail, monkeypatch):
+    token = _sign_in(mail)
+    code = _to_new_stage(mail, token)
+    monkeypatch.setattr(main, "ADMIN_EMAIL_RENAME_ENABLED", False)
+    mailed = len(mail)
+
+    r = _confirm(token, code)
+    assert r.status_code == 409, r.text
+    assert r.json() == {"detail": RENAME_OFF}
+    assert _exists(ADMIN) and not _exists(NEW)
+    assert _opens_admin_api(token), "nothing was revoked"
+    assert len(mail) == mailed, "no mail goes out, the old-address notice included"
+    assert not _audit_rows("admin_login_email_changed")
+    db = main.SessionLocal()
+    try:
+        row = db.query(_CHANGE_MODEL()).one()
+        assert row.stage == "new" and (row.attempts or 0) == 0, \
+            "the pending change and its code must be left exactly as they were"
+    finally:
+        db.close()
+
+    # Proof that nothing was written: with the switch on, the same code finishes it.
+    monkeypatch.setattr(main, "ADMIN_EMAIL_RENAME_ENABLED", True)
+    assert _confirm(token, code).status_code == 200
+    assert _exists(NEW)
+
+
+def test_the_switch_does_not_turn_a_wrong_code_into_a_free_guess(mail, monkeypatch):
+    # The 409 comes first, so a guess made while it is off is never checked at all.
+    token = _sign_in(mail)
+    _to_new_stage(mail, token)
+    monkeypatch.setattr(main, "ADMIN_EMAIL_RENAME_ENABLED", False)
+    for _ in range(main.LOGIN_CODE_MAX_ATTEMPTS + 1):
+        assert _confirm(token, "999999").status_code == 409
+    assert not _audit_rows("admin_email_change_failed")
+
 
 def test_success_switches_the_address_and_ends_every_session(mail):
     first = _sign_in(mail)

@@ -256,6 +256,8 @@ def test_changing_the_login_email_hands_back_no_session_to_extend(monkeypatch):
     """The change used to re-issue a token (keeping `auth_time`, so it bought no
     hours). It now ends every session and returns none: there is nothing left to
     extend, and the admin signs in again at the new address."""
+    # Switched off in production for now (test_admin_email_change.py says why).
+    monkeypatch.setattr(main, "ADMIN_EMAIL_RENAME_ENABLED", True, raising=False)
     sent = []
     monkeypatch.setattr(main, "send_email",
                         lambda to, subject, html, sender=None:

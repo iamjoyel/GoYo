@@ -3771,6 +3771,14 @@ def refresh_session(request: Request, db: Session = Depends(get_db)):
 from html import escape as _html_escape
 
 EMAIL_CHANGE_UNAVAILABLE = "That address can't be used for an admin sign-in"
+# The final step is switched off for now (owner decision 2026-11-21). A rename
+# moves users.email and the login codes, but trips, the wallet, Connect data and
+# the rest stay keyed to the old address, and an account that later registers
+# that address would inherit them. Until those rows are keyed to the account id
+# and follow a rename, confirm answers 409 before it writes anything. The work
+# that re-keys them lifts this by setting it to True.
+ADMIN_EMAIL_RENAME_ENABLED = False
+_EMAIL_RENAME_OFF = "Changing the login email is temporarily unavailable"
 _EMAIL_CHANGE_BAD_CODE = "That code is wrong or has expired. Start again if it keeps failing."
 _EMAIL_CHANGE_LOCKED = "Too many wrong codes. Try again in an hour."
 
@@ -3980,6 +3988,10 @@ def confirm_admin_email_change(data: AdminEmailCodeSchema, request: Request,
     address. Returns NO token: the admin signs in again at the new address."""
     ip = request.client.host if request.client else None
     user = _email_change_admin(db, actor)
+    if not ADMIN_EMAIL_RENAME_ENABLED:
+        # Before the pending row is read: that read can delete an expired one,
+        # and checking the code would spend an attempt.
+        raise HTTPException(status_code=409, detail=_EMAIL_RENAME_OFF)
     row = _pending_email_change(db, user, data.new_email, "new")
     _check_email_change_code(db, user, row, data.code, ip)
     old_email, new_email = user.email, row.new_email

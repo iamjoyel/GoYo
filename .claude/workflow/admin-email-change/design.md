@@ -115,6 +115,19 @@ Audit rows: `admin_email_change_requested`, `admin_email_change_current_verified
 `admin_email_change_failed` (warning), `admin_email_change_locked` (critical),
 `admin_login_email_changed` (kept name, now with old→new in `detail`).
 
+## Rename switched off (owner decision, 2026-11-21)
+
+The final step ships **disabled**: `ADMIN_EMAIL_RENAME_ENABLED = False` in
+`main.py` makes `confirm` answer 409 "Changing the login email is temporarily
+unavailable" before it reads the pending row or checks the code, so nothing is
+written, no attempt is spent and nothing is mailed. The reason: a rename moves
+`users.email` and the login codes, but trips, the wallet, Connect data and the
+rest stay keyed to the old address, and an account that later registers that
+address would inherit them. A separate PR stacked on this branch keys those
+rows to the account id, re-keys them on rename, and lifts the guard by flipping
+the flag. Steps 1 and 2 still run while it is off (as requested), so an admin
+who tries gets both codes and then the 409 in the dialog.
+
 ## Risks & unknowns
 
 - **Revocation reaches the GoYo app too.** The token version is per account, so
