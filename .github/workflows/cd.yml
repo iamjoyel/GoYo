@@ -168,6 +168,8 @@ jobs:
           APK: ${{ steps.apk.outputs.path }}
           VERSION_NAME: ${{ steps.version.outputs.name }}
           VERSION_CODE: ${{ steps.version.outputs.code }}
+          # Same build-tools as ci-flutter.yml's verifier test.
+          BUILD_TOOLS_VERSION: '36.1.0'
         run: |
           bash scripts/verify-play-apk.sh "$APK" "$VERSION_NAME" "$VERSION_CODE" "$PLAY_APP_SIGNING_SHA256"
           {

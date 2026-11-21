@@ -14,8 +14,10 @@
 # <expected-sha256> is the Play app-signing certificate's SHA-256, with or
 # without colons, any case (cd.yml passes the PLAY_APP_SIGNING_SHA256 variable).
 #
-# Tools come from Android build-tools: $BUILD_TOOLS if set, else the newest
-# version under $ANDROID_HOME (or $ANDROID_SDK_ROOT). apksigner needs Java 11+:
+# Tools come from Android build-tools: $BUILD_TOOLS if set, else version
+# $BUILD_TOOLS_VERSION (default: the newest) under $ANDROID_HOME (or
+# $ANDROID_SDK_ROOT). CI pins 36.1.0: 37.0.0's apksigner prints certificates
+# in a form this parser did not recognise. apksigner needs Java 11+:
 # $JAVA_HOME/bin/java if set, else `java`.
 set -euo pipefail
 
@@ -29,10 +31,11 @@ find_tools() {
     local sdk="${ANDROID_HOME:-${ANDROID_SDK_ROOT:-}}"
     [ -n "$sdk" ] && [ -d "$sdk/build-tools" ] \
       || die "no Android SDK: set ANDROID_HOME or BUILD_TOOLS"
-    local latest
-    latest="$(ls "$sdk/build-tools" | sort -V | tail -n 1)"
-    [ -n "$latest" ] || die "no build-tools installed under $sdk"
-    bt="$sdk/build-tools/$latest"
+    local version="${BUILD_TOOLS_VERSION:-}"
+    [ -n "$version" ] || version="$(ls "$sdk/build-tools" | sort -V | tail -n 1)"
+    [ -n "$version" ] || die "no build-tools installed under $sdk"
+    bt="$sdk/build-tools/$version"
+    [ -d "$bt" ] || die "build-tools $version is not installed under $sdk"
   fi
   AAPT2="$bt/aapt2"
   [ -x "$AAPT2" ] || AAPT2="$bt/aapt2.exe"
@@ -53,7 +56,7 @@ cert_sha256() {
   digests="$(tr -d '\r' <<<"$out" \
     | sed -n 's/^Signer.* certificate SHA-256 digest: *\([0-9a-fA-F]*\)$/\1/p' \
     | tr 'A-F' 'a-f' | sort -u)"
-  [ -n "$digests" ] || die "apksigner printed no certificate digest for $apk"
+  [ -n "$digests" ] || { echo "$out" >&2; die "apksigner printed no certificate digest for $apk (output above; its format may have changed)"; }
   [ "$(wc -l <<<"$digests")" -eq 1 ] || die "more than one signing certificate in $apk: $(tr '\n' ' ' <<<"$digests")"
   echo "$digests"
 }
