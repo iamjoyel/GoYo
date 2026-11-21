@@ -63,3 +63,116 @@ def test_owned_tables_are_the_eleven_in_the_design():
         "place_ratings", "user_coins", "generated_itineraries",
         "behaviour_events", "user_preference_profiles", "login_events",
         "app_feedback"}
+
+
+# ── Stage a: the columns, states, indexes and keys ──────────────────────────
+
+import pytest
+from sqlalchemy import create_engine, inspect, text
+from sqlalchemy.exc import IntegrityError
+
+_OWNED_TABLES = ["saved_itineraries", "saved_places", "place_visits",
+                 "visit_photos", "place_ratings", "user_coins",
+                 "generated_itineraries", "behaviour_events",
+                 "user_preference_profiles", "login_events", "app_feedback"]
+_UNIQUE_OWNER_INDEXES = {
+    "ux_user_coins_owner": ("user_coins", ["user_id"]),
+    "ux_user_preference_profiles_owner": ("user_preference_profiles", ["user_id"]),
+    "ux_saved_places_owner": ("saved_places", ["user_id", "place_id"]),
+    "ux_place_visits_owner": ("place_visits", ["user_id", "place_id"]),
+    "ux_place_ratings_owner": ("place_ratings", ["user_id", "place_id"]),
+}
+
+
+@pytest.fixture
+def old_database(tmp_path):
+    """A database shaped like production before this change: every table the
+    in-place migration touches, with none of the columns it adds."""
+    eng = create_engine(f"sqlite:///{tmp_path / 'old.db'}")
+    with eng.connect() as conn:
+        conn.execute(text("CREATE TABLE users (id INTEGER PRIMARY KEY, "
+                          "email VARCHAR UNIQUE)"))
+        conn.execute(text("CREATE TABLE places (id INTEGER PRIMARY KEY)"))
+        conn.execute(text("CREATE TABLE app_feedback (id INTEGER PRIMARY KEY, "
+                          "user_email VARCHAR, platform VARCHAR, "
+                          "device_model VARCHAR, screen VARCHAR)"))
+        conn.execute(text("CREATE TABLE deleted_accounts (id INTEGER PRIMARY KEY, "
+                          "email VARCHAR)"))
+        for table in _OWNED_TABLES:
+            if table == "app_feedback":
+                continue
+            unique = " UNIQUE" if table in ("user_coins",
+                                            "user_preference_profiles") else ""
+            conn.execute(text(f"CREATE TABLE {table} (id INTEGER PRIMARY KEY, "
+                              f"user_email VARCHAR{unique}, place_id INTEGER)"))
+        conn.commit()
+        main._run_additive_migrations(conn, True)
+    yield eng
+    eng.dispose()
+
+
+def test_an_old_database_gains_every_owner_column(old_database):
+    insp = inspect(old_database)
+    for table in _OWNED_TABLES:
+        cols = {c["name"] for c in insp.get_columns(table)}
+        assert {"user_id", "owner_state"} <= cols, table
+    assert "seal_version" in {c["name"] for c in insp.get_columns("user_coins")}
+    assert "user_id" in {c["name"] for c in insp.get_columns("deleted_accounts")}
+    assert "email_since" in {c["name"] for c in insp.get_columns("users")}
+
+
+def test_an_old_database_gains_the_owner_indexes(old_database):
+    insp = inspect(old_database)
+    for table in _OWNED_TABLES:
+        names = {i["name"] for i in insp.get_indexes(table)}
+        assert f"ix_{table}_user_id" in names, table
+    for name, (table, cols) in _UNIQUE_OWNER_INDEXES.items():
+        found = {i["name"]: i for i in insp.get_indexes(table)}
+        assert name in found, name
+        assert found[name]["unique"] and found[name]["column_names"] == cols
+
+
+def test_the_migration_is_a_no_op_the_second_time(old_database):
+    before = {t: sorted(c["name"] for c in inspect(old_database).get_columns(t))
+              for t in _OWNED_TABLES}
+    with old_database.connect() as conn:
+        main._run_additive_migrations(conn, True)
+    after = {t: sorted(c["name"] for c in inspect(old_database).get_columns(t))
+             for t in _OWNED_TABLES}
+    assert before == after
+
+
+def test_one_wallet_per_owner_but_any_number_unowned(old_database):
+    with old_database.connect() as conn:
+        conn.execute(text("INSERT INTO users (id, email) VALUES (1, 'a@x.io')"))
+        conn.execute(text("INSERT INTO user_coins (user_email, user_id) "
+                          "VALUES ('a@x.io', 1)"))
+        conn.execute(text("INSERT INTO user_coins (user_email) VALUES ('q1@x.io')"))
+        conn.execute(text("INSERT INTO user_coins (user_email) VALUES ('q2@x.io')"))
+        conn.commit()
+        with pytest.raises(IntegrityError):
+            conn.execute(text("INSERT INTO user_coins (user_email, user_id) "
+                              "VALUES ('A@x.io', 1)"))
+        conn.rollback()
+
+
+def test_one_save_visit_and_rating_per_owner_and_place(old_database):
+    for table in ("saved_places", "place_visits", "place_ratings"):
+        with old_database.connect() as conn:
+            conn.execute(text(f"INSERT INTO {table} (user_id, place_id) VALUES (7, 3)"))
+            conn.execute(text(f"INSERT INTO {table} (user_id, place_id) VALUES (7, 4)"))
+            conn.execute(text(f"INSERT INTO {table} (user_id, place_id) VALUES (NULL, 3)"))
+            conn.execute(text(f"INSERT INTO {table} (user_id, place_id) VALUES (NULL, 3)"))
+            conn.commit()
+            with pytest.raises(IntegrityError):
+                conn.execute(text(f"INSERT INTO {table} (user_id, place_id) VALUES (7, 3)"))
+            conn.rollback()
+
+
+def test_the_live_models_carry_the_owner_columns_and_new_tables():
+    for model in main.OWNED_MODELS:
+        cols = model.__table__.columns
+        assert "user_id" in cols and "owner_state" in cols, model.__tablename__
+        assert [fk.column.table.name for fk in cols["user_id"].foreign_keys] == ["users"]
+    tables = set(inspect(main.engine).get_table_names())
+    assert {"ownership_reviews", "address_events"} <= tables

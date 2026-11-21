@@ -932,6 +932,10 @@ class User(Base):
     # NULL on rows that predate the column and is read as 0, so adding this did
     # not sign anyone out. See _bump_token_version.
     token_version = Column(Integer, default=0)
+    # When this account took its current address (epoch seconds): set at
+    # creation and at rename, NULL on rows from before. Session tokens carry it
+    # as `es`, so a token earned by an earlier holder of the address is refused.
+    email_since = Column(Integer, nullable=True)
     # Refer-a-friend code (generated on first visit to the referral page).
     referral_code = Column(String, unique=True, nullable=True)
     connect_profile = relationship("ConnectProfile", back_populates="user", uselist=False)
@@ -941,6 +945,11 @@ class LoginEvent(Base):
     read-only device history. No edit path; rows are append-only."""
     __tablename__ = "login_events"
     id = Column(Integer, primary_key=True, index=True)
+    # The owner is the account, not the address (ACCOUNT_EMAIL_COLUMNS):
+    # user_email is a copy. owner_state: NULL = written before account-ID
+    # ownership and awaiting the backfill; owned | unowned | quarantined.
+    user_id = Column(Integer, ForeignKey("users.id"), nullable=True, index=True)
+    owner_state = Column(String, nullable=True)
     user_email = Column(String, index=True)
     device_name = Column(String)
     location = Column(String, nullable=True)   # resolved "City, Country"
@@ -974,6 +983,13 @@ class UserCoin(Base):
     up as tampered in the admin panel."""
     __tablename__ = "user_coins"
     id = Column(Integer, primary_key=True, index=True)
+    # The owner is the account, not the address (ACCOUNT_EMAIL_COLUMNS):
+    # user_email is a copy. owner_state: NULL = written before account-ID
+    # ownership and awaiting the backfill; owned | unowned | quarantined.
+    user_id = Column(Integer, ForeignKey("users.id"), nullable=True, index=True)
+    owner_state = Column(String, nullable=True)
+    # NULL/1: sealed over the address (legacy); 2: over the account id.
+    seal_version = Column(Integer, nullable=True)
     user_email = Column(String, unique=True, index=True)
     coins = Column(Integer, default=0)              # wallet balance
     paid_levels = Column(Integer, default=0)        # levels already paid out
@@ -1021,6 +1037,9 @@ class DeletedAccount(Base):
     5 years after deletion, at which point the email counts as new again."""
     __tablename__ = "deleted_accounts"
     id = Column(Integer, primary_key=True, index=True)
+    # The account the deletion belongs to. Purge work runs only for it, so an
+    # address that later has a new holder can never authorise erasing them.
+    user_id = Column(Integer, nullable=True, index=True)
     email = Column(String, index=True)
     user_name = Column(String)
     deleted_at = Column(String)              # ISO timestamp
@@ -1190,6 +1209,11 @@ class AppFeedback(Base):
     """
     __tablename__ = "app_feedback"
     id = Column(Integer, primary_key=True, index=True)
+    # The owner is the account, not the address (ACCOUNT_EMAIL_COLUMNS):
+    # user_email is a copy. owner_state: NULL = written before account-ID
+    # ownership and awaiting the backfill; owned | unowned | quarantined.
+    user_id = Column(Integer, ForeignKey("users.id"), nullable=True, index=True)
+    owner_state = Column(String, nullable=True)
     install_id = Column(String, index=True)
     user_email = Column(String, nullable=True, index=True)
     kind = Column(String, index=True)            # bug | idea | praise | other
@@ -1352,6 +1376,11 @@ class HikingRoute(Base):
 class SavedPlace(Base):
     __tablename__ = "saved_places"
     id = Column(Integer, primary_key=True, index=True)
+    # The owner is the account, not the address (ACCOUNT_EMAIL_COLUMNS):
+    # user_email is a copy. owner_state: NULL = written before account-ID
+    # ownership and awaiting the backfill; owned | unowned | quarantined.
+    user_id = Column(Integer, ForeignKey("users.id"), nullable=True, index=True)
+    owner_state = Column(String, nullable=True)
     user_email = Column(String, index=True)
     place_id = Column(Integer, index=True)
     __table_args__ = (UniqueConstraint('user_email', 'place_id', name='_user_place_uc'),)
@@ -1360,6 +1389,11 @@ class PlaceVisit(Base):
     """A verified real-world completion of a place by a user (the 'task done' record)."""
     __tablename__ = "place_visits"
     id = Column(Integer, primary_key=True, index=True)
+    # The owner is the account, not the address (ACCOUNT_EMAIL_COLUMNS):
+    # user_email is a copy. owner_state: NULL = written before account-ID
+    # ownership and awaiting the backfill; owned | unowned | quarantined.
+    user_id = Column(Integer, ForeignKey("users.id"), nullable=True, index=True)
+    owner_state = Column(String, nullable=True)
     user_email = Column(String, index=True)
     place_id = Column(Integer, ForeignKey('places.id', ondelete="CASCADE"), index=True)
     visited_at = Column(String)          # ISO timestamp (server clock)
@@ -1372,6 +1406,11 @@ class VisitPhoto(Base):
     """User-contributed photos for a completed place (max 3 per user per place)."""
     __tablename__ = "visit_photos"
     id = Column(Integer, primary_key=True, index=True)
+    # The owner is the account, not the address (ACCOUNT_EMAIL_COLUMNS):
+    # user_email is a copy. owner_state: NULL = written before account-ID
+    # ownership and awaiting the backfill; owned | unowned | quarantined.
+    user_id = Column(Integer, ForeignKey("users.id"), nullable=True, index=True)
+    owner_state = Column(String, nullable=True)
     user_email = Column(String, index=True)
     place_id = Column(Integer, ForeignKey('places.id', ondelete="CASCADE"), index=True)
     image_url = Column(String, nullable=False)
@@ -1381,6 +1420,11 @@ class PlaceRating(Base):
     """One rating per user per place; Place.rating/num_ratings are derived."""
     __tablename__ = "place_ratings"
     id = Column(Integer, primary_key=True, index=True)
+    # The owner is the account, not the address (ACCOUNT_EMAIL_COLUMNS):
+    # user_email is a copy. owner_state: NULL = written before account-ID
+    # ownership and awaiting the backfill; owned | unowned | quarantined.
+    user_id = Column(Integer, ForeignKey("users.id"), nullable=True, index=True)
+    owner_state = Column(String, nullable=True)
     user_email = Column(String, index=True)
     place_id = Column(Integer, ForeignKey('places.id', ondelete="CASCADE"), index=True)
     rating = Column(Float, nullable=False)
@@ -1402,6 +1446,11 @@ class GeneratedItinerary(Base):
     """
     __tablename__ = "generated_itineraries"
     id = Column(Integer, primary_key=True, index=True)
+    # The owner is the account, not the address (ACCOUNT_EMAIL_COLUMNS):
+    # user_email is a copy. owner_state: NULL = written before account-ID
+    # ownership and awaiting the backfill; owned | unowned | quarantined.
+    user_id = Column(Integer, ForeignKey("users.id"), nullable=True, index=True)
+    owner_state = Column(String, nullable=True)
     user_email = Column(String, index=True, nullable=True)
     area_name = Column(String, nullable=True)
     num_days = Column(Integer, default=0)
@@ -1513,6 +1562,11 @@ class BehaviourEvent(Base):
     """
     __tablename__ = "behaviour_events"
     id = Column(Integer, primary_key=True, index=True)
+    # The owner is the account, not the address (ACCOUNT_EMAIL_COLUMNS):
+    # user_email is a copy. owner_state: NULL = written before account-ID
+    # ownership and awaiting the backfill; owned | unowned | quarantined.
+    user_id = Column(Integer, ForeignKey("users.id"), nullable=True, index=True)
+    owner_state = Column(String, nullable=True)
     user_email = Column(String, index=True)
     event_type = Column(String, index=True)
     place_id = Column(Integer, nullable=True, index=True)
@@ -1534,6 +1588,11 @@ class UserPreferenceProfile(Base):
     """
     __tablename__ = "user_preference_profiles"
     id = Column(Integer, primary_key=True, index=True)
+    # The owner is the account, not the address (ACCOUNT_EMAIL_COLUMNS):
+    # user_email is a copy. owner_state: NULL = written before account-ID
+    # ownership and awaiting the backfill; owned | unowned | quarantined.
+    user_id = Column(Integer, ForeignKey("users.id"), nullable=True, index=True)
+    owner_state = Column(String, nullable=True)
     user_email = Column(String, unique=True, index=True)
     scores_json = Column(String, nullable=True)
     events_seen = Column(Integer, default=0)
@@ -1543,12 +1602,46 @@ class UserPreferenceProfile(Base):
 class SavedItinerary(Base):
     __tablename__ = "saved_itineraries"
     id = Column(Integer, primary_key=True, index=True)
+    # The owner is the account, not the address (ACCOUNT_EMAIL_COLUMNS):
+    # user_email is a copy. owner_state: NULL = written before account-ID
+    # ownership and awaiting the backfill; owned | unowned | quarantined.
+    user_id = Column(Integer, ForeignKey("users.id"), nullable=True, index=True)
+    owner_state = Column(String, nullable=True)
     user_email = Column(String, index=True)
     name = Column(String)
     created_at = Column(String)
     payload_json = Column(String)    # request that produced the plan (for rebuilds)
     plan_json = Column(String)       # the built plan as returned by the engine
     completed_days = Column(String, default="")  # CSV of finished day indexes
+
+class OwnershipReview(Base):
+    """A legacy row the ownership backfill would not assign: no positive
+    evidence of whose it is. The row itself stays `quarantined` with no owner,
+    so nobody sees it, and the backfill never looks at it again. Only the
+    owner's reviewed UPDATE (prod-check.md) assigns it, and records that here."""
+    __tablename__ = "ownership_reviews"
+    id = Column(Integer, primary_key=True, index=True)
+    table_name = Column(String, index=True)
+    row_id = Column(Integer)
+    address = Column(String, index=True)     # the copy the row carried
+    reason = Column(String, index=True)      # no_account | predates_account | ...
+    found_at = Column(String)
+    resolved_at = Column(String, nullable=True)
+    resolved_by = Column(String, nullable=True)
+    resolution = Column(String, nullable=True)
+
+class AddressEvent(Base):
+    """An address changed hands: `released` by a rename, `acquired` by a new
+    account or a rename. A write naming an address that moved after the
+    writer's session began, or one that nobody holds since it was released,
+    is refused (see _guard_address_writes), so no live reference is left
+    under an address its account has left."""
+    __tablename__ = "address_events"
+    id = Column(Integer, primary_key=True, index=True)
+    address = Column(String, index=True)
+    kind = Column(String)                    # released | acquired
+    user_id = Column(Integer, nullable=True)
+    at = Column(Float, index=True)           # epoch seconds, app clock
 
 # Schema setup -- and, at the bottom of this file, startup seeding and the coin
 # backfill -- runs one process at a time on Postgres.
@@ -1641,6 +1734,34 @@ _ADDITIVE_COLUMNS = [
     ("app_feedback", "first_response_at", "VARCHAR", "VARCHAR"),
     ("app_feedback", "resolved_at", "VARCHAR", "VARCHAR"),
     ("app_feedback", "updated_at", "VARCHAR", "VARCHAR"),
+    # Account-ID ownership (ACCOUNT_EMAIL_COLUMNS). The foreign key is a plain
+    # NO ACTION reference: an erase that forgot an owned table fails loudly
+    # instead of leaving a row a later backfill could hand to someone else.
+    ("saved_itineraries", "user_id", "INTEGER REFERENCES users(id)", "INTEGER REFERENCES users(id)"),
+    ("saved_itineraries", "owner_state", "VARCHAR", "VARCHAR"),
+    ("saved_places", "user_id", "INTEGER REFERENCES users(id)", "INTEGER REFERENCES users(id)"),
+    ("saved_places", "owner_state", "VARCHAR", "VARCHAR"),
+    ("place_visits", "user_id", "INTEGER REFERENCES users(id)", "INTEGER REFERENCES users(id)"),
+    ("place_visits", "owner_state", "VARCHAR", "VARCHAR"),
+    ("visit_photos", "user_id", "INTEGER REFERENCES users(id)", "INTEGER REFERENCES users(id)"),
+    ("visit_photos", "owner_state", "VARCHAR", "VARCHAR"),
+    ("place_ratings", "user_id", "INTEGER REFERENCES users(id)", "INTEGER REFERENCES users(id)"),
+    ("place_ratings", "owner_state", "VARCHAR", "VARCHAR"),
+    ("user_coins", "user_id", "INTEGER REFERENCES users(id)", "INTEGER REFERENCES users(id)"),
+    ("user_coins", "owner_state", "VARCHAR", "VARCHAR"),
+    ("generated_itineraries", "user_id", "INTEGER REFERENCES users(id)", "INTEGER REFERENCES users(id)"),
+    ("generated_itineraries", "owner_state", "VARCHAR", "VARCHAR"),
+    ("behaviour_events", "user_id", "INTEGER REFERENCES users(id)", "INTEGER REFERENCES users(id)"),
+    ("behaviour_events", "owner_state", "VARCHAR", "VARCHAR"),
+    ("user_preference_profiles", "user_id", "INTEGER REFERENCES users(id)", "INTEGER REFERENCES users(id)"),
+    ("user_preference_profiles", "owner_state", "VARCHAR", "VARCHAR"),
+    ("login_events", "user_id", "INTEGER REFERENCES users(id)", "INTEGER REFERENCES users(id)"),
+    ("login_events", "owner_state", "VARCHAR", "VARCHAR"),
+    ("app_feedback", "user_id", "INTEGER REFERENCES users(id)", "INTEGER REFERENCES users(id)"),
+    ("app_feedback", "owner_state", "VARCHAR", "VARCHAR"),
+    ("user_coins", "seal_version", "INTEGER", "INTEGER"),
+    ("deleted_accounts", "user_id", "INTEGER", "INTEGER"),
+    ("users", "email_since", "INTEGER", "INTEGER"),
 ]
 
 # Indexes on tables that ALREADY EXIST, on BOTH backends.
@@ -1659,6 +1780,33 @@ _ADDITIVE_INDEXES = [
     ("ix_app_feedback_priority", "app_feedback", "priority"),
     ("ix_app_feedback_severity", "app_feedback", "severity"),
     ("ix_app_feedback_assignee_email", "app_feedback", "assignee_email"),
+    ("ix_saved_itineraries_user_id", "saved_itineraries", "user_id"),
+    ("ix_saved_places_user_id", "saved_places", "user_id"),
+    ("ix_place_visits_user_id", "place_visits", "user_id"),
+    ("ix_visit_photos_user_id", "visit_photos", "user_id"),
+    ("ix_place_ratings_user_id", "place_ratings", "user_id"),
+    ("ix_user_coins_user_id", "user_coins", "user_id"),
+    ("ix_generated_itineraries_user_id", "generated_itineraries", "user_id"),
+    ("ix_behaviour_events_user_id", "behaviour_events", "user_id"),
+    ("ix_user_preference_profiles_user_id", "user_preference_profiles", "user_id"),
+    ("ix_login_events_user_id", "login_events", "user_id"),
+    ("ix_app_feedback_user_id", "app_feedback", "user_id"),
+    ("ix_deleted_accounts_user_id", "deleted_accounts", "user_id"),
+]
+
+# One owner, one of each: a wallet, a preference profile, and a save, a visit
+# and a rating per place. Partial, so quarantined rows (no owner) are exempt
+# while they wait for review. Created before the ownership backfill runs, which
+# on the first deploy means over all-NULL columns, so it cannot fail there; the
+# backfill then quarantines any row that would break one (`duplicate_owner`).
+# account_cutover_status() keeps renames off if one could not be created.
+_ADDITIVE_UNIQUE_INDEXES = [
+    # (index name, table, columns)
+    ("ux_user_coins_owner", "user_coins", "user_id"),
+    ("ux_user_preference_profiles_owner", "user_preference_profiles", "user_id"),
+    ("ux_saved_places_owner", "saved_places", "user_id, place_id"),
+    ("ux_place_visits_owner", "place_visits", "user_id, place_id"),
+    ("ux_place_ratings_owner", "place_ratings", "user_id, place_id"),
 ]
 
 
@@ -1713,6 +1861,19 @@ def _run_additive_migrations(conn, is_sqlite):
             conn.execute(text(
                 f"CREATE INDEX IF NOT EXISTS {_name} ON {_table}({_col})"))
             conn.commit()   # one per transaction, for the reason spelled out above
+        except Exception as _exc:  # noqa: BLE001
+            print(f"[schema] could not create {_name}: {_exc}")
+            try:
+                conn.rollback()
+            except Exception:  # noqa: BLE001
+                pass
+
+    for _name, _table, _cols in _ADDITIVE_UNIQUE_INDEXES:
+        try:
+            conn.execute(text(
+                f"CREATE UNIQUE INDEX IF NOT EXISTS {_name} ON {_table}({_cols}) "
+                f"WHERE user_id IS NOT NULL"))
+            conn.commit()
         except Exception as _exc:  # noqa: BLE001
             print(f"[schema] could not create {_name}: {_exc}")
             try:
@@ -11434,6 +11595,9 @@ ACCOUNT_EMAIL_COLUMNS = [
     (DeletionRequest, "email", "HISTORY"),
     (AdminEmailChange, "old_email", "HISTORY"),
     (AdminEmailChange, "new_email", "HISTORY"),
+    (OwnershipReview, "address", "HISTORY"),
+    (OwnershipReview, "resolved_by", "HISTORY"),
+    (AddressEvent, "address", "HISTORY"),
 ]
 OWNED_MODELS = [m for m, _c, kind in ACCOUNT_EMAIL_COLUMNS if kind == "OWNED"]
 
