@@ -13,6 +13,7 @@ import logging
 import knowledge_pipeline
 from fuzzy_search import rank as fuzzy_rank
 import place_signals
+import account_ownership
 import preferences
 import push_service
 from retention import run_retention
@@ -9237,6 +9238,17 @@ def run_scheduled_maintenance(force: bool = False) -> dict:
         # the 90 this used to keep). See retention.POLICIES.
         result.update(run_retention(db))
         result["place_signals"] = recompute_place_signals(db)
+        # Rows the previous container wrote mid-deploy, before it stopped.
+        # Under the schema lock, as at startup: a booting worker may be at it.
+        lock = _begin_schema_lock(engine)
+        try:
+            settled = backfill_account_ownership().get("tables", {})
+        finally:
+            _end_schema_lock(lock)
+        result["ownership_settled"] = sum(
+            c[account_ownership.OWNED] + c[account_ownership.UNOWNED]
+            + sum(c[account_ownership.QUARANTINED].values())
+            for c in settled.values())
         if any(v for k, v in result.items() if k != "skipped"):
             print(f"[maintenance] {result}")
         return result
@@ -16121,9 +16133,64 @@ def backfill_coin_economy():
 # a fresh Postgres lost workers to UniqueViolations on user_coins, and the
 # vault's total_minted came out 100-200 coins off -- two workers minting for
 # one user, or two mints reading the vault before either wrote.
+def _owned_specs():
+    """The OWNED tables for the ownership backfill: the column that dates a
+    row (None: no creation stamp -- updated_at moves on every write, so wallets
+    and profiles count as undated), and what makes an owner's row unique."""
+    S = account_ownership.OwnedSpec
+    return [S(SavedItinerary, "created_at", None),
+            S(SavedPlace, None, ("place_id",)),
+            S(PlaceVisit, "visited_at", ("place_id",)),
+            S(VisitPhoto, "created_at", None),
+            S(PlaceRating, None, ("place_id",)),
+            S(UserCoin, None, ()),
+            S(GeneratedItinerary, "created_at", None),
+            S(BehaviourEvent, "created_at", None),
+            S(UserPreferenceProfile, None, ()),
+            S(LoginEvent, "created_at", None),
+            S(AppFeedback, "created_at", None)]
+
+def backfill_account_ownership(db: Optional[Session] = None) -> dict:
+    """Settle every OWNED row written before account-ID ownership, and bind
+    legacy deletion records to their account. Idempotent and evidence-only
+    (account_ownership.backfill): what it cannot prove it quarantines, and
+    never looks at again. Runs at startup under the schema lock and daily, so
+    a row the previous container wrote during a deploy is settled too. Logs
+    counts only, never an address."""
+    own = db is None
+    db = db or SessionLocal()
+    try:
+        users = db.query(User).all()
+        renames = (db.query(AuditLog.actor, AuditLog.target, AuditLog.detail,
+                            AuditLog.created_at)
+                   .filter(AuditLog.action == account_ownership.RENAME_ACTION)
+                   .all())
+        deletions = db.query(DeletedAccount.email, DeletedAccount.restored,
+                             DeletedAccount.purged_at).all()
+        tables = account_ownership.backfill(
+            db, specs=_owned_specs(), users=users, rename_rows=renames,
+            deletion_rows=deletions, review_model=OwnershipReview,
+            now=lambda: datetime.now().isoformat())
+        bound = account_ownership.bind_deletions(
+            db.query(DeletedAccount).filter(
+                DeletedAccount.user_id == None).all(), users)  # noqa: E711
+        db.commit()
+        if any(c[account_ownership.OWNED] or c[account_ownership.UNOWNED]
+               or c[account_ownership.QUARANTINED] for c in tables.values()):
+            log.warning(account_ownership.summarise(tables))
+        return {"tables": tables, "deletions": bound}
+    except Exception as exc:  # noqa: BLE001 -- retried at the next run
+        db.rollback()
+        log.error("[ownership] backfill failed: %s", type(exc).__name__)
+        return {}
+    finally:
+        if own:
+            db.close()
+
 _schema_lock = _begin_schema_lock(engine)
 seed_data()
 backfill_coin_economy()
+backfill_account_ownership()
 _end_schema_lock(_schema_lock)
 # Daily housekeeping from here on: deletion erasure + diagnostics expiry.
 start_maintenance_scheduler()

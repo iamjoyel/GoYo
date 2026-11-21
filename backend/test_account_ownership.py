@@ -176,3 +176,227 @@ def test_the_live_models_carry_the_owner_columns_and_new_tables():
         assert [fk.column.table.name for fk in cols["user_id"].foreign_keys] == ["users"]
     tables = set(inspect(main.engine).get_table_names())
     assert {"ownership_reviews", "address_events"} <= tables
+
+
+# ── Stage b: the backfill assigns only on evidence ──────────────────────────
+
+import uuid
+from datetime import date
+
+import account_ownership as ao
+
+
+@pytest.fixture(autouse=True)
+def _idle_maintenance(monkeypatch):
+    """main starts its maintenance thread at import; within a minute it would
+    sweep (and erase from) this test database mid-test."""
+    monkeypatch.setattr(main, "run_scheduled_maintenance", lambda *a, **k: {})
+
+
+def _addr(tag):
+    return f"{tag}-{uuid.uuid4().hex[:10]}@own.test"
+
+
+def _user(db, email, joined="Nov 10, 2026", status="Active"):
+    u = main.User(user_name=f"u{uuid.uuid4().hex[:12]}", email=email,
+                  role="User", status=status, joined=joined)
+    db.add(u)
+    db.commit()
+    return u
+
+
+def _trip(db, email, created_at):
+    t = main.SavedItinerary(user_email=email, name="t", created_at=created_at,
+                            payload_json="{}", plan_json="{}")
+    db.add(t)
+    db.commit()
+    return t
+
+
+def _reviews(db, table, row_id):
+    return (db.query(main.OwnershipReview)
+            .filter(main.OwnershipReview.table_name == table,
+                    main.OwnershipReview.row_id == row_id).all())
+
+
+@pytest.fixture
+def db():
+    s = main.SessionLocal()
+    yield s
+    s.close()
+
+
+def _settle(db):
+    out = main.backfill_account_ownership(db)
+    db.expire_all()
+    return out
+
+
+def test_a_trip_written_after_the_holder_arrived_is_theirs(db):
+    a = _addr("after")
+    u = _user(db, a, joined="Nov 10, 2026")
+    t = _trip(db, a, "2026-11-12 09:30")
+    _settle(db)
+    assert (t.user_id, t.owner_state) == (u.id, "owned")
+
+
+def test_a_row_nobody_holds_stays_quarantined_even_after_the_address_is_registered(db):
+    a = _addr("orphan")
+    t = _trip(db, a, "2026-11-12 09:30")
+    _settle(db)
+    assert (t.user_id, t.owner_state) == (None, "quarantined")
+    assert [r.reason for r in _reviews(db, "saved_itineraries", t.id)] == ["no_account"]
+
+    _user(db, a, joined="Nov 01, 2026")     # somebody takes the address later
+    _settle(db)
+    assert (t.user_id, t.owner_state) == (None, "quarantined")
+    assert len(_reviews(db, "saved_itineraries", t.id)) == 1   # listed once
+
+
+def test_an_address_matching_two_accounts_is_not_guessed(db):
+    a = _addr("dup")
+    _user(db, a)
+    _user(db, a.upper())
+    t = _trip(db, a, "2026-11-12 09:30")
+    _settle(db)
+    assert t.owner_state == "quarantined"
+    assert _reviews(db, "saved_itineraries", t.id)[0].reason == "several_accounts"
+
+
+def test_a_row_older_than_the_account_is_not_inherited(db):
+    a = _addr("old")
+    _user(db, a, joined="Nov 10, 2026")
+    t = _trip(db, a, "2026-11-05 09:30")
+    _settle(db)
+    assert t.owner_state == "quarantined"
+    assert _reviews(db, "saved_itineraries", t.id)[0].reason == "predates_account"
+
+
+def test_a_same_day_row_needs_the_address_never_to_have_changed_hands(db):
+    proven, deleted = _addr("same"), _addr("same-del")
+    u = _user(db, proven, joined="Nov 10, 2026")
+    _user(db, deleted, joined="Nov 10, 2026")
+    db.add(main.DeletedAccount(email=deleted, user_name="x",
+                               deleted_at="2026-09-01T00:00:00", restored=False))
+    db.commit()
+    t1 = _trip(db, proven, "2026-11-10 18:00")
+    t2 = _trip(db, deleted, "2026-11-10 18:00")
+    _settle(db)
+    assert (t1.user_id, t1.owner_state) == (u.id, "owned")
+    assert t2.owner_state == "quarantined"
+    assert _reviews(db, "saved_itineraries", t2.id)[0].reason == "unproven_same_day"
+
+
+def test_an_undated_saved_place_follows_the_same_proof(db):
+    proven, deleted = _addr("place"), _addr("place-del")
+    u = _user(db, proven)
+    _user(db, deleted)
+    db.add(main.DeletedAccount(email=deleted, user_name="x",
+                               deleted_at="2026-09-01T00:00:00", restored=False))
+    s1 = main.SavedPlace(user_email=proven, place_id=901)
+    s2 = main.SavedPlace(user_email=deleted, place_id=901)
+    db.add_all([s1, s2])
+    db.commit()
+    _settle(db)
+    assert (s1.user_id, s1.owner_state) == (u.id, "owned")
+    assert s2.owner_state == "quarantined"
+    assert _reviews(db, "saved_places", s2.id)[0].reason == "unproven_undated"
+
+
+def test_a_restored_account_still_proves_single_holder(db):
+    a = _addr("restored")
+    u = _user(db, a)
+    db.add(main.DeletedAccount(email=a, user_name="x",
+                               deleted_at="2026-09-01T00:00:00", restored=True))
+    s = main.SavedPlace(user_email=a, place_id=902)
+    db.add(s)
+    db.commit()
+    _settle(db)
+    assert (s.user_id, s.owner_state) == (u.id, "owned")
+
+
+def test_anonymous_feedback_is_explicitly_unowned(db):
+    f = main.AppFeedback(install_id="i", user_email=None, kind="bug", text="x",
+                         app_version="1", platform="android",
+                         created_at="2026-11-12T00:00:00")
+    db.add(f)
+    db.commit()
+    _settle(db)
+    assert (f.user_id, f.owner_state) == (None, "unowned")
+
+
+def test_two_legacy_wallets_for_one_account_give_it_one(db):
+    a = _addr("wallet")
+    u = _user(db, a)
+    w1 = main.UserCoin(user_email=a, coins=5, paid_levels=1)
+    w2 = main.UserCoin(user_email=" " + a.upper(), coins=7, paid_levels=1)
+    db.add_all([w1, w2])
+    db.commit()
+    _settle(db)
+    assert (w1.user_id, w1.owner_state) == (u.id, "owned")
+    assert (w2.user_id, w2.owner_state) == (None, "quarantined")
+    assert _reviews(db, "user_coins", w2.id)[0].reason == "duplicate_owner"
+
+
+def test_deletion_work_is_bound_only_to_a_deleted_holder(db):
+    gone, back = _addr("gone"), _addr("back")
+    g = _user(db, gone, status="Deleted")
+    _user(db, back, status="Active")
+    r1 = main.DeletedAccount(email=gone, user_name="x",
+                             deleted_at="2026-11-01T00:00:00", restored=False)
+    r2 = main.DeletedAccount(email=back, user_name="x",
+                             deleted_at="2026-11-01T00:00:00", restored=False)
+    r3 = main.DeletedAccount(email=_addr("nobody"), user_name="x",
+                             deleted_at="2026-11-01T00:00:00", restored=False)
+    db.add_all([r1, r2, r3])
+    db.commit()
+    _settle(db)
+    assert r1.user_id == g.id
+    assert r2.user_id is None and r3.user_id is None
+
+
+def test_the_backfill_is_idempotent_and_reports_no_addresses(db):
+    a = _addr("idem")
+    _trip(db, a, "2026-11-12 09:30")               # no account: quarantined
+    first = _settle(db)
+    reviews = db.query(main.OwnershipReview).count()
+    second = _settle(db)
+    assert db.query(main.OwnershipReview).count() == reviews
+    assert all(c["owned"] == 0 and not c["quarantined"]
+               for c in second["tables"].values())
+    assert "@" not in ao.summarise(first["tables"])
+
+
+# The rules that depend on rename history, on the pure functions: an old-route
+# rename row in the shared test database would change every other test's proof.
+
+def test_a_rename_that_did_not_record_its_former_address_blocks_later_arrivals():
+    h = ao.read_rename_history([("admin-new@x.io", None, None, "2026-10-01T10:00:00")])
+    assert h.unrecorded == [("admin-new@x.io", date(2026, 10, 1))]
+    # Someone who took an address on or after that day may have taken the freed one.
+    assert not ao.single_holder_proven("a@x.io", date(2026, 10, 1), h, set())
+    assert not ao.single_holder_proven("a@x.io", date(2026, 10, 5), h, set())
+    # Someone who already held theirs before it could not have.
+    assert ao.single_holder_proven("a@x.io", date(2026, 9, 30), h, set())
+    # The renamed admin's own arrival does not count against them.
+    assert ao.acquired_day("Sep 01, 2026", "admin-new@x.io", h) == date(2026, 10, 1)
+    assert ao.single_holder_proven("admin-new@x.io", date(2026, 10, 1), h, set())
+
+
+def test_a_recorded_former_address_is_never_proven():
+    h = ao.read_rename_history([
+        ("b@x.io", "b@x.io", "a@x.io -> b@x.io; every session signed out",
+         "2026-11-20T10:00:00")])
+    assert h.former == {"a@x.io"} and h.unrecorded == []
+    assert not ao.single_holder_proven("a@x.io", date(2026, 11, 25), h, set())
+    state, _h, reason = ao.decide(
+        "a@x.io", None, False,
+        [ao.Holder(9, "a@x.io", "Active", date(2026, 11, 25))], h, set())
+    assert (state, reason) == ("quarantined", "unproven_undated")
+
+
+def test_parse_day_reads_every_stored_shape():
+    assert ao.parse_day("2026-11-20T10:00:00.123") == date(2026, 11, 20)
+    assert ao.parse_day("2026-11-20 10:00") == date(2026, 11, 20)
+    assert ao.parse_day("Nov 20, 2026") == date(2026, 11, 20)
+    assert ao.parse_day("yesterday") is None and ao.parse_day(None) is None
