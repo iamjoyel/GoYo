@@ -46,6 +46,9 @@ import main  # noqa: E402
 from fastapi.testclient import TestClient  # noqa: E402
 
 client = TestClient(main.app)
+# The real hashing, kept before the autouse fixture swaps in cheap stand-ins.
+_REAL_HASH = main.get_password_hash
+_REAL_VERIFY = main.verify_password
 
 ADMIN = "owner@example.com"
 OTHER_ADMIN = "second.admin@example.com"
@@ -661,3 +664,40 @@ def test_a_live_change_survives_retention(mail):
         assert db.query(main.AdminEmailChange).count() == 1
     finally:
         db.close()
+
+
+def test_long_addresses_work_with_real_bcrypt(mail, monkeypatch):
+    """bcrypt reads at most 72 bytes, and the installed one raises ValueError past
+    that. The bound secret is the admin id, both addresses, the stage and the code,
+    so two long addresses made start a 500. The cheap stand-ins every other test
+    uses hid it; this one runs the real hash end to end."""
+    monkeypatch.setattr(main, "get_password_hash", _REAL_HASH)
+    monkeypatch.setattr(main, "verify_password", _REAL_VERIFY)
+    old = "a.rather.long.admin.address.for.goyo@example-company.com"
+    new = "another.equally.long.mailbox.name.here@example-company.com"
+    _user(old, "long_admin", "Admin")
+    token = _sign_in(mail, old)
+
+    r = _start(token, new)
+    assert r.status_code == 200, r.text
+    r = _verify_current(token, _last_code_to(mail, old), new)
+    assert r.status_code == 200, r.text
+    assert _verify_current(token, "000000", new).status_code == 400, \
+        "the spent code's step is over; a guess must still be a plain 400"
+    r = _confirm(token, _last_code_to(mail, new), new)
+    assert r.status_code == 200, r.text
+    assert _exists(new) and not _exists(old)
+
+
+def test_a_wrong_code_is_still_refused_with_real_bcrypt(mail, monkeypatch):
+    # The binding survives the digest: the right code for another address fails.
+    monkeypatch.setattr(main, "get_password_hash", _REAL_HASH)
+    monkeypatch.setattr(main, "verify_password", _REAL_VERIFY)
+    token = _sign_in(mail)
+    assert _start(token, "first@example.com").status_code == 200
+    code_a = _last_code_to(mail, ADMIN)
+    assert _start(token, "second@example.com").status_code == 200
+    assert _verify_current(token, code_a, "second@example.com").status_code == 400
+    assert _verify_current(token, "000000", "second@example.com").status_code == 400
+    assert _verify_current(token, _last_code_to(mail, ADMIN),
+                           "second@example.com").status_code == 200
