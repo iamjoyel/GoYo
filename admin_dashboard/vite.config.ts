@@ -1,8 +1,18 @@
 import { defineConfig } from 'vitest/config'
+import { loadEnv } from 'vite'
 import react from '@vitejs/plugin-react'
+import { checkReleaseApiOrigin } from './src/releaseOrigin'
 
 // https://vite.dev/config/
-export default defineConfig({
+export default defineConfig(({ command, mode }) => {
+  // A production bundle must name the live API: without VITE_API_ORIGIN it
+  // would call http://localhost:8000 (see src/releaseOrigin.ts). loadEnv reads
+  // .env files and the process environment the same way the build does. The
+  // dev server and Vitest (command 'serve') keep the localhost default.
+  if (command === 'build' && mode === 'production') {
+    checkReleaseApiOrigin(loadEnv(mode, process.cwd(), 'VITE_').VITE_API_ORIGIN)
+  }
+  return {
   plugins: [react()],
   // Vitest reads its options from here rather than a second config file, so
   // the tests resolve modules exactly the way the build does -- a separate
@@ -27,4 +37,5 @@ export default defineConfig({
     restoreMocks: true,
     clearMocks: true,
   },
+  }
 })
