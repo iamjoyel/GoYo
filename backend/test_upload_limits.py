@@ -307,8 +307,8 @@ def test_the_pixel_cap_is_exactly_the_cap():
 
 
 def test_a_gif_with_an_enormous_canvas_is_refused(stored_names):
-    # GIFs are stored as sent, never decoded here, so nothing but the header check
-    # stood between a 4-gigapixel canvas and every phone that later displayed it.
+    # The header check refuses it before animated_images decodes a single frame, so a
+    # 4-gigapixel canvas never reaches the decoder (or a phone that displays it).
     with pytest.raises(HTTPException) as refused:
         main.save_upload_image(_Upload(_gif_claiming(65535, 65535)))
     assert refused.value.status_code == 400
