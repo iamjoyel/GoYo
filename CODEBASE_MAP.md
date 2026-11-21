@@ -125,7 +125,7 @@ and 986 more by 10-18 (the feedback platform and the support inbox).
 | 5847–6400 | Geocode + area containment (Nominatim, polygon fetch, point-in-polygon), `/places/search` 6247, ratings 6357. **`geocode_area_candidates` 5847 is typo-tolerant** (Photon when Nominatim finds nothing; for text a traveller typed and sees resolved); **`geocode_exact_candidates` 5875 is Nominatim only** (silent lookups, e.g. profile address → country) |
 | 6401–6449 | Gamification: XP & levels (`level_from_xp` 6406), check-in radius (150 m; 200 m for large-area categories) |
 | 6450–6781 | **Coin economy** — constants 6450, HMAC sealing (`_seal_coin_row` 6504, `_seal_vault` 6536), global vault (`_get_vault` 6550, `_lock_vault` 6587), `_credit_wallet_from_vault` 6708, referral reward |
-| 6782–7220 | Account deletion lifecycle (`_soft_delete_account` 6782 → `_restore_account` 6823 / recycle), `purge_personal_data` 6882 |
+| 6782–7220 | Account deletion lifecycle (`_soft_delete_account` 6782 → `_restore_account` 6823 inside `restore_until`, else `_erase_deleted_account`; sign-in and the sweep decide under `_lock_deletion_record`, never "recycle"), `purge_personal_data` 6882 |
 | 7221–7534 | Scheduled maintenance (voice-note expiry 7221, notification expiry 7247, `_claim_maintenance_slot` 7274, `recompute_place_signals` 7318), visit claiming 7454 |
 | 7535–7740 | Progress 7535, visit photos 7540, saved places 7591, telemetry ingest 7691 |
 | 7741–8140 | Categories 7741, admin categories 7747, admin places CRUD + review + audit 7844–~8074, place hours 8075 |

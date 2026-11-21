@@ -1324,6 +1324,13 @@ class DeletedAccount(Base):
     # its media_deletion_jobs, and account_media_state() is what says whether
     # they are gone too.
     purged_at = Column(String, nullable=True)
+    # The last moment this account can be restored: ISO 8601 in UTC with an
+    # explicit "+00:00", written at deletion. It used to be re-derived on every
+    # read as "30 days since deleted_at", a naive server-local time, and
+    # nothing at sign-in enforced it -- a late sign-in took the old account
+    # back. Rows from before it are backfilled at startup
+    # (backfill_restore_deadlines); a NULL left behind reads as "past".
+    restore_until = Column(String, nullable=True)
 
 class MediaDeletionJob(Base):
     """Objects in storage that no row points at any more and that must go.
@@ -1960,6 +1967,9 @@ _ADDITIVE_COLUMNS = [
     ("app_feedback", "first_response_at", "VARCHAR", "VARCHAR"),
     ("app_feedback", "resolved_at", "VARCHAR", "VARCHAR"),
     ("app_feedback", "updated_at", "VARCHAR", "VARCHAR"),
+    # Backfilled from deleted_at by backfill_restore_deadlines(), which runs
+    # under the schema lock once the deletion constants exist.
+    ("deleted_accounts", "restore_until", "VARCHAR", "VARCHAR"),
 ]
 
 # Indexes on tables that ALREADY EXIST, on BOTH backends.
@@ -3107,8 +3117,11 @@ def _find_oauth_user(db: Session, email: str,
     _lift_suspension_if_due(db, user)    # a timed suspension that has ended
     if user.status == "Suspended":
         raise HTTPException(status_code=403, detail="Account is suspended")
-    # Signing back in restores/recycles a soft-deleted account.
-    _reactivate_on_signin(db, user)
+    # Signing back in restores a soft-deleted account inside its 30 days.
+    # Past them the old account has just been erased, and this address is a
+    # new traveller: the sign-up flow, not a session.
+    if _reactivate_on_signin(db, user) == "erased":
+        return None
     # Backfill a profile photo if the provider gave one and we have none.
     picture = _safe_provider_picture(picture)
     if picture and not user.profile_image_url:
@@ -3781,8 +3794,11 @@ def login_user(credentials: LoginSchema, request: Request,
     if user.status == "Suspended":
         raise HTTPException(status_code=403, detail="Account is suspended")
 
-    # Signing back into a soft-deleted account restores/recycles it.
-    _reactivate_on_signin(db, user)
+    # Signing back into a soft-deleted account restores it inside its 30
+    # days. Past them it has just been erased: the same answer as an address
+    # that never had an account, because now it hasn't.
+    if _reactivate_on_signin(db, user) == "erased":
+        raise HTTPException(status_code=401, detail="Invalid email or password")
     out = UserSchema.from_orm(user).dict()
     out["token"] = create_session_token(user.email, user.token_version)
     return out
@@ -4123,7 +4139,11 @@ def refresh_session(request: Request, db: Session = Depends(get_db)):
     except Exception:
         raise SessionCheckUnavailable()     # unknown: retry, keep the token
     row_tv = int(user.token_version or 0) if user else None
-    if (user is None or user.status == "Suspended"
+    # Deleted as well as Suspended: deleting bumps the version, so every token
+    # and passkey copy is already refused by the version check -- this is that
+    # rule not leaning on it. A refresh never reopens a deleted account, inside
+    # its window or out of it; only a sign-in decides that.
+    if (user is None or user.status in ("Suspended", "Deleted")
             or int(claims.get("tv", 0) or 0) != row_tv):
         raise invalid
     # Passes on how the session signed in and when; never grants either (see
@@ -4592,11 +4612,16 @@ def signup_complete(req: SignupCompleteRequest, request: Request,
     if existing:
         if existing.status == "Suspended":
             raise HTTPException(status_code=403, detail="Account is suspended")
-        _reactivate_on_signin(db, existing)
-        return AuthResponse(status="ok",
-                            session_token=create_session_token(
-                                existing.email, existing.token_version),
-                            user=UserSchema.from_orm(existing))
+        # A deleted account past its restore deadline is erased here, and the
+        # sign-up below goes ahead as for anyone new. (Its mailed code went
+        # with the erase, so that request gets the ordinary "Invalid or
+        # expired code" and a resend works; reaching this at all needs the
+        # deadline to pass during one 30-minute sign-up ticket.)
+        if _reactivate_on_signin(db, existing) != "erased":
+            return AuthResponse(status="ok",
+                                session_token=create_session_token(
+                                    existing.email, existing.token_version),
+                                user=UserSchema.from_orm(existing))
 
     # Details first, so a valid code is never burned on a bad form.
     first_name = sanitize_text(req.first_name or "").strip()[:40]
@@ -5689,9 +5714,11 @@ def get_user_profile(email: str, db: Session = Depends(get_db)):
     if not user:
         raise HTTPException(status_code=404, detail="User not found")
     # The app loads the profile right after sign-in (phone/OAuth), so this is
-    # where a soft-deleted account signing back in gets restored/recycled.
+    # where a soft-deleted account signing back in gets restored -- inside
+    # its 30 days. Past them the old profile is erased, never returned.
     if user.status == "Deleted":
-        _reactivate_on_signin(db, user)
+        if _reactivate_on_signin(db, user) == "erased":
+            raise HTTPException(status_code=404, detail="User not found")
         db.refresh(user)
     # Ensure dob and gender are synced from connect profile if missing on the user record
     if user.connect_profile:
@@ -8781,6 +8808,69 @@ def _deletion_record(db: Session, email: str):
             .order_by(DeletedAccount.id.desc())
             .first())
 
+def _utcnow() -> datetime:
+    """The deletion lifecycle's clock, aware and in UTC. One seam so the tests
+    can stand a second either side of a deadline."""
+    return datetime.now(dt_timezone.utc)
+
+def _deadline_from_deleted_at(deleted_at: Optional[str]) -> Optional[datetime]:
+    """restore_until for a row from before the column: `deleted_at` was
+    written with a naive datetime.now(), i.e. server-local time (UTC in the
+    container; compose sets no TZ), so it is read as local. None when it
+    cannot be read -- a window nobody can date is not one anybody can prove
+    open, and None is treated as already past rather than invented."""
+    try:
+        deleted = datetime.fromisoformat(deleted_at)
+        if deleted.tzinfo is None:
+            deleted = deleted.astimezone()      # naive = server-local
+        return (deleted.astimezone(dt_timezone.utc)
+                + timedelta(days=RESTORE_WINDOW_DAYS))
+    except (TypeError, ValueError, OverflowError, OSError):
+        # OSError/OverflowError: astimezone() on a date the platform's clock
+        # cannot place (year 1, say). Runs at boot, so it must never raise.
+        return None
+
+def _restore_deadline(rec: "DeletedAccount") -> Optional[datetime]:
+    """The record's restore deadline as an aware UTC datetime, or None."""
+    if rec.restore_until:
+        try:
+            when = datetime.fromisoformat(rec.restore_until)
+        except ValueError:
+            return None
+        return (when.replace(tzinfo=dt_timezone.utc) if when.tzinfo is None
+                else when.astimezone(dt_timezone.utc))
+    return _deadline_from_deleted_at(rec.deleted_at)
+
+def _restorable(rec: Optional["DeletedAccount"]) -> bool:
+    """True only while the 30-day window is open: not already restored, not
+    erased, and now <= restore_until. Past the deadline the answer is no
+    whatever the sweep has or has not got round to -- the Privacy Policy says
+    the data is gone by then, so it may not come back by any route."""
+    if rec is None or rec.restored or rec.purged_at:
+        return False
+    deadline = _restore_deadline(rec)
+    return deadline is not None and _utcnow() <= deadline
+
+def backfill_restore_deadlines() -> int:
+    """Give every record from before `restore_until` its deadline, computed
+    from its deletion time. Idempotent (only NULLs are written, and two workers
+    compute the same value), so it is safe on every boot; run under the schema
+    lock with the other startup backfills. Rows whose deletion time cannot be
+    read are left NULL, which _restorable reads as past. Returns rows set."""
+    db = SessionLocal()
+    try:
+        done = 0
+        for rec in (db.query(DeletedAccount)
+                    .filter(DeletedAccount.restore_until.is_(None)).all()):
+            deadline = _deadline_from_deleted_at(rec.deleted_at)
+            if deadline is not None:
+                rec.restore_until = deadline.isoformat()
+                done += 1
+        db.commit()
+        return done
+    finally:
+        db.close()
+
 def _soft_delete_account(db: Session, user: "User"):
     """Mark the account deleted (data retained 5 years), return its wallet
     to the global vault, and open the 30-day restore window."""
@@ -8802,6 +8892,8 @@ def _soft_delete_account(db: Session, user: "User"):
         email=user.email,
         user_name=user.user_name,
         deleted_at=datetime.now().isoformat(),
+        restore_until=(_utcnow()
+                       + timedelta(days=RESTORE_WINDOW_DAYS)).isoformat(),
         coins_at_deletion=wallet,
         paid_levels_at_deletion=paid,
         restored=False,
@@ -8822,19 +8914,80 @@ def _days_since(iso: str) -> float:
     except (ValueError, TypeError):
         return 1e9
 
-def _restore_account(db: Session, user: "User", rec: "DeletedAccount"):
+def _lock_deletion_record(db: Session, rec_id: int) -> Optional["DeletedAccount"]:
+    """Take the row lock that sign-in's restore and the sweep's erase share,
+    and re-read the record under it. Every decision about a deleted account's
+    fate is made holding this, so exactly one of the two wins and the other
+    sees what it did: they used to decide on rows each had read unlocked, and
+    a sign-in could mark restored a record the sweep was erasing.
+
+    Lock order is record, then vault, then wallet. Nothing holding the vault
+    ever waits for a record, so the order cannot cycle. A no-op on SQLite.
+
+    The vault is made to exist first: on an empty vault table _lock_vault
+    creates it and COMMITS, which would drop this lock halfway through a
+    restore or an erase. _get_vault only commits when it creates, so here,
+    before the lock, that costs nothing."""
+    _get_vault(db)
+    return (db.query(DeletedAccount).filter(DeletedAccount.id == rec_id)
+            .with_for_update().populate_existing().first())
+
+def _erase_deleted_account(db: Session, rec: "DeletedAccount", via: str) -> dict:
+    """Erase the personal data behind a deletion record whose window has
+    closed. The caller holds _lock_deletion_record. Shared by the sweep and a
+    late sign-in, so "erased" means one thing whichever got there first.
+
+    purged_at is set BEFORE purge_personal_data, whose commit then carries it:
+    the user row's deletion and the record's "erased" mark land in one
+    transaction (they were two, and between them the record said "not erased"
+    of an account that was already gone). A failure rolls both back.
+
+    What is left is what section 9 of the Privacy Policy lists and nothing
+    else: the email and the coin figures, kept 5 years so a fresh sign-up
+    mints nothing (_deletion_record). The username the record also carried is
+    cleared here -- it is neither."""
+    rec.purged_at = datetime.now().isoformat()
+    rec.user_name = None
+    # Deletion emptied the wallet into the vault, but a referral can still
+    # settle into a deleted referrer's wallet afterwards, and the purge
+    # deletes the row: without this those coins left vault + wallets and
+    # total_minted stopped adding up. Same commit as the purge; a tampered
+    # wallet is left as the evidence it is. The vault stays locked until the
+    # purge commits, R2 deletes included, so coin writes elsewhere wait those
+    # seconds: locking only when the wallet looks non-empty would let a credit
+    # land between the look and the purge's delete and vanish with the row.
+    wallet = (db.query(UserCoin).filter(UserCoin.user_email == rec.email)
+              .first())
+    if wallet is not None and _coin_row_verified(wallet):
+        v = _lock_vault(db)
+        db.refresh(wallet)   # see _lock_vault
+        if (wallet.coins or 0) > 0 and _coin_row_verified(wallet):
+            _deposit_into(v, wallet.coins or 0)
+            db.flush()       # before the purge bulk-deletes the wallet row
+    counts = purge_personal_data(db, rec.email)
+    db.commit()     # purge_personal_data commits too; this covers its {} path
+    _audit("system", "account_data_purged", target=rec.email,
+           detail=f"{sum(counts.values())} rows across {len(counts)} tables"
+                  + ("" if via == "sweep" else f" ({via})"),
+           severity="info")
+    return counts
+
+def _restore_account(db: Session, user: "User", rec: "DeletedAccount") -> bool:
     """Bring a deleted account back (within the 30-day window): the wallet
-    comes back out of the vault (it went in at deletion, so it's covered)."""
-    row = _get_coin_row(db, user.email)
+    comes back out of the vault (it went in at deletion, so it's covered).
+    False, with nothing written, when the record can no longer be restored --
+    already restored, erased, or past restore_until -- whoever calls."""
+    row = _get_coin_row(db, user.email)   # may commit: before any lock
+    rec = _lock_deletion_record(db, rec.id)
     v = _lock_vault(db)
     db.refresh(row)   # see _lock_vault
-    db.refresh(rec)
-    if rec.restored:
+    if not _restorable(rec):
         # Two sign-ins both found the record open; the other one got here
         # first and the wallet is already back. Paying it out again used to
-        # take the coins from the vault twice.
+        # take the coins from the vault twice. Or the window closed: then the
+        # data is not ours to hand back, whatever the sweep has done so far.
         db.commit()   # release the lock
-        return
+        return False
     user.status = "Active"
     rec.restored = True
     back = min(rec.coins_at_deletion or 0, v.coins or 0) if _vault_verified(v) else 0
@@ -8846,35 +8999,80 @@ def _restore_account(db: Session, user: "User", rec: "DeletedAccount"):
     row.awaiting_coins = False
     _seal_coin_row(row)
     db.commit()
+    return True
 
-def _reactivate_on_signin(db: Session, user: "User"):
-    """A soft-deleted account signs back in. Within 30 days it's a restore
-    (wallet returns from the vault); after 30 days it reactivates with NO
-    fresh mint and its already-paid levels stay paid — the 5-year ledger is
-    what stops delete-and-re-register coin farming. Returns a status
-    string for the caller."""
+def _erase_pending() -> HTTPException:
+    """What a late sign-in tells the traveller when the erase itself failed.
+    The account stays Deleted and unreachable; the next attempt, or the
+    sweep, erases it."""
+    return HTTPException(
+        status_code=503,
+        detail="This account was deleted and can no longer be restored. Its "
+               "data is still being erased -- try again in a few minutes to "
+               "start a new account.")
+
+def _reactivate_on_signin(db: Session, user: "User") -> str:
+    """A soft-deleted account signs back in. Returns "active" (it was not
+    deleted, or another sign-in restored it first), "restored", or "erased".
+
+    Inside the 30-day window it is a restore: the wallet comes back out of
+    the vault. Past `restore_until` the old account is gone -- the Privacy
+    Policy says so, and Apple's reviewers were told so -- and this erases it
+    on the spot rather than leave it for the daily sweep. "erased" means the
+    caller must treat the address as new: no session, no profile, the sign-up
+    flow. That flow mints nothing for it (the ledger row, which the erase
+    keeps, recognises the email), so the coin rules carry over and nothing
+    else does.
+
+    This used to "recycle" a late account instead: set the OLD row Active and
+    mark its record restored, which the sweep then skipped for good -- so the
+    old profile, chats, trips and sign-in history came back and stayed.
+
+    Decided under the record's row lock, the one the sweep takes, so a
+    sign-in racing an erase waits for it and then sees the result. Raises the
+    503 above if the erase fails; nothing is reopened then either."""
     if user.status != "Deleted":
         return "active"
-    rec = _deletion_record(db, user.email)
-    if rec and _days_since(rec.deleted_at) <= RESTORE_WINDOW_DAYS:
-        _restore_account(db, user, rec)
-        return "restored"
-    # Past the restore window: same email returns, but nothing is minted
-    # and old levels are never re-paid (their coins went back to the vault
-    # for good). Only levels earned beyond the old mark pay out again.
-    user.status = "Active"
-    if rec:
-        rec.restored = True
-    db.commit()
-    row = _get_coin_row(db, user.email)
-    _lock_vault(db)
-    db.refresh(row)   # see _lock_vault
-    row.coins = 0
-    row.paid_levels = (rec.paid_levels_at_deletion or 0) if rec else (row.paid_levels or 0)
-    row.awaiting_coins = False
-    _seal_coin_row(row)
-    db.commit()
-    return "recycled"
+    email = user.email
+    _get_coin_row(db, email)      # may commit, so before the lock (see _lock_vault)
+    found = _deletion_record(db, email)
+    rec = _lock_deletion_record(db, found.id) if found is not None else None
+    # Re-read under the lock: the sweep may have erased the row while we
+    # waited, or a second sign-in restored it.
+    user = (db.query(User).filter(User.email == email)
+            .populate_existing().first())
+    if user is None:
+        db.commit()   # release the lock
+        return "erased"
+    if user.status != "Deleted":
+        db.commit()
+        return "active"
+    if rec is None or rec.restored:
+        # Deleted, with no open record to say when it may come back: nothing
+        # an ordinary deletion leaves. Refuse rather than erase on a guess or
+        # reopen on one, and say so where the owner will see it.
+        db.commit()
+        _audit("system", "deleted_account_without_record", target=email,
+               detail="sign-in refused", severity="critical")
+        raise HTTPException(status_code=403,
+                            detail="This account was deleted")
+    if _restorable(rec):
+        if _restore_account(db, user, rec):
+            return "restored"
+        # The window closed between the two checks, and the declined restore
+        # committed -- which released the lock. Decide again from the top.
+        return _reactivate_on_signin(db, user)
+    # Past the deadline (or erased already while the user row survived, from
+    # before the erase and its mark shared a commit: erasing is idempotent).
+    try:
+        _erase_deleted_account(db, rec, via="late sign-in")
+    except Exception as exc:  # noqa: BLE001 -- the sweep retries tomorrow
+        db.rollback()
+        log.error("[deletion] late sign-in erase failed: %s", type(exc).__name__)
+        _audit("system", "account_purge_failed", target=email,
+               detail=f"late sign-in: {type(exc).__name__}", severity="critical")
+        raise _erase_pending()
+    return "erased"
 
 # Reports keep their moderation value once the reporter is gone — what they say
 # about a THIRD party is the point — so the reporter's address is replaced
@@ -9218,13 +9416,16 @@ def run_deletion_maintenance(db: Session) -> dict:
                 db.delete(rec)
                 db.commit()
                 expired += 1
-            elif age > RESTORE_WINDOW_DAYS and not rec.purged_at:
-                counts = purge_personal_data(db, rec.email)
-                rec.purged_at = datetime.now().isoformat()
-                db.commit()
-                _audit("system", "account_data_purged", target=rec.email,
-                       detail=f"{sum(counts.values())} rows across "
-                              f"{len(counts)} tables", severity="info")
+            elif not rec.purged_at and not _restorable(rec):
+                # Due by the unlocked read; decide again holding the record,
+                # as sign-in does. A sign-in that restored it meanwhile, or
+                # erased it itself, wins, and this leaves it alone.
+                rec = _lock_deletion_record(db, rec.id)
+                if (rec is None or rec.restored or rec.purged_at
+                        or _restorable(rec)):
+                    db.commit()   # release the lock
+                    continue
+                _erase_deleted_account(db, rec, via="sweep")
                 purged += 1
         except Exception as exc:  # noqa: BLE001 -- retried tomorrow
             db.rollback()
@@ -16316,6 +16517,14 @@ def backfill_coin_economy():
 _schema_lock = _begin_schema_lock(engine)
 seed_data()
 backfill_coin_economy()
+# Here, not beside the column migration: it needs RESTORE_WINDOW_DAYS, which
+# is defined far below that block. Before the sweep's scheduler starts. A
+# failure must not keep the API down: a NULL deadline reads as "past", which
+# closes windows early (loud, recoverable) rather than reopening any.
+try:
+    backfill_restore_deadlines()
+except Exception as _exc:  # noqa: BLE001
+    print(f"[schema] could not backfill deleted_accounts.restore_until: {_exc}")
 _end_schema_lock(_schema_lock)
 # Daily housekeeping from here on: deletion erasure + diagnostics expiry.
 start_maintenance_scheduler()
