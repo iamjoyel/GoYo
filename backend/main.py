@@ -3034,6 +3034,7 @@ def _create_oauth_user(db: Session, email: str, first_name: str, last_name: str,
     verified the email AND the traveller has confirmed it with a mailed code."""
     email = (email or "").strip().lower()
     display = " ".join(p for p in [first_name, last_name] if p)
+    _claim_address(db, email)
     new_user = User(
         user_name=_unique_user_name(db, display, email),
         email=email,
@@ -3050,6 +3051,8 @@ def _create_oauth_user(db: Session, email: str, first_name: str, last_name: str,
         gender=gender or None,
     )
     db.add(new_user)
+    db.flush()
+    _record_address_event(db, email, "acquired", new_user.id)
     db.commit()
     db.refresh(new_user)
     # First-ever sign-up for this email → mint 100 coins INTO THE VAULT,
@@ -3550,6 +3553,7 @@ def register_user(user: RegisterSchema, actor: str = Depends(admin_actor),
     hashed_password = get_password_hash(user.password)
     joined_date = datetime.now().strftime("%b %d, %Y")
 
+    _claim_address(db, email)
     new_user = User(
         user_name=user_name,
         email=email,
@@ -3560,6 +3564,8 @@ def register_user(user: RegisterSchema, actor: str = Depends(admin_actor),
         email_since=int(time.time()),   # see _token_fits_account
     )
     db.add(new_user)
+    db.flush()
+    _record_address_event(db, email, "acquired", new_user.id)
     db.commit()
     db.refresh(new_user)
 
@@ -8730,6 +8736,7 @@ def _soft_delete_account(db: Session, user: "User"):
     _seal_coin_row(row)
     db.add(DeletedAccount(
         email=user.email,
+        user_id=user.id,          # the work belongs to the account, not the address
         user_name=user.user_name,
         deleted_at=datetime.now().isoformat(),
         coins_at_deletion=wallet,
@@ -8811,7 +8818,8 @@ def _reactivate_on_signin(db: Session, user: "User"):
 # rather than the record destroyed.
 ANONYMOUS_ACTOR = "deleted-user@goyo.invalid"
 
-def purge_personal_data(db: Session, email: str) -> dict:
+def purge_personal_data(db: Session, email: str,
+                        user_id: Optional[int] = None) -> dict:
     """Erase everything personal about `email`, permanently.
 
     Runs once the 30-day restore window has closed. Deleting the account used
@@ -8844,14 +8852,22 @@ def purge_personal_data(db: Session, email: str) -> dict:
 
     # ── Uploaded files first: rows carry the only pointer to the object in R2,
     # so deleting the row before the file orphans the image forever.
-    user = db.query(User).filter(User.email == email).first()
+    # The account the work was filed for (deleted_accounts.user_id). The
+    # address is only where its MOVED rows are kept, and only while nobody
+    # else holds it: run_deletion_maintenance checks that before calling.
+    user = (db.query(User).filter(User.id == user_id).first()
+            if user_id is not None
+            else db.query(User).filter(User.email == email).first())
+    holder = _account_id(db, email)
+    if user_id is not None and holder is not None and holder != user_id:
+        raise RuntimeError("address has another holder")
     if user is not None:
         delete_upload(user.profile_image_url)
 
     # OWNED tables go by the account, never the address. Rows nobody owns
     # under this address (quarantined for review) are not this account's to
     # erase -- nor anyone else's to keep -- so they wait for the owner.
-    owner = user.id if user is not None else None
+    owner = user_id if user_id is not None else (user.id if user is not None else None)
 
     def _owned_rows(model):
         if owner is None:
@@ -9126,18 +9142,30 @@ def run_deletion_maintenance(db: Session) -> dict:
         # A restored account is live again — leave it entirely alone.
         if rec.restored:
             continue
+        # Erasing goes by the account the record was filed for, never by the
+        # address alone: an address can have a new holder by now, and its
+        # history must never authorise erasing them. Unbound (legacy, not
+        # bindable) or re-held: held for review, every day, until resolved.
+        if not rec.purged_at and age > RESTORE_WINDOW_DAYS:
+            holder = _account_id(db, rec.email)
+            if rec.user_id is None or (holder is not None and holder != rec.user_id):
+                _audit("system", "account_purge_held", target=rec.email,
+                       detail=("unbound record" if rec.user_id is None
+                               else "the address has another holder"),
+                       severity="warning")
+                continue
         # One account at a time, each in its own transaction: an account
         # whose purge fails must not stop every account queued after it (and
         # the expiry steps below) from running, every day, for good.
         try:
             if age > cutoff_days:
                 if not rec.purged_at:
-                    purge_personal_data(db, rec.email)
+                    purge_personal_data(db, rec.email, rec.user_id)
                 db.delete(rec)
                 db.commit()
                 expired += 1
             elif age > RESTORE_WINDOW_DAYS and not rec.purged_at:
-                counts = purge_personal_data(db, rec.email)
+                counts = purge_personal_data(db, rec.email, rec.user_id)
                 rec.purged_at = datetime.now().isoformat()
                 db.commit()
                 _audit("system", "account_data_purged", target=rec.email,
@@ -11799,6 +11827,158 @@ ACCOUNT_EMAIL_COLUMNS = [
     (AddressEvent, "address", "HISTORY"),
 ]
 OWNED_MODELS = [m for m, _c, kind in ACCOUNT_EMAIL_COLUMNS if kind == "OWNED"]
+
+# ── Addresses changing hands ────────────────────────────────────────────────
+# An address is taken (a new account, a rename's new address) or released (a
+# rename's old one). Three rules keep anything from following the address
+# instead of the account:
+#   * taking one: _claim_address refuses an address that still has anything
+#     attached -- an account, leftovers in a MOVED or OWNED table, unsettled
+#     deletion work -- or that was released less than ADDRESS_REUSE_FENCE_S ago,
+#     longer than a cached session check lives (_TV_TTL_S);
+#   * the rename and the taking hold the address's advisory lock exclusively;
+#   * every write naming an address holds it shared (_guard_address_writes), and
+#     is refused if the address moved after the writer's session began, or was
+#     released and nobody holds it now. So a write racing a rename either lands
+#     before it and is moved with everything else, or is refused.
+ADDRESS_REUSE_FENCE_S = 120
+_ADDRESS_LOCK_NS = 0x476F4164        # "GoAd"; the two-int key space, like the chat-key lock
+
+_LIVE_REF_COLUMNS: dict = {}
+for _m, _c, _k in ACCOUNT_EMAIL_COLUMNS:
+    if _k in ("OWNED", "MOVED"):
+        _LIVE_REF_COLUMNS.setdefault(_m, []).append(_c)
+
+class AddressInMotion(HTTPException):
+    """A write named an address that changed hands under it. Retryable: the
+    retry reads the address afresh."""
+    def __init__(self):
+        super().__init__(status_code=409,
+                         detail="Please try again in a moment.")
+
+ADDRESS_UNAVAILABLE = ("This email can't be used for a new account yet. "
+                       "Contact support.")
+
+def _norm_address(address) -> str:
+    return (address or "").strip().lower() if isinstance(address, str) else ""
+
+def _lock_address(db: Session, address: str, shared: bool) -> None:
+    """The address's transaction-scoped advisory lock (Postgres; SQLite has one
+    writer anyway). Shared for writers, exclusive for taking and releasing."""
+    if db.get_bind().dialect.name != "postgresql":
+        return
+    fn = "pg_advisory_xact_lock_shared" if shared else "pg_advisory_xact_lock"
+    db.execute(text(f"SELECT {fn}(:ns, hashtext(:a))"),
+               {"ns": _ADDRESS_LOCK_NS, "a": address})
+
+def _record_address_event(db: Session, address: str, kind: str,
+                          user_id: Optional[int]) -> None:
+    """Note that `address` was taken or released. This session's own writes
+    under it are then exempt from _guard_address_writes."""
+    address = _norm_address(address)
+    db.add(AddressEvent(address=address, kind=kind, user_id=user_id,
+                        at=time.time()))
+    db.info.setdefault("own_address_events", set()).add(address)
+
+def _address_blockers(db: Session, address: str,
+                      acquirer_id: Optional[int] = None) -> List[str]:
+    """Why `address` cannot be taken now, or [] when it can. `acquirer_id` is
+    the account taking it, when one exists already (a rename): its own rows
+    are no obstacle. Compared lower-cased, as the addresses were written by
+    code that did not always lower-case them."""
+    a = _norm_address(address)
+    out: List[str] = []
+    held = db.query(User.id).filter(func.lower(User.email) == a)
+    if acquirer_id is not None:
+        held = held.filter(User.id != acquirer_id)
+    if held.first() is not None:
+        out.append("held")
+    released = (db.query(AddressEvent.at)
+                .filter(AddressEvent.address == a,
+                        AddressEvent.kind == "released")
+                .order_by(AddressEvent.at.desc()).first())
+    if released is not None and time.time() - (released[0] or 0) < ADDRESS_REUSE_FENCE_S:
+        out.append("recently_released")
+    for model, col, kind in ACCOUNT_EMAIL_COLUMNS:
+        if kind != "MOVED":
+            continue
+        column = getattr(model, col)
+        if db.query(column).filter(func.lower(column) == a).first() is not None:
+            out.append("moved_rows")
+            break
+    for model in OWNED_MODELS:
+        q = db.query(model.id).filter(func.lower(model.user_email) == a)
+        if acquirer_id is not None:
+            q = q.filter(or_(model.user_id == None,          # noqa: E711
+                             model.user_id != acquirer_id))
+        if q.first() is not None:
+            out.append("owned_rows")
+            break
+    if (db.query(DeletedAccount.id)
+            .filter(func.lower(DeletedAccount.email) == a,
+                    or_(DeletedAccount.restored == False,      # noqa: E712
+                        DeletedAccount.restored == None),      # noqa: E711
+                    DeletedAccount.purged_at == None)          # noqa: E711
+            .first() is not None):
+        out.append("deletion_pending")
+    return out
+
+def _claim_address(db: Session, address: str,
+                   acquirer_id: Optional[int] = None) -> None:
+    """Hold `address` exclusively for the caller's transaction, or 409 when it
+    still has anything attached (_address_blockers). The caller commits."""
+    a = _norm_address(address)
+    _lock_address(db, a, shared=False)
+    blockers = _address_blockers(db, a, acquirer_id)
+    if blockers:
+        db.rollback()                       # releases the lock
+        _audit("system", "address_acquisition_held", target=a,
+               detail=",".join(blockers), severity="warning")
+        raise HTTPException(status_code=409, detail=ADDRESS_UNAVAILABLE)
+
+def _session_opened(session, transaction, connection) -> None:
+    session.info.setdefault("opened_at", time.time())
+
+def _guard_address_writes(session, flush_context, instances) -> None:
+    """Every write naming an address, from every path: the listener is on the
+    session factory, so a background job cannot forget it either."""
+    from sqlalchemy import inspect as _sa_inspect
+    addresses = set()
+    for obj in list(session.new) + list(session.dirty):
+        cols = _LIVE_REF_COLUMNS.get(type(obj))
+        if not cols:
+            continue
+        fresh = obj in session.new
+        state = _sa_inspect(obj)
+        for col in cols:
+            if fresh:
+                value = getattr(obj, col, None)
+            else:
+                added = state.attrs[col].history.added
+                if not added:
+                    continue
+                value = added[-1]
+            a = _norm_address(value)
+            if "@" in a:
+                addresses.add(a)
+    own = session.info.get("own_address_events", set())
+    opened = session.info.get("opened_at", time.time())
+    for a in sorted(addresses - own):
+        _lock_address(session, a, shared=True)
+        last = (session.query(AddressEvent.kind, AddressEvent.at)
+                .filter(AddressEvent.address == a)
+                .order_by(AddressEvent.at.desc(), AddressEvent.id.desc())
+                .first())
+        if last is None:
+            continue
+        if (last[1] or 0) >= opened:
+            raise AddressInMotion()     # moved under this writer
+        if last[0] == "released" and _account_id(session, a) is None:
+            raise AddressInMotion()     # an address its account has left
+
+from sqlalchemy import event as _sa_event
+_sa_event.listen(SessionLocal, "after_begin", _session_opened)
+_sa_event.listen(SessionLocal, "before_flush", _guard_address_writes)
 
 _schema_lock = _begin_schema_lock(engine)   # see _SCHEMA_LOCK_KEY
 Base.metadata.create_all(bind=engine)

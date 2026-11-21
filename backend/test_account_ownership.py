@@ -621,3 +621,159 @@ def test_a_quarantined_row_is_invisible_to_whoever_holds_its_address(db):
     listed = client.get(f"/api/app/users/{a}/itineraries",
                         headers=_bearer(a, u.id)).json()["itineraries"]
     assert t.id not in [x["id"] for x in listed]
+
+
+# ── Taking an address, and the work still attached to an old one ───────────
+
+from datetime import datetime, timedelta
+
+
+def test_a_clean_address_has_no_blockers(db):
+    assert main._address_blockers(db, _addr("clean")) == []
+
+
+def test_every_kind_of_leftover_blocks_taking_an_address(db):
+    held, moved, owned, deleting, fenced = (_addr(t) for t in
+                                            ("held", "moved", "owned", "del", "fence"))
+    _user(db, held)
+    db.add(main.ConnectNotification(user_email=moved, type="admin", payload="{}",
+                                    created_at="2026-11-01T00:00:00"))
+    db.add(main.SavedPlace(user_email=owned, place_id=77,
+                           owner_state="quarantined"))
+    db.add(main.DeletedAccount(email=deleting, user_name="x", restored=False,
+                               deleted_at="2026-11-01T00:00:00"))
+    db.add(main.AddressEvent(address=fenced, kind="released", at=time.time()))
+    db.commit()
+    assert main._address_blockers(db, held) == ["held"]
+    assert main._address_blockers(db, moved) == ["moved_rows"]
+    assert main._address_blockers(db, owned) == ["owned_rows"]
+    assert main._address_blockers(db, deleting) == ["deletion_pending"]
+    assert main._address_blockers(db, fenced) == ["recently_released"]
+
+
+def test_a_new_account_cannot_take_an_address_with_leftovers(db):
+    a = _addr("signup-held")
+    db.add(main.SupportMessage(user_email=a, sender="user", text="hi",
+                               created_at="2026-11-01T00:00:00"))
+    db.commit()
+    with pytest.raises(main.HTTPException) as err:
+        main._create_oauth_user(db, a, "Ann", "B", "1990-01-01", "female")
+    assert err.value.status_code == 409
+    assert db.query(main.User).filter(main.User.email == a).count() == 0
+    assert db.query(main.AuditLog).filter(
+        main.AuditLog.action == "address_acquisition_held",
+        main.AuditLog.target == a).count() == 1
+
+
+def test_a_new_account_records_when_it_took_its_address(db):
+    a = _addr("signup-ok")
+    before = time.time()
+    u = main._create_oauth_user(db, a, "Ann", "B", "1990-01-01", "female")
+    assert u.email_since >= int(before)
+    ev = db.query(main.AddressEvent).filter(main.AddressEvent.address == a).one()
+    assert (ev.kind, ev.user_id) == ("acquired", u.id)
+
+
+def test_deletion_work_runs_only_for_the_account_it_was_filed_for(db, monkeypatch):
+    monkeypatch.setattr(main, "delete_upload", lambda *a, **k: None)
+    a = _addr("purge")
+    gone = _user(db, a, status="Deleted")
+    rec = main.DeletedAccount(email=a, user_name="x", restored=False,
+                              user_id=gone.id,
+                              deleted_at=(datetime.now() - timedelta(days=40)).isoformat())
+    db.add(rec)
+    db.commit()
+    # The address has since passed to somebody else.
+    gone.email = _addr("purge-moved")
+    db.commit()
+    nxt = _user(db, a)
+    keep = _trip(db, a, "2026-11-12 09:30")
+    keep.user_id, keep.owner_state = nxt.id, "owned"
+    db.commit()
+
+    main.run_deletion_maintenance(db)
+    db.expire_all()
+    assert db.query(main.User).get(nxt.id) is not None
+    assert db.query(main.SavedItinerary).get(keep.id) is not None
+    assert rec.purged_at is None
+    assert db.query(main.AuditLog).filter(
+        main.AuditLog.action == "account_purge_held",
+        main.AuditLog.target == a).count() >= 1
+
+
+def test_a_purge_erases_the_accounts_rows_by_id_and_leaves_the_unowned(db, monkeypatch):
+    monkeypatch.setattr(main, "delete_upload", lambda *a, **k: None)
+    a = _addr("purge-own")
+    u = _user(db, a, status="Deleted")
+    mine = main.SavedPlace(user_email=a, place_id=88, user_id=u.id,
+                           owner_state="owned")
+    limbo = main.SavedPlace(user_email=a, place_id=89, owner_state="quarantined")
+    db.add_all([mine, limbo])
+    db.add(main.DeletedAccount(email=a, user_name="x", restored=False,
+                               user_id=u.id,
+                               deleted_at=(datetime.now() - timedelta(days=40)).isoformat()))
+    db.commit()
+    mine_id, limbo_id = mine.id, limbo.id
+    main.run_deletion_maintenance(db)
+    db.expire_all()
+    assert db.query(main.SavedPlace).get(mine_id) is None
+    assert db.query(main.SavedPlace).get(limbo_id) is not None   # for the owner to review
+
+
+def test_soft_delete_files_the_work_against_the_account(db):
+    a = _addr("soft")
+    u = _user(db, a)
+    main._soft_delete_account(db, u)
+    rec = db.query(main.DeletedAccount).filter(main.DeletedAccount.email == a).one()
+    assert rec.user_id == u.id
+
+
+def test_a_write_naming_a_released_address_is_refused(db):
+    a = _addr("released")
+    db.add(main.AddressEvent(address=a, kind="released", user_id=None,
+                             at=time.time() - 3600))
+    db.commit()
+    s = main.SessionLocal()
+    try:
+        s.add(main.ConnectNotification(user_email=a, type="match", payload="{}",
+                                       created_at="2026-11-21T00:00:00"))
+        with pytest.raises(main.HTTPException) as err:
+            s.commit()
+        assert err.value.status_code == 409
+    finally:
+        s.rollback()
+        s.close()
+    assert db.query(main.ConnectNotification).filter(
+        main.ConnectNotification.user_email == a).count() == 0
+
+
+def test_a_write_from_a_session_older_than_the_address_change_is_refused(db):
+    a = _addr("moving")
+    u = _user(db, a)
+    s = main.SessionLocal()
+    try:
+        s.query(main.User).filter(main.User.id == u.id).first()   # session begins
+        time.sleep(0.01)
+        db.add(main.AddressEvent(address=a, kind="acquired", user_id=u.id,
+                                 at=time.time()))
+        db.commit()
+        s.add(main.ConnectNotification(user_email=a, type="match", payload="{}",
+                                       created_at="2026-11-21T00:00:00"))
+        with pytest.raises(main.HTTPException):
+            s.commit()
+    finally:
+        s.rollback()
+        s.close()
+
+
+def test_the_session_that_moved_an_address_may_write_under_it(db):
+    a = _addr("own-event")
+    s = main.SessionLocal()
+    try:
+        u = main._create_oauth_user(s, a, "Ann", "B", "1990-01-01", "female")
+        s.add(main.ConnectNotification(user_email=a, type="admin", payload="{}",
+                                       created_at="2026-11-21T00:00:00"))
+        s.commit()
+        assert u.id is not None
+    finally:
+        s.close()
