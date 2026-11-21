@@ -30,6 +30,8 @@ from dataclasses import dataclass
 from datetime import datetime, timedelta
 from typing import Callable
 
+from sqlalchemy import func
+
 # --------------------------------------------------------------------------
 # Retention windows. Each is a judgement about how long the data is still
 # worth something, not a storage calculation -- see `why` on each policy.
@@ -79,13 +81,15 @@ class RetentionPolicy:
     # Attribute on the model holding an ISO timestamp; rows older than
     # max_age_hours by this field are removed.
     age_field: str = "created_at"
-    # Optional: a row is only eligible when this returns True. Age alone is
-    # not always the whole rule -- a generated plan the traveller kept must
-    # survive however old it is.
-    eligible: "Callable[[object], bool] | None" = None
-    # Optional: called with (db, row) before the row goes, so a policy can
+    # Optional: given the model, returns a SQL condition a row must meet to
+    # be eligible. Age alone is not always the whole rule -- a generated plan
+    # the traveller kept must survive however old it is. It is SQL, not a
+    # Python check, so it filters the batch rather than being applied inside
+    # it, and so the delete can ask it again.
+    eligible: "Callable[[object], object] | None" = None
+    # Optional: called with (db, ids) before those rows go, so a policy can
     # take dependent rows with it rather than stranding them.
-    cascade: "Callable[[object, object], None] | None" = None
+    cascade: "Callable[[object, list[int]], None] | None" = None
 
 
 POLICIES: list[RetentionPolicy] = [
@@ -129,8 +133,8 @@ POLICIES: list[RetentionPolicy] = [
         name="generated_itineraries",
         table="generated_itineraries",
         max_age_hours=UNSAVED_PLAN_RETENTION_DAYS * 24,
-        eligible=lambda row: getattr(row, "saved_itinerary_id", None) is None,
-        cascade=lambda db, row: _delete_itinerary_items(db, row),
+        eligible=lambda m: m.saved_itinerary_id.is_(None),
+        cascade=lambda db, ids: _delete_itinerary_items(db, ids),
         why=("Plans nobody saved. What they taught has already been folded "
              "into the traveller's preference profile, which is permanent -- "
              "so this loses no learning, only the ability to replay it. A "
@@ -201,7 +205,7 @@ POLICIES: list[RetentionPolicy] = [
         why=("A retired phone's Nearby keys. Reports filed offline arrive "
              "late and name a key, so a retired key stays a year to still "
              "reach its account; active keys are never swept."),
-        eligible=lambda row: bool(getattr(row, "revoked_at", None)),
+        eligible=lambda m: m.revoked_at.isnot(None),
     ),
     RetentionPolicy(
         name="nearby_link_consents",
@@ -220,9 +224,8 @@ POLICIES: list[RetentionPolicy] = [
         why=("Closed reports, kept two years so repeat behaviour stays "
              "visible to the next moderator. Open cases are never swept, and "
              "a report's evidence goes with it."),
-        eligible=lambda row: getattr(row, "status", None) in ("Actioned",
-                                                              "Dismissed"),
-        cascade=lambda db, row: _delete_report_evidence(db, row),
+        eligible=lambda m: m.status.in_(("Actioned", "Dismissed")),
+        cascade=lambda db, ids: _delete_report_evidence(db, ids),
     ),
 ]
 
@@ -263,51 +266,97 @@ def _model_for(main_module, table: str):
     return None
 
 
+def _age_key(column):
+    """The age as text whose order is time order.
+
+    Stamps are strings in two shapes: ISO "YYYY-MM-DDTHH:MM:SS[.ffffff]" and
+    the older "YYYY-MM-DD HH:MM:SS" (_now_str). They differ only in the
+    separator, so with the T made a space, comparing the text compares the
+    times -- the same in SQLite and Postgres, with no backfill and no new
+    column. Left as they are, a space sorts before "T", so on any one day
+    every legacy row would sort first whatever its time.
+    """
+    return func.replace(column, "T", " ")
+
+
+def _due(model, policy: RetentionPolicy, cutoff: datetime) -> list:
+    """SQL conditions a row must meet to go: dated, past the cutoff, and
+    eligible by the policy's own rule.
+
+    They filter the batch rather than being checked inside it, so the batch
+    is spent only on rows that can actually go. Checked afterwards, a batch's
+    worth of rows that must stay -- older saved plans, open cases, blank
+    stamps -- would fill every batch, and the expired rows behind them would
+    never be reached.
+    """
+    column = getattr(model, policy.age_field)
+    due = [
+        # Shaped like a date. NULL fails this (open cases, active keys), and
+        # so does "" -- which is not NULL, and sorts before every date.
+        column.like("____-__-__%"),
+        # A plain range on the raw column, so an index can narrow the scan.
+        # Every row past the cutoff is dated no later than the cutoff's day,
+        # so this keeps all of them; the next line does the exact cut.
+        column < (cutoff + timedelta(days=1)).date().isoformat(),
+        _age_key(column) < cutoff.isoformat(sep=" "),
+    ]
+    if policy.eligible is not None:
+        due.append(policy.eligible(model))
+    return due
+
+
 def _expire(db, model, policy: RetentionPolicy) -> int:
     cutoff = datetime.now() - timedelta(hours=policy.max_age_hours)
-
-    removed = 0
-    # Ages are ISO strings rather than real timestamps throughout this schema,
-    # so the comparison happens in Python: a lexical SQL comparison would be
-    # right for well-formed values and silently wrong for anything else, and
-    # "anything else" is exactly the row that must NOT be deleted.
-    #
-    # Bounded per sweep -- see SWEEP_BATCH_SIZE. Oldest first, so the batch
-    # spends its budget on the rows most likely to be expired rather than on
-    # whatever the table happens to return.
-    #
-    # Rows with no age at all are left out of the batch, not just skipped
-    # inside it: SQLite sorts NULL first, so a table of open safety cases
-    # (resolved_at NULL) would otherwise fill every batch with rows that can
-    # never go, and the closed ones behind them would never be reached.
     column = getattr(model, policy.age_field)
-    rows = (db.query(model)
-              .filter(column.isnot(None))
-              .order_by(column.asc())
+    due = _due(model, policy, cutoff)
+
+    # Bounded per sweep -- see SWEEP_BATCH_SIZE. Oldest first, then by id so
+    # the order is total, and only among rows that may go (see _due).
+    rows = (db.query(model.id, column)
+              .filter(*due)
+              .order_by(_age_key(column).asc(), model.id.asc())
               .limit(SWEEP_BATCH_SIZE).all())
-    for row in rows:
-        raw = getattr(row, policy.age_field, None)
+    ids = []
+    for row_id, raw in rows:
         stamp = _parse(raw)
-        if stamp is None:
-            # An age we cannot establish is not an age we may act on. Better a
-            # stray row forever than deleting one on a guess.
+        if stamp is not None and stamp.tzinfo is not None:
+            # Every writer stores naive local time, like the cutoff; an
+            # offset stamp compared as-is would raise and stop the policy.
+            stamp = stamp.astimezone().replace(tzinfo=None)
+        if stamp is None or stamp >= cutoff:
+            # The SQL said "old"; Python must agree. An age we cannot
+            # establish is not an age we may act on -- better a stray row
+            # forever than deleting one on a guess.
             continue
-        if stamp >= cutoff:
-            continue
-        if policy.eligible is not None and not policy.eligible(row):
-            # Old, but not disposable -- see the policy's own rule.
-            continue
-        if policy.cascade is not None:
-            policy.cascade(db, row)
-        db.delete(row)
-        removed += 1
-    if removed:
+        ids.append(row_id)
+    if not ids:
         db.commit()
+        return 0
+
+    # The delete asks again. Between choosing these rows and removing them, a
+    # traveller may have saved the plan (or a moderator reopened the case);
+    # deleting by id alone would take it anyway. On Postgres (production) the
+    # row lock holds the answer still while dependent rows go, so a save
+    # cannot land between the children going and the parent being kept.
+    # SQLite ignores FOR UPDATE; there the final DELETE's re-check still keeps
+    # the saved parent, but a save landing in that gap can lose its children.
+    locked = [row_id for (row_id,) in
+              db.query(model.id).filter(model.id.in_(ids), *due)
+                .with_for_update().all()]
+    if not locked:
+        db.commit()
+        return 0
+    if policy.cascade is not None:
+        policy.cascade(db, locked)
+    removed = (db.query(model)
+                 .filter(model.id.in_(locked), *due)
+                 .delete(synchronize_session=False))
+    db.commit()
     return removed
 
 
-def _delete_itinerary_items(db, record) -> None:
-    """Take a generated plan's stops with it.
+def _delete_itinerary_items(db, ids: list[int]) -> None:
+    """Take generated plans' stops with them.
 
     An item row is only reachable through its parent, so leaving them behind
     would strand rows nothing points at and nothing can find again.
@@ -315,17 +364,17 @@ def _delete_itinerary_items(db, record) -> None:
     import main
 
     db.query(main.ItineraryItem).filter(
-        main.ItineraryItem.generated_itinerary_id == record.id
+        main.ItineraryItem.generated_itinerary_id.in_(ids)
     ).delete(synchronize_session=False)
 
 
-def _delete_report_evidence(db, report) -> None:
-    """Take a closed report's evidence with it, so no wrapped message outlives
+def _delete_report_evidence(db, ids: list[int]) -> None:
+    """Take closed reports' evidence with them, so no wrapped message outlives
     the case that justified keeping it."""
     import main
 
     db.query(main.SafetyEvidence).filter(
-        main.SafetyEvidence.report_id == report.id
+        main.SafetyEvidence.report_id.in_(ids)
     ).delete(synchronize_session=False)
 
 
