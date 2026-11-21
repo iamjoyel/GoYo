@@ -108,6 +108,13 @@ def _clean(monkeypatch):
     # The account-ID cutover gate is database-wide; test_account_ownership tests it.
     monkeypatch.setattr(main, "account_cutover_status",
                         lambda db: {"ok": True, "checks": {}}, raising=False)
+    # These tests rename the same two fixed addresses in CI's one shared
+    # database, and each successful rename really moves rows other files left
+    # under ADMIN (support assignments, ...) onto NEW -- which the next rename
+    # onto NEW then rightly refuses as leftovers. That refusal is tested in
+    # test_account_ownership; here it would only couple these tests to the order.
+    monkeypatch.setattr(main, "_address_blockers", lambda *a, **k: [],
+                        raising=False)
     _reset_db()
     _user(ADMIN, "owner_admin", "Admin")
     yield

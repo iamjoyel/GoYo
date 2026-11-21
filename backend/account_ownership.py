@@ -224,13 +224,16 @@ def backfill(db, *, specs: Sequence[OwnedSpec], users: Iterable,
         model = spec.model
         table = model.__tablename__
         counts = {OWNED: 0, UNOWNED: 0, QUARANTINED: {}, "already": 0}
+        # Settled rows are counted, not loaded: this runs at every worker start
+        # and daily, under the schema lock, over tables that only grow. Only the
+        # one-owner keys are fetched, and only for the tables that have one.
+        counts["already"] = (db.query(model)
+                             .filter(model.owner_state != None).count())  # noqa: E711
         taken = set()
-        for row in db.query(model).filter(model.owner_state != None).all():  # noqa: E711
-            if row.owner_state == OWNED and row.user_id is not None:
-                key = _unique_key(row, spec, row.user_id)
-                if key is not None:
-                    taken.add(key)
-            counts["already"] += 1
+        if spec.unique_with is not None:
+            key_cols = [model.user_id] + [getattr(model, c) for c in spec.unique_with]
+            taken = {tuple(k) for k in db.query(*key_cols).filter(
+                model.owner_state == OWNED, model.user_id != None).all()}  # noqa: E711
         pending = (db.query(model).filter(model.owner_state == None)  # noqa: E711
                    .order_by(model.id).all())
         for row in pending:

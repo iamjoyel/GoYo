@@ -507,6 +507,8 @@ def _complete(ticket):
 def test_a_signup_ticket_older_than_the_address_holder_cannot_sign_into_it(db):
     a = _addr("ticket")
     old_ticket = _ticket(a, int(time.time()) - 600)
+    # The address was released (a rename) after that ticket, then taken again.
+    db.add(main.AddressEvent(address=a, kind="released", at=time.time() - 120))
     u = _user(db, a)
     u.email_since = int(time.time()) - 60
     db.commit()
@@ -515,6 +517,17 @@ def test_a_signup_ticket_older_than_the_address_holder_cannot_sign_into_it(db):
     no_iat = jwt.encode({"sub": a, "typ": "signup", "exp": int(time.time()) + 600},
                         main.JWT_SECRET_KEY, algorithm=main.JWT_ALGORITHM)
     assert _complete(no_iat).status_code == 401
+
+
+def test_a_second_device_finishing_the_same_signup_is_signed_in(db):
+    """Both devices' tickets predate the account the first one creates; with no
+    earlier holder in between, the second is the same person and gets in."""
+    a = _addr("twodevices")
+    ticket = _ticket(a, int(time.time()) - 30)
+    u = _user(db, a)
+    u.email_since = int(time.time())
+    db.commit()
+    assert _complete(ticket).status_code == 200
 
 
 def test_new_signup_tickets_carry_iat():
@@ -872,6 +885,8 @@ def test_the_decisive_one(db, renames, monkeypatch):
     db.commit()
     db.add(main.ConnectMessage(match_id=match.id, sender_email=old, text="hi",
                                created_at="2026-11-20 10:00:00"))
+    db.add(main.PushDevice(user_email=old, token=f"tok-{uuid.uuid4().hex}",
+                           platform="android"))
     db.add(main.ModerationAction(subject_email=old, kind="warning", category="x",
                                  reason="r", actor="mod@goyo.test",
                                  created_at="2026-11-20 10:00:00"))
@@ -906,6 +921,9 @@ def test_the_decisive_one(db, renames, monkeypatch):
     # Nothing live is left under the old address, and no old token opens it.
     assert main._address_blockers(db, old) == ["recently_released"]
     assert main.decode_session_token(app["Authorization"][7:]) is None
+    # Every session ended, so no phone keeps the account's lock screen.
+    assert db.query(main.PushDevice).filter(main.PushDevice.user_email.in_(
+        [old, new])).count() == 0
 
     # A brand-new account at the old address starts empty.
     monkeypatch.setattr(main, "ADDRESS_REUSE_FENCE_S", 0)
@@ -1133,3 +1151,17 @@ def test_the_reseal_converts_good_wallets_and_refuses_a_bad_one(db, monkeypatch)
 def test_the_reseal_does_nothing_until_the_switch_is_on(db, monkeypatch):
     monkeypatch.setattr(main, "WALLET_SEAL_V2", False)
     assert main.reseal_wallets(db) == {"skipped": True}
+
+
+def test_a_quarantine_marker_is_not_counted_as_a_person(db):
+    a = _addr("marker")
+    f = main.AppFeedback(install_id="i", user_email=a, kind="bug", text="x",
+                         app_version="1", platform="android",
+                         created_at="2026-11-12T00:00:00")
+    db.add(f)
+    db.commit()
+    _settle(db)                                   # no account: quarantined
+    assert f.owner_state == "quarantined" and not main._from_account(f)
+    marked = db.query(main.AppFeedback).filter(
+        main.AppFeedback.id == f.id, main._not_quarantined(main.AppFeedback)).count()
+    assert marked == 0

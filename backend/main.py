@@ -2527,6 +2527,15 @@ def _owned(uid: Optional[int]) -> dict:
         raise _no_account()
     return {"user_id": uid, "owner_state": account_ownership.OWNED}
 
+def _not_quarantined(model):
+    """For readers that count addresses: a quarantined row carries a marker
+    (account_ownership.quarantined_copy), not a person."""
+    return or_(model.owner_state == None,                     # noqa: E711
+               model.owner_state != account_ownership.QUARANTINED)
+
+def _from_account(row) -> bool:
+    return bool(row.user_email) and row.owner_state != account_ownership.QUARANTINED
+
 def require_owner(request: Request, row_user_id: Optional[int]) -> int:
     """401 unless the caller's own account owns the row. The caller's account
     is the one its token is bound to (bearer_account). Either side missing is a
@@ -4513,10 +4522,14 @@ def signup_complete(req: SignupCompleteRequest, request: Request,
     # Raced with another device? Just sign them in.
     existing = db.query(User).filter(User.email == email).first()
     if existing:
-        # Only if the ticket was earned while this account held the address:
-        # one minted for an earlier holder must not sign into the next.
-        if (existing.email_since is not None
-                and int(claims.get("iat") or 0) < existing.email_since):
+        # Not if the address changed hands after the ticket was minted: then it
+        # was an earlier holder's. (A second device finishing the same signup
+        # has an older ticket than the account too, and is let in.)
+        released = (db.query(AddressEvent.at)
+                    .filter(AddressEvent.address == (email or "").strip().lower(),
+                            AddressEvent.kind == "released")
+                    .order_by(AddressEvent.at.desc()).first())
+        if released is not None and int(claims.get("iat") or 0) < (released[0] or 0):
             raise HTTPException(
                 status_code=401,
                 detail="Your sign-up session expired — please start again")
@@ -4653,7 +4666,8 @@ def get_stats(db: Session = Depends(get_db)):
     online_now = len(online_emails & valid_emails)
     cutoff_24h = (datetime.now() - timedelta(hours=24)).isoformat()
     active_24h = (db.query(LoginEvent.user_email)
-                  .filter(LoginEvent.created_at >= cutoff_24h)
+                  .filter(LoginEvent.created_at >= cutoff_24h,
+                          _not_quarantined(LoginEvent))
                   .distinct().count())
 
     # 14-day daily-active trend behind the dashboard's sparkline. Distinct
@@ -4666,7 +4680,8 @@ def get_stats(db: Session = Depends(get_db)):
     cutoff_14d = (now - timedelta(days=14)).isoformat()
     seen_by_day = {}
     for email, ts in (db.query(LoginEvent.user_email, LoginEvent.created_at)
-                      .filter(LoginEvent.created_at >= cutoff_14d).all()):
+                      .filter(LoginEvent.created_at >= cutoff_14d,
+                              _not_quarantined(LoginEvent)).all()):
         if ts and len(ts) >= 10:
             seen_by_day.setdefault(ts[:10], set()).add(email)
     active_by_day = [{"date": d, "count": len(seen_by_day.get(d, set()))} for d in days]
@@ -4727,7 +4742,8 @@ def get_analytics(db: Session = Depends(get_db)):
     sessions_by_day = _series_by_day(login_ts, days)
     visits_by_day = _series_by_day(visit_ts, days)
     dau = {}
-    for email, ts in db.query(LoginEvent.user_email, LoginEvent.created_at).all():
+    for email, ts in (db.query(LoginEvent.user_email, LoginEvent.created_at)
+                      .filter(_not_quarantined(LoginEvent)).all()):
         if ts and len(ts) >= 10:
             dau.setdefault(ts[:10], set()).add(email)
     dau_by_day = [{"date": d, "count": len(dau.get(d, set()))} for d in days]
@@ -6689,7 +6705,7 @@ def _feedback_row(r: AppFeedback) -> dict:
         "id": r.id, "kind": r.kind, "text": r.text, "screen": r.screen,
         "app_version": r.app_version, "platform": r.platform,
         "os_version": r.os_version, "device_model": r.device_model,
-        "from_account": bool(r.user_email), "created_at": r.created_at,
+        "from_account": _from_account(r), "created_at": r.created_at,
         "status": r.status, "fixed_in": r.fixed_in, "admin_note": r.admin_note,
         "install_id": r.install_id, "priority": r.priority,
         "severity": r.severity, "assignee_email": r.assignee_email,
@@ -7117,7 +7133,7 @@ def _feedback_export_row(r: AppFeedback) -> list:
         r.id, r.created_at, r.kind, r.status, r.priority, r.severity,
         r.assignee_email, r.screen, r.platform, r.app_version,
         r.os_version, r.device_model, r.install_id,
-        "yes" if r.user_email else "no", r.fixed_in, r.resolution,
+        "yes" if _from_account(r) else "no", r.fixed_in, r.resolution,
         r.admin_note, r.first_response_at, r.resolved_at, r.updated_at,
         r.text)]
 
@@ -12113,8 +12129,13 @@ def _move_account_email(db: Session, user: "User", old_email: str,
            .update({UserMasterKey.user_email: new,
                     UserMasterKey.wrapped_key: key_service.wrap_master(new, master)},
                    synchronize_session=False))
+    # Phones go rather than move: every session of the account ends with the
+    # rename, and _bump_token_version, which takes them for a revocation, looks
+    # under the address the account holds when it runs -- by then, none.
+    (db.query(PushDevice).filter(func.lower(PushDevice.user_email) == old)
+       .delete(synchronize_session=False))
     for model, col, kind in ACCOUNT_EMAIL_COLUMNS:
-        if kind != "MOVED" or model is UserMasterKey:
+        if kind != "MOVED" or model in (UserMasterKey, PushDevice):
             continue
         column = getattr(model, col)
         (db.query(model).filter(func.lower(column) == old)
