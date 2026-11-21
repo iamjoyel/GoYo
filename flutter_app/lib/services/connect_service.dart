@@ -2,12 +2,12 @@ import 'dart:async';
 import 'dart:convert';
 
 import 'package:flutter/foundation.dart';
-import 'package:shared_preferences/shared_preferences.dart';
 import 'package:web_socket_channel/web_socket_channel.dart';
 
 import '../api_config.dart';
 import 'auth_service.dart';
 import 'secure_http.dart' as http;
+import 'session_token_store.dart';
 
 /// Live events pushed by the Connect backend over `/ws/connect/{email}`:
 /// `{"type": "match", ...}` and `{"type": "message", ...}`.
@@ -107,9 +107,16 @@ class ConnectService {
       // frame proves the session — otherwise anyone could subscribe to this
       // channel and read the messages as they arrive. Sent as a frame rather
       // than a ?token= so it never lands in server access logs.
-      final prefs = await SharedPreferences.getInstance();
-      final token = prefs.getString('session_token') ?? '';
-      channel.sink.add(jsonEncode({'type': 'auth', 'token': token}));
+      final String auth;
+      try {
+        auth = await authFrame();
+      } on SessionTokenUnavailable {
+        // The keystore cannot be read just now: no session to prove, so
+        // this socket goes and the backoff tries again.
+        unawaited(channel.sink.close());
+        rethrow;
+      }
+      channel.sink.add(auth);
       channel.stream.listen(
         (raw) {
           try {
@@ -127,6 +134,14 @@ class ConnectService {
       debugPrint('Connect WS error: $e');
       _scheduleReconnect();
     }
+  }
+
+  /// The frame that proves the session on a fresh socket. Throws
+  /// [SessionTokenUnavailable] when the keystore cannot be read just now.
+  @visibleForTesting
+  static Future<String> authFrame() async {
+    final token = await SessionTokenStore.instance.read();
+    return jsonEncode({'type': 'auth', 'token': token});
   }
 
   /// How many times in a row the socket has failed to come up.

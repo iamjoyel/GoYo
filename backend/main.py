@@ -8,6 +8,7 @@ from fastapi.exceptions import RequestValidationError
 from starlette.middleware.base import BaseHTTPMiddleware
 import re
 from pydantic import BaseModel, Field, StringConstraints, field_validator, model_validator
+import animated_images
 import key_service
 import logging
 import knowledge_pipeline
@@ -15,6 +16,7 @@ from fuzzy_search import rank as fuzzy_rank
 import place_signals
 import preferences
 import push_service
+import cdn_purge
 from retention import run_retention
 import dataclasses
 from itinerary.plan import plan_trip
@@ -317,7 +319,7 @@ MAX_REQUEST_BODY_BYTES = MAX_UPLOAD_BYTES + 1024 * 1024  # 9 MB
 
 # ── Media storage backend ────────────────────────────────────────────────
 # Cloudflare R2 (S3-compatible) when all five vars are set, else local disk.
-# Every upload flows through save_upload_image / delete_upload, and the DB
+# Every upload flows through save_upload_image / a MediaDeletionJob, and the DB
 # ALWAYS stores a relative "/uploads/<key>" path. In R2 mode that path is a
 # redirect to GOYO_R2_PUBLIC_BASE/<key> (see the route near the app mount),
 # so the Flutter app and admin panel need no changes to switch backends.
@@ -390,7 +392,20 @@ def variant_key(file_name: str, suffix: str) -> str:
     return f"{stem}_{suffix}.webp"
 
 
-def _put_object(file_name: str, data: bytes, content_type: str):
+# How long a CDN or a client may keep an upload. Every key is a fresh UUID and
+# never rewritten, so a public place photo can be kept for a year. A PERSONAL
+# photo (profile, Connect, visit) cannot be promised a year: it is erased when
+# its owner replaces it or their account is purged, and Cloudflare goes on
+# serving a cached copy after the bucket has deleted it, until the copy is
+# purged or expires. A day bounds that if a purge ever fails, and the edge still
+# serves the photo all day between revalidations. Voice clips set their own,
+# private one (connect_voice_upload).
+PUBLIC_MEDIA_CACHE_CONTROL = "public, max-age=31536000, immutable"
+PERSONAL_MEDIA_CACHE_CONTROL = "public, max-age=86400"
+
+
+def _put_object(file_name: str, data: bytes, content_type: str,
+                cache_control: str = PUBLIC_MEDIA_CACHE_CONTROL):
     """Store one object, R2 in production or ./uploads locally."""
     if _USE_R2:
         _r2_client().put_object(
@@ -398,7 +413,7 @@ def _put_object(file_name: str, data: bytes, content_type: str):
             Key=file_name,
             Body=data,
             ContentType=content_type,
-            CacheControl="public, max-age=31536000, immutable",
+            CacheControl=cache_control,
         )
     else:
         os.makedirs("uploads", exist_ok=True)
@@ -406,7 +421,8 @@ def _put_object(file_name: str, data: bytes, content_type: str):
             buffer.write(data)
 
 
-def _store_variants(file_name: str, img) -> None:
+def _store_variants(file_name: str, img,
+                    cache_control: str = PUBLIC_MEDIA_CACHE_CONTROL) -> None:
     """Write the _md/_th WebP derivatives beside the original.
 
     Best-effort by design: a derivative that fails to encode must never fail
@@ -422,9 +438,19 @@ def _store_variants(file_name: str, img) -> None:
                 copy = copy.convert("RGB")
             out = BytesIO()
             copy.save(out, "WEBP", quality=quality, method=4)
-            _put_object(variant_key(file_name, suffix), out.getvalue(), "image/webp")
+            _put_object(variant_key(file_name, suffix), out.getvalue(),
+                        "image/webp", cache_control)
         except Exception:
             pass
+
+
+def _sanitized_animation(data: bytes, kind: str):
+    """animated_images.sanitize_animation, with its refusal as the 400 to send.
+    Never falls back to the original: that would publish its metadata."""
+    try:
+        return animated_images.sanitize_animation(data, kind, MAX_UPLOAD_PIXELS)
+    except animated_images.AnimationRefused as refused:
+        raise HTTPException(status_code=400, detail=str(refused))
 
 
 def _check_image_bytes(data: bytes) -> str:
@@ -470,15 +496,16 @@ def _check_image_bytes(data: bytes) -> str:
     return kind
 
 
-def save_upload_image(file: UploadFile) -> str:
+def save_upload_image(file: UploadFile, personal: bool = False) -> str:
     """Validate an uploaded image and store it under a random name.
-    Returns the public /uploads/… URL."""
+    Returns the public /uploads/… URL. `personal` is for a photo of or by a
+    traveller (profile, Connect, visit): it gets the short cache lifetime."""
     data = file.file.read(MAX_UPLOAD_BYTES + 1)
     kind = _check_image_bytes(data)
 
     # Cost control: photos display at phone sizes — cap the long edge at
     # 1600 px and re-encode, cutting storage and bandwidth several-fold.
-    # (GIFs skipped: resizing would drop their animation frames.)
+    # (Animations are not resized: animated_images bounds their cost instead.)
     #
     # Every JPEG, PNG and WebP is written again, not only the large ones: an image of
     # 1600 px or less used to be stored byte for byte, so whatever the phone (or the
@@ -499,10 +526,14 @@ def save_upload_image(file: UploadFile) -> str:
             # metadata, so it is refused.
             raise HTTPException(status_code=400,
                                 detail="That file is not a valid image")
-        if getattr(img, "is_animated", False):
-            # An animated WebP stays as sent, like a GIF: one frame written again
-            # would end the animation. The derivatives are made from its first frame.
-            decoded = img
+        if kind != "jpg" and getattr(img, "is_animated", False):
+            # An animated WebP or PNG is rebuilt from its frames, keeping only their
+            # timing, the loop and transparency: one frame written again would end
+            # the animation, and stored as sent it kept its GPS (owner report,
+            # 2026-11-20). The derivatives are made from its clean first frame.
+            # (A multi-picture JPEG, MPO, also says it is animated: it is a photo,
+            # and the still path below writes its first picture.)
+            data, decoded = _sanitized_animation(data, kind)
         else:
             # The camera's rotation lives in the metadata about to be dropped, and a
             # browser applies it from there: put it into the pixels first, or the
@@ -522,44 +553,44 @@ def save_upload_image(file: UploadFile) -> str:
             img.save(out, fmt, **options)
             data = out.getvalue()
             decoded = img      # reused for the derivatives, decoded only once
+    elif kind == "gif":
+        # Every GIF, a still one too: a comment or an XMP extension rides along in
+        # either. GIFs still get no derivatives (decoded stays None).
+        data, _ = _sanitized_animation(data, kind)
 
     file_name = f"{uuid.uuid4()}.{kind}"
+    cache_control = (PERSONAL_MEDIA_CACHE_CONTROL if personal
+                     else PUBLIC_MEDIA_CACHE_CONTROL)
     _put_object(file_name, data,
-                _MIME_BY_KIND.get(kind, "application/octet-stream"))
+                _MIME_BY_KIND.get(kind, "application/octet-stream"),
+                cache_control)
     # GIFs are deliberately excluded: a resized frame would lose the animation.
     if decoded is not None:
-        _store_variants(file_name, decoded)
+        _store_variants(file_name, decoded, cache_control)
     return f"/uploads/{file_name}"
 
 
-def delete_upload(url: Optional[str]):
-    """Delete an upload (R2 object or local file) when its owner is replaced
-    or removed, so changed/edited images don't pile up as orphans. No-op for
-    external URLs (http…, OAuth avatars) and missing files; never raises."""
+def media_object_keys(url: Optional[str]) -> list:
+    """The exact storage keys an /uploads/ URL stands for, or [] for anything
+    that is not ours to delete (an OAuth avatar, an empty value, a path that
+    tries to climb out of the bucket).
+
+    An image is its original plus the _md/_th derivatives: deleting only the
+    original would leave them behind forever, since nothing else knows their
+    keys. A voice clip is its one object, kept under its voice/ prefix --
+    taking the basename would turn "voice/<id>.bin" into "<id>.bin" and delete
+    nothing while reporting success."""
     if not url or not isinstance(url, str) or not url.startswith("/uploads/"):
-        return
-    name = os.path.basename(url)
-    if not name or name in (".", ".."):
-        return
-    # The derivatives are part of the same upload — deleting only the original
-    # would leave _md/_th behind forever, since nothing else knows their keys.
-    names = [name] + [variant_key(name, s) for s in IMAGE_VARIANTS]
-    if _USE_R2:
-        for n in names:
-            try:
-                _r2_client().delete_object(Bucket=R2_BUCKET, Key=n)
-            except Exception:
-                pass  # already gone / transient — orphan cleanup, never fatal
-        return
-    for n in names:
-        # Per file, like the R2 branch above: one undeletable sibling (locked,
-        # already gone) must not stop the others from being cleaned up.
-        try:
-            path = os.path.join("uploads", n)
-            if os.path.isfile(path):
-                os.remove(path)
-        except OSError:
-            pass
+        return []
+    rest = url[len("/uploads/"):]
+    if rest.startswith("voice/"):
+        name = rest[len("voice/"):]
+        if not name or "/" in name or "\\" in name or ".." in name:
+            return []
+        return [rest]
+    if not rest or "/" in rest or "\\" in rest or ".." in rest:
+        return []
+    return [rest] + [variant_key(rest, s) for s in IMAGE_VARIANTS]
 
 
 def _upload_columns():
@@ -603,28 +634,301 @@ def release_upload(url: Optional[str]):
     """Delete an upload a row has let go of, unless another row still uses it.
 
     Call it AFTER the commit that drops the reference, so the check sees the
-    final state; the last row to let go is the one that deletes the file.
-    Account purge still calls delete_upload() directly: it removes files
-    before their rows on purpose, so this check would find the user's own row
-    and keep everything.
+    final state; the last row to let go is the one that deletes the file. It
+    queues a MediaDeletionJob and runs it once at once, so a storage failure
+    is retried by the worker instead of forgotten. (A personal photo's own
+    paths -- account purge, a replaced avatar or Connect photo -- queue theirs
+    in the very transaction that drops the reference instead.)
 
-    The lookup runs on its own session, like _audit: a failure there must not
-    roll back or expire the caller's rows, which the route still serialises
-    for an edit that is already committed. A failed lookup keeps the file --
-    an orphan in the bucket costs next to nothing, a deleted photo is a
-    broken card."""
-    if not url or not isinstance(url, str) or not url.startswith("/uploads/"):
+    Runs on its own session, like _audit: a failure there must not roll back
+    or expire the caller's rows, which the route still serialises for an edit
+    that is already committed. A failed lookup keeps the file -- an orphan in
+    the bucket costs next to nothing, a deleted photo is a broken card."""
+    if not media_object_keys(url):
         return
     try:
         db = SessionLocal()
         try:
-            if _upload_in_use(db, url):
+            job = enqueue_media_deletion(db, [url], reason="released")
+            if job is None:
+                db.rollback()
                 return
+            job_id = job.id
+            db.commit()
         finally:
             db.close()
     except Exception:
         return
-    delete_upload(url)
+    _run_media_job_now(job_id)
+
+
+# ── Durable media deletion ───────────────────────────────────────────────────
+# Owner report 2026-11-20: account purge deleted photos with a helper that
+# swallowed every R2 error, then deleted the rows naming them and stamped the
+# account purged. One failed delete and the photo stayed public at its media
+# URL with no record left of its key. So the keys are written down first, in
+# the transaction that drops the reference, and a worker deletes them with
+# retries; then purges the CDN's copy; then, and only then, closes the job.
+MEDIA_JOB_BATCH = 200
+MEDIA_STUCK_ATTEMPTS = 6       # a critical audit row once, at this failure
+# pg_try_advisory_xact_lock(key, job id): one worker per job across the uvicorn
+# workers. Two-int key space, like the chat-key lock; "GoMd".
+_MEDIA_JOB_LOCK = 0x476F4D64
+
+
+def _media_in_use(db: Session, url: str) -> bool:
+    """True while a row still points at this object, so it is not ours to
+    delete yet. A voice clip belongs to the one message holding its URL."""
+    if url.startswith("/uploads/voice/"):
+        return bool(db.scalar(select(exists().where(ConnectMessage.audio_url == url))))
+    return _upload_in_use(db, url)
+
+
+def enqueue_media_deletion(db: Session, urls, reason: str,
+                           deleted_account_id: Optional[int] = None,
+                           always: bool = False):
+    """Queue the objects behind `urls` for deletion IN THE CALLER'S
+    TRANSACTION. Call it after the rows letting go of them have been changed
+    and before the commit: the job and the dropped references then land
+    together or not at all. Flushes first so the in-use check sees those
+    changes; an object another row still shows is left alone (a spot photo
+    promoted from a visit photo is one file with two owners). Returns the job,
+    or None when nothing needs deleting -- unless `always`, which writes an
+    empty one anyway (an account purge, so its state is recorded either way).
+    Never commits."""
+    db.flush()
+    keys = []
+    for url in dict.fromkeys(u for u in urls if u):
+        found = media_object_keys(url)
+        if not found or _media_in_use(db, url):
+            continue
+        keys.extend(k for k in found if k not in keys)
+    if not keys and not always:
+        return None
+    now = _now_str()
+    job = MediaDeletionJob(reason=reason, deleted_account_id=deleted_account_id,
+                           keys=pyjson.dumps(keys), all_keys=pyjson.dumps(keys),
+                           status="pending", attempts=0, next_attempt_at=now,
+                           created_at=now)
+    db.add(job)
+    db.flush()
+    return job
+
+
+def _storage_not_found(exc: Exception) -> bool:
+    """A delete that failed only because the object is already gone."""
+    resp = getattr(exc, "response", None)
+    if not isinstance(resp, dict):
+        return False
+    code = str((resp.get("Error") or {}).get("Code", ""))
+    status = (resp.get("ResponseMetadata") or {}).get("HTTPStatusCode")
+    return code in ("NoSuchKey", "NotFound", "404") or status == 404
+
+
+def _media_error_text(exc: Exception) -> str:
+    """What to keep about a failure: its type and service code, never a
+    message that could carry a URL with a signature or a token."""
+    resp = getattr(exc, "response", None) or {}
+    code = (resp.get("Error") or {}).get("Code") if isinstance(resp, dict) else None
+    if isinstance(exc, cdn_purge.CdnPurgeError):
+        return f"CdnPurgeError {exc}"[:200]
+    return f"{type(exc).__name__} {code}".strip()[:200] if code else type(exc).__name__
+
+
+def _delete_object_key(key: str) -> None:
+    """Delete one stored object. Returns once it is gone -- deleted now, or
+    already absent (404 / NoSuchKey, a missing local file). Raises otherwise."""
+    if _USE_R2:
+        try:
+            _r2_client().delete_object(Bucket=R2_BUCKET, Key=key)
+        except Exception as exc:
+            if _storage_not_found(exc):
+                return
+            raise
+        return
+    try:
+        os.remove(os.path.join("uploads", *key.split("/")))
+    except FileNotFoundError:
+        return
+
+
+def _media_retry_delay(attempts: int) -> timedelta:
+    """5 minutes after the first failure, doubling, at most a day. Never gives
+    up: the promise is erasure, so a stuck job keeps trying and is audited."""
+    return min(timedelta(minutes=5) * (2 ** min(max(attempts, 1) - 1, 12)),
+               timedelta(hours=24))
+
+
+def _lock_media_job(db: Session, job_id: int) -> bool:
+    """Take this job for this transaction, or False if another worker has it.
+    SQLite has no advisory locks and runs one worker."""
+    if _IS_SQLITE:
+        return True
+    return bool(db.execute(text("SELECT pg_try_advisory_xact_lock(:k, :j)"),
+                           {"k": _MEDIA_JOB_LOCK, "j": job_id}).scalar())
+
+
+def process_media_deletion_job(db: Session, job_id: int,
+                               purge_cdn: bool = True) -> str:
+    """Advance one job as far as it can go, in a transaction of its own.
+
+    Returns "done", "failed" (retry scheduled), "waiting_for_cdn" (storage is
+    clear, the CDN purge is still to do), "pending" or "busy" (another worker
+    holds it, or another worker failed it and its backoff has not ended).
+    `purge_cdn=False` leaves the Cloudflare call to the worker, so a request
+    path never waits on it."""
+    if not _lock_media_job(db, job_id):
+        db.rollback()
+        return "busy"
+    job = (db.query(MediaDeletionJob).populate_existing()
+           .filter(MediaDeletionJob.id == job_id).first())
+    if job is None or job.status == "done":
+        db.rollback()
+        return "done"
+    # Read under the lock: the id list was read before it, and another worker
+    # may have failed this job (and set its backoff) in between.
+    if (job.next_attempt_at or "") > _now_str():
+        db.rollback()
+        return "busy"
+
+    error = None
+    if job.status == "pending":
+        left = []
+        for key in pyjson.loads(job.keys or "[]"):
+            try:
+                _delete_object_key(key)
+            except Exception as exc:  # noqa: BLE001 -- kept, retried with backoff
+                error = error or _media_error_text(exc)
+                left.append(key)
+        job.keys = pyjson.dumps(left)
+        if not left:
+            # Local disk has no CDN in front of it, and an empty job has
+            # nothing cached; anything else served from R2 may be.
+            cached = _USE_R2 and pyjson.loads(job.all_keys or "[]")
+            job.status = "cdn_pending" if cached else "done"
+
+    if (job.status == "cdn_pending" and error is None and purge_cdn
+            and cdn_purge.configured()):
+        try:
+            cdn_purge.purge_urls([f"{R2_PUBLIC_BASE}/{k}"
+                                  for k in pyjson.loads(job.all_keys or "[]")])
+            job.status = "done"
+        except Exception as exc:  # noqa: BLE001 -- retried with backoff
+            error = _media_error_text(exc)
+
+    now = datetime.now()
+    if error is not None:
+        job.attempts = (job.attempts or 0) + 1
+        job.last_error = error
+        job.next_attempt_at = ((now + _media_retry_delay(job.attempts))
+                               .strftime("%Y-%m-%d %H:%M:%S"))
+        outcome = "failed"
+    elif job.status == "done":
+        job.completed_at = now.strftime("%Y-%m-%d %H:%M:%S")
+        job.last_error = None
+        outcome = "done"
+    else:
+        outcome = "waiting_for_cdn" if job.status == "cdn_pending" else "pending"
+    attempts, account_id = job.attempts, job.deleted_account_id
+    db.commit()
+
+    if error is not None:
+        log.warning("[media] deletion job %s failed (attempt %s): %s",
+                    job_id, attempts, error)
+        if attempts == MEDIA_STUCK_ATTEMPTS:
+            _audit("system", "media_deletion_stuck", target=f"job {job_id}",
+                   detail=error, severity="critical")
+    if outcome == "done" and account_id is not None:
+        _note_account_media_erased(db, account_id)
+    return outcome
+
+
+def _note_account_media_erased(db: Session, account_id: int) -> None:
+    """Audit the moment an account's last open media job closes. Not gated on
+    purged_at: the purge commits its job before purged_at is stamped, and a
+    worker can finish the job in between."""
+    rec = db.query(DeletedAccount).filter(DeletedAccount.id == account_id).first()
+    still_open = (db.query(MediaDeletionJob.id)
+                  .filter(MediaDeletionJob.deleted_account_id == account_id,
+                          MediaDeletionJob.status != "done").first())
+    if rec is not None and still_open is None:
+        _audit("system", "account_media_erased", target=rec.email,
+               detail="every stored photo and voice clip deleted, CDN purged",
+               severity="info")
+    db.rollback()
+
+
+def account_media_state(db: Session, rec: "DeletedAccount") -> str:
+    """'not_purged' while the restore window keeps the account's rows,
+    'pending' while a media deletion job for it is still open, 'erased' once
+    the rows are gone and so is every object they named (CDN copies included).
+    Only 'erased' is a fully purged account. Every purge writes a job, even an
+    empty one, so a purged account with NO job was purged before these jobs
+    existed, by the helper that ignored storage errors: 'unverified', which
+    reconcile_media.py is the check for."""
+    if not rec.purged_at:
+        return "not_purged"
+    statuses = {s for (s,) in db.query(MediaDeletionJob.status)
+                .filter(MediaDeletionJob.deleted_account_id == rec.id)}
+    if not statuses:
+        return "unverified"
+    return "erased" if statuses == {"done"} else "pending"
+
+
+def accounts_with_media_pending(db: Session) -> list:
+    """The addresses of deleted accounts whose media erasure is still open --
+    the accounts that are NOT fully purged although purged_at may be set."""
+    return sorted({e for (e,) in db.query(DeletedAccount.email)
+                   .join(MediaDeletionJob,
+                         MediaDeletionJob.deleted_account_id == DeletedAccount.id)
+                   .filter(MediaDeletionJob.status != "done")})
+
+
+def run_media_deletion_jobs(db: Session, limit: int = MEDIA_JOB_BATCH) -> dict:
+    """The worker: every job that is due, each in its own transaction under its
+    own advisory lock. Called hourly from the maintenance thread of every
+    uvicorn worker; the lock makes sure one of them handles a given job.
+    Jobs waiting on a CDN purge are only picked up once it is configured."""
+    statuses = ["pending"]
+    if _USE_R2 and cdn_purge.configured():
+        statuses.append("cdn_pending")
+    ids = [i for (i,) in db.query(MediaDeletionJob.id)
+           .filter(MediaDeletionJob.status.in_(statuses),
+                   MediaDeletionJob.next_attempt_at <= _now_str())
+           .order_by(MediaDeletionJob.next_attempt_at, MediaDeletionJob.id)
+           .limit(limit)]
+    db.rollback()
+    out = {"done": 0, "failed": 0, "waiting_for_cdn": 0, "busy": 0}
+    for job_id in ids:
+        try:
+            outcome = process_media_deletion_job(db, job_id)
+        except Exception as exc:  # noqa: BLE001 -- one bad job must not stop the rest
+            db.rollback()
+            log.error("[media] deletion job %s raised: %s", job_id,
+                      type(exc).__name__)
+            outcome = "failed"
+        if outcome in out:
+            out[outcome] += 1
+    out["open"] = (db.query(MediaDeletionJob)
+                   .filter(MediaDeletionJob.status != "done").count())
+    db.rollback()
+    return out
+
+
+def _run_media_job_now(job_id: Optional[int]) -> None:
+    """One attempt right after a route's commit, so a replaced photo still
+    leaves storage at once; whatever fails is the worker's to retry, and the
+    CDN purge is the worker's too, so the request never waits on Cloudflare."""
+    if job_id is None:
+        return
+    try:
+        db = SessionLocal()
+        try:
+            process_media_deletion_job(db, job_id, purge_cdn=False)
+        finally:
+            db.close()
+    except Exception:  # noqa: BLE001 -- the job is durable; the worker retries
+        pass
 
 def _route_path(request: Request) -> str:
     """The path the router will match, straight from the ASGI scope (audit 2026-10-31,
@@ -703,7 +1007,10 @@ class OwnershipGuardMiddleware(BaseHTTPMiddleware):
         if not claimed:
             return await call_next(request)
 
-        caller = (bearer_email(request) or "").strip().lower()
+        try:
+            caller = (bearer_email(request) or "").strip().lower()
+        except SessionCheckUnavailable:
+            return session_unavailable_response()
         if not caller or claimed != {caller}:
             _log_session_refusal(request)
             return JSONResponse(
@@ -1042,7 +1349,44 @@ class DeletedAccount(Base):
     # When the personal data behind this account was actually erased (30 days
     # after deletion). Null means the restore window is still open — or, on
     # rows predating this column, that the erase never ran and is now due.
+    # It records the ROWS: the account's photos and voice clips are erased by
+    # its media_deletion_jobs, and account_media_state() is what says whether
+    # they are gone too.
     purged_at = Column(String, nullable=True)
+    # The last moment this account can be restored: ISO 8601 in UTC with an
+    # explicit "+00:00", written at deletion. It used to be re-derived on every
+    # read as "30 days since deleted_at", a naive server-local time, and
+    # nothing at sign-in enforced it -- a late sign-in took the old account
+    # back. Rows from before it are backfilled at startup
+    # (backfill_restore_deadlines); a NULL left behind reads as "past".
+    restore_until = Column(String, nullable=True)
+
+class MediaDeletionJob(Base):
+    """Objects in storage that no row points at any more and that must go.
+
+    Written in the same transaction that drops the last reference, holding the
+    exact keys (an image's original and both thumbnails, a voice clip's one
+    object), because once that commit lands nothing else remembers them. The
+    worker (run_media_deletion_jobs) deletes them with retries, then purges
+    their CDN copies, and only then closes the job.
+
+    status: pending (keys left in storage) -> cdn_pending (storage done, the
+    Cloudflare cache not yet purged) -> done. `keys` shrinks as objects go;
+    `all_keys` keeps the full list for the CDN step. `deleted_account_id` ties
+    an account purge's job to its deleted_accounts row; no address is kept
+    here."""
+    __tablename__ = "media_deletion_jobs"
+    id = Column(Integer, primary_key=True, index=True)
+    reason = Column(String)
+    deleted_account_id = Column(Integer, nullable=True, index=True)
+    keys = Column(Text, nullable=False, default="[]")
+    all_keys = Column(Text, nullable=False, default="[]")
+    status = Column(String, nullable=False, default="pending", index=True)
+    attempts = Column(Integer, nullable=False, default=0)
+    next_attempt_at = Column(String, index=True)
+    last_error = Column(String, nullable=True)
+    created_at = Column(String)
+    completed_at = Column(String, nullable=True)
 
 class DeletionRequest(Base):
     __tablename__ = "deletion_requests"
@@ -1093,6 +1437,27 @@ class LoginCode(Base):
     attempts = Column(Integer, default=0)
     created_at = Column(String)     # ISO timestamp (for the resend cooldown)
     purpose = Column(String, default="admin", index=True)
+
+class AdminEmailChange(Base):
+    """An admin's pending change of login address, proven one mailbox at a time.
+
+    `stage` says which mailbox the live code went to: "current" (the address the
+    admin signs in with now) and then "new". `code_hash` covers the code AND this
+    row's admin, both addresses and the stage (see _email_change_secret), so a
+    code proves exactly one step of exactly one change. One row per admin: starting
+    another change replaces it. Nothing about the account changes until the last
+    step, so the current address keeps signing in while this row exists.
+    """
+    __tablename__ = "admin_email_changes"
+    id = Column(Integer, primary_key=True, index=True)
+    user_id = Column(Integer, unique=True, index=True)   # one pending change each
+    old_email = Column(String)
+    new_email = Column(String)
+    stage = Column(String)          # "current" | "new"
+    code_hash = Column(String)
+    expires_at = Column(String)     # ISO timestamp
+    attempts = Column(Integer, default=0)
+    created_at = Column(String)     # ISO timestamp (for the restart cooldown)
 
 class TelemetryEvent(Base):
     """One crash or performance sample from a device.
@@ -1631,6 +1996,9 @@ _ADDITIVE_COLUMNS = [
     ("app_feedback", "first_response_at", "VARCHAR", "VARCHAR"),
     ("app_feedback", "resolved_at", "VARCHAR", "VARCHAR"),
     ("app_feedback", "updated_at", "VARCHAR", "VARCHAR"),
+    # Backfilled from deleted_at by backfill_restore_deadlines(), which runs
+    # under the schema lock once the deletion constants exist.
+    ("deleted_accounts", "restore_until", "VARCHAR", "VARCHAR"),
 ]
 
 # Indexes on tables that ALREADY EXIST, on BOTH backends.
@@ -1828,7 +2196,10 @@ class AccessGuardMiddleware(BaseHTTPMiddleware):
             elif path.startswith("/api/admin"):
                 authz = request.headers.get("authorization", "")
                 token = authz[7:] if authz.lower().startswith("bearer ") else ""
-                email = decode_session_token(token) if token else None
+                try:
+                    email = decode_session_token(token) if token else None
+                except SessionCheckUnavailable:
+                    return session_unavailable_response()
                 ok = False
                 why = None
                 if email:
@@ -1836,6 +2207,10 @@ class AccessGuardMiddleware(BaseHTTPMiddleware):
                     try:
                         u = db.query(User).filter(User.email == email).first()
                         ok = bool(u and u.role == "Admin" and u.status == "Active")
+                    except Exception:
+                        # Same rule as the version check: unknown is a 503, not
+                        # a 500, and never a pass.
+                        return session_unavailable_response()
                     finally:
                         db.close()
                     # Only a session the emailed code produced opens the admin API
@@ -2267,7 +2642,12 @@ def _log_session_refusal(request: Request) -> None:
                 # Only now the version, which may cost a query: a stuck client
                 # repeats an expired token every poll.
                 current = _current_token_version(claims.get("sub") or "")
-                if current >= 0 and int(claims.get("tv", 0) or 0) != current:
+                if current.state == TokenVersionLookup.MISSING:
+                    reason = "no account"
+                elif current.state == TokenVersionLookup.UNAVAILABLE:
+                    reason = "unverifiable"
+                elif (current.state == TokenVersionLookup.OK
+                        and int(claims.get("tv", 0) or 0) != current.version):
                     reason = "revoked"
                 else:
                     reason = "other account"
@@ -2429,32 +2809,74 @@ JWT_ALGORITHM = "HS256"
 _TV_TTL_S = 30.0
 _TOKEN_VERSIONS: dict = {}      # email -> (version, cached_at)
 
-def _current_token_version(email: str) -> int:
+def _read_token_version(email: str) -> Optional[int]:
+    """The account's token_version from the database, or None when no row
+    holds `email`. Raises whatever the database raises."""
+    db = SessionLocal()
+    try:
+        row = db.query(User.token_version).filter(
+            User.email == email).first()
+        return int(row[0] or 0) if row else None
+    finally:
+        db.close()
+
+class TokenVersionLookup:
+    """What _current_token_version found, as one of three explicit answers.
+
+    OK: `version` is the account's token_version, from the database or a cache
+    entry younger than _TV_TTL_S. MISSING: no users row holds the email.
+    UNAVAILABLE: the read failed and nothing fresh vouches for the account.
+    """
+    OK, MISSING, UNAVAILABLE = "ok", "missing", "unavailable"
+    __slots__ = ("state", "version")
+
+    def __init__(self, state: str, version: int = 0):
+        self.state = state
+        self.version = version
+
+class SessionCheckUnavailable(HTTPException):
+    """A session could not be checked: 503 with Retry-After, never 401.
+
+    Raised by decode_session_token when the lookup is UNAVAILABLE. It used to
+    answer -1 there and the decode skipped the version comparison, so during a
+    database blip a revoked token (a signed-out phone, a suspended account, a
+    password changed against a thief) was let in everywhere. Refusing with a
+    401 instead would sign every phone out over a blip -- the app ends a
+    session on a 401 alone -- so it is a 503 the app retries. Routes get it
+    from FastAPI's handler; the BaseHTTPMiddleware guards, which that handler
+    does not cover, answer it with session_unavailable_response(); the Connect
+    socket closes with 1013.
+    """
+    def __init__(self):
+        super().__init__(
+            status_code=503,
+            detail="GoYo couldn't check your session just now. Please try again in a moment.",
+            headers={"Retry-After": "5"})
+
+def session_unavailable_response() -> JSONResponse:
+    exc = SessionCheckUnavailable()
+    return JSONResponse(status_code=exc.status_code,
+                        content={"detail": exc.detail}, headers=exc.headers)
+
+def _current_token_version(email: str) -> TokenVersionLookup:
     now = time.time()
     hit = _TOKEN_VERSIONS.get(email)
     if hit and now - hit[1] < _TV_TTL_S:
-        return hit[0]
-    version = 0
+        return TokenVersionLookup(TokenVersionLookup.OK, hit[0])
     try:
-        db = SessionLocal()
-        try:
-            row = db.query(User.token_version).filter(
-                User.email == email).first()
-            # No row is version 0 too: the token then fails on its own, in the
-            # route that looks the user up.
-            version = int((row[0] if row else 0) or 0)
-        finally:
-            db.close()
+        version = _read_token_version(email)
     except Exception:
-        # A database blip must not sign the whole userbase out; fall back to
-        # accepting the token, exactly as before this existed.
-        if hit:
-            return hit[0]
-        return -1
+        # Unknown, which is neither "valid" nor "revoked". A stale entry does
+        # not vouch: it is the revocation it may have missed that matters.
+        return TokenVersionLookup(TokenVersionLookup.UNAVAILABLE)
+    if version is None:
+        # Not cached: it needs a validly signed token, so it is rare, and a
+        # remembered miss would refuse a re-created account for _TV_TTL_S.
+        return TokenVersionLookup(TokenVersionLookup.MISSING)
     if len(_TOKEN_VERSIONS) > 10000:      # cap memory under abuse
         _TOKEN_VERSIONS.clear()
     _TOKEN_VERSIONS[email] = (version, now)
-    return version
+    return TokenVersionLookup(TokenVersionLookup.OK, version)
 
 def _bump_token_version(db: Session, user: "User") -> None:
     """Invalidate every session token this account holds. Caller commits."""
@@ -2544,7 +2966,10 @@ def create_session_token(email: str, token_version: int = 0,
     return jwt.encode(payload, JWT_SECRET_KEY, algorithm=JWT_ALGORITHM)
 
 def decode_session_token(token: str) -> Optional[str]:
-    """Return the email a session token belongs to, or None if it's invalid."""
+    """Return the email a session token belongs to, or None if it's invalid.
+
+    Raises SessionCheckUnavailable (503) when its revocation cannot be checked:
+    a token is never let through unchecked, and never refused for a blip."""
     try:
         payload = jwt.decode(token, JWT_SECRET_KEY, algorithms=[JWT_ALGORITHM])
         if payload.get("typ") == "signup":
@@ -2558,7 +2983,10 @@ def decode_session_token(token: str) -> Optional[str]:
         # which matches the NULL the migration leaves on existing rows -- so
         # shipping revocation did not invalidate anybody's live session.
         current = _current_token_version(email)
-        if current >= 0 and int(payload.get("tv", 0) or 0) != current:
+        if current.state == TokenVersionLookup.UNAVAILABLE:
+            raise SessionCheckUnavailable()
+        if (current.state == TokenVersionLookup.MISSING
+                or int(payload.get("tv", 0) or 0) != current.version):
             return None
         return email
     except jwt.PyJWTError:
@@ -2718,8 +3146,11 @@ def _find_oauth_user(db: Session, email: str,
     _lift_suspension_if_due(db, user)    # a timed suspension that has ended
     if user.status == "Suspended":
         raise HTTPException(status_code=403, detail="Account is suspended")
-    # Signing back in restores/recycles a soft-deleted account.
-    _reactivate_on_signin(db, user)
+    # Signing back in restores a soft-deleted account inside its 30 days.
+    # Past them the old account has just been erased, and this address is a
+    # new traveller: the sign-up flow, not a session.
+    if _reactivate_on_signin(db, user) == "erased":
+        return None
     # Backfill a profile photo if the provider gave one and we have none.
     picture = _safe_provider_picture(picture)
     if picture and not user.profile_image_url:
@@ -3393,8 +3824,11 @@ def login_user(credentials: LoginSchema, request: Request,
     if user.status == "Suspended":
         raise HTTPException(status_code=403, detail="Account is suspended")
 
-    # Signing back into a soft-deleted account restores/recycles it.
-    _reactivate_on_signin(db, user)
+    # Signing back into a soft-deleted account restores it inside its 30
+    # days. Past them it has just been erased: the same answer as an address
+    # that never had an account, because now it hasn't.
+    if _reactivate_on_signin(db, user) == "erased":
+        raise HTTPException(status_code=401, detail="Invalid email or password")
     out = UserSchema.from_orm(user).dict()
     out["token"] = create_session_token(user.email, user.token_version)
     return out
@@ -3730,10 +4164,17 @@ def refresh_session(request: Request, db: Session = Depends(get_db)):
     if claims.get("amr") == "otp":
         raise invalid       # an admin's session ends on schedule; the code renews it
     # The token's own `sub`, exactly as it was minted from users.email.
-    user = (db.query(User).filter(User.email == claims.get("sub"))
-            .with_for_update().first())
+    try:
+        user = (db.query(User).filter(User.email == claims.get("sub"))
+                .with_for_update().first())
+    except Exception:
+        raise SessionCheckUnavailable()     # unknown: retry, keep the token
     row_tv = int(user.token_version or 0) if user else None
-    if (user is None or user.status == "Suspended"
+    # Deleted as well as Suspended: deleting bumps the version, so every token
+    # and passkey copy is already refused by the version check -- this is that
+    # rule not leaning on it. A refresh never reopens a deleted account, inside
+    # its window or out of it; only a sign-in decides that.
+    if (user is None or user.status in ("Suspended", "Deleted")
             or int(claims.get("tv", 0) or 0) != row_tv):
         raise invalid
     # Passes on how the session signed in and when; never grants either (see
@@ -3743,36 +4184,296 @@ def refresh_session(request: Request, db: Session = Depends(get_db)):
     db.commit()     # releases the row lock; nothing was written
     return {"token": token}
 
-class AdminEmailSchema(BaseModel):
+# ── Admin login-email change: both mailboxes, never a session alone ──────────
+# PUT /api/admin/login-email used to switch the address the moment any
+# code-signed dashboard session asked, and hand back a token for the new one.
+# Nobody had to hold either mailbox, so a few minutes with somebody's session --
+# an unlocked laptop, a token lifted from localStorage -- moved the login to a
+# mailbox of the taker's choosing and kept them in after the stolen 12-hour
+# session ended, while the owner's login quietly stopped receiving codes
+# (owner's security report, 2026-11-20). Now it takes three steps:
+#   start           a code to the CURRENT address (which names the requested one)
+#   verify-current  that code -> a second code to the NEW address
+#   confirm         that code -> the switch, every session ended, no token back
+# Nothing changes until the last step, so the current address keeps signing in.
+#
+# Wrong codes are 400, never 401: the panel signs itself out on any 401 from
+# /api/admin/*, and a typo must not end the session. Codes reuse the login
+# code's hashing, lifetime, per-code attempts and the hour-long lock -- the lock
+# on its own key, so guesses here neither lock the sign-in nor are reset by it.
+from html import escape as _html_escape
+
+EMAIL_CHANGE_UNAVAILABLE = "That address can't be used for an admin sign-in"
+# The final step is switched off for now (owner decision 2026-11-21). A rename
+# moves users.email and the login codes, but trips, the wallet, Connect data and
+# the rest stay keyed to the old address, and an account that later registers
+# that address would inherit them. Until those rows are keyed to the account id
+# and follow a rename, confirm answers 409 before it writes anything. The work
+# that re-keys them lifts this by setting it to True.
+ADMIN_EMAIL_RENAME_ENABLED = False
+_EMAIL_RENAME_OFF = "Changing the login email is temporarily unavailable"
+_EMAIL_CHANGE_BAD_CODE = "That code is wrong or has expired. Start again if it keeps failing."
+_EMAIL_CHANGE_LOCKED = "Too many wrong codes. Try again in an hour."
+
+class AdminEmailStartSchema(BaseModel):
     new_email: str
 
-@app.put("/api/admin/login-email")
-def change_admin_login_email(data: AdminEmailSchema, request: Request,
-                             actor: str = Depends(admin_actor),
-                             db: Session = Depends(get_db)):
-    """Change the signed-in admin's login email (where sign-in codes go).
-    Returns a fresh token, since the email is the session identity."""
-    new_email = (data.new_email or "").strip().lower()
-    domain = new_email.split("@")[-1] if "@" in new_email else ""
-    if "@" not in new_email or "." not in domain or len(new_email) < 6:
-        raise HTTPException(status_code=400, detail="Enter a valid email address")
+class AdminEmailCodeSchema(BaseModel):
+    new_email: str
+    code: str
+
+def _email_change_secret(row: "AdminEmailChange", code: str) -> str:
+    """What gets hashed: the code bound to its admin, both addresses and the step.
+    A code therefore proves only the step of the change it was mailed for -- not
+    another change, not the other mailbox's step, not another admin's.
+
+    Digested first: bcrypt reads at most 72 bytes and the installed one raises
+    past that, so two long addresses made start a 500. A SHA-256 hex digest is
+    always 64 bytes and keeps every part of the binding; bcrypt still does the
+    slow, salted hashing of what is, underneath, a six-digit code."""
+    bound = f"{row.user_id}|{row.old_email}|{row.new_email}|{row.stage}|{code}"
+    return hashlib.sha256(bound.encode("utf-8")).hexdigest()
+
+def _email_change_lock_key(user_id: int) -> str:
+    return f"email-change:{user_id}"
+
+def _email_change_admin(db: Session, actor: str) -> "User":
     user = db.query(User).filter(User.email == actor).first()
     if not user or user.role != "Admin":
         raise HTTPException(status_code=403, detail="Admins only")
-    if new_email != actor and db.query(User).filter(User.email == new_email).first():
-        raise HTTPException(status_code=400, detail="That email is already in use")
-    user.email = new_email
-    db.query(LoginCode).filter(LoginCode.email == actor).delete()  # old address
+    return user
+
+def _address_taken(db: Session, email: str, user_id: int) -> bool:
+    # Any account but this one, whatever its role or status: one answer for all,
+    # so the refusal names nobody.
+    return db.query(User).filter(func.lower(User.email) == email,
+                                 User.id != user_id).first() is not None
+
+def _issue_email_change_code(row: "AdminEmailChange", now: datetime) -> str:
+    """A fresh code for the row's current stage. The previous code dies with the
+    hash it replaces, and the new one gets its own five tries."""
+    code = f"{secrets.randbelow(1_000_000):06d}"
+    row.code_hash = get_password_hash(_email_change_secret(row, code))
+    row.expires_at = (now + timedelta(minutes=LOGIN_CODE_TTL_MIN)).isoformat()
+    row.attempts = 0
+    return code
+
+def _mail_email_change_code(to: str, subject: str, intro: str, code: str) -> None:
+    html = (
+        "<div style='font-family:system-ui,Arial,sans-serif;max-width:440px'>"
+        f"<p>{intro}</p>"
+        f"<p style='font-size:30px;font-weight:800;letter-spacing:6px;"
+        f"color:#0f766e'>{code}</p>"
+        f"<p style='color:#555'>It expires in {LOGIN_CODE_TTL_MIN} minutes. "
+        "If you didn't ask for this, don't share the code with anyone: someone "
+        "may have access to your GoYo admin session. Use Log out everywhere in "
+        "Settings, then sign in again.</p></div>"
+    )
+    if not send_email(to, subject, html):
+        # The login code's rule: a code reaches the log only with no provider at
+        # all, never because a real send failed.
+        if not RESEND_API_KEY:
+            print(f"[email-change] {to} -> {code}  (no mail provider; dev fallback)")
+        else:
+            print("[email-change] send failed; code withheld from logs")
+
+def _pending_email_change(db: Session, user: "User", new_email: str,
+                          stage: str) -> "AdminEmailChange":
+    """The caller's pending change at `stage` for `new_email`, row-locked. A
+    missing, mismatched, expired or used-up change is the same 400 as a wrong
+    code, and an expired or used-up one is deleted."""
+    if _code_locked(_email_change_lock_key(user.id)):
+        raise HTTPException(status_code=429, detail=_EMAIL_CHANGE_LOCKED)
+    bad = HTTPException(status_code=400, detail=_EMAIL_CHANGE_BAD_CODE)
+    row = (db.query(AdminEmailChange)
+           .filter(AdminEmailChange.user_id == user.id)
+           .with_for_update().first())
+    if (row is None or row.stage != stage or row.old_email != user.email
+            or row.new_email != (new_email or "").strip().lower()):
+        raise bad
+    try:
+        expired = datetime.utcnow() > datetime.fromisoformat(row.expires_at)
+    except (TypeError, ValueError):
+        expired = True
+    if expired or (row.attempts or 0) >= LOGIN_CODE_MAX_ATTEMPTS:
+        db.delete(row)
+        db.commit()
+        raise bad
+    return row
+
+def _check_email_change_code(db: Session, user: "User", row: "AdminEmailChange",
+                             code: str, ip: Optional[str]) -> None:
+    if verify_password(_email_change_secret(row, (code or "").strip()),
+                       row.code_hash or ""):
+        return
+    row.attempts = (row.attempts or 0) + 1
+    stage = row.stage
     db.commit()
-    _audit(new_email, "admin_login_email_changed", severity="info")
-    # The caller got through AccessGuardMiddleware, so its session is the
-    # code-signed kind; the new token must be too or the dashboard locks itself out.
-    # It also keeps when the session began, so renaming the login buys no extra hours.
-    carried = _token_claims(request.headers.get("authorization", "")[7:].strip())
-    return {"status": "ok", "email": new_email,
-            "token": create_session_token(new_email, user.token_version,
-                                          amr="otp",
-                                          auth_time=carried.get("auth_time"))}
+    _audit(user.email, "admin_email_change_failed", target=row.new_email,
+           detail=f"wrong code for the {stage} address", ip=ip,
+           severity="warning")
+    if _note_code_failure(_email_change_lock_key(user.id)):
+        # Once, as the lock begins: a session is guessing at the owner's mailbox.
+        _audit(user.email, "admin_email_change_locked", target=row.new_email,
+               ip=ip, severity="critical")
+    raise HTTPException(status_code=400, detail=_EMAIL_CHANGE_BAD_CODE)
+
+@app.post("/api/admin/login-email/start")
+def start_admin_email_change(data: AdminEmailStartSchema, request: Request,
+                             actor: str = Depends(admin_actor),
+                             db: Session = Depends(get_db)):
+    """Step 1: mail a code to the CURRENT address, naming the requested one.
+    Replaces any pending change of this admin's and changes nothing else.
+
+    An address another account already holds is refused here (and again at the
+    last step, against a race) with one fixed message whoever holds it, and
+    nothing is mailed to it."""
+    ip = request.client.host if request.client else None
+    user = _email_change_admin(db, actor)
+    lock_key = _email_change_lock_key(user.id)
+    if _code_locked(lock_key):
+        # First, or restarting would hand out fresh guesses -- and the in-use
+        # check below would answer questions for free.
+        raise HTTPException(status_code=429, detail=_EMAIL_CHANGE_LOCKED)
+    # The shared validator (shape and the 254-character cap): this becomes the
+    # account's sign-in address and a mail recipient, so "a@b.c, x@y.z" or a
+    # 10 kB string must not get through.
+    try:
+        new_email = validate_email_format(data.new_email)
+    except HTTPException:
+        raise HTTPException(status_code=400, detail="Enter a valid email address")
+    if new_email == (user.email or "").strip().lower():
+        raise HTTPException(status_code=400,
+                            detail="That is already your sign-in address")
+    if _address_taken(db, new_email, user.id):
+        # Counted like a wrong code and audited, so a session cannot use this
+        # as a silent, unlimited "does this address have an account?" oracle.
+        _audit(user.email, "admin_email_change_refused", target=new_email,
+               detail="address already belongs to an account", ip=ip,
+               severity="warning")
+        if _note_code_failure(lock_key):
+            _audit(user.email, "admin_email_change_locked", target=new_email,
+                   ip=ip, severity="critical")
+        raise HTTPException(status_code=400, detail=EMAIL_CHANGE_UNAVAILABLE)
+    now = datetime.utcnow()
+    pending = (db.query(AdminEmailChange)
+               .filter(AdminEmailChange.user_id == user.id)
+               .with_for_update().first())
+    if pending and pending.created_at:
+        try:
+            too_soon = (now - datetime.fromisoformat(pending.created_at)
+                        ).total_seconds() < LOGIN_CODE_COOLDOWN_S
+        except ValueError:
+            too_soon = False
+        if too_soon:
+            raise HTTPException(status_code=429,
+                                detail="Wait a minute before asking for another code")
+    (db.query(AdminEmailChange)
+       .filter(AdminEmailChange.user_id == user.id)
+       .delete(synchronize_session=False))
+    row = AdminEmailChange(user_id=user.id, old_email=user.email,
+                           new_email=new_email, stage="current",
+                           created_at=now.isoformat())
+    code = _issue_email_change_code(row, now)
+    db.add(row)
+    try:
+        db.commit()
+    except IntegrityError:
+        # Another start for this admin committed first (user_id is unique).
+        db.rollback()
+        raise HTTPException(status_code=429,
+                            detail="Wait a minute before asking for another code")
+    _mail_email_change_code(
+        user.email, "Confirm your GoYo admin sign-in change",
+        "Someone signed in to your GoYo admin account asked to move its "
+        f"sign-in to <b>{_html_escape(new_email)}</b>. Nothing changes unless "
+        "this code is entered in the dashboard:", code)
+    _audit(user.email, "admin_email_change_requested", target=new_email,
+           ip=ip, severity="warning")
+    return {"status": "code_sent", "stage": "current", "new_email": new_email,
+            "expires_in_minutes": LOGIN_CODE_TTL_MIN}
+
+@app.post("/api/admin/login-email/verify-current")
+def verify_admin_email_change_current(data: AdminEmailCodeSchema,
+                                      request: Request,
+                                      actor: str = Depends(admin_actor),
+                                      db: Session = Depends(get_db)):
+    """Step 2: the current mailbox's code. On success that code is spent and a
+    separate one goes to the NEW address."""
+    ip = request.client.host if request.client else None
+    user = _email_change_admin(db, actor)
+    row = _pending_email_change(db, user, data.new_email, "current")
+    _check_email_change_code(db, user, row, data.code, ip)
+    row.stage = "new"
+    code = _issue_email_change_code(row, datetime.utcnow())
+    new_email = row.new_email
+    db.commit()
+    _mail_email_change_code(
+        new_email, "Confirm your new GoYo admin sign-in address",
+        "Enter this code in the GoYo dashboard to make this address your "
+        "admin sign-in:", code)
+    _audit(user.email, "admin_email_change_current_verified",
+           target=new_email, ip=ip, severity="info")
+    return {"status": "code_sent", "stage": "new", "new_email": new_email,
+            "expires_in_minutes": LOGIN_CODE_TTL_MIN}
+
+@app.post("/api/admin/login-email/confirm")
+def confirm_admin_email_change(data: AdminEmailCodeSchema, request: Request,
+                               actor: str = Depends(admin_actor),
+                               db: Session = Depends(get_db)):
+    """Step 3: the new mailbox's code. In one commit: switch the address, end
+    every session the account holds (this one too), burn every outstanding
+    sign-in code for both addresses and the pending change. Then tell the old
+    address. Returns NO token: the admin signs in again at the new address."""
+    ip = request.client.host if request.client else None
+    user = _email_change_admin(db, actor)
+    if not ADMIN_EMAIL_RENAME_ENABLED:
+        # Before the pending row is read: that read can delete an expired one,
+        # and checking the code would spend an attempt.
+        raise HTTPException(status_code=409, detail=_EMAIL_RENAME_OFF)
+    row = _pending_email_change(db, user, data.new_email, "new")
+    _check_email_change_code(db, user, row, data.code, ip)
+    old_email, new_email = user.email, row.new_email
+    if _address_taken(db, new_email, user.id):
+        db.delete(row)
+        db.commit()
+        raise HTTPException(status_code=400, detail=EMAIL_CHANGE_UNAVAILABLE)
+    # All of it inside the try: the unique index on users.email can fire at any
+    # autoflush after the address is set, not only at the commit.
+    try:
+        user = (db.query(User).filter(User.id == user.id)
+                .with_for_update().first())
+        (db.query(LoginCode)
+           .filter(func.lower(LoginCode.email).in_(
+               ((old_email or "").strip().lower(), new_email)))
+           .delete(synchronize_session=False))
+        (db.query(AdminEmailChange)
+           .filter(AdminEmailChange.user_id == user.id)
+           .delete(synchronize_session=False))
+        _bump_token_version(db, user)    # every token of the account dies
+        user.email = new_email
+        db.commit()
+    except IntegrityError:
+        db.rollback()                    # taken between the check and the write
+        raise HTTPException(status_code=400, detail=EMAIL_CHANGE_UNAVAILABLE)
+    # _bump_token_version dropped the old address's cached version; a stale one
+    # for the new address could only be another account's, but drop it anyway.
+    _TOKEN_VERSIONS.pop(new_email, None)
+    _CODE_FAILURES.pop(_email_change_lock_key(user.id), None)
+    _audit(new_email, "admin_login_email_changed", target=new_email,
+           detail=f"{old_email} -> {new_email}; every session signed out",
+           ip=ip, severity="warning")
+    notice = (
+        "<div style='font-family:system-ui,Arial,sans-serif;max-width:440px'>"
+        "<p>The sign-in address of your GoYo admin account was changed to "
+        f"<b>{_html_escape(new_email)}</b>. Sign-in codes now go there, and "
+        "every session of the account was signed out.</p>"
+        "<p style='color:#555'>If you didn't make this change, contact the GoYo "
+        "team straight away.</p></div>")
+    if not send_email(old_email, "Your GoYo admin sign-in address was changed",
+                      notice):
+        print("[email-change] could not notify the previous address")
+    return {"status": "ok", "email": new_email, "signed_out": True}
 
 def _require_verified_email(claims: dict, provider: str) -> None:
     """401 unless the provider says it verified the address in the token.
@@ -3942,11 +4643,16 @@ def signup_complete(req: SignupCompleteRequest, request: Request,
     if existing:
         if existing.status == "Suspended":
             raise HTTPException(status_code=403, detail="Account is suspended")
-        _reactivate_on_signin(db, existing)
-        return AuthResponse(status="ok",
-                            session_token=create_session_token(
-                                existing.email, existing.token_version),
-                            user=UserSchema.from_orm(existing))
+        # A deleted account past its restore deadline is erased here, and the
+        # sign-up below goes ahead as for anyone new. (Its mailed code went
+        # with the erase, so that request gets the ordinary "Invalid or
+        # expired code" and a resend works; reaching this at all needs the
+        # deadline to pass during one 30-minute sign-up ticket.)
+        if _reactivate_on_signin(db, existing) != "erased":
+            return AuthResponse(status="ok",
+                                session_token=create_session_token(
+                                    existing.email, existing.token_version),
+                                user=UserSchema.from_orm(existing))
 
     # Details first, so a valid code is never burned on a bad form.
     first_name = sanitize_text(req.first_name or "").strip()[:40]
@@ -4614,9 +5320,16 @@ def admin_purge_deleted(actor: str = Depends(admin_actor),
     `purged_at` makes the sweep idempotent.
     """
     result = run_deletion_maintenance(db)
+    # The media those purges let go of, attempted now rather than next hour.
+    # "open" counts jobs not yet finished: an account is fully purged only
+    # once its jobs are closed (account_media_state).
+    result["media_deletion"] = run_media_deletion_jobs(db, limit=20)
+    result["media_deletion"]["accounts_pending"] = accounts_with_media_pending(db)
     _audit(actor, "deletion_maintenance",
            detail=f"erased {result['purged']}, "
-                  f"expired {result['ledger_expired']}", severity="info")
+                  f"expired {result['ledger_expired']}, "
+                  f"media jobs open {result['media_deletion']['open']}",
+           severity="info")
     return result
 
 @app.get("/api/admin/deletion-requests")
@@ -5032,9 +5745,11 @@ def get_user_profile(email: str, db: Session = Depends(get_db)):
     if not user:
         raise HTTPException(status_code=404, detail="User not found")
     # The app loads the profile right after sign-in (phone/OAuth), so this is
-    # where a soft-deleted account signing back in gets restored/recycled.
+    # where a soft-deleted account signing back in gets restored -- inside
+    # its 30 days. Past them the old profile is erased, never returned.
     if user.status == "Deleted":
-        _reactivate_on_signin(db, user)
+        if _reactivate_on_signin(db, user) == "erased":
+            raise HTTPException(status_code=404, detail="User not found")
         db.refresh(user)
     # Ensure dob and gender are synced from connect profile if missing on the user record
     if user.connect_profile:
@@ -6884,10 +7599,13 @@ def upload_profile_image(request: Request, email: str = Form(...),
         raise HTTPException(status_code=404, detail="User not found")
 
     old_img = user.profile_image_url
-    user.profile_image_url = save_upload_image(file)
+    user.profile_image_url = save_upload_image(file, personal=True)
+    # The previous avatar is queued in the same commit that lets go of it.
+    job = enqueue_media_deletion(db, [old_img], reason="profile_photo_replaced")
+    job_id = job.id if job is not None else None
     db.commit()
     db.refresh(user)
-    delete_upload(old_img)   # remove the previous avatar
+    _run_media_job_now(job_id)
     return {"url": user.profile_image_url}
 
 # Places Endpoints
@@ -8121,6 +8839,69 @@ def _deletion_record(db: Session, email: str):
             .order_by(DeletedAccount.id.desc())
             .first())
 
+def _utcnow() -> datetime:
+    """The deletion lifecycle's clock, aware and in UTC. One seam so the tests
+    can stand a second either side of a deadline."""
+    return datetime.now(dt_timezone.utc)
+
+def _deadline_from_deleted_at(deleted_at: Optional[str]) -> Optional[datetime]:
+    """restore_until for a row from before the column: `deleted_at` was
+    written with a naive datetime.now(), i.e. server-local time (UTC in the
+    container; compose sets no TZ), so it is read as local. None when it
+    cannot be read -- a window nobody can date is not one anybody can prove
+    open, and None is treated as already past rather than invented."""
+    try:
+        deleted = datetime.fromisoformat(deleted_at)
+        if deleted.tzinfo is None:
+            deleted = deleted.astimezone()      # naive = server-local
+        return (deleted.astimezone(dt_timezone.utc)
+                + timedelta(days=RESTORE_WINDOW_DAYS))
+    except (TypeError, ValueError, OverflowError, OSError):
+        # OSError/OverflowError: astimezone() on a date the platform's clock
+        # cannot place (year 1, say). Runs at boot, so it must never raise.
+        return None
+
+def _restore_deadline(rec: "DeletedAccount") -> Optional[datetime]:
+    """The record's restore deadline as an aware UTC datetime, or None."""
+    if rec.restore_until:
+        try:
+            when = datetime.fromisoformat(rec.restore_until)
+        except ValueError:
+            return None
+        return (when.replace(tzinfo=dt_timezone.utc) if when.tzinfo is None
+                else when.astimezone(dt_timezone.utc))
+    return _deadline_from_deleted_at(rec.deleted_at)
+
+def _restorable(rec: Optional["DeletedAccount"]) -> bool:
+    """True only while the 30-day window is open: not already restored, not
+    erased, and now <= restore_until. Past the deadline the answer is no
+    whatever the sweep has or has not got round to -- the Privacy Policy says
+    the data is gone by then, so it may not come back by any route."""
+    if rec is None or rec.restored or rec.purged_at:
+        return False
+    deadline = _restore_deadline(rec)
+    return deadline is not None and _utcnow() <= deadline
+
+def backfill_restore_deadlines() -> int:
+    """Give every record from before `restore_until` its deadline, computed
+    from its deletion time. Idempotent (only NULLs are written, and two workers
+    compute the same value), so it is safe on every boot; run under the schema
+    lock with the other startup backfills. Rows whose deletion time cannot be
+    read are left NULL, which _restorable reads as past. Returns rows set."""
+    db = SessionLocal()
+    try:
+        done = 0
+        for rec in (db.query(DeletedAccount)
+                    .filter(DeletedAccount.restore_until.is_(None)).all()):
+            deadline = _deadline_from_deleted_at(rec.deleted_at)
+            if deadline is not None:
+                rec.restore_until = deadline.isoformat()
+                done += 1
+        db.commit()
+        return done
+    finally:
+        db.close()
+
 def _soft_delete_account(db: Session, user: "User"):
     """Mark the account deleted (data retained 5 years), return its wallet
     to the global vault, and open the 30-day restore window."""
@@ -8142,6 +8923,8 @@ def _soft_delete_account(db: Session, user: "User"):
         email=user.email,
         user_name=user.user_name,
         deleted_at=datetime.now().isoformat(),
+        restore_until=(_utcnow()
+                       + timedelta(days=RESTORE_WINDOW_DAYS)).isoformat(),
         coins_at_deletion=wallet,
         paid_levels_at_deletion=paid,
         restored=False,
@@ -8162,19 +8945,80 @@ def _days_since(iso: str) -> float:
     except (ValueError, TypeError):
         return 1e9
 
-def _restore_account(db: Session, user: "User", rec: "DeletedAccount"):
+def _lock_deletion_record(db: Session, rec_id: int) -> Optional["DeletedAccount"]:
+    """Take the row lock that sign-in's restore and the sweep's erase share,
+    and re-read the record under it. Every decision about a deleted account's
+    fate is made holding this, so exactly one of the two wins and the other
+    sees what it did: they used to decide on rows each had read unlocked, and
+    a sign-in could mark restored a record the sweep was erasing.
+
+    Lock order is record, then vault, then wallet. Nothing holding the vault
+    ever waits for a record, so the order cannot cycle. A no-op on SQLite.
+
+    The vault is made to exist first: on an empty vault table _lock_vault
+    creates it and COMMITS, which would drop this lock halfway through a
+    restore or an erase. _get_vault only commits when it creates, so here,
+    before the lock, that costs nothing."""
+    _get_vault(db)
+    return (db.query(DeletedAccount).filter(DeletedAccount.id == rec_id)
+            .with_for_update().populate_existing().first())
+
+def _erase_deleted_account(db: Session, rec: "DeletedAccount", via: str) -> dict:
+    """Erase the personal data behind a deletion record whose window has
+    closed. The caller holds _lock_deletion_record. Shared by the sweep and a
+    late sign-in, so "erased" means one thing whichever got there first.
+
+    purged_at is set BEFORE purge_personal_data, whose commit then carries it:
+    the user row's deletion and the record's "erased" mark land in one
+    transaction (they were two, and between them the record said "not erased"
+    of an account that was already gone). A failure rolls both back.
+
+    What is left is what section 9 of the Privacy Policy lists and nothing
+    else: the email and the coin figures, kept 5 years so a fresh sign-up
+    mints nothing (_deletion_record). The username the record also carried is
+    cleared here -- it is neither."""
+    rec.purged_at = datetime.now().isoformat()
+    rec.user_name = None
+    # Deletion emptied the wallet into the vault, but a referral can still
+    # settle into a deleted referrer's wallet afterwards, and the purge
+    # deletes the row: without this those coins left vault + wallets and
+    # total_minted stopped adding up. Same commit as the purge; a tampered
+    # wallet is left as the evidence it is. The vault stays locked until the
+    # purge commits, R2 deletes included, so coin writes elsewhere wait those
+    # seconds: locking only when the wallet looks non-empty would let a credit
+    # land between the look and the purge's delete and vanish with the row.
+    wallet = (db.query(UserCoin).filter(UserCoin.user_email == rec.email)
+              .first())
+    if wallet is not None and _coin_row_verified(wallet):
+        v = _lock_vault(db)
+        db.refresh(wallet)   # see _lock_vault
+        if (wallet.coins or 0) > 0 and _coin_row_verified(wallet):
+            _deposit_into(v, wallet.coins or 0)
+            db.flush()       # before the purge bulk-deletes the wallet row
+    counts = purge_personal_data(db, rec.email)
+    db.commit()     # purge_personal_data commits too; this covers its {} path
+    _audit("system", "account_data_purged", target=rec.email,
+           detail=f"{sum(counts.values())} rows across {len(counts)} tables"
+                  + ("" if via == "sweep" else f" ({via})"),
+           severity="info")
+    return counts
+
+def _restore_account(db: Session, user: "User", rec: "DeletedAccount") -> bool:
     """Bring a deleted account back (within the 30-day window): the wallet
-    comes back out of the vault (it went in at deletion, so it's covered)."""
-    row = _get_coin_row(db, user.email)
+    comes back out of the vault (it went in at deletion, so it's covered).
+    False, with nothing written, when the record can no longer be restored --
+    already restored, erased, or past restore_until -- whoever calls."""
+    row = _get_coin_row(db, user.email)   # may commit: before any lock
+    rec = _lock_deletion_record(db, rec.id)
     v = _lock_vault(db)
     db.refresh(row)   # see _lock_vault
-    db.refresh(rec)
-    if rec.restored:
+    if not _restorable(rec):
         # Two sign-ins both found the record open; the other one got here
         # first and the wallet is already back. Paying it out again used to
-        # take the coins from the vault twice.
+        # take the coins from the vault twice. Or the window closed: then the
+        # data is not ours to hand back, whatever the sweep has done so far.
         db.commit()   # release the lock
-        return
+        return False
     user.status = "Active"
     rec.restored = True
     back = min(rec.coins_at_deletion or 0, v.coins or 0) if _vault_verified(v) else 0
@@ -8186,35 +9030,80 @@ def _restore_account(db: Session, user: "User", rec: "DeletedAccount"):
     row.awaiting_coins = False
     _seal_coin_row(row)
     db.commit()
+    return True
 
-def _reactivate_on_signin(db: Session, user: "User"):
-    """A soft-deleted account signs back in. Within 30 days it's a restore
-    (wallet returns from the vault); after 30 days it reactivates with NO
-    fresh mint and its already-paid levels stay paid — the 5-year ledger is
-    what stops delete-and-re-register coin farming. Returns a status
-    string for the caller."""
+def _erase_pending() -> HTTPException:
+    """What a late sign-in tells the traveller when the erase itself failed.
+    The account stays Deleted and unreachable; the next attempt, or the
+    sweep, erases it."""
+    return HTTPException(
+        status_code=503,
+        detail="This account was deleted and can no longer be restored. Its "
+               "data is still being erased -- try again in a few minutes to "
+               "start a new account.")
+
+def _reactivate_on_signin(db: Session, user: "User") -> str:
+    """A soft-deleted account signs back in. Returns "active" (it was not
+    deleted, or another sign-in restored it first), "restored", or "erased".
+
+    Inside the 30-day window it is a restore: the wallet comes back out of
+    the vault. Past `restore_until` the old account is gone -- the Privacy
+    Policy says so, and Apple's reviewers were told so -- and this erases it
+    on the spot rather than leave it for the daily sweep. "erased" means the
+    caller must treat the address as new: no session, no profile, the sign-up
+    flow. That flow mints nothing for it (the ledger row, which the erase
+    keeps, recognises the email), so the coin rules carry over and nothing
+    else does.
+
+    This used to "recycle" a late account instead: set the OLD row Active and
+    mark its record restored, which the sweep then skipped for good -- so the
+    old profile, chats, trips and sign-in history came back and stayed.
+
+    Decided under the record's row lock, the one the sweep takes, so a
+    sign-in racing an erase waits for it and then sees the result. Raises the
+    503 above if the erase fails; nothing is reopened then either."""
     if user.status != "Deleted":
         return "active"
-    rec = _deletion_record(db, user.email)
-    if rec and _days_since(rec.deleted_at) <= RESTORE_WINDOW_DAYS:
-        _restore_account(db, user, rec)
-        return "restored"
-    # Past the restore window: same email returns, but nothing is minted
-    # and old levels are never re-paid (their coins went back to the vault
-    # for good). Only levels earned beyond the old mark pay out again.
-    user.status = "Active"
-    if rec:
-        rec.restored = True
-    db.commit()
-    row = _get_coin_row(db, user.email)
-    _lock_vault(db)
-    db.refresh(row)   # see _lock_vault
-    row.coins = 0
-    row.paid_levels = (rec.paid_levels_at_deletion or 0) if rec else (row.paid_levels or 0)
-    row.awaiting_coins = False
-    _seal_coin_row(row)
-    db.commit()
-    return "recycled"
+    email = user.email
+    _get_coin_row(db, email)      # may commit, so before the lock (see _lock_vault)
+    found = _deletion_record(db, email)
+    rec = _lock_deletion_record(db, found.id) if found is not None else None
+    # Re-read under the lock: the sweep may have erased the row while we
+    # waited, or a second sign-in restored it.
+    user = (db.query(User).filter(User.email == email)
+            .populate_existing().first())
+    if user is None:
+        db.commit()   # release the lock
+        return "erased"
+    if user.status != "Deleted":
+        db.commit()
+        return "active"
+    if rec is None or rec.restored:
+        # Deleted, with no open record to say when it may come back: nothing
+        # an ordinary deletion leaves. Refuse rather than erase on a guess or
+        # reopen on one, and say so where the owner will see it.
+        db.commit()
+        _audit("system", "deleted_account_without_record", target=email,
+               detail="sign-in refused", severity="critical")
+        raise HTTPException(status_code=403,
+                            detail="This account was deleted")
+    if _restorable(rec):
+        if _restore_account(db, user, rec):
+            return "restored"
+        # The window closed between the two checks, and the declined restore
+        # committed -- which released the lock. Decide again from the top.
+        return _reactivate_on_signin(db, user)
+    # Past the deadline (or erased already while the user row survived, from
+    # before the erase and its mark shared a commit: erasing is idempotent).
+    try:
+        _erase_deleted_account(db, rec, via="late sign-in")
+    except Exception as exc:  # noqa: BLE001 -- the sweep retries tomorrow
+        db.rollback()
+        log.error("[deletion] late sign-in erase failed: %s", type(exc).__name__)
+        _audit("system", "account_purge_failed", target=email,
+               detail=f"late sign-in: {type(exc).__name__}", severity="critical")
+        raise _erase_pending()
+    return "erased"
 
 # Reports keep their moderation value once the reporter is gone — what they say
 # about a THIRD party is the point — so the reporter's address is replaced
@@ -8252,22 +9141,24 @@ def purge_personal_data(db: Session, email: str) -> dict:
         if deleted:
             counts[table] = deleted
 
-    # ── Uploaded files first: rows carry the only pointer to the object in R2,
-    # so deleting the row before the file orphans the image forever.
+    # ── Uploaded files: rows carry the only pointer to the object in R2, so
+    # their URLs are collected now and queued as one MediaDeletionJob in the
+    # same commit that deletes the rows (just before it, below). Deleting the
+    # bytes here instead, ignoring errors, was how a failed R2 call left a
+    # photo public with nothing left that knew its key.
+    doomed_media = []
     user = db.query(User).filter(User.email == email).first()
     if user is not None:
-        delete_upload(user.profile_image_url)
+        doomed_media.append(user.profile_image_url)
 
     profile = (db.query(ConnectProfile)
                .filter(ConnectProfile.user_email == email).first())
     if profile is not None:
-        for url in (profile.main_image_url, profile.profile_image_url,
-                    profile.traveler_image_url):
-            delete_upload(url)
+        doomed_media += [profile.main_image_url, profile.profile_image_url,
+                         profile.traveler_image_url]
 
     photos = db.query(VisitPhoto).filter(VisitPhoto.user_email == email).all()
-    for p in photos:
-        delete_upload(p.image_url)
+    doomed_media += [p.image_url for p in photos]
 
     # ── Ratings: capture the affected places before deleting so their public
     # averages can be recomputed without this user's contribution.
@@ -8287,8 +9178,7 @@ def purge_personal_data(db: Session, email: str) -> dict:
                     .filter(or_(ConnectMessage.match_id.in_(match_ids or [-1]),
                                 ConnectMessage.sender_email == email))
                     .all() if m.audio_url]
-    for url in doomed_audio:
-        _delete_voice_object(url)
+    doomed_media += doomed_audio
     if doomed_audio:
         _n("connect_voice_objects", len(doomed_audio))
     if match_ids:
@@ -8510,6 +9400,16 @@ def purge_personal_data(db: Session, email: str) -> dict:
     if user is not None:
         db.delete(user)
         counts["users"] = 1
+    # The media job lands in the same commit as the deleted rows, tied to this
+    # account's ledger row so account_media_state() can tell when it is done.
+    ledger = (db.query(DeletedAccount)
+              .filter(func.lower(DeletedAccount.email) == email,
+                      DeletedAccount.restored.isnot(True))
+              .order_by(DeletedAccount.id.desc()).first())
+    if enqueue_media_deletion(db, doomed_media, reason="account_purge",
+                              deleted_account_id=ledger.id if ledger else None,
+                              always=ledger is not None):
+        counts["media_deletion_jobs"] = 1
     db.commit()
 
     # Recompute the averages this user's ratings were part of.
@@ -8547,13 +9447,16 @@ def run_deletion_maintenance(db: Session) -> dict:
                 db.delete(rec)
                 db.commit()
                 expired += 1
-            elif age > RESTORE_WINDOW_DAYS and not rec.purged_at:
-                counts = purge_personal_data(db, rec.email)
-                rec.purged_at = datetime.now().isoformat()
-                db.commit()
-                _audit("system", "account_data_purged", target=rec.email,
-                       detail=f"{sum(counts.values())} rows across "
-                              f"{len(counts)} tables", severity="info")
+            elif not rec.purged_at and not _restorable(rec):
+                # Due by the unlocked read; decide again holding the record,
+                # as sign-in does. A sign-in that restored it meanwhile, or
+                # erased it itself, wins, and this leaves it alone.
+                rec = _lock_deletion_record(db, rec.id)
+                if (rec is None or rec.restored or rec.purged_at
+                        or _restorable(rec)):
+                    db.commit()   # release the lock
+                    continue
+                _erase_deleted_account(db, rec, via="sweep")
                 purged += 1
         except Exception as exc:  # noqa: BLE001 -- retried tomorrow
             db.rollback()
@@ -8583,8 +9486,8 @@ def expire_voice_notes(db: Session) -> int:
                      ConnectMessage.audio_url != "",
                      ConnectMessage.created_at < cutoff).all())
     removed = 0
+    doomed = [msg.audio_url for msg in stale]
     for msg in stale:
-        _delete_voice_object(msg.audio_url)
         msg.audio_url = None
         msg.audio_secs = None
         # The bubble stays, so the conversation does not silently lose a turn.
@@ -8592,6 +9495,8 @@ def expire_voice_notes(db: Session) -> int:
         msg.encrypted = False
         removed += 1
     if removed:
+        # The clips go through a deletion job, written in this same commit.
+        enqueue_media_deletion(db, doomed, reason="voice_expired")
         db.commit()
     return removed
 
@@ -8635,32 +9540,6 @@ def sweep_orphaned_voice_objects(db: Session) -> int:
         _audit("system", "voice_orphans_swept",
                detail=f"{removed} unreferenced clips", severity="info")
     return removed
-
-
-def _delete_voice_object(url: Optional[str]):
-    """Remove one voice object.
-
-    Not delete_upload(): that takes os.path.basename, which would turn
-    "voice/<uuid>.bin" into "<uuid>.bin" and delete nothing in R2 while
-    reporting success — the rows would clear and the bytes would stay.
-    """
-    if not url or not url.startswith("/uploads/voice/"):
-        return
-    key = url[len("/uploads/"):]
-    if ".." in key:
-        return
-    if _USE_R2:
-        try:
-            _r2_client().delete_object(Bucket=R2_BUCKET, Key=key)
-        except Exception:
-            pass
-        return
-    try:
-        path = os.path.join("uploads", key)
-        if os.path.isfile(path):
-            os.remove(path)
-    except OSError:
-        pass
 
 
 def expire_notifications(db: Session) -> int:
@@ -8820,6 +9699,19 @@ def run_scheduled_maintenance(force: bool = False) -> dict:
     finally:
         db.close()
 
+def run_media_deletion_sweep() -> dict:
+    """The hourly pass over media_deletion_jobs, on a session of its own. Every
+    worker runs it; the per-job advisory lock keeps them off each other's jobs,
+    and it runs after the daily sweep so a purge's job is tried the same hour."""
+    db = SessionLocal()
+    try:
+        result = run_media_deletion_jobs(db)
+        if result.get("done") or result.get("failed"):
+            print(f"[maintenance] media deletion {result}")
+        return result
+    finally:
+        db.close()
+
 def _maintenance_worker():
     # Stagger the workers so they don't wake in lockstep and race the claim.
     time.sleep(random.uniform(0, 60))
@@ -8828,6 +9720,10 @@ def _maintenance_worker():
             run_scheduled_maintenance()
         except Exception as e:            # never let housekeeping kill the thread
             print(f"[maintenance] sweep failed: {e}")
+        try:
+            run_media_deletion_sweep()
+        except Exception as e:
+            print(f"[maintenance] media deletion failed: {type(e).__name__}")
         time.sleep(MAINTENANCE_CHECK_SECONDS)
 
 def start_maintenance_scheduler():
@@ -8943,14 +9839,39 @@ def claim_place_visit(place_id: int, claim: VisitClaimSchema,
             pass  # unparsable legacy timestamp: skip the speed check
 
     points = place_points(place)
-    db.add(PlaceVisit(
-        user_email=email,
-        place_id=place_id,
-        visited_at=visit_time.isoformat(),
-        lat=claim.lat,
-        lon=claim.lon,
-        points_awarded=points,
-    ))
+    # The look-up at the top is only the fast path. Two requests for the same
+    # visit -- a double tap, or the offline queue retrying while a live claim
+    # is still in flight -- could both get past it, and the plain insert's
+    # loser died on the unique constraint at commit: a 500 for a visit that
+    # had succeeded (owner report 2026-11-20). ON CONFLICT DO NOTHING lets
+    # the constraint decide. On Postgres the loser's insert waits for the
+    # winner's commit and then writes nothing, so it gets the same 400 a
+    # repeat claim always got, which the app's offline queue and place sheet
+    # read as "done". Nothing else is awarded here: XP is summed from visit
+    # rows and coins settle from that level in user_progress, so only the
+    # request whose row went in can change either.
+    # No conflict target: (user_email, place_id) is the table's only unique
+    # key besides the serial id, and a target naming columns is an error on
+    # any database whose unique index does not match it exactly. A unique key
+    # added to place_visits later would be read as "already completed" here
+    # too, so name it as the target then.
+    if db.get_bind().dialect.name == "postgresql":
+        from sqlalchemy.dialects.postgresql import insert as insert_new
+    else:
+        from sqlalchemy.dialects.sqlite import insert as insert_new
+    recorded = db.execute(
+        insert_new(PlaceVisit).values(
+            user_email=email,
+            place_id=place_id,
+            visited_at=visit_time.isoformat(),
+            lat=claim.lat,
+            lon=claim.lon,
+            points_awarded=points,
+        ).on_conflict_do_nothing().returning(PlaceVisit.id)
+    ).first()
+    if recorded is None:
+        db.rollback()
+        raise HTTPException(status_code=400, detail="You already completed this place")
     db.commit()
 
     progress = user_progress(db, email)
@@ -8988,7 +9909,7 @@ def add_visit_photo(
     photo = VisitPhoto(
         user_email=email,
         place_id=place_id,
-        image_url=save_upload_image(file),
+        image_url=save_upload_image(file, personal=True),
         created_at=datetime.utcnow().isoformat(),
     )
     db.add(photo)
@@ -11878,7 +12799,7 @@ def upload_connect_image(email: str, category: str, request: Request,
                    "camera.",
         )
 
-    url = save_upload_image(file)
+    url = save_upload_image(file, personal=True)
 
     # Scammer detection: the same perceptual hash on a *different* account
     # means this uploader is reusing someone else's photos.
@@ -11902,9 +12823,12 @@ def upload_connect_image(email: str, category: str, request: Request,
         old_img, p.profile_image_url = p.profile_image_url, url
     else:
         old_img, p.traveler_image_url = p.traveler_image_url, url
+    # The replaced Connect photo is queued in the commit that lets go of it.
+    job = (enqueue_media_deletion(db, [old_img], reason="connect_photo_replaced")
+           if old_img and old_img != url else None)
+    job_id = job.id if job is not None else None
     db.commit()
-    if old_img and old_img != url:
-        delete_upload(old_img)   # replaced Connect photo
+    _run_media_job_now(job_id)
     return {"url": url, "category": category}
 
 @app.get("/api/app/geocode")
@@ -12999,16 +13923,21 @@ def connect_delete_message(match_id: int, message_id: int, email: str,
     require_self(request, email)
     _match_or_403(db, match_id, email)
     msg = _own_recent_message(db, match_id, message_id, email)
+    job_id = None
     if msg.audio_url:
-        _delete_voice_object(msg.audio_url)
+        doomed = msg.audio_url
         msg.audio_url = None
         msg.audio_secs = None
+        # Queued in the commit below, and tried once straight after it.
+        job = enqueue_media_deletion(db, [doomed], reason="voice_retracted")
+        job_id = job.id if job is not None else None
     msg.text = ""
     msg.encrypted = False
     msg.deleted_at = _now_str()
     db.query(MessageLike).filter(
         MessageLike.message_id == message_id).delete(synchronize_session=False)
     db.commit()
+    _run_media_job_now(job_id)
     return {"status": "ok"}
 
 # ── Key custody ─────────────────────────────────────────────────────────────
@@ -15477,6 +16406,14 @@ WS_AUTH_TIMEOUT_S = 10
 # How often a connected socket reads its token again (see the loop below).
 WS_RECHECK_S = 60
 
+def _socket_session_live(token: str, claimed: str) -> Optional[bool]:
+    """True: `token` is `claimed`'s live session. False: it is not. None: it
+    cannot be checked right now (SessionCheckUnavailable)."""
+    try:
+        return (decode_session_token(token) or "").strip().lower() == claimed
+    except SessionCheckUnavailable:
+        return None
+
 @app.websocket("/ws/connect/{email}")
 async def connect_websocket(websocket: WebSocket, email: str):
     """Live push channel: match alerts and incoming chat messages.
@@ -15502,8 +16439,10 @@ async def connect_websocket(websocket: WebSocket, email: str):
                 token = str(payload.get("token") or "")
         except ValueError:
             token = raw.strip()          # tolerate a bare token frame
-        if (decode_session_token(token) or "").strip().lower() != claimed \
-                or not claimed:
+        # Off the event loop: a cache miss reads the database, and a pooler
+        # that is not answering would stall every socket and request here.
+        live = await asyncio.to_thread(_socket_session_live, token, claimed)
+        if live is False or not claimed:
             await websocket.close(code=1008)   # policy violation
             return
     except (asyncio.TimeoutError, WebSocketDisconnect, RuntimeError):
@@ -15513,7 +16452,12 @@ async def connect_websocket(websocket: WebSocket, email: str):
             pass
         return
 
-    await _connect_ws.register(claimed, websocket, accept=False)
+    # Unknown (live is None) pauses delivery rather than closing: the app resets its
+    # reconnect backoff once a socket opens, so a close here would bring every phone
+    # back every 5 s for the whole outage, each with another read of the database.
+    registered = bool(live)
+    if registered:
+        await _connect_ws.register(claimed, websocket, accept=False)
     try:
         while True:
             try:
@@ -15525,13 +16469,22 @@ async def connect_websocket(websocket: WebSocket, email: str):
             # request gets, so a token that has expired, been revoked (a sign-out, a
             # suspension) or outlived its session limit loses the channel that carries
             # every chat message as it arrives. It used to be checked once.
-            if (decode_session_token(token) or "").strip().lower() != claimed:
+            # A token that cannot be checked is paused: nothing is delivered to it
+            # until a later check vouches for it again.
+            live = await asyncio.to_thread(_socket_session_live, token, claimed)
+            if live is False:
                 _connect_ws.unregister(claimed, websocket)
                 try:
                     await websocket.close(code=1008)    # policy violation
                 except RuntimeError:
                     pass                  # the phone had already gone
                 return
+            if live is None and registered:
+                _connect_ws.unregister(claimed, websocket)
+                registered = False
+            elif live and not registered:
+                await _connect_ws.register(claimed, websocket, accept=False)
+                registered = True
     except WebSocketDisconnect:
         _connect_ws.unregister(claimed, websocket)
 
@@ -15620,6 +16573,14 @@ def backfill_coin_economy():
 _schema_lock = _begin_schema_lock(engine)
 seed_data()
 backfill_coin_economy()
+# Here, not beside the column migration: it needs RESTORE_WINDOW_DAYS, which
+# is defined far below that block. Before the sweep's scheduler starts. A
+# failure must not keep the API down: a NULL deadline reads as "past", which
+# closes windows early (loud, recoverable) rather than reopening any.
+try:
+    backfill_restore_deadlines()
+except Exception as _exc:  # noqa: BLE001
+    print(f"[schema] could not backfill deleted_accounts.restore_until: {_exc}")
 _end_schema_lock(_schema_lock)
 # Daily housekeeping from here on: deletion erasure + diagnostics expiry.
 start_maintenance_scheduler()

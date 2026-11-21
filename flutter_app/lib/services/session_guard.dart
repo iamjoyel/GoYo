@@ -11,6 +11,7 @@ import 'app_sync.dart';
 import 'passkey_store.dart';
 import 'saved_spots_store.dart';
 import 'secure_http.dart' as http;
+import 'session_token_store.dart';
 import 'telemetry_service.dart';
 
 /// Keeps a live session alive, and notices a dead one.
@@ -44,9 +45,9 @@ class SessionGuard {
   /// name and face, so the shell is a guest's. Nothing else -- not the trips
   /// saved on this phone, guest saves, the visit queue, caches, settings or
   /// the passkey. Reinstalling was the only way back in, and it took all of
-  /// those with it.
+  /// those with it. The token itself is in the keystore
+  /// ([SessionTokenStore]), cleared beside these.
   static const _sessionKeys = [
-    'session_token',
     'user_email',
     'user_name',
     'first_name',
@@ -104,8 +105,13 @@ class SessionGuard {
     final prefs = await SharedPreferences.getInstance();
     final email = prefs.getString('user_email') ?? '';
     if (email.isEmpty) return;
-    await _end(email, 'user', trigger,
-        readSessionClaims(prefs.getString('session_token') ?? ''),
+    String token = '';
+    try {
+      token = await SessionTokenStore.instance.read();
+    } on SessionTokenUnavailable {
+      // Only the telemetry's token age is lost; the traveller asked.
+    }
+    await _end(email, 'user', trigger, readSessionClaims(token),
         openSignIn: true);
   }
 
@@ -147,7 +153,9 @@ class SessionGuard {
       final prefs = await SharedPreferences.getInstance();
       final email = prefs.getString('user_email') ?? '';
       if (email.isEmpty) return;
-      final token = prefs.getString('session_token') ?? '';
+      // A keystore that cannot be read just now throws, and the renewal is
+      // skipped below: no verdict, so the session is not ended over it.
+      final token = await SessionTokenStore.instance.read();
       // Signed in with no token, or with another account's: every request
       // naming this account is refused, so there is no session to keep.
       if (token.isEmpty) return _end(email, 'missing', trigger, null);
@@ -204,7 +212,7 @@ class SessionGuard {
       if (email.isEmpty) return;
       // Not the token held now: a sign-in replaced it while that request was
       // out, and its 401 says nothing about the new one.
-      if (prefs.getString('session_token') != token) return;
+      if (await SessionTokenStore.instance.read() != token) return;
       final claims = readSessionClaims(token);
       if (claims != null) {
         if (!_sameAccount(claims.sub, email)) {
@@ -244,9 +252,8 @@ class SessionGuard {
         final prefs = await SharedPreferences.getInstance();
         if (fresh is String &&
             fresh.isNotEmpty &&
-            prefs.getString('session_token') == token &&
-            prefs.getString('user_email') == email) {
-          await prefs.setString('session_token', fresh);
+            prefs.getString('user_email') == email &&
+            await SessionTokenStore.instance.replace(token, fresh)) {
           // The passkey is a copy of the session token. Left behind, it
           // would die on the old token's day 30.
           final passkey = await PasskeyStore.instance.read();
@@ -290,6 +297,7 @@ class SessionGuard {
       } catch (e) {
         debugPrint('SessionGuard: release failed: $e');
       }
+      await SessionTokenStore.instance.clear();
       for (final key in _sessionKeys) {
         await prefs.remove(key);
       }

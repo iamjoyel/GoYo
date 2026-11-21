@@ -58,7 +58,7 @@ void main() {
     final oauth = method('Future<void> _completeOAuthSignIn(');
     expect(oauth, contains('SessionGuard.settleEndedSession(result.email)'));
     expect(oauth.indexOf('settleEndedSession'),
-        lessThan(oauth.indexOf("setString('session_token'")),
+        lessThan(oauth.indexOf('SessionTokenStore.instance.write(')),
         reason: 'a wipe after storing the session would take it too');
 
     // A passkey may be refused (its token expired too); only a sign-in that
@@ -71,7 +71,8 @@ void main() {
     expect(settle,
         greaterThan(passkey.indexOf('case PasskeyVerdict.unreachable:')));
     expect(
-        passkey.indexOf("setString('session_token', record.token)", settle),
+        passkey.indexOf(
+            'SessionTokenStore.instance.write(record.token)', settle),
         isNonNegative,
         reason: 'a wipe for another account takes the session token with it');
   });
