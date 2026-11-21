@@ -8930,14 +8930,39 @@ def claim_place_visit(place_id: int, claim: VisitClaimSchema,
             pass  # unparsable legacy timestamp: skip the speed check
 
     points = place_points(place)
-    db.add(PlaceVisit(
-        user_email=email,
-        place_id=place_id,
-        visited_at=visit_time.isoformat(),
-        lat=claim.lat,
-        lon=claim.lon,
-        points_awarded=points,
-    ))
+    # The look-up at the top is only the fast path. Two requests for the same
+    # visit -- a double tap, or the offline queue retrying while a live claim
+    # is still in flight -- could both get past it, and the plain insert's
+    # loser died on the unique constraint at commit: a 500 for a visit that
+    # had succeeded (owner report 2026-11-20). ON CONFLICT DO NOTHING lets
+    # the constraint decide. On Postgres the loser's insert waits for the
+    # winner's commit and then writes nothing, so it gets the same 400 a
+    # repeat claim always got, which the app's offline queue and place sheet
+    # read as "done". Nothing else is awarded here: XP is summed from visit
+    # rows and coins settle from that level in user_progress, so only the
+    # request whose row went in can change either.
+    # No conflict target: (user_email, place_id) is the table's only unique
+    # key besides the serial id, and a target naming columns is an error on
+    # any database whose unique index does not match it exactly. A unique key
+    # added to place_visits later would be read as "already completed" here
+    # too, so name it as the target then.
+    if db.get_bind().dialect.name == "postgresql":
+        from sqlalchemy.dialects.postgresql import insert as insert_new
+    else:
+        from sqlalchemy.dialects.sqlite import insert as insert_new
+    recorded = db.execute(
+        insert_new(PlaceVisit).values(
+            user_email=email,
+            place_id=place_id,
+            visited_at=visit_time.isoformat(),
+            lat=claim.lat,
+            lon=claim.lon,
+            points_awarded=points,
+        ).on_conflict_do_nothing().returning(PlaceVisit.id)
+    ).first()
+    if recorded is None:
+        db.rollback()
+        raise HTTPException(status_code=400, detail="You already completed this place")
     db.commit()
 
     progress = user_progress(db, email)
