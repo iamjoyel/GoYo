@@ -557,7 +557,7 @@ def test_one_failing_purge_does_not_stop_the_others(monkeypatch):
             # Filed against the account, as _soft_delete_account files it.
             db.add(main.DeletedAccount(email=who, user_id=uid, deleted_at=(
                 datetime.now() - timedelta(days=40)).isoformat()))
-        db.commit()
+            db.commit()     # before the next user(): SQLite has one writer
         real = main.purge_personal_data
 
         def flaky(session, email, *args):

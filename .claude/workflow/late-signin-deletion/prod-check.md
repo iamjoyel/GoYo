@@ -157,3 +157,38 @@ FROM deleted_accounts;
 
 `without` should be 0. A row with an unreadable `deleted_at` stays NULL on
 purpose and counts as past its deadline.
+
+## Query 3: records already past five years (read-only)
+
+The sweep used to skip every restored record before checking its age, so
+restored accounts' records were kept indefinitely. After the deploy, the
+backfill gives each record a `ledger_expires_at` of deletion + 1825 days, and
+the next daily sweep removes the expired ones:
+
+- **Restored records:** only the old row goes. The live account stays.
+- **Unrestored records whose erasure is unfinished:** the ledger is retired
+  instead of deleted, and the row stays until the erasure succeeds.
+
+Run this before the deploy to see how many are due:
+
+```sql
+SELECT restored,
+       (purged_at IS NOT NULL) AS erased,
+       count(*)                AS past_five_years
+FROM deleted_accounts
+WHERE deleted_at ~ '^\d{4}-\d{2}-\d{2}T'
+  AND deleted_at::timestamp + interval '1825 days' < now() AT TIME ZONE 'UTC'
+GROUP BY 1, 2
+ORDER BY 1, 2;
+```
+
+Run this after the deploy. All three counts should reach 0 within a day; a
+retired row stays only while its erasure keeps failing (check
+`audit_logs` for `account_purge_failed`):
+
+```sql
+SELECT count(*) FILTER (WHERE ledger_expires_at IS NULL)               AS without_expiry,
+       count(*) FILTER (WHERE ledger_expires_at::timestamptz < now())  AS expired_not_swept,
+       count(*) FILTER (WHERE ledger_retired_at IS NOT NULL)           AS retired_erasure_owed
+FROM deleted_accounts;
+```
