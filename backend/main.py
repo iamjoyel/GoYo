@@ -8,6 +8,7 @@ from fastapi.exceptions import RequestValidationError
 from starlette.middleware.base import BaseHTTPMiddleware
 import re
 from pydantic import BaseModel, Field, StringConstraints, field_validator, model_validator
+import animated_images
 import key_service
 import logging
 import knowledge_pipeline
@@ -416,6 +417,15 @@ def _store_variants(file_name: str, img) -> None:
             pass
 
 
+def _sanitized_animation(data: bytes, kind: str):
+    """animated_images.sanitize_animation, with its refusal as the 400 to send.
+    Never falls back to the original: that would publish its metadata."""
+    try:
+        return animated_images.sanitize_animation(data, kind, MAX_UPLOAD_PIXELS)
+    except animated_images.AnimationRefused as refused:
+        raise HTTPException(status_code=400, detail=str(refused))
+
+
 def _check_image_bytes(data: bytes) -> str:
     """Everything that can be said about an upload from its bytes alone, before a
     decoder runs on it: the size, the type from the magic bytes, and the picture's
@@ -467,7 +477,7 @@ def save_upload_image(file: UploadFile) -> str:
 
     # Cost control: photos display at phone sizes — cap the long edge at
     # 1600 px and re-encode, cutting storage and bandwidth several-fold.
-    # (GIFs skipped: resizing would drop their animation frames.)
+    # (Animations are not resized: animated_images bounds their cost instead.)
     #
     # Every JPEG, PNG and WebP is written again, not only the large ones: an image of
     # 1600 px or less used to be stored byte for byte, so whatever the phone (or the
@@ -489,9 +499,11 @@ def save_upload_image(file: UploadFile) -> str:
             raise HTTPException(status_code=400,
                                 detail="That file is not a valid image")
         if getattr(img, "is_animated", False):
-            # An animated WebP stays as sent, like a GIF: one frame written again
-            # would end the animation. The derivatives are made from its first frame.
-            decoded = img
+            # An animated WebP or PNG is rebuilt from its frames, keeping only their
+            # timing, the loop and transparency: one frame written again would end
+            # the animation, and stored as sent it kept its GPS (owner report,
+            # 2026-11-20). The derivatives are made from its clean first frame.
+            data, decoded = _sanitized_animation(data, kind)
         else:
             # The camera's rotation lives in the metadata about to be dropped, and a
             # browser applies it from there: put it into the pixels first, or the
@@ -511,6 +523,10 @@ def save_upload_image(file: UploadFile) -> str:
             img.save(out, fmt, **options)
             data = out.getvalue()
             decoded = img      # reused for the derivatives, decoded only once
+    elif kind == "gif":
+        # Every GIF, a still one too: a comment or an XMP extension rides along in
+        # either. GIFs still get no derivatives (decoded stays None).
+        data, _ = _sanitized_animation(data, kind)
 
     file_name = f"{uuid.uuid4()}.{kind}"
     _put_object(file_name, data,

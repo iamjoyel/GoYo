@@ -8,9 +8,12 @@ the metadata behind. The camera's rotation is applied to the pixels first, becau
 rotation lives in the metadata and a browser would otherwise show the picture on its side.
 The colour profile is kept: it says how to show the colours and holds no location.
 
-GIFs are stored as sent (an animated one cannot be redrawn from one frame), and so is an
-animated WebP. A picture whose pixels cannot be read is refused: storing the original would
-store its metadata.
+An animation is written again too (owner report, 2026-11-20): GIFs and animated WebP and PNG
+were stored byte for byte, so an animated WebP kept its EXIF GPS block. Every frame is now
+rebuilt from its pixels and written with only its timing, the loop count and transparency
+(animated_images.py); the tests below check both that it still plays the same and that the
+GPS, EXIF, XMP and comments are gone. A picture whose pixels cannot be read is refused:
+storing the original would store its metadata.
 
 Same DB hazard as test_app_security.py: import `main` only after
 GOYO_DATABASE_URL points at a scratch file.
@@ -40,6 +43,7 @@ for _r2 in ("GOYO_R2_ENDPOINT", "GOYO_R2_ACCESS_KEY_ID",
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import main  # noqa: E402
+import animated_images  # noqa: E402
 from fastapi import HTTPException  # noqa: E402
 from PIL import Image, ImageCms  # noqa: E402
 from PIL.PngImagePlugin import PngInfo  # noqa: E402
@@ -221,28 +225,232 @@ def test_a_webp_loses_its_exif_and_xmp():
     _carries_no_metadata(stored)
 
 
-# -- what is left alone ----------------------------------------------------------
+# -- animations: still animated, and nothing else -------------------------------
+#
+# Owner report, 2026-11-20: GIFs and animated WebP were stored as sent, so an animated WebP
+# with GPS EXIF published it to anyone who downloaded the original. Each fixture below
+# carries GPS EXIF (or, in a GIF, GPS written into XMP, the only place a GIF can hold it),
+# XMP and a comment, and each test checks the stored file both ways: the animation plays
+# as before, and none of that is left.
 
-def test_a_gif_is_stored_as_sent_and_keeps_its_animation():
-    # Different colours: Pillow folds identical consecutive frames into one.
-    frames = [Image.new("RGB", (40, 30), c)
-              for c in ((255, 0, 0), (0, 255, 0), (0, 0, 255))]
+GPS_XMP = (b'<x:xmpmeta xmlns:x="adobe:ns:meta/"><rdf:RDF><rdf:Description '
+           b'exif:GPSLatitude="51,30.26N" exif:GPSLongitude="0,7.34W">SecretNote'
+           b'</rdf:Description></rdf:RDF></x:xmpmeta>')
+DURATIONS = [80, 120, 200]
+COLOURS = ((255, 0, 0), (0, 255, 0), (0, 0, 255))
+
+
+def _frames(alpha, size=(40, 30)):
+    """Three frames in different colours (writers fold identical neighbours into one).
+    With alpha, each frame has a transparent band in a different place, so a pixel that
+    was opaque in one frame turns transparent in the next."""
+    out = []
+    for i, colour in enumerate(COLOURS):
+        frame = Image.new("RGBA", size, colour + (255,))
+        if alpha:
+            frame.paste((0, 0, 0, 0), (i * 10, 0, i * 10 + 10, size[1]))
+        out.append(frame if alpha else frame.convert("RGB"))
+    return out
+
+
+def _gif_with_xmp_and_comment(raw):
+    """`raw` with an XMP application extension holding GPS text inserted before the
+    first frame. Pillow has no writer for one, so it is put in by hand."""
+    flags = raw[10]
+    table = 3 * (2 ** ((flags & 7) + 1)) if flags & 0x80 else 0
+    at = 13 + table
+    payload = GPS_XMP + bytes(range(255, -1, -1))     # the "magic trailer" XMP ends with
+    blocks = b"".join(bytes([len(payload[i:i + 255])]) + payload[i:i + 255]
+                      for i in range(0, len(payload), 255))
+    return raw[:at] + b"\x21\xff\x0bXMP DataXMP" + blocks + b"\x00" + raw[at:]
+
+
+def _animated(kind, alpha=False, loop=3, frames=None, durations=None):
+    frames = frames or _frames(alpha)
+    durations = durations or DURATIONS[:len(frames)]
     buf = io.BytesIO()
-    frames[0].save(buf, "GIF", save_all=True, append_images=frames[1:], duration=80)
-    raw = buf.getvalue()
-    assert Image.open(io.BytesIO(raw)).n_frames == 3
+    options = {"save_all": True, "append_images": frames[1:], "duration": durations}
+    if loop is not None:
+        options["loop"] = loop
+    if kind == "gif":
+        frames[0].save(buf, "GIF", comment=b"SecretNote: taken at home",
+                       disposal=2, **options)
+        raw = _gif_with_xmp_and_comment(buf.getvalue())
+        assert b"XMP DataXMP" in raw and b"SecretNote" in raw and b"GPSLatitude" in raw
+        # Pillow parses the comment but keeps no XMP for a GIF, so the bytes are the check.
+        assert "comment" in Image.open(io.BytesIO(raw)).info
+        return raw
+    profile = ImageCms.ImageCmsProfile(ImageCms.createProfile("sRGB")).tobytes()
+    if kind == "webp":
+        frames[0].save(buf, "WEBP", exif=_exif().tobytes(), xmp=GPS_XMP,
+                       icc_profile=profile, lossless=True, **options)
+        raw = buf.getvalue()
+        assert b"EXIF" in raw and b"XMP " in raw and b"ICCP" in raw
+    else:
+        info = PngInfo()
+        info.add_text("Comment", "SecretNote: taken at home")
+        info.add_itxt("XML:com.adobe.xmp", GPS_XMP.decode())
+        frames[0].save(buf, "PNG", exif=_exif().tobytes(), pnginfo=info, **options)
+        raw = buf.getvalue()
+        assert b"eXIf" in raw and b"tEXt" in raw and b"iTXt" in raw
+    assert SECRET.encode() in raw
+    return raw
+
+
+def _playback(raw):
+    """What a viewer sees: each frame's composited RGBA pixels and duration, and the loop."""
+    img = Image.open(io.BytesIO(raw))
+    shown = []
+    for index in range(getattr(img, "n_frames", 1)):
+        img.seek(index)
+        img.load()
+        shown.append((img.convert("RGBA").tobytes(), int(img.info.get("duration") or 0)))
+    return img.format, shown, img.info.get("loop")
+
+
+def _carries_no_animation_metadata(raw):
+    _carries_no_metadata(raw)
+    img = Image.open(io.BytesIO(raw))
+    for key in ("icc_profile", "XML:com.adobe.xmp"):
+        assert key not in img.info, key
+    for needle in (b"GPS", b"XMP Data", b"xmpmeta", b"ICCP", b"iCCP", b"taken at home"):
+        assert needle not in raw, needle
+
+
+@pytest.mark.parametrize("kind", ["gif", "webp", "png"])
+@pytest.mark.parametrize("alpha", [False, True], ids=["opaque", "transparent"])
+def test_an_animation_plays_the_same_and_loses_its_gps_exif_xmp_and_comment(kind, alpha):
+    raw = _animated(kind, alpha=alpha)
+    name, stored = _store(raw)
+    assert name.endswith("." + kind)
+    assert stored != raw
+    _carries_no_animation_metadata(stored)
+    before, after = _playback(raw), _playback(stored)
+    assert after[0] == before[0], "same format"
+    assert len(after[1]) == len(before[1]) == 3, "every frame kept"
+    assert [d for _, d in after[1]] == DURATIONS, "every frame's timing kept"
+    assert after[2] == before[2] == 3, "the loop count kept"
+    for index, ((was, _), (now, _)) in enumerate(zip(before[1], after[1])):
+        assert now == was, f"frame {index} looks different (colour or transparency)"
+
+
+def test_a_gif_that_plays_once_still_plays_once():
+    # No NETSCAPE extension means "play once"; writing loop=0 would make it loop forever.
+    raw = _animated("gif", loop=None)
+    assert "loop" not in Image.open(io.BytesIO(raw)).info
     _, stored = _store(raw)
-    assert stored == raw
-    assert Image.open(io.BytesIO(stored)).n_frames == 3
+    assert "loop" not in Image.open(io.BytesIO(stored)).info
+    _carries_no_animation_metadata(stored)
 
 
-def test_an_animated_webp_keeps_its_animation():
-    frames = [Image.new("RGB", (40, 30), c) for c in ((255, 0, 0), (0, 255, 0))]
+def test_a_gif_that_loops_forever_still_does():
+    _, stored = _store(_animated("gif", loop=0))
+    assert Image.open(io.BytesIO(stored)).info.get("loop") == 0
+
+
+def test_a_still_gif_loses_its_comment_too():
     buf = io.BytesIO()
-    frames[0].save(buf, "WEBP", save_all=True, append_images=frames[1:], duration=80)
-    name, stored = _store(buf.getvalue())
-    assert getattr(Image.open(io.BytesIO(stored)), "n_frames", 1) == 2
-    assert os.path.exists(os.path.join("uploads", main.variant_key(name, "md")))
+    Image.new("RGB", (40, 30), (255, 0, 0)).save(buf, "GIF", comment=b"SecretNote")
+    raw = _gif_with_xmp_and_comment(buf.getvalue())
+    name, stored = _store(raw)
+    assert name.endswith(".gif")
+    _carries_no_animation_metadata(stored)
+    assert Image.open(io.BytesIO(stored)).convert("RGB").getpixel((5, 5)) == (255, 0, 0)
+
+
+def test_gifs_still_get_no_derivatives_and_animated_webp_still_does():
+    gif, _ = _store(_animated("gif"))
+    for suffix in main.IMAGE_VARIANTS:
+        assert not os.path.exists(os.path.join("uploads", main.variant_key(gif, suffix)))
+    webp, _ = _store(_animated("webp"))
+    for raw in _variants(webp).values():
+        _carries_no_animation_metadata(raw)
+
+
+# -- animations the sanitizer will not take ---------------------------------------
+
+def _refused(raw):
+    before = _uploads_dir()
+    with pytest.raises(HTTPException) as refused:
+        main.save_upload_image(_Upload(raw))
+    assert refused.value.status_code == 400
+    assert _uploads_dir() == before, "nothing may be stored, least of all the original"
+    return refused.value.detail
+
+
+def _tiny_frames(count):
+    # Alternate two colours so no writer folds neighbouring frames together.
+    return [Image.new("RGB", (2, 2), COLOURS[i % 2]) for i in range(count)]
+
+
+@pytest.mark.parametrize("kind", ["gif", "webp", "png"])
+def test_an_animation_with_too_many_frames_is_refused(kind):
+    limit = animated_images.MAX_ANIMATION_FRAMES
+    raw = _animated(kind, frames=_tiny_frames(limit + 1), durations=[20] * (limit + 1))
+    assert "frames" in _refused(raw)
+
+
+@pytest.mark.parametrize("kind", ["gif", "webp", "png"])
+def test_an_animation_at_the_frame_limit_is_accepted(kind):
+    limit = animated_images.MAX_ANIMATION_FRAMES
+    raw = _animated(kind, frames=_tiny_frames(limit), durations=[20] * limit)
+    _, stored = _store(raw)
+    assert Image.open(io.BytesIO(stored)).n_frames == limit
+
+
+@pytest.mark.parametrize("kind", ["gif", "webp", "png"])
+def test_an_animation_over_the_decoded_pixel_budget_is_refused(kind, monkeypatch):
+    # Three 40 x 30 frames are 3,600 decoded pixels; a budget of 2,400 lets two through.
+    monkeypatch.setattr(animated_images, "MAX_ANIMATION_PIXELS", 2 * 40 * 30)
+    assert "too large" in _refused(_animated(kind))
+
+
+def test_a_gif_is_refused_before_the_frame_that_breaks_the_budget_is_decoded(monkeypatch):
+    # A GIF states no frame count, so the budget is checked frame by frame. The frame
+    # that would break it must never be decoded: that is the cost being bounded.
+    monkeypatch.setattr(animated_images, "MAX_ANIMATION_PIXELS", 2 * 40 * 30)
+    loaded = []
+    real_load = Image.Image.load
+
+    def counting_load(self):
+        if getattr(self, "format", None) == "GIF":
+            loaded.append(self.tell())
+        return real_load(self)
+
+    monkeypatch.setattr(Image.Image, "load", counting_load)
+    _refused(_animated("gif"))
+    assert 2 not in loaded, loaded
+
+
+def test_the_limits_are_the_documented_ones():
+    assert animated_images.MAX_ANIMATION_FRAMES == 300
+    assert animated_images.MAX_ANIMATION_PIXELS == main.MAX_UPLOAD_PIXELS == 25_000_000
+
+
+@pytest.mark.parametrize("kind", ["gif", "webp", "png"])
+def test_a_truncated_animation_is_refused_not_stored_as_sent(kind):
+    raw = _animated(kind, frames=_frames(False, size=(120, 90)))
+    assert "not a valid image" in _refused(raw[: int(len(raw) * 0.7)])
+
+
+def test_an_animation_in_an_odd_colour_mode_is_refused():
+    frames = [Image.new("I;16", (20, 10), v) for v in (100, 30000)]
+    buf = io.BytesIO()
+    frames[0].save(buf, "PNG", save_all=True, append_images=frames[1:], duration=50)
+    assert Image.open(io.BytesIO(buf.getvalue())).mode == "I;16"
+    assert "colour format" in _refused(buf.getvalue())
+
+
+def test_a_still_webp_and_png_are_still_written_as_stills():
+    # The animation path is for animations: a still keeps its colour profile (as above)
+    # and is size-capped, which the animation writer does not do.
+    for fmt in ("PNG", "WEBP"):
+        buf = io.BytesIO()
+        _picture(2400, 1600).save(buf, fmt)
+        _, stored = _store(buf.getvalue())
+        img = Image.open(io.BytesIO(stored))
+        assert not getattr(img, "is_animated", False), fmt
+        assert max(img.size) == 1600, fmt
 
 
 # -- a picture whose pixels cannot be read --------------------------------------

@@ -1,0 +1,178 @@
+"""Animated uploads, written again from their pixels so they carry nothing else.
+
+Owner report, 2026-11-20. A still JPEG, PNG or WebP has been decoded and written
+again since the 2026-10-31 audit (finding 20), which leaves its GPS, camera and
+author tags behind. An animation was not: a GIF, an animated WebP and an animated
+PNG were stored byte for byte as they arrived, because writing one frame again
+would end the animation. So an animated WebP straight from a phone kept its EXIF
+GPS block, and anyone who downloaded the original from the CDN could read it.
+
+This module decodes every frame to plain pixels, builds fresh images from those
+pixels (a fresh image has an empty `info`, so there is nothing for a writer to
+copy across, whatever the Pillow version does with `info` by default) and writes
+a new animation in the same format with only:
+
+  - the frames, each the full picture a viewer sees at that moment,
+  - each frame's duration,
+  - the loop count (and, for a GIF, whether it loops at all),
+  - transparency: alpha for WebP and PNG, a transparent index for GIF.
+
+No EXIF, XMP, ICC profile, comment or application extension is written. The
+colour profile is dropped too, unlike a still's: an animation is almost always
+sRGB already, and the profile's free-text fields are one more thing to vet.
+
+Disposal and blending are not copied as numbers: every frame written is the
+whole composited picture, so each one is drawn either over the last (an opaque
+animation) or onto a cleared canvas (one with transparency), which shows exactly
+what the original showed. The tests compare the decoded frames pixel for pixel.
+
+Cost is bounded before and while decoding, because a small file can still be an
+expensive one: a few kilobytes of GIF can hold thousands of frames, each a full
+canvas once decoded. See MAX_ANIMATION_FRAMES and MAX_ANIMATION_PIXELS. Anything
+this cannot decode cleanly is refused; the original is never kept as a fallback.
+
+Pure Pillow, no FastAPI or database: main.save_upload_image and the one-off
+reprocess_animations.py script both use it, and the script must not import main.
+"""
+import io
+
+from PIL import Image
+
+# At most this many frames. Each frame is a Python-level decode and encode, so the
+# count bounds the CPU even when every frame is tiny (a pixel budget alone would
+# let 100,000 one-pixel frames through). 300 frames is ten seconds at 30 fps or
+# thirty at 10 fps, the usual GIF rate; a travel photo that moves is far shorter.
+MAX_ANIMATION_FRAMES = 300
+
+# At most this many decoded pixels across all frames (width x height x frames).
+# Every frame is held decoded while the new file is written, as RGBA (4 bytes a
+# pixel), and the GIF writer keeps a palette copy of each as well. 25 million is
+# the budget a still photo already gets (main.MAX_UPLOAD_PIXELS, measured at a
+# ~160 MB peak), which still allows 480 x 270 for 190 frames or 800 x 600 for 52.
+MAX_ANIMATION_PIXELS = 25_000_000
+
+# Frame modes Pillow decodes these three formats to. Anything else (a 16-bit
+# APNG, CMYK, a float mode) is refused rather than guessed at.
+_MODES = {"1", "L", "LA", "P", "PA", "RGB", "RGBA", "La", "RGBa"}
+
+_FORMATS = {"gif": "GIF", "webp": "WEBP", "png": "PNG"}
+
+
+class AnimationRefused(ValueError):
+    """The upload cannot be written again safely. `str(exc)` is the message to
+    show the person who sent it."""
+
+
+def _has_alpha(frame) -> bool:
+    if frame.mode in ("RGBA", "LA", "PA", "La", "RGBa"):
+        return True
+    return "transparency" in frame.info
+
+
+def _clean_frame(frame, alpha: bool):
+    """A new image holding only this frame's pixels: no `info`, no palette
+    chunks, nothing to carry metadata."""
+    mode = "RGBA" if alpha else "RGB"
+    px = frame.convert(mode)
+    return Image.frombytes(mode, px.size, px.tobytes())
+
+
+def _decode(data: bytes, kind: str, max_frame_pixels: int):
+    """Every frame as a clean image, with its duration, and the loop count
+    (None when the original has no loop setting: a GIF without one plays once)."""
+    try:
+        im = Image.open(io.BytesIO(data))
+    except Image.DecompressionBombError:
+        raise AnimationRefused("Image too large")
+    except Exception:
+        raise AnimationRefused("That file is not a valid image")
+    with im:
+        if (im.format or "").upper() != _FORMATS[kind]:
+            raise AnimationRefused("That file is not a valid image")
+        # WebP and APNG state the frame count in their header, so an animation
+        # over the limits is refused before a single frame is decoded. A GIF has
+        # no such count (finding it means walking the file), so it is checked
+        # frame by frame below, before each frame is decoded.
+        if kind != "gif":
+            declared = getattr(im, "n_frames", 1)
+            if declared > MAX_ANIMATION_FRAMES:
+                raise AnimationRefused(
+                    f"Animation too long ({MAX_ANIMATION_FRAMES} frames max)")
+            if declared * im.size[0] * im.size[1] > MAX_ANIMATION_PIXELS:
+                raise AnimationRefused("Animation too large")
+        frames, durations = [], []
+        loop = im.info.get("loop")
+        spent = 0
+        index = 0
+        while True:
+            try:
+                if index:
+                    im.seek(index)
+            except EOFError:
+                break
+            except Image.DecompressionBombError:
+                raise AnimationRefused("Image too large")
+            except Exception:
+                raise AnimationRefused("That file is not a valid image")
+            if index >= MAX_ANIMATION_FRAMES:
+                raise AnimationRefused(
+                    f"Animation too long ({MAX_ANIMATION_FRAMES} frames max)")
+            width, height = im.size   # a GIF frame can grow the canvas
+            spent += width * height
+            if width * height > max_frame_pixels or spent > MAX_ANIMATION_PIXELS:
+                raise AnimationRefused("Animation too large")
+            if im.mode not in _MODES:
+                raise AnimationRefused("That animation's colour format is not supported")
+            try:
+                im.load()
+            except Image.DecompressionBombError:
+                raise AnimationRefused("Image too large")
+            except Exception:
+                # Truncated or corrupt pixel data. Pillow's default is to refuse a
+                # truncated file rather than pad it, and that default is relied on.
+                raise AnimationRefused("That file is not a valid image")
+            frames.append(im.copy())
+            durations.append(int(im.info.get("duration") or 0))
+            index += 1
+    if not frames:
+        raise AnimationRefused("That file is not a valid image")
+    return frames, durations, loop
+
+
+def sanitize_animation(data: bytes, kind: str, max_frame_pixels: int):
+    """`data` (a GIF, WebP or PNG, animated or not) written again with only its
+    frames, timing, loop count and transparency. Returns (bytes, first frame);
+    the first frame is a clean RGB/RGBA image the derivatives can be made from.
+    Raises AnimationRefused for anything it cannot do safely."""
+    if kind not in _FORMATS:
+        raise AnimationRefused("That file is not a valid image")
+    raw_frames, durations, loop = _decode(data, kind, max_frame_pixels)
+    alpha = any(_has_alpha(f) for f in raw_frames)
+    frames = [_clean_frame(f, alpha) for f in raw_frames]
+    del raw_frames
+
+    options = {"save_all": True, "append_images": frames[1:],
+               "duration": durations if len(frames) > 1 else durations[0]}
+    if kind == "gif":
+        # Each frame is the whole picture, so with transparency every frame is
+        # drawn on a cleared canvas (disposal 2): drawn over the last one, a pixel
+        # that turns transparent would keep showing the previous frame.
+        options["disposal"] = 2 if alpha else 1
+        if loop is not None:
+            options["loop"] = loop
+    elif kind == "webp":
+        # A lossless original (a sticker, a drawing) stays lossless, so it keeps
+        # its exact pixels; a lossy one is written at the quality a still gets.
+        lossless = b"VP8L" in data and b"VP8 " not in data
+        options.update(loop=int(loop or 0), method=4, lossless=lossless,
+                       quality=100 if lossless else 85)
+    else:
+        # Blend "source": a frame replaces the pixels it covers, alpha included,
+        # so a pixel that turns transparent does so.
+        options.update(loop=int(loop or 0), optimize=True, disposal=0, blend=0)
+    out = io.BytesIO()
+    try:
+        frames[0].save(out, _FORMATS[kind], **options)
+    except Exception:
+        raise AnimationRefused("That file is not a valid image")
+    return out.getvalue(), frames[0]
