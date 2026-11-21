@@ -400,3 +400,124 @@ def test_parse_day_reads_every_stored_shape():
     assert ao.parse_day("2026-11-20 10:00") == date(2026, 11, 20)
     assert ao.parse_day("Nov 20, 2026") == date(2026, 11, 20)
     assert ao.parse_day("yesterday") is None and ao.parse_day(None) is None
+
+
+# ── Credentials are bound to the account that earned them ───────────────────
+
+import ast
+import time
+
+import jwt
+from fastapi.testclient import TestClient
+
+client = TestClient(main.app)
+
+
+def _hand_over(db, old_holder, address, joined="Nov 20, 2026"):
+    """`old_holder` leaves `address` (as a rename does) and a brand-new account
+    takes it, both through the columns the real paths set."""
+    old_holder.email = _addr("moved")
+    old_holder.email_since = int(time.time())
+    db.commit()
+    new = _user(db, address, joined=joined)
+    new.email_since = int(time.time())
+    db.commit()
+    main._TOKEN_VERSIONS.clear()
+    return new
+
+
+def test_every_minted_session_names_its_account():
+    """A minting path that forgot uid/es would hand out a token the next holder
+    of the address could not be told apart from."""
+    tree = ast.parse(open(main.__file__, encoding="utf-8").read())
+    calls = [n for n in ast.walk(tree) if isinstance(n, ast.Call)
+             and getattr(n.func, "id", None) == "create_session_token"]
+    assert len(calls) >= 8
+    for call in calls:
+        names = {k.arg for k in call.keywords}
+        assert {"uid", "es"} <= names, f"create_session_token at line {call.lineno}"
+
+
+def test_a_session_carries_uid_and_es_and_decodes_to_its_account(db):
+    a = _addr("tok")
+    u = _user(db, a)
+    u.email_since = 1_700_000_000
+    db.commit()
+    main._TOKEN_VERSIONS.clear()
+    token = main.create_session_token(a, 0, uid=u.id, es=u.email_since)
+    claims = jwt.decode(token, main.JWT_SECRET_KEY, algorithms=[main.JWT_ALGORITHM])
+    assert (claims["uid"], claims["es"]) == (u.id, 1_700_000_000)
+    assert main.decode_session_account(token) == (a, u.id)
+
+
+def test_the_previous_holders_token_is_refused_once_the_address_changes_hands(db):
+    a = _addr("reuse")
+    old = _user(db, a)
+    bound = main.create_session_token(a, 0, uid=old.id, es=None)
+    legacy = main.create_session_token(a, 0)      # no uid: minted before this build
+    assert main.decode_session_token(bound) == a
+    assert main.decode_session_token(legacy) == a
+
+    _hand_over(db, old, a)
+
+    # Same address, same token_version 0 -- and still not the same account.
+    assert main.decode_session_token(bound) is None
+    assert main.decode_session_token(legacy) is None
+    for token in (bound, legacy):
+        h = {"Authorization": f"Bearer {token}"}
+        assert client.get(f"/api/app/users/{a}/itineraries", headers=h).status_code == 401
+        assert client.post("/api/auth/refresh", headers=h).status_code == 401
+
+
+def test_a_legacy_token_works_while_its_account_has_never_moved(db):
+    a = _addr("legacy")
+    u = _user(db, a)
+    token = main.create_session_token(a, 0)
+    assert main.decode_session_account(token) == (a, u.id)
+    r = client.post("/api/auth/refresh", headers={"Authorization": f"Bearer {token}"})
+    assert r.status_code == 200
+    renewed = jwt.decode(r.json()["token"], main.JWT_SECRET_KEY,
+                         algorithms=[main.JWT_ALGORITHM])
+    assert renewed["uid"] == u.id           # refresh moves it onto the account
+
+
+def test_a_token_from_an_earlier_generation_of_the_account_is_refused(db):
+    a = _addr("gen")
+    u = _user(db, a)
+    u.email_since = 1_700_000_000
+    db.commit()
+    main._TOKEN_VERSIONS.clear()
+    stale = main.create_session_token(a, 0, uid=u.id, es=1_600_000_000)
+    assert main.decode_session_token(stale) is None
+
+
+def _ticket(email, iat):
+    return jwt.encode({"sub": email, "typ": "signup", "provider": "google",
+                       "name": "", "picture": "", "iat": iat,
+                       "exp": int(time.time()) + 600},
+                      main.JWT_SECRET_KEY, algorithm=main.JWT_ALGORITHM)
+
+
+def _complete(ticket):
+    return client.post("/api/auth/signup/complete", json={
+        "signup_ticket": ticket, "code": "000000", "first_name": "Ann",
+        "last_name": "B", "dob": "1990-01-01", "gender": "female"})
+
+
+def test_a_signup_ticket_older_than_the_address_holder_cannot_sign_into_it(db):
+    a = _addr("ticket")
+    old_ticket = _ticket(a, int(time.time()) - 600)
+    u = _user(db, a)
+    u.email_since = int(time.time()) - 60
+    db.commit()
+    assert _complete(old_ticket).status_code == 401
+    assert _complete(_ticket(a, int(time.time()))).status_code == 200
+    no_iat = jwt.encode({"sub": a, "typ": "signup", "exp": int(time.time()) + 600},
+                        main.JWT_SECRET_KEY, algorithm=main.JWT_ALGORITHM)
+    assert _complete(no_iat).status_code == 401
+
+
+def test_new_signup_tickets_carry_iat():
+    claims = jwt.decode(main.create_signup_ticket("x@own.test", "google"),
+                        main.JWT_SECRET_KEY, algorithms=[main.JWT_ALGORITHM])
+    assert abs(claims["iat"] - time.time()) < 60

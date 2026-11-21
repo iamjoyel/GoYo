@@ -2404,6 +2404,15 @@ def bearer_email(request: Request) -> Optional[str]:
         return None
     return decode_session_token(authz[7:].strip())
 
+def bearer_account(request: Request) -> Optional[Tuple[str, Optional[int]]]:
+    """(email, account id) proven by the bearer token, or None. See
+    decode_session_account: the id is the token's account, so owner-scoped
+    reads follow the account that signed in, not whoever holds the address."""
+    authz = request.headers.get("authorization", "")
+    if not authz.lower().startswith("bearer "):
+        return None
+    return decode_session_account(authz[7:].strip())
+
 # (path, reason) -> when it was last logged, epoch seconds.
 _REJECTION_LOGGED: dict = {}
 
@@ -2599,34 +2608,45 @@ JWT_ALGORITHM = "HS256"
 # trade: a revocation can take up to that long to be seen by a worker that has
 # a warm entry. Seconds, against the thirty days it used to be.
 _TV_TTL_S = 30.0
-_TOKEN_VERSIONS: dict = {}      # email -> (version, cached_at)
+# email -> (version, cached_at, user_id, email_since). The account rides along
+# so a token is checked against the account holding the address now, not just
+# against a version number a brand-new account also starts at. An entry can be
+# up to _TV_TTL_S stale; ADDRESS_REUSE_FENCE_S keeps a released address from
+# being taken again for longer than that, so no entry spans a change of holder.
+_TOKEN_VERSIONS: dict = {}
 
-def _current_token_version(email: str) -> int:
+def _current_account(email: str):
+    """(token_version, user_id, email_since) of the account holding `email`;
+    (0, None, None) when nobody does; None when the database could not say."""
     now = time.time()
     hit = _TOKEN_VERSIONS.get(email)
     if hit and now - hit[1] < _TV_TTL_S:
-        return hit[0]
-    version = 0
+        return hit[0], hit[2], hit[3]
     try:
         db = SessionLocal()
         try:
-            row = db.query(User.token_version).filter(
+            row = db.query(User.token_version, User.id, User.email_since).filter(
                 User.email == email).first()
-            # No row is version 0 too: the token then fails on its own, in the
-            # route that looks the user up.
-            version = int((row[0] if row else 0) or 0)
         finally:
             db.close()
     except Exception:
         # A database blip must not sign the whole userbase out; fall back to
         # accepting the token, exactly as before this existed.
         if hit:
-            return hit[0]
-        return -1
+            return hit[0], hit[2], hit[3]
+        return None
+    # No row is version 0 too: the token then fails on its own, in the route
+    # that looks the user up (and at once if it names an account).
+    found = (int((row[0] if row else 0) or 0),
+             row[1] if row else None, row[2] if row else None)
     if len(_TOKEN_VERSIONS) > 10000:      # cap memory under abuse
         _TOKEN_VERSIONS.clear()
-    _TOKEN_VERSIONS[email] = (version, now)
-    return version
+    _TOKEN_VERSIONS[email] = (found[0], now, found[1], found[2])
+    return found
+
+def _current_token_version(email: str) -> int:
+    found = _current_account(email)
+    return -1 if found is None else found[0]
 
 def _bump_token_version(db: Session, user: "User") -> None:
     """Invalidate every session token this account holds. Caller commits."""
@@ -2688,7 +2708,8 @@ def _session_too_old(claims: dict) -> bool:
 
 def create_session_token(email: str, token_version: int = 0,
                          expires=None, amr: Optional[str] = None,
-                         auth_time=None) -> str:
+                         auth_time=None, uid: Optional[int] = None,
+                         es: Optional[int] = None) -> str:
     # `expires` is a JWT `exp` (epoch seconds) carried over from a token being
     # re-issued, so a re-issue never lengthens the credential it replaces.
     #
@@ -2702,6 +2723,13 @@ def create_session_token(email: str, token_version: int = 0,
     # passes the presented token's on, so it can never push the session past its
     # limit, and a path that forgets costs nothing worse than restarting the clock
     # for that one session. Whatever `expires` says, the token never outlives it.
+    #
+    # `uid` and `es` bind the token to the ACCOUNT that earned it: users.id and
+    # users.email_since (absent while NULL). The address alone is not enough,
+    # because an address can change hands and a new account starts at
+    # token_version 0 like everyone else. Optional here only so tests can mint
+    # legacy tokens; test_account_ownership fails on any call in this file that
+    # leaves either out.
     now = int(time.time())
     began = int(auth_time) if auth_time else now
     exp = int(expires) if expires is not None else now + 30 * 86400
@@ -2713,10 +2741,36 @@ def create_session_token(email: str, token_version: int = 0,
     }
     if amr:
         payload["amr"] = amr
+    if uid is not None:
+        payload["uid"] = int(uid)
+    if es is not None:
+        payload["es"] = int(es)
     return jwt.encode(payload, JWT_SECRET_KEY, algorithm=JWT_ALGORITHM)
+
+def _token_fits_account(claims: dict, user_id, email_since) -> bool:
+    """Was this token earned by the account that holds its address now?
+
+    A token naming its account (`uid`) must name this one, at this generation
+    (`es`: when it took the address). A legacy token names only the address, so
+    it is honoured only while that account's address has never changed hands
+    under this build (email_since NULL): every account created or renamed since
+    has email_since set and only ever receives tokens with `uid`, so a legacy
+    token presented against one can only have been a previous holder's."""
+    if "uid" in claims:
+        return (user_id is not None and claims.get("uid") == user_id
+                and claims.get("es") == email_since)
+    return email_since is None
 
 def decode_session_token(token: str) -> Optional[str]:
     """Return the email a session token belongs to, or None if it's invalid."""
+    found = decode_session_account(token)
+    return found[0] if found else None
+
+def decode_session_account(token: str) -> Optional[Tuple[str, Optional[int]]]:
+    """(email, account id) of a valid session token, or None. The id is the
+    account the token is bound to -- the one owner-scoped reads go by -- never a
+    fresh lookup of the address. It is None only when it cannot be known (a
+    database blip, or a legacy token for an address nobody holds)."""
     try:
         payload = jwt.decode(token, JWT_SECRET_KEY, algorithms=[JWT_ALGORITHM])
         if payload.get("typ") == "signup":
@@ -2729,10 +2783,17 @@ def decode_session_token(token: str) -> Optional[str]:
         # Tokens minted before this claim existed carry no "tv" and read as 0,
         # which matches the NULL the migration leaves on existing rows -- so
         # shipping revocation did not invalidate anybody's live session.
-        current = _current_token_version(email)
-        if current >= 0 and int(payload.get("tv", 0) or 0) != current:
+        found = _current_account(email)
+        if found is None:
+            # Unverifiable (see _current_account): the checks are skipped as
+            # before, and the token can still speak only for its own uid.
+            return email, payload.get("uid")
+        current, user_id, email_since = found
+        if int(payload.get("tv", 0) or 0) != current:
             return None
-        return email
+        if not _token_fits_account(payload, user_id, email_since):
+            return None
+        return email, user_id
     except jwt.PyJWTError:
         return None
 
@@ -2766,6 +2827,9 @@ def create_signup_ticket(email: str, provider: str,
     payload = {
         "sub": email,
         "typ": "signup",
+        # When the provider proved control of the address. Completion will not
+        # sign this ticket into an account that took the address afterwards.
+        "iat": int(time.time()),
         "provider": provider,
         "name": name or "",
         "picture": picture or "",
@@ -2928,6 +2992,7 @@ def _create_oauth_user(db: Session, email: str, first_name: str, last_name: str,
         role="User",
         status="Active",
         joined=datetime.now().strftime("%b %d, %Y"),
+        email_since=int(time.time()),   # see _token_fits_account
         profile_image_url=_safe_provider_picture(picture),
         first_name=first_name or None,
         last_name=last_name or None,
@@ -3441,7 +3506,8 @@ def register_user(user: RegisterSchema, actor: str = Depends(admin_actor),
         password=hashed_password,
         role="User",
         status="Active",
-        joined=joined_date
+        joined=joined_date,
+        email_since=int(time.time()),   # see _token_fits_account
     )
     db.add(new_user)
     db.commit()
@@ -3567,7 +3633,8 @@ def login_user(credentials: LoginSchema, request: Request,
     # Signing back into a soft-deleted account restores/recycles it.
     _reactivate_on_signin(db, user)
     out = UserSchema.from_orm(user).dict()
-    out["token"] = create_session_token(user.email, user.token_version)
+    out["token"] = create_session_token(user.email, user.token_version,
+                                        uid=user.id, es=user.email_since)
     return out
 
 class RequestCodeSchema(BaseModel):
@@ -3743,7 +3810,8 @@ def verify_login_code(data: VerifyCodeSchema, request: Request,
     _audit(email, "admin_login", ip=ip, severity="info")
     out = UserSchema.from_orm(user).dict()
     out["token"] = create_session_token(user.email, user.token_version,
-                                        amr="otp")
+                                        amr="otp", uid=user.id,
+                                        es=user.email_since)
     return out
 
 @app.post("/api/auth/reset-password")
@@ -3791,7 +3859,8 @@ def reset_password(request: Request, data: PasswordResetSchema,
     return {"status": "success", "message": "Password updated",
             "token": create_session_token(
                 user.email, user.token_version,
-                amr=carried.get("amr"), auth_time=carried.get("auth_time"))}
+                amr=carried.get("amr"), auth_time=carried.get("auth_time"),
+                uid=user.id, es=user.email_since)}
 
 class LogoutSchema(BaseModel):
     # Hand this session's token back at the new version (the passkey's copy).
@@ -3860,7 +3929,8 @@ def logout(request: Request, data: Optional[LogoutSchema] = None,
                             user.email, row_tv + 1,
                             expires=claims["exp"],
                             amr=claims.get("amr"),
-                            auth_time=claims.get("auth_time"))}
+                            auth_time=claims.get("auth_time"),
+                            uid=user.id, es=user.email_since)}
     return {"status": "ok"}
 
 @app.post("/api/auth/refresh")
@@ -3904,12 +3974,14 @@ def refresh_session(request: Request, db: Session = Depends(get_db)):
             .with_for_update().first())
     row_tv = int(user.token_version or 0) if user else None
     if (user is None or user.status == "Suspended"
-            or int(claims.get("tv", 0) or 0) != row_tv):
+            or int(claims.get("tv", 0) or 0) != row_tv
+            or not _token_fits_account(claims, user.id, user.email_since)):
         raise invalid
     # Passes on how the session signed in and when; never grants either (see
     # create_session_token). A token from before `auth_time` existed starts its clock here.
     token = create_session_token(user.email, row_tv, amr=claims.get("amr"),
-                                 auth_time=claims.get("auth_time"))
+                                 auth_time=claims.get("auth_time"),
+                                 uid=user.id, es=user.email_since)
     db.commit()     # releases the row lock; nothing was written
     return {"token": token}
 
@@ -4220,7 +4292,8 @@ def _oauth_result(db: Session, provider: str, email: Optional[str],
     if user:
         return AuthResponse(status="ok",
                             session_token=create_session_token(
-                                user.email, user.token_version),
+                                user.email, user.token_version,
+                                uid=user.id, es=user.email_since),
                             user=UserSchema.from_orm(user))
     parts = sanitize_text(name or "").split()
     return AuthResponse(
@@ -4364,12 +4437,20 @@ def signup_complete(req: SignupCompleteRequest, request: Request,
     # Raced with another device? Just sign them in.
     existing = db.query(User).filter(User.email == email).first()
     if existing:
+        # Only if the ticket was earned while this account held the address:
+        # one minted for an earlier holder must not sign into the next.
+        if (existing.email_since is not None
+                and int(claims.get("iat") or 0) < existing.email_since):
+            raise HTTPException(
+                status_code=401,
+                detail="Your sign-up session expired — please start again")
         if existing.status == "Suspended":
             raise HTTPException(status_code=403, detail="Account is suspended")
         _reactivate_on_signin(db, existing)
         return AuthResponse(status="ok",
                             session_token=create_session_token(
-                                existing.email, existing.token_version),
+                                existing.email, existing.token_version,
+                                uid=existing.id, es=existing.email_since),
                             user=UserSchema.from_orm(existing))
 
     # Details first, so a valid code is never burned on a bad form.
@@ -4413,7 +4494,8 @@ def signup_complete(req: SignupCompleteRequest, request: Request,
            ip=ip, severity="info")
     return AuthResponse(status="ok",
                         session_token=create_session_token(
-                            user.email, user.token_version),
+                            user.email, user.token_version,
+                            uid=user.id, es=user.email_since),
                         user=UserSchema.from_orm(user))
 
 # Admin Upload Endpoint
