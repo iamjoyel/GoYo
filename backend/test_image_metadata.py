@@ -21,6 +21,7 @@ GOYO_DATABASE_URL points at a scratch file.
 import io
 import os
 import sys
+import uuid
 
 import pytest
 
@@ -325,6 +326,9 @@ def test_an_animation_plays_the_same_and_loses_its_gps_exif_xmp_and_comment(kind
     assert name.endswith("." + kind)
     assert stored != raw
     _carries_no_animation_metadata(stored)
+    # Block by block: the file now holds only what it needs to play.
+    assert animated_images.foreign_blocks(raw, kind), "the fixture must carry some"
+    assert animated_images.foreign_blocks(stored, kind) == []
     before, after = _playback(raw), _playback(stored)
     assert after[0] == before[0], "same format"
     assert len(after[1]) == len(before[1]) == 3, "every frame kept"
@@ -464,3 +468,162 @@ def test_a_picture_with_unreadable_pixels_is_refused_not_stored_with_its_tags():
     assert refused.value.status_code == 400
     assert "not a valid image" in refused.value.detail
     assert _uploads_dir() == before, "nothing may be stored"
+
+
+# -- the animations already stored: reprocess_animations.py ------------------------
+#
+# Everything uploaded before the fix is still in the bucket as sent. The script finds
+# them (dry run by default) and, with --apply, writes a clean copy under a new key,
+# moves every row to it and releases the old key. Other test files share this
+# database in CI, so every check is about the keys planted here, never a total.
+
+import reprocess_animations  # noqa: E402
+
+
+def _plant(raw, kind, variants=False):
+    """Store `raw` exactly as the old upload path did, bypassing the sanitizer."""
+    name = f"{uuid.uuid4()}.{kind}"
+    os.makedirs("uploads", exist_ok=True)
+    with open(os.path.join("uploads", name), "wb") as f:
+        f.write(raw)
+    if variants:
+        for suffix in main.IMAGE_VARIANTS:
+            with open(os.path.join("uploads", main.variant_key(name, suffix)), "wb") as f:
+                f.write(raw)
+    return name
+
+
+def _read(name):
+    try:
+        with open(os.path.join("uploads", name), "rb") as f:
+            return f.read()
+    except FileNotFoundError:
+        return None
+
+
+@pytest.fixture
+def stored_animations():
+    """A metadata-laden animated WebP that a highlight and a destination share, a GIF
+    the hero image names in its absolute spelling, an animation uploaded since the fix,
+    and a row whose file is gone."""
+    webp = _plant(_animated("webp"), "webp", variants=True)
+    gif = _plant(_animated("gif"), "gif")
+    fresh = main.save_upload_image(_Upload(_animated("webp"))).rsplit("/", 1)[1]
+    gone = f"{uuid.uuid4()}.gif"
+    db = main.SessionLocal()
+    rows = [main.Highlight(title="Shared", image_url=f"/uploads/{webp}"),
+            main.Destination(title="Shared", price="0", image_url=f"/uploads/{webp}"),
+            main.Highlight(title="Fresh", image_url=f"/uploads/{fresh}"),
+            main.Highlight(title="Gone", image_url=f"/uploads/{gone}")]
+    db.add_all(rows)
+    hero = db.query(main.AppConfig).filter_by(key="hero_image").first()
+    old_hero = hero.value if hero else None
+    if hero is None:
+        hero = main.AppConfig(key="hero_image")
+        db.add(hero)
+    hero.value = f"https://api.goyonders.com/uploads/{gif}"
+    db.commit()
+    ids = [(type(r), r.id) for r in rows]
+    db.close()
+    yield {"webp": webp, "gif": gif, "fresh": fresh, "gone": gone, "ids": ids}
+    db = main.SessionLocal()
+    for model, row_id in ids:
+        db.query(model).filter_by(id=row_id).delete()
+    hero = db.query(main.AppConfig).filter_by(key="hero_image").first()
+    if old_hero is None:
+        db.delete(hero)
+    else:
+        hero.value = old_hero
+    db.commit()
+    db.close()
+
+
+def _rows(planted):
+    db = main.SessionLocal()
+    try:
+        values = [db.get(model, row_id).image_url for model, row_id in planted["ids"]]
+        hero = db.query(main.AppConfig).filter_by(key="hero_image").first().value
+        return values, hero
+    finally:
+        db.close()
+
+
+def _report(apply):
+    out = io.StringIO()
+    report = reprocess_animations.run(apply, out=out)
+    return report, out.getvalue()
+
+
+def _line(text, key):
+    return next(line for line in text.splitlines() if key in line)
+
+
+def test_the_dry_run_lists_what_it_would_replace_and_changes_nothing(stored_animations):
+    planted = stored_animations
+    files = {k: _read(planted[k]) for k in ("webp", "gif", "fresh")}
+    rows = _rows(planted)
+    report, text = _report(apply=False)
+    assert _line(text, planted["webp"]).startswith("replace")
+    assert "EXIF" in _line(text, planted["webp"]) and "XMP" in _line(text, planted["webp"])
+    assert "highlights.image_url" in _line(text, planted["webp"])
+    assert "destinations.image_url" in _line(text, planted["webp"])
+    assert _line(text, planted["gif"]).startswith("replace")
+    assert "comment" in _line(text, planted["gif"])
+    assert _line(text, planted["fresh"]).startswith("clean")
+    assert _line(text, planted["gone"]).startswith("missing")
+    assert "Dry run" in text
+    assert report["moved"] == {} and report["purge"] == []
+    assert {k: _read(planted[k]) for k in files} == files, "nothing written"
+    assert _rows(planted) == rows, "no row moved"
+
+
+def test_apply_moves_every_row_to_a_clean_copy_and_releases_the_old_key(stored_animations):
+    planted = stored_animations
+    old_webp, old_gif = planted["webp"], planted["gif"]
+    report, text = _report(apply=True)
+    new_webp, new_gif = report["moved"][old_webp], report["moved"][old_gif]
+    assert planted["fresh"] not in report["moved"]
+
+    values, hero = _rows(planted)
+    # Both rows that shared the WebP follow it; the GIF keeps its absolute spelling.
+    assert values[:2] == [f"/uploads/{new_webp}"] * 2
+    assert values[2] == f"/uploads/{planted['fresh']}"
+    assert hero == f"https://api.goyonders.com/uploads/{new_gif}"
+
+    for old, new, kind in ((old_webp, new_webp, "webp"), (old_gif, new_gif, "gif")):
+        assert new != old and new.endswith("." + kind)
+        stored = _read(new)
+        _carries_no_animation_metadata(stored)
+        assert animated_images.foreign_blocks(stored, kind) == []
+        assert len(_playback(stored)[1]) == 3, "still animated"
+        assert _read(old) is None, "the original with its metadata is gone"
+        for suffix in main.IMAGE_VARIANTS:
+            assert _read(main.variant_key(old, suffix)) is None
+        assert f"/uploads/{old}" in report["purge"]
+    for raw in _variants(new_webp).values():
+        _carries_no_animation_metadata(raw)
+
+    # Run again: nothing left to do.
+    again, _ = _report(apply=True)
+    assert old_webp not in again["moved"] and new_webp not in again["moved"]
+    assert _line(_report(apply=False)[1], new_webp).startswith("clean")
+
+
+def test_an_animation_the_sanitizer_refuses_is_reported_and_left_alone(
+        stored_animations, monkeypatch):
+    planted = stored_animations
+    monkeypatch.setattr(animated_images, "MAX_ANIMATION_FRAMES", 2)
+    before = _read(planted["webp"])
+    report, text = _report(apply=True)
+    assert _line(text, planted["webp"]).startswith("refused")
+    assert "frames max" in _line(text, planted["webp"])
+    assert planted["webp"] not in report["moved"]
+    assert _read(planted["webp"]) == before
+    assert _rows(planted)[0][0] == f"/uploads/{planted['webp']}"
+
+
+def test_values_that_are_not_our_uploads_are_never_touched():
+    assert reprocess_animations.key_of("https://lh3.googleusercontent.com/a/x.gif") is None
+    assert reprocess_animations.key_of("/uploads/abc.jpg") is None
+    assert reprocess_animations.key_of("/uploads/../etc.gif") is None
+    assert reprocess_animations.key_of("/uploads/abc.GIF") == "abc.GIF"

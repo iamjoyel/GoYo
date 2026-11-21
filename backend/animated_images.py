@@ -176,3 +176,97 @@ def sanitize_animation(data: bytes, kind: str, max_frame_pixels: int):
     except Exception:
         raise AnimationRefused("That file is not a valid image")
     return out.getvalue(), frames[0]
+
+
+# -- what a stored file carries beyond its pictures --------------------------------
+#
+# The blocks each format needs to show an animation. Anything else in a file is
+# reported by foreign_blocks: reprocess_animations.py uses it to find the stored
+# animations that still carry metadata, and the tests use it to prove a written
+# file holds nothing but these.
+_GIF_APPS = {b"NETSCAPE2.0", b"ANIMEXTS1.0"}          # the loop count
+_WEBP_CHUNKS = {b"VP8X", b"ANIM", b"ANMF", b"VP8 ", b"VP8L", b"ALPH"}
+_PNG_CHUNKS = {b"IHDR", b"PLTE", b"IDAT", b"IEND", b"tRNS", b"acTL", b"fcTL", b"fdAT"}
+
+
+def _gif_foreign(d: bytes) -> list:
+    found = []
+    flags = d[10]
+    pos = 13 + (3 << ((flags & 7) + 1) if flags & 0x80 else 0)
+    while True:
+        block = d[pos]
+        if block == 0x3B:                                  # trailer
+            if d[pos + 1:].strip(b"\x00"):
+                found.append("data after the end")
+            return found
+        if block == 0x2C:                                  # a frame
+            flags = d[pos + 9]
+            pos += 10 + (3 << ((flags & 7) + 1) if flags & 0x80 else 0) + 1
+            ident = None
+        elif block == 0x21:                                # an extension
+            label = d[pos + 1]
+            pos += 2
+            ident = d[pos + 1:pos + 1 + d[pos]] if label == 0xFF else None
+            if label == 0xFE:
+                found.append("comment")
+            elif label == 0x01:
+                found.append("plain text")
+            elif label == 0xFF and ident not in _GIF_APPS:
+                found.append("application " + ident.decode("latin-1", "replace"))
+            elif label not in (0xF9, 0xFF):
+                found.append(f"extension 0x{label:02x}")
+        else:
+            found.append("unknown block")
+            return found
+        while d[pos]:                                      # data sub-blocks
+            pos += 1 + d[pos]
+        pos += 1
+
+
+def _riff_foreign(d: bytes, allowed: set, start: int, end: int) -> list:
+    found = []
+    pos = start
+    while pos + 8 <= end:
+        fourcc, size = d[pos:pos + 4], int.from_bytes(d[pos + 4:pos + 8], "little")
+        if pos + 8 + size > end:
+            found.append("truncated")
+            return found
+        if fourcc == b"ANMF":
+            # A frame's own chunks can hold unknown ones too.
+            found += _riff_foreign(d, allowed, pos + 8 + 16, pos + 8 + size)
+        elif fourcc not in allowed:
+            found.append(fourcc.decode("latin-1", "replace").strip())
+        pos += 8 + size + (size & 1)
+    return found
+
+
+def _png_foreign(d: bytes) -> list:
+    found = []
+    pos = 8
+    while pos + 8 <= len(d):
+        size, kind = int.from_bytes(d[pos:pos + 4], "big"), d[pos + 4:pos + 8]
+        if kind not in _PNG_CHUNKS:
+            found.append(kind.decode("latin-1", "replace"))
+        pos += 12 + size
+        if kind == b"IEND":
+            if d[pos:]:
+                found.append("data after the end")
+            return found
+    found.append("truncated")
+    return found
+
+
+def foreign_blocks(data: bytes, kind: str) -> list:
+    """Names of the blocks in `data` that are not needed to show it: EXIF, XMP,
+    ICC, comments, text, application extensions, data after the end. [] means
+    the file holds pictures, timing, loop and transparency only."""
+    try:
+        if kind == "gif":
+            return _gif_foreign(data)
+        if kind == "webp":
+            return _riff_foreign(data, _WEBP_CHUNKS, 12, len(data))
+        if kind == "png":
+            return _png_foreign(data)
+    except IndexError:
+        return ["truncated"]
+    raise ValueError(kind)

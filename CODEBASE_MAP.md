@@ -238,6 +238,7 @@ proofs of possession, small-order/non-canonical key refusal; fails closed withou
 `GOYO_NEARBY_CA_SEED`+`GOYO_NEARBY_POP_SEED`; pure) · `safety_evidence.py` (parses and
 verifies the signed GoYoMsg/2 / GoYoReq/2 envelopes and GoYoLink/2 consents; pure) · `fuzzy_search.py` (typo-tolerant word
 matching for spot search: exact > prefix > Elasticsearch-AUTO edit budget, pure) ·
+`animated_images.py` (GIF / animated WebP / APNG rebuilt from clean frames: timing, loop, transparency only; 300 frames, 25 MP decoded; `foreign_blocks` lists non-picture blocks; pure Pillow) · `reprocess_animations.py` (dry-run-by-default replacement of stored animations that still carry metadata: new key, rows moved, old key released) ·
 `place_signals.py` (honest derived
 place attributes) · `preferences.py` (behaviour → profile fold; **not saving is
 neutral, never negative**) · `retention.py` (8 policies; a `push_devices` row
