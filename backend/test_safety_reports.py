@@ -554,9 +554,13 @@ def test_one_failing_purge_does_not_stop_the_others(monkeypatch):
     try:
         for who in ("fail_purge@goyo.test", "ok_purge@goyo.test"):
             user(who)
+            # Deleted, as a real deletion leaves it: the sweep never erases an
+            # address a live account holds (test_deletion_ledger_expiry.py).
+            (db.query(main.User).filter(main.User.email == who)
+               .update({main.User.status: "Deleted"}))
             db.add(main.DeletedAccount(email=who, deleted_at=(
                 datetime.now() - timedelta(days=40)).isoformat()))
-        db.commit()
+            db.commit()     # before the next user(): SQLite has one writer
         real = main.purge_personal_data
 
         def flaky(session, email):

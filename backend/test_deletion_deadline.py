@@ -465,8 +465,8 @@ def test_existing_records_get_a_deadline_from_their_deletion_time():
                                    deleted_at="0001-01-01T00:00:00",
                                    restored=False))
         db.commit()
-    main.backfill_restore_deadlines()
-    main.backfill_restore_deadlines()       # idempotent: a second worker
+    main.backfill_deletion_deadlines()
+    main.backfill_deletion_deadlines()       # idempotent: a second worker
     with main.SessionLocal() as db:
         rec = _ledger_row(db, email)
         expected = (deleted.astimezone(timezone.utc)
@@ -615,6 +615,10 @@ def test_a_sign_in_during_cleanup_waits_and_then_respects_it(S, monkeypatch):
     real, erased = main.purge_personal_data, []
 
     def slow_purge(db, e):
+        if e != email:
+            # The app's own maintenance thread (started at import) may be
+            # sweeping some other account in the SQLite file meanwhile.
+            return real(db, e)
         erased.append(threading.current_thread().name)
         # Only the sweep is slowed: a sign-in that got past the lock would
         # run straight through, finish, and fail the is_alive check below.
