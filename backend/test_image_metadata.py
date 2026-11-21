@@ -46,7 +46,7 @@ sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import main  # noqa: E402
 import animated_images  # noqa: E402
 from fastapi import HTTPException  # noqa: E402
-from PIL import Image, ImageCms  # noqa: E402
+from PIL import Image, ImageCms, ImageFile  # noqa: E402
 from PIL.PngImagePlugin import PngInfo  # noqa: E402
 
 SECRET = "SecretCameraMake"
@@ -413,17 +413,18 @@ def test_a_gif_is_refused_before_the_frame_that_breaks_the_budget_is_decoded(mon
     # A GIF states no frame count, so the budget is checked frame by frame. The frame
     # that would break it must never be decoded: that is the cost being bounded.
     monkeypatch.setattr(animated_images, "MAX_ANIMATION_PIXELS", 2 * 40 * 30)
+    raw = _animated("gif")
     loaded = []
-    real_load = Image.Image.load
+    real_load = ImageFile.ImageFile.load      # what a GIF frame really loads through
 
     def counting_load(self):
-        if getattr(self, "format", None) == "GIF":
+        if getattr(self, "format", None) == "GIF" and self.tile:
             loaded.append(self.tell())
         return real_load(self)
 
-    monkeypatch.setattr(Image.Image, "load", counting_load)
-    _refused(_animated("gif"))
-    assert 2 not in loaded, loaded
+    monkeypatch.setattr(ImageFile.ImageFile, "load", counting_load)
+    _refused(raw)
+    assert loaded == [0, 1], "the first two frames are decoded, the third never"
 
 
 def test_the_limits_are_the_documented_ones():
@@ -443,6 +444,47 @@ def test_an_animation_in_an_odd_colour_mode_is_refused():
     frames[0].save(buf, "PNG", save_all=True, append_images=frames[1:], duration=50)
     assert Image.open(io.BytesIO(buf.getvalue())).mode == "I;16"
     assert "colour format" in _refused(buf.getvalue())
+
+
+def test_a_multi_picture_jpeg_is_stored_as_a_clean_still():
+    # Some cameras write a JPEG with a second picture behind an MP extension (MPO).
+    # Pillow calls it animated, but it is a photo: its first picture is written as one,
+    # without the camera's GPS. It must not be refused as a broken animation.
+    buf = io.BytesIO()
+    _picture().save(buf, "MPO", save_all=True, append_images=[_picture(600, 400)],
+                    exif=_exif().tobytes())
+    raw = buf.getvalue()
+    assert getattr(Image.open(io.BytesIO(raw)), "is_animated", False)
+    assert SECRET.encode() in raw
+    name, stored = _store(raw)
+    assert name.endswith(".jpg")
+    _carries_no_metadata(stored)
+    assert Image.open(io.BytesIO(stored)).size == (600, 400)
+
+
+def test_an_apngs_hidden_default_image_does_not_become_a_frame():
+    # An APNG can carry a fallback picture that only non-APNG viewers show. It is not
+    # part of the animation and must not start playing as its first frame.
+    fallback, *frames = [Image.new("RGB", (20, 10), c)
+                         for c in ((9, 9, 9),) + COLOURS]
+    buf = io.BytesIO()
+    fallback.save(buf, "PNG", save_all=True, append_images=frames, default_image=True,
+                  duration=DURATIONS, loop=0)
+    raw = buf.getvalue()
+    assert Image.open(io.BytesIO(raw)).info.get("default_image")
+    _, stored = _store(raw)
+    _, shown, _ = _playback(stored)
+    assert [d for _, d in shown] == DURATIONS
+    assert [Image.frombytes("RGBA", (20, 10), px).getpixel((0, 0))[:3] for px, _ in shown]         == list(COLOURS)
+
+
+def test_an_apngs_fractional_frame_timing_is_rounded_not_cut():
+    frames = _frames(False)
+    buf = io.BytesIO()
+    frames[0].save(buf, "PNG", save_all=True, append_images=frames[1:],
+                   duration=[1000 / 60] * 3)
+    durations = animated_images._decode(buf.getvalue(), "png", main.MAX_UPLOAD_PIXELS)[1]
+    assert durations == [17, 17, 17]
 
 
 def test_a_still_webp_and_png_are_still_written_as_stills():

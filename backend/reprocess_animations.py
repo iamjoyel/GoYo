@@ -138,6 +138,9 @@ def replace(key: str, refs: list, result) -> str:
     clean, first = result
     kind = key.rsplit(".", 1)[-1].lower()
     new_key = f"{uuid.uuid4()}.{kind}"
+    # TODO(#93): #93 gives a personal photo (profile, Connect, visit) a one-day
+    # cache instead of a year. Once it is merged, pass its cache control here and
+    # to _store_variants for a key that a personal column holds.
     main._put_object(new_key, clean, main._MIME_BY_KIND[kind])
     if kind != "gif":                     # GIFs have no derivatives, as at upload
         main._store_variants(new_key, first)

@@ -69,17 +69,18 @@ def _has_alpha(frame) -> bool:
     return "transparency" in frame.info
 
 
-def _clean_frame(frame, alpha: bool):
-    """A new image holding only this frame's pixels: no `info`, no palette
+def _clean_frame(frame):
+    """A new RGBA image holding only this frame's pixels: no `info`, no palette
     chunks, nothing to carry metadata."""
-    mode = "RGBA" if alpha else "RGB"
-    px = frame.convert(mode)
-    return Image.frombytes(mode, px.size, px.tobytes())
+    px = frame.convert("RGBA")
+    return Image.frombytes("RGBA", px.size, px.tobytes())
 
 
 def _decode(data: bytes, kind: str, max_frame_pixels: int):
-    """Every frame as a clean image, with its duration, and the loop count
-    (None when the original has no loop setting: a GIF without one plays once)."""
+    """Every frame as a clean RGBA image, with its duration, the loop count (None
+    when the original has no loop setting: a GIF without one plays once) and
+    whether any frame has transparency. Each frame is made clean as soon as it is
+    decoded, so only one copy of the animation is ever held."""
     try:
         im = Image.open(io.BytesIO(data))
     except Image.DecompressionBombError:
@@ -102,6 +103,10 @@ def _decode(data: bytes, kind: str, max_frame_pixels: int):
                 raise AnimationRefused("Animation too large")
         frames, durations = [], []
         loop = im.info.get("loop")
+        alpha = False
+        # An APNG can carry a fallback picture that only non-APNG viewers show.
+        # Pillow counts it as frame 0, but it is not part of the animation.
+        hidden_first = kind == "png" and bool(im.info.get("default_image"))
         spent = 0
         index = 0
         while True:
@@ -123,6 +128,9 @@ def _decode(data: bytes, kind: str, max_frame_pixels: int):
                 raise AnimationRefused("Animation too large")
             if im.mode not in _MODES:
                 raise AnimationRefused("That animation's colour format is not supported")
+            if index == 0 and hidden_first:
+                index += 1
+                continue
             try:
                 im.load()
             except Image.DecompressionBombError:
@@ -131,12 +139,14 @@ def _decode(data: bytes, kind: str, max_frame_pixels: int):
                 # Truncated or corrupt pixel data. Pillow's default is to refuse a
                 # truncated file rather than pad it, and that default is relied on.
                 raise AnimationRefused("That file is not a valid image")
-            frames.append(im.copy())
-            durations.append(int(im.info.get("duration") or 0))
+            alpha = alpha or _has_alpha(im)
+            frames.append(_clean_frame(im))
+            # An APNG's delay is a fraction (1/60 s is 16.67 ms): round, never cut.
+            durations.append(round(float(im.info.get("duration") or 0)))
             index += 1
     if not frames:
         raise AnimationRefused("That file is not a valid image")
-    return frames, durations, loop
+    return frames, durations, loop, alpha
 
 
 def sanitize_animation(data: bytes, kind: str, max_frame_pixels: int):
@@ -146,10 +156,10 @@ def sanitize_animation(data: bytes, kind: str, max_frame_pixels: int):
     Raises AnimationRefused for anything it cannot do safely."""
     if kind not in _FORMATS:
         raise AnimationRefused("That file is not a valid image")
-    raw_frames, durations, loop = _decode(data, kind, max_frame_pixels)
-    alpha = any(_has_alpha(f) for f in raw_frames)
-    frames = [_clean_frame(f, alpha) for f in raw_frames]
-    del raw_frames
+    frames, durations, loop, alpha = _decode(data, kind, max_frame_pixels)
+    if not alpha:
+        for i, frame in enumerate(frames):   # in place: one extra frame at a time
+            frames[i] = frame.convert("RGB")
 
     options = {"save_all": True, "append_images": frames[1:],
                "duration": durations if len(frames) > 1 else durations[0]}

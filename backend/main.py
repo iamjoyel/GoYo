@@ -498,11 +498,13 @@ def save_upload_image(file: UploadFile) -> str:
             # metadata, so it is refused.
             raise HTTPException(status_code=400,
                                 detail="That file is not a valid image")
-        if getattr(img, "is_animated", False):
+        if kind != "jpg" and getattr(img, "is_animated", False):
             # An animated WebP or PNG is rebuilt from its frames, keeping only their
             # timing, the loop and transparency: one frame written again would end
             # the animation, and stored as sent it kept its GPS (owner report,
             # 2026-11-20). The derivatives are made from its clean first frame.
+            # (A multi-picture JPEG, MPO, also says it is animated: it is a photo,
+            # and the still path below writes its first picture.)
             data, decoded = _sanitized_animation(data, kind)
         else:
             # The camera's rotation lives in the metadata about to be dropped, and a
