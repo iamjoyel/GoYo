@@ -1062,3 +1062,74 @@ def test_an_address_resolves_to_its_own_spelling_first(db):
     lo, up = _user(db, lower), _user(db, upper)
     assert main._account_id(db, lower) == lo.id
     assert main._account_id(db, upper) == up.id
+
+
+# ── Stage e: wallets sealed over the account, after their old seal checks out ─
+
+
+def _wallet(db, uid, email, coins=10, **kw):
+    w = main.UserCoin(user_email=email, coins=coins, paid_levels=2, **kw)
+    if uid is not None:
+        w.user_id, w.owner_state = uid, "owned"
+    main._seal_coin_row(w)
+    db.add(w)
+    db.commit()
+    return w
+
+
+def test_v2_seals_only_once_the_cutover_switch_is_on(db, monkeypatch):
+    a = _addr("seal")
+    u = _user(db, a)
+    monkeypatch.setattr(main, "WALLET_SEAL_V2", False)
+    w = _wallet(db, u.id, a)
+    assert w.seal_version is None and main._coin_row_verified(w)
+    monkeypatch.setattr(main, "WALLET_SEAL_V2", True)
+    main._seal_coin_row(w)
+    assert w.seal_version == 2 and main._coin_row_verified(w)
+    # Over the account, not the address: a moved copy leaves it intact...
+    w.user_email = _addr("copy")
+    assert main._coin_row_verified(w)
+    # ...and a moved owner breaks it.
+    w.user_id = u.id + 10_000
+    assert not main._coin_row_verified(w)
+    db.rollback()
+
+
+def test_a_v2_wallet_never_drops_back_to_the_address_seal(db, monkeypatch):
+    a = _addr("seal-down")
+    u = _user(db, a)
+    monkeypatch.setattr(main, "WALLET_SEAL_V2", True)
+    w = _wallet(db, u.id, a)
+    monkeypatch.setattr(main, "WALLET_SEAL_V2", False)
+    main._seal_coin_row(w)
+    assert w.seal_version == 2 and main._coin_row_verified(w)
+
+
+def test_the_reseal_converts_good_wallets_and_refuses_a_bad_one(db, monkeypatch):
+    monkeypatch.setattr(main, "WALLET_SEAL_V2", False)
+    good_a, bad_a, q_a = _addr("good"), _addr("bad"), _addr("limbo")
+    good_u, bad_u = _user(db, good_a), _user(db, bad_a)
+    good = _wallet(db, good_u.id, good_a)
+    bad = _wallet(db, bad_u.id, bad_a)
+    limbo = _wallet(db, None, q_a, owner_state="quarantined")
+    bad.coins = 9999                 # edited straight in the database
+    db.commit()
+    before = {c: getattr(bad, c) for c in ("coins", "salt", "signature",
+                                           "updated_at", "seal_version")}
+    limbo_sig = limbo.signature
+
+    monkeypatch.setattr(main, "WALLET_SEAL_V2", True)
+    report = main.reseal_wallets(db)
+    db.expire_all()
+    good, bad, limbo = (db.query(main.UserCoin).get(w.id) for w in (good, bad, limbo))
+    assert good.seal_version == 2 and main._coin_row_verified(good)
+    assert {c: getattr(bad, c) for c in before} == before       # untouched
+    assert not main._coin_row_verified(bad)
+    assert limbo.seal_version is None and limbo.signature == limbo_sig
+    assert report["tampered"] >= 1 and report["resealed"] >= 1
+    assert "balanced" in report
+
+
+def test_the_reseal_does_nothing_until_the_switch_is_on(db, monkeypatch):
+    monkeypatch.setattr(main, "WALLET_SEAL_V2", False)
+    assert main.reseal_wallets(db) == {"skipped": True}

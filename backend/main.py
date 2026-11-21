@@ -8452,19 +8452,75 @@ def _coin_vault_blob(email: str, coins: int) -> str:
     ).digest()
     return base64.urlsafe_b64encode(mac).decode()
 
+def _coin_signature_v2(user_id: int, coins: int, paid_levels: int, salt: str) -> str:
+    """The seal over the ACCOUNT (seal_version 2). `uid:` cannot collide with
+    the legacy message: every real address contains an @."""
+    return hmac.new(
+        _COIN_SECRET, f"uid:{int(user_id)}|{coins}|{paid_levels}|{salt}".encode(),
+        hashlib.sha256
+    ).hexdigest()
+
 def _coin_row_verified(row: "UserCoin") -> bool:
-    """True if the wallet's seal is intact (no direct-DB tampering)."""
-    return hmac.compare_digest(
-        row.signature or "",
-        _coin_signature(row.user_email, row.coins or 0, row.paid_levels or 0,
-                        row.salt or ""),
-    )
+    """True if the wallet's seal is intact (no direct-DB tampering). Both seals
+    are read whatever GOYO_WALLET_SEAL says, so this build can always verify
+    what it or the one before it wrote."""
+    if row.seal_version == 2:
+        if row.user_id is None:
+            return False
+        expected = _coin_signature_v2(row.user_id, row.coins or 0,
+                                      row.paid_levels or 0, row.salt or "")
+    else:
+        expected = _coin_signature(row.user_email, row.coins or 0,
+                                   row.paid_levels or 0, row.salt or "")
+    return hmac.compare_digest(row.signature or "", expected)
 
 def _seal_coin_row(row: "UserCoin"):
+    """Seal over the account once the cutover is on (WALLET_SEAL_V2) and the
+    wallet has an owner; over the address until then. Never back down from 2."""
     row.salt = secrets.token_hex(16)
-    row.signature = _coin_signature(
-        row.user_email, row.coins or 0, row.paid_levels or 0, row.salt)
+    if row.user_id is not None and (WALLET_SEAL_V2 or row.seal_version == 2):
+        row.seal_version = 2
+        row.signature = _coin_signature_v2(
+            row.user_id, row.coins or 0, row.paid_levels or 0, row.salt)
+    else:
+        row.signature = _coin_signature(
+            row.user_email, row.coins or 0, row.paid_levels or 0, row.salt)
     row.updated_at = datetime.now().isoformat()
+
+def reseal_wallets(db: Session) -> dict:
+    """Move every owned wallet's seal from its address to its account, once.
+
+    Each is verified against the seal it has first; one that fails is reported
+    as tampered and left exactly as it is -- resealing it would launder the
+    tampering. Quarantined wallets are not touched: they have no owner to seal
+    over. Serialised with every other coin write on the vault row, wallets
+    refreshed under the lock, one commit. Reports the coin invariant and fixes
+    nothing."""
+    if not WALLET_SEAL_V2:
+        return {"skipped": True}
+    vault = _lock_vault(db)
+    rows = (db.query(UserCoin)
+            .filter(UserCoin.owner_state == account_ownership.OWNED,
+                    UserCoin.user_id != None,                    # noqa: E711
+                    or_(UserCoin.seal_version == None,           # noqa: E711
+                        UserCoin.seal_version != 2))
+            .order_by(UserCoin.id).all())
+    out = {"resealed": 0, "tampered": 0}
+    for row in rows:
+        db.refresh(row)          # see _lock_vault
+        if _coin_row_verified(row):
+            _seal_coin_row(row)
+            out["resealed"] += 1
+        else:
+            out["tampered"] += 1
+    in_wallets = int(db.query(func.coalesce(func.sum(UserCoin.coins), 0)).scalar() or 0)
+    out["balanced"] = ((vault.total_minted or 0) == (vault.coins or 0) + in_wallets)
+    db.commit()
+    if out["resealed"] or out["tampered"] or not out["balanced"]:
+        log.warning("[ownership] wallets: %d resealed, %d tampered (left as "
+                    "they are), vault %s", out["resealed"], out["tampered"],
+                    "balanced" if out["balanced"] else "NOT balanced")
+    return out
 
 def _get_coin_row(db: Session, email: str) -> "UserCoin":
     """The wallet, created empty on first use. May commit, so coin writers
@@ -16687,10 +16743,21 @@ def backfill_account_ownership(db: Optional[Session] = None) -> dict:
         if own:
             db.close()
 
+def _reseal_wallets_at_startup():
+    db = SessionLocal()
+    try:
+        reseal_wallets(db)
+    except Exception as exc:  # noqa: BLE001 -- retried at the next start
+        db.rollback()
+        log.error("[ownership] wallet reseal failed: %s", type(exc).__name__)
+    finally:
+        db.close()
+
 _schema_lock = _begin_schema_lock(engine)
 seed_data()
 backfill_coin_economy()
 backfill_account_ownership()
+_reseal_wallets_at_startup()      # only with GOYO_WALLET_SEAL=v2
 _end_schema_lock(_schema_lock)
 # Daily housekeeping from here on: deletion erasure + diagnostics expiry.
 start_maintenance_scheduler()
