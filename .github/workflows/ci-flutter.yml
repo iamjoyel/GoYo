@@ -3,9 +3,9 @@ name: CI · Flutter app
 on:
   push:
     branches: [main]
-    paths: ['flutter_app/**', '.github/workflows/ci-flutter.yml']
+    paths: ['flutter_app/**', 'scripts/*verify-play-apk.sh', '.github/workflows/ci-flutter.yml']
   pull_request:
-    paths: ['flutter_app/**', '.github/workflows/ci-flutter.yml']
+    paths: ['flutter_app/**', 'scripts/*verify-play-apk.sh', '.github/workflows/ci-flutter.yml']
 
 # Analyze and test only: the token needs to read the repository and nothing else.
 permissions:
@@ -60,3 +60,12 @@ jobs:
 
       - name: Build debug APK (compile check)
         run: flutter build apk --debug
+
+      # cd.yml's gate on release APKs must refuse this debug-signed build.
+      - name: Test the release-APK verifier against the debug APK
+        working-directory: .
+        run: |
+          version="$(grep -E '^version:' flutter_app/pubspec.yaml | awk '{print $2}')"
+          bash scripts/test-verify-play-apk.sh \
+            flutter_app/build/app/outputs/flutter-apk/app-debug.apk \
+            "${version%%+*}" "${version##*+}"

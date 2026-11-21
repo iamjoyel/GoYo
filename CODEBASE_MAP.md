@@ -607,10 +607,10 @@ Six path-filtered GitHub Actions workflows in `.github/workflows/`:
 `knowledge/` — 1,615 pass locally (2026-11-01) plus 9 Postgres-only tests that run only in
 CI, against its `postgres:16` service; a new top-level `test_*.py` must be
 added to that list by hand or it never runs) · `ci-flutter` (analyze +
-1,096 tests + a debug APK compile) ·
+1,096 tests + a debug APK compile, which the release-APK verifier must refuse) ·
 `ci-admin` (tsc + eslint + build) · `ci-website` (lint + vitest + build) ·
 `publish-backend` (multi-arch image → ghcr, on push to main and `v*` tags) ·
-`cd` (GitHub Release on `v*` tags). Every action is pinned to a commit SHA
+`cd` (GitHub Release on `v*` tags: publishes the owner's draft only once its Play-signed APK passes `scripts/verify-play-apk.sh`; never builds an APK). Every action is pinned to a commit SHA
 (the tag stays in a comment; `.github/dependabot.yml` keeps them and the
 dependencies current, grouped, never auto-merged), the CI workflows hold
 `contents: read`, and only `cd`'s `release` job can write. The admin panel and the
