@@ -176,7 +176,12 @@ Defined 615–1231, 8572–9022 and 9090–9341. Grouped by domain:
   `safety_reports` (allegations) `safety_evidence` (wrapped at rest, `purge_after`)
   `risk_signals` (automated indicators) `moderation_actions` (decisions)
   `moderation_appeals` (one per action)
-- **Coins** `user_coins` `global_vault`
+- **Coins** `user_coins` (`seal_version` 2 = sealed over the account) `global_vault`
+- **Ownership** `ownership_reviews` (quarantined legacy rows: their address and
+  reason, for the owner) `address_events` (an address taken or released). The 11
+  OWNED tables (saved trips, places, visits, photos, ratings, wallets, built
+  itineraries, behaviour, profiles, login events, feedback) carry `user_id` +
+  `owner_state`; every address column is classified in `ACCOUNT_EMAIL_COLUMNS`
 - **Content & ops** `highlights` `destinations` `app_config`
   `support_messages` `support_threads` (lazy: no row = Open, unassigned)
   `app_feedback` `feedback_events` (per-item triage history) `telemetry_events`
@@ -232,7 +237,10 @@ API tests: `test_trailheads_api.py`, `test_trailhead_routes_api.py`.
 
 ### Other backend modules
 
-`key_service.py` (chat-key and report-evidence wrapping) · `nearby_ca.py` (Nearby
+`account_ownership.py` (the evidence-only ownership backfill: a legacy row is
+assigned to the account holding its address only on proof, otherwise quarantined for
+good; pure, models passed in) · `key_service.py` (chat-key and report-evidence
+wrapping) · `nearby_ca.py` (Nearby
 certificate authority: strict TLV codec, 14-day certificates naming keys only, both
 proofs of possession, small-order/non-canonical key refusal; fails closed without
 `GOYO_NEARBY_CA_SEED`+`GOYO_NEARBY_POP_SEED`; pure) · `safety_evidence.py` (parses and
@@ -269,6 +277,15 @@ as them. Two layers now:
 - `require_self(request, email)` is called directly by the ~15 routes whose
   actor arrives in the **body**. Middleware deliberately doesn't parse bodies —
   `SanitizationMiddleware` already consumes and replays that stream.
+- **The address is not the owner.** Session tokens carry `uid` + `es`
+  (`users.email_since`); a token earned by an earlier holder of an address is
+  refused (`_token_fits_account`). OWNED rows are read by `user_id`
+  (`_require_account_id`, `require_owner`, `_owned`). Taking an address
+  (`_claim_address`) is refused while anything is still attached to it, and every
+  write naming an address holds its advisory lock shared (`_guard_address_writes`,
+  a `before_flush` listener on `SessionLocal`). A rename (`_move_account_email`)
+  moves the MOVED columns and is gated by `account_cutover_status`. Design:
+  `.claude/workflow/account-id-ownership/`.
 
 Client side the token is attached **once**, in `secure_http.dart`'s
 `_PinningClient.send()`, scoped to `ApiConfig.baseUrl`'s host so it never leaks
