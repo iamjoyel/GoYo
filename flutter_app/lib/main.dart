@@ -34,6 +34,7 @@ import 'services/orientation_rule.dart';
 import 'services/proximity_alert_service.dart';
 import 'services/push_service.dart';
 import 'services/settings_service.dart';
+import 'services/share_links.dart';
 import 'services/passkey_store.dart';
 import 'services/session_guard.dart';
 import 'services/session_token_store.dart';
@@ -241,6 +242,13 @@ class _MainScreenState extends State<MainScreen> {
     // until _checkAuth answers there is nobody to open it for, and _checkAuth
     // collects it the moment it does.
     AppRouting.openTab.addListener(_onOpenTab);
+    // goyonders.com/p/<token> links, the launch link included. They arrive
+    // the way a push tap does: as an intent on AppRouting (see _onOpenTab).
+    unawaited(ShareLinkRouter.instance.start(snack: (message) {
+      if (!mounted) return;
+      ScaffoldMessenger.maybeOf(context)
+          ?.showSnackBar(SnackBar(content: Text(message)));
+    }));
     unawaited(ConnectivityStatus.instance.start());
     _checkAuth();
   }
@@ -249,6 +257,7 @@ class _MainScreenState extends State<MainScreen> {
   void dispose() {
     AuthSync.instance.removeListener(_onAuthChanged);
     AppRouting.openTab.removeListener(_onOpenTab);
+    unawaited(ShareLinkRouter.instance.stop());
     super.dispose();
   }
 
@@ -383,6 +392,19 @@ class _MainScreenState extends State<MainScreen> {
     final target = AppRouting.openTab.value;
     if (target == null) return;
     AppRouting.consumeTab();
+    if (target == NotificationTarget.explore) {
+      // An opened share link (services/share_links.dart). Before the guest
+      // check: Explore is open to guests, and the spot waits on ExploreFocus
+      // until Explore's places have loaded, so a cold start lands on it too.
+      Navigator.of(context, rootNavigator: true)
+          .popUntil((route) => route.isFirst);
+      setState(() {
+        _showSavedSpots = false;
+        _showItinerary = false;
+        _selectedIndex = 1;
+      });
+      return;
+    }
     if (!_isAuthenticated) {
       // A notification left in the shade from before a sign-out: there is
       // nothing of theirs to open. The chat it asked for goes too, or the
@@ -410,6 +432,7 @@ class _MainScreenState extends State<MainScreen> {
           _selectedIndex = 3;
         });
       case NotificationTarget.stay:
+      case NotificationTarget.explore:
         break;
     }
   }

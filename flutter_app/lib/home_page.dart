@@ -1086,6 +1086,7 @@ class _HomePageState extends State<HomePage> {
         widget.onOpenProfile?.call();
         break;
       case NotificationTarget.stay:
+      case NotificationTarget.explore:   // share links only; never a notification's
         return;   // team notices stay put
     }
     Navigator.of(context).maybePop();
