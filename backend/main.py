@@ -14,6 +14,7 @@ import logging
 import knowledge_pipeline
 from fuzzy_search import rank as fuzzy_rank
 import place_signals
+import account_ownership
 import preferences
 import push_service
 import cdn_purge
@@ -1219,6 +1220,12 @@ class Category(Base):
     points = Column(Integer, default=10)  # XP awarded for completing a place in this category
 class User(Base):
     __tablename__ = "users"
+    # Account ids are owners now (ACCOUNT_EMAIL_COLUMNS), so one must never be
+    # handed out twice. Postgres sequences never reuse one; a plain SQLite
+    # INTEGER PRIMARY KEY reuses the highest freed id, which would let a new
+    # account inherit a deleted one's rows. Applies to newly created SQLite
+    # files (tests, a fresh dev database); Postgres ignores it.
+    __table_args__ = {"sqlite_autoincrement": True}
     id = Column(Integer, primary_key=True, index=True)
     user_name = Column(String, unique=True, index=True)
     email = Column(String, unique=True, index=True)
@@ -1250,6 +1257,10 @@ class User(Base):
     # NULL on rows that predate the column and is read as 0, so adding this did
     # not sign anyone out. See _bump_token_version.
     token_version = Column(Integer, default=0)
+    # When this account took its current address (epoch seconds): set at
+    # creation and at rename, NULL on rows from before. Session tokens carry it
+    # as `es`, so a token earned by an earlier holder of the address is refused.
+    email_since = Column(Integer, nullable=True)
     # Refer-a-friend code (generated on first visit to the referral page).
     referral_code = Column(String, unique=True, nullable=True)
     connect_profile = relationship("ConnectProfile", back_populates="user", uselist=False)
@@ -1259,6 +1270,11 @@ class LoginEvent(Base):
     read-only device history. No edit path; rows are append-only."""
     __tablename__ = "login_events"
     id = Column(Integer, primary_key=True, index=True)
+    # The owner is the account, not the address (ACCOUNT_EMAIL_COLUMNS):
+    # user_email is a copy. owner_state: NULL = written before account-ID
+    # ownership and awaiting the backfill; owned | unowned | quarantined.
+    user_id = Column(Integer, ForeignKey("users.id"), nullable=True, index=True)
+    owner_state = Column(String, nullable=True)
     user_email = Column(String, index=True)
     device_name = Column(String)
     location = Column(String, nullable=True)   # resolved "City, Country"
@@ -1292,6 +1308,13 @@ class UserCoin(Base):
     up as tampered in the admin panel."""
     __tablename__ = "user_coins"
     id = Column(Integer, primary_key=True, index=True)
+    # The owner is the account, not the address (ACCOUNT_EMAIL_COLUMNS):
+    # user_email is a copy. owner_state: NULL = written before account-ID
+    # ownership and awaiting the backfill; owned | unowned | quarantined.
+    user_id = Column(Integer, ForeignKey("users.id"), nullable=True, index=True)
+    owner_state = Column(String, nullable=True)
+    # NULL/1: sealed over the address (legacy); 2: over the account id.
+    seal_version = Column(Integer, nullable=True)
     user_email = Column(String, unique=True, index=True)
     coins = Column(Integer, default=0)              # wallet balance
     paid_levels = Column(Integer, default=0)        # levels already paid out
@@ -1339,6 +1362,9 @@ class DeletedAccount(Base):
     5 years after deletion, at which point the email counts as new again."""
     __tablename__ = "deleted_accounts"
     id = Column(Integer, primary_key=True, index=True)
+    # The account the deletion belongs to. Purge work runs only for it, so an
+    # address that later has a new holder can never authorise erasing them.
+    user_id = Column(Integer, nullable=True, index=True)
     email = Column(String, index=True)
     user_name = Column(String)
     deleted_at = Column(String)              # ISO timestamp
@@ -1545,6 +1571,11 @@ class AppFeedback(Base):
     """
     __tablename__ = "app_feedback"
     id = Column(Integer, primary_key=True, index=True)
+    # The owner is the account, not the address (ACCOUNT_EMAIL_COLUMNS):
+    # user_email is a copy. owner_state: NULL = written before account-ID
+    # ownership and awaiting the backfill; owned | unowned | quarantined.
+    user_id = Column(Integer, ForeignKey("users.id"), nullable=True, index=True)
+    owner_state = Column(String, nullable=True)
     install_id = Column(String, index=True)
     user_email = Column(String, nullable=True, index=True)
     kind = Column(String, index=True)            # bug | idea | praise | other
@@ -1707,6 +1738,11 @@ class HikingRoute(Base):
 class SavedPlace(Base):
     __tablename__ = "saved_places"
     id = Column(Integer, primary_key=True, index=True)
+    # The owner is the account, not the address (ACCOUNT_EMAIL_COLUMNS):
+    # user_email is a copy. owner_state: NULL = written before account-ID
+    # ownership and awaiting the backfill; owned | unowned | quarantined.
+    user_id = Column(Integer, ForeignKey("users.id"), nullable=True, index=True)
+    owner_state = Column(String, nullable=True)
     user_email = Column(String, index=True)
     place_id = Column(Integer, index=True)
     __table_args__ = (UniqueConstraint('user_email', 'place_id', name='_user_place_uc'),)
@@ -1715,6 +1751,11 @@ class PlaceVisit(Base):
     """A verified real-world completion of a place by a user (the 'task done' record)."""
     __tablename__ = "place_visits"
     id = Column(Integer, primary_key=True, index=True)
+    # The owner is the account, not the address (ACCOUNT_EMAIL_COLUMNS):
+    # user_email is a copy. owner_state: NULL = written before account-ID
+    # ownership and awaiting the backfill; owned | unowned | quarantined.
+    user_id = Column(Integer, ForeignKey("users.id"), nullable=True, index=True)
+    owner_state = Column(String, nullable=True)
     user_email = Column(String, index=True)
     place_id = Column(Integer, ForeignKey('places.id', ondelete="CASCADE"), index=True)
     visited_at = Column(String)          # ISO timestamp (server clock)
@@ -1727,6 +1768,11 @@ class VisitPhoto(Base):
     """User-contributed photos for a completed place (max 3 per user per place)."""
     __tablename__ = "visit_photos"
     id = Column(Integer, primary_key=True, index=True)
+    # The owner is the account, not the address (ACCOUNT_EMAIL_COLUMNS):
+    # user_email is a copy. owner_state: NULL = written before account-ID
+    # ownership and awaiting the backfill; owned | unowned | quarantined.
+    user_id = Column(Integer, ForeignKey("users.id"), nullable=True, index=True)
+    owner_state = Column(String, nullable=True)
     user_email = Column(String, index=True)
     place_id = Column(Integer, ForeignKey('places.id', ondelete="CASCADE"), index=True)
     image_url = Column(String, nullable=False)
@@ -1736,6 +1782,11 @@ class PlaceRating(Base):
     """One rating per user per place; Place.rating/num_ratings are derived."""
     __tablename__ = "place_ratings"
     id = Column(Integer, primary_key=True, index=True)
+    # The owner is the account, not the address (ACCOUNT_EMAIL_COLUMNS):
+    # user_email is a copy. owner_state: NULL = written before account-ID
+    # ownership and awaiting the backfill; owned | unowned | quarantined.
+    user_id = Column(Integer, ForeignKey("users.id"), nullable=True, index=True)
+    owner_state = Column(String, nullable=True)
     user_email = Column(String, index=True)
     place_id = Column(Integer, ForeignKey('places.id', ondelete="CASCADE"), index=True)
     rating = Column(Float, nullable=False)
@@ -1757,6 +1808,11 @@ class GeneratedItinerary(Base):
     """
     __tablename__ = "generated_itineraries"
     id = Column(Integer, primary_key=True, index=True)
+    # The owner is the account, not the address (ACCOUNT_EMAIL_COLUMNS):
+    # user_email is a copy. owner_state: NULL = written before account-ID
+    # ownership and awaiting the backfill; owned | unowned | quarantined.
+    user_id = Column(Integer, ForeignKey("users.id"), nullable=True, index=True)
+    owner_state = Column(String, nullable=True)
     user_email = Column(String, index=True, nullable=True)
     area_name = Column(String, nullable=True)
     num_days = Column(Integer, default=0)
@@ -1868,6 +1924,11 @@ class BehaviourEvent(Base):
     """
     __tablename__ = "behaviour_events"
     id = Column(Integer, primary_key=True, index=True)
+    # The owner is the account, not the address (ACCOUNT_EMAIL_COLUMNS):
+    # user_email is a copy. owner_state: NULL = written before account-ID
+    # ownership and awaiting the backfill; owned | unowned | quarantined.
+    user_id = Column(Integer, ForeignKey("users.id"), nullable=True, index=True)
+    owner_state = Column(String, nullable=True)
     user_email = Column(String, index=True)
     event_type = Column(String, index=True)
     place_id = Column(Integer, nullable=True, index=True)
@@ -1889,6 +1950,11 @@ class UserPreferenceProfile(Base):
     """
     __tablename__ = "user_preference_profiles"
     id = Column(Integer, primary_key=True, index=True)
+    # The owner is the account, not the address (ACCOUNT_EMAIL_COLUMNS):
+    # user_email is a copy. owner_state: NULL = written before account-ID
+    # ownership and awaiting the backfill; owned | unowned | quarantined.
+    user_id = Column(Integer, ForeignKey("users.id"), nullable=True, index=True)
+    owner_state = Column(String, nullable=True)
     user_email = Column(String, unique=True, index=True)
     scores_json = Column(String, nullable=True)
     events_seen = Column(Integer, default=0)
@@ -1898,12 +1964,46 @@ class UserPreferenceProfile(Base):
 class SavedItinerary(Base):
     __tablename__ = "saved_itineraries"
     id = Column(Integer, primary_key=True, index=True)
+    # The owner is the account, not the address (ACCOUNT_EMAIL_COLUMNS):
+    # user_email is a copy. owner_state: NULL = written before account-ID
+    # ownership and awaiting the backfill; owned | unowned | quarantined.
+    user_id = Column(Integer, ForeignKey("users.id"), nullable=True, index=True)
+    owner_state = Column(String, nullable=True)
     user_email = Column(String, index=True)
     name = Column(String)
     created_at = Column(String)
     payload_json = Column(String)    # request that produced the plan (for rebuilds)
     plan_json = Column(String)       # the built plan as returned by the engine
     completed_days = Column(String, default="")  # CSV of finished day indexes
+
+class OwnershipReview(Base):
+    """A legacy row the ownership backfill would not assign: no positive
+    evidence of whose it is. The row itself stays `quarantined` with no owner,
+    so nobody sees it, and the backfill never looks at it again. Only the
+    owner's reviewed UPDATE (prod-check.md) assigns it, and records that here."""
+    __tablename__ = "ownership_reviews"
+    id = Column(Integer, primary_key=True, index=True)
+    table_name = Column(String, index=True)
+    row_id = Column(Integer)
+    address = Column(String, index=True)     # the copy the row carried
+    reason = Column(String, index=True)      # no_account | predates_account | ...
+    found_at = Column(String)
+    resolved_at = Column(String, nullable=True)
+    resolved_by = Column(String, nullable=True)
+    resolution = Column(String, nullable=True)
+
+class AddressEvent(Base):
+    """An address changed hands: `released` by a rename, `acquired` by a new
+    account or a rename. A write naming an address that moved after the
+    writer's session began, or one that nobody holds since it was released,
+    is refused (see _guard_address_writes), so no live reference is left
+    under an address its account has left."""
+    __tablename__ = "address_events"
+    id = Column(Integer, primary_key=True, index=True)
+    address = Column(String, index=True)
+    kind = Column(String)                    # released | acquired
+    user_id = Column(Integer, nullable=True)
+    at = Column(Float, index=True)           # epoch seconds, app clock
 
 # Schema setup -- and, at the bottom of this file, startup seeding and the coin
 # backfill -- runs one process at a time on Postgres.
@@ -1996,6 +2096,34 @@ _ADDITIVE_COLUMNS = [
     ("app_feedback", "first_response_at", "VARCHAR", "VARCHAR"),
     ("app_feedback", "resolved_at", "VARCHAR", "VARCHAR"),
     ("app_feedback", "updated_at", "VARCHAR", "VARCHAR"),
+    # Account-ID ownership (ACCOUNT_EMAIL_COLUMNS). The foreign key is a plain
+    # NO ACTION reference: an erase that forgot an owned table fails loudly
+    # instead of leaving a row a later backfill could hand to someone else.
+    ("saved_itineraries", "user_id", "INTEGER REFERENCES users(id)", "INTEGER REFERENCES users(id)"),
+    ("saved_itineraries", "owner_state", "VARCHAR", "VARCHAR"),
+    ("saved_places", "user_id", "INTEGER REFERENCES users(id)", "INTEGER REFERENCES users(id)"),
+    ("saved_places", "owner_state", "VARCHAR", "VARCHAR"),
+    ("place_visits", "user_id", "INTEGER REFERENCES users(id)", "INTEGER REFERENCES users(id)"),
+    ("place_visits", "owner_state", "VARCHAR", "VARCHAR"),
+    ("visit_photos", "user_id", "INTEGER REFERENCES users(id)", "INTEGER REFERENCES users(id)"),
+    ("visit_photos", "owner_state", "VARCHAR", "VARCHAR"),
+    ("place_ratings", "user_id", "INTEGER REFERENCES users(id)", "INTEGER REFERENCES users(id)"),
+    ("place_ratings", "owner_state", "VARCHAR", "VARCHAR"),
+    ("user_coins", "user_id", "INTEGER REFERENCES users(id)", "INTEGER REFERENCES users(id)"),
+    ("user_coins", "owner_state", "VARCHAR", "VARCHAR"),
+    ("generated_itineraries", "user_id", "INTEGER REFERENCES users(id)", "INTEGER REFERENCES users(id)"),
+    ("generated_itineraries", "owner_state", "VARCHAR", "VARCHAR"),
+    ("behaviour_events", "user_id", "INTEGER REFERENCES users(id)", "INTEGER REFERENCES users(id)"),
+    ("behaviour_events", "owner_state", "VARCHAR", "VARCHAR"),
+    ("user_preference_profiles", "user_id", "INTEGER REFERENCES users(id)", "INTEGER REFERENCES users(id)"),
+    ("user_preference_profiles", "owner_state", "VARCHAR", "VARCHAR"),
+    ("login_events", "user_id", "INTEGER REFERENCES users(id)", "INTEGER REFERENCES users(id)"),
+    ("login_events", "owner_state", "VARCHAR", "VARCHAR"),
+    ("app_feedback", "user_id", "INTEGER REFERENCES users(id)", "INTEGER REFERENCES users(id)"),
+    ("app_feedback", "owner_state", "VARCHAR", "VARCHAR"),
+    ("user_coins", "seal_version", "INTEGER", "INTEGER"),
+    ("deleted_accounts", "user_id", "INTEGER", "INTEGER"),
+    ("users", "email_since", "INTEGER", "INTEGER"),
     # Backfilled from deleted_at by backfill_restore_deadlines(), which runs
     # under the schema lock once the deletion constants exist.
     ("deleted_accounts", "restore_until", "VARCHAR", "VARCHAR"),
@@ -2017,6 +2145,33 @@ _ADDITIVE_INDEXES = [
     ("ix_app_feedback_priority", "app_feedback", "priority"),
     ("ix_app_feedback_severity", "app_feedback", "severity"),
     ("ix_app_feedback_assignee_email", "app_feedback", "assignee_email"),
+    ("ix_saved_itineraries_user_id", "saved_itineraries", "user_id"),
+    ("ix_saved_places_user_id", "saved_places", "user_id"),
+    ("ix_place_visits_user_id", "place_visits", "user_id"),
+    ("ix_visit_photos_user_id", "visit_photos", "user_id"),
+    ("ix_place_ratings_user_id", "place_ratings", "user_id"),
+    ("ix_user_coins_user_id", "user_coins", "user_id"),
+    ("ix_generated_itineraries_user_id", "generated_itineraries", "user_id"),
+    ("ix_behaviour_events_user_id", "behaviour_events", "user_id"),
+    ("ix_user_preference_profiles_user_id", "user_preference_profiles", "user_id"),
+    ("ix_login_events_user_id", "login_events", "user_id"),
+    ("ix_app_feedback_user_id", "app_feedback", "user_id"),
+    ("ix_deleted_accounts_user_id", "deleted_accounts", "user_id"),
+]
+
+# One owner, one of each: a wallet, a preference profile, and a save, a visit
+# and a rating per place. Partial, so quarantined rows (no owner) are exempt
+# while they wait for review. Created before the ownership backfill runs, which
+# on the first deploy means over all-NULL columns, so it cannot fail there; the
+# backfill then quarantines any row that would break one (`duplicate_owner`).
+# account_cutover_status() keeps renames off if one could not be created.
+_ADDITIVE_UNIQUE_INDEXES = [
+    # (index name, table, columns)
+    ("ux_user_coins_owner", "user_coins", "user_id"),
+    ("ux_user_preference_profiles_owner", "user_preference_profiles", "user_id"),
+    ("ux_saved_places_owner", "saved_places", "user_id, place_id"),
+    ("ux_place_visits_owner", "place_visits", "user_id, place_id"),
+    ("ux_place_ratings_owner", "place_ratings", "user_id, place_id"),
 ]
 
 
@@ -2071,6 +2226,19 @@ def _run_additive_migrations(conn, is_sqlite):
             conn.execute(text(
                 f"CREATE INDEX IF NOT EXISTS {_name} ON {_table}({_col})"))
             conn.commit()   # one per transaction, for the reason spelled out above
+        except Exception as _exc:  # noqa: BLE001
+            print(f"[schema] could not create {_name}: {_exc}")
+            try:
+                conn.rollback()
+            except Exception:  # noqa: BLE001
+                pass
+
+    for _name, _table, _cols in _ADDITIVE_UNIQUE_INDEXES:
+        try:
+            conn.execute(text(
+                f"CREATE UNIQUE INDEX IF NOT EXISTS {_name} ON {_table}({_cols}) "
+                f"WHERE user_id IS NOT NULL"))
+            conn.commit()
         except Exception as _exc:  # noqa: BLE001
             print(f"[schema] could not create {_name}: {_exc}")
             try:
@@ -2607,6 +2775,15 @@ def bearer_email(request: Request) -> Optional[str]:
         return None
     return decode_session_token(authz[7:].strip())
 
+def bearer_account(request: Request) -> Optional[Tuple[str, Optional[int]]]:
+    """(email, account id) proven by the bearer token, or None. See
+    decode_session_account: the id is the token's account, so owner-scoped
+    reads follow the account that signed in, not whoever holds the address."""
+    authz = request.headers.get("authorization", "")
+    if not authz.lower().startswith("bearer "):
+        return None
+    return decode_session_account(authz[7:].strip())
+
 # (path, reason) -> when it was last logged, epoch seconds.
 _REJECTION_LOGGED: dict = {}
 
@@ -2681,6 +2858,70 @@ def require_self(request: Request, email: str) -> str:
             status_code=401,
             detail="Please sign in again to continue")
     return claimed
+
+# ── Owner-scoped access (ACCOUNT_EMAIL_COLUMNS, OWNED) ──────────────────────
+# Rows in the OWNED tables belong to users.id. These are the only ways in, and
+# none of them lets a missing id through: in SQLAlchemy `user_id == None`
+# compiles to IS NULL, which would match every unowned and quarantined row.
+
+def _account_id(db: Session, email: Optional[str]) -> Optional[int]:
+    """users.id of the account holding `email` now, or None. Safe to use for
+    the signed-in caller: decode_session_account has already tied the token to
+    this account, and ADDRESS_REUSE_FENCE_S keeps a released address from being
+    re-taken within the token cache's lifetime."""
+    given = (email or "").strip()
+    addr = given.lower()
+    if not addr:
+        return None
+    # The address exactly as given first: with "Joe@x" and "joe@x" both
+    # registered, each must resolve to itself, never to the other.
+    row = db.query(User.id).filter(User.email == given).first()
+    if row is None and addr != given:
+        row = db.query(User.id).filter(User.email == addr).first()
+    if row is None:
+        # An older users row may not be lower-case. Never guess between two.
+        rows = (db.query(User.id).filter(func.lower(User.email) == addr)
+                .limit(2).all())
+        row = rows[0] if len(rows) == 1 else None
+    return row[0] if row else None
+
+def _no_account() -> HTTPException:
+    return HTTPException(status_code=401,
+                         detail="Please sign in again to continue")
+
+def _require_account_id(db: Session, email: Optional[str]) -> int:
+    """The account behind an authenticated request, or 401. A write the server
+    cannot attribute to an account is refused, never stored unowned."""
+    uid = _account_id(db, email)
+    if uid is None:
+        raise _no_account()
+    return uid
+
+def _owned(uid: Optional[int]) -> dict:
+    """The owner columns for a new row in an OWNED table."""
+    if uid is None:
+        raise _no_account()
+    return {"user_id": uid, "owner_state": account_ownership.OWNED}
+
+def _not_quarantined(model):
+    """For readers that count addresses: a quarantined row carries a marker
+    (account_ownership.quarantined_copy), not a person."""
+    return or_(model.owner_state == None,                     # noqa: E711
+               model.owner_state != account_ownership.QUARANTINED)
+
+def _from_account(row) -> bool:
+    return bool(row.user_email) and row.owner_state != account_ownership.QUARANTINED
+
+def require_owner(request: Request, row_user_id: Optional[int]) -> int:
+    """401 unless the caller's own account owns the row. The caller's account
+    is the one its token is bound to (bearer_account). Either side missing is a
+    refusal: a row with no owner belongs to nobody who can ask for it."""
+    found = bearer_account(request)
+    uid = found[1] if found else None
+    if uid is None or row_user_id is None or uid != row_user_id:
+        _log_session_refusal(request)
+        raise _no_account()
+    return uid
 
 # Pydantic Schemas
 class UserSchema(BaseModel):
@@ -2807,16 +3048,22 @@ JWT_ALGORITHM = "HS256"
 # trade: a revocation can take up to that long to be seen by a worker that has
 # a warm entry. Seconds, against the thirty days it used to be.
 _TV_TTL_S = 30.0
-_TOKEN_VERSIONS: dict = {}      # email -> (version, cached_at)
+# email -> (version, cached_at, user_id, email_since). The account rides along
+# so a token is checked against the account holding the address now, not just
+# against a version number a brand-new account also starts at. An entry can be
+# up to _TV_TTL_S stale; ADDRESS_REUSE_FENCE_S keeps a released address from
+# being taken again for longer than that, so no entry spans a change of holder.
+_TOKEN_VERSIONS: dict = {}
 
-def _read_token_version(email: str) -> Optional[int]:
-    """The account's token_version from the database, or None when no row
-    holds `email`. Raises whatever the database raises."""
+def _read_token_version(email: str):
+    """(token_version, user_id, email_since) of the account holding `email`
+    from the database, or None when no row holds it. Raises whatever the
+    database raises."""
     db = SessionLocal()
     try:
-        row = db.query(User.token_version).filter(
+        row = db.query(User.token_version, User.id, User.email_since).filter(
             User.email == email).first()
-        return int(row[0] or 0) if row else None
+        return (int(row[0] or 0), row[1], row[2]) if row else None
     finally:
         db.close()
 
@@ -2824,15 +3071,20 @@ class TokenVersionLookup:
     """What _current_token_version found, as one of three explicit answers.
 
     OK: `version` is the account's token_version, from the database or a cache
-    entry younger than _TV_TTL_S. MISSING: no users row holds the email.
-    UNAVAILABLE: the read failed and nothing fresh vouches for the account.
+    entry younger than _TV_TTL_S; `user_id` and `email_since` are the account
+    holding the address (see _token_fits_account). MISSING: no users row holds
+    the email. UNAVAILABLE: the read failed and nothing fresh vouches for the
+    account.
     """
     OK, MISSING, UNAVAILABLE = "ok", "missing", "unavailable"
-    __slots__ = ("state", "version")
+    __slots__ = ("state", "version", "user_id", "email_since")
 
-    def __init__(self, state: str, version: int = 0):
+    def __init__(self, state: str, version: int = 0, user_id=None,
+                 email_since=None):
         self.state = state
         self.version = version
+        self.user_id = user_id
+        self.email_since = email_since
 
 class SessionCheckUnavailable(HTTPException):
     """A session could not be checked: 503 with Retry-After, never 401.
@@ -2858,25 +3110,30 @@ def session_unavailable_response() -> JSONResponse:
     return JSONResponse(status_code=exc.status_code,
                         content={"detail": exc.detail}, headers=exc.headers)
 
-def _current_token_version(email: str) -> TokenVersionLookup:
+def _current_token_version(email: str, fresh: bool = False) -> TokenVersionLookup:
+    """`fresh` skips the cache: decode_session_account asks once more when the
+    cached account disagrees with the one a token names."""
     now = time.time()
     hit = _TOKEN_VERSIONS.get(email)
-    if hit and now - hit[1] < _TV_TTL_S:
-        return TokenVersionLookup(TokenVersionLookup.OK, hit[0])
+    if hit and not fresh and now - hit[1] < _TV_TTL_S:
+        return TokenVersionLookup(TokenVersionLookup.OK, hit[0],
+                                  hit[2] if len(hit) > 2 else None,
+                                  hit[3] if len(hit) > 3 else None)
     try:
-        version = _read_token_version(email)
+        found = _read_token_version(email)
     except Exception:
         # Unknown, which is neither "valid" nor "revoked". A stale entry does
         # not vouch: it is the revocation it may have missed that matters.
         return TokenVersionLookup(TokenVersionLookup.UNAVAILABLE)
-    if version is None:
+    if found is None:
         # Not cached: it needs a validly signed token, so it is rare, and a
         # remembered miss would refuse a re-created account for _TV_TTL_S.
         return TokenVersionLookup(TokenVersionLookup.MISSING)
+    version, user_id, email_since = found
     if len(_TOKEN_VERSIONS) > 10000:      # cap memory under abuse
         _TOKEN_VERSIONS.clear()
-    _TOKEN_VERSIONS[email] = (version, now)
-    return TokenVersionLookup(TokenVersionLookup.OK, version)
+    _TOKEN_VERSIONS[email] = (version, now, user_id, email_since)
+    return TokenVersionLookup(TokenVersionLookup.OK, version, user_id, email_since)
 
 def _bump_token_version(db: Session, user: "User") -> None:
     """Invalidate every session token this account holds. Caller commits."""
@@ -2938,7 +3195,8 @@ def _session_too_old(claims: dict) -> bool:
 
 def create_session_token(email: str, token_version: int = 0,
                          expires=None, amr: Optional[str] = None,
-                         auth_time=None) -> str:
+                         auth_time=None, uid: Optional[int] = None,
+                         es: Optional[int] = None) -> str:
     # `expires` is a JWT `exp` (epoch seconds) carried over from a token being
     # re-issued, so a re-issue never lengthens the credential it replaces.
     #
@@ -2952,6 +3210,13 @@ def create_session_token(email: str, token_version: int = 0,
     # passes the presented token's on, so it can never push the session past its
     # limit, and a path that forgets costs nothing worse than restarting the clock
     # for that one session. Whatever `expires` says, the token never outlives it.
+    #
+    # `uid` and `es` bind the token to the ACCOUNT that earned it: users.id and
+    # users.email_since (absent while NULL). The address alone is not enough,
+    # because an address can change hands and a new account starts at
+    # token_version 0 like everyone else. Optional here only so tests can mint
+    # legacy tokens; test_account_ownership fails on any call in this file that
+    # leaves either out.
     now = int(time.time())
     began = int(auth_time) if auth_time else now
     exp = int(expires) if expires is not None else now + 30 * 86400
@@ -2963,13 +3228,39 @@ def create_session_token(email: str, token_version: int = 0,
     }
     if amr:
         payload["amr"] = amr
+    if uid is not None:
+        payload["uid"] = int(uid)
+    if es is not None:
+        payload["es"] = int(es)
     return jwt.encode(payload, JWT_SECRET_KEY, algorithm=JWT_ALGORITHM)
+
+def _token_fits_account(claims: dict, user_id, email_since) -> bool:
+    """Was this token earned by the account that holds its address now?
+
+    A token naming its account (`uid`) must name this one, at this generation
+    (`es`: when it took the address). A legacy token names only the address, so
+    it is honoured only while that account's address has never changed hands
+    under this build (email_since NULL): every account created or renamed since
+    has email_since set and only ever receives tokens with `uid`, so a legacy
+    token presented against one can only have been a previous holder's."""
+    if "uid" in claims:
+        return (user_id is not None and claims.get("uid") == user_id
+                and claims.get("es") == email_since)
+    return email_since is None
 
 def decode_session_token(token: str) -> Optional[str]:
     """Return the email a session token belongs to, or None if it's invalid.
 
     Raises SessionCheckUnavailable (503) when its revocation cannot be checked:
     a token is never let through unchecked, and never refused for a blip."""
+    found = decode_session_account(token)
+    return found[0] if found else None
+
+def decode_session_account(token: str) -> Optional[Tuple[str, Optional[int]]]:
+    """(email, account id) of a valid session token, or None. The id is the
+    account the token is bound to -- the one owner-scoped reads go by -- never a
+    fresh lookup of the address. Raises SessionCheckUnavailable (503) when the
+    session cannot be checked, as decode_session_token does."""
     try:
         payload = jwt.decode(token, JWT_SECRET_KEY, algorithms=[JWT_ALGORITHM])
         if payload.get("typ") == "signup":
@@ -2985,10 +3276,21 @@ def decode_session_token(token: str) -> Optional[str]:
         current = _current_token_version(email)
         if current.state == TokenVersionLookup.UNAVAILABLE:
             raise SessionCheckUnavailable()
+        if (current.state == TokenVersionLookup.OK and "uid" in payload
+                and not _token_fits_account(payload, current.user_id,
+                                            current.email_since)):
+            # The cache may predate the account the token names: a new account
+            # at an address this worker last saw unheld. Ask once before saying
+            # no, or a fresh sign-up would be signed straight out again.
+            current = _current_token_version(email, fresh=True)
+            if current.state == TokenVersionLookup.UNAVAILABLE:
+                raise SessionCheckUnavailable()
         if (current.state == TokenVersionLookup.MISSING
                 or int(payload.get("tv", 0) or 0) != current.version):
             return None
-        return email
+        if not _token_fits_account(payload, current.user_id, current.email_since):
+            return None
+        return email, current.user_id
     except jwt.PyJWTError:
         return None
 
@@ -3022,6 +3324,9 @@ def create_signup_ticket(email: str, provider: str,
     payload = {
         "sub": email,
         "typ": "signup",
+        # When the provider proved control of the address. Completion will not
+        # sign this ticket into an account that took the address afterwards.
+        "iat": int(time.time()),
         "provider": provider,
         "name": name or "",
         "picture": picture or "",
@@ -3179,6 +3484,7 @@ def _create_oauth_user(db: Session, email: str, first_name: str, last_name: str,
     verified the email AND the traveller has confirmed it with a mailed code."""
     email = (email or "").strip().lower()
     display = " ".join(p for p in [first_name, last_name] if p)
+    _claim_address(db, email)
     new_user = User(
         user_name=_unique_user_name(db, display, email),
         email=email,
@@ -3187,6 +3493,7 @@ def _create_oauth_user(db: Session, email: str, first_name: str, last_name: str,
         role="User",
         status="Active",
         joined=datetime.now().strftime("%b %d, %Y"),
+        email_since=int(time.time()),   # see _token_fits_account
         profile_image_url=_safe_provider_picture(picture),
         first_name=first_name or None,
         last_name=last_name or None,
@@ -3194,6 +3501,8 @@ def _create_oauth_user(db: Session, email: str, first_name: str, last_name: str,
         gender=gender or None,
     )
     db.add(new_user)
+    db.flush()
+    _record_address_event(db, email, "acquired", new_user.id)
     db.commit()
     db.refresh(new_user)
     # First-ever sign-up for this email → mint 100 coins INTO THE VAULT,
@@ -3695,15 +4004,19 @@ def register_user(user: RegisterSchema, actor: str = Depends(admin_actor),
     hashed_password = get_password_hash(user.password)
     joined_date = datetime.now().strftime("%b %d, %Y")
 
+    _claim_address(db, email)
     new_user = User(
         user_name=user_name,
         email=email,
         password=hashed_password,
         role="User",
         status="Active",
-        joined=joined_date
+        joined=joined_date,
+        email_since=int(time.time()),   # see _token_fits_account
     )
     db.add(new_user)
+    db.flush()
+    _record_address_event(db, email, "acquired", new_user.id)
     db.commit()
     db.refresh(new_user)
 
@@ -3830,7 +4143,8 @@ def login_user(credentials: LoginSchema, request: Request,
     if _reactivate_on_signin(db, user) == "erased":
         raise HTTPException(status_code=401, detail="Invalid email or password")
     out = UserSchema.from_orm(user).dict()
-    out["token"] = create_session_token(user.email, user.token_version)
+    out["token"] = create_session_token(user.email, user.token_version,
+                                        uid=user.id, es=user.email_since)
     return out
 
 class RequestCodeSchema(BaseModel):
@@ -4006,7 +4320,8 @@ def verify_login_code(data: VerifyCodeSchema, request: Request,
     _audit(email, "admin_login", ip=ip, severity="info")
     out = UserSchema.from_orm(user).dict()
     out["token"] = create_session_token(user.email, user.token_version,
-                                        amr="otp")
+                                        amr="otp", uid=user.id,
+                                        es=user.email_since)
     return out
 
 @app.post("/api/auth/reset-password")
@@ -4055,7 +4370,8 @@ def reset_password(request: Request, data: PasswordResetSchema,
     return {"status": "success", "message": "Password updated",
             "token": create_session_token(
                 user.email, user.token_version,
-                amr=carried.get("amr"), auth_time=carried.get("auth_time"))}
+                amr=carried.get("amr"), auth_time=carried.get("auth_time"),
+                uid=user.id, es=user.email_since)}
 
 class LogoutSchema(BaseModel):
     # Hand this session's token back at the new version (the passkey's copy).
@@ -4124,7 +4440,8 @@ def logout(request: Request, data: Optional[LogoutSchema] = None,
                             user.email, row_tv + 1,
                             expires=claims["exp"],
                             amr=claims.get("amr"),
-                            auth_time=claims.get("auth_time"))}
+                            auth_time=claims.get("auth_time"),
+                            uid=user.id, es=user.email_since)}
     return {"status": "ok"}
 
 @app.post("/api/auth/refresh")
@@ -4175,12 +4492,14 @@ def refresh_session(request: Request, db: Session = Depends(get_db)):
     # rule not leaning on it. A refresh never reopens a deleted account, inside
     # its window or out of it; only a sign-in decides that.
     if (user is None or user.status in ("Suspended", "Deleted")
-            or int(claims.get("tv", 0) or 0) != row_tv):
+            or int(claims.get("tv", 0) or 0) != row_tv
+            or not _token_fits_account(claims, user.id, user.email_since)):
         raise invalid
     # Passes on how the session signed in and when; never grants either (see
     # create_session_token). A token from before `auth_time` existed starts its clock here.
     token = create_session_token(user.email, row_tv, amr=claims.get("amr"),
-                                 auth_time=claims.get("auth_time"))
+                                 auth_time=claims.get("auth_time"),
+                                 uid=user.id, es=user.email_since)
     db.commit()     # releases the row lock; nothing was written
     return {"token": token}
 
@@ -4210,7 +4529,7 @@ EMAIL_CHANGE_UNAVAILABLE = "That address can't be used for an admin sign-in"
 # that address would inherit them. Until those rows are keyed to the account id
 # and follow a rename, confirm answers 409 before it writes anything. The work
 # that re-keys them lifts this by setting it to True.
-ADMIN_EMAIL_RENAME_ENABLED = False
+ADMIN_EMAIL_RENAME_ENABLED = True     # still gated: account_cutover_status
 _EMAIL_RENAME_OFF = "Changing the login email is temporarily unavailable"
 _EMAIL_CHANGE_BAD_CODE = "That code is wrong or has expired. Start again if it keeps failing."
 _EMAIL_CHANGE_LOCKED = "Too many wrong codes. Try again in an hour."
@@ -4427,9 +4746,10 @@ def confirm_admin_email_change(data: AdminEmailCodeSchema, request: Request,
     address. Returns NO token: the admin signs in again at the new address."""
     ip = request.client.host if request.client else None
     user = _email_change_admin(db, actor)
-    if not ADMIN_EMAIL_RENAME_ENABLED:
+    if not ADMIN_EMAIL_RENAME_ENABLED or not account_cutover_status(db)["ok"]:
         # Before the pending row is read: that read can delete an expired one,
-        # and checking the code would spend an attempt.
+        # and checking the code would spend an attempt. The cutover gate keeps
+        # this off until every row is owned by an account, not an address.
         raise HTTPException(status_code=409, detail=_EMAIL_RENAME_OFF)
     row = _pending_email_change(db, user, data.new_email, "new")
     _check_email_change_code(db, user, row, data.code, ip)
@@ -4441,6 +4761,9 @@ def confirm_admin_email_change(data: AdminEmailCodeSchema, request: Request,
     # All of it inside the try: the unique index on users.email can fire at any
     # autoflush after the address is set, not only at the commit.
     try:
+        # Addresses first (exclusive), then the account row: the order every
+        # writer takes them in.
+        _move_account_email(db, user, old_email, new_email)
         user = (db.query(User).filter(User.id == user.id)
                 .with_for_update().first())
         (db.query(LoginCode)
@@ -4497,7 +4820,8 @@ def _oauth_result(db: Session, provider: str, email: Optional[str],
     if user:
         return AuthResponse(status="ok",
                             session_token=create_session_token(
-                                user.email, user.token_version),
+                                user.email, user.token_version,
+                                uid=user.id, es=user.email_since),
                             user=UserSchema.from_orm(user))
     parts = sanitize_text(name or "").split()
     return AuthResponse(
@@ -4641,6 +4965,17 @@ def signup_complete(req: SignupCompleteRequest, request: Request,
     # Raced with another device? Just sign them in.
     existing = db.query(User).filter(User.email == email).first()
     if existing:
+        # Not if the address changed hands after the ticket was minted: then it
+        # was an earlier holder's. (A second device finishing the same signup
+        # has an older ticket than the account too, and is let in.)
+        released = (db.query(AddressEvent.at)
+                    .filter(AddressEvent.address == (email or "").strip().lower(),
+                            AddressEvent.kind == "released")
+                    .order_by(AddressEvent.at.desc()).first())
+        if released is not None and int(claims.get("iat") or 0) < (released[0] or 0):
+            raise HTTPException(
+                status_code=401,
+                detail="Your sign-up session expired — please start again")
         if existing.status == "Suspended":
             raise HTTPException(status_code=403, detail="Account is suspended")
         # A deleted account past its restore deadline is erased here, and the
@@ -4651,7 +4986,8 @@ def signup_complete(req: SignupCompleteRequest, request: Request,
         if _reactivate_on_signin(db, existing) != "erased":
             return AuthResponse(status="ok",
                                 session_token=create_session_token(
-                                    existing.email, existing.token_version),
+                                    existing.email, existing.token_version,
+                                    uid=existing.id, es=existing.email_since),
                                 user=UserSchema.from_orm(existing))
 
     # Details first, so a valid code is never burned on a bad form.
@@ -4695,7 +5031,8 @@ def signup_complete(req: SignupCompleteRequest, request: Request,
            ip=ip, severity="info")
     return AuthResponse(status="ok",
                         session_token=create_session_token(
-                            user.email, user.token_version),
+                            user.email, user.token_version,
+                            uid=user.id, es=user.email_since),
                         user=UserSchema.from_orm(user))
 
 # Admin Upload Endpoint
@@ -4720,13 +5057,14 @@ def upload_file(file: UploadFile = File(...),
 @app.get("/api/admin/coins")
 def admin_list_coins(db: Session = Depends(get_db)):
     users = db.query(User).all()
-    rows = {r.user_email: r for r in db.query(UserCoin).all()}
+    rows = {r.user_id: r for r in db.query(UserCoin).filter(
+        UserCoin.owner_state == account_ownership.OWNED).all()}
     out = []
     awaiting = 0
     for u in users:
         if u.role == "Admin" or u.email == ADMIN_EMAIL:
             continue  # admin accounts hold no wallet
-        row = rows.get(u.email)
+        row = rows.get(u.id)
         coins = (row.coins or 0) if row else 0
         is_awaiting = bool(row.awaiting_coins) if row else False
         if is_awaiting:
@@ -4776,7 +5114,8 @@ def get_stats(db: Session = Depends(get_db)):
     online_now = len(online_emails & valid_emails)
     cutoff_24h = (datetime.now() - timedelta(hours=24)).isoformat()
     active_24h = (db.query(LoginEvent.user_email)
-                  .filter(LoginEvent.created_at >= cutoff_24h)
+                  .filter(LoginEvent.created_at >= cutoff_24h,
+                          _not_quarantined(LoginEvent))
                   .distinct().count())
 
     # 14-day daily-active trend behind the dashboard's sparkline. Distinct
@@ -4789,7 +5128,8 @@ def get_stats(db: Session = Depends(get_db)):
     cutoff_14d = (now - timedelta(days=14)).isoformat()
     seen_by_day = {}
     for email, ts in (db.query(LoginEvent.user_email, LoginEvent.created_at)
-                      .filter(LoginEvent.created_at >= cutoff_14d).all()):
+                      .filter(LoginEvent.created_at >= cutoff_14d,
+                              _not_quarantined(LoginEvent)).all()):
         if ts and len(ts) >= 10:
             seen_by_day.setdefault(ts[:10], set()).add(email)
     active_by_day = [{"date": d, "count": len(seen_by_day.get(d, set()))} for d in days]
@@ -4850,7 +5190,8 @@ def get_analytics(db: Session = Depends(get_db)):
     sessions_by_day = _series_by_day(login_ts, days)
     visits_by_day = _series_by_day(visit_ts, days)
     dau = {}
-    for email, ts in db.query(LoginEvent.user_email, LoginEvent.created_at).all():
+    for email, ts in (db.query(LoginEvent.user_email, LoginEvent.created_at)
+                      .filter(_not_quarantined(LoginEvent)).all()):
         if ts and len(ts) >= 10:
             dau.setdefault(ts[:10], set()).add(email)
     dau_by_day = [{"date": d, "count": len(dau.get(d, set()))} for d in days]
@@ -5944,8 +6285,14 @@ def record_generated_itinerary(db: Session, email: str | None, *,
             return None
 
         summary = plan.get("summary") if isinstance(plan.get("summary"), dict) else {}
+        owner = _account_id(db, email) if email else None
+        if email and owner is None:
+            return None     # signed in as an account that is not there: no guessing
         record = GeneratedItinerary(
             user_email=email,
+            user_id=owner,
+            owner_state=(account_ownership.OWNED if owner is not None
+                         else account_ownership.UNOWNED),
             area_name=area_name,
             num_days=len(days),
             total_distance_km=float(summary.get("total_distance_km") or 0),
@@ -6018,21 +6365,26 @@ def record_behaviour(db: Session, email: str | None, event_type: str,
     if not email:
         return
     try:
+        uid = _account_id(db, email)
+        if uid is None:
+            return          # no account to learn for
         db.add(BehaviourEvent(
-            user_email=email, event_type=event_type, weight=float(weight),
+            user_email=email, **_owned(uid),
+            event_type=event_type, weight=float(weight),
             place_id=place_id, itinerary_id=itinerary_id,
             dimensions_json=pyjson.dumps(dimensions or {}),
             created_at=datetime.now().isoformat(),
         ))
         db.commit()
         if weight > 0 and dimensions:
-            _fold_into_profile(db, email, dimensions, float(weight))
+            _fold_into_profile(db, email, uid, dimensions, float(weight))
     except Exception as exc:  # noqa: BLE001 -- never break the real action
         db.rollback()
         print(f"[behaviour] {event_type} for {email} not recorded: {exc}")
 
 
-def _fold_into_profile(db: Session, email: str, dimensions: dict, weight: float) -> None:
+def _fold_into_profile(db: Session, email: str, uid: int, dimensions: dict,
+                       weight: float) -> None:
     """Update the stored profile in place, rather than replaying history.
 
     Replaying every event on every save would be correct but quadratic; the
@@ -6041,14 +6393,14 @@ def _fold_into_profile(db: Session, email: str, dimensions: dict, weight: float)
     scratch when the raw stream is still there.
     """
     row = (db.query(UserPreferenceProfile)
-             .filter(UserPreferenceProfile.user_email == email).first())
+             .filter(UserPreferenceProfile.user_id == uid).first())
     current = preferences.PreferenceProfile(
         scores=_loads_dict(row.scores_json) if row else {},
         events_seen=(row.events_seen or 0) if row else 0,
     )
     updated = preferences.observe(current, dimensions, weight=weight)
     if row is None:
-        row = UserPreferenceProfile(user_email=email)
+        row = UserPreferenceProfile(user_email=email, **_owned(uid))
         db.add(row)
     row.scores_json = pyjson.dumps(updated.scores)
     row.events_seen = updated.events_seen
@@ -6070,8 +6422,11 @@ def learned_profile(db: Session, email: str | None) -> preferences.PreferencePro
     """The traveller's learned profile, or an empty one for a guest."""
     if not email:
         return preferences.PreferenceProfile()
+    uid = _account_id(db, email)
+    if uid is None:
+        return preferences.PreferenceProfile()
     row = (db.query(UserPreferenceProfile)
-             .filter(UserPreferenceProfile.user_email == email).first())
+             .filter(UserPreferenceProfile.user_id == uid).first())
     if row is None:
         return preferences.PreferenceProfile()
     return preferences.PreferenceProfile(
@@ -6769,10 +7124,19 @@ def send_feedback(data: FeedbackSendSchema, request: Request,
     _spend("feedback_all", "*", _FEEDBACK_GLOBAL_LIMIT, _FEEDBACK_GLOBAL_WINDOW_S,
            detail="Slow down")
     kind = data.kind if data.kind in FEEDBACK_KINDS else "other"
-    user_email = (bearer_email(request) or "").strip().lower() or None
+    account = bearer_account(request)
+    owner = account[1] if account else None
+    if account and owner is None:
+        owner = _account_id(db, account[0])
+    # Feedback stays open to the signed-out on purpose, so a token whose account
+    # cannot be found makes it anonymous -- never an address with no owner.
+    user_email = (account[0] or "").strip().lower() if owner is not None else None
     row = AppFeedback(
         install_id=sanitize_text(data.install_id).strip()[:64],
         user_email=user_email,
+        user_id=owner,
+        owner_state=(account_ownership.OWNED if owner is not None
+                     else account_ownership.UNOWNED),
         kind=kind,
         text=text,
         screen=sanitize_text(data.screen).strip()[:60] or None,
@@ -6798,7 +7162,7 @@ def _feedback_row(r: AppFeedback) -> dict:
         "id": r.id, "kind": r.kind, "text": r.text, "screen": r.screen,
         "app_version": r.app_version, "platform": r.platform,
         "os_version": r.os_version, "device_model": r.device_model,
-        "from_account": bool(r.user_email), "created_at": r.created_at,
+        "from_account": _from_account(r), "created_at": r.created_at,
         "status": r.status, "fixed_in": r.fixed_in, "admin_note": r.admin_note,
         "install_id": r.install_id, "priority": r.priority,
         "severity": r.severity, "assignee_email": r.assignee_email,
@@ -7226,7 +7590,7 @@ def _feedback_export_row(r: AppFeedback) -> list:
         r.id, r.created_at, r.kind, r.status, r.priority, r.severity,
         r.assignee_email, r.screen, r.platform, r.app_version,
         r.os_version, r.device_model, r.install_id,
-        "yes" if r.user_email else "no", r.fixed_in, r.resolution,
+        "yes" if _from_account(r) else "no", r.fixed_in, r.resolution,
         r.admin_note, r.first_response_at, r.resolved_at, r.updated_at,
         r.text)]
 
@@ -7527,8 +7891,10 @@ def record_login_event(data: LoginEventCreateSchema, request: Request,
         location = sanitize_text(data.location).strip()[:120] or None
     ip = request.client.host if request.client else None
 
+    uid = _require_account_id(db, email)
     event = LoginEvent(
         user_email=email,
+        **_owned(uid),
         device_name=device,
         location=location,
         ip_address=ip,
@@ -7536,7 +7902,7 @@ def record_login_event(data: LoginEventCreateSchema, request: Request,
     )
     db.add(event)
     # Keep only the most recent 20 per user.
-    old = (db.query(LoginEvent).filter(LoginEvent.user_email == email)
+    old = (db.query(LoginEvent).filter(LoginEvent.user_id == uid)
            .order_by(LoginEvent.id.desc()).offset(20).all())
     for e in old:
         db.delete(e)
@@ -7546,7 +7912,8 @@ def record_login_event(data: LoginEventCreateSchema, request: Request,
 @app.get("/api/app/users/{email}/login-events")
 def list_login_events(email: str, db: Session = Depends(get_db)):
     email = (email or "").strip().lower()
-    rows = (db.query(LoginEvent).filter(LoginEvent.user_email == email)
+    uid = _require_account_id(db, email)
+    rows = (db.query(LoginEvent).filter(LoginEvent.user_id == uid)
             .order_by(LoginEvent.id.desc()).limit(20).all())
     return {
         "events": [
@@ -8425,18 +8792,20 @@ def rate_app_place(place_id: int, rating: float, user_email: str, db: Session = 
         raise HTTPException(status_code=404, detail="Place not found")
 
     user_email = user_email.strip().lower()
+    uid = _require_account_id(db, user_email)
     # Only travelers who actually completed the place may rate it.
     if not db.query(PlaceVisit).filter(
-        PlaceVisit.user_email == user_email, PlaceVisit.place_id == place_id
+        PlaceVisit.user_id == uid, PlaceVisit.place_id == place_id
     ).first():
         raise HTTPException(status_code=403, detail="Visit and complete this place before rating it")
     existing = db.query(PlaceRating).filter(
-        PlaceRating.user_email == user_email, PlaceRating.place_id == place_id
+        PlaceRating.user_id == uid, PlaceRating.place_id == place_id
     ).first()
     if existing:
         existing.rating = rating
     else:
-        db.add(PlaceRating(user_email=user_email, place_id=place_id, rating=rating))
+        db.add(PlaceRating(user_email=user_email, place_id=place_id, rating=rating,
+                           **_owned(uid)))
     db.flush()
 
     recalc_place_rating(db, db_place)
@@ -8447,7 +8816,8 @@ def rate_app_place(place_id: int, rating: float, user_email: str, db: Session = 
 @app.get("/api/app/users/{email}/ratings")
 def get_user_ratings(email: str, db: Session = Depends(get_db)):
     """All ratings this user has submitted, keyed by place."""
-    rows = db.query(PlaceRating).filter(PlaceRating.user_email == email.strip().lower()).all()
+    uid = _require_account_id(db, email)
+    rows = db.query(PlaceRating).filter(PlaceRating.user_id == uid).all()
     return [{"place_id": r.place_id, "rating": r.rating} for r in rows]
 
 # ── Gamification: visits, XP & levels ────────────────────────────────────────
@@ -8534,6 +8904,11 @@ def _load_coin_secret() -> bytes:
 
 _COIN_SECRET = _load_coin_secret()
 
+# Wallets are sealed over the account id (seal_version 2) only once this is set
+# on every worker: the build before this one verifies seals over the address and
+# would read a v2 wallet as tampered. design.md, "Wallet cutover and rollback".
+WALLET_SEAL_V2 = os.getenv("GOYO_WALLET_SEAL", "").strip().lower() == "v2"
+
 def _coin_signature(email: str, coins: int, paid_levels: int, salt: str) -> str:
     return hmac.new(
         _COIN_SECRET, f"{email}|{coins}|{paid_levels}|{salt}".encode(), hashlib.sha256
@@ -8553,27 +8928,84 @@ def _coin_vault_blob(email: str, coins: int) -> str:
     ).digest()
     return base64.urlsafe_b64encode(mac).decode()
 
+def _coin_signature_v2(user_id: int, coins: int, paid_levels: int, salt: str) -> str:
+    """The seal over the ACCOUNT (seal_version 2). `uid:` cannot collide with
+    the legacy message: every real address contains an @."""
+    return hmac.new(
+        _COIN_SECRET, f"uid:{int(user_id)}|{coins}|{paid_levels}|{salt}".encode(),
+        hashlib.sha256
+    ).hexdigest()
+
 def _coin_row_verified(row: "UserCoin") -> bool:
-    """True if the wallet's seal is intact (no direct-DB tampering)."""
-    return hmac.compare_digest(
-        row.signature or "",
-        _coin_signature(row.user_email, row.coins or 0, row.paid_levels or 0,
-                        row.salt or ""),
-    )
+    """True if the wallet's seal is intact (no direct-DB tampering). Both seals
+    are read whatever GOYO_WALLET_SEAL says, so this build can always verify
+    what it or the one before it wrote."""
+    if row.seal_version == 2:
+        if row.user_id is None:
+            return False
+        expected = _coin_signature_v2(row.user_id, row.coins or 0,
+                                      row.paid_levels or 0, row.salt or "")
+    else:
+        expected = _coin_signature(row.user_email, row.coins or 0,
+                                   row.paid_levels or 0, row.salt or "")
+    return hmac.compare_digest(row.signature or "", expected)
 
 def _seal_coin_row(row: "UserCoin"):
+    """Seal over the account once the cutover is on (WALLET_SEAL_V2) and the
+    wallet has an owner; over the address until then. Never back down from 2."""
     row.salt = secrets.token_hex(16)
-    row.signature = _coin_signature(
-        row.user_email, row.coins or 0, row.paid_levels or 0, row.salt)
+    if row.user_id is not None and (WALLET_SEAL_V2 or row.seal_version == 2):
+        row.seal_version = 2
+        row.signature = _coin_signature_v2(
+            row.user_id, row.coins or 0, row.paid_levels or 0, row.salt)
+    else:
+        row.signature = _coin_signature(
+            row.user_email, row.coins or 0, row.paid_levels or 0, row.salt)
     row.updated_at = datetime.now().isoformat()
+
+def reseal_wallets(db: Session) -> dict:
+    """Move every owned wallet's seal from its address to its account, once.
+
+    Each is verified against the seal it has first; one that fails is reported
+    as tampered and left exactly as it is -- resealing it would launder the
+    tampering. Quarantined wallets are not touched: they have no owner to seal
+    over. Serialised with every other coin write on the vault row, wallets
+    refreshed under the lock, one commit. Reports the coin invariant and fixes
+    nothing."""
+    if not WALLET_SEAL_V2:
+        return {"skipped": True}
+    vault = _lock_vault(db)
+    rows = (db.query(UserCoin)
+            .filter(UserCoin.owner_state == account_ownership.OWNED,
+                    UserCoin.user_id != None,                    # noqa: E711
+                    or_(UserCoin.seal_version == None,           # noqa: E711
+                        UserCoin.seal_version != 2))
+            .order_by(UserCoin.id).all())
+    out = {"resealed": 0, "tampered": 0}
+    for row in rows:
+        db.refresh(row)          # see _lock_vault
+        if _coin_row_verified(row):
+            _seal_coin_row(row)
+            out["resealed"] += 1
+        else:
+            out["tampered"] += 1
+    in_wallets = int(db.query(func.coalesce(func.sum(UserCoin.coins), 0)).scalar() or 0)
+    out["balanced"] = ((vault.total_minted or 0) == (vault.coins or 0) + in_wallets)
+    db.commit()
+    if out["resealed"] or out["tampered"] or not out["balanced"]:
+        log.warning("[ownership] wallets: %d resealed, %d tampered (left as "
+                    "they are), vault %s", out["resealed"], out["tampered"],
+                    "balanced" if out["balanced"] else "NOT balanced")
+    return out
 
 def _get_coin_row(db: Session, email: str) -> "UserCoin":
     """The wallet, created empty on first use. May commit, so coin writers
     call it BEFORE _lock_vault -- a commit would release the lock -- and with
     nothing pending: losing the insert race rolls the session back."""
-    row = db.query(UserCoin).filter(UserCoin.user_email == email).first()
+    uid = _require_account_id(db, email)
+    row = db.query(UserCoin).filter(UserCoin.user_id == uid).first()
     if row is None:
-        row = UserCoin(user_email=email, coins=0, paid_levels=0)
+        row = UserCoin(user_email=email, coins=0, paid_levels=0, **_owned(uid))
         _seal_coin_row(row)
         db.add(row)
         try:
@@ -8582,7 +9014,7 @@ def _get_coin_row(db: Session, email: str) -> "UserCoin":
             # A new traveller's first screens call /progress more than once
             # at the same moment, and another worker created it first.
             db.rollback()
-            row = db.query(UserCoin).filter(UserCoin.user_email == email).one()
+            row = db.query(UserCoin).filter(UserCoin.user_id == uid).one()
     return row
 
 # ── The global vault (single sealed row; the only coin source) ───────────────
@@ -8680,7 +9112,8 @@ def _user_level(db: Session, email: str) -> int:
     visits = (
         db.query(PlaceVisit)
         .join(Place, Place.id == PlaceVisit.place_id)
-        .filter(PlaceVisit.user_email == email, Place.status != "rejected")
+        .filter(PlaceVisit.user_id == _require_account_id(db, email),
+                Place.status != "rejected")
         .all()
     )
     level, _, _ = level_from_xp(sum(v.points_awarded or 0 for v in visits))
@@ -8736,14 +9169,16 @@ def _fulfil_pending(db: Session):
     then travellers whose level payouts went pending while the vault was
     empty (oldest wallets first)."""
     _settle_referrals(db)
-    pending = (db.query(UserCoin)
-               .filter(UserCoin.awaiting_coins == True)
+    pending = (db.query(UserCoin, User.email)
+               .join(User, User.id == UserCoin.user_id)
+               .filter(UserCoin.awaiting_coins == True,
+                       UserCoin.owner_state == account_ownership.OWNED)
                .order_by(UserCoin.id.asc())
                .all())
-    for row in pending:
+    for _row, owner_email in pending:      # quarantined wallets wait for review
         if _reserve_left(db) <= 0:
             break
-        _sync_coins(db, row.user_email, _user_level(db, row.user_email))
+        _sync_coins(db, owner_email, _user_level(db, owner_email))
 
 def _reserve_left(db: Session) -> int:
     v = _get_vault(db)
@@ -8825,6 +9260,10 @@ def _settle_referrals(db: Session):
     owed = (db.query(Referral).filter(Referral.rewarded == False)
             .order_by(Referral.id.asc()).all())
     for ref in owed:
+        if _account_id(db, ref.referrer_email) is None:
+            # Nobody to pay (a legacy row, or a referrer gone since). It stays
+            # owed for review rather than failing every signup that settles.
+            continue
         if not _credit_wallet_from_vault(db, ref.referrer_email,
                                          REFERRAL_REWARD, referral=ref):
             break
@@ -8921,6 +9360,7 @@ def _soft_delete_account(db: Session, user: "User"):
     _seal_coin_row(row)
     db.add(DeletedAccount(
         email=user.email,
+        user_id=user.id,          # the work belongs to the account, not the address
         user_name=user.user_name,
         deleted_at=datetime.now().isoformat(),
         restore_until=(_utcnow()
@@ -8987,15 +9427,18 @@ def _erase_deleted_account(db: Session, rec: "DeletedAccount", via: str) -> dict
     # purge commits, R2 deletes included, so coin writes elsewhere wait those
     # seconds: locking only when the wallet looks non-empty would let a credit
     # land between the look and the purge's delete and vanish with the row.
-    wallet = (db.query(UserCoin).filter(UserCoin.user_email == rec.email)
-              .first())
+    # The wallet of the account the record was filed for (user_id), never
+    # whichever wallet the address now names.
+    owner = rec.user_id if rec.user_id is not None else _account_id(db, rec.email)
+    wallet = (db.query(UserCoin).filter(UserCoin.user_id == owner).first()
+              if owner is not None else None)
     if wallet is not None and _coin_row_verified(wallet):
         v = _lock_vault(db)
         db.refresh(wallet)   # see _lock_vault
         if (wallet.coins or 0) > 0 and _coin_row_verified(wallet):
             _deposit_into(v, wallet.coins or 0)
             db.flush()       # before the purge bulk-deletes the wallet row
-    counts = purge_personal_data(db, rec.email)
+    counts = purge_personal_data(db, rec.email, rec.user_id)
     db.commit()     # purge_personal_data commits too; this covers its {} path
     _audit("system", "account_data_purged", target=rec.email,
            detail=f"{sum(counts.values())} rows across {len(counts)} tables"
@@ -9110,7 +9553,8 @@ def _reactivate_on_signin(db: Session, user: "User") -> str:
 # rather than the record destroyed.
 ANONYMOUS_ACTOR = "deleted-user@goyo.invalid"
 
-def purge_personal_data(db: Session, email: str) -> dict:
+def purge_personal_data(db: Session, email: str,
+                        user_id: Optional[int] = None) -> dict:
     """Erase everything personal about `email`, permanently.
 
     Runs once the 30-day restore window has closed. Deleting the account used
@@ -9147,9 +9591,27 @@ def purge_personal_data(db: Session, email: str) -> dict:
     # bytes here instead, ignoring errors, was how a failed R2 call left a
     # photo public with nothing left that knew its key.
     doomed_media = []
-    user = db.query(User).filter(User.email == email).first()
+    # The account the work was filed for (deleted_accounts.user_id). The
+    # address is only where its MOVED rows are kept, and only while nobody
+    # else holds it: run_deletion_maintenance checks that before calling.
+    user = (db.query(User).filter(User.id == user_id).first()
+            if user_id is not None
+            else db.query(User).filter(User.email == email).first())
+    holder = _account_id(db, email)
+    if user_id is not None and holder is not None and holder != user_id:
+        raise RuntimeError("address has another holder")
     if user is not None:
         doomed_media.append(user.profile_image_url)
+
+    # OWNED tables go by the account, never the address. Rows nobody owns
+    # under this address (quarantined for review) are not this account's to
+    # erase -- nor anyone else's to keep -- so they wait for the owner.
+    owner = user_id if user_id is not None else (user.id if user is not None else None)
+
+    def _owned_rows(model):
+        if owner is None:
+            return db.query(model).filter(literal(False))
+        return db.query(model).filter(model.user_id == owner)
 
     profile = (db.query(ConnectProfile)
                .filter(ConnectProfile.user_email == email).first())
@@ -9157,13 +9619,12 @@ def purge_personal_data(db: Session, email: str) -> dict:
         doomed_media += [profile.main_image_url, profile.profile_image_url,
                          profile.traveler_image_url]
 
-    photos = db.query(VisitPhoto).filter(VisitPhoto.user_email == email).all()
+    photos = _owned_rows(VisitPhoto).all()
     doomed_media += [p.image_url for p in photos]
 
     # ── Ratings: capture the affected places before deleting so their public
     # averages can be recomputed without this user's contribution.
-    rated_place_ids = [r.place_id for r in db.query(PlaceRating)
-                       .filter(PlaceRating.user_email == email).all()]
+    rated_place_ids = [r.place_id for r in _owned_rows(PlaceRating).all()]
 
     # ── Connect: a 1:1 conversation with a deleted account has no future, and
     # keeping it would retain both sides' messages. Matches go with it.
@@ -9310,11 +9771,12 @@ def purge_personal_data(db: Session, email: str) -> dict:
     # App feedback is product input, like a report filed: it keeps its
     # substance and loses its sender -- including any address or number the
     # sender typed into it ("email me when it's fixed").
-    feedback = (db.query(AppFeedback)
-                .filter(AppFeedback.user_email == email).all())
+    feedback = _owned_rows(AppFeedback).all()
     for f in feedback:
         f.text = redact_contact_details(f.text)
         f.user_email = None
+        f.user_id = None            # nobody's now, by design rather than by gap
+        f.owner_state = account_ownership.UNOWNED
     _n("app_feedback_anonymised", len(feedback))
 
     # ── Activity, content and security logs owned by this user.
@@ -9333,23 +9795,17 @@ def purge_personal_data(db: Session, email: str) -> dict:
     _n("support_threads", db.query(SupportThread)
        .filter(SupportThread.user_email == email)
        .delete(synchronize_session=False))
-    _n("visit_photos", db.query(VisitPhoto)
-       .filter(VisitPhoto.user_email == email)
+    _n("visit_photos", _owned_rows(VisitPhoto)
        .delete(synchronize_session=False))
-    _n("place_visits", db.query(PlaceVisit)
-       .filter(PlaceVisit.user_email == email)
+    _n("place_visits", _owned_rows(PlaceVisit)
        .delete(synchronize_session=False))
-    _n("place_ratings", db.query(PlaceRating)
-       .filter(PlaceRating.user_email == email)
+    _n("place_ratings", _owned_rows(PlaceRating)
        .delete(synchronize_session=False))
-    _n("saved_places", db.query(SavedPlace)
-       .filter(SavedPlace.user_email == email)
+    _n("saved_places", _owned_rows(SavedPlace)
        .delete(synchronize_session=False))
-    _n("saved_itineraries", db.query(SavedItinerary)
-       .filter(SavedItinerary.user_email == email)
+    _n("saved_itineraries", _owned_rows(SavedItinerary)
        .delete(synchronize_session=False))
-    _n("login_events", db.query(LoginEvent)
-       .filter(LoginEvent.user_email == email)
+    _n("login_events", _owned_rows(LoginEvent)
        .delete(synchronize_session=False))
     # Deleting the account revoked its sessions, and that already took its
     # phones (_bump_token_version). This is the purge not leaning on it.
@@ -9360,23 +9816,19 @@ def purge_personal_data(db: Session, email: str) -> dict:
     # what we concluded from it -- so both go with the account, and the
     # profile especially: it is the one row that would otherwise outlive
     # everything it was derived from.
-    _n("behaviour_events", db.query(BehaviourEvent)
-       .filter(BehaviourEvent.user_email == email)
+    _n("behaviour_events", _owned_rows(BehaviourEvent)
        .delete(synchronize_session=False))
-    _n("user_preference_profiles", db.query(UserPreferenceProfile)
-       .filter(UserPreferenceProfile.user_email == email)
+    _n("user_preference_profiles", _owned_rows(UserPreferenceProfile)
        .delete(synchronize_session=False))
     # Children first: the item rows are found through their parent, so
     # deleting the parent first would strand them with nothing pointing at
     # them and nothing left to find them by.
-    _generated_ids = [row.id for row in db.query(GeneratedItinerary.id)
-                      .filter(GeneratedItinerary.user_email == email).all()]
+    _generated_ids = [row.id for row in _owned_rows(GeneratedItinerary).all()]
     if _generated_ids:
         _n("itinerary_items", db.query(ItineraryItem)
            .filter(ItineraryItem.generated_itinerary_id.in_(_generated_ids))
            .delete(synchronize_session=False))
-    _n("generated_itineraries", db.query(GeneratedItinerary)
-       .filter(GeneratedItinerary.user_email == email)
+    _n("generated_itineraries", _owned_rows(GeneratedItinerary)
        .delete(synchronize_session=False))
     _n("login_codes", db.query(LoginCode)
        .filter(LoginCode.email == email)
@@ -9388,8 +9840,7 @@ def purge_personal_data(db: Session, email: str) -> dict:
        .filter((Referral.referrer_email == email) |
                (Referral.referred_email == email))
        .delete(synchronize_session=False))
-    _n("user_coins", db.query(UserCoin)
-       .filter(UserCoin.user_email == email)
+    _n("user_coins", _owned_rows(UserCoin)
        .delete(synchronize_session=False))
 
     # Public map contributions survive, de-attributed.
@@ -9437,13 +9888,25 @@ def run_deletion_maintenance(db: Session) -> dict:
         # A restored account is live again — leave it entirely alone.
         if rec.restored:
             continue
+        # Erasing goes by the account the record was filed for, never by the
+        # address alone: an address can have a new holder by now, and its
+        # history must never authorise erasing them. Unbound (legacy, not
+        # bindable) or re-held: held for review, every day, until resolved.
+        if not rec.purged_at and not _restorable(rec):
+            holder = _account_id(db, rec.email)
+            if rec.user_id is None or (holder is not None and holder != rec.user_id):
+                _audit("system", "account_purge_held", target=rec.email,
+                       detail=("unbound record" if rec.user_id is None
+                               else "the address has another holder"),
+                       severity="warning")
+                continue
         # One account at a time, each in its own transaction: an account
         # whose purge fails must not stop every account queued after it (and
         # the expiry steps below) from running, every day, for good.
         try:
             if age > cutoff_days:
                 if not rec.purged_at:
-                    purge_personal_data(db, rec.email)
+                    purge_personal_data(db, rec.email, rec.user_id)
                 db.delete(rec)
                 db.commit()
                 expired += 1
@@ -9693,6 +10156,17 @@ def run_scheduled_maintenance(force: bool = False) -> dict:
         # the 90 this used to keep). See retention.POLICIES.
         result.update(run_retention(db))
         result["place_signals"] = recompute_place_signals(db)
+        # Rows the previous container wrote mid-deploy, before it stopped.
+        # Under the schema lock, as at startup: a booting worker may be at it.
+        lock = _begin_schema_lock(engine)
+        try:
+            settled = backfill_account_ownership().get("tables", {})
+        finally:
+            _end_schema_lock(lock)
+        result["ownership_settled"] = sum(
+            c[account_ownership.OWNED] + c[account_ownership.UNOWNED]
+            + sum(c[account_ownership.QUARANTINED].values())
+            for c in settled.values())
         if any(v for k, v in result.items() if k != "skipped"):
             print(f"[maintenance] {result}")
         return result
@@ -9737,7 +10211,8 @@ def user_progress(db: Session, email: str):
     visits = (
         db.query(PlaceVisit)
         .join(Place, Place.id == PlaceVisit.place_id)
-        .filter(PlaceVisit.user_email == email, Place.status != "rejected")
+        .filter(PlaceVisit.user_id == _require_account_id(db, email),
+                Place.status != "rejected")
         .all()
     )
     total_xp = sum(v.points_awarded or 0 for v in visits)
@@ -9773,13 +10248,14 @@ def claim_place_visit(place_id: int, claim: VisitClaimSchema,
     email = (claim.user_email or "").strip().lower()
     if not email:
         raise HTTPException(status_code=401, detail="Sign in to complete places")
+    uid = _require_account_id(db, email)
 
     place = db.query(Place).filter(Place.id == place_id).first()
     if not place:
         raise HTTPException(status_code=404, detail="Place not found")
 
     if db.query(PlaceVisit).filter(
-        PlaceVisit.user_email == email, PlaceVisit.place_id == place_id
+        PlaceVisit.user_id == uid, PlaceVisit.place_id == place_id
     ).first():
         raise HTTPException(status_code=400, detail="You already completed this place")
 
@@ -9821,7 +10297,7 @@ def claim_place_visit(place_id: int, claim: VisitClaimSchema,
     # compared by real elapsed time, not sync order.
     last = (
         db.query(PlaceVisit)
-        .filter(PlaceVisit.user_email == email)
+        .filter(PlaceVisit.user_id == uid)
         .order_by(PlaceVisit.id.desc())
         .first()
     )
@@ -9850,6 +10326,8 @@ def claim_place_visit(place_id: int, claim: VisitClaimSchema,
     # read as "done". Nothing else is awarded here: XP is summed from visit
     # rows and coins settle from that level in user_progress, so only the
     # request whose row went in can change either.
+    # The owner index (ux_place_visits_owner) is a conflict too, and the same
+    # answer: this account already has this place.
     # No conflict target: (user_email, place_id) is the table's only unique
     # key besides the serial id, and a target naming columns is an error on
     # any database whose unique index does not match it exactly. A unique key
@@ -9862,6 +10340,7 @@ def claim_place_visit(place_id: int, claim: VisitClaimSchema,
     recorded = db.execute(
         insert_new(PlaceVisit).values(
             user_email=email,
+            **_owned(uid),
             place_id=place_id,
             visited_at=visit_time.isoformat(),
             lat=claim.lat,
@@ -9894,20 +10373,22 @@ def add_visit_photo(
     # here -- otherwise anyone can post photos in another traveller's name.
     require_self(request, user_email)
     email = user_email.strip().lower()
+    uid = _require_account_id(db, email)
     if not db.query(Place).filter(Place.id == place_id).first():
         raise HTTPException(status_code=404, detail="Place not found")
     if not db.query(PlaceVisit).filter(
-        PlaceVisit.user_email == email, PlaceVisit.place_id == place_id
+        PlaceVisit.user_id == uid, PlaceVisit.place_id == place_id
     ).first():
         raise HTTPException(status_code=403, detail="Complete this place before adding photos")
     count = db.query(VisitPhoto).filter(
-        VisitPhoto.user_email == email, VisitPhoto.place_id == place_id
+        VisitPhoto.user_id == uid, VisitPhoto.place_id == place_id
     ).count()
     if count >= 3:
         raise HTTPException(status_code=400, detail="Photo limit reached (3 per place)")
 
     photo = VisitPhoto(
         user_email=email,
+        **_owned(uid),
         place_id=place_id,
         image_url=save_upload_image(file, personal=True),
         created_at=datetime.utcnow().isoformat(),
@@ -9927,9 +10408,10 @@ def get_visit_photos(place_id: int, request: Request, db: Session = Depends(get_
     # Photos are public, but a contributor's email is not: only ever echo the
     # caller's own address (the client uses it to mark "your photos"); everyone
     # else's is redacted so this endpoint can't enumerate who visited a place.
-    caller = (bearer_email(request) or "").strip().lower()
+    found = bearer_account(request)
+    caller = found[1] if found else None
     return [{"id": p.id,
-             "user_email": p.user_email if (caller and p.user_email == caller) else None,
+             "user_email": p.user_email if (caller is not None and p.user_id == caller) else None,
              "image_url": p.image_url} for p in rows]
 
 @app.get("/api/app/places/{place_id}/hours")
@@ -9989,17 +10471,23 @@ def get_place_trailheads(place_id: int, request: Request, db: Session = Depends(
 # User Saved Places Endpoints
 @app.get("/api/app/users/{email}/saved-places", response_model=List[int])
 def get_saved_places(email: str, db: Session = Depends(get_db)):
-    saved = db.query(SavedPlace).filter(SavedPlace.user_email == email).all()
+    uid = _require_account_id(db, email)
+    saved = db.query(SavedPlace).filter(SavedPlace.user_id == uid).all()
     return [s.place_id for s in saved]
 
 @app.post("/api/app/users/{email}/saved-places/{place_id}")
 def save_user_place(email: str, place_id: int, db: Session = Depends(get_db)):
-    existing = db.query(SavedPlace).filter(SavedPlace.user_email == email, SavedPlace.place_id == place_id).first()
+    uid = _require_account_id(db, email)
+    existing = db.query(SavedPlace).filter(SavedPlace.user_id == uid, SavedPlace.place_id == place_id).first()
     if existing:
         return {"status": "already_saved"}
-    db_saved = SavedPlace(user_email=email, place_id=place_id)
+    db_saved = SavedPlace(user_email=email, place_id=place_id, **_owned(uid))
     db.add(db_saved)
-    db.commit()
+    try:
+        db.commit()
+    except IntegrityError:
+        db.rollback()       # a second tap won the race; ux_saved_places_owner held
+        return {"status": "already_saved"}
     # Saving a spot card is a smaller, narrower "yes" than saving a whole
     # trip -- it says something about this place, not about a kind of day --
     # so it teaches at a fraction of the weight.
@@ -10013,13 +10501,15 @@ def save_user_place(email: str, place_id: int, db: Session = Depends(get_db)):
 
 @app.delete("/api/app/users/{email}/saved-places/clear")
 def clear_user_saved_places(email: str, db: Session = Depends(get_db)):
-    db.query(SavedPlace).filter(SavedPlace.user_email == email).delete()
+    uid = _require_account_id(db, email)
+    db.query(SavedPlace).filter(SavedPlace.user_id == uid).delete()
     db.commit()
     return {"status": "cleared"}
 
 @app.delete("/api/app/users/{email}/saved-places/{place_id}")
 def unsave_user_place(email: str, place_id: int, db: Session = Depends(get_db)):
-    db_saved = db.query(SavedPlace).filter(SavedPlace.user_email == email, SavedPlace.place_id == place_id).first()
+    uid = _require_account_id(db, email)
+    db_saved = db.query(SavedPlace).filter(SavedPlace.user_id == uid, SavedPlace.place_id == place_id).first()
     if db_saved:
         db.delete(db_saved)
         db.commit()
@@ -11269,9 +11759,10 @@ def _serialize_saved_itinerary(rec: SavedItinerary, include_body: bool = True):
 
 @app.get("/api/app/users/{email}/itineraries")
 def list_saved_itineraries(email: str, db: Session = Depends(get_db)):
+    uid = _require_account_id(db, email)     # the account, not the address
     recs = (
         db.query(SavedItinerary)
-        .filter(SavedItinerary.user_email == email)
+        .filter(SavedItinerary.user_id == uid)
         .order_by(SavedItinerary.id.desc())
         .all()
     )
@@ -11286,11 +11777,12 @@ def save_itinerary_history(email: str, data: ItinerarySaveSchema, evict_oldest: 
     """History keeps the last MAX_ITINERARY_HISTORY builds. Automatic
     after-build saves pass evict_oldest=true so the history rolls (oldest
     drops off); manual saves without it still get the explicit 400."""
-    count = db.query(SavedItinerary).filter(SavedItinerary.user_email == email).count()
+    uid = _require_account_id(db, email)
+    count = db.query(SavedItinerary).filter(SavedItinerary.user_id == uid).count()
     while evict_oldest and count >= MAX_ITINERARY_HISTORY:
         oldest = (
             db.query(SavedItinerary)
-            .filter(SavedItinerary.user_email == email)
+            .filter(SavedItinerary.user_id == uid)
             .order_by(SavedItinerary.id.asc())
             .first()
         )
@@ -11306,6 +11798,7 @@ def save_itinerary_history(email: str, data: ItinerarySaveSchema, evict_oldest: 
         )
     rec = SavedItinerary(
         user_email=email,
+        **_owned(uid),
         name=data.name.strip() or "My itinerary",
         created_at=datetime.now().strftime("%Y-%m-%d %H:%M"),
         payload_json=pyjson.dumps(data.payload),
@@ -11332,7 +11825,7 @@ def update_completed_days(itinerary_id: int, data: CompletedDaysSchema,
     rec = db.query(SavedItinerary).filter(SavedItinerary.id == itinerary_id).first()
     if not rec:
         raise HTTPException(status_code=404, detail="Itinerary not found")
-    require_self(request, rec.user_email)   # editing someone else's trip
+    require_owner(request, rec.user_id)     # editing someone else's trip
     rec.completed_days = ",".join(str(d) for d in sorted(set(data.completed_days)))
     db.commit()
     return {"status": "success", "completed_days": sorted(set(data.completed_days))}
@@ -11343,14 +11836,15 @@ def delete_saved_itinerary(itinerary_id: int, request: Request,
     rec = db.query(SavedItinerary).filter(SavedItinerary.id == itinerary_id).first()
     if not rec:
         raise HTTPException(status_code=404, detail="Itinerary not found")
-    require_self(request, rec.user_email)   # deleting someone else's trip
+    require_owner(request, rec.user_id)     # deleting someone else's trip
     db.delete(rec)
     db.commit()
     return {"status": "success"}
 
 @app.delete("/api/app/users/{email}/itineraries")
 def clear_itinerary_history(email: str, db: Session = Depends(get_db)):
-    db.query(SavedItinerary).filter(SavedItinerary.user_email == email).delete()
+    uid = _require_account_id(db, email)
+    db.query(SavedItinerary).filter(SavedItinerary.user_id == uid).delete()
     db.commit()
     return {"status": "cleared"}
 
@@ -12017,6 +12511,345 @@ class ModerationAppeal(Base):
     decided_by = Column(String, nullable=True)
     decided_at = Column(String, nullable=True)
     decision_note = Column(Text, nullable=True)
+
+# ── Who owns a row: the account, never the address ─────────────────────────
+# Every column that names a person by address, and what an address change does
+# with it (design: .claude/workflow/account-id-ownership/design.md). A rename
+# used to move users.email and nothing else, so the renamed admin lost their
+# data and the next holder of the old address inherited it.
+#   ACCOUNT  users.email itself.
+#   OWNED    the row also carries user_id, and that is the owner; the address
+#            is a copy. Reads go by user_id. A rename refreshes the copy.
+#   MOVED    still keyed by address (mostly two-party references). A rename
+#            moves these to the new address, under the exclusive address lock.
+#   HISTORY  the address as it was at the time; never rewritten.
+# test_account_ownership fails on any address column missing from this list.
+ACCOUNT_EMAIL_COLUMNS = [
+    (User, "email", "ACCOUNT"),
+    (SavedItinerary, "user_email", "OWNED"),
+    (SavedPlace, "user_email", "OWNED"),
+    (PlaceVisit, "user_email", "OWNED"),
+    (VisitPhoto, "user_email", "OWNED"),
+    (PlaceRating, "user_email", "OWNED"),
+    (UserCoin, "user_email", "OWNED"),
+    (GeneratedItinerary, "user_email", "OWNED"),
+    (BehaviourEvent, "user_email", "OWNED"),
+    (UserPreferenceProfile, "user_email", "OWNED"),
+    (LoginEvent, "user_email", "OWNED"),
+    (AppFeedback, "user_email", "OWNED"),
+    (AppFeedback, "assignee_email", "MOVED"),
+    (ConnectProfile, "user_email", "MOVED"),
+    (SwipeAction, "swiper_email", "MOVED"),
+    (SwipeAction, "target_email", "MOVED"),
+    (ConnectMatch, "user_a", "MOVED"),
+    (ConnectMatch, "user_b", "MOVED"),
+    (ConnectMessage, "sender_email", "MOVED"),
+    (UserMasterKey, "user_email", "MOVED"),
+    (ChatKey, "user_email", "MOVED"),
+    (MessageLike, "user_email", "MOVED"),
+    (ConnectReport, "reporter_email", "MOVED"),
+    (ConnectReport, "reported_email", "MOVED"),
+    (MeshReport, "reporter_email", "MOVED"),
+    (ConnectBlock, "blocker_email", "MOVED"),
+    (ConnectBlock, "blocked_email", "MOVED"),
+    (ConnectImageHash, "user_email", "MOVED"),
+    (ConnectNotification, "user_email", "MOVED"),
+    (IntroMessage, "sender_email", "MOVED"),
+    (IntroMessage, "target_email", "MOVED"),
+    (ConnectMute, "user_email", "MOVED"),
+    (NearbyDeviceKey, "user_email", "MOVED"),
+    (NearbyKeyChallenge, "user_email", "MOVED"),
+    (NearbyPreference, "user_email", "MOVED"),
+    (NearbyBlock, "blocker_email", "MOVED"),
+    (NearbyBlock, "blocked_email", "MOVED"),
+    (NearbyLinkConsent, "uploaded_by", "MOVED"),
+    (SafetyReport, "reporter_email", "MOVED"),
+    (SafetyReport, "reported_email", "MOVED"),
+    (SafetyReport, "assigned_to", "MOVED"),
+    (RiskSignal, "subject_email", "MOVED"),
+    (ModerationAction, "subject_email", "MOVED"),   # a ban follows the account
+    (ModerationAppeal, "user_email", "MOVED"),
+    (Referral, "referrer_email", "MOVED"),
+    (Referral, "referred_email", "MOVED"),
+    (SupportMessage, "user_email", "MOVED"),
+    (SupportThread, "user_email", "MOVED"),
+    (SupportThread, "assignee_email", "MOVED"),
+    (PushDevice, "user_email", "MOVED"),
+    (Place, "created_by", "MOVED"),
+    (AuditLog, "actor", "HISTORY"),
+    (AuditLog, "target", "HISTORY"),
+    (FeedbackEvent, "actor", "HISTORY"),
+    (ModerationAction, "actor", "HISTORY"),
+    (ModerationAction, "revoked_by", "HISTORY"),
+    (ModerationAppeal, "decided_by", "HISTORY"),
+    (LoginCode, "email", "HISTORY"),            # #92 burns both addresses' codes
+    (DeletedAccount, "email", "HISTORY"),       # anti-farming ledger; work binds to user_id
+    (DeletionRequest, "email", "HISTORY"),
+    (AdminEmailChange, "old_email", "HISTORY"),
+    (AdminEmailChange, "new_email", "HISTORY"),
+    (OwnershipReview, "address", "HISTORY"),
+    (OwnershipReview, "resolved_by", "HISTORY"),
+    (AddressEvent, "address", "HISTORY"),
+]
+OWNED_MODELS = [m for m, _c, kind in ACCOUNT_EMAIL_COLUMNS if kind == "OWNED"]
+
+# ── Addresses changing hands ────────────────────────────────────────────────
+# An address is taken (a new account, a rename's new address) or released (a
+# rename's old one). Three rules keep anything from following the address
+# instead of the account:
+#   * taking one: _claim_address refuses an address that still has anything
+#     attached -- an account, leftovers in a MOVED or OWNED table, unsettled
+#     deletion work -- or that was released less than ADDRESS_REUSE_FENCE_S ago,
+#     longer than a cached session check lives (_TV_TTL_S);
+#   * the rename and the taking hold the address's advisory lock exclusively;
+#   * every write naming an address holds it shared (_guard_address_writes), and
+#     is refused if the address moved after the writer's session began, or was
+#     released and nobody holds it now. So a write racing a rename either lands
+#     before it and is moved with everything else, or is refused.
+ADDRESS_REUSE_FENCE_S = 120
+_ADDRESS_LOCK_NS = 0x476F4164        # "GoAd"; the two-int key space, like the chat-key lock
+
+_LIVE_REF_COLUMNS: dict = {}
+for _m, _c, _k in ACCOUNT_EMAIL_COLUMNS:
+    if _k in ("OWNED", "MOVED"):
+        _LIVE_REF_COLUMNS.setdefault(_m, []).append(_c)
+
+class AddressInMotion(HTTPException):
+    """A write named an address that changed hands under it. Retryable: the
+    retry reads the address afresh."""
+    def __init__(self):
+        super().__init__(status_code=409,
+                         detail="Please try again in a moment.")
+
+ADDRESS_UNAVAILABLE = ("This email can't be used for a new account yet. "
+                       "Contact support.")
+
+def _norm_address(address) -> str:
+    return (address or "").strip().lower() if isinstance(address, str) else ""
+
+def _lock_address(db: Session, address: str, shared: bool) -> None:
+    """The address's transaction-scoped advisory lock (Postgres; SQLite has one
+    writer anyway). Shared for writers, exclusive for taking and releasing."""
+    if db.get_bind().dialect.name != "postgresql":
+        return
+    fn = "pg_advisory_xact_lock_shared" if shared else "pg_advisory_xact_lock"
+    db.execute(text(f"SELECT {fn}(:ns, hashtext(:a))"),
+               {"ns": _ADDRESS_LOCK_NS, "a": address})
+
+def _record_address_event(db: Session, address: str, kind: str,
+                          user_id: Optional[int]) -> None:
+    """Note that `address` was taken or released. This session's own writes
+    under it are then exempt from _guard_address_writes."""
+    address = _norm_address(address)
+    db.add(AddressEvent(address=address, kind=kind, user_id=user_id,
+                        at=time.time()))
+    db.info.setdefault("own_address_events", set()).add(address)
+
+def _address_blockers(db: Session, address: str,
+                      acquirer_id: Optional[int] = None) -> List[str]:
+    """Why `address` cannot be taken now, or [] when it can. `acquirer_id` is
+    the account taking it, when one exists already (a rename): its own rows
+    are no obstacle. Compared lower-cased, as the addresses were written by
+    code that did not always lower-case them."""
+    a = _norm_address(address)
+    out: List[str] = []
+    held = db.query(User.id).filter(func.lower(User.email) == a)
+    if acquirer_id is not None:
+        held = held.filter(User.id != acquirer_id)
+    if held.first() is not None:
+        out.append("held")
+    released = (db.query(AddressEvent.at)
+                .filter(AddressEvent.address == a,
+                        AddressEvent.kind == "released")
+                .order_by(AddressEvent.at.desc()).first())
+    if released is not None and time.time() - (released[0] or 0) < ADDRESS_REUSE_FENCE_S:
+        out.append("recently_released")
+    for model, col, kind in ACCOUNT_EMAIL_COLUMNS:
+        if kind != "MOVED":
+            continue
+        column = getattr(model, col)
+        if db.query(column).filter(func.lower(column) == a).first() is not None:
+            out.append("moved_rows")
+            break
+    for model in OWNED_MODELS:
+        q = db.query(model.id).filter(func.lower(model.user_email) == a)
+        if acquirer_id is not None:
+            q = q.filter(or_(model.user_id == None,          # noqa: E711
+                             model.user_id != acquirer_id))
+        if q.first() is not None:
+            out.append("owned_rows")
+            break
+    else:
+        # A quarantined row keeps its address only in its review
+        # (account_ownership.quarantined_copy); until that is resolved, the
+        # address is not free for anyone new.
+        if (db.query(OwnershipReview.id)
+                .filter(OwnershipReview.address == a,
+                        OwnershipReview.resolved_at == None)     # noqa: E711
+                .first() is not None):
+            out.append("owned_rows")
+    if (db.query(DeletedAccount.id)
+            .filter(func.lower(DeletedAccount.email) == a,
+                    or_(DeletedAccount.restored == False,      # noqa: E712
+                        DeletedAccount.restored == None),      # noqa: E711
+                    DeletedAccount.purged_at == None)          # noqa: E711
+            .first() is not None):
+        out.append("deletion_pending")
+    return out
+
+def _claim_address(db: Session, address: str,
+                   acquirer_id: Optional[int] = None) -> None:
+    """Hold `address` exclusively for the caller's transaction, or 409 when it
+    still has anything attached (_address_blockers). The caller commits."""
+    a = _norm_address(address)
+    _lock_address(db, a, shared=False)
+    blockers = _address_blockers(db, a, acquirer_id)
+    if blockers:
+        db.rollback()                       # releases the lock
+        _audit("system", "address_acquisition_held", target=a,
+               detail=",".join(blockers), severity="warning")
+        raise HTTPException(status_code=409, detail=ADDRESS_UNAVAILABLE)
+
+def _session_opened(session, transaction, connection) -> None:
+    session.info.setdefault("opened_at", time.time())
+
+def _guard_address_writes(session, flush_context, instances) -> None:
+    """Every write naming an address, from every path: the listener is on the
+    session factory, so a background job cannot forget it either."""
+    from sqlalchemy import inspect as _sa_inspect
+    addresses = set()
+    for obj in list(session.new) + list(session.dirty):
+        cols = _LIVE_REF_COLUMNS.get(type(obj))
+        if not cols:
+            continue
+        fresh = obj in session.new
+        state = _sa_inspect(obj)
+        for col in cols:
+            if fresh:
+                value = getattr(obj, col, None)
+            else:
+                added = state.attrs[col].history.added
+                if not added:
+                    continue
+                value = added[-1]
+            a = _norm_address(value)
+            if "@" in a:
+                addresses.add(a)
+    own = session.info.get("own_address_events", set())
+    opened = session.info.get("opened_at", time.time())
+    for a in sorted(addresses - own):
+        _lock_address(session, a, shared=True)
+        last = (session.query(AddressEvent.kind, AddressEvent.at)
+                .filter(AddressEvent.address == a)
+                .order_by(AddressEvent.at.desc(), AddressEvent.id.desc())
+                .first())
+        if last is None:
+            continue
+        if (last[1] or 0) >= opened:
+            raise AddressInMotion()     # moved under this writer
+        if last[0] == "released" and _account_id(session, a) is None:
+            raise AddressInMotion()     # an address its account has left
+
+from sqlalchemy import event as _sa_event
+_sa_event.listen(SessionLocal, "after_begin", _session_opened)
+_sa_event.listen(SessionLocal, "before_flush", _guard_address_writes)
+
+def _move_account_email(db: Session, user: "User", old_email: str,
+                        new_email: str) -> None:
+    """Everything an address change does to the data, in the caller's
+    transaction (the caller then sets users.email and commits).
+
+    OWNED rows keep their owner -- it is user_id -- and only their address copy
+    is refreshed, which keeps the email-unique indexes free for whoever takes
+    the old address next. MOVED rows are re-keyed to the new address. HISTORY
+    keeps what it said. Both addresses are held exclusively first, so a write
+    racing this either committed before it (and is moved with the rest) or is
+    refused by _guard_address_writes.
+
+    Refuses, with nothing written, when the new address still has anything
+    attached, or when the Connect master key cannot be unwrapped: its wrapping
+    is derived from the address, so a key that did not move is chats lost.
+    """
+    old, new = _norm_address(old_email), _norm_address(new_email)
+    for address in sorted({old, new}):
+        _lock_address(db, address, shared=False)
+    blockers = _address_blockers(db, new, acquirer_id=user.id)
+    if blockers:
+        db.rollback()
+        _audit("system", "address_acquisition_held", target=new,
+               detail="rename: " + ",".join(blockers), severity="warning")
+        raise HTTPException(status_code=400, detail=EMAIL_CHANGE_UNAVAILABLE)
+    key = (db.query(UserMasterKey)
+           .filter(func.lower(UserMasterKey.user_email) == old).first())
+    if key is not None:
+        master = key_service.unwrap_master(old, key.wrapped_key)
+        if master is None:
+            db.rollback()
+            raise HTTPException(
+                status_code=409,
+                detail="This account's chat keys could not be moved, so nothing "
+                       "was changed. Contact the GoYo team.")
+        (db.query(UserMasterKey).filter(UserMasterKey.id == key.id)
+           .update({UserMasterKey.user_email: new,
+                    UserMasterKey.wrapped_key: key_service.wrap_master(new, master)},
+                   synchronize_session=False))
+    # Phones go rather than move: every session of the account ends with the
+    # rename, and _bump_token_version, which takes them for a revocation, looks
+    # under the address the account holds when it runs -- by then, none.
+    (db.query(PushDevice).filter(func.lower(PushDevice.user_email) == old)
+       .delete(synchronize_session=False))
+    for model, col, kind in ACCOUNT_EMAIL_COLUMNS:
+        if kind != "MOVED" or model in (UserMasterKey, PushDevice):
+            continue
+        column = getattr(model, col)
+        (db.query(model).filter(func.lower(column) == old)
+           .update({column: new}, synchronize_session=False))
+    # Matches are looked up by the sorted pair; the move may have broken it.
+    for mid, a, b in (db.query(ConnectMatch.id, ConnectMatch.user_a,
+                               ConnectMatch.user_b)
+                      .filter(or_(ConnectMatch.user_a == new,
+                                  ConnectMatch.user_b == new)).all()):
+        if (a or "") > (b or ""):
+            (db.query(ConnectMatch).filter(ConnectMatch.id == mid)
+               .update({ConnectMatch.user_a: b, ConnectMatch.user_b: a},
+                       synchronize_session=False))
+    for model in OWNED_MODELS:
+        (db.query(model).filter(model.user_id == user.id)
+           .update({model.user_email: new}, synchronize_session=False))
+    user.email_since = int(time.time())
+    _record_address_event(db, old, "released", user.id)
+    _record_address_event(db, new, "acquired", user.id)
+
+def account_cutover_status(db: Session) -> dict:
+    """Whether address changes may run: the account-ID cutover is finished.
+
+    The rollback table in design.md says why each matters. Renames stay off
+    (409) until every check holds; nothing here repairs anything."""
+    from sqlalchemy import inspect as _sa_inspect
+    pending = {m.__tablename__: db.query(m).filter(m.owner_state == None).count()   # noqa: E711
+               for m in OWNED_MODELS}
+    present = set()
+    inspector = _sa_inspect(db.get_bind())
+    for _name, table, _cols in _ADDITIVE_UNIQUE_INDEXES:
+        present |= {i["name"] for i in inspector.get_indexes(table)}
+    vault = db.query(GlobalVault).first()
+    in_wallets = int(db.query(func.coalesce(func.sum(UserCoin.coins), 0)).scalar() or 0)
+    checks = {
+        "backfill_complete": not any(pending.values()),
+        "unique_indexes": all(n in present for n, _t, _c in _ADDITIVE_UNIQUE_INDEXES),
+        "wallets_v2": (WALLET_SEAL_V2 and db.query(UserCoin).filter(
+            UserCoin.owner_state == account_ownership.OWNED,
+            or_(UserCoin.seal_version == None,          # noqa: E711
+                UserCoin.seal_version != 2)).count() == 0),
+        "vault_balanced": (vault is not None and (vault.total_minted or 0)
+                           == (vault.coins or 0) + in_wallets),
+        "deletions_bound": db.query(DeletedAccount).filter(
+            DeletedAccount.user_id == None,                # noqa: E711
+            or_(DeletedAccount.restored == False,          # noqa: E712
+                DeletedAccount.restored == None),          # noqa: E711
+            DeletedAccount.purged_at == None).count() == 0,  # noqa: E711
+    }
+    return {"ok": all(checks.values()), "checks": checks, "pending": pending}
 
 _schema_lock = _begin_schema_lock(engine)   # see _SCHEMA_LOCK_KEY
 Base.metadata.create_all(bind=engine)
@@ -13259,7 +14092,10 @@ def connect_profile_details(email: str, viewer: str, db: Session = Depends(get_d
 
     # Traveled places: spots on itinerary days the user marked complete.
     traveled, seen = [], set()
-    for rec in db.query(SavedItinerary).filter(SavedItinerary.user_email == email).all():
+    owner = _account_id(db, email)
+    trips = (db.query(SavedItinerary).filter(SavedItinerary.user_id == owner).all()
+             if owner is not None else [])
+    for rec in trips:
         try:
             done = {int(x) for x in (rec.completed_days or "").split(",") if x}
             if not done:
@@ -16528,7 +17364,7 @@ def backfill_coin_economy():
             for lr in legacy:
                 lr_email, lr_coins, lr_granted = lr[0], lr[1] or 0, lr[2] or 0
                 row = db.query(UserCoin).filter(
-                    UserCoin.user_email == lr_email).first()
+                    UserCoin.user_email == lr_email).first()  # legacy-address-read: pre-owner rows
                 if lr_email == ADMIN_EMAIL:
                     vault_total += lr_coins        # whole reserve → vault
                     if row:
@@ -16558,7 +17394,7 @@ def backfill_coin_economy():
             for u in db.query(User).filter(User.status == "Active").all():
                 if u.role == "Admin" or u.email == ADMIN_EMAIL:
                     continue
-                row = db.query(UserCoin).filter(UserCoin.user_email == u.email).first()
+                row = db.query(UserCoin).filter(UserCoin.user_id == u.id).first()
                 if row is None:
                     _get_coin_row(db, u.email)   # create the wallet (marker)
                     if _deletion_record(db, u.email) is None:
@@ -16570,6 +17406,70 @@ def backfill_coin_economy():
 # a fresh Postgres lost workers to UniqueViolations on user_coins, and the
 # vault's total_minted came out 100-200 coins off -- two workers minting for
 # one user, or two mints reading the vault before either wrote.
+def _owned_specs():
+    """The OWNED tables for the ownership backfill: the column that dates a
+    row (None: no creation stamp -- updated_at moves on every write, so wallets
+    and profiles count as undated), and what makes an owner's row unique."""
+    S = account_ownership.OwnedSpec
+    return [S(SavedItinerary, "created_at", None),
+            S(SavedPlace, None, ("place_id",)),
+            S(PlaceVisit, "visited_at", ("place_id",)),
+            S(VisitPhoto, "created_at", None),
+            S(PlaceRating, None, ("place_id",)),
+            S(UserCoin, None, ()),
+            S(GeneratedItinerary, "created_at", None),
+            S(BehaviourEvent, "created_at", None),
+            S(UserPreferenceProfile, None, ()),
+            S(LoginEvent, "created_at", None),
+            S(AppFeedback, "created_at", None)]
+
+def backfill_account_ownership(db: Optional[Session] = None) -> dict:
+    """Settle every OWNED row written before account-ID ownership, and bind
+    legacy deletion records to their account. Idempotent and evidence-only
+    (account_ownership.backfill): what it cannot prove it quarantines, and
+    never looks at again. Runs at startup under the schema lock and daily, so
+    a row the previous container wrote during a deploy is settled too. Logs
+    counts only, never an address."""
+    own = db is None
+    db = db or SessionLocal()
+    try:
+        users = db.query(User).all()
+        renames = (db.query(AuditLog.actor, AuditLog.target, AuditLog.detail,
+                            AuditLog.created_at)
+                   .filter(AuditLog.action == account_ownership.RENAME_ACTION)
+                   .all())
+        deletions = db.query(DeletedAccount.email, DeletedAccount.restored,
+                             DeletedAccount.purged_at).all()
+        tables = account_ownership.backfill(
+            db, specs=_owned_specs(), users=users, rename_rows=renames,
+            deletion_rows=deletions, review_model=OwnershipReview,
+            now=lambda: datetime.now().isoformat())
+        bound = account_ownership.bind_deletions(
+            db.query(DeletedAccount).filter(
+                DeletedAccount.user_id == None).all(), users)  # noqa: E711
+        db.commit()
+        if any(c[account_ownership.OWNED] or c[account_ownership.UNOWNED]
+               or c[account_ownership.QUARANTINED] for c in tables.values()):
+            log.warning(account_ownership.summarise(tables))
+        return {"tables": tables, "deletions": bound}
+    except Exception as exc:  # noqa: BLE001 -- retried at the next run
+        db.rollback()
+        log.error("[ownership] backfill failed: %s", type(exc).__name__)
+        return {}
+    finally:
+        if own:
+            db.close()
+
+def _reseal_wallets_at_startup():
+    db = SessionLocal()
+    try:
+        reseal_wallets(db)
+    except Exception as exc:  # noqa: BLE001 -- retried at the next start
+        db.rollback()
+        log.error("[ownership] wallet reseal failed: %s", type(exc).__name__)
+    finally:
+        db.close()
+
 _schema_lock = _begin_schema_lock(engine)
 seed_data()
 backfill_coin_economy()
@@ -16581,6 +17481,8 @@ try:
     backfill_restore_deadlines()
 except Exception as _exc:  # noqa: BLE001
     print(f"[schema] could not backfill deleted_accounts.restore_until: {_exc}")
+backfill_account_ownership()
+_reseal_wallets_at_startup()      # only with GOYO_WALLET_SEAL=v2
 _end_schema_lock(_schema_lock)
 # Daily housekeeping from here on: deletion erasure + diagnostics expiry.
 start_maintenance_scheduler()

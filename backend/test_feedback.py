@@ -272,6 +272,7 @@ def test_feedback_update_is_audited():
 
 # ── Account deletion ─────────────────────────────────────────────────────────
 
+
 def test_purge_anonymises_feedback_but_keeps_its_text():
     email = "feedback_purged@test.com"
     token = main.create_session_token(_ensure_account(email))

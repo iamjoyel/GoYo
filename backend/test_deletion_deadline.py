@@ -97,16 +97,21 @@ def _deleted_account(db, email, *, restore_until=DEADLINE, coins=40, paid=3,
     """An account with `coins` earned from the vault and some personal data,
     deleted the real way (so its wallet is back in the vault and its token
     version bumped to 1), then given the deadline the test wants."""
-    db.add(main.User(user_name="old_" + uuid.uuid4().hex[:8], email=email,
-                     password=main.get_password_hash(password), role="User",
-                     status="Active", first_name="Oldname",
-                     joined="Oct 01, 2026"))
+    old = main.User(user_name="old_" + uuid.uuid4().hex[:8], email=email,
+                    password=main.get_password_hash(password), role="User",
+                    status="Active", first_name="Oldname",
+                    joined="Oct 01, 2026")
+    db.add(old)
+    db.flush()
+    # Owned by the account, as the app's own routes write them.
     db.add(main.LoginEvent(user_email=email, device_name="Old phone",
                            ip_address="203.0.113.9",
-                           created_at=datetime.now().isoformat()))
+                           created_at=datetime.now().isoformat(),
+                           user_id=old.id, owner_state="owned"))
     db.add(main.SavedItinerary(user_email=email, name="Old trip",
                                created_at=datetime.now().isoformat(),
-                               payload_json="{}", plan_json="{}"))
+                               payload_json="{}", plan_json="{}",
+                               user_id=old.id, owner_state="owned"))
     db.commit()
     if (main._get_vault(db).coins or 0) < coins:
         main._mint_signup_coins(db)
@@ -566,7 +571,7 @@ def test_late_sign_ins_racing_the_sweep_erase_exactly_once(S, monkeypatch):
     erased = []
     real = main.purge_personal_data
     monkeypatch.setattr(main, "purge_personal_data",
-                        lambda db, e: erased.append(e) or real(db, e))
+                        lambda db, e, *a: erased.append(e) or real(db, e, *a))
     sign_in = _sign_in(email)
     # Every worker has read the user row before any of them locks: the
     # interleaving in which the old code restored a record the sweep was
@@ -614,14 +619,14 @@ def test_a_sign_in_during_cleanup_waits_and_then_respects_it(S, monkeypatch):
     inside, release = threading.Event(), threading.Event()
     real, erased = main.purge_personal_data, []
 
-    def slow_purge(db, e):
+    def slow_purge(db, e, *a):
         erased.append(threading.current_thread().name)
         # Only the sweep is slowed: a sign-in that got past the lock would
         # run straight through, finish, and fail the is_alive check below.
         if threading.current_thread().name == "sweeper":
             inside.set()
             assert release.wait(30)
-        return real(db, e)
+        return real(db, e, *a)
     monkeypatch.setattr(main, "purge_personal_data", slow_purge)
 
     outcome = {}

@@ -75,6 +75,7 @@ def test_a_referral_is_paid_and_marked_in_one_step_and_never_twice():
     try:
         main._mint_signup_coins(db)            # make sure the vault can pay
         referrer, referred = _email("referrer"), _email("referred")
+        _add_user(db, referrer)        # a wallet belongs to an account
         main._get_coin_row(db, referrer)
         ref = main.Referral(code="GOYO-TEST", referrer_email=referrer,
                             referred_email=referred,
@@ -105,6 +106,7 @@ def test_syncing_a_settled_wallet_writes_nothing():
     db = main.SessionLocal()
     try:
         email = _email("settled")
+        _add_user(db, email)           # a wallet belongs to an account
         main._sync_coins(db, email, 0)
         salt = main._get_coin_row(db, email).salt
         main._sync_coins(db, email, 0)
@@ -211,6 +213,7 @@ def test_concurrent_credits_to_one_wallet_conserve_coins(S):
     _seed_vault(S, 10)
     email = _email("wallet")
     with S() as db:
+        _add_user(db, email)           # a wallet belongs to an account
         main._get_coin_row(db, email)
     _race(S, 8, lambda db: [
         main._credit_wallet_from_vault(db, email, 5) for _ in range(5)])
@@ -223,6 +226,8 @@ def test_concurrent_credits_to_one_wallet_conserve_coins(S):
 def test_concurrent_syncs_pay_each_level_once(S):
     _seed_vault(S, 10)
     email = _email("traveller")
+    with S() as db:
+        _add_user(db, email)           # a wallet belongs to an account
     _race(S, 6, lambda db: main._sync_coins(db, email, 3))
     assert _ledger(S) == (1000 - 3 * main.COINS_PER_LEVEL, 1000)
     with S() as db:
@@ -235,6 +240,7 @@ def test_concurrent_settlements_reward_a_referral_once(S):
     _seed_vault(S, 10)
     referrer = _email("referrer")
     with S() as db:
+        _add_user(db, referrer)        # a wallet belongs to an account
         main._get_coin_row(db, referrer)
         db.add(main.Referral(code="GOYO-RACE", referrer_email=referrer,
                              referred_email=_email("referred"),

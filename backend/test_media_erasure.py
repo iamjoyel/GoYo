@@ -153,9 +153,10 @@ def _variants(name):
 def _account(db, email="gone@x.com", days_ago=40):
     """A deleted account past its restore window, holding one of every kind of
     personal media: avatar, Connect photo, visit photo, voice clip."""
-    db.add(main.User(user_name="Gone", email=email, password="x", role="User",
+    gone = main.User(user_name="Gone", email=email, password="x", role="User",
                      status="Deleted", joined="2026-01-01",
-                     profile_image_url="/uploads/avatar1.jpg"))
+                     profile_image_url="/uploads/avatar1.jpg")
+    db.add(gone)
     db.add(main.ConnectProfile(user_email=email, display_name="Gone",
                                main_image_url="/uploads/connect1.png"))
     place = main.Place(place_name="Spot", latitude=1.0, longitude=1.0,
@@ -163,9 +164,11 @@ def _account(db, email="gone@x.com", days_ago=40):
                        status="approved", created_at="2026-01-01")
     db.add(place)
     db.flush()
+    # Owned by the account, as the photo route writes it.
     db.add(main.VisitPhoto(user_email=email, place_id=place.id,
                            image_url="/uploads/visit1.webp",
-                           created_at="2026-01-01"))
+                           created_at="2026-01-01", user_id=gone.id,
+                           owner_state="owned"))
     match = main.ConnectMatch(user_a=email, user_b="zz@x.com",
                               created_at="2026-01-01")
     db.add(match)
@@ -174,7 +177,8 @@ def _account(db, email="gone@x.com", days_ago=40):
                                created_at="2026-01-01 00:00:00",
                                audio_url=f"/uploads/voice/{match.id}-abc.bin"))
     deleted_at = (datetime.now() - timedelta(days=days_ago)).isoformat()
-    rec = main.DeletedAccount(email=email, user_name="Gone",
+    # Filed against the account, as _soft_delete_account files it.
+    rec = main.DeletedAccount(email=email, user_name="Gone", user_id=gone.id,
                               deleted_at=deleted_at)
     db.add(rec)
     db.commit()
@@ -421,9 +425,11 @@ def test_local_disk_jobs_close_after_storage_with_no_cdn_step(tmp_path, monkeypa
 
 def test_a_purged_account_with_no_media_is_erased(r2, cdn):
     db = main.SessionLocal()
-    db.add(main.User(user_name="Bare", email="bare@x.com", password="x",
-                     role="User", status="Deleted", joined="2026-01-01"))
-    rec = main.DeletedAccount(email="bare@x.com", user_name="Bare",
+    bare = main.User(user_name="Bare", email="bare@x.com", password="x",
+                     role="User", status="Deleted", joined="2026-01-01")
+    db.add(bare)
+    db.flush()
+    rec = main.DeletedAccount(email="bare@x.com", user_name="Bare", user_id=bare.id,
                               deleted_at=(datetime.now() - timedelta(days=40)).isoformat())
     db.add(rec)
     db.commit()
@@ -615,7 +621,9 @@ def test_a_visit_photo_is_short_lived(r2):
     db.add(place)
     db.flush()
     db.add(main.PlaceVisit(user_email="cy@x.com", place_id=place.id,
-                           visited_at="2026-01-02"))
+                           visited_at="2026-01-02",
+                           user_id=main._account_id(db, "cy@x.com"),
+                           owner_state="owned"))
     db.commit()
     r = client.post(f"/api/app/places/{place.id}/photos",
                     data={"user_email": "cy@x.com"},

@@ -16,13 +16,16 @@ plugins {
 
 // Release signing credentials live in android/key.properties, which is
 // gitignored — the keystore and its passwords must never be committed. When
-// the file is absent (CI, a fresh clone, any contributor) the release build
-// falls back to debug signing so `flutter build apk --debug` and local
-// release testing still work; only a machine holding key.properties can
-// produce an upload-signed artifact.
+// the file is absent (a fresh clone, any contributor) a local release build
+// falls back to debug signing so release testing still works, labelled
+// "-debugsigned" in its versionName; only a machine holding key.properties
+// can produce an upload-signed artifact. On CI (CI=true, which GitHub Actions
+// and Codemagic set) a release build without it fails instead: a
+// debug-signed "release" APK can't update any installed GoYo.
 val keystoreProperties = Properties()
 val keystorePropertiesFile = rootProject.file("key.properties")
 val hasReleaseSigning = keystorePropertiesFile.exists()
+val isCi = System.getenv("CI") == "true"
 if (hasReleaseSigning) {
     keystoreProperties.load(FileInputStream(keystorePropertiesFile))
 }
@@ -79,6 +82,31 @@ android {
             } else {
                 signingConfigs.getByName("debug")
             }
+            if (!hasReleaseSigning) {
+                versionNameSuffix = "-debugsigned"
+            }
+        }
+    }
+}
+
+// Runs only when a release variant is actually built, so debug builds
+// (ci-flutter.yml's `flutter build apk --debug`) are untouched.
+if (!hasReleaseSigning) {
+    tasks.matching { it.name == "preReleaseBuild" }.configureEach {
+        doFirst {
+            if (isCi) {
+                throw GradleException(
+                    "Release build without android/key.properties on CI: it would be " +
+                        "debug-signed and could not update an installed GoYo. Release " +
+                        "APKs come from Play (see .github/workflows/cd.yml); AABs from " +
+                        "scripts/build-release.sh on the machine holding the upload key."
+                )
+            }
+            logger.quiet(
+                "WARNING: android/key.properties is missing, so this release build is " +
+                    "DEBUG-SIGNED (versionName ends in -debugsigned). Fine for local " +
+                    "testing; it can't be uploaded to Play or update a Play install."
+            )
         }
     }
 }
