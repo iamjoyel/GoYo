@@ -6,5 +6,5 @@ import react from '@vitejs/plugin-react'
 export default defineConfig({
   // Match the site's automatic JSX runtime, including server-rendered components.
   plugins: [react()],
-  test: { environment: 'node', include: ['src/**/*.test.js', 'scripts/**/*.test.mjs'] },
+  test: { environment: 'node', include: ['src/**/*.test.js', 'scripts/**/*.test.mjs', 'worker/**/*.test.js'] },
 })
