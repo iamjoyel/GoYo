@@ -10488,6 +10488,74 @@ def get_user_progress(email: str, db: Session = Depends(get_db)):
     return user_progress(db, email.strip().lower())
 
 # ── Visit photos (up to 3 per user per completed place) ─────────────────────
+# Owner request 2026-11-22: a traveller's own visit photos can be replaced and
+# deleted, and there are never more than three of them per spot. Replace keeps
+# the row (and so its place on the wall, which is ordered by id) and swaps the
+# file; the file let go of is queued in the same commit (enqueue_media_deletion,
+# which leaves alone a file another row still shows: a visit photo promoted to
+# the spot's own picture). Owned by users.id; anyone else gets a 404.
+VISIT_PHOTO_LIMIT = 3
+_VISIT_PHOTO_FULL = ("You've added 3 photos of this spot, the most there can "
+                     "be. Replace or delete one to add another.")
+# Adds and replaces each store a new file (three objects in R2), so they share
+# one allowance; the cap on photos held does not bound how often one is
+# swapped. Deleting is never rationed: it costs nothing and must always work.
+_VISIT_PHOTO_ACCOUNT_LIMIT = 30
+_VISIT_PHOTO_IP_LIMIT = 30
+_VISIT_PHOTO_WINDOW_S = 3600.0
+
+
+def _ration_visit_photo(request: Request) -> None:
+    _ration("visit_photo", request, _VISIT_PHOTO_ACCOUNT_LIMIT,
+            _VISIT_PHOTO_IP_LIMIT, _VISIT_PHOTO_WINDOW_S)
+
+
+def _visit_photo_count(db: Session, uid: int, place_id: int) -> int:
+    return db.query(VisitPhoto).filter(
+        VisitPhoto.user_id == uid, VisitPhoto.place_id == place_id
+    ).count()
+
+
+def _visit_photo_caller(request: Request) -> int:
+    """The account the bearer token is bound to, or 401. The photo routes that
+    name no address take the actor from the token alone."""
+    found = bearer_account(request)
+    uid = found[1] if found else None
+    if uid is None:
+        _log_session_refusal(request)
+        raise _no_account()
+    return uid
+
+
+def _my_visit_photo(db: Session, uid: int, place_id: int, photo_id: int,
+                    lock: bool = False):
+    """The caller's own photo at this spot, or None -- whether it does not
+    exist, is at another spot, or is someone else's (or nobody's: a row with
+    no account id). `lock` re-reads it FOR UPDATE, so two replaces of one
+    photo queue each other's file instead of orphaning one."""
+    q = db.query(VisitPhoto).filter(VisitPhoto.id == photo_id,
+                                    VisitPhoto.place_id == place_id,
+                                    VisitPhoto.user_id == uid)
+    if lock:
+        q = q.with_for_update().populate_existing()
+    return q.first()
+
+
+def _drop_unsaved_upload(db: Session, url: str) -> None:
+    """Queue a file this request stored but did not keep: the re-check after
+    the upload refused it, the photo went away meanwhile, or the commit
+    failed. Best effort -- the caller re-raises what went wrong either way."""
+    try:
+        db.rollback()
+        job = enqueue_media_deletion(db, [url], reason="visit_photo_unsaved")
+        job_id = job.id if job is not None else None
+        db.commit()
+    except Exception:  # noqa: BLE001 -- an orphan costs little; the error matters
+        db.rollback()
+        return
+    _run_media_job_now(job_id)
+
+
 @app.post("/api/app/places/{place_id}/photos")
 def add_visit_photo(
     place_id: int,
@@ -10507,22 +10575,89 @@ def add_visit_photo(
         PlaceVisit.user_id == uid, PlaceVisit.place_id == place_id
     ).first():
         raise HTTPException(status_code=403, detail="Complete this place before adding photos")
-    count = db.query(VisitPhoto).filter(
-        VisitPhoto.user_id == uid, VisitPhoto.place_id == place_id
-    ).count()
-    if count >= 3:
-        raise HTTPException(status_code=400, detail="Photo limit reached (3 per place)")
+    if _visit_photo_count(db, uid, place_id) >= VISIT_PHOTO_LIMIT:
+        raise HTTPException(status_code=400, detail=_VISIT_PHOTO_FULL)
 
-    photo = VisitPhoto(
-        user_email=email,
-        **_owned(uid),
-        place_id=place_id,
-        image_url=save_upload_image(file, personal=True),
-        created_at=datetime.utcnow().isoformat(),
-    )
-    db.add(photo)
+    _ration_visit_photo(request)
+    # The checks above only read: end their transaction rather than hold a
+    # pooled connection idle through the upload.
+    db.rollback()
+    url = save_upload_image(file, personal=True)
+    try:
+        # Counted again after the upload, under a lock on this traveller's
+        # check-in here: two uploads at once with two photos held both passed
+        # the count above, and the spot ended up with four.
+        visit = (db.query(PlaceVisit)
+                 .filter(PlaceVisit.user_id == uid, PlaceVisit.place_id == place_id)
+                 .with_for_update().first())
+        count = _visit_photo_count(db, uid, place_id)
+        if visit is None:
+            raise HTTPException(status_code=403, detail="Complete this place before adding photos")
+        if count >= VISIT_PHOTO_LIMIT:
+            raise HTTPException(status_code=400, detail=_VISIT_PHOTO_FULL)
+        photo = VisitPhoto(
+            user_email=email,
+            **_owned(uid),
+            place_id=place_id,
+            image_url=url,
+            created_at=datetime.utcnow().isoformat(),
+        )
+        db.add(photo)
+        db.commit()
+    except Exception:
+        _drop_unsaved_upload(db, url)
+        raise
+    return {"status": "added", "id": photo.id, "image_url": photo.image_url,
+            "photos_used": count + 1, "photos_left": VISIT_PHOTO_LIMIT - 1 - count}
+
+@app.put("/api/app/places/{place_id}/photos/{photo_id}")
+def replace_visit_photo(
+    place_id: int,
+    photo_id: int,
+    request: Request,
+    file: UploadFile = File(...),
+    db: Session = Depends(get_db),
+):
+    """Swap the file of one of your own visit photos, keeping the photo (its
+    id, and so its place on the wall). The old file is queued for deletion in
+    the commit that lets go of it. A file that fails the upload checks leaves
+    the photo as it was."""
+    uid = _visit_photo_caller(request)
+    if _my_visit_photo(db, uid, place_id, photo_id) is None:
+        raise HTTPException(status_code=404, detail="Photo not found")
+    _ration_visit_photo(request)
+    db.rollback()       # as in add_visit_photo: no transaction across the upload
+    url = save_upload_image(file, personal=True)
+    try:
+        photo = _my_visit_photo(db, uid, place_id, photo_id, lock=True)
+        if photo is None:       # deleted while the new file was uploading
+            raise HTTPException(status_code=404, detail="Photo not found")
+        old, photo.image_url = photo.image_url, url
+        job = enqueue_media_deletion(db, [old], reason="visit_photo_replaced")
+        job_id = job.id if job is not None else None
+        db.commit()
+    except Exception:
+        _drop_unsaved_upload(db, url)
+        raise
+    _run_media_job_now(job_id)
+    return {"status": "replaced", "id": photo_id, "image_url": url}
+
+@app.delete("/api/app/places/{place_id}/photos/{photo_id}")
+def delete_visit_photo(place_id: int, photo_id: int, request: Request,
+                       db: Session = Depends(get_db)):
+    """Delete one of your own visit photos. Its file is queued for deletion in
+    the same commit, unless another row still shows it."""
+    uid = _visit_photo_caller(request)
+    photo = _my_visit_photo(db, uid, place_id, photo_id, lock=True)
+    if photo is None:
+        raise HTTPException(status_code=404, detail="Photo not found")
+    old = photo.image_url
+    db.delete(photo)
+    job = enqueue_media_deletion(db, [old], reason="visit_photo_deleted")
+    job_id = job.id if job is not None else None
     db.commit()
-    return {"status": "added", "image_url": photo.image_url, "photos_used": count + 1, "photos_left": 2 - count}
+    _run_media_job_now(job_id)
+    return {"status": "deleted", "id": photo_id}
 
 @app.get("/api/app/places/{place_id}/photos")
 def get_visit_photos(place_id: int, request: Request, db: Session = Depends(get_db)):
@@ -10535,11 +10670,16 @@ def get_visit_photos(place_id: int, request: Request, db: Session = Depends(get_
     # Photos are public, but a contributor's email is not: only ever echo the
     # caller's own address (the client uses it to mark "your photos"); everyone
     # else's is redacted so this endpoint can't enumerate who visited a place.
+    # `mine` is what the app offers Replace and Delete on: the same account
+    # test the edit routes make.
     found = bearer_account(request)
     caller = found[1] if found else None
-    return [{"id": p.id,
-             "user_email": p.user_email if (caller is not None and p.user_id == caller) else None,
-             "image_url": p.image_url} for p in rows]
+    out = []
+    for p in rows:
+        mine = caller is not None and p.user_id == caller
+        out.append({"id": p.id, "user_email": p.user_email if mine else None,
+                    "image_url": p.image_url, "mine": mine})
+    return out
 
 @app.get("/api/app/places/{place_id}/hours")
 def get_place_week_hours(place_id: int, request: Request, db: Session = Depends(get_db)):

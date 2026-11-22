@@ -16,6 +16,9 @@ enum PhotoShape {
 
   /// The Connect main photo: the Discover deck card and the profile hero.
   card,
+
+  /// A visit photo of a completed spot: any shape the traveller frames.
+  visit,
 }
 
 /// What one shape asks the cropper for.
@@ -27,6 +30,10 @@ class CropSpec {
   final int quality;
   final bool circle;
 
+  /// False lets the traveller drag the frame to any shape; it starts at
+  /// the photo's own.
+  final bool locked;
+
   const CropSpec({
     required this.ratioX,
     required this.ratioY,
@@ -34,6 +41,7 @@ class CropSpec {
     required this.maxHeight,
     required this.quality,
     required this.circle,
+    this.locked = true,
   });
 }
 
@@ -85,6 +93,18 @@ class PhotoCrop {
       quality: 85,
       circle: false,
     ),
+    // Shown as a square thumbnail on the spot card, so no one shape is
+    // right: a landscape and a portrait both belong. 1600 px is the
+    // server's own long-edge cap.
+    PhotoShape.visit => const CropSpec(
+      ratioX: 4,
+      ratioY: 3,
+      maxWidth: 1600,
+      maxHeight: 1600,
+      quality: 85,
+      circle: false,
+      locked: false,
+    ),
   };
 
   /// The cropper's own screens, in GoYo's colours.
@@ -97,7 +117,11 @@ class PhotoCrop {
   static List<PlatformUiSettings> uiSettings(PhotoShape shape) {
     final s = spec(shape);
     final style = s.circle ? CropStyle.circle : CropStyle.rectangle;
-    final title = shape == PhotoShape.avatar ? 'Profile photo' : 'Main photo';
+    final title = switch (shape) {
+      PhotoShape.avatar => 'Profile photo',
+      PhotoShape.card => 'Main photo',
+      PhotoShape.visit => 'Visit photo',
+    };
     return [
       AndroidUiSettings(
         toolbarTitle: title,
@@ -110,7 +134,7 @@ class PhotoCrop {
         cropFrameColor: Colors.white,
         // A grid helps square up a card; inside a circle it is only noise.
         showCropGrid: !s.circle,
-        lockAspectRatio: true,
+        lockAspectRatio: s.locked,
         // uCrop's scale/rotate strip sits on a white panel no option here
         // can recolour, so the accent read 2.5:1 on it (measured on the
         // emulator) and any accent dark enough for white vanished on the
@@ -125,7 +149,7 @@ class PhotoCrop {
         doneButtonTitle: 'Use photo',
         cancelButtonTitle: 'Cancel',
         cropStyle: style,
-        aspectRatioLockEnabled: true,
+        aspectRatioLockEnabled: s.locked,
         resetAspectRatioEnabled: false,
         aspectRatioPickerButtonHidden: true,
       ),
@@ -171,7 +195,9 @@ class PhotoCrop {
       sourcePath: picked.path,
       maxWidth: s.maxWidth,
       maxHeight: s.maxHeight,
-      aspectRatio: CropAspectRatio(ratioX: s.ratioX, ratioY: s.ratioY),
+      aspectRatio: s.locked
+          ? CropAspectRatio(ratioX: s.ratioX, ratioY: s.ratioY)
+          : null,
       compressFormat: ImageCompressFormat.jpg,
       compressQuality: s.quality,
       uiSettings: uiSettings(shape),
