@@ -523,7 +523,7 @@ void showPlaceSheet(
         // pulled closed. Handing the sheet's own controller to the scroll view
         // is what lets the two share the gesture: scroll while there is more
         // to see, drag the sheet once it is back at the top.
-        return DraggableScrollableSheet(
+        final sheet = DraggableScrollableSheet(
           initialChildSize: openAt,
           minChildSize: 0.4,
           maxChildSize: 0.94,
@@ -1055,9 +1055,9 @@ void showPlaceSheet(
                             if (myPhotoCount < kVisitPhotoLimit)
                             Expanded(
                               child: SoftButton.secondary(
-                                label: photosKnown
-                                    ? 'Photo ($myPhotoCount/$kVisitPhotoLimit)'
-                                    : 'Photo',
+                                // The count is the line below: "Photo (2/3)"
+                                // did not fit beside Share and Navigate.
+                                label: 'Photo',
                                 icon: Icons.add_a_photo_rounded,
                                 compact: true,
                                 expand: true,
@@ -1092,12 +1092,18 @@ void showPlaceSheet(
                             ),
                           ],
                         ),
-                        if (myPhotoCount >= kVisitPhotoLimit) ...[
+                        // Only once a load has said how many: an unread
+                        // count is not zero.
+                        if (photosKnown && myPhotoCount > 0) ...[
                           const SizedBox(height: GoYoSpace.sm),
                           Text(
-                            "You've added $kVisitPhotoLimit photos, the most "
-                            'for one spot. Tap one of yours below to replace '
-                            'or delete it.',
+                            myPhotoCount >= kVisitPhotoLimit
+                                ? "You've added $kVisitPhotoLimit photos, the "
+                                    'most for one spot. Tap one of yours below '
+                                    'to replace or delete it.'
+                                : "You've added $myPhotoCount of "
+                                    '$kVisitPhotoLimit photos. Tap one of yours '
+                                    'below to replace or delete it.',
                             style: GoYoType.caption,
                           ),
                         ],
@@ -1142,6 +1148,21 @@ void showPlaceSheet(
             ),
           ),
           ),
+        );
+        return Stack(
+          children: [
+            sheet,
+            // Where the card's messages show. Every host tells its page's
+            // ScaffoldMessenger, which shows a message on each Scaffold it
+            // knows; the page's own sits under the card, so a refusal was
+            // only read once the card was closed. This one rides on top.
+            // It takes no touches, so the card under it still gets them.
+            const Positioned.fill(
+              child: IgnorePointer(
+                child: Scaffold(backgroundColor: Colors.transparent),
+              ),
+            ),
+          ],
         );
       },
     ),

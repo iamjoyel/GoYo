@@ -1,9 +1,11 @@
 import 'package:flutter/material.dart';
+import 'package:flutter/rendering.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_app/app_theme.dart';
 import 'package:flutter_app/models/place_model.dart';
 import 'package:flutter_app/widgets/place_image.dart';
 import 'package:flutter_app/widgets/place_sheet.dart';
+import 'package:flutter_app/widgets/soft.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:google_fonts/google_fonts.dart';
 import 'package:shared_preferences/shared_preferences.dart';
@@ -27,11 +29,18 @@ void main() {
         'mine': mine,
       };
 
+  // The page the card opens over, as the real hosts hold it: their messages
+  // go to its ScaffoldMessenger.
+  late BuildContext host;
+  void hostSnack(String m) =>
+      ScaffoldMessenger.of(host).showSnackBar(SnackBar(content: Text(m)));
+
   PlaceSheetDeps deps({
     required List<List<Map<String, dynamic>>?> fetches,
     Future<String?> Function(int placeId, int photoId)? replacePhoto,
     Future<bool> Function(int placeId, int photoId)? deletePhoto,
     List<String>? snacks,
+    void Function(String message)? showSnack,
   }) {
     var call = 0;
     return PlaceSheetDeps(
@@ -49,16 +58,16 @@ void main() {
       ratePlace: (_, _) async => null,
       claimVisit: (_) async => null,
       toggleSave: (_, _) async {},
-      showSnack: (m) => snacks?.add(m),
+      showSnack: showSnack ?? (m) => snacks?.add(m),
       fetchHours: (_) async => null,
     );
   }
 
-  Future<void> open(WidgetTester tester, PlaceSheetDeps d) async {
-    tester.view.physicalSize = const Size(1080, 2340);
-    tester.view.devicePixelRatio = 2.625;
+  Future<void> open(WidgetTester tester, PlaceSheetDeps d,
+      {Size physical = const Size(1080, 2340), double ratio = 2.625}) async {
+    tester.view.physicalSize = physical;
+    tester.view.devicePixelRatio = ratio;
     addTearDown(tester.view.reset);
-    late BuildContext host;
     await tester.pumpWidget(MaterialApp(
       theme: buildGoYoTheme(dark: false, systemBars: SystemUiOverlayStyle.dark),
       home: Scaffold(body: Builder(builder: (c) {
@@ -117,7 +126,8 @@ void main() {
     await open(tester, deps(fetches: [
       [photo(1, mine: true), photo(2, mine: true), photo(9, mine: false)],
     ]));
-    expect(find.text('Photo (2/3)'), findsOneWidget);
+    expect(find.byIcon(Icons.add_a_photo_rounded), findsOneWidget);
+    expect(find.textContaining('2 of 3'), findsOneWidget);
     Navigator.of(tester.element(tile(1))).pop();
     await tester.pumpAndSettle();
 
@@ -224,7 +234,65 @@ void main() {
     // claiming "0/3", and the server still keeps the limit.
     await open(tester, deps(fetches: [null]));
     expect(find.text('Traveler photos'), findsNothing);
-    expect(find.text('Photo (0/3)'), findsNothing);
+    expect(find.textContaining('0 of 3'), findsNothing);
     expect(find.text('Photo'), findsOneWidget);
+  });
+
+  // Seen on the OnePlus (411 dp wide): "Photo (2/3)" did not fit beside
+  // Share and Navigate and read "Photo (…".
+  for (final (name, physical, ratio) in [
+    ('a 411 dp phone', const Size(1080, 2340), 2.625),
+    ('a 360 dp phone', const Size(1080, 2280), 3.0),
+  ]) {
+    testWidgets('the photo button label is whole on $name', (tester) async {
+      await open(
+          tester,
+          deps(fetches: [
+            [photo(1, mine: true), photo(2, mine: true)],
+          ]),
+          physical: physical,
+          ratio: ratio);
+      final label = find.descendant(
+          of: find.byType(SoftButton),
+          matching: find.textContaining('Photo'));
+      expect(label, findsOneWidget);
+      expect(tester.renderObject<RenderParagraph>(label).didExceedMaxLines,
+          isFalse);
+      // The count is still told, just not squeezed into the button.
+      expect(find.textContaining('2 of 3'), findsOneWidget);
+    });
+  }
+
+  testWidgets("the card's messages show on the card, not behind it",
+      (tester) async {
+    // Seen on the OnePlus: a refused replace said so to the page under the
+    // card, where nobody could read it until the card was closed.
+    const refusal = 'Too many requests — try again in a few minutes';
+    await open(
+        tester,
+        deps(
+          fetches: [
+            [photo(1, mine: true)],
+          ],
+          showSnack: hostSnack,
+          // The real service tells the host's messenger, then answers null.
+          replacePhoto: (_, _) async {
+            hostSnack(refusal);
+            return null;
+          },
+        ));
+
+    await pressAndHold(tester, 1);
+    await tester.tap(find.text('Replace photo'));
+    await tester.pumpAndSettle();
+
+    final onCard = find.text(refusal).evaluate().where(
+        (e) => ModalRoute.of(e) is ModalBottomSheetRoute);
+    expect(onCard, isNotEmpty, reason: 'shown in the card, above it');
+
+    // The layer the message rides on takes no touches: the card still does.
+    await tester.tap(tile(1));
+    await tester.pumpAndSettle();
+    expect(find.text('Replace photo'), findsOneWidget);
   });
 }
