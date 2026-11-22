@@ -26,6 +26,7 @@ import 'services/location_access.dart';
 import 'services/plurals.dart';
 import 'services/tile_cache.dart';
 import 'services/foreground_poller.dart';
+import 'services/visit_photos.dart';
 import 'widgets/place_sheet.dart';
 import 'widgets/safe_map_camera.dart';
 import 'widgets/slide_to_complete.dart' show showStandCloserPopup;
@@ -1536,47 +1537,13 @@ class _ExplorePageState extends State<ExplorePage>
     return null;
   }
 
-  Future<List<Map<String, dynamic>>> _fetchPlacePhotos(int placeId) async {
-    try {
-      final response = await http.get(
-        Uri.parse('${ApiConfig.baseUrl}/api/app/places/$placeId/photos'),
-      );
-      if (response.statusCode == 200) {
-        return (json.decode(response.body) as List).cast<Map<String, dynamic>>();
-      }
-    } catch (e) {
-      debugPrint("Error fetching photos: $e");
-    }
-    return [];
-  }
+  /// Null when the photos could not be loaded (the sheet keeps what it has).
+  Future<List<Map<String, dynamic>>?> _fetchPlacePhotos(int placeId) =>
+      fetchVisitPhotos(placeId);
 
-  /// Picks an image and uploads it as a visit photo (server enforces 3/user).
-  Future<bool> _uploadVisitPhoto(int placeId) async {
-    try {
-      final picked = await ImagePicker().pickImage(
-        source: ImageSource.gallery,
-        maxWidth: 1600,
-        imageQuality: 85,
-      );
-      if (picked == null) return false;
-      final request = http.MultipartRequest(
-        'POST',
-        Uri.parse('${ApiConfig.baseUrl}/api/app/places/$placeId/photos'),
-      )
-        ..fields['user_email'] = _currentUserEmail
-        ..files.add(await http.MultipartFile.fromPath('file', picked.path));
-      final response = await http.pinnedClient.send(request);
-      if (response.statusCode == 200) {
-        _showSnack('Photo added!');
-        return true;
-      }
-      final body = json.decode(await response.stream.bytesToString());
-      _showSnack(body['detail'] ?? 'Could not upload photo');
-    } catch (e) {
-      _showSnack('Photo upload failed');
-    }
-    return false;
-  }
+  /// Picks, crops and uploads a visit photo (server enforces 3/user).
+  Future<bool> _uploadVisitPhoto(int placeId) =>
+      addVisitPhoto(placeId, _currentUserEmail, _showSnack);
 
   /// The caller has already filled or emptied the bookmark. The store shows
   /// the change on every page and takes it back if the server refuses; its

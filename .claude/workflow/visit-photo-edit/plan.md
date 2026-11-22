@@ -9,8 +9,13 @@ Build note: built in this session rather than one subagent per task. The change 
 block in each of three files, and splitting it would put two agents in the same functions. The
 review stages are covered by `/code-review high` (phase 6), which runs its own reviewers.
 
-## Baseline (worktree at origin/main ab4c7d1)
-See the end of this file once recorded.
+## Baseline (worktree at origin/main ab4c7d1, 2026-11-22)
+- backend, the CI list with the workflow's env and R2/CF/Resend blanked: **2318 passed, 21
+  skipped, 2 failed**. Both failures are pre-existing and local only, in `test_r2_client.py`
+  (`test_config_checksums_only_when_required`, `test_put_object_is_a_plain_put_with_no_crc_trailer`):
+  `TypeError: Got unexpected keyword argument 'request_checksum_calculation'`, because this
+  machine has botocore 1.35.99 and CI installs the pinned newer one.
+- flutter_app: `flutter analyze --no-fatal-infos` no issues; `flutter test` 1542 passed.
 
 ## Backend (`backend/`)
 ### Task 1 — tests first: `test_visit_photo_edit.py`
