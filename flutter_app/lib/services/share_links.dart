@@ -138,10 +138,7 @@ Future<SharedPlaceResult> resolveSharedPlace(String token,
 
 /// Where opened links come from: app_links in the app, a fake in tests.
 abstract class LinkSource {
-  /// The link that launched the app, if one did.
-  Future<Uri?> initialLink();
-
-  /// Links that arrive while the app is running.
+  /// Every opened link, the one that launched the app included.
   Stream<Uri> get links;
 }
 
@@ -149,9 +146,10 @@ class AppLinksSource implements LinkSource {
   AppLinksSource([AppLinks? appLinks]) : _appLinks = appLinks ?? AppLinks();
   final AppLinks _appLinks;
 
-  @override
-  Future<Uri?> initialLink() => _appLinks.getInitialLink();
-
+  /// app_links' stream carries the launch link as well as later ones (its
+  /// README: "initial link and further"). Asking getInitialLink too handed the
+  /// launch link over twice, seconds apart on a slow start, and the spot was
+  /// requested twice.
   @override
   Stream<Uri> get links => _appLinks.uriLinkStream;
 }
@@ -172,7 +170,6 @@ class ShareLinkRouter {
 
   final SharedPlaceResolver _resolve;
   StreamSubscription<Uri>? _sub;
-  bool _initialRead = false;
   void Function(String message)? _snack;
   String? _lastToken;
   DateTime? _lastAt;
@@ -184,16 +181,6 @@ class ShareLinkRouter {
     if (_sub != null) return;
     final from = source ?? AppLinksSource();
     _sub = from.links.listen(handle, onError: (_) {});
-    // The launch link belongs to the launch: a later restart of the router
-    // (a new shell) must not open it again.
-    if (_initialRead) return;
-    _initialRead = true;
-    try {
-      final first = await from.initialLink();
-      if (first != null) await handle(first);
-    } catch (_) {
-      // No initial link to read (or the platform could not say): nothing to open.
-    }
   }
 
   Future<void> stop() async {
@@ -205,9 +192,8 @@ class ShareLinkRouter {
   }
 
   /// Opens one link. Anything that is not a GoYo share link is ignored. The
-  /// same link twice within two seconds is opened once: on a cold start the
-  /// platform can hand over the launch link both as the initial link and on
-  /// the stream.
+  /// same link twice within two seconds is opened once, so a platform that
+  /// repeats a delivery cannot stack two sheets.
   @visibleForTesting
   Future<void> handle(Uri uri) async {
     final token = placeTokenFromUri(uri);

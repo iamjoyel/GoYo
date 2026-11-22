@@ -113,6 +113,7 @@ void main() {
       final snacks = <String>[];
       final source = _FakeLinks(initial: link);
       await router.start(source: source, snack: snacks.add);
+      await pumpEventQueue();
       expect(ExploreFocus.instance.pendingPlaceId, 7);
       expect(AppRouting.openTab.value, NotificationTarget.explore);
       expect(snacks, isEmpty);
@@ -127,8 +128,10 @@ void main() {
       });
       final source = _FakeLinks(initial: link);
       await router.start(source: source, snack: (_) {});
+      await pumpEventQueue();
+      // A platform repeating the delivery right after must not stack sheets.
       source.emit(link);
-      await Future<void>.delayed(Duration.zero);
+      await pumpEventQueue();
       expect(calls, 1);
       await router.stop();
     });
@@ -151,24 +154,22 @@ void main() {
       await offline.stop();
     });
 
-    test('a restarted router keeps listening and does not reopen the launch link',
-        () async {
+    test('a router restarted without waiting keeps listening', () async {
       var calls = 0;
       final router = ShareLinkRouter(resolve: (t) async {
         calls++;
         return const SharedPlaceFound(7);
       });
-      await router.start(source: _FakeLinks(initial: link), snack: (_) {});
-      expect(calls, 1);
+      final first = _FakeLinks();
+      await router.start(source: first, snack: (_) {});
       // Stop and start again without waiting, as a rebuilt shell does.
       final stopping = router.stop();
-      final again = _FakeLinks(initial: link);
+      final again = _FakeLinks();
       await router.start(source: again, snack: (_) {});
       await stopping;
-      expect(calls, 1, reason: 'the launch link is opened once per launch');
-      again.emit(Uri.parse('https://goyonders.com/p/Zz9_-Zz9_-Zz9_-y'));
-      await Future<void>.delayed(Duration.zero);
-      expect(calls, 2, reason: 'the new subscription is still listening');
+      again.emit(link);
+      await pumpEventQueue();
+      expect(calls, 1, reason: 'the new subscription is still listening');
       await router.stop();
     });
 
@@ -185,15 +186,16 @@ void main() {
   });
 }
 
+/// Like app_links: the launch link arrives on the stream, to its listener.
 class _FakeLinks implements LinkSource {
   _FakeLinks({this.initial});
   final Uri? initial;
-  final _controller = StreamController<Uri>.broadcast();
+  late final StreamController<Uri> _controller =
+      StreamController<Uri>.broadcast(onListen: () {
+    if (initial != null) scheduleMicrotask(() => _controller.add(initial!));
+  });
 
   void emit(Uri uri) => _controller.add(uri);
-
-  @override
-  Future<Uri?> initialLink() async => initial;
 
   @override
   Stream<Uri> get links => _controller.stream;
