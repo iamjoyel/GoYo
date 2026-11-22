@@ -159,6 +159,17 @@ Base = declarative_base()
 def get_password_hash(password):
     return bcrypt.hashpw(password.encode('utf-8'), bcrypt.gensalt()).decode('utf-8')
 
+# bcrypt 5 raises ValueError past 72 bytes (older releases silently truncated), so
+# a route that hashes a password it was handed checks this first, or a long
+# passphrase is a 500. Bytes of UTF-8, not characters: 25 x "€" is 75 bytes.
+PASSWORD_MAX_BYTES = 72
+PASSWORD_TOO_LONG = ("Password must be at most 72 bytes — fewer characters "
+                     "if it uses accents or emoji")
+
+def require_password_fits(password):
+    if len(password.encode('utf-8')) > PASSWORD_MAX_BYTES:
+        raise HTTPException(status_code=400, detail=PASSWORD_TOO_LONG)
+
 def verify_password(plain_password, hashed_password):
     # bcrypt.checkpw raises ValueError on a stored hash that isn't valid bcrypt
     # (empty/malformed). Treat that as a failed check, not a 500 -- otherwise a
@@ -3987,6 +3998,7 @@ def register_user(user: RegisterSchema, actor: str = Depends(admin_actor),
     email = validate_email_format(user.email)
     if len(user.password) < 6:
         raise HTTPException(status_code=400, detail="Password must be at least 6 characters")
+    require_password_fits(user.password)
 
     db_user_email = db.query(User).filter(User.email == email).first()
     if db_user_email:
@@ -4351,6 +4363,7 @@ def reset_password(request: Request, data: PasswordResetSchema,
     if len(new_password) < 6:
         raise HTTPException(status_code=400,
                             detail="Password must be at least 6 characters")
+    require_password_fits(new_password)
     user = db.query(User).filter(User.email == email).first()
     if not user or not verify_password(data.current_password or "",
                                        user.password):
