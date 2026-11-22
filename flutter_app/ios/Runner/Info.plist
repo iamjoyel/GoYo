@@ -4,6 +4,8 @@
 <dict>
 	<key>CADisableMinimumFrameDurationOnPhone</key>
 	<true/>
+	<key>FlutterDeepLinkingEnabled</key>
+	<false/>
 	<key>NSMicrophoneUsageDescription</key>
 	<string>GoYo uses the microphone only when you press and hold to record a voice note in a Connect chat. Recordings are encrypted on your device before they are sent.</string>
 	<key>CFBundleDevelopmentRegion</key>
