@@ -1,8 +1,8 @@
 import 'dart:convert';
 
 import 'package:flutter/material.dart';
-import 'package:flutter/services.dart';
 import 'package:image_picker/image_picker.dart';
+import 'package:share_plus/share_plus.dart';
 import '../services/map_chooser.dart';
 
 import '../api_config.dart';
@@ -15,6 +15,7 @@ import '../services/app_sync.dart';
 import '../services/offline_visit_queue.dart';
 import '../services/saved_spots_store.dart';
 import '../services/secure_http.dart' as http;
+import '../services/share_links.dart';
 import '../services/trailheads_source.dart';
 import '../trailhead_map_page.dart';
 import 'category_illustration.dart';
@@ -63,10 +64,20 @@ class PlaceSheetDeps {
   /// passes its own.
   final MapDiscovery? discoverMaps;
 
+  /// A completed spot's public link; [fetchShareLink] unless a test passes
+  /// its own.
+  final Future<ShareLinkResult> Function(int placeId) shareLink;
+
+  /// Opens the native share sheet with [text], unfolding from [origin] on
+  /// iPad; share_plus unless a test passes its own.
+  final Future<void> Function(String text, Rect? origin) shareText;
+
   PlaceSheetDeps({
     this.discoverMaps,
     Future<WeekHours?> Function(int placeId)? fetchHours,
     Future<List<Trailhead>?> Function(int placeId)? fetchTrailheads,
+    Future<ShareLinkResult> Function(int placeId)? shareLink,
+    Future<void> Function(String text, Rect? origin)? shareText,
     required this.userEmail,
     required this.savedPlaceIds,
     required this.completedPlaceIds,
@@ -80,7 +91,9 @@ class PlaceSheetDeps {
     required this.showSnack,
     this.onChanged,
   })  : fetchHours = fetchHours ?? fetchWeekHours,
-        fetchTrailheads = fetchTrailheads ?? fetchTrailheadsFor;
+        fetchTrailheads = fetchTrailheads ?? fetchTrailheadsFor,
+        shareLink = shareLink ?? fetchShareLink,
+        shareText = shareText ?? _systemShare;
 
   /// Self-contained deps for hosts outside the Explore page. Uses the same
   /// backend endpoints and completion rules (server-side GPS verification).
@@ -275,15 +288,31 @@ class PlaceSheetDeps {
   }
 }
 
-void _sharePlace(PlaceSheetDeps deps, PlaceModel place) {
-  final link =
-      'https://www.google.com/maps/search/?api=1&query=${place.latitude},${place.longitude}';
-  Clipboard.setData(
-    ClipboardData(
-      text: 'I just completed "${place.placeName}" on GoYo! 🏆 $link',
-    ),
-  );
-  deps.showSnack('Share message copied to clipboard');
+Future<void> _systemShare(String text, Rect? origin) =>
+    SharePlus.instance.share(ShareParams(text: text, sharePositionOrigin: origin));
+
+/// Share a completed spot: its goyonders.com link through the native share
+/// sheet. The server mints the link only for an account it holds a visit
+/// for, so a completion still queued offline is told to wait for the sync.
+Future<void> _sharePlace(
+    PlaceSheetDeps deps, PlaceModel place, Rect? origin) async {
+  switch (await deps.shareLink(place.id)) {
+    case ShareLinkOk(:final url):
+      await deps.shareText('I visited ${place.placeName} on GoYo 🏆 $url', origin);
+    case ShareLinkNotVisited():
+      deps.showSnack("Your visit is still syncing. Try again once you're online.");
+    case ShareLinkUnavailable():
+      deps.showSnack("This spot can't be shared right now.");
+    case ShareLinkOffline():
+      deps.showSnack("You're offline. Try sharing again once you're connected.");
+  }
+}
+
+/// The on-screen rect of [key]'s widget, for the iPad share popover's arrow.
+Rect? _originOf(GlobalKey key) {
+  final box = key.currentContext?.findRenderObject();
+  if (box is! RenderBox || !box.hasSize) return null;
+  return box.localToGlobal(Offset.zero) & box.size;
 }
 
 /// Hand the spot to the maps app the traveller picks.
@@ -391,6 +420,10 @@ void showPlaceSheet(
   // What the maps chooser unfolds from: whichever Navigate was pressed.
   final navigateKey = GlobalKey();
   final trailheadNavigateKey = GlobalKey();
+  // Share asks the server for the link first: busy until it answers, so a
+  // second tap cannot mint (or open the share sheet) twice.
+  bool sharing = false;
+  final shareKey = GlobalKey();
 
   // Worked out once, not per rebuild: DraggableScrollableSheet compares its
   // snap sizes by identity and re-snaps whenever the list is a new one.
@@ -1003,11 +1036,25 @@ void showPlaceSheet(
                             const SizedBox(width: GoYoSpace.sm),
                             Expanded(
                               child: SoftButton.secondary(
+                                key: shareKey,
                                 label: 'Share',
                                 icon: Icons.share_rounded,
                                 compact: true,
                                 expand: true,
-                                onPressed: () => _sharePlace(deps, place),
+                                loading: sharing,
+                                onPressed: sharing
+                                    ? null
+                                    : () async {
+                                        setSheetState(() => sharing = true);
+                                        try {
+                                          await _sharePlace(
+                                              deps, place, _originOf(shareKey));
+                                        } finally {
+                                          if (ctx.mounted) {
+                                            setSheetState(() => sharing = false);
+                                          }
+                                        }
+                                      },
                               ),
                             ),
                             const SizedBox(width: GoYoSpace.sm),
