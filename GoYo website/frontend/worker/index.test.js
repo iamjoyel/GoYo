@@ -60,6 +60,13 @@ describe('share proxy worker', () => {
     }
   })
 
+  it('forwards a truncated token, so the API can show its branded 404 page', async () => {
+    const fetch = stubUpstream(new Response('<html>gone</html>', { status: 404 }))
+    const res = await worker.fetch(new Request('https://goyonders.com/p/cj7wsnc_0W67m8'))
+    expect(fetch.mock.calls[0][0]).toBe(`${API_ORIGIN}/p/cj7wsnc_0W67m8`)
+    expect(res.status).toBe(404)
+  })
+
   it('refuses other methods without calling the API', async () => {
     const fetch = stubUpstream()
     const res = await worker.fetch(new Request(`https://goyonders.com/p/${TOKEN}`, { method: 'POST', body: 'x' }))
@@ -70,7 +77,7 @@ describe('share proxy worker', () => {
 
   it('never proxies any other path', async () => {
     const fetch = stubUpstream()
-    for (const path of ['/p/short', `/p/${TOKEN}/x`, '/p/', '/api/app/places', '/.well-known/other', '/']) {
+    for (const path of [`/p/${TOKEN}/x`, '/p/', '/api/app/places', '/.well-known/other', '/']) {
       const res = await worker.fetch(new Request(`https://goyonders.com${path}`))
       expect(res.status, path).toBe(404)
     }

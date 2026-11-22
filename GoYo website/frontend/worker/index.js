@@ -10,7 +10,9 @@
 
 export const API_ORIGIN = 'https://api.goyonders.com'
 
-const SHARE_PAGE = /^\/p\/[A-Za-z0-9_-]{16}$/
+// Any single segment: the backend checks the token and answers a truncated or
+// mistyped one with its own branded 404 page, store buttons and all.
+const SHARE_PAGE = /^\/p\/[^/]+$/
 const WELL_KNOWN = new Set([
   '/.well-known/assetlinks.json',
   '/.well-known/apple-app-site-association',
