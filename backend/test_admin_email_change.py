@@ -108,6 +108,16 @@ def _clean(monkeypatch):
     # flow it guards, so it runs with the switch on. raising=False so the file
     # still loads, and fails on behaviour, before the flag exists.
     monkeypatch.setattr(main, "ADMIN_EMAIL_RENAME_ENABLED", True, raising=False)
+    # The account-ID cutover gate is database-wide; test_account_ownership tests it.
+    monkeypatch.setattr(main, "account_cutover_status",
+                        lambda db: {"ok": True, "checks": {}}, raising=False)
+    # These tests rename the same two fixed addresses in CI's one shared
+    # database, and each successful rename really moves rows other files left
+    # under ADMIN (support assignments, ...) onto NEW -- which the next rename
+    # onto NEW then rightly refuses as leftovers. That refusal is tested in
+    # test_account_ownership; here it would only couple these tests to the order.
+    monkeypatch.setattr(main, "_address_blockers", lambda *a, **k: [],
+                        raising=False)
     _reset_db()
     _user(ADMIN, "owner_admin", "Admin")
     yield
@@ -451,8 +461,11 @@ def test_an_address_taken_during_the_change_is_refused_at_the_end(mail):
 # keyed to the account id and follow a rename, the final step refuses before it
 # writes anything. One module-level flag lifts it.
 
-def test_the_rename_is_switched_off_as_shipped():
-    assert _SHIPPED_RENAME_FLAG is False
+def test_the_rename_switch_ships_on_behind_the_cutover_gate():
+    # Off while the data was still keyed by address; account-ID ownership made it
+    # safe, and account_cutover_status now holds it until that migration is done
+    # (test_account_ownership.test_renames_wait_for_the_cutover_gate).
+    assert _SHIPPED_RENAME_FLAG is True
 
 
 def test_the_rename_is_switched_off_before_anything_is_written(mail, monkeypatch):

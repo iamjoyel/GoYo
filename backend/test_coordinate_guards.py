@@ -68,7 +68,10 @@ def teardown_module(module):
 
 def _wipe():
     db = main.SessionLocal()
-    for model in (main.PlaceVisit, main.ConnectProfile, main.Place, main.User):
+    # Wallets too: they belong to the accounts deleted here, and an orphan
+    # would hold its address against the next account at that address.
+    for model in (main.PlaceVisit, main.ConnectProfile, main.UserCoin, main.Place,
+                  main.User):
         db.query(model).delete()
     db.commit()
     db.close()
@@ -215,6 +218,7 @@ def test_a_nan_travel_speed_is_a_refusal(monkeypatch):
     db = main.SessionLocal()
     db.add(main.PlaceVisit(
         user_email=ANN, place_id=first, lat=LAT, lon=LON, points_awarded=10,
+        user_id=main._account_id(db, ANN), owner_state="owned",
         visited_at=(datetime.utcnow() - timedelta(hours=1)).isoformat()))
     db.commit()
     db.close()

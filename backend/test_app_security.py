@@ -70,10 +70,16 @@ def _auth(email):
 @pytest.fixture(autouse=True)
 def _clean_db():
     db = main.SessionLocal()
-    for model in (main.VisitPhoto, main.PlaceVisit, main.Place, main.User):
+    # Wallets too: they belong to the accounts deleted here, and an orphan
+    # would hold its address against the next account at that address.
+    for model in (main.VisitPhoto, main.PlaceVisit, main.UserCoin, main.Place,
+                  main.User):
         db.query(model).delete()
     db.commit()
     db.close()
+    # The accounts are re-created with fresh ids, so a cached session check
+    # from the previous test would name an account that is gone.
+    main._TOKEN_VERSIONS.clear()
     yield
 
 
@@ -99,8 +105,11 @@ def _place(name="Tower Bridge"):
 
 def _visit(email, place_id):
     db = main.SessionLocal()
+    # Owned by the account, as the visit route writes it.
     db.add(main.PlaceVisit(user_email=email, place_id=place_id,
-                           visited_at="2026-01-02"))
+                           visited_at="2026-01-02",
+                           user_id=main._account_id(db, email),
+                           owner_state="owned"))
     db.commit()
     db.close()
 

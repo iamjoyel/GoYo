@@ -51,6 +51,13 @@ def db():
         session.query(main.ItineraryItem).delete()
         session.query(main.GeneratedItinerary).delete()
         session.commit()
+        # A signed-in traveller's plan is recorded against their account, so
+        # the traveller has to exist (purge tests below may have removed them).
+        if main._account_id(session, "gen@example.com") is None:
+            session.add(main.User(user_name="gen_traveller",
+                                  email="gen@example.com", password="x",
+                                  role="User", status="Active"))
+            session.commit()
         yield session
     finally:
         session.close()

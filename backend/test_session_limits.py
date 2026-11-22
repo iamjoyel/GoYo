@@ -258,6 +258,10 @@ def test_changing_the_login_email_hands_back_no_session_to_extend(monkeypatch):
     extend, and the admin signs in again at the new address."""
     # Switched off in production for now (test_admin_email_change.py says why).
     monkeypatch.setattr(main, "ADMIN_EMAIL_RENAME_ENABLED", True, raising=False)
+    monkeypatch.setattr(main, "account_cutover_status",
+                        lambda db: {"ok": True, "checks": {}}, raising=False)
+    monkeypatch.setattr(main, "_address_blockers", lambda *a, **k: [],
+                        raising=False)   # see test_admin_email_change._clean
     sent = []
     monkeypatch.setattr(main, "send_email",
                         lambda to, subject, html, sender=None:

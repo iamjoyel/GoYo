@@ -553,16 +553,17 @@ def test_one_failing_purge_does_not_stop_the_others(monkeypatch):
     db = main.SessionLocal()
     try:
         for who in ("fail_purge@goyo.test", "ok_purge@goyo.test"):
-            user(who)
-            db.add(main.DeletedAccount(email=who, deleted_at=(
+            uid = user(who)
+            # Filed against the account, as _soft_delete_account files it.
+            db.add(main.DeletedAccount(email=who, user_id=uid, deleted_at=(
                 datetime.now() - timedelta(days=40)).isoformat()))
         db.commit()
         real = main.purge_personal_data
 
-        def flaky(session, email):
+        def flaky(session, email, *args):
             if email == "fail_purge@goyo.test":
                 raise RuntimeError("boom")
-            return real(session, email)
+            return real(session, email, *args)
 
         monkeypatch.setattr(main, "purge_personal_data", flaky)
         main.run_deletion_maintenance(db)
