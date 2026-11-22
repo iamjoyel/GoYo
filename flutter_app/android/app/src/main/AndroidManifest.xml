@@ -29,6 +29,12 @@
     <uses-permission android:name="android.permission.BLUETOOTH" android:maxSdkVersion="30" />
     <uses-permission android:name="android.permission.BLUETOOTH_ADMIN" android:maxSdkVersion="30" />
     <uses-feature android:name="android.hardware.bluetooth_le" android:required="false" />
+    <!-- The crop screen below is locked to portrait, and Android turns any
+         portrait lock into a REQUIRED android.hardware.screen.portrait. Play
+         then hides the app from tablets, desktops and XR devices that do not
+         report a portrait screen (Play Console refused 1.0.3 (51) for it).
+         Optional keeps the crop screen as it is and the app installable. -->
+    <uses-feature android:name="android.hardware.screen.portrait" android:required="false" />
     <!-- No android:usesCleartextTraffic here: the shipped app talks only to
          https://api.goyonders.com and https tile/geocode hosts, so plaintext
          HTTP is disabled in release builds. Local development against
