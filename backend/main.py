@@ -1,5 +1,5 @@
 from fastapi import FastAPI, Depends, HTTPException, File, UploadFile, Form, WebSocket, WebSocketDisconnect, Query, Request, Response
-from fastapi.responses import RedirectResponse, JSONResponse, StreamingResponse
+from fastapi.responses import RedirectResponse, JSONResponse, StreamingResponse, HTMLResponse
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.middleware.gzip import GZipMiddleware
 from fastapi.staticfiles import StaticFiles
@@ -18,6 +18,7 @@ import account_ownership
 import preferences
 import push_service
 import cdn_purge
+import share_page
 from retention import run_retention
 import dataclasses
 from itinerary.plan import plan_trip
@@ -8005,6 +8006,116 @@ def _approved_places_body(db: Session) -> list:
         _PLACES_CACHE["etag"] = f'W/"{hashlib.md5(blob).hexdigest()}"'
         _PLACES_CACHE["ts"] = now
     return _PLACES_CACHE["body"]
+
+# ── Share links (share_page.py) ──────────────────────────────────────────
+# A completed spot can be shared as https://goyonders.com/p/<token>. The
+# token is an HMAC of the place id, so the link is stable, unguessable and
+# says nothing about the id; the website's Worker passes /p/* and the two
+# .well-known files through to these routes. Rotating GOYO_SHARE_LINK_SECRET
+# (or, while it is unset, GOYO_JWT_SECRET) breaks every link already sent.
+SHARE_BASE_URL = os.getenv("GOYO_SHARE_BASE_URL", "https://goyonders.com").strip().rstrip("/")
+_SHARE_KEY = share_page.share_key(os.getenv("GOYO_SHARE_LINK_SECRET", ""), JWT_SECRET_KEY)
+# `package=SHA256[|SHA256...];...` and a 10-character Apple Team ID. Unset,
+# assetlinks.json is [] and the AASA file is a 404: links open the web page.
+ANDROID_APP_LINKS = os.getenv("GOYO_ANDROID_APP_LINKS", "")
+IOS_TEAM_ID = os.getenv("GOYO_IOS_TEAM_ID", "").strip()
+APP_BUNDLE_ID = "com.goyonders.goyo"
+# The website's own store links (GoYo website/frontend/src/components/StoreBadges.jsx).
+PLAY_STORE_URL = "https://play.google.com/store/apps/details?id=com.goyonders.goyo&pcampaignid=web_share"
+APP_STORE_URL = "https://apps.apple.com/app/id6825384223"
+APP_STORE_ID = "6825384223"
+SHARE_DEFAULT_IMAGE = "https://goyonders.com/og/goyo-card.jpg"
+
+# token -> place dict, rebuilt whenever the approved-places cache is refilled,
+# so it follows that cache's TTL and invalidation and costs no query per hit.
+_SHARE_INDEX = {"body": None, "map": {}}
+
+def share_url_for(place_id: int) -> str:
+    return f"{SHARE_BASE_URL}/p/{share_page.share_token(_SHARE_KEY, place_id)}"
+
+def _shared_place(db: Session, token: str) -> Optional[dict]:
+    """The approved place a share token names, or None."""
+    if not share_page.TOKEN_RE.match(token or ""):
+        return None
+    body = _approved_places_body(db)
+    if _SHARE_INDEX["body"] is not body:
+        _SHARE_INDEX["map"] = {share_page.share_token(_SHARE_KEY, p["id"]): p for p in body}
+        _SHARE_INDEX["body"] = body
+    return _SHARE_INDEX["map"].get(token)
+
+@app.get("/api/app/places/{place_id}/share-link")
+def get_place_share_link(place_id: int, request: Request, db: Session = Depends(get_db)):
+    """The spot's share link, for an account that has completed it.
+
+    The app shows Share only on a completed spot; this makes the rule real.
+    A visit still queued offline has no row yet, so it is refused until it
+    syncs. Pending, rejected and unknown spots are a 404 like anywhere else.
+    """
+    found = bearer_account(request)
+    if not found:
+        raise HTTPException(status_code=401, detail="Please sign in to share")
+    place = db.query(Place).filter(Place.id == place_id, Place.status == "approved").first()
+    if place is None:
+        raise HTTPException(status_code=404, detail="Not found")
+    uid = found[1]
+    visited = uid is not None and db.query(PlaceVisit.id).filter(
+        PlaceVisit.user_id == uid, PlaceVisit.place_id == place_id).first() is not None
+    if not visited:
+        raise HTTPException(status_code=403, detail="Complete this spot to share it")
+    return JSONResponse({"url": share_url_for(place_id)},
+                        headers={"Cache-Control": "private, no-store"})
+
+@app.get("/api/app/places/shared/{token}")
+def resolve_shared_place(token: str, db: Session = Depends(get_db)):
+    """A share link's spot id, for the app opening that link. Public: the
+    token itself is the capability, and only approved spots resolve."""
+    place = _shared_place(db, token)
+    if place is None:
+        raise HTTPException(status_code=404, detail="Not found")
+    return JSONResponse({"id": place["id"]},
+                        headers={"Cache-Control": "public, max-age=300"})
+
+@app.api_route("/p/{token}", methods=["GET", "HEAD"], include_in_schema=False)
+def shared_place_page(token: str, db: Session = Depends(get_db)):
+    """The page a share link opens in a browser, and what link previews read.
+
+    No user-agent sniffing on the server: crawlers read the tags, and a small
+    inline script sends Android to the app or Play and iOS to the App Store.
+    A spot that is not public gets a generic page with no place data.
+    """
+    place = _shared_place(db, token)
+    if place is None:
+        html_doc = share_page.render_missing_page(
+            play_url=PLAY_STORE_URL, app_store_url=APP_STORE_URL,
+            app_store_id=APP_STORE_ID, default_image=SHARE_DEFAULT_IMAGE)
+        return HTMLResponse(html_doc, status_code=404, headers={
+            "Content-Security-Policy": share_page.CSP,
+            "Cache-Control": "public, max-age=60"})
+    html_doc = share_page.render_place_page(
+        name=place.get("place_name") or "",
+        description=place.get("description"),
+        image_url=share_page.absolute_media_url(place.get("image_url"), R2_PUBLIC_BASE),
+        canonical_url=f"{SHARE_BASE_URL}/p/{token}",
+        play_url=PLAY_STORE_URL, app_store_url=APP_STORE_URL, app_store_id=APP_STORE_ID,
+        android_package=APP_BUNDLE_ID, default_image=SHARE_DEFAULT_IMAGE)
+    return HTMLResponse(html_doc, headers={
+        "Content-Security-Policy": share_page.CSP,
+        "Cache-Control": "public, max-age=300"})
+
+@app.get("/.well-known/assetlinks.json", include_in_schema=False)
+def android_asset_links():
+    """Lets Android verify GoYo as the handler for goyonders.com/p/* links."""
+    return JSONResponse(share_page.assetlinks_json(ANDROID_APP_LINKS),
+                        headers={"Cache-Control": "public, max-age=3600"})
+
+@app.get("/.well-known/apple-app-site-association", include_in_schema=False)
+def apple_app_site_association():
+    """Lets iOS open goyonders.com/p/* links in GoYo (served without a
+    redirect, as JSON, as Apple requires). A 404 until GOYO_IOS_TEAM_ID is set."""
+    body = share_page.aasa_json(IOS_TEAM_ID, APP_BUNDLE_ID)
+    if body is None:
+        raise HTTPException(status_code=404, detail="Not found")
+    return JSONResponse(body, headers={"Cache-Control": "public, max-age=3600"})
 
 @app.get("/api/app/places", response_model=List[PlaceSchema])
 def get_app_places(request: Request, response: Response,

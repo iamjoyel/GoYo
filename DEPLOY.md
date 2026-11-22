@@ -147,6 +147,43 @@ curl -s -X POST https://api.goyonders.com/api/auth/request-code \
 A JSON `{"status":"ok",...}` means the `login_codes` schema is current; a 500
 means a migration was skipped.
 
+## Share links
+
+A completed spot's Share button sends `https://goyonders.com/p/<token>`. The page
+and the two files that let the link open GoYo are served by the backend
+(`/p/{token}`, `/.well-known/assetlinks.json`,
+`/.well-known/apple-app-site-association`). The website's Worker
+(`GoYo website/frontend/worker/index.js`) passes those three paths on
+`goyonders.com` through to `api.goyonders.com`, so **the backend and the website
+both have to be deployed** before a link opens anything.
+
+Set in `backend/.env`, then `docker compose up -d`:
+
+1. `GOYO_SHARE_LINK_SECRET`: a new random value, set once and never changed
+   (changing it breaks every link already sent).
+2. `GOYO_ANDROID_APP_LINKS=com.goyonders.goyo=<PLAY_APP_SIGNING_SHA256>|<UPLOAD_KEY_SHA256>`.
+   Both fingerprints are on Play Console > Test and release > App integrity >
+   App signing ("App signing key certificate" and "Upload key certificate",
+   SHA-256).
+3. `GOYO_IOS_TEAM_ID=<APPLE_TEAM_ID>` from developer.apple.com > Account >
+   Membership details.
+
+Apple side, **before the next Codemagic iOS build** (or signing fails on the new
+entitlement): Certificates, Identifiers & Profiles > Identifiers >
+`com.goyonders.goyo` > enable **Associated Domains** > Save; then regenerate the
+App Store provisioning profile and upload it again to Codemagic under Code
+signing identities.
+
+Check after deploying:
+```
+curl -s https://goyonders.com/.well-known/assetlinks.json
+curl -s https://goyonders.com/.well-known/apple-app-site-association
+curl -s https://app-site-association.cdn-apple.com/a/v1/goyonders.com   # Apple's cached copy, can lag a day
+curl -s -A 'WhatsApp/2.23.20.0' https://goyonders.com/p/<token> | grep og:
+adb shell pm verify-app-links --re-verify com.goyonders.goyo
+adb shell pm get-app-links com.goyonders.goyo        # goyonders.com: verified
+```
+
 ## Handy
 ```
 docker compose ps            # status
