@@ -115,6 +115,31 @@ void main() {
       expect(s.maxHeight, 1600);
       expect(s.quality, 85);
     });
+
+    test('a visit photo is any shape the traveller frames, ≤1600 px', () {
+      // Shown square on the spot card and whole when opened: no one ratio
+      // is right for a landscape and a portrait both.
+      final s = PhotoCrop.spec(PhotoShape.visit);
+      expect(s.locked, isFalse);
+      expect(s.circle, isFalse);
+      expect(s.maxWidth, 1600);
+      expect(s.maxHeight, 1600);
+      expect(PhotoCrop.spec(PhotoShape.avatar).locked, isTrue);
+      expect(PhotoCrop.spec(PhotoShape.card).locked, isTrue);
+    });
+
+    test('a visit photo asks the cropper for no fixed ratio', () async {
+      fakeSteps(cropped: await fileWith([1, 2, 3]));
+      await PhotoCrop.pick(source: ImageSource.gallery, shape: PhotoShape.visit);
+      expect(asked['aspectRatio'], isNull);
+      final android = PhotoCrop.uiSettings(PhotoShape.visit)
+          .whereType<AndroidUiSettings>()
+          .single;
+      expect(android.lockAspectRatio, isFalse);
+      final ios =
+          PhotoCrop.uiSettings(PhotoShape.visit).whereType<IOSUiSettings>().single;
+      expect(ios.aspectRatioLockEnabled, isFalse);
+    });
   });
 
   group('pick', () {
@@ -229,16 +254,19 @@ void main() {
       });
     }
 
-    test('both shapes keep their ratio, and only the avatar is round', () {
+    test('the avatar and the card keep their ratio, only the avatar is round', () {
       expect(android(PhotoShape.avatar).cropStyle, CropStyle.circle);
       expect(android(PhotoShape.card).cropStyle, CropStyle.rectangle);
       expect(ios(PhotoShape.avatar).cropStyle, CropStyle.circle);
       expect(ios(PhotoShape.card).cropStyle, CropStyle.rectangle);
+      expect(android(PhotoShape.visit).cropStyle, CropStyle.rectangle);
       for (final shape in PhotoShape.values) {
-        expect(android(shape).lockAspectRatio, isTrue);
+        // A visit photo alone is framed freely (its own test, above).
+        final locked = shape != PhotoShape.visit;
+        expect(android(shape).lockAspectRatio, locked);
         // Its white control strip cannot be themed (see photo_crop.dart).
         expect(android(shape).hideBottomControls, isTrue);
-        expect(ios(shape).aspectRatioLockEnabled, isTrue);
+        expect(ios(shape).aspectRatioLockEnabled, locked);
         expect(ios(shape).resetAspectRatioEnabled, isFalse);
         expect(ios(shape).aspectRatioPickerButtonHidden, isTrue);
       }

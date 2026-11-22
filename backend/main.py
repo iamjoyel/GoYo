@@ -160,6 +160,17 @@ Base = declarative_base()
 def get_password_hash(password):
     return bcrypt.hashpw(password.encode('utf-8'), bcrypt.gensalt()).decode('utf-8')
 
+# bcrypt 5 raises ValueError past 72 bytes (older releases silently truncated), so
+# a route that hashes a password it was handed checks this first, or a long
+# passphrase is a 500. Bytes of UTF-8, not characters: 25 x "€" is 75 bytes.
+PASSWORD_MAX_BYTES = 72
+PASSWORD_TOO_LONG = ("Password must be at most 72 bytes — fewer characters "
+                     "if it uses accents or emoji")
+
+def require_password_fits(password):
+    if len(password.encode('utf-8')) > PASSWORD_MAX_BYTES:
+        raise HTTPException(status_code=400, detail=PASSWORD_TOO_LONG)
+
 def verify_password(plain_password, hashed_password):
     # bcrypt.checkpw raises ValueError on a stored hash that isn't valid bcrypt
     # (empty/malformed). Treat that as a failed check, not a 500 -- otherwise a
@@ -1374,8 +1385,20 @@ class DeletedAccount(Base):
     # read as "30 days since deleted_at", a naive server-local time, and
     # nothing at sign-in enforced it -- a late sign-in took the old account
     # back. Rows from before it are backfilled at startup
-    # (backfill_restore_deadlines); a NULL left behind reads as "past".
+    # (backfill_deletion_deadlines); a NULL left behind reads as "past".
     restore_until = Column(String, nullable=True)
+    # When this record's ledger duty ends: up to 5 years after deletion
+    # (Privacy Policy section 9: "for up to 5 years ... after which the email
+    # is treated as new again"), UTC like restore_until. Every record has its
+    # own, restored or not -- the sweep used to skip restored records before
+    # it looked at their age, so those were kept forever.
+    ledger_expires_at = Column(String, nullable=True)
+    # Set when the ledger expired while this account's erasure was still
+    # unfinished. The coin figures are gone and the address is new again for
+    # sign-up (_deletion_record skips it), but the row stays as the record of
+    # erasure still owed, and goes once that erasure succeeds: expiring the
+    # ledger must never be what drops unfinished cleanup.
+    ledger_retired_at = Column(String, nullable=True)
 
 class MediaDeletionJob(Base):
     """Objects in storage that no row points at any more and that must go.
@@ -2114,9 +2137,11 @@ _ADDITIVE_COLUMNS = [
     ("user_coins", "seal_version", "INTEGER", "INTEGER"),
     ("deleted_accounts", "user_id", "INTEGER", "INTEGER"),
     ("users", "email_since", "INTEGER", "INTEGER"),
-    # Backfilled from deleted_at by backfill_restore_deadlines(), which runs
-    # under the schema lock once the deletion constants exist.
+    # All three backfilled from deleted_at by backfill_deletion_deadlines(),
+    # which runs under the schema lock once the deletion constants exist.
     ("deleted_accounts", "restore_until", "VARCHAR", "VARCHAR"),
+    ("deleted_accounts", "ledger_expires_at", "VARCHAR", "VARCHAR"),
+    ("deleted_accounts", "ledger_retired_at", "VARCHAR", "VARCHAR"),
 ]
 
 # Indexes on tables that ALREADY EXIST, on BOTH backends.
@@ -3974,6 +3999,7 @@ def register_user(user: RegisterSchema, actor: str = Depends(admin_actor),
     email = validate_email_format(user.email)
     if len(user.password) < 6:
         raise HTTPException(status_code=400, detail="Password must be at least 6 characters")
+    require_password_fits(user.password)
 
     db_user_email = db.query(User).filter(User.email == email).first()
     if db_user_email:
@@ -4338,6 +4364,7 @@ def reset_password(request: Request, data: PasswordResetSchema,
     if len(new_password) < 6:
         raise HTTPException(status_code=400,
                             detail="Password must be at least 6 characters")
+    require_password_fits(new_password)
     user = db.query(User).filter(User.email == email).first()
     if not user or not verify_password(data.current_password or "",
                                        user.password):
@@ -9380,10 +9407,13 @@ def _settle_referrals(db: Session):
 # ── Account deletion lifecycle (soft delete → restore / recycle) ─────────────
 
 def _deletion_record(db: Session, email: str):
-    """Latest non-restored deletion record for this email, if any."""
+    """Latest non-restored deletion record for this email, if any. A record
+    whose ledger has been retired (ledger_retired_at) no longer counts: past
+    5 years the address is new again, even while its erasure is still owed."""
     return (db.query(DeletedAccount)
             .filter(DeletedAccount.email == email,
-                    DeletedAccount.restored == False)
+                    DeletedAccount.restored == False,
+                    DeletedAccount.ledger_retired_at.is_(None))
             .order_by(DeletedAccount.id.desc())
             .first())
 
@@ -9392,8 +9422,10 @@ def _utcnow() -> datetime:
     can stand a second either side of a deadline."""
     return datetime.now(dt_timezone.utc)
 
-def _deadline_from_deleted_at(deleted_at: Optional[str]) -> Optional[datetime]:
-    """restore_until for a row from before the column: `deleted_at` was
+def _deadline_from_deleted_at(deleted_at: Optional[str],
+                              days: Optional[int] = None) -> Optional[datetime]:
+    """`days` after deletion (default: the restore window), for a row from
+    before the deadline columns: `deleted_at` was
     written with a naive datetime.now(), i.e. server-local time (UTC in the
     container; compose sets no TZ), so it is read as local. None when it
     cannot be read -- a window nobody can date is not one anybody can prove
@@ -9403,22 +9435,64 @@ def _deadline_from_deleted_at(deleted_at: Optional[str]) -> Optional[datetime]:
         if deleted.tzinfo is None:
             deleted = deleted.astimezone()      # naive = server-local
         return (deleted.astimezone(dt_timezone.utc)
-                + timedelta(days=RESTORE_WINDOW_DAYS))
+                + timedelta(days=RESTORE_WINDOW_DAYS if days is None else days))
     except (TypeError, ValueError, OverflowError, OSError):
         # OSError/OverflowError: astimezone() on a date the platform's clock
         # cannot place (year 1, say). Runs at boot, so it must never raise.
         return None
 
+def _utc_moment(value: Optional[str]) -> Optional[datetime]:
+    """A stored deadline as an aware UTC datetime (naive reads as UTC), or
+    None when it cannot be read."""
+    try:
+        when = datetime.fromisoformat(value)
+    except (TypeError, ValueError):
+        return None
+    return (when.replace(tzinfo=dt_timezone.utc) if when.tzinfo is None
+            else when.astimezone(dt_timezone.utc))
+
 def _restore_deadline(rec: "DeletedAccount") -> Optional[datetime]:
     """The record's restore deadline as an aware UTC datetime, or None."""
     if rec.restore_until:
-        try:
-            when = datetime.fromisoformat(rec.restore_until)
-        except ValueError:
-            return None
-        return (when.replace(tzinfo=dt_timezone.utc) if when.tzinfo is None
-                else when.astimezone(dt_timezone.utc))
+        return _utc_moment(rec.restore_until)
     return _deadline_from_deleted_at(rec.deleted_at)
+
+# 5 x 365 days: never longer than the "up to 5 years" the policy promises,
+# whatever leap years fall inside it, and the cut-off the sweep always used.
+LEDGER_RETENTION_DAYS = DELETED_RETENTION_YEARS * 365
+
+def _ledger_expired(rec: "DeletedAccount") -> bool:
+    """True once the record's 5-year ledger duty is over. A deadline nobody
+    can read counts as over, as the old age check did (1e9 days)."""
+    deadline = (_utc_moment(rec.ledger_expires_at) if rec.ledger_expires_at
+                else _deadline_from_deleted_at(rec.deleted_at,
+                                               LEDGER_RETENTION_DAYS))
+    return deadline is None or _utcnow() > deadline
+
+def _erase_held(db: Session, rec: "DeletedAccount") -> Optional[str]:
+    """Why this record's erase must wait for a person, or None. The erase goes
+    by the account the record was filed for (user_id), never by the address
+    alone: an address can have a new holder by now -- a later sign-up -- and
+    the old record must never authorise erasing them."""
+    if rec.user_id is None:
+        return "unbound record"
+    holder = _account_id(db, rec.email)
+    if holder is not None and holder != rec.user_id:
+        return "the address has another holder"
+    return None
+
+def _erasure_unfinished(db: Session, rec: "DeletedAccount") -> bool:
+    """Does this record still owe cleanup? An unrestored one whose rows were
+    never erased (held for review, or the erase keeps failing), or whose
+    media deletion jobs are still open (account_media_state "pending").
+    "unverified" -- erased before media jobs existed -- does not hold the
+    ledger: there is no job to wait for, and reconcile_media.py is its check.
+    Ledger expiry waits on exactly this, so expiring never drops cleanup."""
+    if rec.restored:
+        return False
+    if not rec.purged_at:
+        return True
+    return account_media_state(db, rec) == "pending"
 
 def _restorable(rec: Optional["DeletedAccount"]) -> bool:
     """True only while the 30-day window is open: not already restored, not
@@ -9430,21 +9504,31 @@ def _restorable(rec: Optional["DeletedAccount"]) -> bool:
     deadline = _restore_deadline(rec)
     return deadline is not None and _utcnow() <= deadline
 
-def backfill_restore_deadlines() -> int:
-    """Give every record from before `restore_until` its deadline, computed
-    from its deletion time. Idempotent (only NULLs are written, and two workers
-    compute the same value), so it is safe on every boot; run under the schema
-    lock with the other startup backfills. Rows whose deletion time cannot be
-    read are left NULL, which _restorable reads as past. Returns rows set."""
+def backfill_deletion_deadlines() -> int:
+    """Give every record from before `restore_until` and `ledger_expires_at`
+    those deadlines, computed from its deletion time. Idempotent (only NULLs
+    are written, and two workers compute the same values), so it is safe on
+    every boot; run under the schema lock with the other startup backfills.
+    A deletion time that cannot be read leaves both NULL, which both checks
+    read as past. Returns rows given at least one deadline."""
     db = SessionLocal()
     try:
         done = 0
         for rec in (db.query(DeletedAccount)
-                    .filter(DeletedAccount.restore_until.is_(None)).all()):
-            deadline = _deadline_from_deleted_at(rec.deleted_at)
-            if deadline is not None:
-                rec.restore_until = deadline.isoformat()
-                done += 1
+                    .filter(or_(DeletedAccount.restore_until.is_(None),
+                                DeletedAccount.ledger_expires_at.is_(None)))
+                    .all()):
+            restore = _deadline_from_deleted_at(rec.deleted_at)
+            ledger = _deadline_from_deleted_at(rec.deleted_at,
+                                               LEDGER_RETENTION_DAYS)
+            touched = False
+            if rec.restore_until is None and restore is not None:
+                rec.restore_until = restore.isoformat()
+                touched = True
+            if rec.ledger_expires_at is None and ledger is not None:
+                rec.ledger_expires_at = ledger.isoformat()
+                touched = True
+            done += touched
         db.commit()
         return done
     finally:
@@ -9474,6 +9558,8 @@ def _soft_delete_account(db: Session, user: "User"):
         deleted_at=datetime.now().isoformat(),
         restore_until=(_utcnow()
                        + timedelta(days=RESTORE_WINDOW_DAYS)).isoformat(),
+        ledger_expires_at=(_utcnow()
+                           + timedelta(days=LEDGER_RETENTION_DAYS)).isoformat(),
         coins_at_deletion=wallet,
         paid_levels_at_deletion=paid,
         restored=False,
@@ -9983,43 +10069,96 @@ def purge_personal_data(db: Session, email: str,
 
     return counts
 
+def _expire_ledger(db: Session, rec_id: int) -> str:
+    """One step of a record's 5-year expiry, under its row lock. Returns
+    "gone" (someone else finished it), "erased" (its owed erasure just ran;
+    call again), "deleted" (only this record removed -- the account behind a
+    restored record, and any later account on the address, are untouched), or
+    "retired" (cleanup is still owed: see below).
+
+    A record whose cleanup is unfinished (_erasure_unfinished) is never simply
+    deleted at expiry: that would drop the cleanup with it. Its erase is tried
+    first unless it is held for review (_erase_held). If cleanup is still owed
+    after that -- the erase failed, it is held, or media jobs are open -- the
+    ledger is retired instead: coin figures zeroed, and _deletion_record stops
+    recognising the address, so the 5-year promise holds, while the row stays
+    as the cleanup still owed, revisited by every sweep until it can go."""
+    rec = _lock_deletion_record(db, rec_id)
+    if rec is None:
+        db.commit()
+        return "gone"
+    if not rec.restored and not rec.purged_at:
+        held = _erase_held(db, rec)
+        if held:
+            _audit("system", "account_purge_held", target=rec.email,
+                   detail=f"{held} (ledger expired)", severity="warning")
+        else:
+            try:
+                _erase_deleted_account(db, rec, via="ledger expiry")
+                return "erased"
+            except Exception as exc:  # noqa: BLE001 -- the next sweep retries
+                db.rollback()
+                log.error("[deletion] erase at ledger expiry failed: %s",
+                          type(exc).__name__)
+                _audit("system", "account_purge_failed",
+                       target=f"record {rec_id}",
+                       detail=f"ledger expiry: {type(exc).__name__}",
+                       severity="critical")
+            rec = _lock_deletion_record(db, rec_id)
+            if rec is None:
+                db.commit()
+                return "gone"
+    if _erasure_unfinished(db, rec):
+        if not rec.ledger_retired_at:
+            rec.ledger_retired_at = _utcnow().isoformat()
+        rec.coins_at_deletion = 0
+        rec.granted_at_deletion = 0
+        rec.paid_levels_at_deletion = 0
+        rec.user_name = None
+        db.commit()
+        return "retired"
+    db.delete(rec)
+    db.commit()
+    return "deleted"
+
 def run_deletion_maintenance(db: Session) -> dict:
     """Advance every deleted account to the right stage of its lifecycle.
 
     Day 0 → soft delete (restorable). Day 30 → personal data erased for good,
     leaving only the coin-integrity ledger. Year 5 → that ledger goes too and
-    the address becomes new to us again.
+    the address becomes new to us again -- every record's, restored or not,
+    each by its own ledger_expires_at (see _expire_ledger).
     """
-    purged, expired = 0, 0
-    cutoff_days = DELETED_RETENTION_YEARS * 365
+    purged, expired, retired = 0, 0, 0
     for rec in db.query(DeletedAccount).all():
-        age = _days_since(rec.deleted_at)
-        # A restored account is live again — leave it entirely alone.
-        if rec.restored:
-            continue
-        # Erasing goes by the account the record was filed for, never by the
-        # address alone: an address can have a new holder by now, and its
-        # history must never authorise erasing them. Unbound (legacy, not
-        # bindable) or re-held: held for review, every day, until resolved.
-        if not rec.purged_at and not _restorable(rec):
-            holder = _account_id(db, rec.email)
-            if rec.user_id is None or (holder is not None and holder != rec.user_id):
-                _audit("system", "account_purge_held", target=rec.email,
-                       detail=("unbound record" if rec.user_id is None
-                               else "the address has another holder"),
-                       severity="warning")
-                continue
         # One account at a time, each in its own transaction: an account
         # whose purge fails must not stop every account queued after it (and
         # the expiry steps below) from running, every day, for good.
         try:
-            if age > cutoff_days:
-                if not rec.purged_at:
-                    purge_personal_data(db, rec.email, rec.user_id)
-                db.delete(rec)
-                db.commit()
-                expired += 1
-            elif not rec.purged_at and not _restorable(rec):
+            # The 5-year ledger first, for EVERY record. This sat behind
+            # "restored: leave it alone", so a record whose account came back
+            # within 30 days kept its email and coin figures forever.
+            if _ledger_expired(rec):
+                outcome = _expire_ledger(db, rec.id)
+                if outcome == "erased":
+                    purged += 1
+                    outcome = _expire_ledger(db, rec.id)
+                expired += outcome == "deleted"
+                retired += outcome == "retired"
+                continue
+            # A restored account is live again: nothing else to do.
+            if rec.restored:
+                continue
+            if not rec.purged_at and not _restorable(rec):
+                # Erasing goes by the account the record was filed for, never
+                # by the address alone: an address can have a new holder by
+                # now, and its history must never authorise erasing them.
+                # Unbound (legacy) or re-held: held for review, every day.
+                held = _erase_held(db, rec)
+                if held:
+                    _audit("system", "account_purge_held", target=rec.email,
+                           detail=held, severity="warning")
+                    continue
                 # Due by the unlocked read; decide again holding the record,
                 # as sign-in does. A sign-in that restored it meanwhile, or
                 # erased it itself, wins, and this leaves it alone.
@@ -10037,6 +10176,7 @@ def run_deletion_maintenance(db: Session) -> dict:
             _audit("system", "account_purge_failed", target=rec.email,
                    detail=type(exc).__name__, severity="critical")
     return {"purged": purged, "ledger_expired": expired,
+            "ledger_retired": retired,
             "suspensions_lifted": lift_ended_suspensions(db),
             "voice_notes_expired": expire_voice_notes(db),
             "voice_orphans_swept": sweep_orphaned_voice_objects(db),
@@ -10470,6 +10610,74 @@ def get_user_progress(email: str, db: Session = Depends(get_db)):
     return user_progress(db, email.strip().lower())
 
 # ── Visit photos (up to 3 per user per completed place) ─────────────────────
+# Owner request 2026-11-22: a traveller's own visit photos can be replaced and
+# deleted, and there are never more than three of them per spot. Replace keeps
+# the row (and so its place on the wall, which is ordered by id) and swaps the
+# file; the file let go of is queued in the same commit (enqueue_media_deletion,
+# which leaves alone a file another row still shows: a visit photo promoted to
+# the spot's own picture). Owned by users.id; anyone else gets a 404.
+VISIT_PHOTO_LIMIT = 3
+_VISIT_PHOTO_FULL = ("You've added 3 photos of this spot, the most there can "
+                     "be. Replace or delete one to add another.")
+# Adds and replaces each store a new file (three objects in R2), so they share
+# one allowance; the cap on photos held does not bound how often one is
+# swapped. Deleting is never rationed: it costs nothing and must always work.
+_VISIT_PHOTO_ACCOUNT_LIMIT = 30
+_VISIT_PHOTO_IP_LIMIT = 30
+_VISIT_PHOTO_WINDOW_S = 3600.0
+
+
+def _ration_visit_photo(request: Request) -> None:
+    _ration("visit_photo", request, _VISIT_PHOTO_ACCOUNT_LIMIT,
+            _VISIT_PHOTO_IP_LIMIT, _VISIT_PHOTO_WINDOW_S)
+
+
+def _visit_photo_count(db: Session, uid: int, place_id: int) -> int:
+    return db.query(VisitPhoto).filter(
+        VisitPhoto.user_id == uid, VisitPhoto.place_id == place_id
+    ).count()
+
+
+def _visit_photo_caller(request: Request) -> int:
+    """The account the bearer token is bound to, or 401. The photo routes that
+    name no address take the actor from the token alone."""
+    found = bearer_account(request)
+    uid = found[1] if found else None
+    if uid is None:
+        _log_session_refusal(request)
+        raise _no_account()
+    return uid
+
+
+def _my_visit_photo(db: Session, uid: int, place_id: int, photo_id: int,
+                    lock: bool = False):
+    """The caller's own photo at this spot, or None -- whether it does not
+    exist, is at another spot, or is someone else's (or nobody's: a row with
+    no account id). `lock` re-reads it FOR UPDATE, so two replaces of one
+    photo queue each other's file instead of orphaning one."""
+    q = db.query(VisitPhoto).filter(VisitPhoto.id == photo_id,
+                                    VisitPhoto.place_id == place_id,
+                                    VisitPhoto.user_id == uid)
+    if lock:
+        q = q.with_for_update().populate_existing()
+    return q.first()
+
+
+def _drop_unsaved_upload(db: Session, url: str) -> None:
+    """Queue a file this request stored but did not keep: the re-check after
+    the upload refused it, the photo went away meanwhile, or the commit
+    failed. Best effort -- the caller re-raises what went wrong either way."""
+    try:
+        db.rollback()
+        job = enqueue_media_deletion(db, [url], reason="visit_photo_unsaved")
+        job_id = job.id if job is not None else None
+        db.commit()
+    except Exception:  # noqa: BLE001 -- an orphan costs little; the error matters
+        db.rollback()
+        return
+    _run_media_job_now(job_id)
+
+
 @app.post("/api/app/places/{place_id}/photos")
 def add_visit_photo(
     place_id: int,
@@ -10489,22 +10697,89 @@ def add_visit_photo(
         PlaceVisit.user_id == uid, PlaceVisit.place_id == place_id
     ).first():
         raise HTTPException(status_code=403, detail="Complete this place before adding photos")
-    count = db.query(VisitPhoto).filter(
-        VisitPhoto.user_id == uid, VisitPhoto.place_id == place_id
-    ).count()
-    if count >= 3:
-        raise HTTPException(status_code=400, detail="Photo limit reached (3 per place)")
+    if _visit_photo_count(db, uid, place_id) >= VISIT_PHOTO_LIMIT:
+        raise HTTPException(status_code=400, detail=_VISIT_PHOTO_FULL)
 
-    photo = VisitPhoto(
-        user_email=email,
-        **_owned(uid),
-        place_id=place_id,
-        image_url=save_upload_image(file, personal=True),
-        created_at=datetime.utcnow().isoformat(),
-    )
-    db.add(photo)
+    _ration_visit_photo(request)
+    # The checks above only read: end their transaction rather than hold a
+    # pooled connection idle through the upload.
+    db.rollback()
+    url = save_upload_image(file, personal=True)
+    try:
+        # Counted again after the upload, under a lock on this traveller's
+        # check-in here: two uploads at once with two photos held both passed
+        # the count above, and the spot ended up with four.
+        visit = (db.query(PlaceVisit)
+                 .filter(PlaceVisit.user_id == uid, PlaceVisit.place_id == place_id)
+                 .with_for_update().first())
+        count = _visit_photo_count(db, uid, place_id)
+        if visit is None:
+            raise HTTPException(status_code=403, detail="Complete this place before adding photos")
+        if count >= VISIT_PHOTO_LIMIT:
+            raise HTTPException(status_code=400, detail=_VISIT_PHOTO_FULL)
+        photo = VisitPhoto(
+            user_email=email,
+            **_owned(uid),
+            place_id=place_id,
+            image_url=url,
+            created_at=datetime.utcnow().isoformat(),
+        )
+        db.add(photo)
+        db.commit()
+    except Exception:
+        _drop_unsaved_upload(db, url)
+        raise
+    return {"status": "added", "id": photo.id, "image_url": photo.image_url,
+            "photos_used": count + 1, "photos_left": VISIT_PHOTO_LIMIT - 1 - count}
+
+@app.put("/api/app/places/{place_id}/photos/{photo_id}")
+def replace_visit_photo(
+    place_id: int,
+    photo_id: int,
+    request: Request,
+    file: UploadFile = File(...),
+    db: Session = Depends(get_db),
+):
+    """Swap the file of one of your own visit photos, keeping the photo (its
+    id, and so its place on the wall). The old file is queued for deletion in
+    the commit that lets go of it. A file that fails the upload checks leaves
+    the photo as it was."""
+    uid = _visit_photo_caller(request)
+    if _my_visit_photo(db, uid, place_id, photo_id) is None:
+        raise HTTPException(status_code=404, detail="Photo not found")
+    _ration_visit_photo(request)
+    db.rollback()       # as in add_visit_photo: no transaction across the upload
+    url = save_upload_image(file, personal=True)
+    try:
+        photo = _my_visit_photo(db, uid, place_id, photo_id, lock=True)
+        if photo is None:       # deleted while the new file was uploading
+            raise HTTPException(status_code=404, detail="Photo not found")
+        old, photo.image_url = photo.image_url, url
+        job = enqueue_media_deletion(db, [old], reason="visit_photo_replaced")
+        job_id = job.id if job is not None else None
+        db.commit()
+    except Exception:
+        _drop_unsaved_upload(db, url)
+        raise
+    _run_media_job_now(job_id)
+    return {"status": "replaced", "id": photo_id, "image_url": url}
+
+@app.delete("/api/app/places/{place_id}/photos/{photo_id}")
+def delete_visit_photo(place_id: int, photo_id: int, request: Request,
+                       db: Session = Depends(get_db)):
+    """Delete one of your own visit photos. Its file is queued for deletion in
+    the same commit, unless another row still shows it."""
+    uid = _visit_photo_caller(request)
+    photo = _my_visit_photo(db, uid, place_id, photo_id, lock=True)
+    if photo is None:
+        raise HTTPException(status_code=404, detail="Photo not found")
+    old = photo.image_url
+    db.delete(photo)
+    job = enqueue_media_deletion(db, [old], reason="visit_photo_deleted")
+    job_id = job.id if job is not None else None
     db.commit()
-    return {"status": "added", "image_url": photo.image_url, "photos_used": count + 1, "photos_left": 2 - count}
+    _run_media_job_now(job_id)
+    return {"status": "deleted", "id": photo_id}
 
 @app.get("/api/app/places/{place_id}/photos")
 def get_visit_photos(place_id: int, request: Request, db: Session = Depends(get_db)):
@@ -10517,11 +10792,16 @@ def get_visit_photos(place_id: int, request: Request, db: Session = Depends(get_
     # Photos are public, but a contributor's email is not: only ever echo the
     # caller's own address (the client uses it to mark "your photos"); everyone
     # else's is redacted so this endpoint can't enumerate who visited a place.
+    # `mine` is what the app offers Replace and Delete on: the same account
+    # test the edit routes make.
     found = bearer_account(request)
     caller = found[1] if found else None
-    return [{"id": p.id,
-             "user_email": p.user_email if (caller is not None and p.user_id == caller) else None,
-             "image_url": p.image_url} for p in rows]
+    out = []
+    for p in rows:
+        mine = caller is not None and p.user_id == caller
+        out.append({"id": p.id, "user_email": p.user_email if mine else None,
+                    "image_url": p.image_url, "mine": mine})
+    return out
 
 @app.get("/api/app/places/{place_id}/hours")
 def get_place_week_hours(place_id: int, request: Request, db: Session = Depends(get_db)):
@@ -17587,9 +17867,9 @@ backfill_coin_economy()
 # failure must not keep the API down: a NULL deadline reads as "past", which
 # closes windows early (loud, recoverable) rather than reopening any.
 try:
-    backfill_restore_deadlines()
+    backfill_deletion_deadlines()
 except Exception as _exc:  # noqa: BLE001
-    print(f"[schema] could not backfill deleted_accounts.restore_until: {_exc}")
+    print(f"[schema] could not backfill deleted_accounts deadlines: {_exc}")
 backfill_account_ownership()
 _reseal_wallets_at_startup()      # only with GOYO_WALLET_SEAL=v2
 _end_schema_lock(_schema_lock)
