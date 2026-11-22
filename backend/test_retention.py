@@ -336,3 +336,227 @@ def test_signals_challenges_and_consents_age_out(safety_db):
     assert safety_db.query(main.RiskSignal).count() == 1
     assert safety_db.query(main.NearbyKeyChallenge).count() == 0
     assert safety_db.query(main.NearbyLinkConsent).count() == 0
+
+
+# --------------------------------------------------------------------------
+# the batch -- spent only on rows that may actually go
+# --------------------------------------------------------------------------
+
+@pytest.fixture(autouse=True)
+def _no_background_sweep(monkeypatch):
+    """main starts its maintenance thread at import. Idle it, so it cannot run
+    a sweep of its own against this database in the middle of a test."""
+    monkeypatch.setattr(main, "run_scheduled_maintenance",
+                        lambda force=False: {"skipped": True})
+
+
+@pytest.fixture()
+def plans_db(db):
+    db.query(main.ItineraryItem).delete()
+    db.query(main.GeneratedItinerary).delete()
+    db.commit()
+    return db
+
+
+def _plan(db, created_at, *, saved=None, items=1):
+    row = main.GeneratedItinerary(user_email="p@example.com",
+                                  area_name="Edinburgh", num_days=1,
+                                  saved_itinerary_id=saved,
+                                  created_at=created_at)
+    db.add(row)
+    db.flush()
+    for i in range(items):
+        db.add(main.ItineraryItem(generated_itinerary_id=row.id, position=i,
+                                  place_id=1))
+    db.commit()
+    return row.id
+
+
+def _items(db, plan_id):
+    return db.query(main.ItineraryItem).filter(
+        main.ItineraryItem.generated_itinerary_id == plan_id).count()
+
+
+def test_a_batch_of_older_saved_plans_does_not_hide_an_expired_unsaved_one(
+        plans_db):
+    """The sweep reads a bounded batch. Chosen before asking which plans may
+    go, a batch's worth of older SAVED trips fills it on every run, and the
+    expired unsaved plan behind them is never reached."""
+    import retention
+    plans_db.add_all([
+        main.GeneratedItinerary(user_email="s@example.com",
+                                saved_itinerary_id=i + 1,
+                                created_at=_iso(days=400 + i % 300))
+        for i in range(retention.SWEEP_BATCH_SIZE)])
+    plans_db.commit()
+    due = _plan(plans_db, _iso(days=30), items=2)
+
+    report = run_retention(plans_db)
+
+    assert plans_db.get(main.GeneratedItinerary, due) is None
+    assert _items(plans_db, due) == 0
+    assert report["generated_itineraries"] == 1
+    # and every saved trip is still there, however old
+    assert plans_db.query(main.GeneratedItinerary).filter(
+        main.GeneratedItinerary.saved_itinerary_id.isnot(None)
+    ).count() == retention.SWEEP_BATCH_SIZE
+
+
+class _Noon(datetime):
+    """A fixed clock, so a test can place rows either side of the cutoff on
+    the same calendar day."""
+
+    @classmethod
+    def now(cls, tz=None):
+        return cls(2026, 6, 15, 12, 0, 0)
+
+
+def test_legacy_and_iso_stamps_are_compared_as_times_not_as_text(plans_db,
+                                                                 monkeypatch):
+    """Rows hold both "YYYY-MM-DD HH:MM:SS" (older writers) and ISO
+    "YYYY-MM-DDTHH:MM:SS". As text a space sorts before "T", so on one day
+    every legacy row comes first whatever its time. The cutoff here is
+    2026-06-01 12:00: the legacy row is six hours inside the window and must
+    stay, the ISO row is six hours past it and must go -- and must not wait
+    behind the legacy one for a batch slot."""
+    import retention
+    monkeypatch.setattr(retention, "datetime", _Noon)
+    monkeypatch.setattr(retention, "SWEEP_BATCH_SIZE", 1)
+    kept = _plan(plans_db, "2026-06-01 18:00:00")
+    due = _plan(plans_db, "2026-06-01T06:00:00")
+
+    run_retention(plans_db)
+
+    assert plans_db.get(main.GeneratedItinerary, due) is None
+    assert plans_db.get(main.GeneratedItinerary, kept) is not None
+
+
+def test_rows_with_a_blank_age_do_not_hide_the_expired_ones(db, monkeypatch):
+    """An empty string is not NULL, and it sorts before every date. A batch
+    of blank stamps -- which can never be aged, so never go -- must not stand
+    in front of rows that can."""
+    import retention
+    monkeypatch.setattr(retention, "SWEEP_BATCH_SIZE", 3)
+    for _ in range(5):
+        db.add(main.LoginEvent(user_email="z@example.com", device_name="Blank",
+                               created_at=""))
+    db.add(main.LoginEvent(user_email="z@example.com", device_name="Old",
+                           created_at=_iso(days=200)))
+    db.commit()
+
+    run_retention(db)
+
+    names = [e.device_name for e in db.query(main.LoginEvent).all()]
+    assert names == ["Blank"] * 5
+
+
+def test_a_stamp_with_a_utc_offset_does_not_stop_the_sweep(db):
+    """Compared as-is with the naive cutoff, an offset stamp raises, and the
+    whole policy fails on every run from then on."""
+    db.add(main.LoginEvent(user_email="u@example.com", device_name="Offset",
+                           created_at=_iso(days=200) + "+00:00"))
+    db.add(main.LoginEvent(user_email="u@example.com", device_name="Old",
+                           created_at=_iso(days=200)))
+    db.commit()
+
+    report = run_retention(db)
+
+    assert db.query(main.LoginEvent).count() == 0
+    assert report["login_events"] == 2
+
+
+def test_a_plan_saved_while_the_sweep_runs_is_kept(plans_db, monkeypatch):
+    """The traveller saves the plan after the sweep chose it but before the
+    sweep deletes it. The delete has to ask again, or it takes a saved trip."""
+    import retention
+    stamp = _iso(days=30)
+    plan_id = _plan(plans_db, stamp, items=2)
+    real_parse = retention._parse
+    saved = []
+
+    def parse_then_save(raw):
+        if raw == stamp and not saved:
+            saved.append(True)
+            with main.SessionLocal() as other:   # the traveller's request
+                other.query(main.GeneratedItinerary).filter(
+                    main.GeneratedItinerary.id == plan_id
+                ).update({"saved_itinerary_id": 777})
+                other.commit()
+        return real_parse(raw)
+
+    monkeypatch.setattr(retention, "_parse", parse_then_save)
+
+    run_retention(plans_db)
+
+    assert saved, "the save never happened mid-sweep"
+    plans_db.expire_all()
+    assert plans_db.get(main.GeneratedItinerary, plan_id) is not None
+    assert _items(plans_db, plan_id) == 2
+
+
+def test_an_old_saved_plan_is_never_touched(plans_db):
+    kept = _plan(plans_db, _iso(days=900), saved=42, items=3)
+    run_retention(plans_db)
+    assert plans_db.get(main.GeneratedItinerary, kept) is not None
+    assert _items(plans_db, kept) == 3
+
+
+@pytest.mark.skipif(not os.environ.get("GOYO_TEST_POSTGRES_URL"),
+                    reason="needs a throwaway Postgres (GOYO_TEST_POSTGRES_URL)")
+def test_the_sweep_query_runs_on_postgres_and_keeps_a_plan_saved_mid_sweep(
+        monkeypatch):
+    """Production is Postgres; the rest of this file runs on SQLite. The
+    filter (LIKE, replace) and the row lock must be valid there too."""
+    from sqlalchemy import create_engine
+    from sqlalchemy.orm import sessionmaker
+    import retention
+
+    engine = create_engine(os.environ["GOYO_TEST_POSTGRES_URL"])
+    # The whole schema, not just the two tables: their foreign keys (users)
+    # must exist first, as in the other Postgres tests.
+    main.Base.metadata.create_all(engine)
+    Session = sessionmaker(bind=engine)
+    policy = next(p for p in POLICIES if p.table == "generated_itineraries")
+    try:
+        with Session() as db:
+            db.query(main.ItineraryItem).delete()
+            db.query(main.GeneratedItinerary).delete()
+            db.commit()
+            for i in range(20):
+                _plan(db, _iso(days=400 + i), saved=i + 1)
+            legacy_due = _plan(db, _stamp(days=60))
+            race = _plan(db, _iso(days=30), items=2)
+            recent = _plan(db, _iso(days=2))
+            race_stamp = db.get(main.GeneratedItinerary, race).created_at
+            real_parse = retention._parse
+
+            def parse_then_save(raw):
+                if raw == race_stamp:
+                    with Session() as other:
+                        other.query(main.GeneratedItinerary).filter(
+                            main.GeneratedItinerary.id == race
+                        ).update({"saved_itinerary_id": 777})
+                        other.commit()
+                return real_parse(raw)
+
+            monkeypatch.setattr(retention, "_parse", parse_then_save)
+            monkeypatch.setattr(retention, "SWEEP_BATCH_SIZE", 5)
+
+            removed = retention._expire(db, main.GeneratedItinerary, policy)
+
+            db.expire_all()
+            assert removed == 1
+            assert db.get(main.GeneratedItinerary, legacy_due) is None
+            assert db.get(main.GeneratedItinerary, race) is not None
+            assert _items(db, race) == 2
+            assert db.get(main.GeneratedItinerary, recent) is not None
+            assert db.query(main.GeneratedItinerary).filter(
+                main.GeneratedItinerary.saved_itinerary_id.isnot(None)
+            ).count() == 21
+    finally:
+        # Rows, not tables: the CI database is shared with other tests.
+        with Session() as db:
+            db.query(main.ItineraryItem).delete()
+            db.query(main.GeneratedItinerary).delete()
+            db.commit()
+        engine.dispose()
