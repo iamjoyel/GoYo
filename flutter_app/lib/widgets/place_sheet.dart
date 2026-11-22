@@ -298,7 +298,14 @@ Future<void> _sharePlace(
     PlaceSheetDeps deps, PlaceModel place, Rect? origin) async {
   switch (await deps.shareLink(place.id)) {
     case ShareLinkOk(:final url):
-      await deps.shareText('I visited ${place.placeName} on GoYo 🏆 $url', origin);
+      try {
+        await deps.shareText(
+            'I visited ${place.placeName} on GoYo 🏆 $url', origin);
+      } catch (_) {
+        deps.showSnack("Couldn't open sharing. Try again.");
+      }
+    case ShareLinkSignedOut():
+      deps.showSnack('Sign in again to share this spot.');
     case ShareLinkNotVisited():
       deps.showSnack("Your visit is still syncing. Try again once you're online.");
     case ShareLinkUnavailable():

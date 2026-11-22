@@ -140,12 +140,40 @@ void main() {
     expect(find.text('Share'), findsOneWidget);
   });
 
+  testWidgets('a share sheet that fails to open says so', (tester) async {
+    final snacks = <String>[];
+    final d = PlaceSheetDeps(
+      discoverMaps: (_, _) async => [],
+      userEmail: 'ada@example.com',
+      savedPlaceIds: <int>{},
+      completedPlaceIds: <int>{7},
+      userRatings: <int, double>{},
+      userLevel: () => 1,
+      fetchPhotos: (_) async => [],
+      uploadPhoto: (_) async => false,
+      ratePlace: (_, _) async => null,
+      claimVisit: (_) async => null,
+      toggleSave: (_, _) async {},
+      showSnack: snacks.add,
+      fetchHours: (_) async => null,
+      fetchTrailheads: (_) async => null,
+      shareLink: (_) async => const ShareLinkOk(url),
+      shareText: (_, _) async => throw PlatformException(code: 'busy'),
+    );
+    await open(tester, d);
+    await tapShare(tester);
+    await tester.pumpAndSettle();
+    expect(snacks, ["Couldn't open sharing. Try again."]);
+    expect(find.text('Share'), findsOneWidget);
+  });
+
   for (final (result, message) in [
     (
       const ShareLinkNotVisited(),
       "Your visit is still syncing. Try again once you're online."
     ),
     (const ShareLinkUnavailable(), "This spot can't be shared right now."),
+    (const ShareLinkSignedOut(), 'Sign in again to share this spot.'),
     (
       const ShareLinkOffline(),
       "You're offline. Try sharing again once you're connected."

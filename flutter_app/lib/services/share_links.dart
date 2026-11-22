@@ -50,6 +50,11 @@ class ShareLinkNotVisited extends ShareLinkResult {
   const ShareLinkNotVisited();
 }
 
+/// The session was refused: signed out elsewhere, or expired.
+class ShareLinkSignedOut extends ShareLinkResult {
+  const ShareLinkSignedOut();
+}
+
 /// The spot is not public (any more), so it has no link.
 class ShareLinkUnavailable extends ShareLinkResult {
   const ShareLinkUnavailable();
@@ -82,6 +87,7 @@ Future<ShareLinkResult> fetchShareLink(int placeId, {ShareGet? get}) async {
         }
         return const ShareLinkOffline();
       case 401:
+        return const ShareLinkSignedOut();
       case 403:
         return const ShareLinkNotVisited();
       case 404:
@@ -166,6 +172,7 @@ class ShareLinkRouter {
 
   final SharedPlaceResolver _resolve;
   StreamSubscription<Uri>? _sub;
+  bool _initialRead = false;
   void Function(String message)? _snack;
   String? _lastToken;
   DateTime? _lastAt;
@@ -177,6 +184,10 @@ class ShareLinkRouter {
     if (_sub != null) return;
     final from = source ?? AppLinksSource();
     _sub = from.links.listen(handle, onError: (_) {});
+    // The launch link belongs to the launch: a later restart of the router
+    // (a new shell) must not open it again.
+    if (_initialRead) return;
+    _initialRead = true;
     try {
       final first = await from.initialLink();
       if (first != null) await handle(first);
@@ -186,8 +197,11 @@ class ShareLinkRouter {
   }
 
   Future<void> stop() async {
-    await _sub?.cancel();
+    // Cleared before the await, so a start() that comes in meanwhile
+    // subscribes again instead of finding a subscription about to end.
+    final sub = _sub;
     _sub = null;
+    await sub?.cancel();
   }
 
   /// Opens one link. Anything that is not a GoYo share link is ignored. The

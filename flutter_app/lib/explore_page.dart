@@ -532,6 +532,7 @@ class _ExplorePageState extends State<ExplorePage>
       final match = _places.where((p) => p.id == id).toList();
       if (match.isNotEmpty) {
         focus.takePlace();
+        _focusRefetched = false;
         final place = match.first;
         setState(() {
           // Clear filters that could hide the spot.
@@ -551,8 +552,15 @@ class _ExplorePageState extends State<ExplorePage>
         WidgetsBinding.instance.addPostFrameCallback((_) {
           if (mounted) _showPlaceSheet(place);
         });
+      } else if (!_focusRefetched) {
+        // Not in this copy of the list, which may be a cached one from before
+        // the spot was approved (a share link to a new spot). Ask the server
+        // once; _fetchPlaces comes back here when it has answered.
+        _focusRefetched = true;
+        unawaited(_fetchPlaces(force: true));
       } else {
-        // Unknown id (deleted/rejected spot) — drop the request.
+        // Still unknown after a fresh list (deleted/rejected spot) — drop it.
+        _focusRefetched = false;
         focus.takePlace();
       }
     }
@@ -697,6 +705,10 @@ class _ExplorePageState extends State<ExplorePage>
   /// Set when the place list could not be loaded and nothing was cached,
   /// so the panel says that instead of "No places on the map yet".
   bool _placesLoadFailed = false;
+
+  /// A requested spot was missing from the list and a fresh one was asked
+  /// for; a second miss then drops the request (_consumeExploreFocus).
+  bool _focusRefetched = false;
 
   LatLngBounds? _cameraBounds;
   double _cameraZoom = 6.0;

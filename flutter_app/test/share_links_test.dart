@@ -67,7 +67,7 @@ void main() {
       expect(await fetchShareLink(1, get: answering(403, '{}')),
           isA<ShareLinkNotVisited>());
       expect(await fetchShareLink(1, get: answering(401, '{}')),
-          isA<ShareLinkNotVisited>());
+          isA<ShareLinkSignedOut>());
       expect(await fetchShareLink(1, get: answering(404, '{}')),
           isA<ShareLinkUnavailable>());
       expect(await fetchShareLink(1, get: answering(503, '{}')),
@@ -149,6 +149,27 @@ void main() {
       expect(AppRouting.openTab.value, isNull);
       await gone.stop();
       await offline.stop();
+    });
+
+    test('a restarted router keeps listening and does not reopen the launch link',
+        () async {
+      var calls = 0;
+      final router = ShareLinkRouter(resolve: (t) async {
+        calls++;
+        return const SharedPlaceFound(7);
+      });
+      await router.start(source: _FakeLinks(initial: link), snack: (_) {});
+      expect(calls, 1);
+      // Stop and start again without waiting, as a rebuilt shell does.
+      final stopping = router.stop();
+      final again = _FakeLinks(initial: link);
+      await router.start(source: again, snack: (_) {});
+      await stopping;
+      expect(calls, 1, reason: 'the launch link is opened once per launch');
+      again.emit(Uri.parse('https://goyonders.com/p/Zz9_-Zz9_-Zz9_-y'));
+      await Future<void>.delayed(Duration.zero);
+      expect(calls, 2, reason: 'the new subscription is still listening');
+      await router.stop();
     });
 
     test('other links are ignored without asking the server', () async {
