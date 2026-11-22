@@ -146,6 +146,7 @@ and 986 more by 10-18 (the feedback platform and the support inbox).
 | ≈13310–13390 | WebSocket manager `_ConnectWSManager` + `@app.websocket("/ws/connect/{email}")` 13349 (authenticates by its first frame, then reads that token again every `WS_RECHECK_S`, 60 s, and closes with 1008 on expiry, revocation or age) |
 | ≈1289–1335 | **Trailheads models** (2026-11-11): `Trailhead` 1289, `HikingRoute` 1306 (`path` is JSON `[[lat, lon, ele\|null]]`, simplified to ≤ 2,000 points; climb and time NULL when no heights); `places.trailheads_enabled` is in `_ADDITIVE_COLUMNS` (NULL reads as off) |
 | ≈2999–3110 | Trailhead/route request schemas (`TrailheadIn`/`TrailheadUpdate`/`RouteIn`/`RouteUpdate`/`RoutePreviewIn`; `RoutePoint` = `[Latitude, Longitude, finite ele\|null]`, 2–20,000 points, ~1.1 MB at most, inside the 2 MB JSON cap) and `_trailhead_out(th, routes, with_path_ele)` (admin shape with heights / app shape `[lat, lon]` at 6 dp) |
+| ≈8010–8130 | **Share Place** (2026-11-22, `share_page.py`): `GET /api/app/places/{id}/share-link` (Bearer; 200 `{url}` only with a `place_visits` row for an approved spot, else 401/403/404), public `GET /api/app/places/shared/{token}` → `{id}`, `GET\|HEAD /p/{token}` (the share page: escaped OG/Twitter tags, its own hash-pinned CSP, `_md.webp` photo; unknown token = generic 404 page), `/.well-known/assetlinks.json` (`GOYO_ANDROID_APP_LINKS`, `[]` unset) and `/.well-known/apple-app-site-association` (`GOYO_IOS_TEAM_ID`, 404 unset). The token is an HMAC of the place id (`GOYO_SHARE_LINK_SECRET`, else derived from the JWT secret; rotating breaks sent links), resolved through `_SHARE_INDEX`, rebuilt with the approved-places cache |
 | ≈9008 | **`GET /api/app/places/{id}/trailheads`** `get_place_trailheads` — the hours route's visibility; `{"trailheads": []}` when the switch is off; recommended first, primary route first |
 | ≈9590–9905 | **Admin trailheads** (`GET`/`POST /api/admin/places/{id}/trailheads`, `PUT`/`DELETE /api/admin/trailheads/{id}`; first is recommended, recommending is exclusive, deleting promotes the next) and **hiking routes** (`POST /api/admin/trailheads/{id}/routes`, `PUT`/`DELETE /api/admin/routes/{id}`, stateless `POST /api/admin/routes/preview` and `POST /api/admin/trailheads/{id}/routes/osm-preview`, which answers `{reason}` with a 200 when no path is found). `_trails_http_get` 9725 is the network seam (Overpass POSTed as form data, Open-Meteo GET, every failure None; tests monkeypatch it). None of these writes `places.latitude`/`longitude`, and check-in (`claim_place_visit`) is untouched |
 | 11442–11541 | `backfill_coin_economy` 11442, startup calls (under the schema lock, 11524), `uvicorn.run` on 8000 |
@@ -237,7 +238,7 @@ API tests: `test_trailheads_api.py`, `test_trailhead_routes_api.py`.
 
 ### Other backend modules
 
-`account_ownership.py` (the evidence-only ownership backfill: a legacy row is
+`share_page.py` (Share Place: the HMAC share token, the share page HTML and its CSP, the media URL rule, assetlinks/AASA bodies; pure; tests `test_share_page.py`, routes in `test_share_place.py`) · `account_ownership.py` (the evidence-only ownership backfill: a legacy row is
 assigned to the account holding its address only on proof, otherwise quarantined for
 good; pure, models passed in) · `key_service.py` (chat-key and report-evidence
 wrapping) · `nearby_ca.py` (Nearby
@@ -410,7 +411,7 @@ whose write fails or times out; its radio sits behind `MeshLinkIO` so
 `IndexedStack`, so each page's `initState` runs once and would otherwise go
 stale; `ProgressSync.refresh(email, maxAge)` is the one deduped `/progress`
 fetch Explore and Profile share; saved spots have no signal — the store
-notifies) · `app_routing.dart` (one-shot notification-tap intents;
+notifies) · `share_links.dart` (Share Place: `placeTokenFromUri` accepts only `https://goyonders.com/p/<16 chars>`; `fetchShareLink` for the sheet's Share; `ShareLinkRouter` reads app_links' stream ONLY, since it already carries the launch link, then `ExploreFocus.openPlace` + `AppRouting.openTab = explore`, handled before the guest check) · `app_routing.dart` (one-shot notification-tap intents;
 `openFromNotification` is the one notification → destination mapping for both
 the bell and a push tap, returning a `NotificationTarget` tab, and `openTab`
 carries a push tap's tab to the shell) · `push_service.dart` (`PushService`:
@@ -611,6 +612,8 @@ configured in its **own `vitest.config.js`**.
 Docs: the design, plan and review records in `.claude/workflow/website-journal/`
 (the redesign), `.claude/workflow/website-motion/` (motion and in-phone demos) and
 `.claude/workflow/website-smooth/` (scroll performance).
+
+`worker/index.js` (Share Place): `wrangler.jsonc` `main` + `assets.run_worker_first` send ONLY `/p/*` and the two `.well-known` files to it; it forwards GET/HEAD to `https://api.goyonders.com` with no cookies and returns the response unchanged. Everything else is static `dist/`. Tests `worker/index.test.js` (vitest include).
 
 ⚠️ `vite.config.js` is parsed by `wrangler deploy` — keep it free of
 `node:url` / `import.meta.url`, and never put test config in it, or every

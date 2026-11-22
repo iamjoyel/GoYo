@@ -1,7 +1,9 @@
 import 'package:flutter/foundation.dart';
 
-/// The tab a tapped notification leaves you on.
-enum NotificationTarget { connect, profile, stay }
+/// The tab a tapped notification leaves you on. [explore] is never a
+/// notification's: an opened share link asks for it (services/share_links.dart),
+/// with the spot itself waiting on ExploreFocus.
+enum NotificationTarget { connect, profile, stay, explore }
 
 /// Where a tapped notification wants to go.
 ///

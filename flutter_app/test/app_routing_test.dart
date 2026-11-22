@@ -106,4 +106,13 @@ void main() {
       expect(AppRouting.openTab.value, isNull);
     });
   });
+
+  test('no notification type leads to the share-link Explore target', () {
+    for (final type in ['match', 'message', 'intro', 'place_rejected', 'team', 'explore', null]) {
+      expect(AppRouting.openFromNotification(type, 1),
+          isNot(NotificationTarget.explore), reason: '$type');
+    }
+    AppRouting.consumeChat();
+    AppRouting.consumeChatsList();
+  });
 }

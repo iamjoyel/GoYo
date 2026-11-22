@@ -61,6 +61,23 @@
               android:name="io.flutter.embedding.android.NormalTheme"
               android:resource="@style/NormalTheme"
               />
+            <!-- Share Place: goyonders.com/p/<token> opens the shared spot
+                 (services/share_links.dart, through app_links). Verified
+                 against https://goyonders.com/.well-known/assetlinks.json.
+                 Flutter's own deep linking is off so the engine does not
+                 also push a "/p/..." route on top. -->
+            <meta-data
+              android:name="flutter_deeplinking_enabled"
+              android:value="false" />
+            <intent-filter android:autoVerify="true">
+                <action android:name="android.intent.action.VIEW" />
+                <category android:name="android.intent.category.DEFAULT" />
+                <category android:name="android.intent.category.BROWSABLE" />
+                <data
+                    android:scheme="https"
+                    android:host="goyonders.com"
+                    android:pathPrefix="/p/" />
+            </intent-filter>
         </activity>
 
         <!-- Light-theme launcher entry (default): the white-background icon. -->
