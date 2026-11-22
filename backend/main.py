@@ -8030,6 +8030,17 @@ SHARE_DEFAULT_IMAGE = "https://goyonders.com/og/goyo-card.jpg"
 # so it follows that cache's TTL and invalidation and costs no query per hit.
 _SHARE_INDEX = {"body": None, "map": {}}
 
+def _share_image(image_url: Optional[str]) -> Optional[str]:
+    """The preview photo: an upload's 800 px `_md` variant, not the original.
+    Originals run to 300-400 KB, around where WhatsApp stops drawing a
+    preview image; the variant is ~100 KB and still above the 600x315 a large
+    card needs. Every upload has one (see IMAGE_VARIANTS)."""
+    url = (image_url or "").strip()
+    name = url[len("/uploads/"):] if url.startswith("/uploads/") else ""
+    if name and "/" not in name and "." in name:
+        url = "/uploads/" + variant_key(name, "md")
+    return share_page.absolute_media_url(url, R2_PUBLIC_BASE)
+
 def share_url_for(place_id: int) -> str:
     return f"{SHARE_BASE_URL}/p/{share_page.share_token(_SHARE_KEY, place_id)}"
 
@@ -8094,7 +8105,7 @@ def shared_place_page(token: str, db: Session = Depends(get_db)):
     html_doc = share_page.render_place_page(
         name=place.get("place_name") or "",
         description=place.get("description"),
-        image_url=share_page.absolute_media_url(place.get("image_url"), R2_PUBLIC_BASE),
+        image_url=_share_image(place.get("image_url")),
         canonical_url=f"{SHARE_BASE_URL}/p/{token}",
         play_url=PLAY_STORE_URL, app_store_url=APP_STORE_URL, app_store_id=APP_STORE_ID,
         android_package=APP_BUNDLE_ID, default_image=SHARE_DEFAULT_IMAGE)

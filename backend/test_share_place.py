@@ -239,12 +239,22 @@ def test_page_for_crawlers(monkeypatch):
         html = r.text
         assert _meta(html, "og:title") == "Edinburgh Castle"
         assert _meta(html, "og:description") == "A fortress on Castle Rock."
-        assert _meta(html, "og:image") == "https://media.test/castle.jpg"
+        # The ~100 KB 800 px variant, not the original: WhatsApp skips big images.
+        assert _meta(html, "og:image") == "https://media.test/castle_md.webp"
         assert _meta(html, "og:url") == url
         assert _meta(html, "twitter:card") == "summary_large_image"
         assert r.headers["content-security-policy"] == share_page.CSP
         assert r.headers["cache-control"] == "public, max-age=300"
         assert r.headers["x-frame-options"] == "DENY"
+
+
+def test_page_keeps_an_absolute_photo_as_it_is(monkeypatch):
+    monkeypatch.setattr(main, "R2_PUBLIC_BASE", "https://media.test")
+    pid = _make_place(image_url="https://images.example/castle.jpg")
+    _visit(VISITOR, pid)
+    path = _link(pid)[len("https://goyonders.com"):]
+    html = client.get(path, headers=WHATSAPP).text
+    assert _meta(html, "og:image") == "https://images.example/castle.jpg"
 
 
 def test_page_without_a_media_base_falls_back_to_the_site_card(monkeypatch):
