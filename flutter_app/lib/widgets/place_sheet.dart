@@ -45,10 +45,11 @@ class PlaceSheetDeps {
   final Future<List<Map<String, dynamic>>?> Function(int placeId) fetchPhotos;
   final Future<bool> Function(int placeId) uploadPhoto;
 
-  /// Put a new file in place of one of the traveller's own visit photos, or
-  /// delete one; true once the server said yes. [replaceVisitPhoto] and
+  /// Put a new file in place of one of the traveller's own visit photos
+  /// (the new image path, or null when nothing was replaced), or delete one
+  /// (true once the server said yes). [replaceVisitPhoto] and
   /// [deleteVisitPhoto] unless a host passes its own (tests do).
-  final Future<bool> Function(int placeId, int photoId) replacePhoto;
+  final Future<String?> Function(int placeId, int photoId) replacePhoto;
   final Future<bool> Function(int placeId, int photoId) deletePhoto;
   final Future<PlaceModel?> Function(int placeId, double rating) ratePlace;
   final Future<Map<String, dynamic>?> Function(PlaceModel place) claimVisit;
@@ -76,7 +77,7 @@ class PlaceSheetDeps {
     this.discoverMaps,
     Future<WeekHours?> Function(int placeId)? fetchHours,
     Future<List<Trailhead>?> Function(int placeId)? fetchTrailheads,
-    Future<bool> Function(int placeId, int photoId)? replacePhoto,
+    Future<String?> Function(int placeId, int photoId)? replacePhoto,
     Future<bool> Function(int placeId, int photoId)? deletePhoto,
     required this.userEmail,
     required this.savedPlaceIds,
@@ -418,9 +419,19 @@ void showPlaceSheet(
 
         Future<void> replaceOne(int id) async {
           setSheetState(() => busyPhotoId = id);
-          await deps.replacePhoto(place.id, id);
+          final url = await deps.replacePhoto(place.id, id);
           if (!ctx.mounted) return;
-          setSheetState(() => busyPhotoId = null);
+          setSheetState(() {
+            busyPhotoId = null;
+            // Shown at once: the old file is already being deleted, so a
+            // reload that fails must not leave it on the wall.
+            if (url != null && url.isNotEmpty) {
+              photos = [
+                for (final p in photos)
+                  p['id'] == id ? {...p, 'image_url': url} : p,
+              ];
+            }
+          });
           // Asked again whatever the answer: a replace that timed out on the
           // way back may still have landed.
           await refreshPhotos();
@@ -434,7 +445,8 @@ void showPlaceSheet(
             busyPhotoId = null;
             if (ok) photos = [...photos.where((p) => p['id'] != id)];
           });
-          if (ok) await refreshPhotos();
+          // Either way: a 404 means another device already deleted it.
+          await refreshPhotos();
         }
 
         // There is no undo, so the second popover asks; its backdrop is the

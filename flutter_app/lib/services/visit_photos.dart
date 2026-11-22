@@ -34,7 +34,10 @@ Future<List<Map<String, dynamic>>?> fetchVisitPhotos(int placeId) async {
     );
     if (res.statusCode == 200) {
       final decoded = json.decode(res.body);
-      if (decoded is List) return decoded.cast<Map<String, dynamic>>();
+      // Built here, inside the try: a lazy cast would throw later, in build.
+      if (decoded is List) {
+        return decoded.whereType<Map<String, dynamic>>().toList();
+      }
     }
   } catch (_) {}
   return null;
@@ -61,29 +64,32 @@ Future<bool> addVisitPhoto(
     'POST',
     Uri.parse('${ApiConfig.baseUrl}/api/app/places/$placeId/photos'),
   )..fields['user_email'] = userEmail;
-  return _send(
+  final body = await _send(
     request,
     bytes,
     snack,
     done: 'Photo added!',
     failed: "Couldn't add that photo. Check your connection and try again.",
   );
+  return body != null;
 }
 
 /// Pick, crop and put a new file in place of photo [photoId]. The old photo
-/// stays until the server has the new one.
-Future<bool> replaceVisitPhoto(
+/// stays until the server has the new one. Returns the new image path, or
+/// null when nothing was replaced (cancelled, refused or failed); the card
+/// shows the new path at once rather than waiting on a reload that may fail.
+Future<String?> replaceVisitPhoto(
   int placeId,
   int photoId,
   void Function(String message) snack,
 ) async {
   final bytes = await _pickCropped(snack);
-  if (bytes == null) return false;
+  if (bytes == null) return null;
   final request = http.MultipartRequest(
     'PUT',
     Uri.parse('${ApiConfig.baseUrl}/api/app/places/$placeId/photos/$photoId'),
   );
-  return _send(
+  final body = await _send(
     request,
     bytes,
     snack,
@@ -91,6 +97,9 @@ Future<bool> replaceVisitPhoto(
     failed: "Couldn't replace that photo. Check your connection and try "
         'again.',
   );
+  if (body == null) return null;
+  final url = body['image_url'];
+  return url is String ? url : '';
 }
 
 /// Delete photo [photoId]. The caller has already asked for confirmation.
@@ -129,7 +138,8 @@ Future<Uint8List?> _pickCropped(void Function(String message) snack) async {
   }
 }
 
-Future<bool> _send(
+/// The server's answer on a 200, or null (and the failure said).
+Future<Map<String, dynamic>?> _send(
   http.MultipartRequest request,
   Uint8List bytes,
   void Function(String message) snack, {
@@ -147,12 +157,12 @@ Future<bool> _send(
         .timeout(_uploadTimeout);
     if (res.statusCode == 200) {
       snack(done);
-      return true;
+      return decodeJsonMap(res.body) ?? const {};
     }
     final detail = detailFrom(res.body);
     snack(detail.isNotEmpty ? detail : failed);
   } catch (_) {
     snack(failed);
   }
-  return false;
+  return null;
 }

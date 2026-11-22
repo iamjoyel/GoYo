@@ -10579,6 +10579,9 @@ def add_visit_photo(
         raise HTTPException(status_code=400, detail=_VISIT_PHOTO_FULL)
 
     _ration_visit_photo(request)
+    # The checks above only read: end their transaction rather than hold a
+    # pooled connection idle through the upload.
+    db.rollback()
     url = save_upload_image(file, personal=True)
     try:
         # Counted again after the upload, under a lock on this traveller's
@@ -10623,6 +10626,7 @@ def replace_visit_photo(
     if _my_visit_photo(db, uid, place_id, photo_id) is None:
         raise HTTPException(status_code=404, detail="Photo not found")
     _ration_visit_photo(request)
+    db.rollback()       # as in add_visit_photo: no transaction across the upload
     url = save_upload_image(file, personal=True)
     try:
         photo = _my_visit_photo(db, uid, place_id, photo_id, lock=True)

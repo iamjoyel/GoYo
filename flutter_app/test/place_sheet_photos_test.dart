@@ -29,7 +29,7 @@ void main() {
 
   PlaceSheetDeps deps({
     required List<List<Map<String, dynamic>>?> fetches,
-    Future<bool> Function(int placeId, int photoId)? replacePhoto,
+    Future<String?> Function(int placeId, int photoId)? replacePhoto,
     Future<bool> Function(int placeId, int photoId)? deletePhoto,
     List<String>? snacks,
   }) {
@@ -44,7 +44,7 @@ void main() {
       fetchPhotos: (_) async =>
           fetches[call < fetches.length ? call++ : fetches.length - 1],
       uploadPhoto: (_) async => false,
-      replacePhoto: replacePhoto ?? (_, _) async => false,
+      replacePhoto: replacePhoto ?? (_, _) async => null,
       deletePhoto: deletePhoto ?? (_, _) async => false,
       ratePlace: (_, _) async => null,
       claimVisit: (_) async => null,
@@ -146,7 +146,7 @@ void main() {
       ],
       replacePhoto: (p, id) async {
         asked.add((p, id));
-        return false;
+        return null;
       },
       snacks: snacks,
     ));
@@ -163,11 +163,13 @@ void main() {
   testWidgets('a replace that succeeds shows the new photo in the same place',
       (tester) async {
     await open(tester, deps(
+      // The reload after it fails: the new photo is shown from the answer
+      // itself, never the old one the server is already deleting.
       fetches: [
         [photo(1, mine: true, url: '/uploads/old.jpg'), photo(2, mine: false)],
-        [photo(1, mine: true, url: '/uploads/new.jpg'), photo(2, mine: false)],
+        null,
       ],
-      replacePhoto: (_, _) async => true,
+      replacePhoto: (_, _) async => '/uploads/new.jpg',
     ));
 
     await pressAndHold(tester, 1);
