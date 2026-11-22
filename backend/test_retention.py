@@ -512,8 +512,9 @@ def test_the_sweep_query_runs_on_postgres_and_keeps_a_plan_saved_mid_sweep(
     import retention
 
     engine = create_engine(os.environ["GOYO_TEST_POSTGRES_URL"])
-    tables = [main.GeneratedItinerary.__table__, main.ItineraryItem.__table__]
-    main.Base.metadata.create_all(engine, tables=tables)
+    # The whole schema, not just the two tables: their foreign keys (users)
+    # must exist first, as in the other Postgres tests.
+    main.Base.metadata.create_all(engine)
     Session = sessionmaker(bind=engine)
     policy = next(p for p in POLICIES if p.table == "generated_itineraries")
     try:
