@@ -72,10 +72,11 @@ def _leave_no_rows(monkeypatch):
     main._TOKEN_VERSIONS.clear()
 
 
-def _user(factory, email):
+def _user(factory, email, uid=None):
     with factory() as db:
-        u = main.User(user_name=email.split("@")[0], email=email, password="x",
-                      role="User", status="Active", joined="Nov 01, 2026")
+        u = main.User(id=uid, user_name=email.split("@")[0], email=email,
+                      password="x", role="User", status="Active",
+                      joined="Nov 01, 2026")
         db.add(u)
         db.commit()
         return u.id
@@ -243,9 +244,20 @@ def S(pg_sessions):
 
 
 def _pg_traveller(S, old):
-    """The account in the test database, and in main's own for its token."""
-    uid = _user(S, old)
-    _user(main.SessionLocal, old)
+    """The account in the test database, and in main's own for its token --
+    under ONE id: the route takes the account from the token, whose id comes
+    from main's database. One past the larger of the two maxima is free in
+    both; the Postgres sequence then moves past it."""
+    with main.SessionLocal() as mdb, S() as pdb:
+        uid = 1 + max(mdb.query(func.max(main.User.id)).scalar() or 0,
+                      pdb.query(func.max(main.User.id)).scalar() or 0)
+    _user(main.SessionLocal, old, uid)
+    _user(S, old, uid)
+    with S() as db:
+        db.execute(text(
+            "SELECT setval(pg_get_serial_sequence('users', 'id'), "
+            "(SELECT max(id) FROM users))"))
+        db.commit()
     with S() as db:
         main._get_coin_row(db, old)        # the wallet the first /progress made
     return uid
