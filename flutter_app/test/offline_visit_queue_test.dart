@@ -122,6 +122,18 @@ void main() {
       expect(saved, contains('"place_id":50'));
     });
 
+    test('a retry-later conflict keeps the claim', () async {
+      // The server answers 409 "Please try again in a moment." when the
+      // account's address moved under the check-in (iamjoyel/GoYo#111) and
+      // nothing was written. Dropping it lost the visit for good.
+      status = 409;
+      await q.syncNow();
+      expect(q.pendingPlaceIds, contains(50));
+      final saved =
+          (await SharedPreferences.getInstance()).getString('offline_visit_queue');
+      expect(saved, contains('"place_id":50'));
+    });
+
     test('nobody signed in, nothing is sent', () async {
       // After a session ended the claims wait for their account; sending
       // them meanwhile was a refused request every minute, for ever.

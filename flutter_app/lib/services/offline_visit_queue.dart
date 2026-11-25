@@ -202,6 +202,7 @@ class OfflineVisitQueue {
             debugPrint('OfflineVisitQueue: synced place $placeId');
           } else if (res.statusCode >= 500 ||
               res.statusCode == 429 ||
+              res.statusCode == 409 ||
               res.statusCode == 401) {
             // NOT a rejection. A 502 during a deploy or a 429 under load says
             // nothing about whether this claim is valid, and dropping it threw
@@ -213,6 +214,11 @@ class OfflineVisitQueue {
             // October 2026), not that the visit was wrong. The claim waits for
             // the same account to sign in again; another account's sign-in
             // empties the queue with the rest of the wipe.
+            //
+            // Nor does a 409: the server's "try again in a moment", sent when
+            // the account's address moved under the check-in and nothing was
+            // written (iamjoyel/GoYo#111). The retry ends in a 200, the 400
+            // "already completed", or a 401 that waits for the sign-in.
             debugPrint('OfflineVisitQueue: place $placeId deferred '
                 '(${res.statusCode})');
             break;
