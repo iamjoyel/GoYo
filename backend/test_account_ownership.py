@@ -264,7 +264,7 @@ def test_a_row_nobody_holds_stays_quarantined_even_after_the_address_is_register
     assert len(_reviews(db, "saved_itineraries", t.id)) == 1   # listed once
 
 
-def test_an_address_matching_two_accounts_is_not_guessed(db):
+def test_an_address_matching_two_accounts_is_not_guessed(db, legacy_case_twins):
     a = _addr("dup")
     _user(db, a)
     _user(db, a.upper())
@@ -1080,7 +1080,7 @@ def test_an_owed_referral_with_no_referrer_account_does_not_stop_signups(db):
     assert u.id is not None
 
 
-def test_an_address_resolves_to_its_own_spelling_first(db):
+def test_an_address_resolves_to_its_own_spelling_first(db, legacy_case_twins):
     lower = _addr("case")
     upper = lower.replace("case", "CASE", 1)
     lo, up = _user(db, lower), _user(db, upper)
