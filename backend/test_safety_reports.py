@@ -506,7 +506,7 @@ def test_purge_leaves_no_safety_row_that_names_the_person():
 
     db = main.SessionLocal()
     try:
-        main.purge_personal_data(db, gone)
+        main.purge_personal_data(db, gone, main._account_id(db, gone))
         db.commit()
         tables = (main.NearbyDeviceKey, main.NearbyKeyChallenge,
                   main.NearbyPreference, main.NearbyBlock, main.ConnectMute,
@@ -540,7 +540,7 @@ def test_two_anonymised_reporters_with_the_same_client_id_both_purge():
     db = main.SessionLocal()
     try:
         for who in ("same_id_1@goyo.test", "same_id_2@goyo.test"):
-            main.purge_personal_data(db, who)
+            main.purge_personal_data(db, who, main._account_id(db, who))
             db.commit()
         rows = db.query(main.SafetyReport).filter(
             main.SafetyReport.reporter_email == main.ANONYMOUS_ACTOR).all()
@@ -591,7 +591,7 @@ def test_purge_finds_reports_by_key_and_in_any_case():
                                 reporter="purge_key_rep@goyo.test",
                                 reason="spam",
                                 reported_email="Purge_Key@GoYo.test")
-        main.purge_personal_data(db, gone)
+        main.purge_personal_data(db, gone, main._account_id(db, gone))
         db.commit()
         assert db.query(main.SafetyReport).get(early) is None
         assert db.query(main.SafetyReport).filter(

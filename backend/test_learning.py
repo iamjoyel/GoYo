@@ -168,7 +168,7 @@ def test_deleting_an_account_takes_the_learning_with_it(client, user):
                               dimensions={"Museum": 1.0})
         assert _events(user)
 
-        main.purge_personal_data(db, user)
+        main.purge_personal_data(db, user, main._account_id(db, user))
 
         assert not _events(user)
         # The conclusion drawn about someone must not outlive the evidence.

@@ -963,7 +963,7 @@ def test_keys_are_deleted_with_the_account():
     match = _chat_pair(db)
     _chat_key(db, match.id, "a@x.com")
     _chat_key(db, match.id, "b@x.com")
-    main.purge_personal_data(db, "a@x.com")
+    main.purge_personal_data(db, "a@x.com", main._account_id(db, "a@x.com"))
     assert db.query(main.UserMasterKey).filter(
         main.UserMasterKey.user_email == "a@x.com").count() == 0
     assert db.query(main.ChatKey).filter(

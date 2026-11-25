@@ -260,7 +260,10 @@ def test_concurrent_restores_return_the_wallet_once(S):
     with S() as db:
         _add_user(db, email, status="Deleted")
         main._get_coin_row(db, email)
+        # Filed for the account, as every deletion is since #99: an unbound
+        # record is held for review, never restored.
         db.add(main.DeletedAccount(email=email, user_name="returning",
+                                   user_id=main._account_id(db, email),
                                    deleted_at=datetime.now().isoformat(),
                                    coins_at_deletion=50,
                                    paid_levels_at_deletion=2,
