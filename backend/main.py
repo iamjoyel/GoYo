@@ -9269,11 +9269,18 @@ def reseal_wallets(db: Session) -> dict:
                     "balanced" if out["balanced"] else "NOT balanced")
     return out
 
-def _get_coin_row(db: Session, email: str) -> "UserCoin":
+def _get_coin_row(db: Session, email: str,
+                  uid: Optional[int] = None) -> "UserCoin":
     """The wallet, created empty on first use. May commit, so coin writers
     call it BEFORE _lock_vault -- a commit would release the lock -- and with
-    nothing pending: losing the insert race rolls the session back."""
-    uid = _require_account_id(db, email)
+    nothing pending: losing the insert race rolls the session back. `uid`,
+    when the caller already holds the account, is used rather than resolving
+    `email` again, and a new wallet then takes the address the account holds
+    now: `email` may be one a rename has since released."""
+    if uid is None:
+        uid = _require_account_id(db, email)
+    else:
+        email = db.query(User.email).filter(User.id == uid).scalar() or email
     row = db.query(UserCoin).filter(UserCoin.user_id == uid).first()
     if row is None:
         row = UserCoin(user_email=email, coins=0, paid_levels=0, **_owned(uid))
@@ -9390,13 +9397,15 @@ def _user_level(db: Session, email: str) -> int:
     level, _, _ = level_from_xp(sum(v.points_awarded or 0 for v in visits))
     return level
 
-def _sync_coins(db: Session, email: str, level: int) -> int:
+def _sync_coins(db: Session, email: str, level: int,
+                uid: Optional[int] = None) -> int:
     """Settle the wallet against `level`: each unpaid level draws 5 coins
     FROM the global vault. If the vault can't cover everything, the shortfall
     stays pending (`awaiting_coins`) until new signups mint more supply.
     Voided levels (rejected places) send their coins back to the vault.
-    Tampered wallets are left untouched so the evidence stays visible."""
-    row = _get_coin_row(db, email)
+    Tampered wallets are left untouched so the evidence stays visible.
+    `uid` as in _get_coin_row."""
+    row = _get_coin_row(db, email, uid=uid)
     if not _coin_row_verified(row):
         return row.coins or 0
     # Settled: write nothing. This runs on every Explore load, and it used to
@@ -10589,13 +10598,18 @@ def start_maintenance_scheduler():
     threading.Thread(target=_maintenance_worker, name="goyo-maintenance",
                      daemon=True).start()
 
-def user_progress(db: Session, email: str):
+def user_progress(db: Session, email: str, uid: Optional[int] = None):
+    """`uid`, when the caller already holds the account, is used rather than
+    resolving `email` again (claim_place_visit: the address may have moved
+    since its visit committed)."""
+    if uid is None:
+        uid = _require_account_id(db, email)
     # Visits to places an admin later rejected don't count — the completion
     # stood only for as long as the place did.
     visits = (
         db.query(PlaceVisit)
         .join(Place, Place.id == PlaceVisit.place_id)
-        .filter(PlaceVisit.user_id == _require_account_id(db, email),
+        .filter(PlaceVisit.user_id == uid,
                 Place.status != "rejected")
         .all()
     )
@@ -10603,7 +10617,7 @@ def user_progress(db: Session, email: str):
     level, into, needed = level_from_xp(total_xp)
     # Keep the sealed coin ledger in step with the level. The response gets
     # only the opaque vault digest — never the balance itself.
-    coins = _sync_coins(db, email, level)
+    coins = _sync_coins(db, email, level, uid=uid)
     return {
         "total_xp": total_xp,
         "level": level,
@@ -10696,6 +10710,12 @@ def claim_place_visit(place_id: int, claim: VisitClaimSchema,
             pass  # unparsable legacy timestamp: skip the speed check
 
     points = place_points(place)
+    # A Core insert never reaches the flush, so _guard_address_writes cannot
+    # see it (security report 2026-11-25): hold the address here as the guard
+    # would, and write only while this account still holds it. A rename racing
+    # this either waits for the commit below and moves the visit with the rest,
+    # or has already moved the address, and this answers a retryable 409.
+    _hold_account_address(db, uid, email)
     # The look-up at the top is only the fast path. Two requests for the same
     # visit -- a double tap, or the offline queue retrying while a live claim
     # is still in flight -- could both get past it, and the plain insert's
@@ -10734,7 +10754,13 @@ def claim_place_visit(place_id: int, claim: VisitClaimSchema,
         raise HTTPException(status_code=400, detail="You already completed this place")
     db.commit()
 
-    progress = user_progress(db, me.email)
+    # By the account: the commit let the address go, and a rename may already
+    # have moved it, leaving `email` naming no account at all. The commit also
+    # expired everything this request had read, so the address guard's clock
+    # starts again: a rename that landed meanwhile did not move under any read
+    # the progress below relies on, and must not 409 a visit that is recorded.
+    db.info.pop("opened_at", None)
+    progress = user_progress(db, me.email, uid=uid)
     return {"status": "completed", "points_awarded": points, **progress}
 
 @app.get("/api/app/users/{email}/progress")
@@ -13171,6 +13197,23 @@ def _lock_address(db: Session, address: str, shared: bool) -> None:
     fn = "pg_advisory_xact_lock_shared" if shared else "pg_advisory_xact_lock"
     db.execute(text(f"SELECT {fn}(:ns, hashtext(:a))"),
                {"ns": _ADDRESS_LOCK_NS, "a": address})
+
+def _hold_account_address(db: Session, uid: int, address: str) -> None:
+    """For a write naming `address` that never reaches the flush (a Core
+    insert, which _guard_address_writes cannot see): hold the address shared,
+    under the key the rename holds exclusively, until the caller's commit, and
+    409 (AddressInMotion, with nothing written) unless account `uid` holds it
+    now. One lock, taken before the account row is read, which is the order
+    the rename takes them in (_move_account_email, then users FOR UPDATE), so
+    the two cannot deadlock. The read needs no row lock: users.email only
+    changes under the exclusive address lock, so once this lock is held what
+    the read sees stays true until the commit."""
+    a = _norm_address(address)
+    _lock_address(db, a, shared=True)
+    held = db.query(User.email).filter(User.id == uid).scalar()
+    if not a or _norm_address(held) != a:
+        db.rollback()                       # releases the lock
+        raise AddressInMotion()
 
 def _record_address_event(db: Session, address: str, kind: str,
                           user_id: Optional[int]) -> None:
