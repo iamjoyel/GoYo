@@ -20,6 +20,7 @@ throwaway database, as in CI.
 import itertools
 import os
 import threading
+import time
 import uuid
 
 os.environ.setdefault("GOYO_DATABASE_URL", "sqlite:///./_test_checkin_rename_races.db")
@@ -174,14 +175,17 @@ def test_a_rename_between_the_look_up_and_the_write_is_a_retry(monkeypatch):
     assert got == RETRY
 
 
-def test_a_rename_just_after_the_visit_commits_still_answers_the_account():
+@pytest.mark.parametrize("wallet", [True, False], ids=["wallet", "first-wallet"])
+def test_a_rename_just_after_the_visit_commits_still_answers_the_account(wallet):
     """The visit committed and the rename moved it. The progress in the answer
-    is the account's, not a 401 for an address that no longer has one."""
+    is the account's, not a 401 for an address that no longer has one, nor a
+    409 from a first wallet written under the released address."""
     old, new = _addr("old"), _addr("new")
     uid = _user(main.SessionLocal, old)
     pid = _place(main.SessionLocal)
-    with main.SessionLocal() as db:
-        main._get_coin_row(db, old)        # the wallet the first /progress made
+    if wallet:
+        with main.SessionLocal() as db:
+            main._get_coin_row(db, old)    # the wallet the first /progress made
     renamed = []
 
     def after_commit(session):
@@ -200,6 +204,9 @@ def test_a_rename_just_after_the_visit_commits_still_answers_the_account():
     assert got["status"] == "completed"
     assert (got["total_xp"], got["completed_count"]) == (30, 1)
     assert got["completed_place_ids"] == [pid]
+    with main.SessionLocal() as db:
+        assert [w.user_email for w in db.query(main.UserCoin).filter(
+            main.UserCoin.user_id == uid)] == [new]
 
 
 # ── Real Postgres: two connections, explicit order ──────────────────────────
@@ -275,8 +282,10 @@ def test_a_check_in_in_flight_holds_the_rename_and_is_moved_with_it(S):
         got = _outcome(db, old, pid)
     finally:
         db.close()
-    renamer.join(timeout=60)
+    if waited:                             # started only if the visit got to its commit
+        renamer.join(timeout=60)
 
+    assert waited, f"the check-in never reached its commit: {got}"
     assert done.is_set() and not errors, errors
     assert _naming(S, old) == 0, "a visit kept the released address"
     assert _visits(S, uid) == [(new, uid)]
@@ -325,15 +334,24 @@ def test_a_check_in_arriving_while_the_rename_holds_its_locks_retries(S):
     old, new = _addr("old"), _addr("new")
     uid = _pg_traveller(S, old)
     pid = _place(S)
-    holding, errors = threading.Event(), []
+    holding, errors, seen_waiting = threading.Event(), [], []
+
+    def before_commit(session):
+        holding.set()
+        # Commit only once the check-in is queued behind this rename's
+        # address lock, so the order is the one this test is about.
+        deadline = time.monotonic() + 15
+        while time.monotonic() < deadline:
+            with S() as probe:
+                if probe.execute(text(
+                        "SELECT count(*) FROM pg_locks "
+                        "WHERE locktype = 'advisory' AND NOT granted")).scalar():
+                    seen_waiting.append(1)
+                    return
+            threading.Event().wait(0.05)
 
     def rename():
         db = S()
-
-        def before_commit(session):
-            holding.set()
-            threading.Event().wait(1.5)    # the check-in arrives meanwhile
-
         try:
             event.listen(db, "before_commit", before_commit)
             _rename(db, uid, old, new)
@@ -357,3 +375,4 @@ def test_a_check_in_arriving_while_the_rename_holds_its_locks_retries(S):
     assert _naming(S, old) == 0, "a visit kept the released address"
     assert _visits(S, uid) == []
     assert got == RETRY
+    assert seen_waiting, "the check-in never waited for the rename's address lock"
