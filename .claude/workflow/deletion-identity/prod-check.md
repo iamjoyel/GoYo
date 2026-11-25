@@ -63,7 +63,8 @@ happens to them.
 ## Query 2 — Deleted accounts whose sign-in will now be refused
 
 The travellers who will see *"This account was deleted and needs a review
-before it can be restored. Contact support@goyonders.com"*: a Deleted account
+by our team before you can use this address again. Contact
+support@goyonders.com"*: a Deleted account
 with no open record of its own, or whose own record is held.
 
 ```sql

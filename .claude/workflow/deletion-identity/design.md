@@ -67,8 +67,8 @@ one holder (that is the fallback the report names).
   for Google/Apple/sign-up completion, 401 for password, 404 for the profile).
 - **Deleted account whose record is held** (unbound, bound elsewhere, address
   moved, or more than one open record): HTTP 403, *"This account was deleted
-  and needs a review before it can be restored. Contact support@goyonders.com
-  and we'll sort it out."* No balance restored, nothing erased, no ledger
+  and needs a review by our team before you can use this address again.
+  Contact support@goyonders.com and we'll sort it out."* No balance restored, nothing erased, no ledger
   field changed; one `account_restore_held` audit row (warning).
 
 ## Scope

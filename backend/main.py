@@ -9526,8 +9526,9 @@ def _held_for_review() -> HTTPException:
     The account stays Deleted and untouched until a person has looked."""
     return HTTPException(
         status_code=403,
-        detail="This account was deleted and needs a review before it can be "
-               "restored. Contact support@goyonders.com and we'll sort it out.")
+        detail="This account was deleted and needs a review by our team before "
+               "you can use this address again. Contact support@goyonders.com "
+               "and we'll sort it out.")
 
 def _erasure_unfinished(db: Session, rec: "DeletedAccount") -> bool:
     """Does this record still owe cleanup? An unrestored one whose rows were
@@ -9802,7 +9803,8 @@ def _reactivate_on_signin(db: Session, user: "User") -> str:
         # (unbound, or another account's) is not this account's to restore
         # or erase: held for review.
         stray = (db.query(DeletedAccount)
-                 .filter(DeletedAccount.email == email,
+                 .filter(func.lower(DeletedAccount.email)
+                         == (email or "").strip().lower(),
                          DeletedAccount.restored == False,
                          DeletedAccount.purged_at.is_(None),
                          DeletedAccount.ledger_retired_at.is_(None))
