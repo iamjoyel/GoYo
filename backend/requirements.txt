@@ -1,5 +1,5 @@
 # GoYo backend — pinned runtime dependencies (matches the local venv).
-fastapi==0.162.0
+fastapi==0.164.0
 # Pinned explicitly even though FastAPI pulls it in: leaving it to
 # resolution let CI install a NEWER starlette than the one this code was
 # tested against, whose TestClient wants a different HTTP client package.
@@ -9,19 +9,19 @@ uvicorn==0.54.0
 # WebSocket protocol support for uvicorn (Connect live push at /ws/connect).
 # Without it the containerised uvicorn 404s WebSocket upgrades.
 websockets==17.4
-SQLAlchemy==2.1.6
-pydantic==2.14.2
+SQLAlchemy==2.1.9
+pydantic==2.14.3
 bcrypt==5.0.0
 PyJWT==2.15.1
 requests==2.34.2
-google-auth==2.62.0
-python-multipart==0.0.32
+google-auth==2.62.2
+python-multipart==0.0.34
 pillow==13.0.0
-opencv-python-headless==4.13.0.92
-numpy==2.5.4
+opencv-python-headless==4.14.0.94
+numpy==2.5.5
 # Production: managed Postgres driver + Cloudflare R2 (S3) client + .env loader.
 psycopg2-binary==2.9.13
-boto3==1.43.122
+boto3==1.44.5
 python-dotenv==1.2.4
 # Key wrapping for Connect chat keys (key_service). Pinned explicitly rather
 # than relied on transitively: it arrives today via another package, and a
@@ -43,14 +43,14 @@ cryptography==50.0.2
 #   python -m venv /tmp/rt && /tmp/rt/bin/pip install -r requirements.txt
 #   /tmp/rt/bin/pip freeze          # the true runtime closure
 # A dev venv carries test-only extras (pytest, httpx) that must not land here.
-annotated-doc==0.0.5
+annotated-doc==0.0.7
 annotated-types==0.8.0
-anyio==4.15.1
-botocore==1.43.122
+anyio==4.16.0
+botocore==1.44.5
 certifi==2026.10.23
 cffi==2.1.1
 charset-normalizer==3.5.2
-click==8.5.0
+click==8.5.1
 # click pulls this in on Windows only; the marker keeps it off the Linux image.
 colorama==0.4.6; platform_system == "Windows"
 greenlet==3.5.6
@@ -60,10 +60,10 @@ jmespath==1.1.0
 pyasn1==0.6.5
 pyasn1_modules==0.4.2
 pycparser==3.12
-pydantic_core==2.50.2
+pydantic_core==2.50.4
 python-dateutil==2.9.0.post0
 s3transfer==0.19.3
 six==1.17.0
-typing-inspection==0.4.4
+typing-inspection==0.4.5
 typing_extensions==4.16.0
 urllib3==2.8.0
