@@ -27,7 +27,7 @@ os.environ.setdefault("GOYO_DATABASE_URL", "sqlite:///./_test_checkin_races.db")
 os.environ.setdefault("GOYO_SEED_SAMPLE", "0")
 
 import pytest
-from sqlalchemy import create_engine, text
+from sqlalchemy import create_engine, func, text
 from sqlalchemy.orm import sessionmaker
 from starlette.requests import Request
 
@@ -68,14 +68,16 @@ def _leave_no_rows():
     main._TOKEN_VERSIONS.clear()
 
 
-def _user(email):
+def _user(email, uid=None):
     # Session tokens are checked against the users table in main's own DB,
     # whichever database the handler is then given.
     with main.SessionLocal() as db:
-        db.add(main.User(user_name=email.split("@")[0], email=email,
-                         password="x", role="User", status="Active",
-                         joined="2026-01-01"))
+        u = main.User(id=uid, user_name=email.split("@")[0], email=email,
+                      password="x", role="User", status="Active",
+                      joined="2026-01-01")
+        db.add(u)
         db.commit()
+        return u.id
 
 
 # places are unique on (latitude, longitude), so each spot moves a metre north
@@ -231,13 +233,24 @@ def test_simultaneous_check_ins_record_one_visit_and_pay_once(S):
     rounds, n = 6, 8
     for _ in range(rounds):
         email = _email("racer")
-        _user(email)
+        # The claim is written to THIS database, and a visit now belongs to an
+        # account (user_id), so the traveller must exist here too -- under the
+        # SAME id in both: the route takes the account from the token, whose id
+        # comes from main's database. One past the larger of the two maxima is
+        # free in both; the Postgres sequence then moves past it, so a later
+        # insert here never draws that id again.
+        with main.SessionLocal() as mdb, S() as pdb:
+            uid = 1 + max(mdb.query(func.max(main.User.id)).scalar() or 0,
+                          pdb.query(func.max(main.User.id)).scalar() or 0)
+        _user(email, uid)
         with S() as db:
-            # The claim is written to THIS database, and a visit now belongs
-            # to an account (user_id), so the traveller must exist here too.
-            db.add(main.User(user_name=email.split("@")[0], email=email,
+            db.add(main.User(id=uid, user_name=email.split("@")[0], email=email,
                              password="x", role="User", status="Active",
                              joined="2026-01-01"))
+            db.commit()
+            db.execute(text(
+                "SELECT setval(pg_get_serial_sequence('users', 'id'), "
+                "(SELECT max(id) FROM users))"))
             db.commit()
             pid = _place(db)
         gate = threading.Barrier(n)

@@ -33,7 +33,7 @@ from trails.summary import summarise as trails_summarise
 from trails.timing import hike_minutes as trails_hike_minutes
 from trails.timing import normalise_terrain as trails_normalise_terrain
 from sqlalchemy import create_engine, Column, Integer, String, Boolean, Float, UniqueConstraint, ForeignKey, Table, Text, case, text, func, and_, or_, exists, select, literal, cast
-from sqlalchemy.exc import IntegrityError
+from sqlalchemy.exc import IntegrityError, SQLAlchemyError
 from sqlalchemy.ext.declarative import declarative_base
 from sqlalchemy.orm import sessionmaker, Session, relationship, selectinload
 from typing import Annotated, List, Literal, Optional, Tuple
@@ -991,11 +991,13 @@ class OwnershipGuardMiddleware(BaseHTTPMiddleware):
                 path.startswith("/api/app") or path.startswith("/api/connect")):
             return await call_next(request)
 
-        claimed = set()
+        # As sent: two legacy accounts may hold one address in two cases, so
+        # the spelling is kept for _addresses_name_caller below.
+        spelled = set()
         for key in self._ACTOR_QUERY_KEYS:
             value = request.query_params.get(key)
             if value and "@" in value:
-                claimed.add(value.strip().lower())
+                spelled.add(value.strip())
 
         # The {email} path segment, unless it names a subject rather than the
         # caller (…/profile/{email}/details is "show me THEIR profile").
@@ -1004,20 +1006,33 @@ class OwnershipGuardMiddleware(BaseHTTPMiddleware):
             for seg in path.split("/"):
                 seg = urllib.parse.unquote(seg)
                 if "@" in seg:
-                    claimed.add(seg.strip().lower())
+                    spelled.add(seg.strip())
 
-        if not claimed:
+        if not spelled:
             return await call_next(request)
+        claimed = {s.lower() for s in spelled}
 
         try:
-            caller = (bearer_email(request) or "").strip().lower()
+            found = bearer_account(request)
+            caller = ((found[0] if found else "") or "").strip().lower()
+            # Lower-cased equal is not enough: "Joe@x" and "joe@x" can be two
+            # accounts, and the spelling must name the token's own.
+            named = bool(caller) and claimed == {caller} \
+                and _addresses_name_caller(found, spelled)
+            # Connect keys every row by the lower-cased address (see
+            # _shared_address_refusal); the id-owned /api/app routes do not.
+            shared = named and path.startswith("/api/connect") \
+                and not _key_is_callers(found, caller)
         except SessionCheckUnavailable:
             return session_unavailable_response()
-        if not caller or claimed != {caller}:
+        if not named:
             _log_session_refusal(request)
             return JSONResponse(
                 status_code=401,
                 content={"detail": "Please sign in again to continue"})
+        if shared:
+            return JSONResponse(status_code=403,
+                                content={"detail": _shared_address_refusal().detail})
         return await call_next(request)
 
 class SanitizationMiddleware(BaseHTTPMiddleware):
@@ -2864,14 +2879,20 @@ def require_self(request: Request, email: str) -> str:
     address — so any endpoint exposing private fields (coordinates, phone
     number, values the user chose to hide) has to demand the token."""
     claimed = (email or "").strip().lower()
-    caller = (bearer_email(request) or "").strip().lower()
-    if not caller or caller != claimed:
+    found = bearer_account(request)
+    caller = ((found[0] if found else "") or "").strip().lower()
+    # The same address in another case may be another account: see
+    # _addresses_name_account.
+    if not caller or caller != claimed or not _addresses_name_caller(found, [email]):
         # Deliberately the same message whether the token is missing, invalid
         # or belongs to someone else — it should not confirm whose it is.
         _log_session_refusal(request)
         raise HTTPException(
             status_code=401,
             detail="Please sign in again to continue")
+    # Callers key address-keyed rows by this lower-cased value.
+    if not _key_is_callers(found, claimed):
+        raise _shared_address_refusal()
     return claimed
 
 # ── Owner-scoped access (ACCOUNT_EMAIL_COLUMNS, OWNED) ──────────────────────
@@ -2937,6 +2958,95 @@ def require_owner(request: Request, row_user_id: Optional[int]) -> int:
         _log_session_refusal(request)
         raise _no_account()
     return uid
+
+# ── The request's spelling never picks the account (report 2026-11-25) ─────
+# Two legacy accounts can hold addresses that differ only by case ("Joe@x" and
+# "joe@x"; case_collision_check.py lists them). The guards compared
+# lower-cased addresses, so A's token passed with B's spelling in the URL, and
+# the handler then resolved the account from that spelling -- exact first, by
+# design -- and served B's itineraries to A. Handlers that lower-cased the
+# caller's own spelling picked B even when the URL was right. So an owner-
+# scoped route now takes its account from the token (_caller_account), and an
+# address the request still carries must name that same account.
+
+def _addresses_name_account(db: Session, addresses, sub: str,
+                            uid: Optional[int]) -> bool:
+    """Whether every address a request sent names the account its token is
+    bound to (`sub`, `uid` from bearer_account). The token's own spelling
+    needs no query; any other spelling must resolve, through _account_id, to
+    `uid` -- so a legacy mixed-case account the app addresses in lower case
+    still works, and its lower-case twin's spelling never does."""
+    for given in addresses:
+        given = (given or "").strip()
+        if given == sub:
+            continue
+        if uid is None or _account_id(db, given) != uid:
+            return False
+    return True
+
+def _addresses_name_caller(found, addresses) -> bool:
+    """_addresses_name_account for code with no session of its own (the
+    middleware, require_self). Raises SessionCheckUnavailable when the
+    database cannot answer: refusing would sign the phone out over a blip."""
+    sub, uid = found
+    if all((a or "").strip() == sub for a in addresses):
+        return True
+    db = SessionLocal()
+    try:
+        return _addresses_name_account(db, addresses, sub, uid)
+    except SQLAlchemyError as exc:
+        raise SessionCheckUnavailable() from exc
+    finally:
+        db.close()
+
+# The address-keyed (MOVED) tables -- Connect, support, push, Nearby -- store
+# the LOWER-CASED address, and so does the live socket's channel. For a pair
+# "Case@x" / "case@x" that key is, letter for letter, the lower-case account's
+# own address: rows the other account wrote under it cannot be told apart, and
+# reading or writing there would be reading or writing the twin's. So such a
+# key is usable only by the account it resolves to (the twin holding it, or a
+# lone mixed-case account), and the other account is refused until the pair
+# is remediated (.claude/workflow/owner-id-reads/design.md). A 403, not a 401:
+# the app ends a session on a 401, and this account's id-owned data is fine.
+
+def _shared_address_refusal() -> HTTPException:
+    return HTTPException(
+        status_code=403,
+        detail="This sign-in shares its email address with another GoYo "
+               "account. Please contact GoYo support from Help.")
+
+def _key_is_callers(found, address: str) -> bool:
+    """Whether the lower-cased `address`, as a MOVED-table key, is the
+    caller's own (see above)."""
+    return _addresses_name_caller(found, [(address or "").strip().lower()])
+
+def _bearer_key(request: Request, strict: bool = True) -> str:
+    """The caller's lower-cased address as a MOVED-table key, or "" when the
+    request carries no session. When that key is a case twin's: 403, or ""
+    (treated as signed out) with strict=False."""
+    found = bearer_account(request)
+    if not found:
+        return ""
+    if not _key_is_callers(found, found[0]):
+        if strict:
+            raise _shared_address_refusal()
+        return ""
+    return (found[0] or "").strip().lower()
+
+def _caller_account(request: Request, db: Session,
+                    email: Optional[str] = None) -> "User":
+    """The users row the bearer token is bound to, or 401. Every owner-scoped
+    read and write goes by this row's id, never by an address it was sent;
+    `email`, when the route still carries one, must name this same account
+    (the 401 is the guard's own: it does not say whose the address is)."""
+    found = bearer_account(request)
+    uid = found[1] if found else None
+    user = db.get(User, uid) if uid is not None else None
+    if user is None or (email is not None and not _addresses_name_account(
+            db, [email], found[0], uid)):
+        _log_session_refusal(request)
+        raise _no_account()
+    return user
 
 # Pydantic Schemas
 class UserSchema(BaseModel):
@@ -4421,13 +4531,16 @@ def logout(request: Request, data: Optional[LogoutSchema] = None,
     malformed body is a client bug, and FastAPI answers it 422 unrevoked.)
     Exempt from the /api/auth/* rate limit; see AccessGuardMiddleware.
     """
-    email = (bearer_email(request) or "").strip().lower()
-    if not email:
+    found = bearer_account(request)
+    if not found or found[1] is None:
         return {"status": "ok"}
     # Locked so two logouts presenting one token serialise: the second then
-    # sees the first one's bump and gets no re-issue. SQLite ignores it.
-    user = (db.query(User).filter(User.email == email)
+    # sees the first one's bump and gets no re-issue. SQLite ignores it. By
+    # the token's account id: the lower-cased address was a case twin's row,
+    # so A's logout revoked B and could re-issue A a token for B.
+    user = (db.query(User).filter(User.id == found[1])
             .with_for_update().first())
+    email = (user.email or "").strip().lower() if user else ""
     if user:
         # The row's version, not the one bearer_email checked: that reads a
         # cache up to _TV_TTL_S behind, so a token revoked on another worker
@@ -5990,6 +6103,7 @@ HOME_DESTINATIONS_LIMIT = 20
 
 @app.get("/api/app/home")
 def get_app_home(
+    request: Request,
     lat: Optional[float] = None,
     lon: Optional[float] = None,
     email: Optional[str] = None,
@@ -6053,9 +6167,9 @@ def get_app_home(
         country = None
         if lat is not None and lon is not None:
             country = country_from_latlon(lat, lon)
-        if not country and email:
-            user = db.query(User).filter(User.email == email).first()
-            if user and user.address:
+        if not country and email and "@" in email:
+            user = _caller_account(request, db, email)
+            if user.address:
                 country = country_from_text(user.address)
         if country:
             spots = top_spots_in_country(db, country)
@@ -6096,10 +6210,9 @@ def get_app_home(
 
 # User App Endpoints
 @app.get("/api/app/user/{email}", response_model=UserSchema)
-def get_user_profile(email: str, db: Session = Depends(get_db)):
-    user = db.query(User).filter(User.email == email).first()
-    if not user:
-        raise HTTPException(status_code=404, detail="User not found")
+def get_user_profile(email: str, request: Request,
+                     db: Session = Depends(get_db)):
+    user = _caller_account(request, db, email)
     # The app loads the profile right after sign-in (phone/OAuth), so this is
     # where a soft-deleted account signing back in gets restored -- inside
     # its 30 days. Past them the old profile is erased, never returned.
@@ -6122,10 +6235,9 @@ def get_user_profile(email: str, db: Session = Depends(get_db)):
     return user
 
 @app.put("/api/app/user/{email}")
-def update_user_profile(email: str, data: UserDataUpdateSchema, db: Session = Depends(get_db)):
-    user = db.query(User).filter(User.email == email).first()
-    if not user:
-        raise HTTPException(status_code=404, detail="User not found")
+def update_user_profile(email: str, data: UserDataUpdateSchema, request: Request,
+                        db: Session = Depends(get_db)):
+    user = _caller_account(request, db, email)
     if data.first_name is not None:
         user.first_name = sanitize_text(data.first_name).strip()[:50]
         if user.connect_profile:
@@ -6187,17 +6299,15 @@ def _username_status(user: User):
     }
 
 @app.get("/api/app/user/{email}/username-status")
-def get_username_status(email: str, db: Session = Depends(get_db)):
-    user = db.query(User).filter(User.email == email).first()
-    if not user:
-        raise HTTPException(status_code=404, detail="User not found")
+def get_username_status(email: str, request: Request,
+                        db: Session = Depends(get_db)):
+    user = _caller_account(request, db, email)
     return _username_status(user)
 
 @app.put("/api/app/user/{email}/username")
-def change_username(email: str, data: UsernameUpdateSchema, db: Session = Depends(get_db)):
-    user = db.query(User).filter(User.email == email).first()
-    if not user:
-        raise HTTPException(status_code=404, detail="User not found")
+def change_username(email: str, data: UsernameUpdateSchema, request: Request,
+                    db: Session = Depends(get_db)):
+    user = _caller_account(request, db, email)
 
     new_name = validate_username(data.user_name)  # charset + length
     if new_name == user.user_name:
@@ -6231,18 +6341,15 @@ def _prefs_payload(user: User):
     }
 
 @app.get("/api/app/user/{email}/notification-prefs")
-def get_notification_prefs(email: str, db: Session = Depends(get_db)):
-    user = db.query(User).filter(User.email == email).first()
-    if not user:
-        raise HTTPException(status_code=404, detail="User not found")
+def get_notification_prefs(email: str, request: Request,
+                           db: Session = Depends(get_db)):
+    user = _caller_account(request, db, email)
     return _prefs_payload(user)
 
 @app.put("/api/app/user/{email}/notification-prefs")
 def update_notification_prefs(email: str, data: NotificationPrefsSchema,
-                              db: Session = Depends(get_db)):
-    user = db.query(User).filter(User.email == email).first()
-    if not user:
-        raise HTTPException(status_code=404, detail="User not found")
+                              request: Request, db: Session = Depends(get_db)):
+    user = _caller_account(request, db, email)
     if data.in_app is not None:
         user.notif_in_app = data.in_app
     if data.device is not None:
@@ -6449,7 +6556,8 @@ def learned_profile(db: Session, email: str | None) -> preferences.PreferencePro
 
 
 @app.get("/api/app/user/{email}/preference-profile")
-def get_preference_profile(email: str, db: Session = Depends(get_db)):
+def get_preference_profile(email: str, request: Request,
+                           db: Session = Depends(get_db)):
     """What the system has learned, in the traveller's own words.
 
     Exposed because a personalisation layer that cannot be inspected is one
@@ -6457,10 +6565,8 @@ def get_preference_profile(email: str, db: Session = Depends(get_db)):
     is exactly what the ranker uses, so this is the honest answer to "why did
     it suggest that".
     """
-    user = db.query(User).filter(User.email == email).first()
-    if not user:
-        raise HTTPException(status_code=404, detail="User not found")
-    profile = learned_profile(db, email)
+    user = _caller_account(request, db, email)
+    profile = learned_profile(db, user.email)
     stated = set(_travel_prefs_payload(user)["interests"])
     return {
         "scores": profile.scores,
@@ -6489,18 +6595,15 @@ def _travel_prefs_payload(user: User):
     }
 
 @app.get("/api/app/user/{email}/travel-prefs")
-def get_travel_prefs(email: str, db: Session = Depends(get_db)):
-    user = db.query(User).filter(User.email == email).first()
-    if not user:
-        raise HTTPException(status_code=404, detail="User not found")
+def get_travel_prefs(email: str, request: Request,
+                     db: Session = Depends(get_db)):
+    user = _caller_account(request, db, email)
     return _travel_prefs_payload(user)
 
 @app.put("/api/app/user/{email}/travel-prefs")
 def update_travel_prefs(email: str, data: TravelPrefsSchema,
-                        db: Session = Depends(get_db)):
-    user = db.query(User).filter(User.email == email).first()
-    if not user:
-        raise HTTPException(status_code=404, detail="User not found")
+                        request: Request, db: Session = Depends(get_db)):
+    user = _caller_account(request, db, email)
     if data.interests is not None:
         user.pref_interests = pyjson.dumps(
             [sanitize_text(str(i))[:60] for i in data.interests][:40])
@@ -6515,18 +6618,21 @@ def update_travel_prefs(email: str, data: TravelPrefsSchema,
 SITE_URL = "https://goyonders.com"
 
 @app.get("/api/app/users/{email}/referral")
-def get_referral_info(email: str, db: Session = Depends(get_db)):
+def get_referral_info(email: str, request: Request,
+                      db: Session = Depends(get_db)):
     """The user's shareable referral code + invite copy. Exposes reward
     MESSAGING only — never any balance (coins stay hidden from users)."""
-    email = (email or "").strip().lower()
-    user = db.query(User).filter(User.email == email,
-                                 User.status == "Active").first()
-    if not user:
+    user = _caller_account(request, db, email)
+    if user.status != "Active":
         raise HTTPException(status_code=404, detail="User not found")
+    # Referral rows are keyed by the lower-cased address (a MOVED table): a
+    # case twin's key is not this account's, so it gets none of them.
+    email = (user.email or "").strip().lower()
+    own_key = _addresses_name_account(db, [email], user.email, user.id)
     code = _referral_code_for(db, user)
     rows = (db.query(Referral)
             .filter(Referral.referrer_email == email)
-            .order_by(Referral.id.desc()).all())
+            .order_by(Referral.id.desc()).all()) if own_key else []
     # Who actually joined on this code. Only the username and the date — the
     # referrer invited them, which does not entitle them to that person's
     # email address. A friend who has since deleted their account shows as
@@ -7141,8 +7247,6 @@ def send_feedback(data: FeedbackSendSchema, request: Request,
     kind = data.kind if data.kind in FEEDBACK_KINDS else "other"
     account = bearer_account(request)
     owner = account[1] if account else None
-    if account and owner is None:
-        owner = _account_id(db, account[0])
     # Feedback stays open to the signed-out on purpose, so a token whose account
     # cannot be found makes it anonymous -- never an address with no owner.
     user_email = (account[0] or "").strip().lower() if owner is not None else None
@@ -7814,7 +7918,7 @@ def register_push_device(data: PushRegisterSchema, request: Request,
     app is in use (sooner if the token, session or account changed); that
     daily call is what keeps last_seen_at fresh for the retention sweep.
     """
-    email = (bearer_email(request) or "").strip().lower()
+    email = _bearer_key(request)    # push_devices is keyed by that address
     if not email:
         raise HTTPException(status_code=401,
                             detail="Please sign in again to continue")
@@ -7878,7 +7982,7 @@ def unregister_push_device(data: PushRegisterSchema, request: Request,
     deleted; the row ages out through last_seen_at or is re-owned at the next
     sign-in.
     """
-    email = (bearer_email(request) or "").strip().lower()
+    email = _bearer_key(request, strict=False)
     token = (data.token or "").strip()
     if email and token:
         (db.query(PushDevice)
@@ -7891,10 +7995,8 @@ def unregister_push_device(data: PushRegisterSchema, request: Request,
 @app.post("/api/app/login-events")
 def record_login_event(data: LoginEventCreateSchema, request: Request,
                        db: Session = Depends(get_db)):
-    require_self(request, data.email)     # forging device history
-    email = (data.email or "").strip().lower()
-    if not email:
-        raise HTTPException(status_code=400, detail="email required")
+    me = _caller_account(request, db, data.email)     # forging device history
+    email = (me.email or "").strip().lower()
     device = sanitize_text(data.device_name or "Unknown device").strip()[:80] or "Unknown device"
     # Prefer client coordinates (reverse-geocoded to City, Country); fall back
     # to any label the client already resolved.
@@ -7906,7 +8008,7 @@ def record_login_event(data: LoginEventCreateSchema, request: Request,
         location = sanitize_text(data.location).strip()[:120] or None
     ip = request.client.host if request.client else None
 
-    uid = _require_account_id(db, email)
+    uid = me.id
     event = LoginEvent(
         user_email=email,
         **_owned(uid),
@@ -7925,9 +8027,9 @@ def record_login_event(data: LoginEventCreateSchema, request: Request,
     return {"status": "recorded"}
 
 @app.get("/api/app/users/{email}/login-events")
-def list_login_events(email: str, db: Session = Depends(get_db)):
-    email = (email or "").strip().lower()
-    uid = _require_account_id(db, email)
+def list_login_events(email: str, request: Request,
+                      db: Session = Depends(get_db)):
+    uid = _caller_account(request, db, email).id
     rows = (db.query(LoginEvent).filter(LoginEvent.user_id == uid)
             .order_by(LoginEvent.id.desc()).limit(20).all())
     return {
@@ -7975,10 +8077,7 @@ def upload_profile_image(request: Request, email: str = Form(...),
     # The actor arrives in a Form field, which the ownership middleware does
     # not parse -- so this must prove the caller owns the account itself, or
     # anyone could overwrite (and delete) any user's avatar knowing only email.
-    require_self(request, email)
-    user = db.query(User).filter(User.email == email).first()
-    if not user:
-        raise HTTPException(status_code=404, detail="User not found")
+    user = _caller_account(request, db, email)
 
     old_img = user.profile_image_url
     user.profile_image_url = save_upload_image(file, personal=True)
@@ -8918,7 +9017,8 @@ def recalc_place_rating(db: Session, place: Place):
     _invalidate_places_cache()
 
 @app.post("/api/app/places/{place_id}/rate", response_model=PlaceSchema)
-def rate_app_place(place_id: int, rating: float, user_email: str, db: Session = Depends(get_db)):
+def rate_app_place(place_id: int, rating: float, user_email: str,
+                   request: Request, db: Session = Depends(get_db)):
     if not user_email or not user_email.strip():
         raise HTTPException(status_code=401, detail="Sign in to rate places")
     if rating < 1 or rating > 5:
@@ -8927,8 +9027,8 @@ def rate_app_place(place_id: int, rating: float, user_email: str, db: Session = 
     if not db_place:
         raise HTTPException(status_code=404, detail="Place not found")
 
-    user_email = user_email.strip().lower()
-    uid = _require_account_id(db, user_email)
+    me = _caller_account(request, db, user_email)
+    uid, user_email = me.id, (me.email or "").strip().lower()
     # Only travelers who actually completed the place may rate it.
     if not db.query(PlaceVisit).filter(
         PlaceVisit.user_id == uid, PlaceVisit.place_id == place_id
@@ -8950,9 +9050,10 @@ def rate_app_place(place_id: int, rating: float, user_email: str, db: Session = 
     return db_place
 
 @app.get("/api/app/users/{email}/ratings")
-def get_user_ratings(email: str, db: Session = Depends(get_db)):
+def get_user_ratings(email: str, request: Request,
+                     db: Session = Depends(get_db)):
     """All ratings this user has submitted, keyed by place."""
-    uid = _require_account_id(db, email)
+    uid = _caller_account(request, db, email).id
     rows = db.query(PlaceRating).filter(PlaceRating.user_id == uid).all()
     return [{"place_id": r.place_id, "rating": r.rating} for r in rows]
 
@@ -10507,11 +10608,8 @@ class VisitClaimSchema(BaseModel):
 @app.post("/api/app/places/{place_id}/visit")
 def claim_place_visit(place_id: int, claim: VisitClaimSchema,
                       request: Request, db: Session = Depends(get_db)):
-    require_self(request, claim.user_email)    # earning XP as someone else
-    email = (claim.user_email or "").strip().lower()
-    if not email:
-        raise HTTPException(status_code=401, detail="Sign in to complete places")
-    uid = _require_account_id(db, email)
+    me = _caller_account(request, db, claim.user_email)    # earning XP as someone else
+    uid, email = me.id, (me.email or "").strip().lower()
 
     place = db.query(Place).filter(Place.id == place_id).first()
     if not place:
@@ -10628,12 +10726,15 @@ def claim_place_visit(place_id: int, claim: VisitClaimSchema,
     # starts again: a rename that landed meanwhile did not move under any read
     # the progress below relies on, and must not 409 a visit that is recorded.
     db.info.pop("opened_at", None)
-    progress = user_progress(db, email, uid=uid)
+    progress = user_progress(db, me.email, uid=uid)
     return {"status": "completed", "points_awarded": points, **progress}
 
 @app.get("/api/app/users/{email}/progress")
-def get_user_progress(email: str, db: Session = Depends(get_db)):
-    return user_progress(db, email.strip().lower())
+def get_user_progress(email: str, request: Request,
+                      db: Session = Depends(get_db)):
+    # The account's own address: lower-casing the path's picked the lower-case
+    # twin's visits and wallet.
+    return user_progress(db, _caller_account(request, db, email).email)
 
 # ── Visit photos (up to 3 per user per completed place) ─────────────────────
 # Owner request 2026-11-22: a traveller's own visit photos can be replaced and
@@ -10714,9 +10815,8 @@ def add_visit_photo(
 ):
     # Actor is in a Form field (middleware doesn't parse bodies), so prove it
     # here -- otherwise anyone can post photos in another traveller's name.
-    require_self(request, user_email)
-    email = user_email.strip().lower()
-    uid = _require_account_id(db, email)
+    me = _caller_account(request, db, user_email)
+    uid, email = me.id, (me.email or "").strip().lower()
     if not db.query(Place).filter(Place.id == place_id).first():
         raise HTTPException(status_code=404, detail="Place not found")
     if not db.query(PlaceVisit).filter(
@@ -10840,7 +10940,7 @@ def get_place_week_hours(place_id: int, request: Request, db: Session = Depends(
     is asking); anything else is a 404, like a spot that does not exist.
     """
     place = db.query(Place).filter(Place.id == place_id).first()
-    caller = (bearer_email(request) or "").strip().lower()
+    caller = _bearer_key(request, strict=False)
     visible = place is not None and (
         place.status == "approved"
         or (place.status == "pending" and caller
@@ -10866,7 +10966,7 @@ def get_place_trailheads(place_id: int, request: Request, db: Session = Depends(
     the switch is how an admin hides them without deleting their work.
     """
     place = db.query(Place).filter(Place.id == place_id).first()
-    caller = (bearer_email(request) or "").strip().lower()
+    caller = _bearer_key(request, strict=False)
     visible = place is not None and (
         place.status == "approved"
         or (place.status == "pending" and caller
@@ -10885,14 +10985,16 @@ def get_place_trailheads(place_id: int, request: Request, db: Session = Depends(
 
 # User Saved Places Endpoints
 @app.get("/api/app/users/{email}/saved-places", response_model=List[int])
-def get_saved_places(email: str, db: Session = Depends(get_db)):
-    uid = _require_account_id(db, email)
+def get_saved_places(email: str, request: Request, db: Session = Depends(get_db)):
+    uid = _caller_account(request, db, email).id
     saved = db.query(SavedPlace).filter(SavedPlace.user_id == uid).all()
     return [s.place_id for s in saved]
 
 @app.post("/api/app/users/{email}/saved-places/{place_id}")
-def save_user_place(email: str, place_id: int, db: Session = Depends(get_db)):
-    uid = _require_account_id(db, email)
+def save_user_place(email: str, place_id: int, request: Request,
+                    db: Session = Depends(get_db)):
+    me = _caller_account(request, db, email)
+    uid = me.id
     existing = db.query(SavedPlace).filter(SavedPlace.user_id == uid, SavedPlace.place_id == place_id).first()
     if existing:
         return {"status": "already_saved"}
@@ -10908,22 +11010,24 @@ def save_user_place(email: str, place_id: int, db: Session = Depends(get_db)):
     # so it teaches at a fraction of the weight.
     place = db.query(Place).filter(Place.id == place_id).first()
     record_behaviour(
-        db, email, "place_saved",
+        db, me.email, "place_saved",
         weight=preferences.SAVED_PLACE_WEIGHT, place_id=place_id,
         dimensions={c.name: 1.0 for c in (place.categories if place else [])},
     )
     return {"status": "saved"}
 
 @app.delete("/api/app/users/{email}/saved-places/clear")
-def clear_user_saved_places(email: str, db: Session = Depends(get_db)):
-    uid = _require_account_id(db, email)
+def clear_user_saved_places(email: str, request: Request,
+                            db: Session = Depends(get_db)):
+    uid = _caller_account(request, db, email).id
     db.query(SavedPlace).filter(SavedPlace.user_id == uid).delete()
     db.commit()
     return {"status": "cleared"}
 
 @app.delete("/api/app/users/{email}/saved-places/{place_id}")
-def unsave_user_place(email: str, place_id: int, db: Session = Depends(get_db)):
-    uid = _require_account_id(db, email)
+def unsave_user_place(email: str, place_id: int, request: Request,
+                      db: Session = Depends(get_db)):
+    uid = _caller_account(request, db, email).id
     db_saved = db.query(SavedPlace).filter(SavedPlace.user_id == uid, SavedPlace.place_id == place_id).first()
     if db_saved:
         db.delete(db_saved)
@@ -11994,7 +12098,11 @@ def plan_itinerary(payload: dict, request: Request, db: Session = Depends(get_db
     # traveller plan a trip against another's learned tastes and read them
     # back off the results. A guest simply has no caller, which is fine:
     # planning works signed out, it just is not personalised.
-    caller = (bearer_email(request) or "").strip().lower() or None
+    # Its account's own address, not a lower-cased copy: with a case pair the
+    # copy is the other account's (report 2026-11-25).
+    found = bearer_account(request)
+    me = db.get(User, found[1]) if found and found[1] is not None else None
+    caller = me.email if me is not None else None
 
     # Where a plan's time actually goes. "Make it faster" needs evidence, not
     # a guess: a cold build measured 49s against 1.2s warm, and the caches
@@ -12173,8 +12281,10 @@ def _serialize_saved_itinerary(rec: SavedItinerary, include_body: bool = True):
     return data
 
 @app.get("/api/app/users/{email}/itineraries")
-def list_saved_itineraries(email: str, db: Session = Depends(get_db)):
-    uid = _require_account_id(db, email)     # the account, not the address
+def list_saved_itineraries(email: str, request: Request,
+                           db: Session = Depends(get_db)):
+    # The token's account, not whichever account the path's spelling names.
+    uid = _caller_account(request, db, email).id
     recs = (
         db.query(SavedItinerary)
         .filter(SavedItinerary.user_id == uid)
@@ -12188,11 +12298,13 @@ def list_saved_itineraries(email: str, db: Session = Depends(get_db)):
     }
 
 @app.post("/api/app/users/{email}/itineraries")
-def save_itinerary_history(email: str, data: ItinerarySaveSchema, evict_oldest: bool = False, db: Session = Depends(get_db)):
+def save_itinerary_history(email: str, data: ItinerarySaveSchema, request: Request,
+                           evict_oldest: bool = False, db: Session = Depends(get_db)):
     """History keeps the last MAX_ITINERARY_HISTORY builds. Automatic
     after-build saves pass evict_oldest=true so the history rolls (oldest
     drops off); manual saves without it still get the explicit 400."""
-    uid = _require_account_id(db, email)
+    me = _caller_account(request, db, email)
+    uid = me.id
     count = db.query(SavedItinerary).filter(SavedItinerary.user_id == uid).count()
     while evict_oldest and count >= MAX_ITINERARY_HISTORY:
         oldest = (
@@ -12227,7 +12339,7 @@ def save_itinerary_history(email: str, data: ItinerarySaveSchema, evict_oldest: 
     # about the kind of trip they want, so it is the one the profile is built
     # from. Best effort -- see record_behaviour.
     record_behaviour(
-        db, email, "itinerary_saved",
+        db, me.email, "itinerary_saved",
         weight=preferences.SAVED_ITINERARY_WEIGHT,
         itinerary_id=rec.id,
         dimensions=_itinerary_dimensions(db, data.payload, data.plan),
@@ -12257,8 +12369,9 @@ def delete_saved_itinerary(itinerary_id: int, request: Request,
     return {"status": "success"}
 
 @app.delete("/api/app/users/{email}/itineraries")
-def clear_itinerary_history(email: str, db: Session = Depends(get_db)):
-    uid = _require_account_id(db, email)
+def clear_itinerary_history(email: str, request: Request,
+                            db: Session = Depends(get_db)):
+    uid = _caller_account(request, db, email).id
     db.query(SavedItinerary).filter(SavedItinerary.user_id == uid).delete()
     db.commit()
     return {"status": "cleared"}
@@ -13591,7 +13704,11 @@ CONNECT_ADULTS_ONLY = f"Connect is for travellers {CONNECT_MIN_AGE} and over."
 def _too_young_for_connect(db: Session, email: str) -> bool:
     """True when the account's own date of birth makes it under CONNECT_MIN_AGE.
     No usable date (an account from before sign-up asked) is not a refusal."""
-    user = db.query(User).filter(func.lower(User.email) == (email or "").strip().lower()).first()
+    # The account this spelling resolves to (exact first, never a guess
+    # between case twins): `.first()` over lower(email) could read the
+    # twin's date of birth.
+    uid = _account_id(db, email)
+    user = db.get(User, uid) if uid is not None else None
     try:
         born = datetime.strptime((user.dob or "") if user else "", "%Y-%m-%d")
     except ValueError:
@@ -13848,7 +13965,7 @@ def get_connect_profile(email: str, request: Request,
     p = _get_profile_or_404(db, email)
     out = _public_profile(db, p, is_owner=True)
     # Self view: include the personal-information fields for the edit form.
-    user = db.query(User).filter(User.email == email).first()
+    user = _caller_account(request, db, email)
     out["last_name"] = user.last_name if user else None
     out["phone"] = user.phone_no if user else None
     out["location_name"] = p.home_name or ""
@@ -13871,8 +13988,8 @@ def upsert_connect_profile(email: str, data: ConnectProfileSchema,
     # The account's date of birth, once stored, is the only one: the card shows
     # it and cannot replace or clear it (corrections go through support), so a
     # date typed on the card is neither checked nor kept.
-    account = db.query(User).filter(User.email == email).first()
-    account_dob = ((account.dob or "").strip() if account else "")
+    account = _caller_account(request, db, email)
+    account_dob = (account.dob or "").strip()
     calculated_age = data.age
     if account_dob:
         calculated_age = _calculate_age(account_dob)
@@ -14015,7 +14132,7 @@ def upsert_connect_profile(email: str, data: ConnectProfileSchema,
     p.show_drugs = data.show_drugs
 
     # Keep account settings in sync — these are the same personal-info fields.
-    user = db.query(User).filter(User.email == email).first()
+    user = account                      # the token's account, read above
     if user:
         p.user_id = user.id
         user.first_name = first_name
@@ -15834,7 +15951,7 @@ def _caller(request: Request) -> str:
     These routes take the account from the token alone, never from a body or
     path, so there is no field to forge. Same message as require_self.
     """
-    email = (bearer_email(request) or "").strip().lower()
+    email = _bearer_key(request)
     if not email:
         _log_session_refusal(request)
         raise HTTPException(status_code=401,
@@ -15905,7 +16022,8 @@ def _nearby_eligible(db: Session, email: str) -> tuple[bool, str]:
     nearby_restricted or suspended action).
     """
     email = (email or "").strip().lower()
-    u = db.query(User).filter(func.lower(User.email) == email).first()
+    uid = _account_id(db, email)            # never a guess between case twins
+    u = db.get(User, uid) if uid is not None else None
     if u is None or u.status != "Active" or _too_young_for_connect(db, email):
         return False, "ineligible"
     if not db.query(ConnectProfile.id).filter(
@@ -17537,11 +17655,12 @@ def admin_decide_appeal(appeal_id: int, data: AppealDecisionSchema,
 
 # ── Notifications (offline inbox behind the live WS push) ────────────────────
 @app.get("/api/connect/notifications/{email}")
-def connect_notifications(email: str, unseen_only: bool = True, db: Session = Depends(get_db)):
+def connect_notifications(email: str, request: Request, unseen_only: bool = True,
+                          db: Session = Depends(get_db)):
     # In-app notifications honour the user's preference: if they turned them
     # off, the notification centre stays empty.
-    user = db.query(User).filter(User.email == email).first()
-    if user is not None and user.notif_in_app is False:
+    user = _caller_account(request, db, email)
+    if user.notif_in_app is False:
         return {"notifications": []}
     q = db.query(ConnectNotification).filter(ConnectNotification.user_email == email)
     if unseen_only:
@@ -17674,11 +17793,18 @@ WS_AUTH_TIMEOUT_S = 10
 # How often a connected socket reads its token again (see the loop below).
 WS_RECHECK_S = 60
 
-def _socket_session_live(token: str, claimed: str) -> Optional[bool]:
-    """True: `token` is `claimed`'s live session. False: it is not. None: it
-    cannot be checked right now (SessionCheckUnavailable)."""
+def _socket_session_live(token: str, spelled: str) -> Optional[bool]:
+    """True: `token` is the live session of the account `spelled` names, and
+    the lower-cased channel key is that account's (_key_is_callers). False:
+    it is not. None: it cannot be checked right now (SessionCheckUnavailable).
+    The socket skips OwnershipGuardMiddleware, so this is its binding."""
+    claimed = (spelled or "").strip().lower()
     try:
-        return (decode_session_token(token) or "").strip().lower() == claimed
+        found = decode_session_account(token)
+        if not found or (found[0] or "").strip().lower() != claimed:
+            return False
+        return (_addresses_name_caller(found, [spelled])
+                and _key_is_callers(found, claimed))
     except SessionCheckUnavailable:
         return None
 
@@ -17709,7 +17835,7 @@ async def connect_websocket(websocket: WebSocket, email: str):
             token = raw.strip()          # tolerate a bare token frame
         # Off the event loop: a cache miss reads the database, and a pooler
         # that is not answering would stall every socket and request here.
-        live = await asyncio.to_thread(_socket_session_live, token, claimed)
+        live = await asyncio.to_thread(_socket_session_live, token, email)
         if live is False or not claimed:
             await websocket.close(code=1008)   # policy violation
             return
@@ -17739,7 +17865,7 @@ async def connect_websocket(websocket: WebSocket, email: str):
             # every chat message as it arrives. It used to be checked once.
             # A token that cannot be checked is paused: nothing is delivered to it
             # until a later check vouches for it again.
-            live = await asyncio.to_thread(_socket_session_live, token, claimed)
+            live = await asyncio.to_thread(_socket_session_live, token, email)
             if live is False:
                 _connect_ws.unregister(claimed, websocket)
                 try:
