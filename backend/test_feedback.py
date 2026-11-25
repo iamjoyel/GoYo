@@ -283,7 +283,7 @@ def test_purge_anonymises_feedback_but_keeps_its_text():
     assert _row(fid).user_email == email
     db = main.SessionLocal()
     try:
-        main.purge_personal_data(db, email)
+        main.purge_personal_data(db, email, main._account_id(db, email))
     finally:
         db.close()
     row = _row(fid)
@@ -305,7 +305,7 @@ def test_purge_strips_contact_details_typed_into_feedback():
     fid = res.json()["id"]
     db = main.SessionLocal()
     try:
-        main.purge_personal_data(db, email)
+        main.purge_personal_data(db, email, main._account_id(db, email))
     finally:
         db.close()
     text = _row(fid).text
@@ -323,7 +323,7 @@ def test_purge_deletes_the_support_conversation():
                                    created_at="2026-09-24T10:00:00",
                                    read=False))
         db.commit()
-        main.purge_personal_data(db, email)
+        main.purge_personal_data(db, email, main._account_id(db, email))
         assert db.query(main.SupportMessage).filter(
             main.SupportMessage.user_email == email).count() == 0
     finally:

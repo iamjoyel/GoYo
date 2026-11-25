@@ -495,7 +495,7 @@ _TRUSTED_RESOLVER_CALLERS = _ADDRESS_KEYED_HELPERS | {
     "_require_account_id",       # the resolver's own wrapper
     "_addresses_name_account",   # the binding check itself
     "_settle_referrals",         # Referral rows the server wrote
-    "_erase_held",               # deletion records
+    "_deletion_hold",            # deletion records (was _erase_held)
     "_erase_deleted_account",
     "purge_personal_data",
     "_guard_address_writes",     # the flush listener: rows being written

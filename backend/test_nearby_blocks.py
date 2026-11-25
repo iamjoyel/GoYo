@@ -290,7 +290,7 @@ def test_deleting_an_account_keeps_other_peoples_blocks_on_its_keys():
     _block("blk_keep@goyo.test", keys(94).ed_hex)
     db = main.SessionLocal()
     try:
-        main.purge_personal_data(db, "blk_keep_gone@goyo.test")
+        main.purge_personal_data(db, "blk_keep_gone@goyo.test", main._account_id(db, "blk_keep_gone@goyo.test"))
         db.commit()
     finally:
         db.close()

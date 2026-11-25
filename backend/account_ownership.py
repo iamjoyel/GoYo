@@ -266,23 +266,180 @@ def backfill(db, *, specs: Sequence[OwnedSpec], users: Iterable,
     return report
 
 
-def bind_deletions(records: Iterable, users: Iterable) -> Dict[str, int]:
-    """Give each legacy deletion record the account it belongs to: only when the
-    address is still held by exactly one account and that account is Deleted.
-    Anything else stays unbound, and an unbound record never runs a purge."""
+# Why a legacy deletion record was not bound (deleted_accounts.held_reason),
+# beside NO_ACCOUNT, SEVERAL_ACCOUNTS, PREDATES_ACCOUNT, UNPROVEN_SAME_DAY and
+# UNKNOWN_ACQUIRED above. Stable strings: prod-check.md queries them.
+UNDATED_DELETION = "undated_deletion"        # deleted_at unreadable
+HOLDER_NOT_DELETED = "holder_not_deleted"    # the holder is not a deleted account
+HOLDER_HAS_RECORD = "holder_has_record"      # the holder already has an open one
+SEVERAL_RECORDS = "several_records"          # more than one would bind to them
+# A binding made before evidence was required, whose deletion predates the
+# account's time on the address. It keeps its user_id -- nothing is unbound
+# by machine -- and is held until a person has looked.
+SUSPECT_BINDING = "bound_but_predates_account"
+SUSPECT_SAME_DAY = "bound_but_unproven_same_day"
+
+
+def _deleted_moment(value) -> Optional[datetime]:
+    """deleted_at as written: a naive datetime.now() (server-local), or None
+    when it cannot be read or placed on the clock (timestamp() must work)."""
+    try:
+        moment = datetime.fromisoformat(str(value).strip())
+        moment.timestamp()
+        return moment
+    except (TypeError, ValueError, OverflowError, OSError):
+        return None
+
+
+def ownership_start(user, address: str, history: RenameHistory,
+                    acquisitions: Dict[Tuple[str, int], float]
+                    ) -> Tuple[Optional[date], Optional[float]]:
+    """When `user` took `address`, the latest of every piece of evidence:
+    (day, epoch seconds or None). The day comes from `joined` (creation) and
+    the rename audit trail; the epoch from `email_since` and address_events,
+    both written to the second since #99, and is given only when it is the
+    latest -- a later day-precision rename makes the day the whole answer."""
+    day = acquired_day(user.joined, address, history)
+    stamps = [t for t in (getattr(user, "email_since", None),
+                          acquisitions.get((address, user.id))) if t]
+    if not stamps:
+        return day, None
+    try:
+        epoch = float(max(stamps))
+        eday = datetime.fromtimestamp(epoch).date()  # server-local, as deleted_at
+    except (TypeError, ValueError, OverflowError, OSError):
+        return None, None       # a stamp nobody can read proves nothing
+    if day is not None and day > eday:
+        return day, None
+    return eday, epoch
+
+
+def deletion_decision(rec, holders: Sequence, history: RenameHistory,
+                      acquisitions: Dict[Tuple[str, int], float],
+                      owners_with_record: Set[int]):
+    """(account, None) when `rec` is proven to be the deletion of `account`;
+    (None, reason) otherwise.
+
+    Proof: the address has exactly one holder, a Deleted account with no
+    open record of its own, and the record was made AFTER that account took
+    the address. Since then nobody else can have held it -- the holder still
+    does -- so a deletion filed under it then is theirs. A deletion from
+    before (or from their first day, when only the day is known) may be an
+    earlier holder's: that is the record a later sign-up must never inherit."""
+    if not holders:
+        return None, NO_ACCOUNT
+    if len(holders) > 1:
+        return None, SEVERAL_ACCOUNTS
+    h = holders[0]
+    if h.status != "Deleted":
+        return None, HOLDER_NOT_DELETED
+    if h.id in owners_with_record:
+        return None, HOLDER_HAS_RECORD
+    deleted = _deleted_moment(rec.deleted_at)
+    if deleted is None:
+        return None, UNDATED_DELETION
+    day, epoch = ownership_start(h, norm(rec.email), history, acquisitions)
+    if day is None:
+        return None, UNKNOWN_ACQUIRED
+    if epoch is not None:
+        return (h, None) if deleted.timestamp() > epoch else (None, PREDATES_ACCOUNT)
+    if deleted.date() > day:
+        return h, None
+    if deleted.date() < day:
+        return None, PREDATES_ACCOUNT
+    return None, UNPROVEN_SAME_DAY
+
+
+def _suspect_binding(rec, account, history, acquisitions) -> Optional[str]:
+    """Why a binding already made would not have been made on evidence, or
+    None: its deletion is older than its account's time on the record's
+    address, or -- known only to the day -- from that account's first day
+    there, which deletion_decision would hold as unproven too."""
+    address = norm(rec.email)
+    if account is None or norm(account.email) != address:
+        return None         # moved, or gone: the lifecycle holds/handles it
+    deleted = _deleted_moment(rec.deleted_at)
+    day, epoch = ownership_start(account, address, history, acquisitions)
+    if deleted is None or day is None:
+        return None
+    if epoch is not None:
+        return SUSPECT_BINDING if deleted.timestamp() < epoch else None
+    if deleted.date() < day:
+        return SUSPECT_BINDING
+    if deleted.date() == day:
+        return SUSPECT_SAME_DAY
+    return None
+
+
+def bind_deletions(records: Iterable, users: Iterable, *,
+                   history: Optional[RenameHistory] = None,
+                   acquisitions: Optional[Dict[Tuple[str, int], float]] = None
+                   ) -> Dict:
+    """Give a legacy deletion record the account it belongs to, only on
+    evidence that the account held the address when the record was made
+    (deletion_decision). Anything else is held: `held_reason` is set, and an
+    unbound record never restores or erases anything.
+
+    Monotone and idempotent: a record is decided once. Only records with no
+    account and no reason are looked at, so a held record stays held across
+    every later run -- in particular a later holder deleting their account,
+    the change that used to make an old record bindable, decides nothing.
+    Bindings made before this rule are checked too: one whose deletion
+    predates its account's time on the address (or is from its first day,
+    when only the day is known) is flagged SUSPECT_BINDING / SUSPECT_SAME_DAY
+    and held, never unbound.
+
+    `records`: every DeletedAccount row. Returns counts, plus the ids newly
+    held as (id, reason) for the caller to audit; never an address."""
+    history = history or RenameHistory()
+    acquisitions = acquisitions or {}
+    users = list(users)
     by_address: Dict[str, List] = {}
+    by_id = {}
     for u in users:
         by_address.setdefault(norm(u.email), []).append(u)
-    out = {"bound": 0, "unbound": 0}
+        by_id[u.id] = u
+    records = list(records)
+
+    def _open(r):
+        return not r.restored and not r.ledger_retired_at
+
+    owners_with_record = {r.user_id for r in records
+                          if r.user_id is not None and _open(r)}
+    out = {"bound": 0, "held": {}, "suspect": 0, "newly_held": []}
+
+    def _hold(r, reason):
+        r.held_reason = reason
+        out["held"][reason] = out["held"].get(reason, 0) + 1
+        out["newly_held"].append((r.id, reason))
+
+    proven: Dict[int, List] = {}
     for rec in records:
-        if rec.user_id is not None:
+        if rec.held_reason or not _open(rec):
             continue
-        holders = by_address.get(norm(rec.email), [])
-        if len(holders) == 1 and holders[0].status == "Deleted":
-            rec.user_id = holders[0].id
-            out["bound"] += 1
+        if rec.user_id is None and rec.purged_at:
+            continue        # erased already: nothing left for a binding to do
+        if rec.user_id is not None:
+            suspect = (None if rec.purged_at else _suspect_binding(
+                rec, by_id.get(rec.user_id), history, acquisitions))
+            if suspect:
+                _hold(rec, suspect)
+                out["suspect"] += 1
+            continue
+        account, reason = deletion_decision(
+            rec, by_address.get(norm(rec.email), []), history, acquisitions,
+            owners_with_record)
+        if account is None:
+            _hold(rec, reason)
         else:
-            out["unbound"] += 1
+            proven.setdefault(account.id, []).append(rec)
+    for account_id, recs in proven.items():
+        if len(recs) > 1:       # which one is theirs? neither is guessed
+            for rec in recs:
+                _hold(rec, SEVERAL_RECORDS)
+            continue
+        recs[0].user_id = account_id
+        out["bound"] += 1
     return out
 
 

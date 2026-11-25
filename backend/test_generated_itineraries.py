@@ -162,7 +162,7 @@ def test_deleting_an_account_takes_its_generated_plans_with_it(db):
     main.record_generated_itinerary(
         db, "gen@example.com", area_name="Edinburgh", plan=_PLAN)
 
-    main.purge_personal_data(db, "gen@example.com")
+    main.purge_personal_data(db, "gen@example.com", main._account_id(db, "gen@example.com"))
 
     assert db.query(main.GeneratedItinerary).count() == 0
     assert db.query(main.ItineraryItem).count() == 0

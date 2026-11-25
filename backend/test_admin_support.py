@@ -873,7 +873,7 @@ def test_purge_deletes_the_thread_record_with_the_conversation():
 
     db = main.SessionLocal()
     try:
-        counts = main.purge_personal_data(db, address)
+        counts = main.purge_personal_data(db, address, main._account_id(db, address))
         db.commit()
     finally:
         db.close()

@@ -223,7 +223,7 @@ def test_nothing_outside_our_uploads_is_ever_queued(url):
 def test_purge_writes_the_exact_keys_and_touches_no_storage(r2):
     db = main.SessionLocal()
     rec, match_id = _account(db)
-    main.purge_personal_data(db, rec.email)
+    main.purge_personal_data(db, rec.email, main._account_id(db, rec.email))
 
     job = _job(db)
     assert set(json.loads(job.keys)) == _expected_keys(match_id)
@@ -246,7 +246,7 @@ def test_a_purge_that_fails_to_commit_keeps_both_the_rows_and_no_job(r2, monkeyp
         raise RuntimeError("database went away")
     monkeypatch.setattr(db, "commit", boom)
     with pytest.raises(RuntimeError):
-        main.purge_personal_data(db, email)
+        main.purge_personal_data(db, email, main._account_id(db, email))
     db.rollback()
     monkeypatch.undo()
 
@@ -265,7 +265,7 @@ def test_an_object_another_row_still_shows_is_not_queued(r2):
     # A spot photo promoted from this traveller's visit photo: same object.
     db.query(main.Place).update({main.Place.image_url: "/uploads/visit1.webp"})
     db.commit()
-    main.purge_personal_data(db, rec.email)
+    main.purge_personal_data(db, rec.email, main._account_id(db, rec.email))
     keys = set(json.loads(_job(db).keys))
     assert not (keys & _variants("visit1.webp")), "the spot's photo must survive"
     assert keys == _expected_keys(match_id) - _variants("visit1.webp")
@@ -299,7 +299,7 @@ def test_an_r2_error_leaves_the_job_queued_and_the_account_not_fully_purged(r2, 
 def test_a_partial_failure_keeps_only_the_keys_that_are_left(r2, cdn):
     db = main.SessionLocal()
     rec, match_id = _account(db)
-    main.purge_personal_data(db, rec.email)
+    main.purge_personal_data(db, rec.email, main._account_id(db, rec.email))
     r2.fail["avatar1_th.webp"] = _client_error("SlowDown", 503)
     main.run_media_deletion_jobs(db)
     job = _job(db)
@@ -311,7 +311,7 @@ def test_a_partial_failure_keeps_only_the_keys_that_are_left(r2, cdn):
 def test_a_job_is_not_retried_before_its_backoff_ends(r2, cdn):
     db = main.SessionLocal()
     rec, _ = _account(db)
-    main.purge_personal_data(db, rec.email)
+    main.purge_personal_data(db, rec.email, main._account_id(db, rec.email))
     r2.fail["*"] = _client_error("InternalError", 500)
     main.run_media_deletion_jobs(db)
     r2.fail.clear()
@@ -359,7 +359,7 @@ def test_a_retry_succeeds_then_the_cdn_is_purged_then_the_job_closes(r2, cdn):
 def test_an_object_that_is_already_gone_counts_as_deleted(r2, cdn, exc):
     db = main.SessionLocal()
     rec, _ = _account(db)
-    main.purge_personal_data(db, rec.email)
+    main.purge_personal_data(db, rec.email, main._account_id(db, rec.email))
     r2.fail["*"] = exc
     main.run_media_deletion_jobs(db)
     job = _job(db)
@@ -394,7 +394,7 @@ def test_without_cdn_credentials_the_job_waits_after_storage(r2, cdn):
 def test_a_failed_cdn_purge_is_retried_with_backoff(r2, cdn):
     db = main.SessionLocal()
     rec, _ = _account(db)
-    main.purge_personal_data(db, rec.email)
+    main.purge_personal_data(db, rec.email, main._account_id(db, rec.email))
     cdn.error = cdn_purge.CdnPurgeError("rate limited")
     main.run_media_deletion_jobs(db)
     job = _job(db)
@@ -465,7 +465,7 @@ def test_the_erased_audit_is_written_even_before_purged_at_is_stamped(r2, cdn):
     stamps purged_at; a worker can finish the job in between."""
     db = main.SessionLocal()
     rec, _ = _account(db)
-    main.purge_personal_data(db, rec.email)
+    main.purge_personal_data(db, rec.email, main._account_id(db, rec.email))
     main.run_media_deletion_jobs(db)
     assert _job(db).status == "done"
     assert db.query(main.AuditLog).filter(

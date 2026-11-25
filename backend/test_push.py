@@ -1337,7 +1337,7 @@ def test_the_purge_takes_any_phone_still_registered(devices):
 
     db = main.SessionLocal()
     try:
-        counts = main.purge_personal_data(db, purged)
+        counts = main.purge_personal_data(db, purged, main._account_id(db, purged))
     finally:
         db.close()
 

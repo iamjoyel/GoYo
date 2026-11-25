@@ -1414,6 +1414,11 @@ class DeletedAccount(Base):
     # erasure still owed, and goes once that erasure succeeds: expiring the
     # ledger must never be what drops unfinished cleanup.
     ledger_retired_at = Column(String, nullable=True)
+    # Why the ownership backfill would not bind this legacy record to an
+    # account, or why a binding it already had looks wrong (account_ownership
+    # .bind_deletions). Set once, never cleared by machine: a held record is
+    # restored or erased only after a person has bound it (or cleared this).
+    held_reason = Column(String, nullable=True)
 
 class MediaDeletionJob(Base):
     """Objects in storage that no row points at any more and that must go.
@@ -2157,6 +2162,7 @@ _ADDITIVE_COLUMNS = [
     ("deleted_accounts", "restore_until", "VARCHAR", "VARCHAR"),
     ("deleted_accounts", "ledger_expires_at", "VARCHAR", "VARCHAR"),
     ("deleted_accounts", "ledger_retired_at", "VARCHAR", "VARCHAR"),
+    ("deleted_accounts", "held_reason", "VARCHAR", "VARCHAR"),
 ]
 
 # Indexes on tables that ALREADY EXIST, on BOTH backends.
@@ -9613,17 +9619,70 @@ def _ledger_expired(rec: "DeletedAccount") -> bool:
                                                LEDGER_RETENTION_DAYS))
     return deadline is None or _utcnow() > deadline
 
-def _erase_held(db: Session, rec: "DeletedAccount") -> Optional[str]:
-    """Why this record's erase must wait for a person, or None. The erase goes
-    by the account the record was filed for (user_id), never by the address
-    alone: an address can have a new holder by now -- a later sign-up -- and
-    the old record must never authorise erasing them."""
+def _deletion_hold(db: Session, rec: "DeletedAccount",
+                   account_id: Optional[int]) -> Optional[str]:
+    """Why `rec` may not be restored or erased for `account_id`, or None.
+
+    The one identity rule of the deletion lifecycle, asked by restore and
+    erase themselves (so by every caller: sign-in, the sweep, ledger expiry).
+    A record is acted on only for the account it was filed for (user_id),
+    never because of the address it names: an address can have a new holder
+    by now, and a legacy record may name no account at all. Restoring the
+    wrong record pays its coins into someone else's wallet; erasing by it
+    erases someone else. Anything this names stays held for a person to
+    review: nothing restored, erased or changed on the record."""
+    if rec.held_reason:
+        # The ownership backfill could not prove whose it is, or found its
+        # binding older than its account's time on the address.
+        return f"held for review: {rec.held_reason}"
     if rec.user_id is None:
         return "unbound record"
+    if account_id is None or rec.user_id != account_id:
+        return "the record belongs to another account"
     holder = _account_id(db, rec.email)
     if holder is not None and holder != rec.user_id:
         return "the address has another holder"
+    if holder is None:
+        # The erase goes by this address for the rows kept there; if the
+        # account now lives somewhere else, those are not its rows.
+        moved = db.query(User.id).filter(User.id == rec.user_id).first()
+        if moved is not None:
+            return "the account has moved to another address"
+    # Which record's coins, which record's deadline? Another open record for
+    # the same account or address (an erased one is history, not a rival)
+    # means nobody can say, so neither is guessed.
+    rival = (db.query(DeletedAccount.id)
+             .filter(DeletedAccount.id != rec.id,
+                     DeletedAccount.restored == False,
+                     DeletedAccount.purged_at.is_(None),
+                     DeletedAccount.ledger_retired_at.is_(None),
+                     or_(DeletedAccount.user_id == rec.user_id,
+                         func.lower(DeletedAccount.email)
+                         == (rec.email or "").strip().lower()))
+             .first())
+    if rival is not None:
+        return "more than one open deletion record"
     return None
+
+def _deletion_record_for_account(db: Session, account_id: int):
+    """Latest open deletion record filed for this account (users.id), never
+    one found by address: what a signing-in account may restore or erase.
+    Retired records are ledger history, as in _deletion_record."""
+    return (db.query(DeletedAccount)
+            .filter(DeletedAccount.user_id == account_id,
+                    DeletedAccount.restored == False,
+                    DeletedAccount.ledger_retired_at.is_(None))
+            .order_by(DeletedAccount.id.desc())
+            .first())
+
+def _held_for_review() -> HTTPException:
+    """What a sign-in is told when its deletion record is held (_deletion_hold).
+    The account stays Deleted and untouched until a person has looked."""
+    return HTTPException(
+        status_code=403,
+        detail="This account was deleted and needs a review by our team before "
+               "you can use this address again. Contact support@goyonders.com "
+               "and we'll sort it out.")
 
 def _erasure_unfinished(db: Session, rec: "DeletedAccount") -> bool:
     """Does this record still owe cleanup? An unrestored one whose rows were
@@ -9724,7 +9783,9 @@ def _days_since(iso: str) -> float:
     except (ValueError, TypeError):
         return 1e9
 
-def _lock_deletion_record(db: Session, rec_id: int) -> Optional["DeletedAccount"]:
+def _lock_deletion_record(db: Session, rec_id: int,
+                          account_id: Optional[int] = None
+                          ) -> Optional["DeletedAccount"]:
     """Take the row lock that sign-in's restore and the sweep's erase share,
     and re-read the record under it. Every decision about a deleted account's
     fate is made holding this, so exactly one of the two wins and the other
@@ -9737,15 +9798,28 @@ def _lock_deletion_record(db: Session, rec_id: int) -> Optional["DeletedAccount"
     The vault is made to exist first: on an empty vault table _lock_vault
     creates it and COMMITS, which would drop this lock halfway through a
     restore or an erase. _get_vault only commits when it creates, so here,
-    before the lock, that costs nothing."""
-    _get_vault(db)
-    return (db.query(DeletedAccount).filter(DeletedAccount.id == rec_id)
-            .with_for_update().populate_existing().first())
+    before the lock, that costs nothing.
 
-def _erase_deleted_account(db: Session, rec: "DeletedAccount", via: str) -> dict:
+    With `account_id` the record is locked only if it was filed for that
+    account (None otherwise): restore and erase lock this way. Without it,
+    by id alone -- ledger expiry's own bookkeeping, which asks _deletion_hold
+    before it erases anything."""
+    _get_vault(db)
+    q = db.query(DeletedAccount).filter(DeletedAccount.id == rec_id)
+    if account_id is not None:
+        q = q.filter(DeletedAccount.user_id == account_id)
+    return q.with_for_update().populate_existing().first()
+
+def _erase_deleted_account(db: Session, rec: "DeletedAccount",
+                           account_id: Optional[int],
+                           via: str) -> Optional[dict]:
     """Erase the personal data behind a deletion record whose window has
     closed. The caller holds _lock_deletion_record. Shared by the sweep and a
     late sign-in, so "erased" means one thing whichever got there first.
+
+    Only for `account_id`, the account the caller acts for, and only if the
+    record is that account's (_deletion_hold). Otherwise nothing is written,
+    the lock is released, the hold is audited, and the answer is None.
 
     purged_at is set BEFORE purge_personal_data, whose commit then carries it:
     the user row's deletion and the record's "erased" mark land in one
@@ -9756,6 +9830,19 @@ def _erase_deleted_account(db: Session, rec: "DeletedAccount", via: str) -> dict
     else: the email and the coin figures, kept 5 years so a fresh sign-up
     mints nothing (_deletion_record). The username the record also carried is
     cleared here -- it is neither."""
+    held = _deletion_hold(db, rec, account_id)
+    if held is None:
+        # However the record came to name this account, erasing one that is
+        # not deleted is never what it means.
+        status = (db.query(User.status).filter(User.id == rec.user_id)
+                  .scalar())
+        if status is not None and status != "Deleted":
+            held = "the account is not deleted"
+    if held:
+        db.commit()   # release the lock; nothing was written
+        _audit("system", "account_purge_held", target=rec.email,
+               detail=f"{held} ({via})", severity="warning")
+        return None
     rec.purged_at = datetime.now().isoformat()
     rec.user_name = None
     # Deletion emptied the wallet into the vault, but a referral can still
@@ -9767,10 +9854,10 @@ def _erase_deleted_account(db: Session, rec: "DeletedAccount", via: str) -> dict
     # seconds: locking only when the wallet looks non-empty would let a credit
     # land between the look and the purge's delete and vanish with the row.
     # The wallet of the account the record was filed for (user_id), never
-    # whichever wallet the address now names.
-    owner = rec.user_id if rec.user_id is not None else _account_id(db, rec.email)
-    wallet = (db.query(UserCoin).filter(UserCoin.user_id == owner).first()
-              if owner is not None else None)
+    # whichever wallet the address now names: _deletion_hold has just said
+    # the record is bound, and to this account.
+    wallet = (db.query(UserCoin).filter(UserCoin.user_id == rec.user_id)
+              .first())
     if wallet is not None and _coin_row_verified(wallet):
         v = _lock_vault(db)
         db.refresh(wallet)   # see _lock_vault
@@ -9789,17 +9876,23 @@ def _restore_account(db: Session, user: "User", rec: "DeletedAccount") -> bool:
     """Bring a deleted account back (within the 30-day window): the wallet
     comes back out of the vault (it went in at deletion, so it's covered).
     False, with nothing written, when the record can no longer be restored --
-    already restored, erased, or past restore_until -- whoever calls."""
+    already restored, erased, or past restore_until -- whoever calls; and
+    when it is not `user`'s own (_deletion_hold), which is audited."""
     row = _get_coin_row(db, user.email)   # may commit: before any lock
-    rec = _lock_deletion_record(db, rec.id)
+    rec = _lock_deletion_record(db, rec.id, user.id)
     v = _lock_vault(db)
     db.refresh(row)   # see _lock_vault
-    if not _restorable(rec):
+    held = (_deletion_hold(db, rec, user.id) if rec is not None
+            else "the record belongs to another account")
+    if held or not _restorable(rec):
         # Two sign-ins both found the record open; the other one got here
         # first and the wallet is already back. Paying it out again used to
         # take the coins from the vault twice. Or the window closed: then the
         # data is not ours to hand back, whatever the sweep has done so far.
         db.commit()   # release the lock
+        if held:
+            _audit("system", "account_restore_held", target=user.email,
+                   detail=held, severity="warning")
         return False
     user.status = "Active"
     rec.restored = True
@@ -9843,16 +9936,22 @@ def _reactivate_on_signin(db: Session, user: "User") -> str:
 
     Decided under the record's row lock, the one the sweep takes, so a
     sign-in racing an erase waits for it and then sees the result. Raises the
-    503 above if the erase fails; nothing is reopened then either."""
+    503 above if the erase fails; nothing is reopened then either.
+
+    The record is the one filed for this account (users.id), never the newest
+    one for the address: an unbound legacy record, one filed for another
+    account, or two open at once are held for review (_deletion_hold) -- the
+    403 of _held_for_review, with nothing restored or erased."""
     if user.status != "Deleted":
         return "active"
-    email = user.email
+    email, account_id = user.email, user.id
     _get_coin_row(db, email)      # may commit, so before the lock (see _lock_vault)
-    found = _deletion_record(db, email)
-    rec = _lock_deletion_record(db, found.id) if found is not None else None
+    found = _deletion_record_for_account(db, account_id)
+    rec = (_lock_deletion_record(db, found.id, account_id)
+           if found is not None else None)
     # Re-read under the lock: the sweep may have erased the row while we
     # waited, or a second sign-in restored it.
-    user = (db.query(User).filter(User.email == email)
+    user = (db.query(User).filter(User.id == account_id)
             .populate_existing().first())
     if user is None:
         db.commit()   # release the lock
@@ -9861,14 +9960,36 @@ def _reactivate_on_signin(db: Session, user: "User") -> str:
         db.commit()
         return "active"
     if rec is None or rec.restored:
+        # No open record filed for this account. One for the address alone
+        # (unbound, or another account's) is not this account's to restore
+        # or erase: held for review.
+        stray = (db.query(DeletedAccount)
+                 .filter(func.lower(DeletedAccount.email)
+                         == (email or "").strip().lower(),
+                         DeletedAccount.restored == False,
+                         DeletedAccount.purged_at.is_(None),
+                         DeletedAccount.ledger_retired_at.is_(None))
+                 .order_by(DeletedAccount.id.desc()).first())
+        held = _deletion_hold(db, stray, account_id) if stray else None
+        db.commit()
+        if held:
+            _audit("system", "account_restore_held", target=email,
+                   detail=f"{held} (sign-in, record {stray.id})",
+                   severity="warning")
+            raise _held_for_review()
         # Deleted, with no open record to say when it may come back: nothing
         # an ordinary deletion leaves. Refuse rather than erase on a guess or
         # reopen on one, and say so where the owner will see it.
-        db.commit()
         _audit("system", "deleted_account_without_record", target=email,
                detail="sign-in refused", severity="critical")
         raise HTTPException(status_code=403,
                             detail="This account was deleted")
+    held = _deletion_hold(db, rec, account_id)
+    if held:
+        db.commit()   # release the lock; nothing was written
+        _audit("system", "account_restore_held", target=email,
+               detail=f"{held} (sign-in, record {rec.id})", severity="warning")
+        raise _held_for_review()
     if _restorable(rec):
         if _restore_account(db, user, rec):
             return "restored"
@@ -9878,13 +9999,15 @@ def _reactivate_on_signin(db: Session, user: "User") -> str:
     # Past the deadline (or erased already while the user row survived, from
     # before the erase and its mark shared a commit: erasing is idempotent).
     try:
-        _erase_deleted_account(db, rec, via="late sign-in")
+        counts = _erase_deleted_account(db, rec, account_id, via="late sign-in")
     except Exception as exc:  # noqa: BLE001 -- the sweep retries tomorrow
         db.rollback()
         log.error("[deletion] late sign-in erase failed: %s", type(exc).__name__)
         _audit("system", "account_purge_failed", target=email,
                detail=f"late sign-in: {type(exc).__name__}", severity="critical")
         raise _erase_pending()
+    if counts is None:
+        raise _held_for_review()   # held under the lock: nothing erased
     return "erased"
 
 # Reports keep their moderation value once the reporter is gone — what they say
@@ -9932,20 +10055,24 @@ def purge_personal_data(db: Session, email: str,
     doomed_media = []
     # The account the work was filed for (deleted_accounts.user_id). The
     # address is only where its MOVED rows are kept, and only while nobody
-    # else holds it: run_deletion_maintenance checks that before calling.
-    user = (db.query(User).filter(User.id == user_id).first()
-            if user_id is not None
-            else db.query(User).filter(User.email == email).first())
+    # else holds it: _deletion_hold checks that before the erase calls this.
+    # Never an account found by address: with no user_id only the address's
+    # own rows go, and an address somebody holds is refused -- erasing them
+    # has to be asked for by their account id.
     holder = _account_id(db, email)
+    if user_id is None and holder is not None:
+        raise RuntimeError("address has a holder: erase by account id")
     if user_id is not None and holder is not None and holder != user_id:
         raise RuntimeError("address has another holder")
+    user = (db.query(User).filter(User.id == user_id).first()
+            if user_id is not None else None)
     if user is not None:
         doomed_media.append(user.profile_image_url)
 
     # OWNED tables go by the account, never the address. Rows nobody owns
     # under this address (quarantined for review) are not this account's to
     # erase -- nor anyone else's to keep -- so they wait for the owner.
-    owner = user_id if user_id is not None else (user.id if user is not None else None)
+    owner = user_id
 
     def _owned_rows(model):
         if owner is None:
@@ -10222,8 +10349,8 @@ def _expire_ledger(db: Session, rec_id: int) -> str:
 
     A record whose cleanup is unfinished (_erasure_unfinished) is never simply
     deleted at expiry: that would drop the cleanup with it. Its erase is tried
-    first unless it is held for review (_erase_held). If cleanup is still owed
-    after that -- the erase failed, it is held, or media jobs are open -- the
+    first unless it is held for review (_deletion_hold). If cleanup is still
+    owed after that -- the erase failed, it is held, or media jobs are open -- the
     ledger is retired instead: coin figures zeroed, and _deletion_record stops
     recognising the address, so the 5-year promise holds, while the row stays
     as the cleanup still owed, revisited by every sweep until it can go."""
@@ -10232,14 +10359,15 @@ def _expire_ledger(db: Session, rec_id: int) -> str:
         db.commit()
         return "gone"
     if not rec.restored and not rec.purged_at:
-        held = _erase_held(db, rec)
+        held = _deletion_hold(db, rec, rec.user_id)
         if held:
             _audit("system", "account_purge_held", target=rec.email,
                    detail=f"{held} (ledger expired)", severity="warning")
         else:
             try:
-                _erase_deleted_account(db, rec, via="ledger expiry")
-                return "erased"
+                if _erase_deleted_account(db, rec, rec.user_id,
+                                          via="ledger expiry") is not None:
+                    return "erased"
             except Exception as exc:  # noqa: BLE001 -- the next sweep retries
                 db.rollback()
                 log.error("[deletion] erase at ledger expiry failed: %s",
@@ -10298,21 +10426,23 @@ def run_deletion_maintenance(db: Session) -> dict:
                 # by the address alone: an address can have a new holder by
                 # now, and its history must never authorise erasing them.
                 # Unbound (legacy) or re-held: held for review, every day.
-                held = _erase_held(db, rec)
+                held = _deletion_hold(db, rec, rec.user_id)
                 if held:
                     _audit("system", "account_purge_held", target=rec.email,
                            detail=held, severity="warning")
                     continue
                 # Due by the unlocked read; decide again holding the record,
                 # as sign-in does. A sign-in that restored it meanwhile, or
-                # erased it itself, wins, and this leaves it alone.
-                rec = _lock_deletion_record(db, rec.id)
+                # erased it itself, wins, and this leaves it alone. The erase
+                # asks _deletion_hold again, under the lock.
+                rec = _lock_deletion_record(db, rec.id, rec.user_id)
                 if (rec is None or rec.restored or rec.purged_at
                         or _restorable(rec)):
                     db.commit()   # release the lock
                     continue
-                _erase_deleted_account(db, rec, via="sweep")
-                purged += 1
+                if _erase_deleted_account(db, rec, rec.user_id,
+                                          via="sweep") is not None:
+                    purged += 1
         except Exception as exc:  # noqa: BLE001 -- retried tomorrow
             db.rollback()
             log.error("[deletion] purge failed for one account: %s",
@@ -18038,13 +18168,30 @@ def backfill_account_ownership(db: Optional[Session] = None) -> dict:
             db, specs=_owned_specs(), users=users, rename_rows=renames,
             deletion_rows=deletions, review_model=OwnershipReview,
             now=lambda: datetime.now().isoformat())
+        # When each account took each address, to the second (since #99).
+        acquisitions = {}
+        for addr, uid, at in (db.query(AddressEvent.address,
+                                       AddressEvent.user_id, AddressEvent.at)
+                              .filter(AddressEvent.kind == "acquired")):
+            key = (account_ownership.norm(addr), uid)
+            if at is not None and at > acquisitions.get(key, 0):
+                acquisitions[key] = at
         bound = account_ownership.bind_deletions(
-            db.query(DeletedAccount).filter(
-                DeletedAccount.user_id == None).all(), users)  # noqa: E711
+            db.query(DeletedAccount).all(), users,
+            history=account_ownership.read_rename_history(renames),
+            acquisitions=acquisitions)
         db.commit()
         if any(c[account_ownership.OWNED] or c[account_ownership.UNOWNED]
                or c[account_ownership.QUARANTINED] for c in tables.values()):
             log.warning(account_ownership.summarise(tables))
+        for rec_id, reason in bound.pop("newly_held"):
+            _audit("system", "deletion_record_held", target=f"record {rec_id}",
+                   detail=reason, severity="warning")
+        if bound["held"] or bound["bound"]:
+            log.warning("[ownership] deletion records: %d bound, held: %s",
+                        bound["bound"], ", ".join(
+                            f"{r} {n}" for r, n in sorted(bound["held"].items()))
+                        or "none")
         return {"tables": tables, "deletions": bound}
     except Exception as exc:  # noqa: BLE001 -- retried at the next run
         db.rollback()
