@@ -64,6 +64,9 @@ def _wipe():
         synchronize_session=False)
     db.commit()
     db.close()
+    # The accounts are re-created with new ids: a cached id would be the
+    # deleted row's (routes take the account from the token's cached id).
+    main._TOKEN_VERSIONS.clear()
     main.AccessGuardMiddleware._auth_hits.clear()
     main._invalidate_places_cache()
 

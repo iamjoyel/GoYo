@@ -54,6 +54,8 @@ def _fresh_db():
                   main.ConnectProfile, main.User):
         db.query(model).delete()
     db.commit()
+    # Deleted accounts take their cached token versions (and ids) with them.
+    main._TOKEN_VERSIONS.clear()
     return db
 
 
@@ -292,7 +294,8 @@ def _add_notif(db, **kw):
 
 
 def _visible(db):
-    return main.connect_notifications("n@x.com", True, db)["notifications"]
+    return main.connect_notifications(
+        "n@x.com", _AuthedRequest("n@x.com"), True, db)["notifications"]
 
 
 def test_a_viewed_notification_survives_the_hour_then_drops_off():
