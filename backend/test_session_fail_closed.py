@@ -103,7 +103,16 @@ def _db_down(monkeypatch):
 
 
 def _warm(email, version=1):
-    main._TOKEN_VERSIONS[email] = (version, time.time())
+    # The cache's shape since #99: (version, cached_at, user_id, email_since).
+    # Routes take the account from that cached id.
+    db = main.SessionLocal()
+    try:
+        u = db.query(main.User).filter(main.User.email == email).first()
+        main._TOKEN_VERSIONS[email] = (version, time.time(),
+                                       u.id if u else None,
+                                       u.email_since if u else None)
+    finally:
+        db.close()
 
 
 def _bearer(token):
