@@ -277,6 +277,7 @@ SEVERAL_RECORDS = "several_records"          # more than one would bind to them
 # account's time on the address. It keeps its user_id -- nothing is unbound
 # by machine -- and is held until a person has looked.
 SUSPECT_BINDING = "bound_but_predates_account"
+SUSPECT_SAME_DAY = "bound_but_unproven_same_day"
 
 
 def _deleted_moment(value) -> Optional[datetime]:
@@ -349,19 +350,25 @@ def deletion_decision(rec, holders: Sequence, history: RenameHistory,
     return None, UNPROVEN_SAME_DAY
 
 
-def _predates_binding(rec, account, history, acquisitions) -> bool:
-    """A bound record whose deletion is provably older than its account's
-    time on the record's address (strictly: a same-day one is not proof)."""
+def _suspect_binding(rec, account, history, acquisitions) -> Optional[str]:
+    """Why a binding already made would not have been made on evidence, or
+    None: its deletion is older than its account's time on the record's
+    address, or -- known only to the day -- from that account's first day
+    there, which deletion_decision would hold as unproven too."""
     address = norm(rec.email)
     if account is None or norm(account.email) != address:
-        return False        # moved, or gone: the lifecycle holds/handles it
+        return None         # moved, or gone: the lifecycle holds/handles it
     deleted = _deleted_moment(rec.deleted_at)
     day, epoch = ownership_start(account, address, history, acquisitions)
     if deleted is None or day is None:
-        return False
+        return None
     if epoch is not None:
-        return deleted.timestamp() < epoch
-    return deleted.date() < day
+        return SUSPECT_BINDING if deleted.timestamp() < epoch else None
+    if deleted.date() < day:
+        return SUSPECT_BINDING
+    if deleted.date() == day:
+        return SUSPECT_SAME_DAY
+    return None
 
 
 def bind_deletions(records: Iterable, users: Iterable, *,
@@ -378,7 +385,8 @@ def bind_deletions(records: Iterable, users: Iterable, *,
     every later run -- in particular a later holder deleting their account,
     the change that used to make an old record bindable, decides nothing.
     Bindings made before this rule are checked too: one whose deletion
-    predates its account's time on the address is flagged SUSPECT_BINDING
+    predates its account's time on the address (or is from its first day,
+    when only the day is known) is flagged SUSPECT_BINDING / SUSPECT_SAME_DAY
     and held, never unbound.
 
     `records`: every DeletedAccount row. Returns counts, plus the ids newly
@@ -412,9 +420,10 @@ def bind_deletions(records: Iterable, users: Iterable, *,
         if rec.user_id is None and rec.purged_at:
             continue        # erased already: nothing left for a binding to do
         if rec.user_id is not None:
-            if not rec.purged_at and _predates_binding(
-                    rec, by_id.get(rec.user_id), history, acquisitions):
-                _hold(rec, SUSPECT_BINDING)
+            suspect = (None if rec.purged_at else _suspect_binding(
+                rec, by_id.get(rec.user_id), history, acquisitions))
+            if suspect:
+                _hold(rec, suspect)
                 out["suspect"] += 1
             continue
         account, reason = deletion_decision(

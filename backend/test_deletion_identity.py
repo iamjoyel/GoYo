@@ -565,6 +565,33 @@ def test_a_precise_start_settles_the_same_day():
         assert _binding(db, before) == (None, "predates_account")
 
 
+def test_an_address_event_dates_the_holders_arrival():
+    """A rename into the address is recorded in address_events to the second:
+    a deletion before that moment, the same day, belonged to someone else."""
+    email = _email("arrived")
+    with main.SessionLocal() as db:
+        rid = _legacy_record(db, email, "2026-10-20T08:00:00")
+        u = _holder(db, email, joined="Oct 05, 2026")
+        db.add(main.AddressEvent(address=email.upper(), kind="acquired",
+                                 user_id=u, at=datetime(2026, 10, 20, 9, 0)
+                                 .timestamp()))
+        db.commit()
+        _bind(db)
+        assert _binding(db, rid) == (None, "predates_account")
+
+
+def test_an_old_same_day_binding_is_flagged_too():
+    email = _email("suspect-day")
+    with main.SessionLocal() as db:
+        u = _holder(db, email, joined="Oct 05, 2026")
+        rid = _legacy_record(db, email, "2026-10-05T20:00:00")
+        db.query(main.DeletedAccount).filter(
+            main.DeletedAccount.id == rid).update({"user_id": u})
+        db.commit()
+        _bind(db)
+        assert _binding(db, rid) == (u, "bound_but_unproven_same_day")
+
+
 def test_clear_evidence_still_binds():
     email = _email("evidence")
     with main.SessionLocal() as db:

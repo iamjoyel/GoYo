@@ -12,4 +12,16 @@ No critical or major findings.
 | 5 | Nit | A hold that appears in a race between the check in `_reactivate_on_signin` and the one in `_restore_account` writes two audit rows. | Skipped: harmless, race only. |
 | 6 | Nit (tests) | `test_deletion_identity.py` `_coins` takes a snapshot of the whole shared SQLite database; a maintenance-thread run already in flight could change it. | Skipped: the thread is idled for this file; it passed in both local full-list runs. |
 
-Final verification (full `ci-backend.yml` list + `test_deletion_identity.py`, SQLite, local Postgres 16 for the race tests): **2419 passed, 2 failed** — the same two `test_r2_client.py` failures as the baseline (2370 passed, 21 skipped, 2 failed).
+## Second round: evidence-based binding (`ac56e77..655146c`)
+
+| # | Severity | Finding | Outcome |
+|---|----------|---------|---------|
+| 7 | Nit | The old rule's same-day bindings were not flagged, though the new rule holds same-day records as unproven. | **Fixed:** flagged as `bound_but_unproven_same_day` and held. |
+| 8 | Pre-existing (design) | `account_cutover_status.deletions_bound` counts held (unbound) records, so renames stay off until the owner resolves them. | Kept, for the owner to confirm. |
+| 9 | Nit (tests) | The `address_events` evidence path was untested. | **Fixed:** new test. |
+| 10 | Nit | A record bound to an Active account writes an `account_purge_held` row on every daily sweep. | Skipped: it is an anomaly worth seeing. |
+| 11 | Nit | Held records are visible only through SQL; there is no admin view. | Follow-up. |
+
+Full list before the round-two fixes: 2428 passed, 3 failed (the two R2 ones, plus a `test_connect_websocket` timing flake that passed 8/8 when re-run alone).
+
+Final verification for round one (full `ci-backend.yml` list + `test_deletion_identity.py`, SQLite, local Postgres 16 for the race tests): **2419 passed, 2 failed** — the same two `test_r2_client.py` failures as the baseline (2370 passed, 21 skipped, 2 failed).

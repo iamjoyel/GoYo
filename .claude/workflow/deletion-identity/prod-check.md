@@ -198,6 +198,7 @@ The reasons:
 - `predates_account`: the deletion is older than the holder's time on the address.
 - `unproven_same_day`: the deletion is on the holder's first day, and only the day is known.
 - `bound_but_predates_account`: query 4's rows.
+- `bound_but_unproven_same_day`: an earlier binding whose deletion is from the account's first day on the address (day precision only).
 
 Each one also has a `deletion_record_held` row in `audit_logs`, whose `target`
 is `record <id>`.
