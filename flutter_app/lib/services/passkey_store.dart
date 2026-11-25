@@ -2,6 +2,8 @@ import 'package:flutter/foundation.dart';
 import 'package:flutter_secure_storage/flutter_secure_storage.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 
+import 'session_guard.dart' show readSessionClaims;
+
 /// The device passkey, split by sensitivity.
 ///
 /// A passkey is two things: a bit of metadata the sign-in screen needs in order
@@ -132,6 +134,19 @@ class PasskeyStore {
     return prefs.getBool(_kEnabled) == true &&
         prefs.getString(_kEmail) == email &&
         email.isNotEmpty;
+  }
+
+  /// True when the passkey is [email]'s and not another account's: its token
+  /// names account [accountId], or names no account (minted before tokens
+  /// did, so the server judges it). An address can pass to another account,
+  /// and the passkey it left must not be offered as the new one's. A keystore
+  /// read that fails leaves the address to decide, as [isEnabledFor] does.
+  Future<bool> belongsTo(String email, int? accountId) async {
+    if (!await isEnabledFor(email)) return false;
+    final record = await read();
+    if (record == null) return true;
+    final uid = readSessionClaims(record.token)?.uid;
+    return uid == null || uid == accountId;
   }
 
   /// Reads the token, migrating a pre-keystore install on the way.

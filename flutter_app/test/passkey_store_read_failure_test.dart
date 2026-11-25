@@ -92,7 +92,7 @@ void main() {
     await prefs.setString('local_saved_itineraries', '[{"id":-1}]');
 
     failing = true;
-    await SessionGuard.settleEndedSession('bob@example.com');
+    await SessionGuard.settleEndedSession(2);
 
     expect(prefs.getString('local_saved_itineraries'), isNull,
         reason: "Ada's trips still must not be handed to Bob");

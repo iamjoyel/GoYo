@@ -2,6 +2,7 @@ import 'package:flutter/foundation.dart' show debugPrint, visibleForTesting;
 import 'package:flutter_secure_storage/flutter_secure_storage.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 
+import 'account_identity.dart';
 import 'session_guard.dart' show readSessionClaims;
 
 /// The live session token, in the platform keystore and nowhere else.
@@ -171,7 +172,7 @@ class SessionTokenStore {
       return '';
     }
     if (legacy.isNotEmpty) {
-      if (_belongsTo(legacy, email)) {
+      if (_belongsTo(legacy, email, AccountIdentity.stored(prefs))) {
         // Upgrade: moved only once the keystore is proved to hold it. Any
         // failure keeps the plaintext copy, and the next start tries again.
         if (await _store(legacy)) await prefs.remove(legacyKey);
@@ -181,7 +182,8 @@ class SessionTokenStore {
       await prefs.remove(legacyKey);
     }
     final stored = await _secure.read(key: _kToken) ?? '';
-    if (stored.isNotEmpty && !_belongsTo(stored, email)) {
+    if (stored.isNotEmpty &&
+        !_belongsTo(stored, email, AccountIdentity.stored(prefs))) {
       // Another account's token, left by a sign-in whose write and delete
       // both failed. Never handed out for this account.
       try {
@@ -192,11 +194,17 @@ class SessionTokenStore {
     return stored;
   }
 
-  /// Whether [token] is [email]'s (lower-cased). A token whose claims cannot
-  /// be read is the server's to judge, so it counts as theirs.
-  static bool _belongsTo(String token, String email) {
+  /// Whether [token] is [email]'s (lower-cased) and, where both are known,
+  /// account [accountId]'s: an address can pass to another account, so the
+  /// address alone does not say. A token whose claims cannot be read is the
+  /// server's to judge, so it counts as theirs, as does one minted before
+  /// tokens named their account.
+  static bool _belongsTo(String token, String email, int? accountId) {
     final claims = readSessionClaims(token);
-    return claims == null || claims.sub.trim().toLowerCase() == email;
+    if (claims == null) return true;
+    final uid = claims.uid;
+    return claims.sub.trim().toLowerCase() == email &&
+        (accountId == null || uid == null || uid == accountId);
   }
 
   /// Back to a fresh process. A singleton, so one test would reach the next.

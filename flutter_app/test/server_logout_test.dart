@@ -163,6 +163,29 @@ void main() {
     );
 
     test(
+      "nor one another account enrolled at the same address",
+      () async {
+        // An address can pass to another account (renamed or deleted
+        // elsewhere): the passkey under it is then theirs, not the one kept.
+        await savePasskey();
+        respond = (_) async {
+          await PasskeyStore.instance.clear();
+          await PasskeyStore.instance.save(
+            email: 'ada@example.com',
+            name: 'New holder',
+            token: 'tok-new-holder',
+          );
+          return http.Response('{"status":"ok","token":"tok-2"}', 200);
+        };
+
+        auth.revokeSession(bearer, keep: await PasskeyStore.instance.read());
+        await auth.pendingRevocation;
+
+        expect((await PasskeyStore.instance.read())!.token, 'tok-new-holder');
+      },
+    );
+
+    test(
       'an unreachable server leaves the passkey alone and still settles',
       () async {
         await savePasskey();

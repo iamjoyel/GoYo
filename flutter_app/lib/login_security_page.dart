@@ -12,6 +12,7 @@ import 'services/settings_service.dart';
 import 'services/auth_service.dart';
 import 'models/itinerary_state.dart';
 import 'services/account_caches.dart';
+import 'services/account_identity.dart';
 import 'services/app_sync.dart';
 import 'services/mesh_service.dart';
 import 'services/offline_store.dart';
@@ -51,7 +52,10 @@ class _LoginSecurityPageState extends State<LoginSecurityPage> {
   Future<void> _loadPasskeyState() async {
     final prefs = await SharedPreferences.getInstance();
     final email = prefs.getString('user_email') ?? '';
-    final enrolled = await PasskeyStore.instance.isEnabledFor(email);
+    // This account's passkey, not one another account left at the same
+    // address (an address can pass to another account).
+    final enrolled = await PasskeyStore.instance
+        .belongsTo(email, await AccountIdentity.current());
     // Show the toggle as on only if the device can still verify the user. If
     // the screen lock and every biometric were removed after enrolment there
     // is nothing left to challenge, and the login screen already hides the
