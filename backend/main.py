@@ -2210,6 +2210,38 @@ _ADDITIVE_UNIQUE_INDEXES = [
     ("ux_place_ratings_owner", "place_ratings", "user_id, place_id"),
 ]
 
+# One account per address, whatever its case or surrounding spaces. Two legacy
+# users rows could hold "Case@x" and "case@x" (report 2026-11-25, #109); the
+# code keeps such a pair apart, and case_collision_check.py found none in
+# production that day. This makes the database refuse a new pair, so the
+# acquisition check (_claim_address) is no longer the only thing in the way.
+# The expression is the check's own, lower(trim(email)), so the two agree.
+USERS_EMAIL_INDEX = "ux_users_email_lower"
+
+
+def _create_users_email_index(conn) -> bool:
+    """Create USERS_EMAIL_INDEX if it is missing; whether it is in place.
+
+    A database that already holds a pair cannot have it. That must not stop
+    the app starting, so it is skipped -- loudly, naming the check that lists
+    the pair (prod-check.md in .claude/workflow/owner-id-reads/ has the
+    remediation) -- and tried again on every start until it lands."""
+    try:
+        conn.execute(text(
+            f"CREATE UNIQUE INDEX IF NOT EXISTS {USERS_EMAIL_INDEX} "
+            f"ON users (lower(trim(email)))"))
+        conn.commit()
+        return True
+    except Exception as _exc:  # noqa: BLE001
+        print(f"[schema] could not create {USERS_EMAIL_INDEX} (usually two "
+              f"accounts holding one address in different case or spacing; "
+              f"case_collision_check.py lists them): {_exc}")
+        try:
+            conn.rollback()
+        except Exception:  # noqa: BLE001
+            pass
+        return False
+
 
 def _run_additive_migrations(conn, is_sqlite):
     """Apply the two lists above to `conn` -- the whole in-place migration.
@@ -2281,6 +2313,8 @@ def _run_additive_migrations(conn, is_sqlite):
                 conn.rollback()
             except Exception:  # noqa: BLE001
                 pass
+
+    _create_users_email_index(conn)
 
 
 # Create tables
@@ -13285,7 +13319,9 @@ def _address_blockers(db: Session, address: str,
     code that did not always lower-case them."""
     a = _norm_address(address)
     out: List[str] = []
-    held = db.query(User.id).filter(func.lower(User.email) == a)
+    # lower(trim()), USERS_EMAIL_INDEX's own expression: a stored " A@x" the
+    # index would refuse must be a 409 here, not an IntegrityError later.
+    held = db.query(User.id).filter(func.lower(func.trim(User.email)) == a)
     if acquirer_id is not None:
         held = held.filter(User.id != acquirer_id)
     if held.first() is not None:

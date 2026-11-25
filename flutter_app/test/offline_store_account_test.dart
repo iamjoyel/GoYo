@@ -38,8 +38,15 @@ void main() {
         },
       );
 
-  Future<void> signIn(String email) async =>
-      (await SharedPreferences.getInstance()).setString('user_email', email);
+  /// Each address here is its own account, by the server's id
+  /// (local_account_id_test covers an address that changes hands).
+  const ids = {'a@example.com': 1, 'b@example.com': 2};
+
+  Future<void> signIn(String email) async {
+    final prefs = await SharedPreferences.getInstance();
+    await prefs.setInt('account_id', ids[email]!);
+    await prefs.setString('user_email', email);
+  }
 
   Future<void> signOut() async => (await SharedPreferences.getInstance()).clear();
 
@@ -124,14 +131,13 @@ void main() {
   });
 
   test('one file per account, named without the email', () async {
-    final a = OfflineStore.fileForAccount('a@example.com');
-    final b = OfflineStore.fileForAccount('b@example.com');
+    final a = OfflineStore.fileForAccount(1);
+    final b = OfflineStore.fileForAccount(2);
     expect(a, isNot(b));
-    expect(OfflineStore.fileForAccount('  A@Example.COM '), a);
     expect(a, isNot(contains('example')));
     expect(a, isNot(OfflineStore.legacyFile));
-    expect(OfflineStore.fileForAccount(''), isNull);
-    expect(OfflineStore.fileForAccount('   '), isNull);
+    expect(OfflineStore.fileForAccount(0), isNull);
+    expect(OfflineStore.fileForAccount(-1), isNull);
     expect(OfflineStore.fileForAccount(null), isNull);
   });
 
@@ -150,13 +156,16 @@ void main() {
     await say(s, 'n2', 'hello from B');
     await signIn('a@example.com');
     await say(s, 'n1', 'hello from A');
-    final a = OfflineStore.fileForAccount('a@example.com');
+    final a = OfflineStore.fileForAccount(1);
     final file = disk[a]!;
 
     await s.deleteAccountHistory();
-    expect(deleted, [a]);
+    // With the file named after its address, from before history was keyed
+    // by account (local_account_id_test).
+    expect(deleted.first, a);
+    expect(deleted, hasLength(2));
     expect(file.closed, isTrue);
-    expect(disk.keys, [OfflineStore.fileForAccount('b@example.com')]);
+    expect(disk.keys, [OfflineStore.fileForAccount(2)]);
 
     // A message already on its way when the account went, saved while
     // prefs still name it: it must not bring the file back.

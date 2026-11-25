@@ -102,7 +102,7 @@ def _account(db, email, tag):
 
 
 @pytest.fixture
-def pair(db):
+def pair(db, legacy_case_twins):
     """Two accounts whose addresses differ only by case: A mixed, B lower."""
     local = f"case-{uuid.uuid4().hex[:8]}"
     a = _account(db, f"{local.capitalize()}@Pair.test", f"A{local}")

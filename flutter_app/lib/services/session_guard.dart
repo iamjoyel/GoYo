@@ -7,6 +7,7 @@ import 'package:shared_preferences/shared_preferences.dart';
 
 import '../api_config.dart';
 import 'account_caches.dart';
+import 'account_identity.dart';
 import 'app_sync.dart';
 import 'passkey_store.dart';
 import 'saved_spots_store.dart';
@@ -41,6 +42,11 @@ class SessionGuard {
   /// Home and the sign-in page say so, and [settleEndedSession] reads it.
   static const endedEmailKey = 'session_ended_email';
 
+  /// Whose session it was, by the server's account id: what
+  /// [settleEndedSession] compares. The address in [endedEmailKey] is not
+  /// enough, since an address can pass to another account.
+  static const endedAccountKey = 'session_ended_account';
+
   /// What letting go of a session removes: the session and the account's
   /// name and face, so the shell is a guest's. Nothing else -- not the trips
   /// saved on this phone, guest saves, the visit queue, caches, settings or
@@ -49,6 +55,7 @@ class SessionGuard {
   /// ([SessionTokenStore]), cleared beside these.
   static const _sessionKeys = [
     'user_email',
+    AccountIdentity.prefsKey,
     'user_name',
     'first_name',
     'profile_image_url',
@@ -122,17 +129,28 @@ class SessionGuard {
     return asked;
   }
 
-  /// At sign-in, before the new session is stored. The same account coming
-  /// back finds everything where it was. Anyone else gets the wipe a sign-out
-  /// would have done (main.dart `_logOut`), so one traveller's trips and
-  /// queue are never handed to another; the passkey is kept, as sign-out
-  /// keeps it, and the sign-in decides its fate.
-  static Future<void> settleEndedSession(String email) async {
+  /// At sign-in, before the new session is stored, with the account the
+  /// server signed in ([AccountIdentity.resolve]). The same account coming
+  /// back finds everything where it was, whatever its address is now. Anyone
+  /// else gets the wipe a sign-out would have done (main.dart `_logOut`), so
+  /// one traveller's trips and queue are never handed to another; the passkey
+  /// is kept, as sign-out keeps it, and the sign-in decides its fate.
+  ///
+  /// By account id, never the address: an address can pass from one account
+  /// to another, and the same address signing in used to inherit everything
+  /// its previous holder left here. An account nobody can name -- a session
+  /// that ended before ids were recorded, or a sign-in whose id is unknown --
+  /// counts as someone else.
+  static Future<void> settleEndedSession(int? accountId) async {
     final prefs = await SharedPreferences.getInstance();
-    final ended = prefs.getString(endedEmailKey);
-    if (ended == null) return;
-    if (_sameAccount(ended, email)) {
+    if (!prefs.containsKey(endedEmailKey) &&
+        !prefs.containsKey(endedAccountKey)) {
+      return;
+    }
+    final ended = prefs.get(endedAccountKey);
+    if (accountId != null && ended is int && ended == accountId) {
       await prefs.remove(endedEmailKey);
+      await prefs.remove(endedAccountKey);
       return;
     }
     AccountCaches.clearBeforeWipe();
@@ -161,10 +179,24 @@ class SessionGuard {
       if (token.isEmpty) return _end(email, 'missing', trigger, null);
       final claims = readSessionClaims(token);
       if (claims != null) {
-        if (!_sameAccount(claims.sub, email)) {
+        if (!_sameAccount(claims.sub, email) ||
+            _otherAccount(AccountIdentity.stored(prefs), claims.uid)) {
           return _end(email, 'mismatch', trigger, claims);
         }
-        if (claims.expires.difference(now()) > renewWhenLeft) return;
+        final uid = claims.uid;
+        // Signed in before account ids were recorded. Still this session:
+        // the keystore read above gave a sign-in time to replace it.
+        if (uid != null &&
+            AccountIdentity.needsAdopting(prefs) &&
+            prefs.getString('user_email') == email) {
+          await AccountIdentity.record(prefs, uid);
+        }
+        // A token that does not name its account is renewed now, not in a
+        // week: the renewal names it, and until then nothing on the phone
+        // can be opened for the account.
+        if (uid != null && claims.expires.difference(now()) > renewWhenLeft) {
+          return;
+        }
       }
       final last = prefs.getInt(_attemptKey);
       if (last != null) {
@@ -215,7 +247,8 @@ class SessionGuard {
       if (await SessionTokenStore.instance.read() != token) return;
       final claims = readSessionClaims(token);
       if (claims != null) {
-        if (!_sameAccount(claims.sub, email)) {
+        if (!_sameAccount(claims.sub, email) ||
+            _otherAccount(AccountIdentity.stored(prefs), claims.uid)) {
           return _end(email, 'mismatch', '401', claims);
         }
         // The server refused it AND it is past its own expiry: settled,
@@ -250,14 +283,27 @@ class SessionGuard {
       if (res.statusCode == 200) {
         final fresh = jsonDecode(res.body)['token'];
         final prefs = await SharedPreferences.getInstance();
+        final freshId = fresh is String ? AccountIdentity.ofToken(fresh) : null;
         if (fresh is String &&
             fresh.isNotEmpty &&
             prefs.getString('user_email') == email &&
+            !_otherAccount(AccountIdentity.stored(prefs), freshId) &&
             await SessionTokenStore.instance.replace(token, fresh)) {
+          // A token from before tokens named their account comes back
+          // naming it: from now on the phone knows whose its data is.
+          if (freshId != null &&
+              AccountIdentity.needsAdopting(prefs) &&
+              prefs.getString('user_email') == email) {
+            await AccountIdentity.record(prefs, freshId);
+          }
           // The passkey is a copy of the session token. Left behind, it
-          // would die on the old token's day 30.
+          // would die on the old token's day 30. Only this account's: a
+          // passkey another account left at the same address keeps its own.
           final passkey = await PasskeyStore.instance.read();
-          if (passkey != null && _sameAccount(passkey.email, email)) {
+          if (passkey != null &&
+              _sameAccount(passkey.email, email) &&
+              !_otherAccount(
+                  AccountIdentity.ofToken(passkey.token), freshId)) {
             await PasskeyStore.instance.save(
                 email: passkey.email, name: passkey.name, token: fresh);
           }
@@ -289,6 +335,15 @@ class SessionGuard {
       final prefs = await SharedPreferences.getInstance();
       // Someone signed in while this was being decided: theirs is not over.
       if (prefs.getString('user_email') != email) return;
+      // Whose it was, read before the session keys go. The token's own
+      // claim only for a session from before ids were recorded, and only
+      // when the token is this address's: a mismatched one names another
+      // account.
+      final account = !AccountIdentity.needsAdopting(prefs)
+          ? AccountIdentity.stored(prefs)
+          : claims != null && _sameAccount(claims.sub, email)
+              ? claims.uid
+              : null;
       final minted = claims?.expires.subtract(const Duration(days: 30));
       reportEnded(reason, trigger,
           minted == null ? null : now().difference(minted).inDays);
@@ -302,6 +357,11 @@ class SessionGuard {
         await prefs.remove(key);
       }
       await prefs.setString(endedEmailKey, email);
+      if (account != null) {
+        await prefs.setInt(endedAccountKey, account);
+      } else {
+        await prefs.remove(endedAccountKey);
+      }
       // After the removals, as sign-out does (AccountCaches.clearAfterWipe):
       // its clear notifies, and a page reloading on that must find a guest.
       SavedSpotsStore.instance.clear();
@@ -319,6 +379,10 @@ class SessionGuard {
 
   static bool _sameAccount(String a, String b) =>
       a.trim().toLowerCase() == b.trim().toLowerCase();
+
+  /// Two account ids that are both known and differ. An unknown one (a token
+  /// from before tokens named their account) is the server's to judge.
+  static bool _otherAccount(int? a, int? b) => a != null && b != null && a != b;
 
   /// Back to launch state, with the real network and clock. A process-wide
   /// singleton, so one test's state would otherwise reach the next.
@@ -350,10 +414,14 @@ class SessionGuard {
 /// The signature is NOT checked: that is the server's job, and nothing here
 /// grants anything. It only decides when to ask the server.
 class SessionClaims {
-  const SessionClaims(this.sub, this.tv, this.expires);
+  const SessionClaims(this.sub, this.tv, this.expires, {this.uid});
 
   final String sub;
   final int tv;
+
+  /// The account (`users.id`) the server minted the token for; null for a
+  /// token from before tokens named their account.
+  final int? uid;
 
   /// UTC.
   final DateTime expires;
@@ -370,10 +438,12 @@ SessionClaims? readSessionClaims(String token) {
     final exp = payload['exp'];
     if (exp is! num) return null;
     final tv = payload['tv'];
+    final uid = payload['uid'];
     return SessionClaims(
       (payload['sub'] ?? '').toString(),
       tv is num ? tv.toInt() : 0,
       DateTime.fromMillisecondsSinceEpoch((exp * 1000).round(), isUtc: true),
+      uid: uid is int && uid > 0 ? uid : null,
     );
   } catch (_) {
     return null;

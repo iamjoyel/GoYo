@@ -5,6 +5,7 @@ import 'package:shared_preferences/shared_preferences.dart';
 import 'package:sign_in_with_apple/sign_in_with_apple.dart';
 import 'secure_http.dart' as http;  // pinned client (SSL pinning + sanitizers)
 import '../api_config.dart';
+import 'account_identity.dart';
 import 'auth_config.dart';
 import 'json_body.dart';
 import 'passkey_store.dart';
@@ -23,12 +24,17 @@ class AuthResult {
   final String sessionToken;
   final String? profileImageUrl;
 
+  /// The account the server signed in (`users.id`), or null when it did not
+  /// say or its two answers disagree ([AccountIdentity.resolve]).
+  final int? accountId;
+
   AuthResult({
     required this.email,
     required this.userName,
     required this.displayName,
     required this.sessionToken,
     this.profileImageUrl,
+    this.accountId,
   });
 
   factory AuthResult.fromResponse(Map<String, dynamic> body) {
@@ -37,12 +43,14 @@ class AuthResult {
     final first = (user['first_name'] ?? '').toString();
     final last = (user['last_name'] ?? '').toString();
     final display = [first, last].where((s) => s.isNotEmpty).join(' ');
+    final token = (body['session_token'] ?? '').toString();
     return AuthResult(
       email: (user['email'] ?? '').toString(),
       userName: userName,
       displayName: display.isNotEmpty ? display : userName,
-      sessionToken: (body['session_token'] ?? '').toString(),
+      sessionToken: token,
       profileImageUrl: (user['profile_image_url'] as String?),
+      accountId: AccountIdentity.resolve(token, user['id']),
     );
   }
 }
@@ -451,9 +459,13 @@ class AuthService {
       if (fresh is! String || fresh.isEmpty) return;
       // Re-read rather than trust [keep]: someone else may have signed in
       // during the round trip and cleared or replaced the passkey. A late
-      // write must not bring it back, or overwrite theirs.
+      // write must not bring it back, or overwrite theirs -- even at the
+      // same address, which can belong to another account by now: only the
+      // passkey that was kept, by its token, gets the fresh one.
       final current = await PasskeyStore.instance.read();
-      if (current != null && current.email == keep.email) {
+      if (current != null &&
+          current.email == keep.email &&
+          current.token == keep.token) {
         await PasskeyStore.instance.save(
           email: current.email,
           name: current.name,

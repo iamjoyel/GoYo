@@ -8,6 +8,7 @@ import 'package:sign_in_with_apple/sign_in_with_apple.dart'
 import 'app_theme.dart';
 import 'widgets/biometric_auth_sheet.dart';
 import 'widgets/feedback_popover.dart';
+import 'services/account_identity.dart';
 import 'services/app_sync.dart';
 import 'services/auth_service.dart';
 import 'services/guest_store.dart';
@@ -118,17 +119,22 @@ class _LoginPageState extends State<LoginPage> {
     // A session that ended on its own left the phone as it was. The same
     // account picks up where it left off; anyone else gets sign-out's wipe
     // first. Before anything below is stored, or the wipe would take it.
-    await SessionGuard.settleEndedSession(result.email);
+    await SessionGuard.settleEndedSession(result.accountId);
     final prefs = await SharedPreferences.getInstance();
     // Drop any leftovers from a previous account on this device.
     await prefs.remove('profile_image_url');
     // Including a passkey belonging to someone else: it survives sign-out on
     // purpose, but once a different traveller signs in on this phone, offering
     // the previous account's shortcut would be both confusing and a way back
-    // into an account this user has no claim to.
-    if (!await PasskeyStore.instance.isEnabledFor(result.email)) {
+    // into an account this user has no claim to. Someone else by account,
+    // not only by address: an address can pass to another account.
+    if (!await PasskeyStore.instance
+        .belongsTo(result.email, result.accountId)) {
       await PasskeyStore.instance.clear();
     }
+    // The account before the address: a store that sees the address finds
+    // whose it is.
+    await AccountIdentity.record(prefs, result.accountId);
     await prefs.setString('user_email', result.email);
     await prefs.setString('user_name', result.userName);
     // The keystore only. If it refuses, the session still works for this
@@ -302,15 +308,18 @@ class _LoginPageState extends State<LoginPage> {
       // but only now the passkey has worked: settled first, a refused passkey
       // cleared the note and a different account signing in next skipped the
       // wipe. A wipe (someone else's account) keeps the passkey and takes the
-      // session token, so the token goes back after it.
-      await SessionGuard.settleEndedSession(_passkeyEmail);
-      await SessionTokenStore.instance.write(record.token);
+      // session token, so the token goes back after it. By the account the
+      // server answered for, never the address.
       final data = lookup.profile!;
+      final account = AccountIdentity.resolve(record.token, data['id']);
+      await SessionGuard.settleEndedSession(account);
+      await SessionTokenStore.instance.write(record.token);
       final userName = (data['user_name'] ?? '').toString();
       final first = (data['first_name'] ?? '').toString();
 
       final prefs = await SharedPreferences.getInstance();
       await prefs.remove('profile_image_url');
+      await AccountIdentity.record(prefs, account);
       await prefs.setString('user_email', _passkeyEmail);
       await prefs.setString(
           'user_name', userName.isNotEmpty ? userName : _passkeyName);
