@@ -30,3 +30,32 @@ def _fresh_rationing_state():
     _reset()
     yield
     _reset()
+
+
+@pytest.fixture
+def legacy_case_twins():
+    """For a test that needs a LEGACY case pair: two users rows whose addresses
+    differ only by case, which ux_users_email_lower now refuses. Production
+    held none (case_collision_check.py, 2026-11-25), but the code must stay
+    right if one is ever found, so the tests that prove that still build one.
+
+    The index is dropped for the test. Afterwards every twin but the oldest
+    gets an address of its own (its rows stay with its id) and the index goes
+    back, so the database every later test file shares keeps it."""
+    from sqlalchemy import text
+    main = sys.modules["main"]
+    with main.engine.connect() as conn:
+        conn.execute(text(f"DROP INDEX IF EXISTS {main.USERS_EMAIL_INDEX}"))
+        conn.commit()
+    yield
+    with main.engine.connect() as conn:
+        twins = conn.execute(text(
+            "SELECT id FROM users u WHERE EXISTS (SELECT 1 FROM users o "
+            "WHERE lower(trim(o.email)) = lower(trim(u.email)) AND o.id < u.id)"
+        )).fetchall()
+        for (uid,) in twins:
+            conn.execute(text("UPDATE users SET email = :e WHERE id = :i"),
+                         {"e": f"twin-{uid}@retired.test", "i": uid})
+        conn.commit()
+        assert main._create_users_email_index(conn), "a pair outlived its test"
+    main._TOKEN_VERSIONS.clear()

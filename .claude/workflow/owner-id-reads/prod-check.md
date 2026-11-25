@@ -116,17 +116,21 @@ COMMIT;
 relabelled wallet reads as tampered and stops paying out. The wallet is found by `user_id` either way,
 so leaving its label alone is harmless. Under v2, the seal covers `user_id` instead.
 
-## D. The normalised unique index (only once query 1 returns no rows)
+## D. The normalised unique index
 
-Not part of this change. When query 1 is clean, a follow-up adds it to `_ADDITIVE_UNIQUE_INDEXES`
-style startup code:
+Query 1 was run against production on 2026-11-25 and returned no rows. The index then shipped in the
+follow-up PR (`fix/users-email-index`). `_create_users_email_index` runs at the end of the startup
+migration:
 
 ```sql
-CREATE UNIQUE INDEX IF NOT EXISTS ux_users_email_lower ON users (lower(email));
+CREATE UNIQUE INDEX IF NOT EXISTS ux_users_email_lower ON users (lower(trim(email)));
 ```
 
-A failed build is swallowed by the startup migration, so after that deploy, confirm the index exists:
+It uses the same expression as query 1, so the check and the index agree. If a pair exists, the index
+is skipped with a `[schema] could not create ux_users_email_lower` log line that names
+`case_collision_check.py`, and it is retried on every start. So after the deploy, confirm it landed:
 
 ```sql
-SELECT indexname FROM pg_indexes WHERE tablename = 'users' AND indexname = 'ux_users_email_lower';
+SELECT indexname, indexdef FROM pg_indexes
+ WHERE tablename = 'users' AND indexname = 'ux_users_email_lower';
 ```
