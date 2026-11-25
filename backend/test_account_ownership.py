@@ -351,7 +351,9 @@ def test_two_legacy_wallets_for_one_account_give_it_one(db):
 
 def test_deletion_work_is_bound_only_to_a_deleted_holder(db):
     gone, back = _addr("gone"), _addr("back")
-    g = _user(db, gone, status="Deleted")
+    # Joined before the deletion: the record falls inside its time on the
+    # address, the evidence a binding needs (test_deletion_identity.py).
+    g = _user(db, gone, joined="Oct 01, 2026", status="Deleted")
     _user(db, back, status="Active")
     r1 = main.DeletedAccount(email=gone, user_name="x",
                              deleted_at="2026-11-01T00:00:00", restored=False)
@@ -363,7 +365,8 @@ def test_deletion_work_is_bound_only_to_a_deleted_holder(db):
     db.commit()
     _settle(db)
     assert r1.user_id == g.id
-    assert r2.user_id is None and r3.user_id is None
+    assert (r2.user_id, r2.held_reason) == (None, "holder_not_deleted")
+    assert (r3.user_id, r3.held_reason) == (None, "no_account")
 
 
 def test_the_backfill_is_idempotent_and_reports_no_addresses(db):

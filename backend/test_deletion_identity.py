@@ -458,6 +458,207 @@ def test_a_bound_record_still_restores_beside_an_old_erased_one(monkeypatch):
         assert _record(db, old)[0] is False
 
 
+# ── Binding a legacy record needs evidence of whose it was ────────────────────
+# The daily ownership backfill used to bind any unbound record to the sole
+# current holder of its address if that holder was Deleted -- whether or not
+# they held the address when the record was made. A later holder deleting
+# their own account made an old record "bindable", and once bound wrongly the
+# ID check above passes. Binding now needs the deletion to fall inside the
+# holder's time on the address; anything else is held, with a reason, for good.
+
+def _legacy_record(db, email, deleted_at, *, coins=0):
+    rec = main.DeletedAccount(email=email, user_name="legacy",
+                              deleted_at=deleted_at, coins_at_deletion=coins,
+                              restore_until=DEADLINE.isoformat(),
+                              ledger_expires_at=(DEADLINE + timedelta(days=1800))
+                              .isoformat(),
+                              restored=False)
+    db.add(rec)
+    db.commit()
+    return rec.id
+
+
+def _holder(db, email, *, joined, status="Deleted", email_since=None):
+    user = main.User(user_name="u_" + uuid.uuid4().hex[:10], email=email,
+                     password="x", role="User", status=status,
+                     joined=joined, email_since=email_since)
+    db.add(user)
+    db.commit()
+    return user.id
+
+
+def _bind(db):
+    out = main.backfill_account_ownership(db)
+    db.expire_all()
+    return out
+
+
+def _binding(db, rec_id):
+    db.expire_all()
+    rec = db.query(main.DeletedAccount).filter(
+        main.DeletedAccount.id == rec_id).one()
+    return rec.user_id, rec.held_reason
+
+
+def test_an_old_record_is_not_bound_to_a_later_holder_who_deletes():
+    """Two generations on one address: the old record was left unbound (its
+    account long gone); the new holder signs up later, then deletes. The old
+    record must not become theirs."""
+    email = _email("generations")
+    with main.SessionLocal() as db:
+        old = _legacy_record(db, email, "2026-08-01T10:00:00", coins=70)
+        _bind(db)                           # nobody holds it: held, for good
+        assert _binding(db, old) == (None, "no_account")
+        b = _holder(db, email, joined="Oct 05, 2026", status="Active")
+        _bind(db)
+        main._soft_delete_account(
+            db, db.query(main.User).filter(main.User.id == b).one())
+        _bind(db)
+        assert _binding(db, old) == (None, "no_account")
+        own = (db.query(main.DeletedAccount.id)
+               .filter(main.DeletedAccount.user_id == b).one()[0])
+        assert _binding(db, own) == (b, None)
+
+
+def test_an_old_record_left_undecided_is_not_bound_once_the_holder_deletes():
+    """The same two generations, met for the first time after the new holder
+    deleted (a record the previous build had left unbound): the deletion
+    predates the holder, so it is held, not bound."""
+    email = _email("generations-late")
+    with main.SessionLocal() as db:
+        old = _legacy_record(db, email, "2026-08-01T10:00:00", coins=70)
+        _holder(db, email, joined="Oct 05, 2026")
+        _bind(db)
+        assert _binding(db, old) == (None, "predates_account")
+
+
+def test_a_record_that_predates_the_current_account_is_held():
+    email = _email("predates")
+    with main.SessionLocal() as db:
+        rid = _legacy_record(db, email, "2026-09-30T23:00:00")
+        _holder(db, email, joined="Oct 05, 2026")
+        _bind(db)
+        assert _binding(db, rid) == (None, "predates_account")
+
+
+def test_a_record_from_the_holders_first_day_is_not_proof():
+    email = _email("same-day")
+    with main.SessionLocal() as db:
+        rid = _legacy_record(db, email, "2026-10-05T20:00:00")
+        _holder(db, email, joined="Oct 05, 2026")
+        _bind(db)
+        assert _binding(db, rid) == (None, "unproven_same_day")
+
+
+def test_a_precise_start_settles_the_same_day():
+    """email_since (since #99) is to the second: a deletion after it is the
+    holder's own, one before it is not."""
+    email, early = _email("precise"), _email("precise-early")
+    start = datetime(2026, 10, 5, 12, 0, 0).timestamp()
+    with main.SessionLocal() as db:
+        after = _legacy_record(db, email, "2026-10-05T13:00:00")
+        u = _holder(db, email, joined="Oct 05, 2026", email_since=int(start))
+        before = _legacy_record(db, early, "2026-10-05T11:00:00")
+        _holder(db, early, joined="Oct 05, 2026", email_since=int(start))
+        _bind(db)
+        assert _binding(db, after) == (u, None)
+        assert _binding(db, before) == (None, "predates_account")
+
+
+def test_clear_evidence_still_binds():
+    email = _email("evidence")
+    with main.SessionLocal() as db:
+        u = _holder(db, email, joined="Oct 05, 2026")
+        rid = _legacy_record(db, email, "2026-10-20T09:00:00")
+        _bind(db)
+        assert _binding(db, rid) == (u, None)
+
+
+def test_an_undated_record_or_two_for_one_holder_are_held():
+    undated, twice = _email("undated"), _email("twice")
+    with main.SessionLocal() as db:
+        _holder(db, undated, joined="Oct 05, 2026")
+        u = _legacy_record(db, undated, None)
+        _holder(db, twice, joined="Oct 05, 2026")
+        t1 = _legacy_record(db, twice, "2026-10-20T09:00:00")
+        t2 = _legacy_record(db, twice, "2026-10-21T09:00:00")
+        _bind(db)
+        assert _binding(db, u) == (None, "undated_deletion")
+        assert _binding(db, t1) == (None, "several_records")
+        assert _binding(db, t2) == (None, "several_records")
+
+
+def test_a_held_record_stays_held_whatever_changes_later():
+    """Held is decided once. Later account changes -- the holder going, a new
+    one arriving, the new one deleting -- never turn it into a binding."""
+    email = _email("monotone")
+    with main.SessionLocal() as db:
+        rid = _legacy_record(db, email, "2026-10-20T09:00:00")
+        a = _holder(db, email, joined="Oct 05, 2026", status="Active")
+        _bind(db)
+        assert _binding(db, rid) == (None, "holder_not_deleted")
+        # The holder is deleted now -- exactly what made the old rule bind.
+        db.query(main.User).filter(main.User.id == a).update(
+            {"status": "Deleted"})
+        db.commit()
+        _bind(db)
+        _bind(db)
+        assert _binding(db, rid) == (None, "holder_not_deleted")
+
+
+def test_a_wrong_binding_already_made_is_flagged_and_held_not_undone(
+        monkeypatch):
+    """The old rule's work: a record bound to an account that took the address
+    after the deletion. It keeps its user_id (nothing is unbound by machine),
+    gets a reason, and the lifecycle leaves it alone."""
+    email = _email("suspect")
+    with main.SessionLocal() as db:
+        b = _account(db, email, coins=15, status="Deleted")
+        db.query(main.User).filter(main.User.id == b).update(
+            {"joined": "Oct 05, 2026"})
+        db.commit()
+        rid = _legacy_record(db, email, "2026-08-01T10:00:00", coins=70)
+        db.query(main.DeletedAccount).filter(
+            main.DeletedAccount.id == rid).update({"user_id": b})
+        db.commit()
+        _bind(db)
+        assert _binding(db, rid) == (b, "bound_but_predates_account")
+        coins, record = _coins(db), _record(db, rid)
+    for when in (INSIDE, LATE):
+        _at(when, monkeypatch)
+        _held(_password(monkeypatch, email))
+        with main.SessionLocal() as db:
+            main.run_deletion_maintenance(db)
+    with main.SessionLocal() as db:
+        # Vault and this account's wallet only: the backfill above rightly
+        # bound earlier tests' records, and this sweep erases those accounts.
+        total, vault, wallets = _coins(db)
+        assert (total, vault) == coins[:2]
+        assert wallets.get(b) == coins[2].get(b)
+        assert _record(db, rid) == record
+        assert _status(db, b) == "Deleted" and _trips(db, b) == 1
+
+
+def test_an_erase_never_runs_for_an_account_that_is_not_deleted(monkeypatch):
+    """However a record came to be bound, erasing an Active account is never
+    what it means."""
+    email = _email("active")
+    with main.SessionLocal() as db:
+        a = _account(db, email, coins=10)
+        rid = _legacy_record(db, email, "2026-10-20T09:00:00")
+        db.query(main.DeletedAccount).filter(
+            main.DeletedAccount.id == rid).update({"user_id": a})
+        db.commit()
+        coins, record = _coins(db), _record(db, rid)
+    _at(LATE, monkeypatch)
+    with main.SessionLocal() as db:
+        main.run_deletion_maintenance(db)
+    with main.SessionLocal() as db:
+        assert _coins(db) == coins
+        assert _record(db, rid) == record
+        assert _status(db, a) == "Active" and _trips(db, a) == 1
+
+
 # ── Real Postgres: the sweep racing sign-ins ─────────────────────────────────
 
 pg_only = pytest.mark.skipif(

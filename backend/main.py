@@ -1399,6 +1399,11 @@ class DeletedAccount(Base):
     # erasure still owed, and goes once that erasure succeeds: expiring the
     # ledger must never be what drops unfinished cleanup.
     ledger_retired_at = Column(String, nullable=True)
+    # Why the ownership backfill would not bind this legacy record to an
+    # account, or why a binding it already had looks wrong (account_ownership
+    # .bind_deletions). Set once, never cleared by machine: a held record is
+    # restored or erased only after a person has bound it (or cleared this).
+    held_reason = Column(String, nullable=True)
 
 class MediaDeletionJob(Base):
     """Objects in storage that no row points at any more and that must go.
@@ -2142,6 +2147,7 @@ _ADDITIVE_COLUMNS = [
     ("deleted_accounts", "restore_until", "VARCHAR", "VARCHAR"),
     ("deleted_accounts", "ledger_expires_at", "VARCHAR", "VARCHAR"),
     ("deleted_accounts", "ledger_retired_at", "VARCHAR", "VARCHAR"),
+    ("deleted_accounts", "held_reason", "VARCHAR", "VARCHAR"),
 ]
 
 # Indexes on tables that ALREADY EXIST, on BOTH backends.
@@ -9481,6 +9487,10 @@ def _deletion_hold(db: Session, rec: "DeletedAccount",
     wrong record pays its coins into someone else's wallet; erasing by it
     erases someone else. Anything this names stays held for a person to
     review: nothing restored, erased or changed on the record."""
+    if rec.held_reason:
+        # The ownership backfill could not prove whose it is, or found its
+        # binding older than its account's time on the address.
+        return f"held for review: {rec.held_reason}"
     if rec.user_id is None:
         return "unbound record"
     if account_id is None or rec.user_id != account_id:
@@ -9677,6 +9687,13 @@ def _erase_deleted_account(db: Session, rec: "DeletedAccount",
     mints nothing (_deletion_record). The username the record also carried is
     cleared here -- it is neither."""
     held = _deletion_hold(db, rec, account_id)
+    if held is None:
+        # However the record came to name this account, erasing one that is
+        # not deleted is never what it means.
+        status = (db.query(User.status).filter(User.id == rec.user_id)
+                  .scalar())
+        if status is not None and status != "Deleted":
+            held = "the account is not deleted"
     if held:
         db.commit()   # release the lock; nothing was written
         _audit("system", "account_purge_held", target=rec.email,
@@ -17946,13 +17963,30 @@ def backfill_account_ownership(db: Optional[Session] = None) -> dict:
             db, specs=_owned_specs(), users=users, rename_rows=renames,
             deletion_rows=deletions, review_model=OwnershipReview,
             now=lambda: datetime.now().isoformat())
+        # When each account took each address, to the second (since #99).
+        acquisitions = {}
+        for addr, uid, at in (db.query(AddressEvent.address,
+                                       AddressEvent.user_id, AddressEvent.at)
+                              .filter(AddressEvent.kind == "acquired")):
+            key = (account_ownership.norm(addr), uid)
+            if at is not None and at > acquisitions.get(key, 0):
+                acquisitions[key] = at
         bound = account_ownership.bind_deletions(
-            db.query(DeletedAccount).filter(
-                DeletedAccount.user_id == None).all(), users)  # noqa: E711
+            db.query(DeletedAccount).all(), users,
+            history=account_ownership.read_rename_history(renames),
+            acquisitions=acquisitions)
         db.commit()
         if any(c[account_ownership.OWNED] or c[account_ownership.UNOWNED]
                or c[account_ownership.QUARANTINED] for c in tables.values()):
             log.warning(account_ownership.summarise(tables))
+        for rec_id, reason in bound.pop("newly_held"):
+            _audit("system", "deletion_record_held", target=f"record {rec_id}",
+                   detail=reason, severity="warning")
+        if bound["held"] or bound["bound"]:
+            log.warning("[ownership] deletion records: %d bound, held: %s",
+                        bound["bound"], ", ".join(
+                            f"{r} {n}" for r, n in sorted(bound["held"].items()))
+                        or "none")
         return {"tables": tables, "deletions": bound}
     except Exception as exc:  # noqa: BLE001 -- retried at the next run
         db.rollback()

@@ -554,7 +554,11 @@ def test_one_failing_purge_does_not_stop_the_others(monkeypatch):
     try:
         for who in ("fail_purge@goyo.test", "ok_purge@goyo.test"):
             uid = user(who)
-            # Filed against the account, as _soft_delete_account files it.
+            # Filed against the account, as _soft_delete_account files it --
+            # which also marks the account Deleted (an Active one is never
+            # erased, whatever a record says).
+            db.query(main.User).filter(main.User.id == uid).update(
+                {"status": "Deleted"})
             db.add(main.DeletedAccount(email=who, user_id=uid, deleted_at=(
                 datetime.now() - timedelta(days=40)).isoformat()))
             db.commit()     # before the next user(): SQLite has one writer

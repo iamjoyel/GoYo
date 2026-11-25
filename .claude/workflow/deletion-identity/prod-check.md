@@ -125,16 +125,95 @@ ORDER BY d.id;
 ROLLBACK;
 ```
 
+## Query 4 — bindings the old migration may have got wrong (before deploy)
+
+Until this branch, the daily ownership backfill bound an unbound record to the
+sole holder of its address if that holder was Deleted, with no check that they
+held the address when the record was made. This lists the open bound records
+whose deletion **predates** the bound account's time on the address: its
+`email_since` (to the second, since #99) or, where that is NULL, its `joined`
+day. After deploy the backfill flags exactly these as
+`held_reason = 'bound_but_predates_account'` (it also uses the rename audit
+trail and `address_events`, so it can flag a few more than this query; never
+fewer). Nothing is unbound.
+
+```sql
+BEGIN READ ONLY;
+
+SELECT d.id, d.user_id, d.deleted_at, d.coins_at_deletion, d.restore_until,
+       u.status, u.joined,
+       to_timestamp(u.email_since) AT TIME ZONE 'UTC' AS email_since_utc
+FROM deleted_accounts d
+JOIN users u ON u.id = d.user_id
+WHERE d.restored = false AND d.ledger_retired_at IS NULL AND d.purged_at IS NULL
+  AND lower(u.email) = lower(d.email)
+  AND d.deleted_at ~ '^\d{4}-\d{2}-\d{2}'
+  AND (   (u.email_since IS NOT NULL
+           AND d.deleted_at::timestamp
+               < to_timestamp(u.email_since) AT TIME ZONE 'UTC')
+       OR (u.email_since IS NULL
+           AND u.joined ~ '^[A-Z][a-z]{2} \d{1,2}, \d{4}$'
+           AND d.deleted_at::date < to_date(u.joined, 'Mon DD, YYYY')))
+ORDER BY d.id;
+
+ROLLBACK;
+```
+
+`deleted_at` is a naive server-local time, and the container's clock is UTC,
+hence `AT TIME ZONE 'UTC'`. Any row here is a record that may belong to an
+earlier holder of the address: before this branch, a sign-in could restore its
+coins into the current account, or the sweep could erase that account by it.
+
+## Query 5 — what the backfill decided (after deploy)
+
+`held_reason` is written once per legacy record by the first backfill after
+deploy, and never changed by machine afterwards.
+
+```sql
+BEGIN READ ONLY;
+
+SELECT held_reason, count(*) AS records,
+       count(*) FILTER (WHERE user_id IS NOT NULL) AS still_bound
+FROM deleted_accounts
+WHERE held_reason IS NOT NULL
+GROUP BY held_reason
+ORDER BY held_reason;
+
+SELECT count(*) AS unbound_undecided      -- expect 0 once the backfill ran
+FROM deleted_accounts
+WHERE user_id IS NULL AND held_reason IS NULL
+  AND restored = false AND ledger_retired_at IS NULL AND purged_at IS NULL;
+
+ROLLBACK;
+```
+
+The reasons:
+- `no_account`: nobody holds the address now.
+- `several_accounts`: the address matches more than one account.
+- `holder_not_deleted`: its only holder is not a deleted account.
+- `holder_has_record`: the holder already has an open record of its own.
+- `several_records`: more than one record would bind to the same holder.
+- `undated_deletion`: `deleted_at` can't be read.
+- `unknown_acquired`: the holder's start on the address can't be read.
+- `predates_account`: the deletion is older than the holder's time on the address.
+- `unproven_same_day`: the deletion is on the holder's first day, and only the day is known.
+- `bound_but_predates_account`: query 4's rows.
+
+Each one also has a `deletion_record_held` row in `audit_logs`, whose `target`
+is `record <id>`.
+
 ## How to resolve a held record (not part of this PR)
 
-Decide whose it is, then either bind it (`UPDATE deleted_accounts SET user_id
-= <account> WHERE id = <record>`) so the next sign-in or sweep acts on it, or
-mark it restored if the account is already live again. Both are writes: do
-them by hand, one record at a time, on the owner's say-so — nothing in this
-branch does it automatically.
+Decide whose it is, then either bind it so the next sign-in or sweep acts on it
+(`UPDATE deleted_accounts SET user_id = <account>, held_reason = NULL WHERE id =
+<record>`), or mark it restored if the account is already live again. A
+`bound_but_predates_account` record that turns out to be right only needs its
+`held_reason` cleared. These are all writes: do them by hand, one record at a
+time, on the owner's say-so. Nothing in this branch does them automatically,
+and the backfill never revisits a record that has a reason.
 
 ## After deploy
 
-Re-run query 1. `held_total` should be unchanged (nothing is resolved by the
-deploy), and `audit_logs` should start showing `account_purge_held` /
+Re-run query 1 and run query 5. `held_total` should be unchanged, and
+`audit_logs` should start showing `account_purge_held` /
 `account_restore_held` rows rather than `account_data_purged` for those ids.

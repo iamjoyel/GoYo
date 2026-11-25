@@ -103,3 +103,62 @@ No schema change. One new 403 detail on the sign-in routes for held records.
 - Ambiguity is strict: a Deleted account with its own record *and* a stray open
   record at the same address is held. Rare by construction (a second delete
   needs a restore first), and safer than guessing.
+
+---
+
+# Addendum — binding legacy records only on evidence (second owner report)
+
+## Problem
+
+The ID check above is only as good as the binding behind it. The daily
+ownership backfill (`backfill_account_ownership` → `account_ownership.bind_deletions`)
+bound any unbound record to the sole current holder of its address whenever
+that holder was Deleted. It never checked that the holder held the address
+when the record was made. And because it runs daily, a record left unbound
+could become bindable later: a later holder deleting their own account was
+enough. Once bound wrongly, `rec.user_id == account_id` passes, and the old
+record's coins or erase land on the later holder.
+
+## Approach
+
+- **Evidence only.** `deletion_decision` binds a record only if the address
+  has one holder, that holder is Deleted with no open record of its own, and
+  the record's `deleted_at` falls **after** the holder took the address.
+  `ownership_start` takes the latest of:
+  - `joined` (the creation day);
+  - the rename audit trail (`acquired_day`);
+  - `email_since` and `address_events.acquired` (to the second, since #99).
+
+  The precise stamp is used only when it is the latest. Since then nobody else
+  can have held the address, so a deletion filed under it is theirs. Before
+  that, or on the holder's first day when only the day is known, it may be an
+  earlier holder's, and is held.
+- **Held stays held.** The new column `deleted_accounts.held_reason`, added
+  through `_ADDITIVE_COLUMNS`, records why. `bind_deletions` looks only at
+  records with no `user_id` and no `held_reason`, so each legacy record is
+  decided once. Later account changes never turn it into a binding: a binding
+  is added on evidence only, never by elimination.
+- **Earlier wrong bindings.** A bound open record whose deletion predates its
+  account's time on that address is flagged `bound_but_predates_account`. It
+  keeps its `user_id`; nothing is unbound by machine.
+- **The lifecycle honours it.** `_deletion_hold` returns "held for review"
+  whenever `held_reason` is set.
+- **One extra guard.** `_erase_deleted_account` also refuses an account whose
+  status is not Deleted, whatever the record says. A wrong binding to an
+  Active account used to be erased by the sweep; the red test showed it.
+- **Audit and counts.** Each newly held record gets a `deletion_record_held`
+  audit row (reason only, target `record <id>`). The log line carries counts,
+  never an address.
+
+## Data change
+
+`deleted_accounts.held_reason VARCHAR NULL`, via the guarded additive
+migration, for SQLite and Postgres.
+
+## Risks
+
+- `account_cutover_status.deletions_bound` still counts open unbound records,
+  held ones included. So renames stay off until the owner settles them, as
+  before.
+- `prod-check.md` queries 4 and 5 show what the first backfill after deploy
+  will decide.
