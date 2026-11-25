@@ -27,11 +27,16 @@ import 'package:shared_preferences/shared_preferences.dart';
 /// A token shaped like the server's (HS256 JWT); the signature is never
 /// checked on the phone, so any will do.
 String jwtFor({String sub = 'ada@example.com', int tv = 0,
-    required DateTime exp}) {
+    required DateTime exp, int? uid}) {
   String b64(Map<String, Object> m) =>
       base64Url.encode(utf8.encode(jsonEncode(m))).replaceAll('=', '');
   return '${b64({'alg': 'HS256', 'typ': 'JWT'})}.'
-      '${b64({'sub': sub, 'tv': tv, 'exp': exp.millisecondsSinceEpoch ~/ 1000})}'
+      '${b64({
+        'sub': sub,
+        'tv': tv,
+        'exp': exp.millisecondsSinceEpoch ~/ 1000,
+        'uid': ?uid,
+      })}'
       '.c2ln';
 }
 
@@ -83,7 +88,9 @@ void main() {
     });
 
     test('a token with more than 23 days left is left alone', () async {
-      signedIn(jwtFor(exp: t0.add(const Duration(days: 25))));
+      // One that names its account; one that does not is renewed at once
+      // (local_account_id_test).
+      signedIn(jwtFor(exp: t0.add(const Duration(days: 25)), uid: 1));
       await guard.renewIfDue(trigger: 'launch');
       expect(sent, isEmpty);
     });
@@ -535,11 +542,13 @@ void main() {
     test('the same traveller signing back in finds everything', () async {
       SharedPreferences.setMockInitialValues({
         SessionGuard.endedEmailKey: email,
+        SessionGuard.endedAccountKey: 1,
         'local_saved_itineraries': '[{"id":-1}]',
       });
-      await SessionGuard.settleEndedSession('ADA@example.com');
+      await SessionGuard.settleEndedSession(1);
       final p = await prefs();
       expect(p.containsKey(SessionGuard.endedEmailKey), isFalse);
+      expect(p.containsKey(SessionGuard.endedAccountKey), isFalse);
       expect(p.getString('local_saved_itineraries'), '[{"id":-1}]');
     });
 
@@ -547,12 +556,13 @@ void main() {
         () async {
       SharedPreferences.setMockInitialValues({
         SessionGuard.endedEmailKey: email,
+        SessionGuard.endedAccountKey: 1,
         'local_saved_itineraries': '[{"id":-1}]',
         'offline_visit_queue': '[{"place_id":7}]',
       });
       await PasskeyStore.instance.save(email: email, name: 'Ada', token: 't');
 
-      await SessionGuard.settleEndedSession('bob@example.com');
+      await SessionGuard.settleEndedSession(2);
 
       final p = await prefs();
       expect(p.getKeys().where((k) => !k.startsWith('goyo_passkey')), isEmpty,
@@ -563,7 +573,7 @@ void main() {
 
     test('no ended session, nothing to settle', () async {
       SharedPreferences.setMockInitialValues({'local_saved_itineraries': '[]'});
-      await SessionGuard.settleEndedSession('bob@example.com');
+      await SessionGuard.settleEndedSession(2);
       expect((await prefs()).getString('local_saved_itineraries'), '[]');
     });
   });

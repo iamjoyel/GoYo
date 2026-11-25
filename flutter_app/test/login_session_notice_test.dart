@@ -56,17 +56,26 @@ void main() {
     }
 
     final oauth = method('Future<void> _completeOAuthSignIn(');
-    expect(oauth, contains('SessionGuard.settleEndedSession(result.email)'));
+    // By the account the server signed in, never the address, which can
+    // pass to another account (local_account_id_test).
+    expect(
+        oauth, contains('SessionGuard.settleEndedSession(result.accountId)'));
     expect(oauth.indexOf('settleEndedSession'),
         lessThan(oauth.indexOf('SessionTokenStore.instance.write(')),
         reason: 'a wipe after storing the session would take it too');
+    // The account before the address, so a store that sees the address
+    // finds whose it is.
+    for (final m in [oauth, method('Future<void> _completePasskeySignIn(')]) {
+      final recorded = m.indexOf('AccountIdentity.record(prefs, ');
+      expect(recorded, isNonNegative);
+      expect(recorded, lessThan(m.indexOf("setString('user_email'")));
+    }
 
     // A passkey may be refused (its token expired too); only a sign-in that
     // worked may settle. Settling first let a failed attempt clear the note,
     // and a different account signing in next skipped the wipe.
     final passkey = method('Future<void> _completePasskeySignIn(');
-    final settle =
-        passkey.indexOf('SessionGuard.settleEndedSession(_passkeyEmail)');
+    final settle = passkey.indexOf('SessionGuard.settleEndedSession(account)');
     expect(settle, isNonNegative);
     expect(settle,
         greaterThan(passkey.indexOf('case PasskeyVerdict.unreachable:')));

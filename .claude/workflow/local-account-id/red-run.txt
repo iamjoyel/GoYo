@@ -1,0 +1,54 @@
+00:00 +0 -1: Nearby history account A's history is not visible to account B at the same address [E]
+  Expected: empty
+    Actual: [
+00:00 +0 -2: Nearby history the same account coming back finds its history, even renamed [E]
+  Expected: ['hello from A']
+    Actual: []
+00:00 +0 -3: Nearby history a file keyed by the address is never opened [E]
+  Expected: empty
+    Actual: [
+00:00 +0 -4: Nearby history an account the server has not named opens nothing [E]
+  Expected: empty
+    Actual: [
+00:00 +0 -5: Nearby history an upgraded install takes the account from its session token [E]
+  Expected: ['goyo_nearby_account_7.db']
+    Actual: ['goyo_nearby_cc61bd276855939f9d11f470b7977b90.db']
+00:00 +1 -6: Nearby history deleting the account deletes its history and its address's old file [E]
+  Expected: Set:[
+    Actual: Set:['goyo_nearby_cc61bd276855939f9d11f470b7977b90.db']
+00:00 +1 -7: after a session that ended on its own the same account id returning keeps its data [E]
+  Expected: false
+    Actual: <true>
+00:00 +1 -8: after a session that ended on its own the same account id keeps it under a new address too [E]
+  Expected: false
+    Actual: <true>
+00:00 +1 -9: after a session that ended on its own a different account id at the same address does not [E]
+  Expected: empty
+    Actual: WhereIterable<String>:[
+00:00 +1 -10: after a session that ended on its own an ended session with no account on record keeps nothing [E]
+  Expected: empty
+    Actual: WhereIterable<String>:[
+00:00 +1 -11: after a session that ended on its own a returning account the server did not name keeps nothing [E]
+  Expected: empty
+    Actual: WhereIterable<String>:[
+00:00 +1 -12: SessionGuard an ended session records whose it was, by account id [E]
+  Expected: <1>
+    Actual: <null>
+00:00 +1 -13: SessionGuard a stored token for another account id is that account's, not ours [E]
+  Expected: ['mismatch']
+    Actual: []
+00:00 +1 -14: SessionGuard a token that does not name its account is renewed at once [E]
+  Expected: an object with length of <1>
+    Actual: []
+00:00 +1 -15: SessionGuard another account's passkey at the same address keeps its token [E]
+  Expected: 'eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9.eyJzdWIiOiJzaGFyZWRAZXhhbXBsZS5jb20iLCJ0diI6MCwiZXhwIjo0MTAyNDQ0ODAwLCJ1aWQiOjl9.c2ln'
+    Actual: 'eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9.eyJzdWIiOiJzaGFyZWRAZXhhbXBsZS5jb20iLCJ0diI6MCwiZXhwIjoxNzk4MjAwMDAwLCJ1aWQiOjR9.c2ln'
+            Expected: ... CwiZXhwIjo0MTAyNDQ0O ...
+              Actual: ... CwiZXhwIjoxNzk4MjAwM ...
+00:00 +1 -16: session token one for another account id is never handed out [E]
+  Expected: ''
+    Actual: 'eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9.eyJzdWIiOiJzaGFyZWRAZXhhbXBsZS5jb20iLCJ0diI6MCwiZXhwIjo0MTAyNDQ0ODAwLCJ1aWQiOjJ9.c2ln'
+00:00 +2 -17: passkey at sign-in another account's passkey at the same address is not this one's [E]
+  Expected: false
+    Actual: <true>
+00:00 +3 -17: Some tests failed.
