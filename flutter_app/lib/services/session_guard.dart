@@ -112,14 +112,15 @@ class SessionGuard {
     final prefs = await SharedPreferences.getInstance();
     final email = prefs.getString('user_email') ?? '';
     if (email.isEmpty) return;
-    String token = '';
+    String? token;
     try {
       token = await SessionTokenStore.instance.read();
     } on SessionTokenUnavailable {
-      // Only the telemetry's token age is lost; the traveller asked.
+      // Only the telemetry's token age is lost; the traveller asked, so
+      // the session ends whatever its token is.
     }
-    await _end(email, 'user', trigger, readSessionClaims(token),
-        openSignIn: true);
+    await _end(email, 'user', trigger, readSessionClaims(token ?? ''),
+        token: token, openSignIn: true);
   }
 
   /// Whether the shell should open the sign-in tab, once.
@@ -176,12 +177,14 @@ class SessionGuard {
       final token = await SessionTokenStore.instance.read();
       // Signed in with no token, or with another account's: every request
       // naming this account is refused, so there is no session to keep.
-      if (token.isEmpty) return _end(email, 'missing', trigger, null);
+      if (token.isEmpty) {
+        return _end(email, 'missing', trigger, null, token: token);
+      }
       final claims = readSessionClaims(token);
       if (claims != null) {
         if (!_sameAccount(claims.sub, email) ||
             _otherAccount(AccountIdentity.stored(prefs), claims.uid)) {
-          return _end(email, 'mismatch', trigger, claims);
+          return _end(email, 'mismatch', trigger, claims, token: token);
         }
         final uid = claims.uid;
         // Signed in before account ids were recorded. Still this session:
@@ -210,7 +213,7 @@ class SessionGuard {
       // minute per IP, and a carrier NAT shares one IP).
       _lastServerCheck = now();
       if (await _refresh(token, email) == 401) {
-        await _end(email, 'server', trigger, claims);
+        await _end(email, 'server', trigger, claims, token: token);
       }
     } catch (e) {
       debugPrint('SessionGuard: renewal skipped: $e');
@@ -249,12 +252,13 @@ class SessionGuard {
       if (claims != null) {
         if (!_sameAccount(claims.sub, email) ||
             _otherAccount(AccountIdentity.stored(prefs), claims.uid)) {
-          return _end(email, 'mismatch', '401', claims);
+          return _end(email, 'mismatch', '401', claims, token: token);
         }
         // The server refused it AND it is past its own expiry: settled,
         // without asking again.
         if (claims.expires.isBefore(now())) {
-          return _end(email, 'expired_local', '401', claims);
+          return _end(email, 'expired_local', '401', claims,
+              token: token);
         }
       }
       final last = _lastServerCheck;
@@ -263,7 +267,7 @@ class SessionGuard {
       // Renewing is the check: 200 means live (and fresher now), 401 means
       // over, anything else means nobody knows yet.
       if (await _refresh(token, email) == 401) {
-        await _end(email, 'server', '401', claims);
+        await _end(email, 'server', '401', claims, token: token);
       }
     } catch (e) {
       debugPrint('SessionGuard: check skipped: $e');
@@ -323,8 +327,19 @@ class SessionGuard {
   /// queue and settings stay for the traveller to come back to. Only
   /// [_sessionKeys] go, so the app is a guest's again and its sign-in page is
   /// one tap away.
+  ///
+  /// [token] is the session the verdict is about: the token that was
+  /// refused, or found missing or mismatched. The end goes ahead only while
+  /// the phone still holds that very token. A verdict takes a round trip,
+  /// and the account can change meanwhile: signed out, and another account
+  /// signed in -- at the same address, once an address has passed from one
+  /// account to another. That account has a token of its own, and a late
+  /// verdict on the old one must not sign it out or take its session. Null
+  /// only for the traveller's own "Sign in" when the keystore cannot be
+  /// read: the session on screen ends, whatever its token.
   Future<void> _end(String email, String reason, String trigger,
-      SessionClaims? claims, {bool openSignIn = false}) async {
+      SessionClaims? claims,
+      {required String? token, bool openSignIn = false}) async {
     // Letting go causes 401s of its own -- push unregisters with the dead
     // token -- and one of those landing mid-way must not end it twice; nor
     // two ends started in one turn (Home's "Sign in" and a 401). Taken
@@ -335,6 +350,7 @@ class SessionGuard {
       final prefs = await SharedPreferences.getInstance();
       // Someone signed in while this was being decided: theirs is not over.
       if (prefs.getString('user_email') != email) return;
+      if (token != null && !await _stillHeld(token)) return;
       // Whose it was, read before the session keys go. The token's own
       // claim only for a session from before ids were recorded, and only
       // when the token is this address's: a mismatched one names another
@@ -352,16 +368,24 @@ class SessionGuard {
       } catch (e) {
         debugPrint('SessionGuard: release failed: $e');
       }
-      await SessionTokenStore.instance.clear();
-      for (final key in _sessionKeys) {
-        await prefs.remove(key);
-      }
-      await prefs.setString(endedEmailKey, email);
-      if (account != null) {
-        await prefs.setInt(endedAccountKey, account);
-      } else {
-        await prefs.remove(endedAccountKey);
-      }
+      // Asked again after letting go, which awaits: a sign-in may have
+      // landed during it. From the check to the session keys going there is
+      // no await (prefs update their copy at once and write behind), so no
+      // sign-in can store a session of its own between the two.
+      final tokenGone = token == null
+          ? SessionTokenStore.instance.clear()
+          : SessionTokenStore.instance.clearIfHeld(token);
+      if (tokenGone == null) return;
+      final keysGone = Future.wait([
+        for (final key in _sessionKeys) prefs.remove(key),
+        prefs.setString(endedEmailKey, email),
+        if (account != null)
+          prefs.setInt(endedAccountKey, account)
+        else
+          prefs.remove(endedAccountKey),
+      ]);
+      await tokenGone;
+      await keysGone;
       // After the removals, as sign-out does (AccountCaches.clearAfterWipe):
       // its clear notifies, and a page reloading on that must find a guest.
       SavedSpotsStore.instance.clear();
@@ -376,6 +400,16 @@ class SessionGuard {
   }
 
   bool _ending = false;
+
+  /// Whether the phone still holds [token]. A keystore that cannot be read
+  /// just now is no verdict: nothing is ended over it.
+  static Future<bool> _stillHeld(String token) async {
+    try {
+      return await SessionTokenStore.instance.read() == token;
+    } on SessionTokenUnavailable {
+      return false;
+    }
+  }
 
   static bool _sameAccount(String a, String b) =>
       a.trim().toLowerCase() == b.trim().toLowerCase();

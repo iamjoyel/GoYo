@@ -7,6 +7,7 @@ import 'package:geolocator/geolocator.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 
 import '../api_config.dart';
+import 'account_identity.dart';
 import 'secure_http.dart' as http;
 import 'json_body.dart';
 import 'load_state.dart';
@@ -178,7 +179,8 @@ class SettingsService {
   /// lands here and adds nothing. Before this, every sign-in was two rows.
   Future<void>? _recording;
 
-  /// Whose event [_recording] is. Joining is only for the same account: a
+  /// Whose event [_recording] is, as its session (AccountIdentity.session).
+  /// Joining is only for the same account: a
   /// sign-out and a different sign-in can both fall inside one recording's
   /// location lookup and post, and joining that would leave the new
   /// account's sign-in unrecorded.
@@ -194,11 +196,16 @@ class SettingsService {
   Future<void> recordLoginEvent() async {
     final email = await _email();
     if (email == null) return;
+    // By session, not address (AccountIdentity.session): another account
+    // given this address since records its own sign-in rather than joining
+    // the previous account's.
+    final session =
+        AccountIdentity.session(await SharedPreferences.getInstance());
     final inFlight = _recording;
-    if (inFlight != null && _recordingFor == email) return inFlight;
-    final run = _record(email);
+    if (inFlight != null && _recordingFor == session) return inFlight;
+    final run = _record(email, session);
     _recording = run;
-    _recordingFor = email;
+    _recordingFor = session;
     try {
       await run;
     } finally {
@@ -211,7 +218,7 @@ class SettingsService {
     }
   }
 
-  Future<void> _record(String email) async {
+  Future<void> _record(String email, String session) async {
     double? lat, lon;
     try {
       final perm = await Geolocator.checkPermission();
@@ -250,7 +257,8 @@ class SettingsService {
       // even if its own sign-in event failed.
       if (res.statusCode == 200) {
         final prefs = await SharedPreferences.getInstance();
-        if (prefs.getString('user_email') == email) {
+        if (prefs.getString('user_email') == email &&
+            AccountIdentity.session(prefs) == session) {
           await prefs.setInt(
               'login_event_at', DateTime.now().millisecondsSinceEpoch);
         }

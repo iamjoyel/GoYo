@@ -1,6 +1,7 @@
 
 import 'dart:async';
 import 'dart:convert';
+import 'dart:io' show File;
 
 import 'package:crypto/crypto.dart';
 import 'package:flutter/foundation.dart';
@@ -67,24 +68,30 @@ abstract class MeshHistoryFile implements MeshHistory {
 /// address can change hands (an account renamed or deleted elsewhere, and
 /// another given its old address), and the next account to sign in with it
 /// opened its predecessor's conversations. Nothing in those files says which
-/// account wrote them, so none is ever opened again. They stay on the phone
-/// untouched, except that deleting an account deletes the one named after
-/// its address ([deleteAccountHistory]).
+/// account wrote them, so ownership can never be proved and none is ever
+/// opened again. They are deleted at launch too ([dropLegacy]): left on the
+/// phone, unreachable, they kept a traveller's conversations on a device
+/// handed on to someone else, for nobody. Deleting an account deletes the
+/// one named after its address as well ([deleteAccountHistory]).
 class OfflineStore implements MeshHistory {
-  OfflineStore._(this._openFile, this._deleteFile);
-  static final OfflineStore instance =
-      OfflineStore._(_SqliteHistory.open, _SqliteHistory.delete);
+  OfflineStore._(this._openFile, this._deleteFile, this._listFiles);
+  static final OfflineStore instance = OfflineStore._(
+      _SqliteHistory.open, _SqliteHistory.delete, _SqliteHistory.list);
 
   /// A store over files kept in memory, opened and deleted by name.
   @visibleForTesting
   factory OfflineStore.forTest({
     required Future<MeshHistoryFile> Function(String name) open,
     required Future<void> Function(String name) delete,
+    Future<List<String>> Function()? list,
   }) =>
-      OfflineStore._(open, delete);
+      OfflineStore._(open, delete, list ?? () async => const []);
 
   final Future<MeshHistoryFile> Function(String name) _openFile;
   final Future<void> Function(String name) _deleteFile;
+
+  /// The names of the files beside the history files, for [dropLegacy].
+  final Future<List<String>> Function() _listFiles;
 
   /// The one file every account shared, until account history existed.
   static const legacyFile = 'goyo_offline.db';
@@ -149,11 +156,23 @@ class OfflineStore implements MeshHistory {
     }
   }
 
-  /// Delete the shared file from before account history. Once at launch.
+  /// What a file named by an address hash looks like ([_addressFile]).
+  /// Never an account's file (`goyo_nearby_account_<id>.db`).
+  static final _addressNamed = RegExp(r'^goyo_nearby_[0-9a-f]{32}\.db$');
+
+  /// Delete every history file no account can open: the shared file from
+  /// before account history, and the files named by an address hash. Once
+  /// at launch; whatever fails is tried again at the next one.
   Future<void> dropLegacy() async {
+    final names = {legacyFile};
     try {
-      await _deleteFile(legacyFile);
-    } catch (_) {/* tried again next launch */}
+      names.addAll((await _listFiles()).where(_addressNamed.hasMatch));
+    } catch (_) {/* the shared file still goes */}
+    for (final name in names) {
+      try {
+        await _deleteFile(name);
+      } catch (_) {/* tried again next launch */}
+    }
   }
 
   /// The account whose file to use: the server's id, and only while someone
@@ -273,6 +292,12 @@ class _SqliteHistory implements MeshHistoryFile {
 
   static Future<void> delete(String name) async =>
       deleteDatabase(await _path(name));
+
+  static Future<List<String>> list() async => [
+        await for (final entry
+            in (await getApplicationDocumentsDirectory()).list())
+          if (entry is File) p.basename(entry.path),
+      ];
 
   @override
   Future<void> close() => _db.close();

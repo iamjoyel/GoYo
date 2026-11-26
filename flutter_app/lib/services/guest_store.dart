@@ -5,6 +5,7 @@ import 'secure_http.dart' as http;  // pinned client (SSL pinning + sanitizers)
 import 'package:shared_preferences/shared_preferences.dart';
 
 import '../api_config.dart';
+import 'account_identity.dart';
 import 'saved_spots_store.dart';
 
 /// Device-local storage for guests (no account). Saved spots and itinerary
@@ -180,9 +181,14 @@ class GuestStore {
     final key = email.trim().toLowerCase();
     final prefs = await SharedPreferences.getInstance();
     // Signed out, or into someone else, mid-migration: the session in prefs
-    // is no longer this account's, so nothing more goes out under it.
+    // is no longer this account's, so nothing more goes out under it. By
+    // session (AccountIdentity.session), not only the address: another
+    // account given this address since is someone else, and this device's
+    // guest spots are not theirs.
+    final session = AccountIdentity.session(prefs);
     bool stillSignedIn() =>
-        (prefs.getString('user_email') ?? '').trim().toLowerCase() == key;
+        (prefs.getString('user_email') ?? '').trim().toLowerCase() == key &&
+        AccountIdentity.session(prefs) == session;
 
     final accepted = <int>{};
     // Deleted, rejected, or someone else's pending spot since it was saved:

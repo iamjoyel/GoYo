@@ -83,6 +83,21 @@ class AccountIdentity {
       !prefs.containsKey(prefsKey) &&
       (prefs.getString('user_email') ?? '').trim().isNotEmpty;
 
+  /// Who is signed in, as one value a late reply is held against: the
+  /// account and the address together. A request is sent for one session
+  /// and may answer in another, and the address alone cannot tell them
+  /// apart once it has passed from one account to another -- account A's
+  /// reply landed in account B's session at A's old address. Compare the
+  /// value read when the request went out with the one read when its reply
+  /// lands, with no await between that check and whatever the reply writes.
+  ///
+  /// The raw stored value, so an install not yet adopted (nothing stored)
+  /// differs from one recorded as unknown, and adopting an account mid-way
+  /// drops that one reply rather than guessing.
+  static String session(SharedPreferences prefs) =>
+      '${prefs.get(prefsKey) ?? ''}|'
+      '${(prefs.getString('user_email') ?? '').trim().toLowerCase()}';
+
   /// Record [id] as the signed-in account. Unknown is recorded too, as 0,
   /// which [stored] reads as no account.
   static Future<void> record(SharedPreferences prefs, int? id) =>
