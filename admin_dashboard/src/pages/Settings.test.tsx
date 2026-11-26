@@ -99,12 +99,16 @@ describe('changing the password', () => {
   });
 });
 
-/** What axios rejects with for a 400 carrying the backend's `{detail}`. */
-const http400 = (detail: string) =>
-  Object.assign(new Error('Request failed with status code 400'), {
+/** What axios rejects with for an HTTP error carrying the backend's `{detail}`. */
+const httpError = (status: number, detail: string) =>
+  Object.assign(new Error(`Request failed with status code ${status}`), {
     isAxiosError: true,
-    response: { status: 400, data: { detail } },
+    response: { status, data: { detail } },
   });
+const http400 = (detail: string) => httpError(400, detail);
+
+/** The backend's one answer to an address that is tied up, on every path. */
+const ADDRESS_UNAVAILABLE = "This email can't be used for an account yet. Contact support.";
 
 const dialog = () => screen.getByRole('dialog');
 
@@ -190,8 +194,7 @@ describe('changing the login email', () => {
   });
 
   it('shows a refused address in the dialog and sends no code', async () => {
-    mocks.startLoginEmailChange.mockRejectedValue(
-      http400("That address can't be used for an admin sign-in"));
+    mocks.startLoginEmailChange.mockRejectedValue(httpError(409, ADDRESS_UNAVAILABLE));
     render(<Settings />);
     openChange();
     typeInto(/new email address/i, 'taken@goyo.com');
@@ -200,6 +203,26 @@ describe('changing the login email', () => {
     expect(await within(dialog()).findByRole('alert')).toHaveTextContent(/can't be used/i);
     expect(within(dialog()).getByLabelText(/new email address/i)).toBeInTheDocument();
     expect(mocks.verifyLoginEmailCurrent).not.toHaveBeenCalled();
+  });
+
+  it('shows an address tied up at the last step, keeping the session and the step', async () => {
+    // 409, not 401: the panel signs out only on a 401, and nothing changed.
+    mocks.confirmLoginEmailChange.mockRejectedValue(httpError(409, ADDRESS_UNAVAILABLE));
+    const loggedOut = vi.fn();
+    window.addEventListener('admin_logout', loggedOut);
+    try {
+      await reachNewAddressStep();
+      typeInto(/code sent to new@goyo\.com/i, '222222');
+      press(/confirm and sign out/i);
+
+      expect(await within(dialog()).findByRole('alert')).toHaveTextContent(/can't be used for an account yet/i);
+      expect(within(dialog()).getByLabelText(/code sent to new@goyo\.com/i)).toBeInTheDocument();
+      expect(within(dialog()).getByRole('button', { name: /start over/i })).toBeEnabled();
+      expect(auth.get()).toEqual(SESSION);
+      expect(loggedOut).not.toHaveBeenCalled();
+    } finally {
+      window.removeEventListener('admin_logout', loggedOut);
+    }
   });
 
   it('cannot be closed while a step is in flight', async () => {

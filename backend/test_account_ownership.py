@@ -839,7 +839,7 @@ def renames(monkeypatch):
                 return m.group(1)
         raise AssertionError(f"no code mailed to {address}")
 
-    def rename(old, new):
+    def rename(old, new, before_confirm=None):
         assert client.post("/api/auth/request-code",
                            json={"email": old}).status_code == 200
         token = client.post("/api/auth/verify-code",
@@ -849,6 +849,8 @@ def renames(monkeypatch):
         r = client.post(_VERIFY, headers=h,
                         json={"new_email": new, "code": code_to(old)})
         assert r.status_code == 200, r.text
+        if before_confirm:
+            before_confirm()
         return client.post(_CONFIRM, headers=h,
                            json={"new_email": new, "code": code_to(new)})
     return rename
@@ -952,11 +954,13 @@ def test_the_decisive_one(db, renames, monkeypatch):
 def test_a_rename_onto_an_address_with_leftovers_changes_nothing(db, renames):
     old, new = _addr("lo-old"), _addr("lo-new")
     admin = _admin(db, old)
-    db.add(main.SupportMessage(user_email=new, sender="user", text="stale",
-                               created_at="2026-11-01T00:00:00"))
-    db.commit()
-    r = renames(old, new)
-    assert r.status_code == 400
+
+    def leftovers():                 # after start, which now checks too
+        db.add(main.SupportMessage(user_email=new, sender="user", text="stale",
+                                   created_at="2026-11-01T00:00:00"))
+        db.commit()
+    r = renames(old, new, before_confirm=leftovers)
+    assert r.status_code == 409
     db.expire_all()
     assert db.query(main.User).get(admin.id).email == old
 
