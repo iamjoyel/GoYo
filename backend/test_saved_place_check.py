@@ -154,6 +154,9 @@ def test_a_spot_that_does_not_exist_is_a_404_that_writes_nothing():
     pid = _missing_id()
     r = _save(me, pid)
     assert r.status_code == 404, r.text
+    # The app's guest migration drops a spot on exactly this body
+    # (GuestStore._spotGone); a bare 404 keeps it.
+    assert r.json() == {"detail": "Place not found"}
     assert _written(me, pid) == (0, 0, False)
     listed = client.get(f"/api/app/users/{me['email']}/saved-places",
                         headers=me["headers"])
