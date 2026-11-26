@@ -30,7 +30,7 @@ from dataclasses import dataclass
 from datetime import datetime, timedelta
 from typing import Callable
 
-from sqlalchemy import func
+from sqlalchemy import and_, exists, func, or_, select
 
 # --------------------------------------------------------------------------
 # Retention windows. Each is a judgement about how long the data is still
@@ -63,6 +63,12 @@ CLOSED_REPORT_RETENTION_DAYS = 730
 # small VM's memory. Anything left over is caught by the next sweep; falling
 # behind is recoverable, running out of memory is not.
 SWEEP_BATCH_SIZE = 5000
+# Batches per table per sweep. A batch is read past rows that cannot go yet --
+# an unreadable stamp, or one the parse puts after the cutoff -- by a cursor,
+# so they cannot stand in front of the expired rows behind them; this bounds
+# how far one sweep reads (SWEEP_BATCH_SIZE x this), and the next sweep goes
+# on from the start, minus the unreadable rows it has recorded.
+SWEEP_MAX_BATCHES = 4
 
 
 @dataclass(frozen=True)
@@ -316,29 +322,96 @@ def _due(model, policy: RetentionPolicy, cutoff: datetime) -> list:
 
 
 def _expire(db, model, policy: RetentionPolicy) -> int:
+    """Every batch of this policy's due rows, oldest first, up to
+    SWEEP_MAX_BATCHES. Returns rows removed."""
+    import main
+
     cutoff = datetime.now() - timedelta(hours=policy.max_age_hours)
     column = getattr(model, policy.age_field)
+    review = main.RetentionReviewRow
+    _forget_corrected(db, model, policy, review)
     due = _due(model, policy, cutoff)
+    # Unreadable stamps already recorded (as they still are) are not read
+    # again: see RetentionReviewRow. Only the choice skips them; the delete's
+    # re-check below has no need to.
+    unrecorded = ~exists().where(and_(review.table_name == policy.table,
+                                      review.row_id == model.id,
+                                      review.raw_value == column))
+    removed, after = 0, None
+    for _ in range(SWEEP_MAX_BATCHES):
+        q = db.query(model.id, column).filter(*due, unrecorded)
+        if after is not None:
+            # A cursor, not an offset: the rows this batch deletes are gone
+            # from the next one's count, and the ones it had to keep are
+            # passed rather than met again.
+            key, last_id = after
+            q = q.filter(or_(_age_key(column) > key,
+                             and_(_age_key(column) == key, model.id > last_id)))
+        # Bounded per batch -- see SWEEP_BATCH_SIZE. Oldest first, then by id
+        # so the order is total, and only among rows that may go (see _due).
+        rows = (q.order_by(_age_key(column).asc(), model.id.asc())
+                 .limit(SWEEP_BATCH_SIZE).all())
+        if not rows:
+            break
+        last_id, last_raw = rows[-1]
+        after = (last_raw.replace("T", " "), last_id)
+        ids, unreadable = [], []
+        for row_id, raw in rows:
+            stamp = _parse(raw)
+            if stamp is not None and stamp.tzinfo is not None:
+                # Every writer stores naive local time, like the cutoff; an
+                # offset stamp compared as-is would raise and stop the policy.
+                stamp = stamp.astimezone().replace(tzinfo=None)
+            if stamp is None:
+                # The SQL said "old"; Python must agree. An age we cannot
+                # establish is not an age we may act on -- better a stray row
+                # forever than deleting one on a guess. Recorded for review.
+                unreadable.append((row_id, raw))
+                continue
+            if stamp >= cutoff:
+                continue    # readable, and not due yet: passed by the cursor
+            ids.append(row_id)
+        if unreadable:
+            _record_unreadable(db, review, policy, unreadable)
+        removed += _delete_due(db, model, policy, due, ids)
+        if len(rows) < SWEEP_BATCH_SIZE:
+            break
+    return removed
 
-    # Bounded per sweep -- see SWEEP_BATCH_SIZE. Oldest first, then by id so
-    # the order is total, and only among rows that may go (see _due).
-    rows = (db.query(model.id, column)
-              .filter(*due)
-              .order_by(_age_key(column).asc(), model.id.asc())
-              .limit(SWEEP_BATCH_SIZE).all())
-    ids = []
+
+def _record_unreadable(db, review, policy: RetentionPolicy, rows) -> None:
+    """Note rows whose stamp cannot be read, for a person to look at. One
+    entry per row; a later unreadable stamp on the same row replaces it."""
+    found = {r.row_id: r for r in db.query(review).filter(
+        review.table_name == policy.table,
+        review.row_id.in_([row_id for row_id, _raw in rows]))}
+    now = datetime.now().isoformat()
     for row_id, raw in rows:
-        stamp = _parse(raw)
-        if stamp is not None and stamp.tzinfo is not None:
-            # Every writer stores naive local time, like the cutoff; an
-            # offset stamp compared as-is would raise and stop the policy.
-            stamp = stamp.astimezone().replace(tzinfo=None)
-        if stamp is None or stamp >= cutoff:
-            # The SQL said "old"; Python must agree. An age we cannot
-            # establish is not an age we may act on -- better a stray row
-            # forever than deleting one on a guess.
-            continue
-        ids.append(row_id)
+        entry = found.get(row_id)
+        if entry is None:
+            db.add(review(table_name=policy.table, row_id=row_id,
+                          raw_value=raw, found_at=now))
+        elif entry.raw_value != raw:
+            entry.raw_value, entry.found_at = raw, now
+    db.commit()
+    print(f"[retention] {policy.name}: {len(rows)} row(s) with an unreadable "
+          f"{policy.age_field} recorded for review in retention_review_rows")
+
+
+def _forget_corrected(db, model, policy: RetentionPolicy, review) -> None:
+    """Drop review entries whose row is gone or whose stamp has changed since:
+    the row is the sweep's again (and is recorded anew if still unreadable)."""
+    column = getattr(model, policy.age_field)
+    still = (select(model.id)
+             .where(model.id == review.row_id, column == review.raw_value)
+             .exists())
+    (db.query(review)
+       .filter(review.table_name == policy.table, ~still)
+       .delete(synchronize_session=False))
+    db.commit()
+
+
+def _delete_due(db, model, policy: RetentionPolicy, due, ids) -> int:
     if not ids:
         db.commit()
         return 0

@@ -560,3 +560,133 @@ def test_the_sweep_query_runs_on_postgres_and_keeps_a_plan_saved_mid_sweep(
             db.query(main.GeneratedItinerary).delete()
             db.commit()
         engine.dispose()
+
+
+# --------------------------------------------------------------------------
+# unreadable stamps that LOOK like dates
+# --------------------------------------------------------------------------
+#
+# "2001-02-30 ..." passes the SQL filter (date-shaped, older than the cutoff)
+# and then fails the parse. They sort first, so a full batch of them used to
+# be chosen by every sweep, kept, and chosen again -- and the expired rows
+# behind them were never reached.
+
+def _malformed(n, device="Malformed"):
+    # Oldest of all, each its own unreadable day.
+    return [main.LoginEvent(user_email="m@example.com", device_name=device,
+                            created_at=f"2001-02-{30 + i % 2:02d} 99:{i:02d}:00")
+            for i in range(n)]
+
+
+def _review_rows(db):
+    db.expire_all()
+    return db.query(main.RetentionReviewRow).filter(
+        main.RetentionReviewRow.table_name == "login_events").all()
+
+
+@pytest.fixture()
+def review_db(db):
+    db.query(main.RetentionReviewRow).delete()
+    db.commit()
+    yield db
+    db.query(main.RetentionReviewRow).delete()
+    db.commit()
+
+
+def test_a_full_batch_of_unreadable_stamps_does_not_hide_the_expired_rows(
+        review_db, monkeypatch):
+    import retention
+    monkeypatch.setattr(retention, "SWEEP_BATCH_SIZE", 3)
+    db = review_db
+    db.add_all(_malformed(3))                       # exactly one full batch
+    db.add_all(main.LoginEvent(user_email="m@example.com", device_name="Old",
+                               created_at=_iso(days=200 + i)) for i in range(4))
+    db.add(main.LoginEvent(user_email="m@example.com", device_name="Recent",
+                           created_at=_iso(days=1)))
+    db.commit()
+
+    report = run_retention(db)
+
+    names = sorted(e.device_name for e in db.query(main.LoginEvent).all())
+    assert names == ["Malformed"] * 3 + ["Recent"]   # none deleted on a guess
+    assert report["login_events"] == 4
+    recorded = _review_rows(db)
+    assert len(recorded) == 3
+    assert all(r.raw_value.startswith("2001-02-") for r in recorded)
+
+
+def test_more_unreadable_rows_than_one_sweep_reads_still_drain(review_db,
+                                                              monkeypatch):
+    """Two batches of two per sweep, five unreadable rows in front: the first
+    sweep reads four of them and nothing it can delete. Recorded, they are
+    not read again, so a later sweep -- bounded the same way -- gets there."""
+    import retention
+    monkeypatch.setattr(retention, "SWEEP_BATCH_SIZE", 2)
+    monkeypatch.setattr(retention, "SWEEP_MAX_BATCHES", 2)
+    db = review_db
+    db.add_all(_malformed(5))
+    db.add(main.LoginEvent(user_email="m@example.com", device_name="Old",
+                           created_at=_iso(days=300)))
+    db.commit()
+    seen = []
+    real_parse = retention._parse
+    monkeypatch.setattr(retention, "_parse",
+                        lambda raw: seen.append(raw) or real_parse(raw))
+
+    assert run_retention(db)["login_events"] == 0
+    assert len(seen) == 4 and len(_review_rows(db)) == 4
+
+    seen.clear()
+    assert run_retention(db)["login_events"] == 1
+    # Only the fifth unreadable row and the expired one were read this time.
+    assert len(seen) == 2
+    names = sorted(e.device_name for e in db.query(main.LoginEvent).all())
+    assert names == ["Malformed"] * 5
+    assert len(_review_rows(db)) == 5
+
+    seen.clear()
+    assert run_retention(db)["login_events"] == 0
+    assert seen == []                               # nothing re-read
+
+
+def test_a_corrected_stamp_is_swept_and_its_review_entry_goes(review_db):
+    db = review_db
+    bad = _malformed(1)[0]
+    db.add(bad)
+    db.commit()
+    run_retention(db)
+    assert len(_review_rows(db)) == 1
+
+    bad.created_at = _iso(days=400)                 # someone put it right
+    db.commit()
+    run_retention(db)
+
+    assert db.query(main.LoginEvent).count() == 0
+    assert _review_rows(db) == []
+
+
+def test_readable_rows_not_yet_due_are_passed_not_met_again(review_db,
+                                                            monkeypatch):
+    """A stamp the SQL calls old and the parse calls not yet due (an offset
+    that lands after the cutoff) is passed by the batch cursor, so a full
+    batch of them cannot stand in front of rows that are due either."""
+    import retention
+    monkeypatch.setattr(retention, "SWEEP_BATCH_SIZE", 2)
+    db = review_db
+    db.add_all(main.LoginEvent(user_email="m@example.com", device_name="Early",
+                               created_at=f"2001-01-0{i + 1} 00:00:00")
+               for i in range(2))
+    db.add(main.LoginEvent(user_email="m@example.com", device_name="Old",
+                           created_at=_iso(days=300)))
+    db.commit()
+    real_parse = retention._parse
+    # The two earliest parse as "now": readable, and not due.
+    monkeypatch.setattr(
+        retention, "_parse",
+        lambda raw: datetime.now() if raw.startswith("2001-01-0")
+        else real_parse(raw))
+
+    assert run_retention(db)["login_events"] == 1
+    names = sorted(e.device_name for e in db.query(main.LoginEvent).all())
+    assert names == ["Early", "Early"]
+    assert _review_rows(db) == []                   # readable: not for review

@@ -1,0 +1,22 @@
+# Red run: the four new tests against retention.py at 4b42b91
+
+(The new RetentionReviewRow model is in place, so these fail on behaviour. The one test that passed is the existing unreadable-timestamp test, which the -k filter matched.)
+
+E       AssertionError: assert ['Malformed',...', 'Old', ...] == ['Malformed',...ed', 'Recent']
+E         
+E         At index 3 diff: 'Old' != 'Recent'
+E         Left contains 4 more items, first extra item: 'Old'
+E         Use -v to get more diff
+E       AttributeError: <module 'retention' from 'O:\\GoYo App\\.worktrees\\retention-malformed\\backend\\retention.py'> has no attribute 'SWEEP_MAX_BATCHES'
+E       assert 0 == 1
+E        +  where 0 = len([])
+E        +    where [] = _review_rows(<sqlalchemy.orm.session.Session object at 0x000001A35CED7250>)
+___________ test_readable_rows_not_yet_due_are_passed_not_met_again ___________
+    def test_readable_rows_not_yet_due_are_passed_not_met_again(review_db,
+        that lands after the cutoff) is passed by the batch cursor, so a full
+E       assert 0 == 1
+FAILED test_retention.py::test_a_full_batch_of_unreadable_stamps_does_not_hide_the_expired_rows
+FAILED test_retention.py::test_more_unreadable_rows_than_one_sweep_reads_still_drain
+FAILED test_retention.py::test_a_corrected_stamp_is_swept_and_its_review_entry_goes
+FAILED test_retention.py::test_readable_rows_not_yet_due_are_passed_not_met_again
+4 failed, 1 passed, 25 deselected in 4.57s
