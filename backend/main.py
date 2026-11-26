@@ -9142,7 +9142,8 @@ def repair_place_ratings(bind) -> dict:
     constraint is in place no bad row can exist, so later runs only look.
     SQLite has no constraint here (it stores NaN as NULL, which the NOT NULL
     column refuses), so it is cleaned on every run instead. Returns
-    {"deleted": n, "places": [ids recalculated], "constraint": present}."""
+    {"deleted": n, "places": [ids recalculated], "constraint": present,
+    "owner_index": whether the upsert's conflict target exists}."""
     is_pg = bind.dialect.name == "postgresql"
     if is_pg:
         bad_rating = f"NOT ({_PG_RATING_VALID})"
@@ -9161,8 +9162,10 @@ def repair_place_ratings(bind) -> dict:
     deleted, places, constraint = 0, set(), False
     with bind.connect() as conn:
         if is_pg:
-            # Bounded, so a boot waits at most this long for the table.
-            conn.execute(text("SET LOCAL lock_timeout = '10s'"))
+            # Bounded, so a boot waits at most this long for the table -- and
+            # so do the requests queued behind the lock meanwhile. A busy
+            # table costs a retry at the next start, not a stall.
+            conn.execute(text("SET LOCAL lock_timeout = '3s'"))
             constraint = _has_check(conn)
         if not constraint:
             if is_pg:
@@ -9190,6 +9193,14 @@ def repair_place_ratings(bind) -> dict:
         places |= {r[0] for r in conn.execute(text(
             f"SELECT id FROM places WHERE {bad_average}"))}
         conn.commit()
+    # The rating upsert's conflict target. Without it every rating is a 500
+    # (Postgres refuses an ON CONFLICT that matches no index), so say so loudly.
+    from sqlalchemy import inspect as _sa_inspect
+    owner_index = "ux_place_ratings_owner" in {
+        i["name"] for i in _sa_inspect(bind).get_indexes("place_ratings")}
+    if not owner_index:
+        log.error("[ratings] ux_place_ratings_owner is missing: ratings will "
+                  "fail until it exists (see _ADDITIVE_UNIQUE_INDEXES)")
 
     if places:
         with Session(bind=bind, autoflush=False) as db:
@@ -9204,7 +9215,7 @@ def repair_place_ratings(bind) -> dict:
         log.warning("[ratings] deleted %d invalid ratings, recalculated %d "
                     "places", deleted, len(places))
     return {"deleted": deleted, "places": sorted(places),
-            "constraint": constraint}
+            "constraint": constraint, "owner_index": owner_index}
 
 def _place_visible(place: Optional["Place"], caller_key: str) -> bool:
     """THE visibility rule for a spot and everything hung off it -- its
@@ -9260,6 +9271,10 @@ def rate_app_place(place_id: int, rating: float, user_email: str,
     # flush-time address guard cannot see, so it is held here instead.
     _hold_account_address(db, uid, user_email)
     if not _lock_place(db, place_id):
+        db.rollback()
+        raise HTTPException(status_code=404, detail="Place not found")
+    db.refresh(db_place)
+    if not _place_visible(db_place, user_email):   # rejected meanwhile
         db.rollback()
         raise HTTPException(status_code=404, detail="Place not found")
     if db.get_bind().dialect.name == "postgresql":

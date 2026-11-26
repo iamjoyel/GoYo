@@ -247,8 +247,10 @@ def test_repair_removes_out_of_range_ratings_and_recalculates():
         p.rating, p.num_ratings = 99.0, 99       # what the old sums left
         db.commit()
 
+    # Totals are only bounded below: CI runs every file against one database.
     report = main.repair_place_ratings(main.engine)
-    assert report["deleted"] == 4
+    assert report["deleted"] >= 4
+    assert report["owner_index"] is True
     assert pid in report["places"]
     assert clean not in report["places"]
     # seed 4.0 x 1 plus the one real 2.0 that was fine.
@@ -258,8 +260,49 @@ def test_repair_removes_out_of_range_ratings_and_recalculates():
     # Idempotent: nothing left to do.
     again = main.repair_place_ratings(main.engine)
     assert again["deleted"] == 0
-    assert again["places"] == []
+    assert pid not in again["places"]
     assert _state(pid) == (3.0, 2, [2.0])
+
+
+def test_a_clash_with_an_unsettled_row_for_the_address_is_a_409():
+    """A row for this address and spot from before account-ID ownership, not
+    settled yet (no owner): the upsert's target is the owner key, so the
+    address key refuses the insert. A 409 with nothing changed, not a 500."""
+    account = _account()
+    pid = _spot(seed_rating=4.0, seed_count=2)
+    with main.SessionLocal() as db:
+        _visited(db, account["email"], account["id"], pid)
+        db.add(main.PlaceRating(user_email=account["email"], place_id=pid,
+                                rating=2.0, user_id=None, owner_state=None))
+        db.commit()
+    before = _state(pid)
+    r = _rate(account, pid, 5)
+    assert r.status_code == 409, r.text
+    assert _state(pid) == before
+    with main.SessionLocal() as db:
+        db.query(main.PlaceRating).filter(
+            main.PlaceRating.place_id == pid).delete()
+        db.commit()
+
+
+def test_a_spot_rejected_before_the_lock_is_not_rated(monkeypatch):
+    """Visibility is checked again once the place row is held."""
+    account = _account()
+    pid = _spot()
+    with main.SessionLocal() as db:
+        _visited(db, account["email"], account["id"], pid)
+    real_hold = main._hold_account_address
+
+    def hold(db, uid, address):
+        with main.SessionLocal() as other:
+            other.get(main.Place, pid).status = "rejected"
+            other.commit()
+        return real_hold(db, uid, address)
+
+    monkeypatch.setattr(main, "_hold_account_address", hold)
+    r = _rate(account, pid, 5)
+    assert r.status_code == 404, r.text
+    assert _state(pid) == (0.0, 0, [])
 
 
 # ── 2. Two requests at once (hermetic interleaving) ──────────────────────────
@@ -455,8 +498,8 @@ def test_postgres_repair_removes_nan_rows_then_adds_the_constraint(S,
     assert _pg_state(S, clean)[2] == [3.0]
 
     again = main.repair_place_ratings(pg_engine)
-    assert (again["deleted"], again["places"], again["constraint"]) == (
-        0, [], True)
+    assert (again["deleted"], again["places"], again["constraint"],
+            again["owner_index"]) == (0, [], True, True)
 
 
 class _Pause:
