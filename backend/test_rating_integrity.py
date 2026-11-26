@@ -363,8 +363,13 @@ pg_only = pytest.mark.skipif(
 
 @pytest.fixture(scope="module")
 def pg_engine():
-    engine = create_engine(os.environ["GOYO_TEST_POSTGRES_URL"],
-                           pool_size=20, max_overflow=10)
+    # Every wait is bounded, so a request stuck on a lock fails its test with
+    # an error instead of hanging the run (and the TRUNCATE of the next one).
+    engine = create_engine(
+        os.environ["GOYO_TEST_POSTGRES_URL"], pool_size=20, max_overflow=10,
+        pool_timeout=30,
+        connect_args={"options": "-c lock_timeout=20s -c statement_timeout=60s"
+                                 " -c idle_in_transaction_session_timeout=60s"})
     main.Base.metadata.create_all(engine)
     with engine.connect() as conn:
         main._run_additive_migrations(conn, False)   # the one-owner indexes
@@ -526,14 +531,13 @@ class _Pause:
 def _race(S, calls):
     """Run each (account, place_id, rating) on its own connection at once.
     Returns (places returned, errors)."""
-    start = threading.Barrier(len(calls))
+    start = threading.Barrier(len(calls), timeout=30)
     done, errors = [], []
 
     def run(account, pid, rating):
         db = S()
-        req = _request(account, pid)
-        main._current_token_version(account["email"])
         try:
+            main._current_token_version(account["email"])
             start.wait()
             place = _call(db, account, pid, rating)
             done.append((place.rating, place.num_ratings))
@@ -542,7 +546,8 @@ def _race(S, calls):
         finally:
             db.close()
 
-    threads = [threading.Thread(target=run, args=c) for c in calls]
+    threads = [threading.Thread(target=run, args=c, daemon=True)
+               for c in calls]
     for t in threads:
         t.start()
     for t in threads:
