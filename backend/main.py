@@ -9082,11 +9082,29 @@ def search_places_in_area(request: Request, location: str, unit: str = "mi",
         ],
     }
 
+def _lock_place(db: Session, place_id: int) -> bool:
+    """Hold the place row until the caller's commit (Postgres; SQLite has one
+    writer anyway). Whether it exists. Every change to a place's ratings and
+    every recalculation of its average takes this first, so they go one at a
+    time and each one's sum sees every rating committed before it."""
+    return db.execute(select(Place.id).where(Place.id == place_id)
+                      .with_for_update()).first() is not None
+
 def recalc_place_rating(db: Session, place: Place):
     """Derive Place.rating / num_ratings from the OPTIONAL admin seed blended
     with every real user rating. The seed is a fixed baseline (e.g. 4.5 from
     122 people); each genuine rating shifts the average and bumps the count,
-    so the displayed number only ever moves because of real people."""
+    so the displayed number only ever moves because of real people.
+
+    Holds the place row (_lock_place) for the caller's transaction, so the
+    sum and the write cannot interleave with another rating change. The
+    caller commits and THEN clears the places cache: cleared before the
+    commit, a request in between refills it with the old numbers."""
+    if _lock_place(db, place.id) and not db.is_modified(place):
+        # What the lock now protects, not what was read before it: an admin
+        # may have changed the seed in between. A caller that is changing
+        # the place itself (the admin edit) keeps its own values.
+        db.refresh(place)
     total, count = (
         db.query(func.sum(PlaceRating.rating), func.count(PlaceRating.id))
         .filter(PlaceRating.place_id == place.id)
@@ -9099,7 +9117,6 @@ def recalc_place_rating(db: Session, place: Place):
     denom = real_count + seed_count
     place.rating = round((real_sum + seed_sum) / denom, 2) if denom > 0 else 0.0
     place.num_ratings = denom
-    _invalidate_places_cache()
 
 # What a stored rating is: a finite number from 1 to 5. The route checks it
 # (_rating_is_valid) and, on Postgres, so does the table (PLACE_RATING_CHECK):
@@ -9230,18 +9247,46 @@ def rate_app_place(place_id: int, rating: float, user_email: str,
         PlaceVisit.user_id == uid, PlaceVisit.place_id == place_id
     ).first():
         raise HTTPException(status_code=403, detail="Visit and complete this place before rating it")
-    existing = db.query(PlaceRating).filter(
-        PlaceRating.user_id == uid, PlaceRating.place_id == place_id
-    ).first()
-    if existing:
-        existing.rating = rating
+
+    # Each request used to save its rating, sum the ratings it could see and
+    # write that onto the place: two at once each missed the other's row and
+    # the count came out one short. Two first ratings from one account both
+    # found no row and both inserted, and the loser died on the unique key
+    # (a 500). Now the place row is held from before the write to the commit,
+    # so rating changes to one place go one at a time and each sums every
+    # rating there is, and the write is an upsert on the owner key.
+    # The address first, then the place: the order a rename takes its locks
+    # in (address, then rows). The upsert is a Core statement, which the
+    # flush-time address guard cannot see, so it is held here instead.
+    _hold_account_address(db, uid, user_email)
+    if not _lock_place(db, place_id):
+        db.rollback()
+        raise HTTPException(status_code=404, detail="Place not found")
+    if db.get_bind().dialect.name == "postgresql":
+        from sqlalchemy.dialects.postgresql import insert as insert_new
     else:
-        db.add(PlaceRating(user_email=user_email, place_id=place_id, rating=rating,
-                           **_owned(uid)))
-    db.flush()
+        from sqlalchemy.dialects.sqlite import insert as insert_new
+    stmt = insert_new(PlaceRating).values(
+        user_email=user_email, place_id=place_id, rating=rating, **_owned(uid))
+    # ux_place_ratings_owner, the partial one-owner index (_ADDITIVE_UNIQUE_
+    # INDEXES): the target must name its columns and predicate exactly.
+    stmt = stmt.on_conflict_do_update(
+        index_elements=[PlaceRating.user_id, PlaceRating.place_id],
+        index_where=PlaceRating.user_id.isnot(None),
+        set_={"rating": stmt.excluded.rating})
+    try:
+        db.execute(stmt)
+    except IntegrityError:
+        # The other unique key, (user_email, place_id): a row for this
+        # address and spot that is not this account's -- one written before
+        # account-ID ownership and not settled yet.
+        db.rollback()
+        raise HTTPException(status_code=409,
+                            detail="Couldn't save your rating. Try again later.")
 
     recalc_place_rating(db, db_place)
     db.commit()
+    _invalidate_places_cache()        # after the commit: never refill it stale
     db.refresh(db_place)
     return db_place
 
@@ -10575,7 +10620,10 @@ def purge_personal_data(db: Session, email: str,
     db.commit()
 
     # Recompute the averages this user's ratings were part of.
-    for pid in set(rated_place_ids):
+    # In id order: each recalculation holds its place row until the commit
+    # below, and two purges taking the same rows in different orders could
+    # deadlock.
+    for pid in sorted(set(rated_place_ids)):
         place = db.query(Place).filter(Place.id == pid).first()
         if place is not None:
             recalc_place_rating(db, place)

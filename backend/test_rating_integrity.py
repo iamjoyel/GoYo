@@ -381,6 +381,11 @@ def _pg_spot(S, *accounts, seed_rating=0.0, seed_count=0):
         return p.id
 
 
+def _pg_state(S, place_id):
+    with S() as db:
+        return _state(place_id, db)
+
+
 def _constraint_present(S):
     with S() as db:
         return db.execute(text(
@@ -400,7 +405,7 @@ def test_postgres_refuses_a_non_finite_or_out_of_range_rating(S):
     with S() as db:
         _raw_rating(db, pid, 1.0)
         _raw_rating(db, pid, 5.0)
-    assert sorted(_state(pid, S())[2]) == [1.0, 5.0]
+    assert sorted(_pg_state(S, pid)[2]) == [1.0, 5.0]
 
 
 @pg_only
@@ -409,14 +414,14 @@ def test_postgres_route_refuses_nan_and_infinity(S):
     pid = _pg_spot(S, account, seed_rating=4.0, seed_count=2)
     with S() as db:
         _call(db, account, pid, 4.0)
-    before = _state(pid, S())
+    before = _pg_state(S, pid)
     assert before == (4.0, 3, [4.0])
     for bad in (math.nan, math.inf, -math.inf, 0.99, 5.01):
         with S() as db:
             with pytest.raises(main.HTTPException) as refused:
                 _call(db, account, pid, bad)
             assert refused.value.status_code == 400
-        assert _state(pid, S()) == before
+        assert _pg_state(S, pid) == before
 
 
 @pg_only
@@ -446,8 +451,8 @@ def test_postgres_repair_removes_nan_rows_then_adds_the_constraint(S,
     assert report["places"] == [pid]
     assert report["constraint"] is True
     assert _constraint_present(S)
-    assert _state(pid, S()) == (3.0, 2, [2.0])
-    assert _state(clean, S())[2] == [3.0]
+    assert _pg_state(S, pid) == (3.0, 2, [2.0])
+    assert _pg_state(S, clean)[2] == [3.0]
 
     again = main.repair_place_ratings(pg_engine)
     assert (again["deleted"], again["places"], again["constraint"]) == (
@@ -512,7 +517,7 @@ def test_two_accounts_rating_at_once_are_both_counted(S, monkeypatch):
     assert not errors, errors
     assert len(done) == 2
     # seed 4.0 x 2 + 1 + 5, over 4.
-    assert _state(pid, S()) == (3.5, 4, [1.0, 5.0])
+    assert _pg_state(S, pid) == (3.5, 4, [1.0, 5.0])
 
 
 @pg_only
@@ -526,7 +531,7 @@ def test_a_crowd_rating_at_once_leaves_an_exact_count_and_average(S):
                                          values)))
         assert not errors, errors
         assert len(done) == len(values)
-        assert _state(pid, S()) == (
+        assert _pg_state(S, pid) == (
             round(sum(values) / len(values), 2), len(values), sorted(values))
 
 
@@ -539,7 +544,7 @@ def test_one_account_s_two_first_ratings_leave_one_row_and_no_500(
     done, errors = _race(S, [(a, pid, 2.0), (a, pid, 4.0)])
     assert not errors, errors
     assert len(done) == 2
-    rating, count, stored = _state(pid, S())
+    rating, count, stored = _pg_state(S, pid)
     assert count == 1
     assert len(stored) == 1 and stored[0] in (2.0, 4.0)
     assert rating == stored[0]
@@ -554,5 +559,5 @@ def test_a_burst_of_first_ratings_from_one_account_leaves_one_row(S):
                                                              1, 2, 3)])
         assert not errors, errors
         assert len(done) == 8
-        rating, count, stored = _state(pid, S())
+        rating, count, stored = _pg_state(S, pid)
         assert count == 1 and len(stored) == 1 and rating == stored[0]
