@@ -1058,7 +1058,13 @@ def test_the_address_holder_gets_a_wallet_beside_a_quarantined_one(db):
 def test_saves_visits_ratings_and_learning_work_beside_quarantined_rows(db):
     a = _addr("tomb-place")
     u = _user(db, a)
-    pid = 5150
+    # A real, approved spot: a save of one that does not exist is a 404.
+    spot = main.Place(place_name="Tomb spot", status="approved",
+                      latitude=-30 - uuid.uuid4().int % 10**6 / 10**7,
+                      longitude=150.5)
+    db.add(spot)
+    db.commit()
+    pid = spot.id
     _quarantine_under(db, a,
                       main.SavedPlace(user_email=a, place_id=pid),
                       main.PlaceRating(user_email=a, place_id=pid, rating=4),

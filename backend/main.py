@@ -1789,7 +1789,12 @@ class SavedPlace(Base):
     user_id = Column(Integer, ForeignKey("users.id"), nullable=True, index=True)
     owner_state = Column(String, nullable=True)
     user_email = Column(String, index=True)
-    place_id = Column(Integer, index=True)
+    # A bookmark of a deleted spot is nothing: it goes with the spot, as the
+    # spot's ratings and photos do. A database from before the key gets it
+    # from _ensure_saved_places_place_fk.
+    place_id = Column(Integer, ForeignKey("places.id", ondelete="CASCADE",
+                                          name="saved_places_place_id_fkey"),
+                      index=True)
     __table_args__ = (UniqueConstraint('user_email', 'place_id', name='_user_place_uc'),)
 
 class PlaceVisit(Base):
@@ -2288,6 +2293,57 @@ def _create_users_email_index(conn) -> bool:
         return False
 
 
+SAVED_PLACES_PLACE_FK = "saved_places_place_id_fkey"
+_SAVED_PLACES_PLACE_FK_EXISTS = text(
+    "SELECT 1 FROM pg_constraint WHERE contype = 'f' "
+    "AND conrelid = 'saved_places'::regclass "
+    "AND confrelid = 'places'::regclass")
+
+
+def _ensure_saved_places_place_fk(conn) -> bool:
+    """Give a Postgres saved_places from before the key its key to places
+    (ON DELETE CASCADE, as SavedPlace declares); whether it is in place.
+    SQLite enforces no keys, so there it is False and nothing is done.
+
+    The rows the key would refuse -- a place_id that is NULL or names no spot,
+    left by the save route that never looked and by spot deletes that never
+    cleaned up -- are deleted first, not quarantined: a bookmark of a spot
+    that is gone has nothing to restore it to, and Postgres never reuses an
+    id. One transaction, with saved_places locked, so no row slips in between
+    the delete and the key. Logs the count only. A failure (usually the lock
+    timing out behind traffic) is logged and rolled back, and the next start
+    tries again; prod-check.md in .claude/workflow/saved-place-check/ counts
+    what is waiting."""
+    if conn.dialect.name != "postgresql":
+        return False
+    try:
+        if conn.execute(_SAVED_PLACES_PLACE_FK_EXISTS).first():
+            conn.commit()
+            return True
+        conn.execute(text("SET LOCAL lock_timeout = '10s'"))
+        conn.execute(text("LOCK TABLE saved_places IN SHARE ROW EXCLUSIVE MODE"))
+        if conn.execute(_SAVED_PLACES_PLACE_FK_EXISTS).first():
+            conn.commit()     # another worker added it while this one waited
+            return True
+        removed = conn.execute(text(
+            "DELETE FROM saved_places s WHERE s.place_id IS NULL OR NOT EXISTS "
+            "(SELECT 1 FROM places p WHERE p.id = s.place_id)")).rowcount
+        conn.execute(text(
+            f"ALTER TABLE saved_places ADD CONSTRAINT {SAVED_PLACES_PLACE_FK} "
+            f"FOREIGN KEY (place_id) REFERENCES places(id) ON DELETE CASCADE"))
+        conn.commit()
+        print(f"[schema] {SAVED_PLACES_PLACE_FK} added; removed {removed} "
+              f"orphaned saved_places row(s)")
+        return True
+    except Exception as _exc:  # noqa: BLE001
+        print(f"[schema] could not add {SAVED_PLACES_PLACE_FK}: {_exc}")
+        try:
+            conn.rollback()
+        except Exception:  # noqa: BLE001
+            pass
+        return False
+
+
 def _run_additive_migrations(conn, is_sqlite):
     """Apply the two lists above to `conn` -- the whole in-place migration.
 
@@ -2360,6 +2416,7 @@ def _run_additive_migrations(conn, is_sqlite):
                 pass
 
     _create_users_email_index(conn)
+    _ensure_saved_places_place_fk(conn)
 
 
 # Create tables
@@ -11476,6 +11533,12 @@ def save_user_place(email: str, place_id: int, request: Request,
                     db: Session = Depends(get_db)):
     me = _caller_account(request, db, email)
     uid = me.id
+    # The spot first: a spot that does not exist, or that this caller cannot
+    # see, is not saved and teaches nothing -- a 404 like the spot card's own.
+    place = db.query(Place).filter(Place.id == place_id).first()
+    if not _place_visible(place, (me.email or "").strip().lower()):
+        raise HTTPException(status_code=404, detail="Place not found")
+    dimensions = {c.name: 1.0 for c in place.categories}
     existing = db.query(SavedPlace).filter(SavedPlace.user_id == uid, SavedPlace.place_id == place_id).first()
     if existing:
         return {"status": "already_saved"}
@@ -11484,16 +11547,20 @@ def save_user_place(email: str, place_id: int, request: Request,
     try:
         db.commit()
     except IntegrityError:
-        db.rollback()       # a second tap won the race; ux_saved_places_owner held
+        db.rollback()
+        # The spot was deleted since the look-up above
+        # (saved_places_place_id_fkey); otherwise a second tap won the race
+        # (ux_saved_places_owner, or _user_place_uc on the address).
+        if db.query(Place.id).filter(Place.id == place_id).first() is None:
+            raise HTTPException(status_code=404, detail="Place not found")
         return {"status": "already_saved"}
     # Saving a spot card is a smaller, narrower "yes" than saving a whole
     # trip -- it says something about this place, not about a kind of day --
     # so it teaches at a fraction of the weight.
-    place = db.query(Place).filter(Place.id == place_id).first()
     record_behaviour(
         db, me.email, "place_saved",
         weight=preferences.SAVED_PLACE_WEIGHT, place_id=place_id,
-        dimensions={c.name: 1.0 for c in (place.categories if place else [])},
+        dimensions=dimensions,
     )
     return {"status": "saved"}
 
@@ -11855,6 +11922,10 @@ def delete_admin_place(place_id: int, actor: str = Depends(admin_actor),
     # SQLite doesn't enforce FK cascades by default; clean up ratings + the
     # place's own image and any traveller visit photos of it.
     n_ratings = db.query(PlaceRating).filter(PlaceRating.place_id == place_id).delete()
+    # Postgres cascades the spot's saved rows itself; SQLite does not, and a
+    # left-over bookmark would attach to the next spot given this id.
+    (db.query(SavedPlace).filter(SavedPlace.place_id == place_id)
+     .delete(synchronize_session=False))
     # Postgres nulls the spot's highlight links itself (ON DELETE SET NULL);
     # SQLite does not, so do it here for both, and name them in the trail: a
     # highlight losing its spot is a Home change this delete caused.

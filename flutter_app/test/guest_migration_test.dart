@@ -119,6 +119,54 @@ void main() {
     expect(store.ids, {1, 3, 9});
   });
 
+  test('a spot the server says is gone leaves the device and is not '
+      'retried', () async {
+    // Deleted, rejected, or someone else's pending spot since the guest
+    // saved it: the save route answers this 404, and always will.
+    onSave = (id) async {
+      if (id == 2) {
+        return http.Response('{"detail":"Place not found"}', 404,
+            headers: {'content-type': 'application/json'});
+      }
+      serverIds.add(id);
+      return http.Response('{"status":"saved"}', 200);
+    };
+
+    await GuestStore.migrateToAccount('a@b.com');
+
+    expect(await GuestStore.savedPlaceIds(), isEmpty);
+    expect(store.ids, {1, 3, 9});
+
+    log.clear();
+    await GuestStore.migrateToAccount('a@b.com');
+    expect(log.where((l) => l.contains('/saved-places/')), isEmpty,
+        reason: 'the next launch must not post the gone spot again');
+  });
+
+  test('only gone spots: dropped, with no extra GET', () async {
+    onSave = (id) async => http.Response('{"detail":"Place not found"}', 404);
+
+    await GuestStore.migrateToAccount('a@b.com');
+
+    expect(await GuestStore.savedPlaceIds(), isEmpty);
+    expect(log.where((l) => l.startsWith('GET ')), isEmpty,
+        reason: 'the account did not change, so there is nothing to reload');
+  });
+
+  test('a 404 that is not the API\'s answer keeps the spot', () async {
+    // A proxy or a misrouted request says nothing about the spot; dropping
+    // on it would lose every guest spot to one bad deploy.
+    onSave = (id) async {
+      if (id == 2) return http.Response('<html>Not Found</html>', 404);
+      serverIds.add(id);
+      return http.Response('{"status":"saved"}', 200);
+    };
+
+    await GuestStore.migrateToAccount('a@b.com');
+
+    expect(await GuestStore.savedPlaceIds(), {2});
+  });
+
   test('a spot whose upload throws stays on the device, and so does every '
       'spot after it', () async {
     onSave = (id) async {

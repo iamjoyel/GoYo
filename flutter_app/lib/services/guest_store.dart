@@ -142,6 +142,20 @@ class GuestStore {
 
   // ── Login migration ──────────────────────────────────────────────────
 
+  /// The save route's own answer for a spot that does not exist or that
+  /// this account cannot see: final, unlike a 500. Only that body counts --
+  /// a bare 404 from a proxy or a misrouted request says nothing about the
+  /// spot, and dropping on it would lose every guest spot to one bad deploy.
+  static bool _spotGone(int status, String body) {
+    if (status != 404) return false;
+    try {
+      final decoded = jsonDecode(body);
+      return decoded is Map && decoded['detail'] == 'Place not found';
+    } catch (_) {
+      return false;
+    }
+  }
+
   /// Pushes guest data to the signed-in account; only what the server took
   /// leaves the device. Saved spots go up one by one (the endpoint is
   /// idempotent); history transfers oldest-first until the server's 10-slot
@@ -159,7 +173,8 @@ class GuestStore {
   /// A throw is the network (offline, or the deadline), not the one spot, so
   /// it ends the run: on a dead network every further request held the
   /// sign-in spinner another 10 s. A refusal is about one spot (a 500 on its
-  /// row), so the next still goes.
+  /// row), so the next still goes. A spot the server says is gone (deleted,
+  /// rejected, someone else's pending one) leaves the device: it never will.
   static Future<void> migrateToAccount(String email) async {
     final account = Uri.encodeComponent(email);
     final key = email.trim().toLowerCase();
@@ -170,6 +185,10 @@ class GuestStore {
         (prefs.getString('user_email') ?? '').trim().toLowerCase() == key;
 
     final accepted = <int>{};
+    // Deleted, rejected, or someone else's pending spot since it was saved:
+    // the server will never take it, so it leaves the device too rather
+    // than going up again on every launch.
+    final gone = <int>{};
     var networkFailed = false;
     for (final id in await savedPlaceIds()) {
       if (!stillSignedIn()) break;
@@ -178,18 +197,24 @@ class GuestStore {
             .post(Uri.parse('${ApiConfig.baseUrl}/api/app/users/'
                 '$account/saved-places/$id'))
             .timeout(_timeout);
-        if (res.statusCode == 200) accepted.add(id);
+        if (res.statusCode == 200) {
+          accepted.add(id);
+        } else if (_spotGone(res.statusCode, res.body)) {
+          gone.add(id);
+        }
       } catch (e) {
         debugPrint('Guest spot migration failed for $id: $e');
         networkFailed = true;
         break;
       }
     }
-    if (accepted.isNotEmpty) {
+    if (accepted.isNotEmpty || gone.isNotEmpty) {
       // Read again, not the list from before the loop: a sign-out meanwhile
       // wiped prefs, and must not get the guest's spots written back; and a
       // signed-in unsave meanwhile removed its spot, which must stay gone.
-      await _updateSaved((ids) => ids.removeAll(accepted));
+      await _updateSaved((ids) => ids
+        ..removeAll(accepted)
+        ..removeAll(gone));
     }
     if (!stillSignedIn()) return;
     // The account's set just changed, so the store asks again. Forced: a
