@@ -2037,6 +2037,23 @@ class OwnershipReview(Base):
     resolved_by = Column(String, nullable=True)
     resolution = Column(String, nullable=True)
 
+class RetentionReviewRow(Base):
+    """A row a retention policy chose by its date-shaped stamp but could not
+    read (retention.py, _expire): "2023-02-30 ..." passes the SQL filter and
+    fails the parse. Never deleted on a guess, and recorded here so the sweep
+    stops re-reading it -- a full batch of them used to stand in front of the
+    expired rows behind, every day. Only for the stamp it had when found: one
+    someone corrects is read again, and its entry goes. Holds the table, the
+    row's id and the unreadable stamp, nothing else."""
+    __tablename__ = "retention_review_rows"
+    __table_args__ = (UniqueConstraint("table_name", "row_id",
+                                       name="_retention_review_row_uc"),)
+    id = Column(Integer, primary_key=True, index=True)
+    table_name = Column(String, index=True)
+    row_id = Column(Integer)
+    raw_value = Column(String)
+    found_at = Column(String)
+
 class AddressEvent(Base):
     """An address changed hands: `released` by a rename, `acquired` by a new
     account or a rename. A write naming an address that moved after the
