@@ -54,7 +54,7 @@ ADMIN = "owner@example.com"
 OTHER_ADMIN = "second.admin@example.com"
 TRAVELLER = "traveller@example.com"
 NEW = "moved.owner@example.com"
-UNAVAILABLE = "That address can't be used for an admin sign-in"
+UNAVAILABLE = "This email can't be used for an account yet. Contact support."
 
 START = "/api/admin/login-email/start"
 VERIFY_CURRENT = "/api/admin/login-email/verify-current"
@@ -116,7 +116,10 @@ def _clean(monkeypatch):
     # under ADMIN (support assignments, ...) onto NEW -- which the next rename
     # onto NEW then rightly refuses as leftovers. That refusal is tested in
     # test_account_ownership; here it would only couple these tests to the order.
-    monkeypatch.setattr(main, "_address_blockers", lambda *a, **k: [],
+    # Another account holding the address is still seen: start checks it here.
+    monkeypatch.setattr(main, "_address_blockers",
+                        lambda db, a, acquirer_id=None:
+                        ["held"] if main._address_taken(db, a, acquirer_id) else [],
                         raising=False)
     _reset_db()
     _user(ADMIN, "owner_admin", "Admin")
@@ -272,7 +275,7 @@ def test_an_address_already_in_use_is_refused_without_saying_whose(mail):
     token = _sign_in(mail)
     traveller = _start(token, TRAVELLER)
     admin = _start(token, OTHER_ADMIN)
-    assert traveller.status_code == admin.status_code == 400
+    assert traveller.status_code == admin.status_code == 409
     assert traveller.json() == admin.json() == {"detail": UNAVAILABLE}
     assert not _mail_to(mail, TRAVELLER) and not _mail_to(mail, OTHER_ADMIN)
     assert len(_mail_to(mail, ADMIN)) == 1, "no code is mailed for a refused address"
@@ -446,7 +449,7 @@ def test_an_address_taken_during_the_change_is_refused_at_the_end(mail):
     code = _to_new_stage(mail, token)
     _user(NEW, "squatter", "User")
     r = _confirm(token, code)
-    assert r.status_code == 400 and r.json() == {"detail": UNAVAILABLE}
+    assert r.status_code == 409 and r.json() == {"detail": UNAVAILABLE}
     assert _exists(ADMIN)
     assert _opens_admin_api(token), "nothing was changed, so nothing was revoked"
 
@@ -588,7 +591,7 @@ def test_refused_in_use_addresses_count_toward_the_lock(mail, monkeypatch):
     _user(TRAVELLER, "a_traveller", "User")
     token = _sign_in(mail)
     for _ in range(3):
-        assert _start(token, TRAVELLER).status_code == 400
+        assert _start(token, TRAVELLER).status_code == 409
     assert _start(token, NEW).status_code == 429
     assert len(_audit_rows("admin_email_change_refused")) == 3
     assert _audit_rows("admin_email_change_locked")
@@ -647,7 +650,7 @@ def test_losing_the_race_for_the_address_at_the_write_changes_nothing(mail, monk
     _user(NEW, "squatter", "User")
     monkeypatch.setattr(main, "_address_taken", lambda db, email, user_id: False)
     r = _confirm(token, code)
-    assert r.status_code == 400 and r.json() == {"detail": UNAVAILABLE}
+    assert r.status_code == 409 and r.json() == {"detail": UNAVAILABLE}
     assert _exists(ADMIN)
     assert _opens_admin_api(token), "the rollback must undo the revocation too"
 

@@ -181,8 +181,12 @@ Reasons:
   someone else;
 - a `deleted_accounts` record for it is unsettled: not restored and not purged.
 
-A blocked acquisition answers 409 "This email can't be used for a new account yet. Contact
-support." It writes an audit row `address_acquisition_held`.
+A blocked acquisition answers 409 "This email can't be used for an account yet. Contact
+support." (`ADDRESS_UNAVAILABLE`), the same words whatever the reason, on every path: signup,
+admin create-user, and every refusal of the login-email change (start, confirm, its write race).
+It writes an audit row `address_acquisition_held` with the reasons (start writes
+`admin_email_change_refused` instead, and counts it toward the hour lock). Until
+.claude/workflow/acquire-409 the rename and admin create-user answered 400.
 
 **Deletion work bound to the account.**
 - `deleted_accounts` gains `user_id`. It is set at soft-delete time.
