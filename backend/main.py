@@ -4253,17 +4253,8 @@ def register_user(user: RegisterSchema, actor: str = Depends(admin_actor),
         raise HTTPException(status_code=400, detail="Password must be at least 6 characters")
     require_password_fits(user.password)
 
-    db_user_email = db.query(User).filter(User.email == email).first()
-    if db_user_email:
-        # Deleted accounts are retained for 5 years: creating an account
-        # with the same email is refused — the user is told it already
-        # exists and to sign in to recover it instead.
-        if db_user_email.status == "Deleted":
-            raise HTTPException(
-                status_code=400,
-                detail="An account with this email already exists — sign in to recover it")
-        raise HTTPException(status_code=400, detail="Email already registered")
-
+    # An address an account already holds, deleted or not, is refused by
+    # _claim_address below with the generic 409, like any other tied-up one.
     db_user_name = db.query(User).filter(User.user_name == user_name).first()
     if db_user_name:
         raise HTTPException(status_code=400, detail="Username already taken")
@@ -4792,7 +4783,9 @@ def refresh_session(request: Request, db: Session = Depends(get_db)):
 # on its own key, so guesses here neither lock the sign-in nor are reset by it.
 from html import escape as _html_escape
 
-EMAIL_CHANGE_UNAVAILABLE = "That address can't be used for an admin sign-in"
+# An address that cannot be taken is ADDRESS_UNAVAILABLE (409), as on every
+# path that takes one.
+
 # The final step is switched off for now (owner decision 2026-11-21). A rename
 # moves users.email and the login codes, but trips, the wallet, Connect data and
 # the rest stay keyed to the old address, and an account that later registers
@@ -4914,9 +4907,9 @@ def start_admin_email_change(data: AdminEmailStartSchema, request: Request,
     """Step 1: mail a code to the CURRENT address, naming the requested one.
     Replaces any pending change of this admin's and changes nothing else.
 
-    An address another account already holds is refused here (and again at the
-    last step, against a race) with one fixed message whoever holds it, and
-    nothing is mailed to it."""
+    An address that cannot be taken (another account holds it, rows are still
+    filed under it, ...) is refused here, and again at the last step against a
+    race, with the generic 409 whatever the reason; nothing is mailed to it."""
     ip = request.client.host if request.client else None
     user = _email_change_admin(db, actor)
     lock_key = _email_change_lock_key(user.id)
@@ -4934,16 +4927,20 @@ def start_admin_email_change(data: AdminEmailStartSchema, request: Request,
     if new_email == (user.email or "").strip().lower():
         raise HTTPException(status_code=400,
                             detail="That is already your sign-in address")
-    if _address_taken(db, new_email, user.id):
+    # Everything the last step checks, not just another account: an address
+    # with rows still filed under it used to get both codes mailed and fail
+    # only at confirm. No lock here; confirm checks again under it.
+    blockers = _address_blockers(db, new_email, acquirer_id=user.id)
+    if blockers:
         # Counted like a wrong code and audited, so a session cannot use this
-        # as a silent, unlimited "does this address have an account?" oracle.
+        # as a silent, unlimited "is this address tied up?" oracle.
         _audit(user.email, "admin_email_change_refused", target=new_email,
-               detail="address already belongs to an account", ip=ip,
+               detail="address unavailable: " + ",".join(blockers), ip=ip,
                severity="warning")
         if _note_code_failure(lock_key):
             _audit(user.email, "admin_email_change_locked", target=new_email,
                    ip=ip, severity="critical")
-        raise HTTPException(status_code=400, detail=EMAIL_CHANGE_UNAVAILABLE)
+        raise HTTPException(status_code=409, detail=ADDRESS_UNAVAILABLE)
     now = datetime.utcnow()
     pending = (db.query(AdminEmailChange)
                .filter(AdminEmailChange.user_id == user.id)
@@ -5025,9 +5022,9 @@ def confirm_admin_email_change(data: AdminEmailCodeSchema, request: Request,
     _check_email_change_code(db, user, row, data.code, ip)
     old_email, new_email = user.email, row.new_email
     if _address_taken(db, new_email, user.id):
-        db.delete(row)
+        db.delete(row)                   # it can never go through now
         db.commit()
-        raise HTTPException(status_code=400, detail=EMAIL_CHANGE_UNAVAILABLE)
+        raise _acquisition_held(db, new_email, ["held"], "rename: ")
     # All of it inside the try: the unique index on users.email can fire at any
     # autoflush after the address is set, not only at the commit.
     try:
@@ -5047,8 +5044,8 @@ def confirm_admin_email_change(data: AdminEmailCodeSchema, request: Request,
         user.email = new_email
         db.commit()
     except IntegrityError:
-        db.rollback()                    # taken between the check and the write
-        raise HTTPException(status_code=400, detail=EMAIL_CHANGE_UNAVAILABLE)
+        # Taken between the check and the write. _acquisition_held rolls back.
+        raise _acquisition_held(db, new_email, ["integrity"], "rename: ")
     # _bump_token_version dropped the old address's cached version; a stale one
     # for the new address could only be another account's, but drop it anyway.
     _TOKEN_VERSIONS.pop(new_email, None)
@@ -13547,7 +13544,11 @@ class AddressInMotion(HTTPException):
         super().__init__(status_code=409,
                          detail="Please try again in a moment.")
 
-ADDRESS_UNAVAILABLE = ("This email can't be used for a new account yet. "
+# The one answer to an address that cannot be taken, on every path that takes
+# one (signup, admin create-user, the login-email change): 409, an account-state
+# conflict rather than bad input, and the same words whatever the reason, since
+# the reason would say whose data is there. The reason goes to the audit log.
+ADDRESS_UNAVAILABLE = ("This email can't be used for an account yet. "
                        "Contact support.")
 
 def _norm_address(address) -> str:
@@ -13650,10 +13651,16 @@ def _claim_address(db: Session, address: str,
     _lock_address(db, a, shared=False)
     blockers = _address_blockers(db, a, acquirer_id)
     if blockers:
-        db.rollback()                       # releases the lock
-        _audit("system", "address_acquisition_held", target=a,
-               detail=",".join(blockers), severity="warning")
-        raise HTTPException(status_code=409, detail=ADDRESS_UNAVAILABLE)
+        raise _acquisition_held(db, a, blockers)
+
+def _acquisition_held(db: Session, address: str, reasons: List[str],
+                      context: str = "") -> HTTPException:
+    """Roll back (which releases the address lock), audit why, and return the
+    409 for the caller to raise: ADDRESS_UNAVAILABLE, whatever the reasons."""
+    db.rollback()
+    _audit("system", "address_acquisition_held", target=_norm_address(address),
+           detail=context + ",".join(reasons), severity="warning")
+    return HTTPException(status_code=409, detail=ADDRESS_UNAVAILABLE)
 
 def _session_opened(session, transaction, connection) -> None:
     session.info.setdefault("opened_at", time.time())
@@ -13720,10 +13727,7 @@ def _move_account_email(db: Session, user: "User", old_email: str,
         _lock_address(db, address, shared=False)
     blockers = _address_blockers(db, new, acquirer_id=user.id)
     if blockers:
-        db.rollback()
-        _audit("system", "address_acquisition_held", target=new,
-               detail="rename: " + ",".join(blockers), severity="warning")
-        raise HTTPException(status_code=400, detail=EMAIL_CHANGE_UNAVAILABLE)
+        raise _acquisition_held(db, new, blockers, "rename: ")
     key = (db.query(UserMasterKey)
            .filter(func.lower(UserMasterKey.user_email) == old).first())
     if key is not None:

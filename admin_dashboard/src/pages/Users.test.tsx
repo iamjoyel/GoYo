@@ -4,6 +4,7 @@ import userEvent from '@testing-library/user-event';
 import { Users } from './Users';
 import { auth } from '../auth';
 import type { AdminUser } from '../api';
+import { ToastContext } from '../components/toast-context';
 
 const mocks = vi.hoisted(() => ({
   getUsers: vi.fn(),
@@ -205,5 +206,38 @@ describe('correcting a date of birth', () => {
     render(<Users />);
     const dialog = await openCorrection(TRAVELLER.email, press);
     expect(within(dialog).getByText(new RegExp(TRAVELLER.email))).toBeInTheDocument();
+  });
+});
+
+/**
+ * An address that is tied up (an account holds it, even a deleted one, or data is
+ * still filed under it) is a 409 with one generic message, never the reason.
+ * The form must show it and keep what was typed, like any other refusal.
+ */
+describe('adding a user', () => {
+  it('shows a tied-up address as the server words it and keeps the form open', async () => {
+    const detail = "This email can't be used for an account yet. Contact support.";
+    mocks.register.mockRejectedValue(Object.assign(
+      new Error('Request failed with status code 409'),
+      { isAxiosError: true, response: { status: 409, data: { detail } } }));
+    const toasts = { success: vi.fn(), error: vi.fn() };
+    const press = userEvent.setup();
+    render(<ToastContext.Provider value={toasts}><Users /></ToastContext.Provider>);
+    await screen.findByText(TRAVELLER.email);
+
+    await press.click(screen.getByRole('button', { name: /add user/i }));
+    const dialog = screen.getByRole('dialog');
+    const [name, email, password] = within(dialog).getAllByRole('textbox')
+      .concat(Array.from(dialog.querySelectorAll<HTMLInputElement>('input[type=password]')));
+    await press.type(name, 'newcomer');
+    await press.type(email, 'taken@example.com');
+    await press.type(password, 'newcomer-pw');
+    await press.click(within(dialog).getByRole('button', { name: /create user/i }));
+
+    await waitFor(() => expect(toasts.error).toHaveBeenCalledWith(detail));
+    expect(toasts.success).not.toHaveBeenCalled();
+    expect(screen.getByRole('dialog')).toBeInTheDocument();
+    expect(within(screen.getByRole('dialog')).getByDisplayValue('taken@example.com')).toBeInTheDocument();
+    expect(auth.get()?.token).toBe('test-token');
   });
 });

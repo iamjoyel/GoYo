@@ -184,5 +184,5 @@ def test_adding_the_same_address_twice_is_refused():
                        json=NEW).status_code == 200
     again = client.post("/api/admin/users", headers=headers,
                         json={**NEW, "user_name": "someone_else"})
-    assert again.status_code == 400, again.text
-    assert "already" in again.json()["detail"].lower()
+    assert again.status_code == 409, again.text
+    assert again.json() == {"detail": main.ADDRESS_UNAVAILABLE}

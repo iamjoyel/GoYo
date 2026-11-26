@@ -57,8 +57,11 @@ here can neither lock nor be reset by the login flow.
 admin out on any 401 from `/api/admin/*`; a typo must not end the session.
 
 **Address already used by another account:** refused at start (and again inside
-the step-3 transaction, against a race) with one fixed message, "That address
-can't be used for an admin sign-in", whichever account holds it. It says
+the step-3 transaction, against a race) with one fixed message, whichever account
+holds it. Since .claude/workflow/acquire-409 that is the 409 every acquisition path
+gives, "This email can't be used for an account yet. Contact support.", and start
+checks everything confirm does (leftover rows too), not only accounts. (It was a
+400, "That address can't be used for an admin sign-in".) It says
 neither who has it nor whether it is a traveller or an admin. (An admin can list
 users anyway, so existence is not the secret; the account is.) Nothing is mailed
 to that address. Each refusal is audited (`admin_email_change_refused`) and counts
