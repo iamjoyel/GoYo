@@ -1,0 +1,29 @@
+# Red run: test_address_event_retention.py against retention.py and main.py at 4b42b91
+
+The old retention.py was given only ADDRESS_EVENT_RETENTION_DAYS, so the file imports. With no policy for the table, every test fails.
+The behavioural failure is `KeyError: 'address_events'` in run_retention: the sweep never looked at the table.
+The 'still protects' tests fail by construction, because they need the policy; they guard against over-deletion.
+
+E       StopIteration
+E       AssertionError: assert set() == {'ix_address_events_at'}
+E         
+E         Extra items in the right set:
+E         'ix_address_events_at'
+E         Use -v to get more diff
+E       StopIteration
+E       KeyError: 'address_events'
+E       StopIteration
+E       StopIteration
+E       StopIteration
+E       StopIteration
+E       StopIteration
+FAILED test_address_event_retention.py::test_the_window_outlasts_every_check_and_stays_a_limited_period
+FAILED test_address_event_retention.py::test_the_expiry_scan_has_its_index - ...
+FAILED test_address_event_retention.py::test_expired_events_go_and_recent_ones_stay
+FAILED test_address_event_retention.py::test_the_full_sweep_runs_the_policy_and_reports_it
+FAILED test_address_event_retention.py::test_an_undated_event_is_kept_not_guessed_at
+FAILED test_address_event_retention.py::test_a_backlog_is_drained_in_bounded_batches
+FAILED test_address_event_retention.py::test_a_recent_release_still_fences_the_address_after_a_sweep
+FAILED test_address_event_retention.py::test_a_recent_release_still_refuses_an_older_signup_ticket
+FAILED test_address_event_retention.py::test_a_recent_release_still_refuses_a_write_under_the_left_address
+9 failed in 4.99s
