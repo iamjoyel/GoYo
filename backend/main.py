@@ -11394,12 +11394,12 @@ def save_user_place(email: str, place_id: int, request: Request,
         db.commit()
     except IntegrityError:
         db.rollback()
-        # A second tap won the race (ux_saved_places_owner held), or the spot
-        # was deleted since the look-up above (saved_places_place_id_fkey).
-        if db.query(SavedPlace.id).filter(SavedPlace.user_id == uid,
-                                          SavedPlace.place_id == place_id).first():
-            return {"status": "already_saved"}
-        raise HTTPException(status_code=404, detail="Place not found")
+        # The spot was deleted since the look-up above
+        # (saved_places_place_id_fkey); otherwise a second tap won the race
+        # (ux_saved_places_owner, or _user_place_uc on the address).
+        if db.query(Place.id).filter(Place.id == place_id).first() is None:
+            raise HTTPException(status_code=404, detail="Place not found")
+        return {"status": "already_saved"}
     # Saving a spot card is a smaller, narrower "yes" than saving a whole
     # trip -- it says something about this place, not about a kind of day --
     # so it teaches at a fraction of the weight.

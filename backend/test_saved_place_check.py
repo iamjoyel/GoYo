@@ -219,6 +219,12 @@ def test_a_save_that_loses_to_the_spots_deletion_is_a_404(monkeypatch):
     def commit_hits_the_key(self):
         if any(isinstance(o, main.SavedPlace) for o in self.new) and not fired["n"]:
             fired["n"] += 1
+            other = main.SessionLocal()
+            try:        # the admin delete, landing between look-up and insert
+                other.query(main.Place).filter(main.Place.id == pid).delete()
+                real_commit(other)
+            finally:
+                other.close()
             raise IntegrityError("INSERT INTO saved_places", {}, Exception("fk"))
         return real_commit(self)
 
@@ -226,6 +232,25 @@ def test_a_save_that_loses_to_the_spots_deletion_is_a_404(monkeypatch):
     r = _save(me, pid)
     assert fired["n"] == 1
     assert r.status_code == 404, r.text
+    assert _written(me, pid) == (0, 0, False)
+
+
+def test_a_unique_clash_while_the_spot_exists_stays_already_saved(monkeypatch):
+    """Any other refused insert -- a second tap, or a legacy row under the
+    same address -- is the old answer, not a 404 for a spot that is there."""
+    me = _account(_addr("clash"))
+    pid = _spot("approved")
+    real_commit = main.Session.commit
+
+    def commit_clashes(self):
+        if any(isinstance(o, main.SavedPlace) for o in self.new):
+            raise IntegrityError("INSERT INTO saved_places", {}, Exception("uc"))
+        return real_commit(self)
+
+    monkeypatch.setattr(main.Session, "commit", commit_clashes)
+    r = _save(me, pid)
+    assert r.status_code == 200, r.text
+    assert r.json() == {"status": "already_saved"}
     assert _written(me, pid) == (0, 0, False)
 
 
@@ -277,7 +302,9 @@ def _place_fks(conn):
 @pytest.fixture
 def pg_old_saved_places():
     """The shared CI Postgres, with saved_places as production has it: no
-    key to places, and orphans already in it."""
+    key to places, and orphans already in it. TRUNCATE ... CASCADE empties
+    every table that references places too; each Postgres module truncates
+    its own tables before it starts, so none relies on what this leaves."""
     eng = create_engine(os.environ["GOYO_TEST_POSTGRES_URL"])
     main.Base.metadata.create_all(eng)
     with eng.connect() as conn:
