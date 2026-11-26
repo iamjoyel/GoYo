@@ -9141,11 +9141,29 @@ def search_places_in_area(request: Request, location: str, unit: str = "mi",
         ],
     }
 
+def _lock_place(db: Session, place_id: int) -> bool:
+    """Hold the place row until the caller's commit (Postgres; SQLite has one
+    writer anyway). Whether it exists. Every change to a place's ratings and
+    every recalculation of its average takes this first, so they go one at a
+    time and each one's sum sees every rating committed before it."""
+    return db.execute(select(Place.id).where(Place.id == place_id)
+                      .with_for_update()).first() is not None
+
 def recalc_place_rating(db: Session, place: Place):
     """Derive Place.rating / num_ratings from the OPTIONAL admin seed blended
     with every real user rating. The seed is a fixed baseline (e.g. 4.5 from
     122 people); each genuine rating shifts the average and bumps the count,
-    so the displayed number only ever moves because of real people."""
+    so the displayed number only ever moves because of real people.
+
+    Holds the place row (_lock_place) for the caller's transaction, so the
+    sum and the write cannot interleave with another rating change. The
+    caller commits and THEN clears the places cache: cleared before the
+    commit, a request in between refills it with the old numbers."""
+    if _lock_place(db, place.id) and not db.is_modified(place):
+        # What the lock now protects, not what was read before it: an admin
+        # may have changed the seed in between. A caller that is changing
+        # the place itself (the admin edit) keeps its own values.
+        db.refresh(place)
     total, count = (
         db.query(func.sum(PlaceRating.rating), func.count(PlaceRating.id))
         .filter(PlaceRating.place_id == place.id)
@@ -9158,7 +9176,105 @@ def recalc_place_rating(db: Session, place: Place):
     denom = real_count + seed_count
     place.rating = round((real_sum + seed_sum) / denom, 2) if denom > 0 else 0.0
     place.num_ratings = denom
-    _invalidate_places_cache()
+
+# What a stored rating is: a finite number from 1 to 5. The route checks it
+# (_rating_is_valid) and, on Postgres, so does the table (PLACE_RATING_CHECK):
+# its float columns hold NaN and +/-Infinity, and a single NaN row makes the
+# spot's average NaN. 'NaN' sorts above every number in Postgres, so the range
+# alone refuses it; the last clause says so for whoever reads this next.
+PLACE_RATING_CHECK = "ck_place_ratings_rating_valid"
+_PG_RATING_VALID = "rating >= 1 AND rating <= 5 AND rating <> 'NaN'::float8"
+
+def _rating_is_valid(value) -> bool:
+    return (isinstance(value, (int, float)) and math.isfinite(value)
+            and 1 <= value <= 5)
+
+def repair_place_ratings(bind) -> dict:
+    """Delete stored ratings that are not a finite 1 to 5, recalculate the
+    places they were part of, and on Postgres add PLACE_RATING_CHECK so the
+    table refuses them from then on. Deleted, not quarantined: a NaN or an
+    out-of-range value says nothing about the spot that could be kept, and
+    the traveller can simply rate again. Places whose stored average is
+    itself not a number from 0 to 5 are recalculated too.
+
+    Runs at startup under the schema lock, and is idempotent: once the
+    constraint is in place no bad row can exist, so later runs only look.
+    SQLite has no constraint here (it stores NaN as NULL, which the NOT NULL
+    column refuses), so it is cleaned on every run instead. Returns
+    {"deleted": n, "places": [ids recalculated], "constraint": present,
+    "owner_index": whether the upsert's conflict target exists}."""
+    is_pg = bind.dialect.name == "postgresql"
+    if is_pg:
+        bad_rating = f"NOT ({_PG_RATING_VALID})"
+        bad_average = ("NOT (rating >= 0 AND rating <= 5 "
+                       "AND rating <> 'NaN'::float8)")
+    else:
+        bad_rating = "rating IS NULL OR NOT (rating >= 1 AND rating <= 5)"
+        bad_average = "NOT (rating >= 0 AND rating <= 5)"
+
+    def _has_check(conn) -> bool:
+        return conn.execute(text(
+            "SELECT 1 FROM pg_constraint WHERE conname = :n "
+            "AND conrelid = 'place_ratings'::regclass"),
+            {"n": PLACE_RATING_CHECK}).first() is not None
+
+    deleted, places, constraint = 0, set(), False
+    with bind.connect() as conn:
+        if is_pg:
+            # Bounded, so a boot waits at most this long for the table -- and
+            # so do the requests queued behind the lock meanwhile. A busy
+            # table costs a retry at the next start, not a stall.
+            conn.execute(text("SET LOCAL lock_timeout = '3s'"))
+            constraint = _has_check(conn)
+        if not constraint:
+            if is_pg:
+                # Nothing may write a rating between the clean-up and the
+                # ALTER, or the old container still serving mid-deploy could
+                # slip in a NaN and the ALTER would fail on it. ACCESS
+                # EXCLUSIVE from the start, as the ALTER needs: taking a
+                # weaker lock first and upgrading could deadlock with a
+                # request that has read the table and is about to write it.
+                conn.execute(text(
+                    "LOCK TABLE place_ratings IN ACCESS EXCLUSIVE MODE"))
+                constraint = _has_check(conn)   # another worker beat us to it
+            if not constraint:
+                rows = conn.execute(text(
+                    f"DELETE FROM place_ratings WHERE {bad_rating} "
+                    f"RETURNING place_id")).all()
+                deleted = len(rows)
+                places = {r[0] for r in rows if r[0] is not None}
+                if is_pg:
+                    conn.execute(text(
+                        f"ALTER TABLE place_ratings ADD CONSTRAINT "
+                        f"{PLACE_RATING_CHECK} CHECK ({_PG_RATING_VALID})"))
+                    constraint = True
+        conn.commit()
+        places |= {r[0] for r in conn.execute(text(
+            f"SELECT id FROM places WHERE {bad_average}"))}
+        conn.commit()
+    # The rating upsert's conflict target. Without it every rating is a 500
+    # (Postgres refuses an ON CONFLICT that matches no index), so say so loudly.
+    from sqlalchemy import inspect as _sa_inspect
+    owner_index = "ux_place_ratings_owner" in {
+        i["name"] for i in _sa_inspect(bind).get_indexes("place_ratings")}
+    if not owner_index:
+        log.error("[ratings] ux_place_ratings_owner is missing: ratings will "
+                  "fail until it exists (see _ADDITIVE_UNIQUE_INDEXES)")
+
+    if places:
+        with Session(bind=bind, autoflush=False) as db:
+            for pid in sorted(places):
+                place = db.get(Place, pid)
+                if place is not None:
+                    recalc_place_rating(db, place)
+                    db.commit()
+        _invalidate_places_cache()
+    if deleted or places:
+        # Counts only: the rows named no one worth naming in a log.
+        log.warning("[ratings] deleted %d invalid ratings, recalculated %d "
+                    "places", deleted, len(places))
+    return {"deleted": deleted, "places": sorted(places),
+            "constraint": constraint, "owner_index": owner_index}
 
 def _place_visible(place: Optional["Place"], caller_key: str) -> bool:
     """THE visibility rule for a spot and everything hung off it -- its
@@ -9183,7 +9299,10 @@ def rate_app_place(place_id: int, rating: float, user_email: str,
                    request: Request, db: Session = Depends(get_db)):
     if not user_email or not user_email.strip():
         raise HTTPException(status_code=401, detail="Sign in to rate places")
-    if rating < 1 or rating > 5:
+    # `rating < 1 or rating > 5` let NaN through (every comparison with it is
+    # false), the query parser hands over "NaN" and "Infinity" as floats, and
+    # Postgres keeps both: one such rating made the spot's average NaN.
+    if not _rating_is_valid(rating):
         raise HTTPException(status_code=400, detail="Rating must be between 1 and 5")
     db_place = db.query(Place).filter(Place.id == place_id).first()
     if not db_place:
@@ -9198,18 +9317,50 @@ def rate_app_place(place_id: int, rating: float, user_email: str,
         PlaceVisit.user_id == uid, PlaceVisit.place_id == place_id
     ).first():
         raise HTTPException(status_code=403, detail="Visit and complete this place before rating it")
-    existing = db.query(PlaceRating).filter(
-        PlaceRating.user_id == uid, PlaceRating.place_id == place_id
-    ).first()
-    if existing:
-        existing.rating = rating
+
+    # Each request used to save its rating, sum the ratings it could see and
+    # write that onto the place: two at once each missed the other's row and
+    # the count came out one short. Two first ratings from one account both
+    # found no row and both inserted, and the loser died on the unique key
+    # (a 500). Now the place row is held from before the write to the commit,
+    # so rating changes to one place go one at a time and each sums every
+    # rating there is, and the write is an upsert on the owner key.
+    # The address first, then the place: the order a rename takes its locks
+    # in (address, then rows). The upsert is a Core statement, which the
+    # flush-time address guard cannot see, so it is held here instead.
+    _hold_account_address(db, uid, user_email)
+    if not _lock_place(db, place_id):
+        db.rollback()
+        raise HTTPException(status_code=404, detail="Place not found")
+    db.refresh(db_place)
+    if not _place_visible(db_place, user_email):   # rejected meanwhile
+        db.rollback()
+        raise HTTPException(status_code=404, detail="Place not found")
+    if db.get_bind().dialect.name == "postgresql":
+        from sqlalchemy.dialects.postgresql import insert as insert_new
     else:
-        db.add(PlaceRating(user_email=user_email, place_id=place_id, rating=rating,
-                           **_owned(uid)))
-    db.flush()
+        from sqlalchemy.dialects.sqlite import insert as insert_new
+    stmt = insert_new(PlaceRating).values(
+        user_email=user_email, place_id=place_id, rating=rating, **_owned(uid))
+    # ux_place_ratings_owner, the partial one-owner index (_ADDITIVE_UNIQUE_
+    # INDEXES): the target must name its columns and predicate exactly.
+    stmt = stmt.on_conflict_do_update(
+        index_elements=[PlaceRating.user_id, PlaceRating.place_id],
+        index_where=PlaceRating.user_id.isnot(None),
+        set_={"rating": stmt.excluded.rating})
+    try:
+        db.execute(stmt)
+    except IntegrityError:
+        # The other unique key, (user_email, place_id): a row for this
+        # address and spot that is not this account's -- one written before
+        # account-ID ownership and not settled yet.
+        db.rollback()
+        raise HTTPException(status_code=409,
+                            detail="Couldn't save your rating. Try again later.")
 
     recalc_place_rating(db, db_place)
     db.commit()
+    _invalidate_places_cache()        # after the commit: never refill it stale
     db.refresh(db_place)
     return db_place
 
@@ -10543,7 +10694,10 @@ def purge_personal_data(db: Session, email: str,
     db.commit()
 
     # Recompute the averages this user's ratings were part of.
-    for pid in set(rated_place_ids):
+    # In id order: each recalculation holds its place row until the commit
+    # below, and two purges taking the same rows in different orders could
+    # deadlock.
+    for pid in sorted(set(rated_place_ids)):
         place = db.query(Place).filter(Place.id == pid).first()
         if place is not None:
             recalc_place_rating(db, place)
@@ -18466,6 +18620,14 @@ try:
     backfill_deletion_deadlines()
 except Exception as _exc:  # noqa: BLE001
     print(f"[schema] could not backfill deleted_accounts deadlines: {_exc}")
+# Before the constraint can go on, the NaN and out-of-range ratings the old
+# route let in must go (repair_place_ratings). A failure leaves the API up
+# without the constraint, and the next start tries again.
+try:
+    repair_place_ratings(engine)
+except Exception as _exc:  # noqa: BLE001
+    print(f"[schema] could not repair place ratings or add "
+          f"{PLACE_RATING_CHECK}: {_exc}")
 backfill_account_ownership()
 _reseal_wallets_at_startup()      # only with GOYO_WALLET_SEAL=v2
 _end_schema_lock(_schema_lock)
