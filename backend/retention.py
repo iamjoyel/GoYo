@@ -27,6 +27,7 @@ uvicorn worker sweeps per interval.
 from __future__ import annotations
 
 from dataclasses import dataclass
+import time
 from datetime import datetime, timedelta
 from typing import Callable
 
@@ -55,6 +56,12 @@ RISK_SIGNAL_RETENTION_DAYS = 180
 REVOKED_NEARBY_KEY_RETENTION_DAYS = 365
 LINK_CONSENT_RETENTION_DAYS = 30
 CLOSED_REPORT_RETENTION_DAYS = 730
+# Addresses changing hands (main.AddressEvent). The longest any check reads
+# one: a sign-up ticket, 30 minutes (SIGNUP_TICKET_TTL_MIN); the reuse fence,
+# 2 minutes (ADDRESS_REUSE_FENCE_S); a cached session check, 30 seconds
+# (_TV_TTL_S); a write's own request. test_address_event_retention pins this
+# above all of them, and below the 90 days sign-in history is kept.
+ADDRESS_EVENT_RETENTION_DAYS = 30
 
 # Rows examined per table per sweep. The sweep runs daily and its whole point
 # is to bound tables that grow without limit, so it must not be the thing that
@@ -90,6 +97,9 @@ class RetentionPolicy:
     # Optional: called with (db, ids) before those rows go, so a policy can
     # take dependent rows with it rather than stranding them.
     cascade: "Callable[[object, list[int]], None] | None" = None
+    # The age field holds epoch seconds (a float, time.time()) rather than an
+    # ISO string. Such a stamp is exact in SQL, so it is compared there alone.
+    age_epoch: bool = False
 
 
 POLICIES: list[RetentionPolicy] = [
@@ -237,6 +247,22 @@ POLICIES: list[RetentionPolicy] = [
         eligible=lambda m: m.status.in_(("Actioned", "Dismissed")),
         cascade=lambda db, ids: _delete_report_evidence(db, ids),
     ),
+    RetentionPolicy(
+        name="address_events",
+        table="address_events",
+        age_field="at",
+        age_epoch=True,
+        max_age_hours=ADDRESS_EVENT_RETENTION_DAYS * 24,
+        why=("Each row is an email address that was taken or released, with "
+             "the account that did it. They exist for checks that last "
+             "minutes -- the reuse fence, an outstanding sign-up ticket, a "
+             "write already in flight -- so a month is a wide margin and no "
+             "more. The longer-lived record of an admin's address change is "
+             "its audit_logs entry, kept a year under its own policy; who "
+             "holds an address now, and since when, is users.email and "
+             "users.email_since. Rows from before this policy go the same "
+             "way: by age."),
+    ),
 ]
 
 
@@ -261,7 +287,8 @@ def run_retention(db) -> dict[str, int]:
             report[policy.name] = 0
             continue
         try:
-            report[policy.name] = _expire(db, model, policy)
+            expire = _expire_epoch if policy.age_epoch else _expire
+            report[policy.name] = expire(db, model, policy)
         except Exception as exc:  # noqa: BLE001 -- housekeeping never fatal
             db.rollback()
             print(f"[retention] {policy.name} failed: {exc}")
@@ -386,6 +413,31 @@ def _delete_report_evidence(db, ids: list[int]) -> None:
     db.query(main.SafetyEvidence).filter(
         main.SafetyEvidence.report_id.in_(ids)
     ).delete(synchronize_session=False)
+
+
+def _expire_epoch(db, model, policy: RetentionPolicy) -> int:
+    """_expire for an epoch-seconds age (age_epoch): the cutoff is exact in
+    SQL, so there is nothing to parse and nothing a batch has to keep. Oldest
+    first, at most SWEEP_BATCH_SIZE, and the delete asks again."""
+    column = getattr(model, policy.age_field)
+    cutoff = time.time() - policy.max_age_hours * 3600
+    # A NULL stamp is an age nobody can establish: kept, as in _expire.
+    due = [column.isnot(None), column < cutoff]
+    if policy.eligible is not None:
+        due.append(policy.eligible(model))
+    ids = [row_id for (row_id,) in
+           db.query(model.id).filter(*due)
+             .order_by(column.asc(), model.id.asc())
+             .limit(SWEEP_BATCH_SIZE).all()]
+    if not ids:
+        db.commit()
+        return 0
+    if policy.cascade is not None:
+        policy.cascade(db, ids)
+    removed = (db.query(model).filter(model.id.in_(ids), *due)
+                 .delete(synchronize_session=False))
+    db.commit()
+    return removed
 
 
 def _parse(raw) -> datetime | None:

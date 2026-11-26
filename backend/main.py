@@ -2030,7 +2030,16 @@ class AddressEvent(Base):
     account or a rename. A write naming an address that moved after the
     writer's session began, or one that nobody holds since it was released,
     is refused (see _guard_address_writes), so no live reference is left
-    under an address its account has left."""
+    under an address its account has left.
+
+    Raw addresses, so kept only as long as a check reads them: every reader
+    looks back minutes (the reuse fence, a sign-up ticket, a write's own
+    session), and retention.py deletes a row ADDRESS_EVENT_RETENTION_DAYS
+    after `at`. Past that, a write naming a long-released address that nobody
+    took again is no longer refused here -- its session is refused anyway
+    (the address left the account's token), and a row it leaves keyed to the
+    address blocks the next taking (_address_blockers) rather than reaching
+    whoever takes it."""
     __tablename__ = "address_events"
     id = Column(Integer, primary_key=True, index=True)
     address = Column(String, index=True)
@@ -2193,6 +2202,10 @@ _ADDITIVE_INDEXES = [
     ("ix_login_events_user_id", "login_events", "user_id"),
     ("ix_app_feedback_user_id", "app_feedback", "user_id"),
     ("ix_deleted_accounts_user_id", "deleted_accounts", "user_id"),
+    # The retention sweep's range scan (retention.address_events). The model
+    # has had index=True on `at` since the table was created, so this only
+    # makes sure of it on a database where that create predates the index.
+    ("ix_address_events_at", "address_events", "at"),
 ]
 
 # One owner, one of each: a wallet, a preference profile, and a save, a visit
