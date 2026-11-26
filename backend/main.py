@@ -9084,6 +9084,24 @@ def recalc_place_rating(db: Session, place: Place):
     place.num_ratings = denom
     _invalidate_places_cache()
 
+def _place_visible(place: Optional["Place"], caller_key: str) -> bool:
+    """THE visibility rule for a spot and everything hung off it -- its
+    hours, trailheads, photos, check-ins and ratings: an approved spot for
+    everyone, a pending one only for whoever submitted it, a rejected one
+    (or none) for nobody. Callers answer anything else as a 404, like a spot
+    that does not exist. `caller_key`: the caller's lower-cased address
+    (_bearer_key, or the signed-in account's own), "" when signed out.
+
+    A contributor's own content on a spot that stopped being visible stays
+    theirs to remove: the photo edit routes go by ownership alone, and the
+    photo list still shows the caller their own (get_visit_photos)."""
+    if place is None:
+        return False
+    if place.status == "approved":
+        return True
+    return (place.status == "pending" and bool(caller_key)
+            and (place.created_by or "").strip().lower() == caller_key)
+
 @app.post("/api/app/places/{place_id}/rate", response_model=PlaceSchema)
 def rate_app_place(place_id: int, rating: float, user_email: str,
                    request: Request, db: Session = Depends(get_db)):
@@ -9097,6 +9115,8 @@ def rate_app_place(place_id: int, rating: float, user_email: str,
 
     me = _caller_account(request, db, user_email)
     uid, user_email = me.id, (me.email or "").strip().lower()
+    if not _place_visible(db_place, user_email):
+        raise HTTPException(status_code=404, detail="Place not found")
     # Only travelers who actually completed the place may rate it.
     if not db.query(PlaceVisit).filter(
         PlaceVisit.user_id == uid, PlaceVisit.place_id == place_id
@@ -10898,7 +10918,7 @@ def claim_place_visit(place_id: int, claim: VisitClaimSchema,
     uid, email = me.id, (me.email or "").strip().lower()
 
     place = db.query(Place).filter(Place.id == place_id).first()
-    if not place:
+    if not _place_visible(place, email):
         raise HTTPException(status_code=404, detail="Place not found")
 
     if db.query(PlaceVisit).filter(
@@ -11103,7 +11123,8 @@ def add_visit_photo(
     # here -- otherwise anyone can post photos in another traveller's name.
     me = _caller_account(request, db, user_email)
     uid, email = me.id, (me.email or "").strip().lower()
-    if not db.query(Place).filter(Place.id == place_id).first():
+    if not _place_visible(db.query(Place).filter(Place.id == place_id).first(),
+                          email):
         raise HTTPException(status_code=404, detail="Place not found")
     if not db.query(PlaceVisit).filter(
         PlaceVisit.user_id == uid, PlaceVisit.place_id == place_id
@@ -11125,6 +11146,11 @@ def add_visit_photo(
                  .filter(PlaceVisit.user_id == uid, PlaceVisit.place_id == place_id)
                  .with_for_update().first())
         count = _visit_photo_count(db, uid, place_id)
+        # Asked again too: the spot may have been rejected while the file
+        # uploaded (the 404 drops the stored file, as every refusal here does).
+        if not _place_visible(db.query(Place).filter(Place.id == place_id)
+                              .first(), email):
+            raise HTTPException(status_code=404, detail="Place not found")
         if visit is None:
             raise HTTPException(status_code=403, detail="Complete this place before adding photos")
         if count >= VISIT_PHOTO_LIMIT:
@@ -11195,19 +11221,27 @@ def delete_visit_photo(place_id: int, photo_id: int, request: Request,
 
 @app.get("/api/app/places/{place_id}/photos")
 def get_visit_photos(place_id: int, request: Request, db: Session = Depends(get_db)):
-    rows = (
-        db.query(VisitPhoto)
-        .filter(VisitPhoto.place_id == place_id)
-        .order_by(VisitPhoto.id.desc())
-        .all()
-    )
+    """A spot's traveller photos, newest first, under the spot's own
+    visibility (_place_visible). On a spot nobody else may see -- rejected,
+    or someone else's pending one -- a signed-in caller still gets their OWN
+    photos there, so they can find them to replace or delete; anyone else,
+    and a caller with none, gets the 404 a missing spot gets."""
+    found = bearer_account(request)
+    caller = found[1] if found else None
+    place = db.query(Place).filter(Place.id == place_id).first()
+    q = db.query(VisitPhoto).filter(VisitPhoto.place_id == place_id)
+    if not _place_visible(place, _bearer_key(request, strict=False)):
+        if place is None or caller is None:
+            raise HTTPException(status_code=404, detail="Not found")
+        q = q.filter(VisitPhoto.user_id == caller)
+        if q.first() is None:
+            raise HTTPException(status_code=404, detail="Not found")
+    rows = q.order_by(VisitPhoto.id.desc()).all()
     # Photos are public, but a contributor's email is not: only ever echo the
     # caller's own address (the client uses it to mark "your photos"); everyone
     # else's is redacted so this endpoint can't enumerate who visited a place.
     # `mine` is what the app offers Replace and Delete on: the same account
     # test the edit routes make.
-    found = bearer_account(request)
-    caller = found[1] if found else None
     out = []
     for p in rows:
         mine = caller is not None and p.user_id == caller
@@ -11226,12 +11260,7 @@ def get_place_week_hours(place_id: int, request: Request, db: Session = Depends(
     is asking); anything else is a 404, like a spot that does not exist.
     """
     place = db.query(Place).filter(Place.id == place_id).first()
-    caller = _bearer_key(request, strict=False)
-    visible = place is not None and (
-        place.status == "approved"
-        or (place.status == "pending" and caller
-            and (place.created_by or "").strip().lower() == caller))
-    if not visible:
+    if not _place_visible(place, _bearer_key(request, strict=False)):
         raise HTTPException(status_code=404, detail="Not found")
     rows = [{"weekday": h.weekday, "opens": h.opens, "closes": h.closes, "closed": bool(h.closed)}
             for h in db.query(PlaceHours).filter(PlaceHours.place_id == place_id).all()]
@@ -11245,19 +11274,14 @@ def get_place_week_hours(place_id: int, request: Request, db: Session = Depends(
 def get_place_trailheads(place_id: int, request: Request, db: Session = Depends(get_db)):
     """The spot card's Trailhead section: recommended trailhead first, then
     by the admin's order, each with its routes (primary first) as
-    `[[lat, lon]]` lines. Visibility is the hours route's, copied: approved
-    spots for everyone, a pending one only for its submitter, else 404.
+    `[[lat, lon]]` lines. Visibility is _place_visible: approved spots for
+    everyone, a pending one only for its submitter, else 404.
 
     An empty list when the spot has trailheads switched off, rows or not:
     the switch is how an admin hides them without deleting their work.
     """
     place = db.query(Place).filter(Place.id == place_id).first()
-    caller = _bearer_key(request, strict=False)
-    visible = place is not None and (
-        place.status == "approved"
-        or (place.status == "pending" and caller
-            and (place.created_by or "").strip().lower() == caller))
-    if not visible:
+    if not _place_visible(place, _bearer_key(request, strict=False)):
         raise HTTPException(status_code=404, detail="Not found")
     if not place.trailheads_enabled:
         return {"trailheads": []}

@@ -1,0 +1,32 @@
+# Red run: test_spot_visibility.py against main.py at 4b42b91
+
+The 2 that pass guard what must not change: the hours route, which already had the rule, and approved spots.
+
+E       assert 200 == 404
+E        +  where 200 = <Response [200 OK]>.status_code
+E        +    where <Response [200 OK]> = _list(1)
+E       AssertionError: assert (3 == 2)
+E        +  where 3 = len([{'id': 6, 'image_url': '/uploads/993fc2af-5936-407a-b02a-aa968ddd744a.jpg', 'mine': False, 'user_email': None}, {'id'...mage_url': '/uploads/f9634eb1-8255-494b-9efd-8b80c735f31c.jpg', 'mine': True, 'user_email': 'ann-95e7861e@spots.test'}])
+E        +    where [{'id': 6, 'image_url': '/uploads/993fc2af-5936-407a-b02a-aa968ddd744a.jpg', 'mine': False, 'user_email': None}, {'id'...mage_url': '/uploads/f9634eb1-8255-494b-9efd-8b80c735f31c.jpg', 'mine': True, 'user_email': 'ann-95e7861e@spots.test'}] = json()
+E        +      where json = <Response [200 OK]>.json
+E       ValueError: too many values to unpack (expected 2)
+E       AssertionError: {"status":"added","id":13,"image_url":"/uploads/eb2cab7d-0da0-4841-a54d-b35154b4eac3.jpg","photos_used":2,"photos_left":1}
+E       assert 200 == 404
+E        +  where 200 = <Response [200 OK]>.status_code
+E       assert 200 == 404
+E        +  where 200 = <Response [200 OK]>.status_code
+E        +    where <Response [200 OK]> = _list(6)
+E       AssertionError: {"status":"added","id":18,"image_url":"/uploads/4ce6a412-3b8e-4249-8344-3d5ef74e94ae.jpg","photos_used":1,"photos_left":2}
+E       assert 200 == 404
+E        +  where 200 = <Response [200 OK]>.status_code
+E       assert 200 == 404
+E        +  where 200 = <Response [200 OK]>.status_code
+E        +    where <Response [200 OK]> = _list(987654321)
+FAILED test_spot_visibility.py::test_a_rejected_spots_photos_are_no_longer_publicly_listed
+FAILED test_spot_visibility.py::test_each_contributor_still_sees_only_their_own_photos_there
+FAILED test_spot_visibility.py::test_a_contributor_can_still_remove_and_replace_their_own
+FAILED test_spot_visibility.py::test_no_new_photo_check_in_or_rating_on_a_rejected_spot
+FAILED test_spot_visibility.py::test_a_pending_spot_is_open_to_its_submitter_and_nobody_else
+FAILED test_spot_visibility.py::test_a_rejection_during_an_upload_drops_the_stored_file
+FAILED test_spot_visibility.py::test_a_spot_that_does_not_exist_lists_nothing
+7 failed, 2 passed in 5.98s
