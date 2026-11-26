@@ -1,0 +1,55 @@
+# Red run: test_deletion_settlement.py against main.py at 4b42b91 (columns added only)
+(The last block was added later: the restore-adds-not-sets test, run with that one line put back as `row.coins = back`.)
+
+FAILED test_deletion_settlement.py::test_a_tampered_wallet_is_deleted_but_never_settled
+FAILED test_deletion_settlement.py::test_restoring_a_held_record_pays_nothing_and_reseals_nothing
+FAILED test_deletion_settlement.py::test_erasing_a_held_record_deposits_nothing
+FAILED test_deletion_settlement.py::test_a_broken_vault_seal_holds_the_settlement_and_the_wallet_keeps_its_coins
+FAILED test_deletion_settlement.py::test_a_wallet_tampered_after_deletion_is_not_resealed_by_restore
+FAILED test_deletion_settlement.py::test_retiring_a_held_ledger_clears_its_coin_figures
+6 failed, 3 passed, 10 warnings in 4.05s
+
+## Assertion lines, in order
+E           assert (5055, 100, True) == (55, 100, True)
+E             
+E             At index 0 diff: 5055 != 55
+E             Use -v to get more diff
+E           AssertionError: assert (5000, 2, Fal...1b4001', True) == (5000, 2, Fal...5296f', False)
+E             
+E             At index 3 diff: 'c636bca1a05fb09a160436225b35b7c5' != '4004e5ce3db713e5acc213ae06804a33'
+E             Use -v to get more diff
+E           AssertionError: assert ('2026-11-26T00:35:34.290526' and None)
+E            +  where '2026-11-26T00:35:34.290526' = <main.DeletedAccount object at 0x00000140435EB980>.purged_at
+E            +  and   None = <main.DeletedAccount object at 0x00000140435EB980>.settlement_held_reason
+E           AssertionError: assert (0, 3, False,...fb170d', True) == (15, 3, False...e6991c', True)
+E             
+E             At index 0 diff: 0 != 15
+E             Use -v to get more diff
+E           AssertionError: assert (40, 0, False...4bef5a', True) == (900, 0, Fals...68754', False)
+E             
+E             At index 0 diff: 40 != 900
+E             Use -v to get more diff
+E           assert (None == 0)
+E            +  where None = <main.DeletedAccount object at 0x00000140448408C0>.held_coins
+E           assert (30, True) == (50, True)
+E             
+E             At index 0 diff: 30 != 50
+E             Use -v to get more diff
+FAILED test_deletion_settlement.py::test_a_restore_keeps_coins_credited_after_the_deletion
+1 failed, 9 deselected in 3.95s
+
+## Review fixes, each run against the old line put back
+
+### 1. `_fulfil_pending` without the `User.status != "Deleted"` filter
+```
+E  AssertionError: assert (0, 0, False,...True) == (15, 3, True,...True)
+FAILED test_a_mint_never_pays_a_deleted_wallet_held_with_a_payout_pending
+```
+
+### 2. The erase trusting the deletion-time hold, with its `coins > 0` guard
+```
+E  assert (85, 100, True) == (100, 100, True)
+FAILED test_a_vault_held_wallet_is_settled_at_erasure_once_both_seals_verify
+E  TypeError: argument of type 'NoneType' is not iterable   (no hold recorded)
+FAILED test_a_wallet_tampered_after_deletion_is_held_at_erasure
+```

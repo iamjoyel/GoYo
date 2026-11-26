@@ -1419,6 +1419,18 @@ class DeletedAccount(Base):
     # .bind_deletions). Set once, never cleared by machine: a held record is
     # restored or erased only after a person has bound it (or cleared this).
     held_reason = Column(String, nullable=True)
+    # Why this account's coins were NOT settled: its wallet's or the vault's
+    # seal failed under the lock at deletion, restore or erasure
+    # (_settlement_hold). Unlike held_reason it holds only the money -- the
+    # account is still deleted, restorable and erased on schedule -- and
+    # nothing clears it but a person. Held at deletion, coins_at_deletion and
+    # paid_levels_at_deletion are 0, so nothing unverified is ever restorable;
+    # held later, they stay as the verified figures the vault took. held_coins
+    # and held_paid_levels are the wallet's figures as last read, unverified,
+    # for whoever reconciles.
+    settlement_held_reason = Column(String, nullable=True)
+    held_coins = Column(Integer, nullable=True)
+    held_paid_levels = Column(Integer, nullable=True)
 
 class MediaDeletionJob(Base):
     """Objects in storage that no row points at any more and that must go.
@@ -2047,7 +2059,16 @@ class AddressEvent(Base):
     account or a rename. A write naming an address that moved after the
     writer's session began, or one that nobody holds since it was released,
     is refused (see _guard_address_writes), so no live reference is left
-    under an address its account has left."""
+    under an address its account has left.
+
+    Raw addresses, so kept only as long as a check reads them: every reader
+    looks back minutes (the reuse fence, a sign-up ticket, a write's own
+    session), and retention.py deletes a row ADDRESS_EVENT_RETENTION_DAYS
+    after `at`. Past that, a write naming a long-released address that nobody
+    took again is no longer refused here -- its session is refused anyway
+    (the address left the account's token), and a row it leaves keyed to the
+    address blocks the next taking (_address_blockers) rather than reaching
+    whoever takes it."""
     __tablename__ = "address_events"
     id = Column(Integer, primary_key=True, index=True)
     address = Column(String, index=True)
@@ -2180,6 +2201,9 @@ _ADDITIVE_COLUMNS = [
     ("deleted_accounts", "ledger_expires_at", "VARCHAR", "VARCHAR"),
     ("deleted_accounts", "ledger_retired_at", "VARCHAR", "VARCHAR"),
     ("deleted_accounts", "held_reason", "VARCHAR", "VARCHAR"),
+    ("deleted_accounts", "settlement_held_reason", "VARCHAR", "VARCHAR"),
+    ("deleted_accounts", "held_coins", "INTEGER", "INTEGER"),
+    ("deleted_accounts", "held_paid_levels", "INTEGER", "INTEGER"),
 ]
 
 # Indexes on tables that ALREADY EXIST, on BOTH backends.
@@ -2210,6 +2234,10 @@ _ADDITIVE_INDEXES = [
     ("ix_login_events_user_id", "login_events", "user_id"),
     ("ix_app_feedback_user_id", "app_feedback", "user_id"),
     ("ix_deleted_accounts_user_id", "deleted_accounts", "user_id"),
+    # The retention sweep's range scan (retention.address_events). The model
+    # has had index=True on `at` since the table was created, so this only
+    # makes sure of it on a database where that create predates the index.
+    ("ix_address_events_at", "address_events", "at"),
 ]
 
 # One owner, one of each: a wallet, a preference profile, and a save, a visit
@@ -9073,6 +9101,24 @@ def recalc_place_rating(db: Session, place: Place):
     place.num_ratings = denom
     _invalidate_places_cache()
 
+def _place_visible(place: Optional["Place"], caller_key: str) -> bool:
+    """THE visibility rule for a spot and everything hung off it -- its
+    hours, trailheads, photos, check-ins and ratings: an approved spot for
+    everyone, a pending one only for whoever submitted it, a rejected one
+    (or none) for nobody. Callers answer anything else as a 404, like a spot
+    that does not exist. `caller_key`: the caller's lower-cased address
+    (_bearer_key, or the signed-in account's own), "" when signed out.
+
+    A contributor's own content on a spot that stopped being visible stays
+    theirs to remove: the photo edit routes go by ownership alone, and the
+    photo list still shows the caller their own (get_visit_photos)."""
+    if place is None:
+        return False
+    if place.status == "approved":
+        return True
+    return (place.status == "pending" and bool(caller_key)
+            and (place.created_by or "").strip().lower() == caller_key)
+
 @app.post("/api/app/places/{place_id}/rate", response_model=PlaceSchema)
 def rate_app_place(place_id: int, rating: float, user_email: str,
                    request: Request, db: Session = Depends(get_db)):
@@ -9086,6 +9132,8 @@ def rate_app_place(place_id: int, rating: float, user_email: str,
 
     me = _caller_account(request, db, user_email)
     uid, user_email = me.id, (me.email or "").strip().lower()
+    if not _place_visible(db_place, user_email):
+        raise HTTPException(status_code=404, detail="Place not found")
     # Only travelers who actually completed the place may rate it.
     if not db.query(PlaceVisit).filter(
         PlaceVisit.user_id == uid, PlaceVisit.place_id == place_id
@@ -9475,7 +9523,12 @@ def _fulfil_pending(db: Session):
     pending = (db.query(UserCoin, User.email)
                .join(User, User.id == UserCoin.user_id)
                .filter(UserCoin.awaiting_coins == True,
-                       UserCoin.owner_state == account_ownership.OWNED)
+                       UserCoin.owner_state == account_ownership.OWNED,
+                       # A deleted account's wallet is not paid. A held
+                       # deletion leaves the flag as it was (the wallet is not
+                       # written), and paying it would move coins the erasure
+                       # then cannot settle.
+                       User.status != "Deleted")
                .order_by(UserCoin.id.asc())
                .all())
     for _row, owner_email in pending:      # quarantined wallets wait for review
@@ -9754,9 +9807,41 @@ def backfill_deletion_deadlines() -> int:
     finally:
         db.close()
 
+def _settlement_hold(row: "UserCoin", v: "GlobalVault") -> Optional[str]:
+    """Why the coins between this wallet and the vault may not move, or None.
+    Asked under the vault lock with the wallet re-read: a seal that fails
+    means nobody can vouch for the figures, so moving them would launder an
+    edit (a tampered wallet into the vault, or back out under a fresh seal),
+    and _deposit_into would silently refuse a tampered vault after the wallet
+    had already been emptied."""
+    if not _coin_row_verified(row):
+        return "wallet seal did not verify"
+    if not _vault_verified(v):
+        return "vault seal did not verify"
+    return None
+
+def _hold_settlement(rec: "DeletedAccount", row: "UserCoin", reason: str):
+    """Mark the record's coins as held for reconciliation, keeping the first
+    reason and the wallet's figures as just read (under the vault lock). The
+    caller moves no coin and writes nothing to the wallet."""
+    rec.settlement_held_reason = rec.settlement_held_reason or reason
+    rec.held_coins = row.coins or 0
+    rec.held_paid_levels = row.paid_levels or 0
+
+def _audit_settlement_held(email: str, reason: str, via: str):
+    _audit("system", "account_settlement_held", target=email,
+           detail=f"{reason} ({via}); no coins moved, held for reconciliation",
+           severity="critical")
+
 def _soft_delete_account(db: Session, user: "User"):
     """Mark the account deleted (data retained 5 years), return its wallet
-    to the global vault, and open the 30-day restore window."""
+    to the global vault, and open the 30-day restore window.
+
+    The coins move only when the wallet's and the vault's seals both verify
+    under the lock (_settlement_hold). Otherwise the deletion goes ahead all
+    the same -- access revoked, the record filed, erasure on schedule -- but
+    the settlement is held: the wallet is left exactly as it is, the vault is
+    not touched, and the record restores nothing (_hold_settlement)."""
     row = _get_coin_row(db, user.email)
     v = _lock_vault(db)
     db.refresh(row)   # see _lock_vault
@@ -9767,11 +9852,15 @@ def _soft_delete_account(db: Session, user: "User"):
         # restore -- which reads the newest record -- would return nothing.
         db.commit()   # release the lock
         return
-    wallet, paid = row.coins or 0, row.paid_levels or 0
-    row.coins = 0
-    row.awaiting_coins = False
-    _seal_coin_row(row)
-    db.add(DeletedAccount(
+    held = _settlement_hold(row, v)
+    # Held: nothing unverified becomes restorable (the figures read go to
+    # held_coins/held_paid_levels instead).
+    wallet, paid = (0, 0) if held else (row.coins or 0, row.paid_levels or 0)
+    if not held:
+        row.coins = 0
+        row.awaiting_coins = False
+        _seal_coin_row(row)
+    rec = DeletedAccount(
         email=user.email,
         user_id=user.id,          # the work belongs to the account, not the address
         user_name=user.user_name,
@@ -9783,7 +9872,10 @@ def _soft_delete_account(db: Session, user: "User"):
         coins_at_deletion=wallet,
         paid_levels_at_deletion=paid,
         restored=False,
-    ))
+    )
+    if held:
+        _hold_settlement(rec, row, held)
+    db.add(rec)
     user.status = "Deleted"
     # The phone only cleared its own copy of the token; the token itself stayed
     # valid for the rest of its 30 days, so a "deleted" account could still
@@ -9791,8 +9883,12 @@ def _soft_delete_account(db: Session, user: "User"):
     _bump_token_version(db, user)
     # Wallet out and vault in, in ONE commit: these were two, and a crash
     # between them left the coins in neither.
-    _deposit_into(v, wallet)
+    if not held:
+        _deposit_into(v, wallet)
+    email = user.email
     db.commit()
+    if held:
+        _audit_settlement_held(email, held, "deletion")
 
 def _days_since(iso: str) -> float:
     try:
@@ -9873,16 +9969,41 @@ def _erase_deleted_account(db: Session, rec: "DeletedAccount",
     # The wallet of the account the record was filed for (user_id), never
     # whichever wallet the address now names: _deletion_hold has just said
     # the record is bound, and to this account.
+    # Decided afresh under the lock, whatever was held at deletion: coins
+    # whose seals verify now are settled (a vault mended since, a wallet a
+    # person has put right); a wallet whose seal fails -- whatever its
+    # balance, since paid_levels is sealed too -- or coins the vault cannot
+    # take never enter it, and the record keeps the wallet's last figures
+    # instead, because the purge is about to delete the row they came from.
     wallet = (db.query(UserCoin).filter(UserCoin.user_id == rec.user_id)
               .first())
-    if wallet is not None and _coin_row_verified(wallet):
+    newly_held = released = None
+    if wallet is not None:
         v = _lock_vault(db)
         db.refresh(wallet)   # see _lock_vault
-        if (wallet.coins or 0) > 0 and _coin_row_verified(wallet):
+        unsettled = _settlement_hold(wallet, v)
+        if (unsettled and not (wallet.coins or 0)
+                and _coin_row_verified(wallet)):
+            unsettled = None       # an empty, genuine wallet: nothing to move
+        if unsettled:
+            if not rec.settlement_held_reason:
+                newly_held = unsettled
+            _hold_settlement(rec, wallet, unsettled)
+        elif (wallet.coins or 0) > 0:
+            if rec.settlement_held_reason:
+                released = wallet.coins or 0
             _deposit_into(v, wallet.coins or 0)
-            db.flush()       # before the purge bulk-deletes the wallet row
+        db.flush()           # before the purge bulk-deletes the wallet row
     counts = purge_personal_data(db, rec.email, rec.user_id)
     db.commit()     # purge_personal_data commits too; this covers its {} path
+    if newly_held:
+        _audit_settlement_held(rec.email, newly_held, via)
+    if released:
+        # The reason stays on the record as history; this says what became
+        # of the coins it held.
+        _audit("system", "account_settlement_released", target=rec.email,
+               detail=f"{released} coins verified and returned to the vault "
+                      f"at erasure ({via})", severity="warning")
     _audit("system", "account_data_purged", target=rec.email,
            detail=f"{sum(counts.values())} rows across {len(counts)} tables"
                   + ("" if via == "sweep" else f" ({via})"),
@@ -9913,11 +10034,27 @@ def _restore_account(db: Session, user: "User", rec: "DeletedAccount") -> bool:
         return False
     user.status = "Active"
     rec.restored = True
-    back = min(rec.coins_at_deletion or 0, v.coins or 0) if _vault_verified(v) else 0
+    # The account comes back whatever the seals say; its coins only when they
+    # verify. A held settlement, or a seal that fails now (a wallet edited
+    # since the deletion), pays nothing and writes nothing to the wallet: a
+    # fresh seal over it would make the edit genuine. coins_at_deletion stays
+    # as the verified figure the vault still owes, for whoever reconciles.
+    unsettled = rec.settlement_held_reason or _settlement_hold(row, v)
+    if unsettled:
+        newly_held = not rec.settlement_held_reason
+        _hold_settlement(rec, row, unsettled)
+        email = user.email
+        db.commit()
+        if newly_held:
+            _audit_settlement_held(email, unsettled, "restore")
+        return True
+    back = min(rec.coins_at_deletion or 0, v.coins or 0)
     if back > 0:
         v.coins = (v.coins or 0) - back
         _seal_vault(v)
-    row.coins = back
+    # Added, not set: a referral can settle into a deleted referrer's wallet
+    # (see _erase_deleted_account), and overwriting it lost those coins.
+    row.coins = (row.coins or 0) + back
     row.paid_levels = rec.paid_levels_at_deletion or 0
     row.awaiting_coins = False
     _seal_coin_row(row)
@@ -10403,6 +10540,11 @@ def _expire_ledger(db: Session, rec_id: int) -> str:
         rec.coins_at_deletion = 0
         rec.granted_at_deletion = 0
         rec.paid_levels_at_deletion = 0
+        # A held settlement's figures are coin figures too; its reason stays.
+        if rec.held_coins is not None:
+            rec.held_coins = 0
+        if rec.held_paid_levels is not None:
+            rec.held_paid_levels = 0
         rec.user_name = None
         db.commit()
         return "retired"
@@ -10793,7 +10935,7 @@ def claim_place_visit(place_id: int, claim: VisitClaimSchema,
     uid, email = me.id, (me.email or "").strip().lower()
 
     place = db.query(Place).filter(Place.id == place_id).first()
-    if not place:
+    if not _place_visible(place, email):
         raise HTTPException(status_code=404, detail="Place not found")
 
     if db.query(PlaceVisit).filter(
@@ -10998,7 +11140,8 @@ def add_visit_photo(
     # here -- otherwise anyone can post photos in another traveller's name.
     me = _caller_account(request, db, user_email)
     uid, email = me.id, (me.email or "").strip().lower()
-    if not db.query(Place).filter(Place.id == place_id).first():
+    if not _place_visible(db.query(Place).filter(Place.id == place_id).first(),
+                          email):
         raise HTTPException(status_code=404, detail="Place not found")
     if not db.query(PlaceVisit).filter(
         PlaceVisit.user_id == uid, PlaceVisit.place_id == place_id
@@ -11020,6 +11163,11 @@ def add_visit_photo(
                  .filter(PlaceVisit.user_id == uid, PlaceVisit.place_id == place_id)
                  .with_for_update().first())
         count = _visit_photo_count(db, uid, place_id)
+        # Asked again too: the spot may have been rejected while the file
+        # uploaded (the 404 drops the stored file, as every refusal here does).
+        if not _place_visible(db.query(Place).filter(Place.id == place_id)
+                              .first(), email):
+            raise HTTPException(status_code=404, detail="Place not found")
         if visit is None:
             raise HTTPException(status_code=403, detail="Complete this place before adding photos")
         if count >= VISIT_PHOTO_LIMIT:
@@ -11090,19 +11238,27 @@ def delete_visit_photo(place_id: int, photo_id: int, request: Request,
 
 @app.get("/api/app/places/{place_id}/photos")
 def get_visit_photos(place_id: int, request: Request, db: Session = Depends(get_db)):
-    rows = (
-        db.query(VisitPhoto)
-        .filter(VisitPhoto.place_id == place_id)
-        .order_by(VisitPhoto.id.desc())
-        .all()
-    )
+    """A spot's traveller photos, newest first, under the spot's own
+    visibility (_place_visible). On a spot nobody else may see -- rejected,
+    or someone else's pending one -- a signed-in caller still gets their OWN
+    photos there, so they can find them to replace or delete; anyone else,
+    and a caller with none, gets the 404 a missing spot gets."""
+    found = bearer_account(request)
+    caller = found[1] if found else None
+    place = db.query(Place).filter(Place.id == place_id).first()
+    q = db.query(VisitPhoto).filter(VisitPhoto.place_id == place_id)
+    if not _place_visible(place, _bearer_key(request, strict=False)):
+        if place is None or caller is None:
+            raise HTTPException(status_code=404, detail="Not found")
+        q = q.filter(VisitPhoto.user_id == caller)
+        if q.first() is None:
+            raise HTTPException(status_code=404, detail="Not found")
+    rows = q.order_by(VisitPhoto.id.desc()).all()
     # Photos are public, but a contributor's email is not: only ever echo the
     # caller's own address (the client uses it to mark "your photos"); everyone
     # else's is redacted so this endpoint can't enumerate who visited a place.
     # `mine` is what the app offers Replace and Delete on: the same account
     # test the edit routes make.
-    found = bearer_account(request)
-    caller = found[1] if found else None
     out = []
     for p in rows:
         mine = caller is not None and p.user_id == caller
@@ -11121,12 +11277,7 @@ def get_place_week_hours(place_id: int, request: Request, db: Session = Depends(
     is asking); anything else is a 404, like a spot that does not exist.
     """
     place = db.query(Place).filter(Place.id == place_id).first()
-    caller = _bearer_key(request, strict=False)
-    visible = place is not None and (
-        place.status == "approved"
-        or (place.status == "pending" and caller
-            and (place.created_by or "").strip().lower() == caller))
-    if not visible:
+    if not _place_visible(place, _bearer_key(request, strict=False)):
         raise HTTPException(status_code=404, detail="Not found")
     rows = [{"weekday": h.weekday, "opens": h.opens, "closes": h.closes, "closed": bool(h.closed)}
             for h in db.query(PlaceHours).filter(PlaceHours.place_id == place_id).all()]
@@ -11140,19 +11291,14 @@ def get_place_week_hours(place_id: int, request: Request, db: Session = Depends(
 def get_place_trailheads(place_id: int, request: Request, db: Session = Depends(get_db)):
     """The spot card's Trailhead section: recommended trailhead first, then
     by the admin's order, each with its routes (primary first) as
-    `[[lat, lon]]` lines. Visibility is the hours route's, copied: approved
-    spots for everyone, a pending one only for its submitter, else 404.
+    `[[lat, lon]]` lines. Visibility is _place_visible: approved spots for
+    everyone, a pending one only for its submitter, else 404.
 
     An empty list when the spot has trailheads switched off, rows or not:
     the switch is how an admin hides them without deleting their work.
     """
     place = db.query(Place).filter(Place.id == place_id).first()
-    caller = _bearer_key(request, strict=False)
-    visible = place is not None and (
-        place.status == "approved"
-        or (place.status == "pending" and caller
-            and (place.created_by or "").strip().lower() == caller))
-    if not visible:
+    if not _place_visible(place, _bearer_key(request, strict=False)):
         raise HTTPException(status_code=404, detail="Not found")
     if not place.trailheads_enabled:
         return {"trailheads": []}
