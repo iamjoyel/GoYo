@@ -9101,6 +9101,94 @@ def recalc_place_rating(db: Session, place: Place):
     place.num_ratings = denom
     _invalidate_places_cache()
 
+# What a stored rating is: a finite number from 1 to 5. The route checks it
+# (_rating_is_valid) and, on Postgres, so does the table (PLACE_RATING_CHECK):
+# its float columns hold NaN and +/-Infinity, and a single NaN row makes the
+# spot's average NaN. 'NaN' sorts above every number in Postgres, so the range
+# alone refuses it; the last clause says so for whoever reads this next.
+PLACE_RATING_CHECK = "ck_place_ratings_rating_valid"
+_PG_RATING_VALID = "rating >= 1 AND rating <= 5 AND rating <> 'NaN'::float8"
+
+def _rating_is_valid(value) -> bool:
+    return (isinstance(value, (int, float)) and math.isfinite(value)
+            and 1 <= value <= 5)
+
+def repair_place_ratings(bind) -> dict:
+    """Delete stored ratings that are not a finite 1 to 5, recalculate the
+    places they were part of, and on Postgres add PLACE_RATING_CHECK so the
+    table refuses them from then on. Deleted, not quarantined: a NaN or an
+    out-of-range value says nothing about the spot that could be kept, and
+    the traveller can simply rate again. Places whose stored average is
+    itself not a number from 0 to 5 are recalculated too.
+
+    Runs at startup under the schema lock, and is idempotent: once the
+    constraint is in place no bad row can exist, so later runs only look.
+    SQLite has no constraint here (it stores NaN as NULL, which the NOT NULL
+    column refuses), so it is cleaned on every run instead. Returns
+    {"deleted": n, "places": [ids recalculated], "constraint": present}."""
+    is_pg = bind.dialect.name == "postgresql"
+    if is_pg:
+        bad_rating = f"NOT ({_PG_RATING_VALID})"
+        bad_average = ("NOT (rating >= 0 AND rating <= 5 "
+                       "AND rating <> 'NaN'::float8)")
+    else:
+        bad_rating = "rating IS NULL OR NOT (rating >= 1 AND rating <= 5)"
+        bad_average = "NOT (rating >= 0 AND rating <= 5)"
+
+    def _has_check(conn) -> bool:
+        return conn.execute(text(
+            "SELECT 1 FROM pg_constraint WHERE conname = :n "
+            "AND conrelid = 'place_ratings'::regclass"),
+            {"n": PLACE_RATING_CHECK}).first() is not None
+
+    deleted, places, constraint = 0, set(), False
+    with bind.connect() as conn:
+        if is_pg:
+            # Bounded, so a boot waits at most this long for the table.
+            conn.execute(text("SET LOCAL lock_timeout = '10s'"))
+            constraint = _has_check(conn)
+        if not constraint:
+            if is_pg:
+                # Nothing may write a rating between the clean-up and the
+                # ALTER, or the old container still serving mid-deploy could
+                # slip in a NaN and the ALTER would fail on it. ACCESS
+                # EXCLUSIVE from the start, as the ALTER needs: taking a
+                # weaker lock first and upgrading could deadlock with a
+                # request that has read the table and is about to write it.
+                conn.execute(text(
+                    "LOCK TABLE place_ratings IN ACCESS EXCLUSIVE MODE"))
+                constraint = _has_check(conn)   # another worker beat us to it
+            if not constraint:
+                rows = conn.execute(text(
+                    f"DELETE FROM place_ratings WHERE {bad_rating} "
+                    f"RETURNING place_id")).all()
+                deleted = len(rows)
+                places = {r[0] for r in rows if r[0] is not None}
+                if is_pg:
+                    conn.execute(text(
+                        f"ALTER TABLE place_ratings ADD CONSTRAINT "
+                        f"{PLACE_RATING_CHECK} CHECK ({_PG_RATING_VALID})"))
+                    constraint = True
+        conn.commit()
+        places |= {r[0] for r in conn.execute(text(
+            f"SELECT id FROM places WHERE {bad_average}"))}
+        conn.commit()
+
+    if places:
+        with Session(bind=bind, autoflush=False) as db:
+            for pid in sorted(places):
+                place = db.get(Place, pid)
+                if place is not None:
+                    recalc_place_rating(db, place)
+                    db.commit()
+        _invalidate_places_cache()
+    if deleted or places:
+        # Counts only: the rows named no one worth naming in a log.
+        log.warning("[ratings] deleted %d invalid ratings, recalculated %d "
+                    "places", deleted, len(places))
+    return {"deleted": deleted, "places": sorted(places),
+            "constraint": constraint}
+
 def _place_visible(place: Optional["Place"], caller_key: str) -> bool:
     """THE visibility rule for a spot and everything hung off it -- its
     hours, trailheads, photos, check-ins and ratings: an approved spot for
@@ -9124,7 +9212,10 @@ def rate_app_place(place_id: int, rating: float, user_email: str,
                    request: Request, db: Session = Depends(get_db)):
     if not user_email or not user_email.strip():
         raise HTTPException(status_code=401, detail="Sign in to rate places")
-    if rating < 1 or rating > 5:
+    # `rating < 1 or rating > 5` let NaN through (every comparison with it is
+    # false), the query parser hands over "NaN" and "Infinity" as floats, and
+    # Postgres keeps both: one such rating made the spot's average NaN.
+    if not _rating_is_valid(rating):
         raise HTTPException(status_code=400, detail="Rating must be between 1 and 5")
     db_place = db.query(Place).filter(Place.id == place_id).first()
     if not db_place:
@@ -18385,6 +18476,14 @@ try:
     backfill_deletion_deadlines()
 except Exception as _exc:  # noqa: BLE001
     print(f"[schema] could not backfill deleted_accounts deadlines: {_exc}")
+# Before the constraint can go on, the NaN and out-of-range ratings the old
+# route let in must go (repair_place_ratings). A failure leaves the API up
+# without the constraint, and the next start tries again.
+try:
+    repair_place_ratings(engine)
+except Exception as _exc:  # noqa: BLE001
+    print(f"[schema] could not repair place ratings or add "
+          f"{PLACE_RATING_CHECK}: {_exc}")
 backfill_account_ownership()
 _reseal_wallets_at_startup()      # only with GOYO_WALLET_SEAL=v2
 _end_schema_lock(_schema_lock)
