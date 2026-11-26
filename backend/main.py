@@ -4262,7 +4262,7 @@ def register_user(user: RegisterSchema, actor: str = Depends(admin_actor),
     hashed_password = get_password_hash(user.password)
     joined_date = datetime.now().strftime("%b %d, %Y")
 
-    _claim_address(db, email)
+    _claim_address(db, email, actor=actor)
     new_user = User(
         user_name=user_name,
         email=email,
@@ -5215,6 +5215,11 @@ def signup_send_code(req: SignupCodeRequest, db: Session = Depends(get_db)):
     if db.query(User).filter(User.email == email).first():
         return {"status": "already_registered",
                 "message": "That account already exists — sign in instead."}
+    # Nothing is mailed for a sign-up the last step would refuse. No oracle:
+    # the ticket proves the caller's provider verified this mailbox.
+    blockers = _address_blockers(db, email)
+    if blockers:
+        raise _acquisition_held(db, email, blockers, "signup code: ")
     _issue_signup_code(db, email)
     return {"status": "sent", "email": email,
             "expires_in_minutes": LOGIN_CODE_TTL_MIN,
@@ -5286,10 +5291,10 @@ def signup_complete(req: SignupCompleteRequest, request: Request,
         db.commit()
         raise invalid
 
-    # Verified — burn every code for this address and create the account.
+    # Verified — burn every code for this address and create the account, in
+    # one commit: a refused address (_claim_address rolls back) keeps its code.
     (db.query(LoginCode)
        .filter(LoginCode.email == email, LoginCode.purpose == "signup").delete())
-    db.commit()
     user = _create_oauth_user(
         db, email, first_name, last_name, dob, gender,
         picture=claims.get("picture") or None,
@@ -13644,21 +13649,22 @@ def _address_blockers(db: Session, address: str,
     return out
 
 def _claim_address(db: Session, address: str,
-                   acquirer_id: Optional[int] = None) -> None:
+                   acquirer_id: Optional[int] = None,
+                   actor: str = "system") -> None:
     """Hold `address` exclusively for the caller's transaction, or 409 when it
     still has anything attached (_address_blockers). The caller commits."""
     a = _norm_address(address)
     _lock_address(db, a, shared=False)
     blockers = _address_blockers(db, a, acquirer_id)
     if blockers:
-        raise _acquisition_held(db, a, blockers)
+        raise _acquisition_held(db, a, blockers, actor=actor)
 
 def _acquisition_held(db: Session, address: str, reasons: List[str],
-                      context: str = "") -> HTTPException:
+                      context: str = "", actor: str = "system") -> HTTPException:
     """Roll back (which releases the address lock), audit why, and return the
     409 for the caller to raise: ADDRESS_UNAVAILABLE, whatever the reasons."""
     db.rollback()
-    _audit("system", "address_acquisition_held", target=_norm_address(address),
+    _audit(actor, "address_acquisition_held", target=_norm_address(address),
            detail=context + ",".join(reasons), severity="warning")
     return HTTPException(status_code=409, detail=ADDRESS_UNAVAILABLE)
 

@@ -48,6 +48,17 @@ def _quiet(monkeypatch):
     yield
     main.AccessGuardMiddleware._auth_hits.clear()
     main._CODE_FAILURES.clear()
+    # CI runs every file on one database: an unbound, unsettled deletion
+    # record left behind would turn account_cutover_status's deletions_bound
+    # off for every file after this one.
+    s = main.SessionLocal()
+    try:
+        s.query(main.DeletedAccount).filter(
+            main.DeletedAccount.email.like("%@acq.test")).delete(
+                synchronize_session=False)
+        s.commit()
+    finally:
+        s.close()
 
 
 @pytest.fixture
@@ -144,6 +155,45 @@ def test_signup_onto_a_tied_up_address_is_a_generic_409(db, stage):
     assert any(reason in (d or "") for d in _held_rows(db, a))
 
 
+def test_a_blocked_signup_keeps_its_code(db):
+    """The code was burned before the address check, so a block that clears
+    (the reuse fence lasts two minutes) left the traveller with a dead code."""
+    a = _addr("signup-keep")
+    _just_released(db, a)
+    assert _signup(db, a).status_code == 409
+    db.expire_all()
+    assert db.query(main.LoginCode).filter(
+        main.LoginCode.email == a, main.LoginCode.purpose == "signup").count() == 1
+
+
+@pytest.mark.parametrize("stage", BLOCKERS, ids=lambda f: f.__name__)
+def test_signup_send_code_for_a_tied_up_address_is_a_generic_409(db, stage, monkeypatch):
+    """No code is mailed for a sign-up the last step will refuse."""
+    sent = []
+    monkeypatch.setattr(main, "send_email",
+                        lambda to, subject, html, sender=None: sent.append(to) or True)
+    a = _addr("sendcode")
+    stage(db, a)
+    ticket = main.create_signup_ticket(a, "google")
+    r = client.post("/api/auth/signup/send-code", json={"signup_ticket": ticket})
+    assert r.status_code == 409, r.text
+    assert r.json() == GENERIC
+    assert a not in sent
+    db.expire_all()
+    assert db.query(main.LoginCode).filter(main.LoginCode.email == a).count() == 0
+
+
+def test_signup_send_code_for_a_free_address_still_mails(db, monkeypatch):
+    sent = []
+    monkeypatch.setattr(main, "send_email",
+                        lambda to, subject, html, sender=None: sent.append(to) or True)
+    a = _addr("sendcode-free")
+    ticket = main.create_signup_ticket(a, "google")
+    r = client.post("/api/auth/signup/send-code", json={"signup_ticket": ticket})
+    assert r.status_code == 200 and r.json()["status"] == "sent"
+    assert a in sent
+
+
 def test_signup_onto_a_free_address_still_works(db):
     a = _addr("signup-free")
     r = _signup(db, a)
@@ -207,6 +257,20 @@ def test_admin_create_onto_a_tied_up_address_is_a_generic_409(db, stage):
     assert r.json() == GENERIC
     assert _users(db, a) == 0
     assert any(reason in (d or "") for d in _held_rows(db, a))
+
+
+def test_a_refused_admin_create_names_the_admin_in_the_audit(db):
+    a_admin = _addr("boss")
+    _user(db, a_admin, role="Admin")
+    headers = {"Authorization": f"Bearer {main.create_session_token(a_admin, amr='otp')}"}
+    a = _addr("create-actor")
+    _leftover_support(db, a)
+    assert _create(headers, a).status_code == 409
+    db.expire_all()
+    row = db.query(main.AuditLog).filter(
+        main.AuditLog.action == "address_acquisition_held",
+        main.AuditLog.target == a).one()
+    assert row.actor == a_admin
 
 
 def test_admin_create_with_a_malformed_address_is_still_a_400(db):

@@ -14,7 +14,8 @@ typed something wrong", and admin create-user named the reason ("a deleted accou
 
 | Path | Refusal | Before | After |
 |---|---|---|---|
-| Signup complete → `_create_oauth_user` → `_claim_address` | any blocker | 409 generic, audited | unchanged (pinned by tests) |
+| Signup send-code | any blocker | 200, code mailed | 409 generic, audited, nothing mailed (review #2) |
+| Signup complete → `_create_oauth_user` → `_claim_address` | any blocker | 409 generic, audited, code burned | 409 unchanged; the code survives the refusal (review #1) |
 | Admin create-user `register_user` | exact-case account holds it | 400 "Email already registered" / "...recover it" | pre-check removed: `_claim_address` answers 409 generic, audited |
 | Login-email start | another account holds it | 400 `EMAIL_CHANGE_UNAVAILABLE` | 409 generic; checks **every** blocker (`_address_blockers`), so no code goes to an address with leftovers; still audited `admin_email_change_refused` and counted toward the hour lock (the oracle rule) |
 | Login-email confirm, pre-check | another account holds it | 400, pending change deleted | 409 generic, pending change deleted, audited `address_acquisition_held` |
