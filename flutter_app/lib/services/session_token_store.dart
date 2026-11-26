@@ -121,6 +121,17 @@ class SessionTokenStore {
     return true;
   }
 
+  /// [clear], but only while the token held is still [expected]: what ends a
+  /// session the server refused. A sign-in since then has a token of its
+  /// own -- even one at the same address, for another account -- and its
+  /// session is not over. Synchronous, so the comparison and the clearing
+  /// are one step; null, with nothing cleared, when another token has taken
+  /// its place, or when no token has been read yet (call after [read]).
+  Future<void>? clearIfHeld(String expected) {
+    if (!_loaded || _cached != expected) return null;
+    return clear();
+  }
+
   /// Forgets the session in both stores (sign-out, deletion, ended session).
   Future<void> clear() {
     _set('');

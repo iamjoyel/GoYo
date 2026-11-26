@@ -5,6 +5,7 @@ import 'package:flutter/foundation.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 
 import '../api_config.dart';
+import 'account_identity.dart';
 import 'app_sync.dart';
 import 'secure_http.dart' as http; // pinned client: Bearer token + telemetry
 
@@ -129,16 +130,33 @@ class ProfileCache {
   Future<ProfileRefresh> refresh(String email) {
     final key = _norm(email);
     if (key.isEmpty) return Future.value(const ProfileRefresh());
+    final running = _inFlight[key];
+    if (running != null) return running;
+    late final Future<ProfileRefresh> flight;
     // A block body, not `=> _inFlight.remove(key)`: remove() returns the
     // stored Future, which IS this whenComplete's own result, and
     // whenComplete waits on a Future its callback returns — so it would wait
-    // on itself, forever.
-    return _inFlight[key] ??= _refresh(email).whenComplete(() {
-      _inFlight.remove(key);
+    // on itself, forever. Removed only if still ours: [forgetInFlight] may
+    // have let a newer one in since.
+    flight = _refresh(email).whenComplete(() {
+      if (identical(_inFlight[key], flight)) _inFlight.remove(key);
     });
+    return _inFlight[key] = flight;
   }
 
+  /// Cuts every refresh in flight loose, at sign-out and before any wipe
+  /// (AccountCaches.clearBeforeWipe). Whoever awaits one still gets its
+  /// answer, but the next account's refresh sends its own rather than
+  /// joining the last one's: by then the same address can belong to another
+  /// account, and it was handed the previous account's profile.
+  void forgetInFlight() => _inFlight.clear();
+
   Future<ProfileRefresh> _refresh(String email) async {
+    // Whose refresh this is (AccountIdentity.session), held against the
+    // session when it lands: the address alone cannot tell two accounts
+    // apart once it has passed from one to the other.
+    final session =
+        AccountIdentity.session(await SharedPreferences.getInstance());
     final results = await Future.wait([
       _getJson(_url('user/${_encoded(email)}')),
       // Through ProgressSync, which Explore's open shares: each tab sent its
@@ -158,7 +176,7 @@ class ProfileCache {
 
     // A part that failed writes nothing: the last known value stays on disk.
     if (payload != null) {
-      await _writeBestEffort(email, progress: payload);
+      await _writeBestEffort(email, progress: payload, session: session);
     }
     return ProfileRefresh(avatarPath: avatarPath, progress: payload);
   }
@@ -204,16 +222,18 @@ class ProfileCache {
   /// loses the payload `ProgressSync.apply` needs (completed ids, vault) over
   /// a cache it could have done without.
   Future<void> _writeBestEffort(String email,
-      {Map<String, dynamic>? progress}) async {
+      {Map<String, dynamic>? progress, String? session}) async {
     try {
-      await _write(email, progress: progress);
+      await _write(email, progress: progress, session: session);
     } catch (e) {
       if (kDebugMode) debugPrint('ProfileCache: write failed: $e');
     }
   }
 
+  /// [session]: the session a refresh was sent for (AccountIdentity.session),
+  /// which must still be the one signed in.
   Future<void> _write(String email,
-      {Map<String, dynamic>? progress, int? savedCount}) async {
+      {Map<String, dynamic>? progress, int? savedCount, String? session}) async {
     final key = _norm(email);
     if (key.isEmpty) return;
     // Read, merge and set with no await between them. setString updates the
@@ -225,6 +245,7 @@ class ProfileCache {
     // _logOut's prefs.clear() would otherwise put the signed-out account's
     // numbers back on a phone that was just wiped of them.
     if (_norm(prefs.getString('user_email') ?? '') != key) return;
+    if (session != null && AccountIdentity.session(prefs) != session) return;
     final current = _stored(prefs, email) ?? const <String, dynamic>{};
     final kept = current['progress'];
     final mergedProgress = <String, dynamic>{

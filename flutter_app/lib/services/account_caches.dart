@@ -4,6 +4,7 @@ import 'api_cache.dart';
 import 'avatar_cache.dart';
 import 'offline_visit_queue.dart';
 import 'people_cache.dart';
+import 'profile_cache.dart';
 import 'saved_spots_store.dart';
 
 /// Every per-account cache that outlives `prefs.clear()`, for sign-out and
@@ -25,6 +26,7 @@ class AccountCaches {
   /// current.
   static void clearBeforeWipe() {
     ApiCache.instance.clearMemory();
+    ProfileCache.instance.forgetInFlight();
     OfflineVisitQueue.instance.clearForSignOut();
     unawaited(AvatarCache.instance.clear());
     // Other travellers' faces, seen in Connect from this account: on a

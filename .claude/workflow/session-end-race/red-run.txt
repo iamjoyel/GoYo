@@ -1,0 +1,212 @@
+Resolving dependencies...
+Downloading packages...
+  _flutterfire_internals 1.3.77 (1.4.0 available)
+  app_links 7.0.0 (7.2.2 available)
+  app_links_linux 1.0.3 (1.0.5 available)
+  app_links_platform_interface 2.0.2 (2.0.4 available)
+  app_links_web 1.0.4 (1.0.5 available)
+  archive 4.0.9 (4.7.1 available)
+  audio_session 0.1.25 (0.2.4 available)
+  battery_plus 6.2.3 (7.1.2 available)
+  bluez 0.8.3 (0.9.0 available)
+  cached_network_image 3.4.1 (4.0.7 available)
+  cached_network_image_platform_interface 4.1.1 (5.0.4 available)
+  cached_network_image_web 1.3.1 (2.0.5 available)
+  cli_util 0.4.2 (0.6.1 available)
+  clock 1.1.2 (1.1.3 available)
+  code_assets 1.0.0 (2.2.0 available)
+  connectivity_plus 7.3.0 (7.3.2 available)
+  cross_file 0.3.5+2 (0.4.0 available)
+  crypto 3.0.7 (3.0.8 available)
+  dbus 0.7.14 (0.8.1 available)
+  device_info_plus 13.2.0 (13.3.0 available)
+  file_selector_linux 0.9.4 (0.9.4+1 available)
+  file_selector_macos 0.9.5 (0.9.5+2 available)
+  file_selector_windows 0.9.3+5 (0.9.3+6 available)
+  firebase_core 4.15.0 (5.2.0 available)
+  firebase_core_platform_interface 8.1.1 (8.2.0 available)
+  firebase_core_web 3.12.0 (4.2.0 available)
+  firebase_messaging 16.7.0 (17.1.0 available)
+  firebase_messaging_platform_interface 4.10.0 (4.12.0 available)
+  firebase_messaging_web 4.2.5 (4.4.0 available)
+  flutter_cache_manager 3.4.1 (3.5.0 available)
+  flutter_map 8.3.0 (8.3.2 available)
+  flutter_secure_storage 11.0.0 (11.2.0 available)
+  flutter_secure_storage_darwin 0.4.0 (0.4.3 available)
+  flutter_secure_storage_linux 3.0.2 (3.0.3 available)
+  flutter_secure_storage_platform_interface 2.0.3 (2.1.1 available)
+  geolocator 14.0.3 (14.1.2 available)
+  geolocator_android 5.0.3 (5.2.1 available)
+  geolocator_apple 2.3.14 (2.4.3 available)
+  geolocator_platform_interface 4.2.8 (4.4.1 available)
+  glob 2.1.3 (2.2.0 available)
+  google_fonts 8.0.2 (9.0.0 available)
+  google_sign_in_android 7.2.11 (7.2.19 available)
+  google_sign_in_ios 6.3.0 (6.4.0 available)
+  gsettings 0.2.8 (0.2.9 available)
+  hooks 1.0.2 (2.2.0 available)
+  image 4.8.0 (4.13.1 available)
+  image_cropper 12.2.1 (14.0.0 available)
+  image_cropper_for_web 7.0.0 (8.0.1 available)
+  image_cropper_platform_interface 8.0.0 (9.0.0 available)
+  image_picker 1.2.2 (1.2.4 available)
+  image_picker_android 0.8.13+17 (0.8.13+25 available)
+  image_picker_ios 0.8.13+6 (0.8.13+16 available)
+  image_picker_platform_interface 2.11.1 (2.11.2 available)
+  intl 0.20.2 (0.20.3 available)
+  jni 1.0.0 (1.2.1 available)
+  jni_flutter 1.0.1 (1.1.0 available)
+  just_audio 0.9.46 (0.10.6 available)
+  latlong2 0.9.1 (0.10.1 available)
+  local_auth 2.3.0 (3.0.2 available)
+  local_auth_android 1.0.56 (2.3.0 available)
+  local_auth_darwin 1.6.1 (2.0.5 available)
+  local_auth_windows 1.0.11 (2.0.2 available)
+  matcher 0.12.19 (0.12.20 available)
+  material_color_utilities 0.13.0 (0.13.1 available)
+  meta 1.17.0 (1.19.0 available)
+  mime 2.0.0 (2.1.0 available)
+  native_toolchain_c 0.17.6 (0.19.6 available)
+  nm 0.5.0 (0.6.0 available)
+  objective_c 9.3.0 (9.6.4 available)
+  octo_image 2.1.0 (2.1.5 available)
+  package_config 2.2.0 (3.0.0 available)
+  package_info_plus 10.2.0 (10.2.2 available)
+  path_provider 2.1.5 (2.1.6 available)
+  path_provider_linux 2.2.1 (2.2.2 available)
+  path_provider_platform_interface 2.1.2 (2.1.3 available)
+  permission_handler 12.0.3 (13.0.2 available)
+  permission_handler_android 13.0.1 (14.1.1 available)
+  permission_handler_apple 9.5.0 (9.6.5 available)
+  permission_handler_platform_interface 4.4.0 (4.4.1 available)
+  permission_handler_windows 0.2.2 (0.2.4 available)
+  petitparser 7.0.2 (7.1.0 available)
+  platform 3.1.6 (3.2.0 available)
+  posix 6.5.0 (6.5.4 available)
+  pub_semver 2.2.0 (2.2.1 available)
+  record 6.2.1 (7.2.0 available)
+  record_android 1.5.2 (2.3.0 available)
+  record_ios 1.2.1 (2.1.1 available)
+  record_linux 1.3.1 (2.2.0 available)
+  record_macos 1.2.2 (2.1.1 available)
+  record_platform_interface 1.6.0 (2.2.0 available)
+  record_web 1.3.0 (2.2.0 available)
+  record_windows 1.0.7 (2.4.0 available)
+  shared_preferences 2.5.5 (2.5.6 available)
+  shared_preferences_android 2.4.23 (2.5.5 available)
+  shared_preferences_foundation 2.5.6 (2.6.2 available)
+  sign_in_with_apple 8.1.0 (8.2.0 available)
+  sqflite 2.4.2+1 (2.4.6 available)
+  sqflite_android 2.4.2+3 (2.4.6 available)
+  sqflite_common 2.5.8 (2.5.17 available)
+  sqflite_darwin 2.4.2 (2.4.6 available)
+  sqflite_platform_interface 2.4.0 (2.4.4 available)
+  stack_trace 1.12.1 (1.12.2 available)
+  synchronized 3.4.0+1 (3.6.1+1 available)
+  test_api 0.7.10 (0.7.15 available)
+  upower 0.7.0 (0.8.0 available)
+  url_launcher 6.3.2 (6.3.3 available)
+  url_launcher_android 6.3.30 (6.3.35 available)
+  url_launcher_ios 6.4.1 (6.4.2 available)
+  url_launcher_linux 3.2.2 (3.2.3 available)
+  url_launcher_macos 3.2.5 (3.2.6 available)
+  url_launcher_windows 3.1.5 (3.1.6 available)
+  uuid 4.5.3 (4.6.0 available)
+  vector_math 2.2.0 (2.4.4 available)
+  vm_service 15.0.2 (15.4.0 available)
+  web 1.1.1 (1.1.2 available)
+  win32 6.3.0 (6.4.0 available)
+  xml 6.6.1 (7.1.0 available)
+  yaml 3.1.3 (3.1.4 available)
+Got dependencies!
+118 packages have newer versions incompatible with dependency constraints.
+Try `flutter pub outdated` for more information.
+00:00 +0: loading O:/GoYo App/.worktrees/session-end-race/flutter_app/test/session_end_race_test.dart
+00:00 +0: A's late 401 after B signed in at the same address the 401 lands after B signed in: ignored
+00:00 +1: A's late 401 after B signed in at the same address B signs in while the 401 is being checked with the server
+00:00 +1 -1: A's late 401 after B signed in at the same address B signs in while the 401 is being checked with the server [E]
+  Expected: 'shared@example.com'
+    Actual: <null>
+     Which: not an <Instance of 'String'>
+  
+  package:matcher                                     expect
+  package:flutter_test/src/widget_tester.dart 473:18  expect
+  test\session_end_race_test.dart 180:7               main.<fn>.expectBIntact
+  
+00:00 +1 -1: A's late 401 after B signed in at the same address B signs in while a renewal of A is out, and it is refused
+00:00 +1 -2: A's late 401 after B signed in at the same address B signs in while a renewal of A is out, and it is refused [E]
+  Expected: 'shared@example.com'
+    Actual: <null>
+     Which: not an <Instance of 'String'>
+  
+  package:matcher                                     expect
+  package:flutter_test/src/widget_tester.dart 473:18  expect
+  test\session_end_race_test.dart 180:7               main.<fn>.expectBIntact
+  
+00:00 +1 -2: A's late 401 after B signed in at the same address B signs in while A's end is letting go: B keeps its session
+00:00 +1 -3: A's late 401 after B signed in at the same address B signs in while A's end is letting go: B keeps its session [E]
+  Expected: 'shared@example.com'
+    Actual: <null>
+     Which: not an <Instance of 'String'>
+  
+  package:matcher                                     expect
+  package:flutter_test/src/widget_tester.dart 473:18  expect
+  test\session_end_race_test.dart 245:7               main.<fn>.<fn>
+  
+00:00 +1 -3: A's late 401 after B signed in at the same address A's own refusal still ends A's session
+00:00 +2 -3: A's late replies after B signed in at the same address ProfileCache: B's refresh is its own, and A's reply is not B's
+00:00 +2 -4: A's late replies after B signed in at the same address ProfileCache: B's refresh is its own, and A's reply is not B's [E]
+  Expected: <2>
+    Actual: <1>
+  B's refresh joined A's request
+  
+  package:matcher                                     expect
+  package:flutter_test/src/widget_tester.dart 473:18  expect
+  test\session_end_race_test.dart 294:7               main.<fn>.<fn>
+  
+00:00 +2 -4: A's late replies after B signed in at the same address SavedSpotsStore: a load A sent never lands on B (already held)
+00:00 +3 -4: A's late replies after B signed in at the same address GuestStore: A's guest migration stops at the switch
+00:00 +3 -5: A's late replies after B signed in at the same address GuestStore: A's guest migration stops at the switch [E]
+  Expected: ['1']
+    Actual: ['1', '2', '3']
+     Which: at location [1] is ['1', '2', '3'] which longer than expected
+  the device's guest spots went into B's account
+  
+  package:matcher                                     expect
+  package:flutter_test/src/widget_tester.dart 473:18  expect
+  test\session_end_race_test.dart 343:7               main.<fn>.<fn>
+  
+00:00 +3 -5: A's late replies after B signed in at the same address SettingsService: B's login event is its own, and A's leaves no stamp
+00:00 +3 -6: A's late replies after B signed in at the same address SettingsService: B's login event is its own, and A's leaves no stamp [E]
+  Expected: <2>
+    Actual: <1>
+  B's sign-in event joined A's
+  
+  package:matcher                                     expect
+  package:flutter_test/src/widget_tester.dart 473:18  expect
+  test\session_end_race_test.dart 368:7               main.<fn>.<fn>
+  
+00:00 +3 -6: accounts on one phone a renamed account keeps its data under its new address
+00:00 +4 -6: accounts on one phone a deleted account leaves nothing for the next holder of its address
+00:00 +5 -6: accounts on one phone two accounts alternating each find only their own
+00:00 +6 -6: history files named by an address are deleted at launch, unread; account files are kept
+00:00 +6 -7: history files named by an address are deleted at launch, unread; account files are kept [E]
+  Expected: Set:[
+              'goyo_offline.db',
+              'goyo_nearby_0123456789abcdef0123456789abcdef.db',
+              'goyo_nearby_fedcba9876543210fedcba9876543210.db'
+            ]
+    Actual: Set:['goyo_offline.db']
+     Which: does not contain 'goyo_nearby_0123456789abcdef0123456789abcdef.db'
+  
+  package:matcher                                     expect
+  package:flutter_test/src/widget_tester.dart 473:18  expect
+  test\session_end_race_test.dart 465:7               main.<fn>.<fn>
+  
+00:00 +6 -7: history files named by an address a listing that fails still drops the shared file
+00:00 +7 -7: Some tests failed.
+
+--- Re-run of the ProfileCache test after it was reworked (sign-out goes through AccountCaches), with main's profile_cache.dart and account_caches.dart swapped in:
+  ProfileCache: B's refresh is its own, and A's reply is not B's [E]
+  Expected: <2>
+    Actual: <1>
