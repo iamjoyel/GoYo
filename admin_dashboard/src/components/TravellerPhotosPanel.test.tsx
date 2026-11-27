@@ -116,6 +116,41 @@ describe('TravellerPhotosPanel', () => {
     expect(mocks.getVisitPhotos).toHaveBeenCalledTimes(2);
   });
 
+  it('one delete finishing does not re-enable another still in flight', async () => {
+    const a = deferred<unknown>();
+    const b = deferred<unknown>();
+    mocks.deleteVisitPhoto.mockImplementation((_p: number, id: number) => (id === 12 ? a.promise : b.promise));
+    const press = userEvent.setup();
+    renderPanel();
+    for (const id of [12, 11]) {
+      await press.click(within(await tile(id)).getByRole('button', { name: `Delete photo #${id}` }));
+      await press.click(within(screen.getByRole('dialog')).getByRole('button', { name: 'Delete' }));
+    }
+    expect(screen.getByRole('button', { name: 'Deleting photo #12' })).toBeDisabled();
+    expect(screen.getByRole('button', { name: 'Deleting photo #11' })).toBeDisabled();
+
+    a.resolve({ status: 'deleted', id: 12 });
+    await screen.findByText('Photo deleted');
+    expect(screen.getByRole('button', { name: 'Deleting photo #11' })).toBeDisabled();
+    b.resolve({ status: 'deleted', id: 11 });
+  });
+
+  it('a replaced file gets its own thumbnail, not the old fallback', async () => {
+    const press = userEvent.setup();
+    renderPanel();
+    const img = (await screen.findByAltText('Traveller photo #12')) as HTMLImageElement;
+    fireEvent.error(img);
+    await waitFor(() => expect(img.src).toMatch(/aaaa-1111\.jpg$/));
+
+    // The owner replaced the file (same id); a delete of the other photo reloads.
+    mocks.getVisitPhotos.mockResolvedValue([{ ...STILL, image_url: '/uploads/dddd-4444.jpg' }]);
+    mocks.deleteVisitPhoto.mockResolvedValue({ status: 'deleted', id: 11 });
+    await press.click(within(await tile(GIF.id)).getByRole('button', { name: 'Delete photo #11' }));
+    await press.click(within(screen.getByRole('dialog')).getByRole('button', { name: 'Delete' }));
+    await waitFor(() => expect((screen.getByAltText('Traveller photo #12') as HTMLImageElement).src)
+      .toMatch(/dddd-4444_th\.webp$/));
+  });
+
   it('cancelling the confirmation deletes nothing', async () => {
     const press = userEvent.setup();
     renderPanel();

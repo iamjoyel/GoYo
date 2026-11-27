@@ -40,7 +40,8 @@ export function TravellerPhotosPanel({ placeId }: { placeId: number }) {
   /** Which load may write: the weekly-hours editor's `hoursSeq` guard. */
   const loadSeq = useRef(0);
   const [target, setTarget] = useState<VisitPhoto | null>(null);
-  const [deleting, setDeleting] = useState<number | null>(null);
+  // Every delete still in flight: one finishing must not re-enable another.
+  const [deleting, setDeleting] = useState<ReadonlySet<number>>(new Set());
 
   useEffect(() => {
     const seq = ++loadSeq.current;
@@ -67,14 +68,18 @@ export function TravellerPhotosPanel({ placeId }: { placeId: number }) {
     const photo = target;
     if (!photo) return;
     setTarget(null);
-    setDeleting(photo.id);
+    setDeleting(d => new Set(d).add(photo.id));
     api.deleteVisitPhoto(placeId, photo.id)
       .then(() => {
         toast.success('Photo deleted');
         reload();
       })
       .catch(err => toast.error(errorMessage(err, 'Could not delete the photo')))
-      .finally(() => setDeleting(null));
+      .finally(() => setDeleting(d => {
+        const next = new Set(d);
+        next.delete(photo.id);
+        return next;
+      }));
   };
 
   return (
@@ -94,26 +99,35 @@ export function TravellerPhotosPanel({ placeId }: { placeId: number }) {
         </div>
       ) : (
         <ul style={{ listStyle: 'none', margin: 0, padding: 0, display: 'grid', gridTemplateColumns: 'repeat(auto-fill, minmax(110px, 1fr))', gap: 10 }}>
-          {list.map(photo => (
+          {list.map(photo => {
+            const full = imageUrl(photo.image_url);
+            const busy = deleting.has(photo.id);
+            return (
             <li key={photo.id} data-photo style={{ display: 'flex', flexDirection: 'column', gap: 4 }}>
-              <a href={imageUrl(photo.image_url)} target="_blank" rel="noreferrer"
-                aria-label={`Open traveller photo #${photo.id} full size`}>
-                <Thumb photo={photo} />
-              </a>
+              {/* Keyed by the file: a replaced photo keeps its id, and must
+                  not inherit the old file's fallback. A file imageUrl refuses
+                  gets no link, which would be a dead stop for the keyboard. */}
+              {full ? (
+                <a href={full} target="_blank" rel="noreferrer"
+                  aria-label={`Open traveller photo #${photo.id} full size`}>
+                  <Thumb key={photo.image_url} photo={photo} />
+                </a>
+              ) : <Thumb key={photo.image_url} photo={photo} />}
               <span style={muted}>
                 #{photo.id} · {photo.user_id != null ? `account ${photo.user_id}` : 'no account'}
                 {photo.created_at ? ` · ${photo.created_at.slice(0, 10)}` : ''}
               </span>
               <button
                 className="btn btn-ghost btn-sm"
-                aria-label={`${deleting === photo.id ? 'Deleting' : 'Delete'} photo #${photo.id}`}
-                disabled={deleting === photo.id}
+                aria-label={`${busy ? 'Deleting' : 'Delete'} photo #${photo.id}`}
+                disabled={busy}
                 onClick={() => setTarget(photo)}
               >
-                <Trash2 size={14} /> {deleting === photo.id ? 'Deleting…' : 'Delete'}
+                <Trash2 size={14} /> {busy ? 'Deleting…' : 'Delete'}
               </button>
             </li>
-          ))}
+            );
+          })}
         </ul>
       )}
 
