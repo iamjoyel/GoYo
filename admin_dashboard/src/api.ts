@@ -553,6 +553,25 @@ export interface VisitPhoto {
   user_id: number | null;
 }
 
+/** A traveller photo waiting for an admin: held by the photo safety check
+ *  (unsure, or it could not run) or reported by travellers. */
+export interface PhotoReviewItem {
+  id: number;
+  place_id: number;
+  place_name: string | null;
+  image_url: string;
+  created_at: string | null;
+  user_id: number | null;
+  /** Hidden from everyone but its owner until approved. */
+  pending: boolean;
+  /** The server check's verdict: safe | uncertain | unchecked. */
+  verdict: string | null;
+  /** What the app's own check said, when it was unsure. */
+  client: string | null;
+  scores: Record<string, number> | null;
+  reports: number;
+}
+
 export interface TrailheadPayload {
   name: string;
   description?: string | null;
@@ -861,6 +880,15 @@ export const api = {
     axios.get<VisitPhoto[]>(`${ADMIN}/places/${placeId}/photos`).then(res => res.data),
   deleteVisitPhoto: (placeId: number, photoId: number) =>
     axios.delete<{ status: string; id: number }>(`${ADMIN}/places/${placeId}/photos/${photoId}`)
+      .then(res => res.data),
+  // The photo review queue: held by the safety check, or reported.
+  getPhotoReview: () =>
+    axios.get<PhotoReviewItem[]>(`${ADMIN}/photo-review`).then(res => res.data),
+  approveReviewedPhoto: (photoId: number) =>
+    axios.post<{ status: string; id: number }>(`${ADMIN}/photo-review/${photoId}/approve`)
+      .then(res => res.data),
+  rejectReviewedPhoto: (photoId: number) =>
+    axios.post<{ status: string; id: number }>(`${ADMIN}/photo-review/${photoId}/reject`)
       .then(res => res.data),
   // Trailheads and their hiking routes. None of these ever moves the place's
   // own coordinates: check-in stays at the spot.
