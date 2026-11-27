@@ -48,6 +48,16 @@ class PlaceSheetDeps {
   final Future<List<Map<String, dynamic>>?> Function(int placeId) fetchPhotos;
   final Future<bool> Function(int placeId) uploadPhoto;
 
+  /// Add as many photos at once as [slotsLeft] allows, each checked on the
+  /// phone first ([addVisitPhotos]). Null keeps the one-at-a-time
+  /// [uploadPhoto] (tests that never press the button pass none).
+  final Future<bool> Function(BuildContext context, int placeId, int slotsLeft)?
+      uploadPhotos;
+
+  /// Report someone else's visit photo to the admins; [reportVisitPhoto]
+  /// unless a host passes its own (tests do).
+  final Future<bool> Function(int placeId, int photoId) reportPhoto;
+
   /// Put a new file in place of one of the traveller's own visit photos
   /// (the new image path, or null when nothing was replaced), or delete one
   /// (true once the server said yes). [replaceVisitPhoto] and
@@ -92,6 +102,8 @@ class PlaceSheetDeps {
     Future<void> Function(String text, Rect? origin)? shareText,
     Future<String?> Function(int placeId, int photoId)? replacePhoto,
     Future<bool> Function(int placeId, int photoId)? deletePhoto,
+    Future<bool> Function(int placeId, int photoId)? reportPhoto,
+    this.uploadPhotos,
     required this.userEmail,
     required this.savedPlaceIds,
     required this.completedPlaceIds,
@@ -113,7 +125,10 @@ class PlaceSheetDeps {
                 replaceVisitPhoto(placeId, photoId, showSnack)),
         deletePhoto = deletePhoto ??
             ((placeId, photoId) =>
-                deleteVisitPhoto(placeId, photoId, showSnack));
+                deleteVisitPhoto(placeId, photoId, showSnack)),
+        reportPhoto = reportPhoto ??
+            ((placeId, photoId) =>
+                reportVisitPhoto(placeId, photoId, showSnack));
 
   /// Self-contained deps for hosts outside the Explore page. Uses the same
   /// backend endpoints and completion rules (server-side GPS verification).
@@ -143,6 +158,8 @@ class PlaceSheetDeps {
       onChanged: onChanged,
       fetchPhotos: fetchVisitPhotos,
       uploadPhoto: (placeId) => addVisitPhoto(placeId, userEmail, snack),
+      uploadPhotos: (c, placeId, slotsLeft) =>
+          addVisitPhotos(c, placeId, slotsLeft, userEmail, snack),
       ratePlace: (placeId, rating) async {
         if (userEmail.isEmpty) {
           snack('Sign in to rate places');
@@ -398,6 +415,9 @@ void showPlaceSheet(
   bool photosKnown = false;
   // The photo a replace or delete is under way for; its tile says so.
   int? busyPhotoId;
+  // Photos being picked, checked and uploaded: the Photo button waits, so a
+  // second tap cannot open a second picker.
+  bool addingPhotos = false;
   // Each photo's tile: what the traveller's own unfold their popover from,
   // and what every photo grows out of when it opens full screen.
   final photoKeys = <int, GlobalKey>{};
@@ -509,9 +529,11 @@ void showPlaceSheet(
                     tag: 'visit-photo-${p['id']}',
                     id: p['id'] as int,
                     mine: isOwnVisitPhoto(p, deps.userEmail),
+                    pending: p['status'] == 'pending',
                     originKey: photoKeys[p['id'] as int],
                   ),
               ],
+              onReport: (p) => deps.reportPhoto(place.id, p.id!),
               // One change at a time, as on the strip, where a busy card
               // offers none: the card has a single busy photo to show.
               onReplace: (p) async =>
@@ -1161,8 +1183,23 @@ void showPlaceSheet(
                                 icon: Icons.add_a_photo_rounded,
                                 compact: true,
                                 expand: true,
-                                onPressed: () async {
-                                  final ok = await deps.uploadPhoto(place.id);
+                                loading: addingPhotos,
+                                onPressed: addingPhotos
+                                    ? null
+                                    : () async {
+                                  setSheetState(() => addingPhotos = true);
+                                  final many = deps.uploadPhotos;
+                                  bool ok;
+                                  try {
+                                    ok = many != null
+                                        ? await many(ctx, place.id,
+                                            kVisitPhotoLimit - myPhotoCount)
+                                        : await deps.uploadPhoto(place.id);
+                                  } finally {
+                                    if (ctx.mounted) {
+                                      setSheetState(() => addingPhotos = false);
+                                    }
+                                  }
                                   if (ok && ctx.mounted) {
                                     await refreshPhotos();
                                   }
@@ -1249,6 +1286,7 @@ void showPlaceSheet(
                           path: photos[i]['image_url'],
                           mine: mine,
                           busy: busyPhotoId == id,
+                          pending: photos[i]['status'] == 'pending',
                           position: i + 1,
                           count: photos.length,
                           onOpen: () => openPhoto(i),
@@ -1298,6 +1336,9 @@ class _VisitPhotoTile extends StatelessWidget {
   final dynamic path;
   final bool mine;
   final bool busy;
+
+  /// Held for review: only its owner sees it, and the tile says so.
+  final bool pending;
   final int position;
   final int count;
   final VoidCallback onOpen;
@@ -1309,6 +1350,7 @@ class _VisitPhotoTile extends StatelessWidget {
     required this.path,
     required this.mine,
     required this.busy,
+    this.pending = false,
     required this.position,
     required this.count,
     required this.onOpen,
@@ -1341,8 +1383,8 @@ class _VisitPhotoTile extends StatelessWidget {
       onLongPress: onEdit,
       semanticLabel: busy
           ? 'Your photo, $where, saving'
-          : 'Your photo, $where. Opens full screen; press and hold to '
-              'replace or delete it',
+          : 'Your photo, $where${pending ? ', waiting for review' : ''}. '
+              'Opens full screen; press and hold to replace or delete it',
       builder: (context, _) => SizedBox(
         key: anchorKey,
         width: _side,
@@ -1350,6 +1392,27 @@ class _VisitPhotoTile extends StatelessWidget {
         child: Stack(
           children: [
             image,
+            // Waiting for review: other travellers do not see it yet.
+            if (pending)
+              Positioned(
+                left: GoYoSpace.xs,
+                bottom: GoYoSpace.xs,
+                child: DecoratedBox(
+                  key: const ValueKey('visit-photo-pending'),
+                  decoration: BoxDecoration(
+                    color: GoYo.abyss.withValues(alpha: 0.72),
+                    shape: BoxShape.circle,
+                  ),
+                  child: const Padding(
+                    padding: EdgeInsets.all(GoYoSpace.xs),
+                    child: Icon(
+                      Icons.schedule_rounded,
+                      size: GoYoIconSize.small,
+                      color: GoYo.brass,
+                    ),
+                  ),
+                ),
+              ),
             Positioned(
               top: GoYoSpace.xs,
               right: GoYoSpace.xs,

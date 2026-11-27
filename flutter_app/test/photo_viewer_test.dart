@@ -32,6 +32,7 @@ void main() {
     int at = 0,
     Future<String?> Function(ViewerPhoto)? onReplace,
     Future<bool> Function(ViewerPhoto)? onDelete,
+    Future<bool> Function(ViewerPhoto)? onReport,
     bool calm = false,
   }) async {
     tester.view.physicalSize = const Size(1080, 2340);
@@ -52,11 +53,57 @@ void main() {
         photos: photos,
         initialIndex: at,
         onReplace: onReplace,
-        onDelete: onDelete);
+        onDelete: onDelete,
+        onReport: onReport);
     await tester.pumpAndSettle();
   }
 
   Finder viewer() => find.byType(PhotoViewer);
+
+  testWidgets("a report is offered on others' photos, and asks first",
+      (tester) async {
+    final reported = <int?>[];
+    await open(tester, [p(1), p(2, mine: true)], onReport: (ph) async {
+      reported.add(ph.id);
+      return true;
+    }, onReplace: (_) async => null, onDelete: (_) async => false);
+    await tester.tap(find.bySemanticsLabel('Photo options'));
+    await tester.pumpAndSettle();
+    expect(find.text('Delete photo'), findsNothing);
+    await tester.tap(find.text('Report photo'));
+    await tester.pumpAndSettle();
+    expect(find.text('Report this photo?'), findsOneWidget);
+    await tester.tap(find.text('Report photo'));
+    await tester.pumpAndSettle();
+    expect(reported, [1]);
+    // Your own photo offers Replace and Delete, never Report.
+    await tester.fling(viewer(), const Offset(-400, 0), 1500);
+    await tester.pumpAndSettle();
+    await tester.tap(find.bySemanticsLabel('Photo options'));
+    await tester.pumpAndSettle();
+    expect(find.text('Report photo'), findsNothing);
+    expect(find.text('Delete photo'), findsOneWidget);
+  });
+
+  testWidgets('without a way to report, others\' photos have no menu',
+      (tester) async {
+    await open(tester, [p(1)]);
+    expect(find.bySemanticsLabel('Photo options'), findsNothing);
+  });
+
+  testWidgets('a photo waiting for review says so, to its owner',
+      (tester) async {
+    await open(tester, [
+      const ViewerPhoto(
+          path: '/uploads/p1.jpg', id: 1, mine: true, pending: true, tag: 't1'),
+      p(2),
+    ]);
+    expect(find.byKey(const ValueKey('viewer-pending')), findsOneWidget);
+    expect(find.textContaining('Waiting for review'), findsOneWidget);
+    await tester.fling(viewer(), const Offset(-400, 0), 1500);
+    await tester.pumpAndSettle();
+    expect(find.byKey(const ValueKey('viewer-pending')), findsNothing);
+  });
 
   double scaleOf(WidgetTester tester) {
     final iv = tester.widgetList<InteractiveViewer>(find.byType(InteractiveViewer));

@@ -20,6 +20,7 @@ class ViewerPhoto {
     required this.tag,
     this.id,
     this.mine = false,
+    this.pending = false,
     this.originKey,
   });
 
@@ -34,12 +35,21 @@ class ViewerPhoto {
   /// The traveller's own: only these offer Replace and Delete.
   final bool mine;
 
+  /// Held for review (the photo safety check was unsure, or it was
+  /// reported): only its owner sees it, and the viewer says so.
+  final bool pending;
+
   /// The thumbnail this photo was opened from. The viewer grows out of it
   /// and shrinks back into it, when it is still on screen.
   final GlobalKey? originKey;
 
-  ViewerPhoto withPath(dynamic newPath) => ViewerPhoto(
-      path: newPath, tag: tag, id: id, mine: mine, originKey: originKey);
+  ViewerPhoto withPath(dynamic newPath, {bool? pending}) => ViewerPhoto(
+      path: newPath,
+      tag: tag,
+      id: id,
+      mine: mine,
+      pending: pending ?? this.pending,
+      originKey: originKey);
 }
 
 /// Full-screen photos, in the manner of Google Photos.
@@ -60,6 +70,7 @@ class PhotoViewer extends StatefulWidget {
     required this.initialIndex,
     this.onReplace,
     this.onDelete,
+    this.onReport,
   });
 
   final List<ViewerPhoto> photos;
@@ -70,6 +81,9 @@ class PhotoViewer extends StatefulWidget {
 
   /// Returns whether the photo is gone.
   final Future<bool> Function(ViewerPhoto photo)? onDelete;
+
+  /// Report someone else's photo; returns whether the report is in.
+  final Future<bool> Function(ViewerPhoto photo)? onReport;
 
   /// The spinner over a photo still on its way. Tests switch it off: with no
   /// network the photo never arrives, and an endless spinner never lets a
@@ -85,6 +99,7 @@ class PhotoViewer extends StatefulWidget {
     int initialIndex = 0,
     Future<String?> Function(ViewerPhoto photo)? onReplace,
     Future<bool> Function(ViewerPhoto photo)? onDelete,
+    Future<bool> Function(ViewerPhoto photo)? onReport,
   }) {
     if (photos.isEmpty) return Future<void>.value();
     final calm = GoYoMotion.calm(context);
@@ -97,6 +112,7 @@ class PhotoViewer extends StatefulWidget {
         initialIndex: initialIndex.clamp(0, photos.length - 1),
         onReplace: onReplace,
         onDelete: onDelete,
+        onReport: onReport,
       ),
       // The black and the controls fade with the route inside the viewer,
       // so a swipe down can fade them too; the photo flies on its own.
@@ -245,6 +261,20 @@ class _PhotoViewerState extends State<PhotoViewer>
 
   Future<void> _openMenu() async {
     final photo = _photos[_index];
+    if (!photo.mine) {
+      await ActionPopover.show(
+        context: context,
+        anchorKey: _menuKey,
+        actions: [
+          PopoverAction(
+            icon: Icons.flag_outlined,
+            label: 'Report photo',
+            onSelected: () => _askToReport(photo),
+          ),
+        ],
+      );
+      return;
+    }
     await ActionPopover.show(
       context: context,
       anchorKey: _menuKey,
@@ -278,6 +308,40 @@ class _PhotoViewerState extends State<PhotoViewer>
         ];
       }
     });
+  }
+
+  // Said before it is sent: the backdrop is the cancel.
+  void _askToReport(ViewerPhoto photo) => ActionPopover.show(
+        context: context,
+        anchorKey: _menuKey,
+        header: Column(
+          crossAxisAlignment: CrossAxisAlignment.start,
+          mainAxisSize: MainAxisSize.min,
+          children: [
+            Text('Report this photo?', style: GoYoType.heading),
+            const SizedBox(height: GoYoSpace.xs),
+            Text(
+              "For a photo that goes against GoYo's content guidelines: "
+              'violence, gore, nudity or anything else that should not be '
+              'here. An admin will review it.',
+              style: GoYoType.subtle,
+            ),
+          ],
+        ),
+        actions: [
+          PopoverAction(
+            icon: Icons.flag_outlined,
+            label: 'Report photo',
+            destructive: true,
+            onSelected: () => _report(photo),
+          ),
+        ],
+      );
+
+  Future<void> _report(ViewerPhoto photo) async {
+    setState(() => _busy = true);
+    await widget.onReport!(photo);
+    if (mounted) setState(() => _busy = false);
   }
 
   // There is no undo, so it asks; the backdrop is the cancel.
@@ -410,8 +474,11 @@ class _PhotoViewerState extends State<PhotoViewer>
                   ),
                 ),
               )
-            else if (current.mine &&
-                (widget.onReplace != null || widget.onDelete != null))
+            else if ((current.mine &&
+                    (widget.onReplace != null || widget.onDelete != null)) ||
+                (!current.mine &&
+                    current.id != null &&
+                    widget.onReport != null))
               _RoundButton(
                 key: _menuKey,
                 icon: Icons.more_horiz_rounded,
@@ -489,6 +556,50 @@ class _PhotoViewerState extends State<PhotoViewer>
                         ),
                       ),
                     ),
+                    // Only its owner ever sees a photo held for review, and
+                    // is told why nobody else does yet.
+                    if (_photos[_index].pending)
+                      Align(
+                        alignment: Alignment.bottomCenter,
+                        child: SafeArea(
+                          top: false,
+                          child: Opacity(
+                            opacity: shown,
+                            child: Padding(
+                              padding: const EdgeInsets.only(
+                                  bottom: GoYoSpace.lg),
+                              child: DecoratedBox(
+                                key: const ValueKey('viewer-pending'),
+                                decoration: BoxDecoration(
+                                  color: GoYo.abyss.withValues(alpha: 0.72),
+                                  borderRadius:
+                                      BorderRadius.circular(GoYoRadius.chip),
+                                ),
+                                child: Padding(
+                                  padding: const EdgeInsets.symmetric(
+                                      horizontal: GoYoSpace.md,
+                                      vertical: GoYoSpace.sm),
+                                  child: Row(
+                                    mainAxisSize: MainAxisSize.min,
+                                    children: [
+                                      const Icon(Icons.schedule_rounded,
+                                          size: GoYoIconSize.small,
+                                          color: GoYo.brass),
+                                      const SizedBox(width: GoYoSpace.sm),
+                                      Text(
+                                        'Waiting for review: only you can '
+                                        'see it',
+                                        style: GoYoType.caption
+                                            .copyWith(color: Colors.white),
+                                      ),
+                                    ],
+                                  ),
+                                ),
+                              ),
+                            ),
+                          ),
+                        ),
+                      ),
                   ],
                 );
               },
