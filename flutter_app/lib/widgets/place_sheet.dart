@@ -1,6 +1,7 @@
 import 'dart:convert';
 
 import 'package:flutter/material.dart';
+import 'package:flutter/services.dart';
 import 'package:share_plus/share_plus.dart';
 import '../services/map_chooser.dart';
 
@@ -21,6 +22,7 @@ import '../trailhead_map_page.dart';
 import 'action_popover.dart';
 import 'category_illustration.dart';
 import 'celebration_overlay.dart';
+import 'photo_viewer.dart';
 import 'place_image.dart';
 import 'slide_to_complete.dart';
 import 'soft.dart';
@@ -396,8 +398,10 @@ void showPlaceSheet(
   bool photosKnown = false;
   // The photo a replace or delete is under way for; its tile says so.
   int? busyPhotoId;
-  // What each of the traveller's own photos unfolds its popover from.
+  // Each photo's tile: what the traveller's own unfold their popover from,
+  // and what every photo grows out of when it opens full screen.
   final photoKeys = <int, GlobalKey>{};
+  final headerPhotoKey = GlobalKey();
   bool claiming = false;
   // The week of hours, asked for once as the sheet opens so the line below
   // can say today's hours and the popover opens with the days already in.
@@ -457,10 +461,11 @@ void showPlaceSheet(
           }
         }
 
-        Future<void> replaceOne(int id) async {
+        // Answers the new path, so the full-screen viewer can show it too.
+        Future<String?> replaceOne(int id) async {
           setSheetState(() => busyPhotoId = id);
           final url = await deps.replacePhoto(place.id, id);
-          if (!ctx.mounted) return;
+          if (!ctx.mounted) return null;
           setSheetState(() {
             busyPhotoId = null;
             // Shown at once: the old file is already being deleted, so a
@@ -475,19 +480,41 @@ void showPlaceSheet(
           // Asked again whatever the answer: a replace that timed out on the
           // way back may still have landed.
           await refreshPhotos();
+          return url;
         }
 
-        Future<void> deleteOne(int id) async {
+        Future<bool> deleteOne(int id) async {
           setSheetState(() => busyPhotoId = id);
           final ok = await deps.deletePhoto(place.id, id);
-          if (!ctx.mounted) return;
+          if (!ctx.mounted) return ok;
           setSheetState(() {
             busyPhotoId = null;
             if (ok) photos = [...photos.where((p) => p['id'] != id)];
           });
           // Either way: a 404 means another device already deleted it.
           await refreshPhotos();
+          return ok;
         }
+
+        // Every traveller's photo opens full screen for anyone who can see
+        // the spot; the list is the one the card already holds, so what the
+        // viewer shows is exactly what the server let this caller see.
+        void openPhoto(int index) => PhotoViewer.show(
+              ctx,
+              initialIndex: index,
+              photos: [
+                for (final p in photos)
+                  ViewerPhoto(
+                    path: p['image_url'],
+                    tag: 'visit-photo-${p['id']}',
+                    id: p['id'] as int,
+                    mine: isOwnVisitPhoto(p, deps.userEmail),
+                    originKey: photoKeys[p['id'] as int],
+                  ),
+              ],
+              onReplace: (p) => replaceOne(p.id!),
+              onDelete: (p) => deleteOne(p.id!),
+            );
 
         // There is no undo, so the second popover asks; its backdrop is the
         // cancel.
@@ -597,7 +624,28 @@ void showPlaceSheet(
                 // ── Game-card header: image + gradient + XP / status badges
                 Stack(
                   children: [
-                    ClipRRect(
+                    // Press and hold opens the spot's own picture full
+                    // screen, on its own (owner, 2026-11-27); a tap does
+                    // nothing, as before. Around the whole picture, not the
+                    // image alone: the gradient and title sit over it.
+                    Semantics(
+                      onLongPressHint: 'view the photo full screen',
+                      child: GestureDetector(
+                      key: const ValueKey('place-header-photo'),
+                      onLongPress:
+                          place.imageUrl != null && place.imageUrl!.isNotEmpty
+                              ? () {
+                                  HapticFeedback.mediumImpact();
+                                  PhotoViewer.show(ctx, photos: [
+                                    ViewerPhoto(
+                                      path: place.imageUrl,
+                                      tag: 'place-header-${place.id}',
+                                      originKey: headerPhotoKey,
+                                    ),
+                                  ]);
+                                }
+                              : null,
+                      child: ClipRRect(
                       borderRadius: BorderRadius.circular(GoYoRadius.card),
                       child: AspectRatio(
                         aspectRatio: 1.5,
@@ -609,6 +657,7 @@ void showPlaceSheet(
                                 // it paints the thumbnail first while that
                                 // arrives rather than sitting on a spinner.
                                 ? PlaceImage(
+                                    key: headerPhotoKey,
                                     path: place.imageUrl,
                                     size: ImageVariant.full,
                                   )
@@ -736,6 +785,8 @@ void showPlaceSheet(
                           ],
                         ),
                       ),
+                    ),
+                    ),
                     ),
                     // XP reward / completed badge. Brass, the palette's colour
                     // for achievement, rather than the purple gradient that no
@@ -1153,11 +1204,12 @@ void showPlaceSheet(
                           Text(
                             myPhotoCount >= kVisitPhotoLimit
                                 ? "You've added $kVisitPhotoLimit photos, the "
-                                    'most for one spot. Tap one of yours below '
-                                    'to replace or delete it.'
+                                    'most for one spot. Press and hold one of '
+                                    'yours below to replace or delete it.'
                                 : "You've added $myPhotoCount of "
-                                    '$kVisitPhotoLimit photos. Tap one of yours '
-                                    'below to replace or delete it.',
+                                    '$kVisitPhotoLimit photos. Press and hold '
+                                    'one of yours below to replace or delete '
+                                    'it.',
                             style: GoYoType.caption,
                           ),
                         ],
@@ -1184,12 +1236,13 @@ void showPlaceSheet(
                         final mine = isOwnVisitPhoto(photos[i], deps.userEmail);
                         return _VisitPhotoTile(
                           key: ValueKey('visit-photo-$id'),
-                          anchorKey: mine
-                              ? photoKeys.putIfAbsent(id, GlobalKey.new)
-                              : null,
+                          anchorKey: photoKeys.putIfAbsent(id, GlobalKey.new),
                           path: photos[i]['image_url'],
                           mine: mine,
                           busy: busyPhotoId == id,
+                          position: i + 1,
+                          count: photos.length,
+                          onOpen: () => openPhoto(i),
                           onEdit: mine && busyPhotoId == null
                               ? () => editPhoto(id)
                               : null,
@@ -1226,16 +1279,19 @@ void showPlaceSheet(
 
 /// One photo on the spot card's wall.
 ///
+/// A tap opens any of them full screen, for everyone who can see the spot.
 /// The traveller's own carry a small pencil and open Replace / Delete on a
-/// tap or a long-press (the press is felt on the way down, through
-/// SoftPressable). Everyone else's are just pictures. While a change is
-/// under way the old picture stays, dimmed under a spinner, until the
-/// server has answered.
+/// long-press (the press is felt on the way down, through SoftPressable), and
+/// from the viewer's menu. While a change is under way the old picture stays,
+/// dimmed under a spinner, until the server has answered.
 class _VisitPhotoTile extends StatelessWidget {
   final GlobalKey? anchorKey;
   final dynamic path;
   final bool mine;
   final bool busy;
+  final int position;
+  final int count;
+  final VoidCallback onOpen;
   final VoidCallback? onEdit;
 
   const _VisitPhotoTile({
@@ -1244,6 +1300,9 @@ class _VisitPhotoTile extends StatelessWidget {
     required this.path,
     required this.mine,
     required this.busy,
+    required this.position,
+    required this.count,
+    required this.onOpen,
     required this.onEdit,
   });
 
@@ -1259,13 +1318,22 @@ class _VisitPhotoTile extends StatelessWidget {
       height: _side,
       borderRadius: radius,
     );
-    if (!mine) return image;
+    final where = '$position of $count';
+    if (!mine) {
+      return SoftPressable(
+        onTap: onOpen,
+        semanticLabel: "A traveller's photo, $where. Opens full screen",
+        builder: (context, _) =>
+            SizedBox(key: anchorKey, width: _side, height: _side, child: image),
+      );
+    }
     return SoftPressable(
-      onTap: onEdit,
+      onTap: onOpen,
       onLongPress: onEdit,
       semanticLabel: busy
-          ? 'Your photo, saving'
-          : 'Your photo. Replace or delete it',
+          ? 'Your photo, $where, saving'
+          : 'Your photo, $where. Opens full screen; press and hold to '
+              'replace or delete it',
       builder: (context, _) => SizedBox(
         key: anchorKey,
         width: _side,
