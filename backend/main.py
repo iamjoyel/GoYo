@@ -612,10 +612,19 @@ PHOTO_UNCONFIRMED = ("We couldn't confirm this photo meets GoYo's content "
 _CLIENT_VERDICTS = (image_safety.UNCERTAIN, image_safety.REJECTED)
 
 
-def _refuse_photo(where: str, uid, verdict: str, scores, detail: str):
+def _photo_audit_source(uid, fallback: str) -> str:
+    """Whose allowance a photo-check audit row counts against: the account,
+    or (no account id, as a legacy Connect profile can be) its own key, never
+    one bucket shared by everyone without an id."""
+    return f"acct:{uid}" if uid is not None else fallback
+
+
+def _refuse_photo(where: str, uid, verdict: str, scores, detail: str,
+                  source=None):
     """Refuse an upload the safety check stopped. The scores go to the audit
     trail, under the account id; the photo itself was never stored."""
-    _audit_limited(f"acct:{uid}", "photo-check", "photo_refused", target=where,
+    _audit_limited(source or _photo_audit_source(uid, f"anon:{where}"),
+                   "photo-check", "photo_refused", target=where,
                    detail=pyjson.dumps({"account": uid, "verdict": verdict,
                                         "scores": scores}),
                    severity="warning")
@@ -640,18 +649,19 @@ def _visit_photo_gate(uid: int, client_verdict):
     return gate
 
 
-def _own_photo_gate(where: str, uid):
+def _own_photo_gate(where: str, uid, source=None):
     """The safety gate for a profile or Connect picture. These have no hidden
     state to be held in, so an unsure verdict is refused too and the traveller
     picks another. A check that could not run lets the photo through, with an
     audit row: a broken model must not lock people out of their own profile."""
     def gate(verdict: str, scores):
+        who = source or _photo_audit_source(uid, f"anon:{where}")
         if verdict == image_safety.REJECTED:
-            _refuse_photo(where, uid, verdict, scores, PHOTO_REFUSED)
+            _refuse_photo(where, uid, verdict, scores, PHOTO_REFUSED, who)
         if verdict == image_safety.UNCERTAIN:
-            _refuse_photo(where, uid, verdict, scores, PHOTO_UNCONFIRMED)
+            _refuse_photo(where, uid, verdict, scores, PHOTO_UNCONFIRMED, who)
         if verdict == image_safety.UNCHECKED:
-            _audit_limited(f"acct:{uid}", "photo-check", "photo_unchecked",
+            _audit_limited(who, "photo-check", "photo_unchecked",
                            target=where, detail=f"account {uid}",
                            severity="warning")
         return None
@@ -15074,7 +15084,9 @@ def upload_connect_image(email: str, category: str, request: Request,
     owner = (db.query(User.id)
              .filter(func.lower(User.email) == email.strip().lower()).first())
     url, _ = _store_upload(file, personal=True, gate=_own_photo_gate(
-        "connect_photo", owner[0] if owner else None))
+        "connect_photo", owner[0] if owner else None,
+        source=None if owner else "profile:" + hashlib.sha256(
+            email.strip().lower().encode()).hexdigest()[:16]))
 
     # Scammer detection: the same perceptual hash on a *different* account
     # means this uploader is reusing someone else's photos.

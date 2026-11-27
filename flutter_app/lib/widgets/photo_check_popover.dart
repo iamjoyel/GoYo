@@ -176,10 +176,10 @@ class _CheckCardState extends State<_CheckCard> {
         _states[i] = switch (result.verdict) {
           SafetyVerdict.safe => _State.approved,
           SafetyVerdict.rejected => _State.rejected,
-          // Unchecked uploads too: the server checks it and holds it if
-          // it cannot, so the traveller is told it may be reviewed.
           SafetyVerdict.uncertain => _State.review,
-          SafetyVerdict.unchecked => _State.approved,
+          // Never "approved": the phone could not check it. It uploads, the
+          // server checks it, and holds it for review if it cannot.
+          SafetyVerdict.unchecked => _State.review,
         };
         _checked = i + 1;
       });
@@ -250,7 +250,7 @@ class _CheckCardState extends State<_CheckCard> {
 
   String get _subtitle => switch (_phase) {
         _Phase.checking => '$_checked of ${widget.photos.length} checked',
-        _Phase.ready => '${_photos(_toUpload.length)} approved'
+        _Phase.ready => '${_photos(_toUpload.length)} ready to upload'
             '${_count(_State.rejected) > 0 ? ', ${_count(_State.rejected)} rejected' : ''}',
         _Phase.uploading => '$_uploadIndex of $_planned',
         _Phase.done => '${_photos(_uploadedCount)} uploaded',

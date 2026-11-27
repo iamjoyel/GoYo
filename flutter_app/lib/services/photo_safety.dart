@@ -135,6 +135,8 @@ abstract final class PhotoSafety {
         raw = await override(bytes);
       } else {
         final worker = await (_worker ??= _Worker.start());
+        // A start that failed is not kept: the next photo tries again.
+        if (worker == null) _worker = null;
         raw = worker == null ? null : await worker.classify(bytes);
       }
       if (raw == null || raw.length != classes.length || raw.any((v) => v.isNaN)) {

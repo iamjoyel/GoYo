@@ -534,6 +534,10 @@ void showPlaceSheet(
                   ),
               ],
               onReport: (p) => deps.reportPhoto(place.id, p.id!),
+              // Read from the card's list, which replaceOne has reloaded by
+              // the time the viewer asks.
+              isPending: (p) => photos.any(
+                  (q) => q['id'] == p.id && q['status'] == 'pending'),
               // One change at a time, as on the strip, where a busy card
               // offers none: the card has a single busy photo to show.
               onReplace: (p) async =>

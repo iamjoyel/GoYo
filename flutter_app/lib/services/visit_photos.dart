@@ -121,6 +121,11 @@ Future<bool> addVisitPhotos(
     return false;
   }
   if (picked.isEmpty || !context.mounted) return false;
+  // Some pickers ignore the limit; the spot still holds only so many.
+  if (picked.length > slotsLeft) {
+    snack('Only $slotsLeft more ${slotsLeft == 1 ? 'photo fits' : 'photos fit'} '
+        'at this spot, so the first $slotsLeft were kept.');
+  }
   final files = picked.take(slotsLeft).toList();
   final uploaded = await PhotoCheckPopover.show(
     context: context,

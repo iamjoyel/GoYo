@@ -71,6 +71,7 @@ class PhotoViewer extends StatefulWidget {
     this.onReplace,
     this.onDelete,
     this.onReport,
+    this.isPending,
   });
 
   final List<ViewerPhoto> photos;
@@ -84,6 +85,10 @@ class PhotoViewer extends StatefulWidget {
 
   /// Report someone else's photo; returns whether the report is in.
   final Future<bool> Function(ViewerPhoto photo)? onReport;
+
+  /// Whether a photo is held for review now: asked after a replace, because
+  /// the new file is judged afresh.
+  final bool Function(ViewerPhoto photo)? isPending;
 
   /// The spinner over a photo still on its way. Tests switch it off: with no
   /// network the photo never arrives, and an endless spinner never lets a
@@ -100,6 +105,7 @@ class PhotoViewer extends StatefulWidget {
     Future<String?> Function(ViewerPhoto photo)? onReplace,
     Future<bool> Function(ViewerPhoto photo)? onDelete,
     Future<bool> Function(ViewerPhoto photo)? onReport,
+    bool Function(ViewerPhoto photo)? isPending,
   }) {
     if (photos.isEmpty) return Future<void>.value();
     final calm = GoYoMotion.calm(context);
@@ -113,6 +119,7 @@ class PhotoViewer extends StatefulWidget {
         onReplace: onReplace,
         onDelete: onDelete,
         onReport: onReport,
+        isPending: isPending,
       ),
       // The black and the controls fade with the route inside the viewer,
       // so a swipe down can fade them too; the photo flies on its own.
@@ -304,7 +311,10 @@ class _PhotoViewerState extends State<PhotoViewer>
       _busy = false;
       if (path != null && path.isNotEmpty) {
         _photos = [
-          for (final p in _photos) p.tag == photo.tag ? p.withPath(path) : p,
+          for (final p in _photos)
+            p.tag == photo.tag
+                ? p.withPath(path, pending: widget.isPending?.call(photo))
+                : p,
         ];
       }
     });

@@ -31,7 +31,8 @@ void main() {
     List<int> which, {
     PhotoUploadResult Function(int n)? answer,
   }) async {
-    PhotoSafety.classifierOverride = (bytes) async => verdicts[bytes.first]!;
+    PhotoSafety.classifierOverride = (bytes) async =>
+        verdicts[bytes.first] ?? (throw StateError('no model'));
     uploads = [];
     await tester.pumpWidget(MaterialApp(
       theme: buildGoYoTheme(dark: false, systemBars: SystemUiOverlayStyle.dark),
@@ -61,7 +62,7 @@ void main() {
       (tester) async {
     final done = await open(tester, [1, 2, 3]);
     expect(find.text('Ready to upload'), findsOneWidget);
-    expect(find.text('2 photos approved, 1 rejected'), findsOneWidget);
+    expect(find.text('2 photos ready to upload, 1 rejected'), findsOneWidget);
     expect(label(tester, 0), 'Photo 1, approved');
     expect(label(tester, 1), "Photo 2, can't be uploaded");
     expect(label(tester, 2), 'Photo 3, will be reviewed');
@@ -142,6 +143,19 @@ void main() {
     await tester.tap(find.text('Done'));
     await tester.pumpAndSettle();
     expect(await done, 1);
+  });
+
+  testWidgets('a photo the phone could not check is never called approved',
+      (tester) async {
+    // Photo 4 has no scripted answer: the stand-in model fails on it.
+    final done = await open(tester, [1, 4]);
+    expect(label(tester, 0), 'Photo 1, approved');
+    expect(label(tester, 1), 'Photo 2, will be reviewed',
+        reason: 'unchecked: the server checks it and may hold it');
+    expect(find.text('Upload 2 photos'), findsOneWidget);
+    await tester.tap(find.text('Cancel'));
+    await tester.pumpAndSettle();
+    expect(await done, 0);
   });
 
   testWidgets('a photo the server holds is marked as waiting for review',
