@@ -298,11 +298,13 @@ void main() {
 
   // A Hero cannot do this: the spot card is a bottom sheet, not a page
   // route, and Flutter only flies heroes between page routes.
-  Future<void> openFrom(WidgetTester tester, {bool calm = false}) async {
+  Future<void> openFrom(WidgetTester tester,
+      {bool calm = false, int photos = 1}) async {
     tester.view.physicalSize = const Size(1080, 2340);
     tester.view.devicePixelRatio = 2.625;
     addTearDown(tester.view.reset);
-    final tileKey = GlobalKey();
+    // A strip of tiles along the bottom, left to right.
+    final keys = [for (var i = 0; i < photos; i++) GlobalKey()];
     await tester.pumpWidget(MaterialApp(
       builder: (context, child) => MediaQuery(
         data: MediaQuery.of(context).copyWith(disableAnimations: calm),
@@ -311,40 +313,87 @@ void main() {
       home: Scaffold(body: Builder(builder: (c) {
         host = c;
         return Align(
-          alignment: Alignment.bottomLeft,
-          child: SizedBox(key: tileKey, width: 86, height: 86),
+          alignment: Alignment.bottomCenter,
+          child: Row(
+            mainAxisAlignment: MainAxisAlignment.spaceBetween,
+            children: [
+              for (final k in keys) SizedBox(key: k, width: 86, height: 86),
+            ],
+          ),
         );
       })),
     ));
     PhotoViewer.show(host, photos: [
-      ViewerPhoto(
-          path: '/uploads/p1.jpg', id: 1, tag: 'h1', originKey: tileKey),
+      for (var i = 0; i < photos; i++)
+        ViewerPhoto(
+            path: '/uploads/p${i + 1}.jpg',
+            id: i + 1,
+            tag: 'h${i + 1}',
+            originKey: keys[i]),
     ]);
     await tester.pump();
     await tester.pump(const Duration(milliseconds: 60));
   }
 
+  Finder fly() => find.byKey(const ValueKey('viewer-fly'));
+  const screen = Size(1080 / 2.625, 2340 / 2.625);
+
   testWidgets('the photo grows out of its tile and goes back into it',
       (tester) async {
     await openFrom(tester);
-    final fly = find.byKey(const ValueKey('viewer-fly'));
-    expect(fly, findsOneWidget, reason: 'mid-way, the photo is in flight');
-    final mid = tester.getRect(fly);
-    expect(mid.width, greaterThan(86));
-    expect(mid.width, lessThan(411));
+    final mid = tester.getRect(fly());
+    expect(mid.width, greaterThan(86), reason: 'mid-way, the photo is in flight');
+    expect(mid.width, lessThan(screen.width));
     await tester.pumpAndSettle();
-    expect(fly, findsNothing, reason: 'settled: the photo is the screen');
+    expect(tester.getRect(fly()).size, screen,
+        reason: 'settled: the photo is the screen');
 
     Navigator.of(tester.element(viewer())).pop();
     await tester.pump();
     await tester.pump(const Duration(milliseconds: 200));
-    expect(fly, findsOneWidget, reason: 'it shrinks back to where it came from');
+    expect(tester.getRect(fly()).width, lessThan(screen.width),
+        reason: 'it shrinks back to where it came from');
+    await tester.pumpAndSettle();
+  });
+
+  testWidgets('closing after a swipe keeps the photo swiped to', (tester) async {
+    await openFrom(tester, photos: 3);
+    await tester.pumpAndSettle();
+    for (var i = 0; i < 2; i++) {
+      await tester.fling(viewer(), const Offset(-400, 0), 1500);
+      await tester.pumpAndSettle();
+    }
+    expect(find.text('3 of 3'), findsOneWidget);
+
+    await tester.tap(find.bySemanticsLabel('Close'));
+    await tester.pump();
+    await tester.pump(const Duration(milliseconds: 100));
+    // Before, the pages were rebuilt as the flight began and the viewer
+    // jumped back to the first photo on its way out.
+    final page = tester.widget<PageView>(find.byType(PageView));
+    expect(page.controller!.page, closeTo(2, 0.01));
+    await tester.pumpAndSettle();
+  });
+
+  testWidgets("the system Back returns the photo to its own tile, not the "
+      "one first tapped", (tester) async {
+    await openFrom(tester, photos: 2);
+    await tester.pumpAndSettle();
+    await tester.fling(viewer(), const Offset(-400, 0), 1500);
+    await tester.pumpAndSettle();
+    expect(find.text('2 of 2'), findsOneWidget);
+
+    await tester.binding.handlePopRoute();
+    await tester.pump();
+    await tester.pump(const Duration(milliseconds: 250));
+    // Tile 1 is at the left edge, tile 2 at the right.
+    expect(tester.getRect(fly()).center.dx, greaterThan(screen.width / 2));
     await tester.pumpAndSettle();
   });
 
   testWidgets('with reduced motion it fades instead of flying', (tester) async {
     await openFrom(tester, calm: true);
-    expect(find.byKey(const ValueKey('viewer-fly')), findsNothing);
+    expect(tester.getRect(fly()).size, screen, reason: 'never smaller');
     await tester.pumpAndSettle();
     expect(viewer(), findsOneWidget);
   });

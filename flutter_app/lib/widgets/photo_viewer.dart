@@ -121,10 +121,16 @@ class _PhotoViewerState extends State<PhotoViewer>
   bool _chrome = true;
   bool _busy = false;
 
-  /// Where the photo opened from, and where it goes back to. Read again at
-  /// close: the strip behind may have scrolled, and a photo swiped to is not
-  /// the one that was tapped.
+  /// Where the photo opened from, and where it goes back to. Read again as
+  /// the route starts closing, however it closes (the button, a swipe down,
+  /// Escape or the system Back): the strip behind may have scrolled, and a
+  /// photo swiped to is not the one that was tapped.
   Rect? _origin;
+  bool _returnRead = false;
+
+  /// The last photo was deleted: its tile is gone, so there is nothing to
+  /// shrink back into.
+  bool _noReturn = false;
 
   /// The swipe down: the photo's offset, following the finger one to one and
   /// sprung back from wherever it is when let go.
@@ -181,8 +187,16 @@ class _PhotoViewerState extends State<PhotoViewer>
   void _close() {
     final route = ModalRoute.of(context);
     if (route == null || !route.isCurrent) return;
-    setState(() => _origin = _rectOf(_photos[_index].originKey));
     Navigator.of(context).pop();
+  }
+
+  /// The rect to fly from, or back into once the route is closing.
+  Rect? _flyRect(Animation<double> route) {
+    if (route.status == AnimationStatus.reverse && !_returnRead) {
+      _returnRead = true;
+      _origin = _noReturn ? null : _rectOf(_photos[_index].originKey);
+    }
+    return _origin;
   }
 
   // ── Swipe down to close ────────────────────────────────────────────────
@@ -303,7 +317,7 @@ class _PhotoViewerState extends State<PhotoViewer>
     final left = [..._photos.where((p) => p.tag != photo.tag)];
     if (left.isEmpty) {
       // Nothing to go back into: the tile is gone too.
-      _origin = null;
+      _noReturn = true;
       Navigator.of(context).pop();
       return;
     }
@@ -439,7 +453,7 @@ class _PhotoViewerState extends State<PhotoViewer>
                     ColoredBox(color: Colors.black.withValues(alpha: shown)),
                     _Fly(
                       animation: route,
-                      origin: calm ? null : _origin,
+                      origin: calm ? null : _flyRect(route),
                       child: Transform.translate(
                         offset: Offset(0, dy * route.value),
                         child: Transform.scale(scale: shrink, child: pages),
@@ -504,24 +518,30 @@ class _Fly extends StatelessWidget {
         // The way back mirrors the way in.
         ? GoYoMotion.settleCurve.flipped.transform(animation.value)
         : GoYoMotion.settleCurve.transform(animation.value);
-    if (from == null || t >= 1) return child;
     final screen = Offset.zero & MediaQuery.sizeOf(context);
-    final clip = Rect.lerp(from, screen, t)!;
-    final start = math.max(from.width / screen.width, from.height / screen.height);
+    // Settled, or with nowhere to fly from, it is simply the screen. The
+    // same widgets either way: changing the tree's shape as the flight ends
+    // or begins would rebuild the pages, and a closing viewer jumped back to
+    // the photo it opened on.
+    final at = from == null ? 1.0 : math.min(t, 1.0);
+    final clip = from == null ? screen : Rect.lerp(from, screen, at)!;
+    final start = from == null
+        ? 1.0
+        : math.max(from.width / screen.width, from.height / screen.height);
     return Stack(children: [
       Positioned.fromRect(
         key: const ValueKey('viewer-fly'),
         rect: clip,
         child: ClipRRect(
           borderRadius:
-              BorderRadius.circular(lerpDouble(GoYoRadius.chip, 0, t)!),
+              BorderRadius.circular(lerpDouble(GoYoRadius.chip, 0, at)!),
           child: OverflowBox(
             minWidth: screen.width,
             maxWidth: screen.width,
             minHeight: screen.height,
             maxHeight: screen.height,
             child: Transform.scale(
-              scale: lerpDouble(start, 1, t)!,
+              scale: lerpDouble(start, 1, at)!,
               child: child,
             ),
           ),
@@ -640,6 +660,8 @@ class _ZoomPageState extends State<_ZoomPage>
         // that already fits; once zoomed it pans.
         panEnabled: _zoomed,
         onInteractionStart: (d) {
+          // The fingers win over a double-tap zoom still under way.
+          _zoom.stop();
           if (!_zoomed && d.pointerCount == 1) {
             _dragging = true;
             widget.onDragStart();

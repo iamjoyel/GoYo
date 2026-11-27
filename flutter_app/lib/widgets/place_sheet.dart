@@ -512,9 +512,26 @@ void showPlaceSheet(
                     originKey: photoKeys[p['id'] as int],
                   ),
               ],
-              onReplace: (p) => replaceOne(p.id!),
-              onDelete: (p) => deleteOne(p.id!),
+              // One change at a time, as on the strip, where a busy card
+              // offers none: the card has a single busy photo to show.
+              onReplace: (p) async =>
+                  busyPhotoId == null ? replaceOne(p.id!) : null,
+              onDelete: (p) async =>
+                  busyPhotoId == null ? deleteOne(p.id!) : false,
             );
+
+        final hasHeaderPhoto =
+            place.imageUrl != null && place.imageUrl!.isNotEmpty;
+        void openHeaderPhoto() {
+          HapticFeedback.mediumImpact();
+          PhotoViewer.show(ctx, photos: [
+            ViewerPhoto(
+              path: place.imageUrl,
+              tag: 'place-header-${place.id}',
+              originKey: headerPhotoKey,
+            ),
+          ]);
+        }
 
         // There is no undo, so the second popover asks; its backdrop is the
         // cancel.
@@ -629,22 +646,14 @@ void showPlaceSheet(
                     // nothing, as before. Around the whole picture, not the
                     // image alone: the gradient and title sit over it.
                     Semantics(
-                      onLongPressHint: 'view the photo full screen',
+                      onLongPress: hasHeaderPhoto ? openHeaderPhoto : null,
+                      onLongPressHint:
+                          hasHeaderPhoto ? 'view the photo full screen' : null,
                       child: GestureDetector(
                       key: const ValueKey('place-header-photo'),
-                      onLongPress:
-                          place.imageUrl != null && place.imageUrl!.isNotEmpty
-                              ? () {
-                                  HapticFeedback.mediumImpact();
-                                  PhotoViewer.show(ctx, photos: [
-                                    ViewerPhoto(
-                                      path: place.imageUrl,
-                                      tag: 'place-header-${place.id}',
-                                      originKey: headerPhotoKey,
-                                    ),
-                                  ]);
-                                }
-                              : null,
+                      // The Semantics above carries the action and its hint.
+                      excludeFromSemantics: true,
+                      onLongPress: hasHeaderPhoto ? openHeaderPhoto : null,
                       child: ClipRRect(
                       borderRadius: BorderRadius.circular(GoYoRadius.card),
                       child: AspectRatio(
