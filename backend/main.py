@@ -11441,13 +11441,20 @@ def delete_visit_photo(place_id: int, photo_id: int, request: Request,
     photo = _my_visit_photo(db, uid, place_id, photo_id, lock=True)
     if photo is None:
         raise HTTPException(status_code=404, detail="Photo not found")
+    _delete_visit_photo(db, photo, reason="visit_photo_deleted")
+    return {"status": "deleted", "id": photo_id}
+
+def _delete_visit_photo(db: Session, photo: VisitPhoto, reason: str) -> None:
+    """Delete one visit photo row and queue its file (original and both
+    thumbnails) in the SAME commit, unless another row still shows it; then
+    one attempt at the storage delete right away (the CDN purge is the
+    worker's). The owner's delete and the admin's both come through here."""
     old = photo.image_url
     db.delete(photo)
-    job = enqueue_media_deletion(db, [old], reason="visit_photo_deleted")
+    job = enqueue_media_deletion(db, [old], reason=reason)
     job_id = job.id if job is not None else None
     db.commit()
     _run_media_job_now(job_id)
-    return {"status": "deleted", "id": photo_id}
 
 @app.get("/api/app/places/{place_id}/photos")
 def get_visit_photos(place_id: int, request: Request, db: Session = Depends(get_db)):
@@ -11960,6 +11967,39 @@ def delete_admin_place(place_id: int, actor: str = Depends(admin_actor),
                      + ", ".join(f"#{i}" for i in unlinked) if unlinked else ""),
            severity="warning")
     return {"status": "success"}
+
+@app.get("/api/admin/places/{place_id}/photos")
+def get_admin_visit_photos(place_id: int, actor: str = Depends(admin_actor),
+                           db: Session = Depends(get_db)):
+    """Every traveller photo on a spot, newest first, for moderation -- on a
+    pending or rejected spot too. The account id says whose it is; the
+    address is never sent."""
+    if not db.query(Place.id).filter(Place.id == place_id).first():
+        raise HTTPException(status_code=404, detail="Not found")
+    rows = (db.query(VisitPhoto).filter(VisitPhoto.place_id == place_id)
+            .order_by(VisitPhoto.id.desc()).all())
+    return [{"id": p.id, "image_url": p.image_url, "created_at": p.created_at,
+             "user_id": p.user_id} for p in rows]
+
+@app.delete("/api/admin/places/{place_id}/photos/{photo_id}")
+def delete_admin_visit_photo(place_id: int, photo_id: int,
+                             actor: str = Depends(admin_actor),
+                             db: Session = Depends(get_db)):
+    """Remove one traveller's photo from a spot, the way its owner's own
+    delete does (_delete_visit_photo). A photo at another spot is a 404."""
+    photo = (db.query(VisitPhoto)
+             .filter(VisitPhoto.id == photo_id, VisitPhoto.place_id == place_id)
+             .with_for_update().populate_existing().first())
+    if photo is None:
+        raise HTTPException(status_code=404, detail="Photo not found")
+    place = db.query(Place).filter(Place.id == place_id).first()
+    name = place.place_name if place is not None else f"place #{place_id}"
+    _delete_visit_photo(db, photo, reason="visit_photo_deleted")
+    # The trail names the spot and the photo, never whose it was: the
+    # traveller's address stays out of the audit log.
+    _audit(actor, "visit_photo_delete", target=name,
+           detail=f"photo #{photo_id}", severity="warning")
+    return {"status": "deleted", "id": photo_id}
 
 class PlaceReviewSchema(BaseModel):
     status: str  # approved | rejected | pending

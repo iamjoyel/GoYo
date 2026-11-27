@@ -545,6 +545,14 @@ export interface Trailhead {
   routes: HikingRoute[];
 }
 
+/** A traveller's photo of a spot they completed. No address: user_id only. */
+export interface VisitPhoto {
+  id: number;
+  image_url: string;
+  created_at: string | null;
+  user_id: number | null;
+}
+
 export interface TrailheadPayload {
   name: string;
   description?: string | null;
@@ -848,6 +856,12 @@ export const api = {
   getPlaceHours: (placeId: number) => axios.get<PlaceHours>(`${ADMIN}/places/${placeId}/hours`).then(res => res.data),
   savePlaceHours: (placeId: number, data: PlaceHours) =>
     axios.put<PlaceHours>(`${ADMIN}/places/${placeId}/hours`, data).then(res => res.data),
+  // Traveller (visit) photos of a spot, newest first, on any spot status.
+  getVisitPhotos: (placeId: number) =>
+    axios.get<VisitPhoto[]>(`${ADMIN}/places/${placeId}/photos`).then(res => res.data),
+  deleteVisitPhoto: (placeId: number, photoId: number) =>
+    axios.delete<{ status: string; id: number }>(`${ADMIN}/places/${placeId}/photos/${photoId}`)
+      .then(res => res.data),
   // Trailheads and their hiking routes. None of these ever moves the place's
   // own coordinates: check-in stays at the spot.
   getTrailheads: (placeId: number) =>

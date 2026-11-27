@@ -15,6 +15,7 @@ const mocks = vi.hoisted(() => ({
   reviewPlace: vi.fn(),
   uploadImage: vi.fn(),
   getTrailheads: vi.fn(),
+  getVisitPhotos: vi.fn(),
 }));
 
 vi.mock('../api', async importOriginal => {
@@ -58,6 +59,7 @@ beforeEach(() => {
   mocks.savePlaceHours.mockImplementation((_id: number, data: unknown) =>
     Promise.resolve(data));
   mocks.getTrailheads.mockResolvedValue([]);
+  mocks.getVisitPhotos.mockResolvedValue([]);
 });
 
 const openEditor = async (press: ReturnType<typeof userEvent.setup>, name: string) => {
