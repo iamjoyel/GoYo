@@ -18,6 +18,7 @@ import account_ownership
 import preferences
 import push_service
 import cdn_purge
+import image_safety
 import share_page
 from retention import run_retention
 import dataclasses
@@ -501,7 +502,17 @@ def _check_image_bytes(data: bytes) -> str:
 def save_upload_image(file: UploadFile, personal: bool = False) -> str:
     """Validate an uploaded image and store it under a random name.
     Returns the public /uploads/… URL. `personal` is for a photo of or by a
-    traveller (profile, Connect, visit): it gets the short cache lifetime."""
+    traveller (profile, Connect, visit): it gets the short cache lifetime.
+    Unchecked for content: the routes travellers upload through use
+    _store_upload with a safety gate instead."""
+    return _store_upload(file, personal)[0]
+
+
+def _store_upload(file: UploadFile, personal: bool = False, gate=None):
+    """save_upload_image's work, and the photo safety check when `gate` is
+    given. The check runs on the clean decoded image (a GIF's first frame)
+    BEFORE anything is stored; `gate(verdict, scores)` raises to refuse the
+    photo, and whatever it returns comes back beside the URL."""
     data = file.file.read(MAX_UPLOAD_BYTES + 1)
     kind = _check_image_bytes(data)
 
@@ -560,6 +571,24 @@ def save_upload_image(file: UploadFile, personal: bool = False) -> str:
         # either. GIFs still get no derivatives (decoded stays None).
         data, _ = _sanitized_animation(data, kind)
 
+    passed = None
+    if gate is not None:
+        frame = decoded
+        if frame is None:
+            # A GIF: judged by its first frame, as its thumbnail would be.
+            try:
+                from io import BytesIO
+                from PIL import Image as _Img
+                first = _Img.open(BytesIO(data))
+                first.seek(0)
+                frame = first.convert("RGB")
+            except Exception:  # noqa: BLE001 -- unreadable: unchecked
+                frame = None
+        if frame is None:
+            passed = gate(image_safety.UNCHECKED, None)
+        else:
+            passed = gate(*image_safety.check(frame))
+
     file_name = f"{uuid.uuid4()}.{kind}"
     cache_control = (PERSONAL_MEDIA_CACHE_CONTROL if personal
                      else PUBLIC_MEDIA_CACHE_CONTROL)
@@ -569,7 +598,64 @@ def save_upload_image(file: UploadFile, personal: bool = False) -> str:
     # GIFs are deliberately excluded: a resized frame would lose the animation.
     if decoded is not None:
         _store_variants(file_name, decoded, cache_control)
-    return f"/uploads/{file_name}"
+    return f"/uploads/{file_name}", passed
+
+
+# What a traveller is told when the photo safety check refuses a photo.
+PHOTO_REFUSED = ("This photo goes against GoYo's content guidelines, so it "
+                 "can't be uploaded.")
+PHOTO_UNCONFIRMED = ("We couldn't confirm this photo meets GoYo's content "
+                     "guidelines. Choose a different photo.")
+# What the app may say it found (the client_verdict form field). Only ever
+# taken as a reason to be stricter: a modified app saying "safe" changes
+# nothing.
+_CLIENT_VERDICTS = (image_safety.UNCERTAIN, image_safety.REJECTED)
+
+
+def _refuse_photo(where: str, uid, verdict: str, scores, detail: str):
+    """Refuse an upload the safety check stopped. The scores go to the audit
+    trail, under the account id; the photo itself was never stored."""
+    _audit_limited(f"acct:{uid}", "photo-check", "photo_refused", target=where,
+                   detail=pyjson.dumps({"account": uid, "verdict": verdict,
+                                        "scores": scores}),
+                   severity="warning")
+    raise HTTPException(status_code=400, detail=detail)
+
+
+def _visit_photo_gate(uid: int, client_verdict):
+    """The safety gate for a visit photo: refused when the check says so,
+    held for review ("pending") when it is unsure, could not run, or the app
+    itself was unsure -- the spot's public wall never shows an unchecked
+    photo. Returns (moderation_status, moderation_info)."""
+    client = client_verdict if client_verdict in _CLIENT_VERDICTS else None
+
+    def gate(verdict: str, scores):
+        if verdict == image_safety.REJECTED:
+            _refuse_photo("visit_photo", uid, verdict, scores, PHOTO_REFUSED)
+        info = {"verdict": verdict, "scores": scores}
+        if client:
+            info["client"] = client
+        held = verdict != image_safety.SAFE or client is not None
+        return ("pending" if held else None), pyjson.dumps(info)
+    return gate
+
+
+def _own_photo_gate(where: str, uid):
+    """The safety gate for a profile or Connect picture. These have no hidden
+    state to be held in, so an unsure verdict is refused too and the traveller
+    picks another. A check that could not run lets the photo through, with an
+    audit row: a broken model must not lock people out of their own profile."""
+    def gate(verdict: str, scores):
+        if verdict == image_safety.REJECTED:
+            _refuse_photo(where, uid, verdict, scores, PHOTO_REFUSED)
+        if verdict == image_safety.UNCERTAIN:
+            _refuse_photo(where, uid, verdict, scores, PHOTO_UNCONFIRMED)
+        if verdict == image_safety.UNCHECKED:
+            _audit_limited(f"acct:{uid}", "photo-check", "photo_unchecked",
+                           target=where, detail=f"account {uid}",
+                           severity="warning")
+        return None
+    return gate
 
 
 def media_object_keys(url: Optional[str]) -> list:
@@ -1827,6 +1913,29 @@ class VisitPhoto(Base):
     place_id = Column(Integer, ForeignKey('places.id', ondelete="CASCADE"), index=True)
     image_url = Column(String, nullable=False)
     created_at = Column(String)
+    # The photo safety check (image_safety; owner request, 2026-11-27).
+    # NULL or "approved" = shown to everyone; "pending" = held for an admin,
+    # shown to its owner only. NULL for every photo stored before the check,
+    # so those stay as they were. moderation_info is JSON: what decided it
+    # (the server's verdict and scores, the app's, reports).
+    moderation_status = Column(String, nullable=True, index=True)
+    moderation_info = Column(Text, nullable=True)
+
+
+class VisitPhotoReport(Base):
+    """A traveller's report that someone else's visit photo breaks the content
+    guidelines -- violence and gore above all, which the automatic check does
+    not cover. One per photo per account. Reports send the photo to the admin
+    review queue; enough of them hide it until an admin has looked."""
+    __tablename__ = "visit_photo_reports"
+    __table_args__ = (UniqueConstraint("photo_id", "reporter_id",
+                                       name="uq_visit_photo_report"),)
+    id = Column(Integer, primary_key=True, index=True)
+    photo_id = Column(Integer, ForeignKey("visit_photos.id", ondelete="CASCADE"),
+                      index=True, nullable=False)
+    reporter_id = Column(Integer, ForeignKey("users.id", ondelete="CASCADE"),
+                         index=True, nullable=False)
+    created_at = Column(String)
 
 class PlaceRating(Base):
     """One rating per user per place; Place.rating/num_ratings are derived."""
@@ -2209,6 +2318,8 @@ _ADDITIVE_COLUMNS = [
     ("deleted_accounts", "settlement_held_reason", "VARCHAR", "VARCHAR"),
     ("deleted_accounts", "held_coins", "INTEGER", "INTEGER"),
     ("deleted_accounts", "held_paid_levels", "INTEGER", "INTEGER"),
+    ("visit_photos", "moderation_status", "VARCHAR", "VARCHAR"),
+    ("visit_photos", "moderation_info", "TEXT", "TEXT"),
 ]
 
 # Indexes on tables that ALREADY EXIST, on BOTH backends.
@@ -2243,6 +2354,8 @@ _ADDITIVE_INDEXES = [
     # has had index=True on `at` since the table was created, so this only
     # makes sure of it on a database where that create predates the index.
     ("ix_address_events_at", "address_events", "at"),
+    # The admin photo review queue, and the public wall's filter.
+    ("ix_visit_photos_moderation_status", "visit_photos", "moderation_status"),
 ]
 
 # One owner, one of each: a wallet, a preference profile, and a save, a visit
@@ -8224,7 +8337,8 @@ def upload_profile_image(request: Request, email: str = Form(...),
     user = _caller_account(request, db, email)
 
     old_img = user.profile_image_url
-    user.profile_image_url = save_upload_image(file, personal=True)
+    user.profile_image_url, _ = _store_upload(
+        file, personal=True, gate=_own_photo_gate("profile_photo", user.id))
     # The previous avatar is queued in the same commit that lets go of it.
     job = enqueue_media_deletion(db, [old_img], reason="profile_photo_replaced")
     job_id = job.id if job is not None else None
@@ -10625,6 +10739,14 @@ def purge_personal_data(db: Session, email: str,
     _n("support_threads", db.query(SupportThread)
        .filter(SupportThread.user_email == email)
        .delete(synchronize_session=False))
+    # Reports this traveller made, and reports on their photos (Postgres
+    # cascades the latter; SQLite does not, and ids are reused there).
+    if owner is not None:
+        _n("visit_photo_reports", db.query(VisitPhotoReport)
+           .filter(or_(VisitPhotoReport.reporter_id == owner,
+                       VisitPhotoReport.photo_id.in_(
+                           select(VisitPhoto.id).where(VisitPhoto.user_id == owner))))
+           .delete(synchronize_session=False))
     _n("visit_photos", _owned_rows(VisitPhoto)
        .delete(synchronize_session=False))
     _n("place_visits", _owned_rows(PlaceVisit)
@@ -11347,6 +11469,7 @@ def add_visit_photo(
     request: Request,
     user_email: str = Form(...),
     file: UploadFile = File(...),
+    client_verdict: Optional[str] = Form(None),
     db: Session = Depends(get_db),
 ):
     # Actor is in a Form field (middleware doesn't parse bodies), so prove it
@@ -11367,7 +11490,8 @@ def add_visit_photo(
     # The checks above only read: end their transaction rather than hold a
     # pooled connection idle through the upload.
     db.rollback()
-    url = save_upload_image(file, personal=True)
+    url, (status, info) = _store_upload(
+        file, personal=True, gate=_visit_photo_gate(uid, client_verdict))
     try:
         # Counted again after the upload, under a lock on this traveller's
         # check-in here: two uploads at once with two photos held both passed
@@ -11391,6 +11515,8 @@ def add_visit_photo(
             place_id=place_id,
             image_url=url,
             created_at=datetime.utcnow().isoformat(),
+            moderation_status=status,
+            moderation_info=info,
         )
         db.add(photo)
         db.commit()
@@ -11398,6 +11524,7 @@ def add_visit_photo(
         _drop_unsaved_upload(db, url)
         raise
     return {"status": "added", "id": photo.id, "image_url": photo.image_url,
+            "review": status == "pending",
             "photos_used": count + 1, "photos_left": VISIT_PHOTO_LIMIT - 1 - count}
 
 @app.put("/api/app/places/{place_id}/photos/{photo_id}")
@@ -11406,6 +11533,7 @@ def replace_visit_photo(
     photo_id: int,
     request: Request,
     file: UploadFile = File(...),
+    client_verdict: Optional[str] = Form(None),
     db: Session = Depends(get_db),
 ):
     """Swap the file of one of your own visit photos, keeping the photo (its
@@ -11417,12 +11545,17 @@ def replace_visit_photo(
         raise HTTPException(status_code=404, detail="Photo not found")
     _ration_visit_photo(request)
     db.rollback()       # as in add_visit_photo: no transaction across the upload
-    url = save_upload_image(file, personal=True)
+    url, (status, info) = _store_upload(
+        file, personal=True, gate=_visit_photo_gate(uid, client_verdict))
     try:
         photo = _my_visit_photo(db, uid, place_id, photo_id, lock=True)
         if photo is None:       # deleted while the new file was uploading
             raise HTTPException(status_code=404, detail="Photo not found")
         old, photo.image_url = photo.image_url, url
+        # A new picture is judged afresh, and the reports were about the old one.
+        photo.moderation_status, photo.moderation_info = status, info
+        (db.query(VisitPhotoReport).filter(VisitPhotoReport.photo_id == photo_id)
+         .delete(synchronize_session=False))
         job = enqueue_media_deletion(db, [old], reason="visit_photo_replaced")
         job_id = job.id if job is not None else None
         db.commit()
@@ -11430,7 +11563,8 @@ def replace_visit_photo(
         _drop_unsaved_upload(db, url)
         raise
     _run_media_job_now(job_id)
-    return {"status": "replaced", "id": photo_id, "image_url": url}
+    return {"status": "replaced", "id": photo_id, "image_url": url,
+            "review": status == "pending"}
 
 @app.delete("/api/app/places/{place_id}/photos/{photo_id}")
 def delete_visit_photo(place_id: int, photo_id: int, request: Request,
@@ -11450,6 +11584,10 @@ def _delete_visit_photo(db: Session, photo: VisitPhoto, reason: str) -> None:
     one attempt at the storage delete right away (the CDN purge is the
     worker's). The owner's delete and the admin's both come through here."""
     old = photo.image_url
+    # Postgres cascades these; SQLite does not, and a report left behind would
+    # attach to the next photo given this id.
+    (db.query(VisitPhotoReport).filter(VisitPhotoReport.photo_id == photo.id)
+     .delete(synchronize_session=False))
     db.delete(photo)
     job = enqueue_media_deletion(db, [old], reason=reason)
     job_id = job.id if job is not None else None
@@ -11473,6 +11611,11 @@ def get_visit_photos(place_id: int, request: Request, db: Session = Depends(get_
         q = q.filter(VisitPhoto.user_id == caller)
         if q.first() is None:
             raise HTTPException(status_code=404, detail="Not found")
+    # A photo held for review is its owner's to see, nobody else's.
+    shown = or_(VisitPhoto.moderation_status.is_(None),
+                VisitPhoto.moderation_status == "approved")
+    q = q.filter(or_(shown, VisitPhoto.user_id == caller) if caller is not None
+                 else shown)
     rows = q.order_by(VisitPhoto.id.desc()).all()
     # Photos are public, but a contributor's email is not: only ever echo the
     # caller's own address (the client uses it to mark "your photos"); everyone
@@ -11482,9 +11625,148 @@ def get_visit_photos(place_id: int, request: Request, db: Session = Depends(get_
     out = []
     for p in rows:
         mine = caller is not None and p.user_id == caller
-        out.append({"id": p.id, "user_email": p.user_email if mine else None,
-                    "image_url": p.image_url, "mine": mine})
+        row = {"id": p.id, "user_email": p.user_email if mine else None,
+               "image_url": p.image_url, "mine": mine}
+        if mine:
+            # Only the owner learns a photo is waiting: to everyone else it
+            # simply is not there yet.
+            row["status"] = ("pending" if p.moderation_status == "pending"
+                             else "approved")
+        out.append(row)
     return out
+
+
+# Reports: enough distinct travellers hide a photo until an admin looks; one
+# alone cannot take down someone else's picture.
+VISIT_PHOTO_REPORTS_TO_HIDE = 3
+_VISIT_PHOTO_REPORT_LIMIT = 20
+_VISIT_PHOTO_REPORT_WINDOW_S = 3600.0
+
+
+@app.post("/api/app/places/{place_id}/photos/{photo_id}/report")
+def report_visit_photo(place_id: int, photo_id: int, request: Request,
+                       db: Session = Depends(get_db)):
+    """Report another traveller's photo as breaking the content guidelines.
+    It goes to the admin review queue; at VISIT_PHOTO_REPORTS_TO_HIDE reports
+    from different accounts it is held (hidden) until an admin decides."""
+    uid = _visit_photo_caller(request)
+    place = db.query(Place).filter(Place.id == place_id).first()
+    photo = (db.query(VisitPhoto)
+             .filter(VisitPhoto.id == photo_id, VisitPhoto.place_id == place_id)
+             .first())
+    # Only a photo the caller can actually see on the public wall.
+    if (photo is None
+            or not _place_visible(place, _bearer_key(request, strict=False))
+            or photo.moderation_status == "pending"):
+        raise HTTPException(status_code=404, detail="Photo not found")
+    if photo.user_id == uid:
+        raise HTTPException(status_code=400,
+                            detail="You can't report your own photo")
+    _ration("visit_photo_report", request, _VISIT_PHOTO_REPORT_LIMIT,
+            _VISIT_PHOTO_REPORT_LIMIT, _VISIT_PHOTO_REPORT_WINDOW_S)
+    db.add(VisitPhotoReport(photo_id=photo_id, reporter_id=uid,
+                            created_at=datetime.utcnow().isoformat()))
+    try:
+        db.commit()
+    except IntegrityError:
+        db.rollback()
+        raise HTTPException(status_code=409,
+                            detail="You've already reported this photo")
+    photo = (db.query(VisitPhoto).filter(VisitPhoto.id == photo_id)
+             .with_for_update().populate_existing().first())
+    reports = (db.query(VisitPhotoReport)
+               .filter(VisitPhotoReport.photo_id == photo_id).count())
+    hidden = False
+    if (photo is not None and reports >= VISIT_PHOTO_REPORTS_TO_HIDE
+            and photo.moderation_status != "pending"):
+        info = _moderation_info(photo)
+        info["hidden_by_reports"] = reports
+        photo.moderation_status = "pending"
+        photo.moderation_info = pyjson.dumps(info)
+        hidden = True
+    db.commit()
+    if hidden:
+        _audit("photo-check", "visit_photo_hidden_by_reports",
+               target=place.place_name if place else f"place #{place_id}",
+               detail=f"photo #{photo_id} · {reports} reports",
+               severity="warning")
+    return {"status": "reported"}
+
+
+def _moderation_info(photo) -> dict:
+    """A photo's moderation_info, read back as a dict ({} when absent)."""
+    try:
+        info = pyjson.loads(photo.moderation_info or "{}")
+    except ValueError:
+        return {}
+    return info if isinstance(info, dict) else {}
+
+
+@app.get("/api/admin/photo-review")
+def get_photo_review(actor: str = Depends(admin_actor),
+                     db: Session = Depends(get_db)):
+    """Traveller photos waiting for an admin, newest first: those the safety
+    check held (unsure, or it could not run), and those travellers reported.
+    The account id says whose a photo is; the address is never sent."""
+    counts = dict(db.query(VisitPhotoReport.photo_id, func.count(VisitPhotoReport.id))
+                  .group_by(VisitPhotoReport.photo_id).all())
+    rows = (db.query(VisitPhoto, Place.place_name)
+            .outerjoin(Place, Place.id == VisitPhoto.place_id)
+            .filter(or_(VisitPhoto.moderation_status == "pending",
+                        VisitPhoto.id.in_(list(counts) or [-1])))
+            .order_by(VisitPhoto.id.desc()).limit(200).all())
+    out = []
+    for p, place_name in rows:
+        info = _moderation_info(p)
+        out.append({
+            "id": p.id, "place_id": p.place_id, "place_name": place_name,
+            "image_url": p.image_url, "created_at": p.created_at,
+            "user_id": p.user_id, "pending": p.moderation_status == "pending",
+            "verdict": info.get("verdict"), "client": info.get("client"),
+            "scores": info.get("scores"), "reports": int(counts.get(p.id, 0)),
+        })
+    return out
+
+
+def _photo_for_review(db: Session, photo_id: int) -> VisitPhoto:
+    photo = (db.query(VisitPhoto).filter(VisitPhoto.id == photo_id)
+             .with_for_update().populate_existing().first())
+    if photo is None:
+        raise HTTPException(status_code=404, detail="Photo not found")
+    return photo
+
+
+def _place_name(db: Session, place_id) -> str:
+    place = db.query(Place).filter(Place.id == place_id).first()
+    return place.place_name if place is not None else f"place #{place_id}"
+
+
+@app.post("/api/admin/photo-review/{photo_id}/approve")
+def approve_reviewed_photo(photo_id: int, actor: str = Depends(admin_actor),
+                           db: Session = Depends(get_db)):
+    """Show a held or reported photo to everyone, and clear its reports."""
+    photo = _photo_for_review(db, photo_id)
+    name = _place_name(db, photo.place_id)
+    photo.moderation_status = "approved"
+    (db.query(VisitPhotoReport).filter(VisitPhotoReport.photo_id == photo_id)
+     .delete(synchronize_session=False))
+    db.commit()
+    _audit(actor, "visit_photo_approve", target=name, detail=f"photo #{photo_id}")
+    return {"status": "approved", "id": photo_id}
+
+
+@app.post("/api/admin/photo-review/{photo_id}/reject")
+def reject_reviewed_photo(photo_id: int, actor: str = Depends(admin_actor),
+                          db: Session = Depends(get_db)):
+    """Delete a held or reported photo, the way the owner's own delete does
+    (_delete_visit_photo: the file and its thumbnails are queued for deletion
+    and the CDN purge)."""
+    photo = _photo_for_review(db, photo_id)
+    name = _place_name(db, photo.place_id)
+    _delete_visit_photo(db, photo, reason="visit_photo_rejected")
+    _audit(actor, "visit_photo_reject", target=name, detail=f"photo #{photo_id}",
+           severity="warning")
+    return {"status": "rejected", "id": photo_id}
 
 @app.get("/api/app/places/{place_id}/hours")
 def get_place_week_hours(place_id: int, request: Request, db: Session = Depends(get_db)):
@@ -11945,6 +12227,10 @@ def delete_admin_place(place_id: int, actor: str = Depends(admin_actor),
          .update({Highlight.place_id: None}, synchronize_session=False))
     visit_imgs = [vp.image_url for vp in
                   db.query(VisitPhoto).filter(VisitPhoto.place_id == place_id).all()]
+    (db.query(VisitPhotoReport)
+     .filter(VisitPhotoReport.photo_id.in_(
+         select(VisitPhoto.id).where(VisitPhoto.place_id == place_id)))
+     .delete(synchronize_session=False))
     db.query(VisitPhoto).filter(VisitPhoto.place_id == place_id).delete()
     # Postgres cascades these itself; SQLite does not, and a left-over
     # trailhead would attach to the next spot that is given this id.
@@ -14785,7 +15071,10 @@ def upload_connect_image(email: str, category: str, request: Request,
                    "camera.",
         )
 
-    url = save_upload_image(file, personal=True)
+    owner = (db.query(User.id)
+             .filter(func.lower(User.email) == email.strip().lower()).first())
+    url, _ = _store_upload(file, personal=True, gate=_own_photo_gate(
+        "connect_photo", owner[0] if owner else None))
 
     # Scammer detection: the same perceptual hash on a *different* account
     # means this uploader is reusing someone else's photos.
