@@ -389,6 +389,18 @@ def test_the_queue_lists_held_and_reported_photos_without_addresses(check):
                       headers=_h(ids, VIEWER)).status_code in (401, 403)
 
 
+def test_the_queue_says_which_check_held_a_photo(check, monkeypatch):
+    ids = _setup()
+    # The CLIP check found possible violence: held, and the queue says why.
+    monkeypatch.setattr(image_safety, "check", lambda img: (
+        "uncertain", {**SCORES["safe"], "violence": 0.8, "nudity": 0.02}))
+    pid = _add(ids).json()["id"]
+    row = next(r for r in client.get("/api/admin/photo-review",
+                                     headers=_admin()).json() if r["id"] == pid)
+    assert row["flags"] == ["violence"]
+    assert row["pending"] is True
+
+
 def test_approve_shows_it_and_clears_reports(check):
     ids = _setup()
     check.answer = "uncertain"

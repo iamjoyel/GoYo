@@ -10,8 +10,12 @@ export const mediumPath = (path: string): string => {
 /** Why the photo is here, in a few words. */
 export const reasonFor = (p: PhotoReviewItem): string => {
   const why: string[] = [];
+  const flags = p.flags ?? [];
   if (p.pending) {
-    if (p.verdict === 'uncertain') why.push('Check was unsure');
+    if (flags.includes('violence')) why.push('Possible violence');
+    if (flags.includes('nudity')) why.push('Possible nudity');
+    if (flags.includes('sexual')) why.push('Possible sexual content');
+    if (p.verdict === 'uncertain' && flags.length === 0) why.push('Check was unsure');
     else if (p.verdict === 'unchecked') why.push('Server check unavailable');
     if (p.client === 'uncertain' || p.client === 'rejected') why.push('App check was unsure');
   }

@@ -29,6 +29,7 @@ const item = (id: number, over: Partial<PhotoReviewItem> = {}): PhotoReviewItem 
   verdict: 'uncertain',
   client: null,
   scores: { drawings: 0, hentai: 0.1, neutral: 0.5, porn: 0.3, sexy: 0.1 },
+  flags: [],
   reports: 0,
   ...over,
 });
@@ -67,6 +68,12 @@ describe('reasonFor', () => {
     expect(reasonFor(GIF)).toBe('Server check unavailable');
     expect(reasonFor(item(1, { verdict: 'safe', client: 'uncertain' }))).toBe('App check was unsure');
     expect(reasonFor(item(2, { verdict: 'safe', reports: 3 }))).toBe('Reported ×3');
+    // Each check says which category it held the photo for.
+    expect(reasonFor(item(3, { flags: ['violence'] }))).toBe('Possible violence');
+    expect(reasonFor(item(4, { flags: ['sexual', 'nudity'] })))
+      .toBe('Possible nudity · Possible sexual content');
+    expect(reasonFor(item(5, { flags: ['violence'], reports: 1 })))
+      .toBe('Possible violence · Reported ×1');
   });
 });
 

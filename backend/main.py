@@ -641,7 +641,8 @@ def _visit_photo_gate(uid: int, client_verdict):
     def gate(verdict: str, scores):
         if verdict == image_safety.REJECTED:
             _refuse_photo("visit_photo", uid, verdict, scores, PHOTO_REFUSED)
-        info = {"verdict": verdict, "scores": scores}
+        info = {"verdict": verdict, "scores": scores,
+                "flags": image_safety.review_flags(scores)}
         if client:
             info["client"] = client
         held = verdict != image_safety.SAFE or client is not None
@@ -11733,6 +11734,7 @@ def get_photo_review(actor: str = Depends(admin_actor),
             "image_url": p.image_url, "created_at": p.created_at,
             "user_id": p.user_id, "pending": p.moderation_status == "pending",
             "verdict": info.get("verdict"), "client": info.get("client"),
+            "flags": info.get("flags") or [],
             "scores": info.get("scores"), "reports": int(counts.get(p.id, 0)),
         })
     return out

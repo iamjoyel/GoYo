@@ -568,6 +568,9 @@ export interface PhotoReviewItem {
   verdict: string | null;
   /** What the app's own check said, when it was unsure. */
   client: string | null;
+  /** Which checks held it: sexual (the NSFW model unsure), violence and
+   *  nudity (the server's CLIP check, when switched on). */
+  flags: string[];
   scores: Record<string, number> | null;
   reports: number;
 }

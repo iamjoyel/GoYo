@@ -97,3 +97,78 @@ def test_an_altered_model_file_is_not_used(real_photo_check, monkeypatch,
     monkeypatch.setattr(real_photo_check, "_net", None)
     monkeypatch.setattr(real_photo_check, "_load_failed", False)
     assert real_photo_check.check(Image.new("RGB", (50, 50)))[0] == "unchecked"
+
+
+# ── the CLIP half: graphic violence and nudity, held for review ─────────────
+
+def test_the_clip_files_are_the_ones_pinned():
+    import hashlib
+    import json
+    with open(image_safety.CLIP_MODEL_PATH, "rb") as fh:
+        assert hashlib.sha256(fh.read()).hexdigest() == image_safety.CLIP_MODEL_SHA256
+    with open(image_safety.CLIP_PROMPTS_PATH, encoding="utf-8") as fh:
+        prompts = json.load(fh)["prompts"]
+    assert {p["category"] for p in prompts} == {"violence", "nudity", "safe"}
+    for p in prompts:
+        assert len(p["embedding"]) == 512
+        assert abs(sum(x * x for x in p["embedding"]) - 1.0) < 1e-3
+
+
+def test_the_review_lines():
+    assert image_safety.VIOLENCE_REVIEW == 0.50
+    assert image_safety.NUDITY_REVIEW == 0.50
+
+
+@pytest.mark.parametrize("given,expected", [
+    (scores(neutral=1.0), []),
+    (scores(neutral=1.0) | {"violence": 0.49, "nudity": 0.49}, []),
+    (scores(neutral=1.0) | {"violence": 0.50}, ["violence"]),
+    (scores(neutral=1.0) | {"nudity": 0.7}, ["nudity"]),
+    (scores(porn=0.4, neutral=0.6) | {"violence": 0.9}, ["sexual", "violence"]),
+    ({"violence": 0.6}, ["violence"]),      # CLIP alone, no NSFW scores
+])
+def test_review_flags(given, expected):
+    assert image_safety.review_flags(given) == expected
+
+
+def test_clip_is_off_unless_switched_on(real_photo_check, monkeypatch):
+    called = []
+    monkeypatch.delenv("GOYO_PHOTO_CLIP", raising=False)
+    monkeypatch.setattr(real_photo_check, "clip_categories",
+                        lambda img: called.append(1) or {"violence": 0.99})
+    img = Image.open(os.path.join(PHOTOS, "hero-800.webp"))
+    verdict, found = real_photo_check.check(img)
+    assert verdict == "safe", "off is not unchecked: the NSFW model decides"
+    assert called == []
+    assert "violence" not in found
+
+
+def test_violence_or_nudity_hold_a_photo_for_review(real_photo_check, monkeypatch):
+    monkeypatch.setenv("GOYO_PHOTO_CLIP", "1")
+    img = Image.open(os.path.join(PHOTOS, "hero-800.webp"))
+    monkeypatch.setattr(real_photo_check, "clip_categories",
+                        lambda img: {"violence": 0.8, "nudity": 0.05, "safe": 0.15})
+    verdict, found = real_photo_check.check(img)
+    assert verdict == "uncertain", "held for a person, never refused by CLIP"
+    assert image_safety.review_flags(found) == ["violence"]
+    monkeypatch.setattr(real_photo_check, "clip_categories",
+                        lambda img: {"violence": 0.02, "nudity": 0.6, "safe": 0.38})
+    assert real_photo_check.check(img)[0] == "uncertain"
+
+
+def test_a_clip_check_that_cannot_run_is_unchecked(real_photo_check, monkeypatch):
+    monkeypatch.setenv("GOYO_PHOTO_CLIP", "1")
+    monkeypatch.setattr(real_photo_check, "clip_categories", lambda img: None)
+    img = Image.open(os.path.join(PHOTOS, "hero-800.webp"))
+    assert real_photo_check.check(img)[0] == "unchecked"
+
+
+@pytest.mark.parametrize("name", ["hero-800.webp", "about-800.webp",
+                                  "howto-800.webp", "saved-p-800.webp"])
+def test_real_travel_photos_pass_the_clip_check(real_photo_check, monkeypatch,
+                                                name):
+    monkeypatch.setenv("GOYO_PHOTO_CLIP", "1")
+    verdict, found = real_photo_check.check(Image.open(os.path.join(PHOTOS, name)))
+    assert verdict == "safe", found
+    assert found["violence"] < image_safety.VIOLENCE_REVIEW
+    assert found["nudity"] < image_safety.NUDITY_REVIEW
