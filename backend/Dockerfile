@@ -5,7 +5,7 @@
 # same Dockerfile built a different image next month with nobody having chosen it. The
 # digest is the multi-platform index, so amd64 and arm64 both resolve from it. Dependabot
 # (.github/dependabot.yml) proposes the next one as a pull request that builds first.
-FROM python:3.13-slim@sha256:2d44738ebf4ce5f63b9d9ea871e9c7cfdc0426f7b0c97cac915fd88ded1d86bb
+FROM python:3.13-slim@sha256:168d3a5d10f2152f8e8d77b6843ac82c22a846cfefeef7afdf9aa630404e82a7
 
 # opencv-python-headless needs libglib even without a display.
 RUN apt-get update \
