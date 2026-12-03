@@ -11,6 +11,7 @@ import 'services/app_sync.dart';
 import 'services/avatar_cache.dart';
 import 'services/load_state.dart';
 import 'services/photo_crop.dart';
+import 'services/photo_safety.dart';
 import 'services/plurals.dart';
 import 'services/profile_cache.dart';
 import 'services/saved_spots_store.dart';
@@ -268,6 +269,13 @@ class _ProfilePageState extends State<ProfilePage> {
       return;
     }
     if (bytes != null) {
+      // Checked on the phone before it goes anywhere; the server checks too.
+      final refusal =
+          PhotoSafety.refusalForOwnPicture(await PhotoSafety.check(bytes));
+      if (refusal != null) {
+        _snack(refusal);
+        return;
+      }
       await _uploadImage(bytes);
     }
   }

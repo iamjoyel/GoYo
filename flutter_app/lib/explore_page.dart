@@ -1589,6 +1589,8 @@ class _ExplorePageState extends State<ExplorePage>
         userLevel: () => _userLevel,
         fetchPhotos: _fetchPlacePhotos,
         uploadPhoto: _uploadVisitPhoto,
+        uploadPhotos: (c, placeId, slotsLeft) => addVisitPhotos(
+            c, placeId, slotsLeft, _currentUserEmail, _showSnack),
         ratePlace: _ratePlace,
         claimVisit: _claimVisit,
         toggleSave: _toggleSavePlace,

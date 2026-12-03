@@ -1,12 +1,16 @@
 import 'dart:async';
 import 'dart:convert';
-import 'dart:typed_data';
+import 'dart:io';
 
+import 'package:flutter/foundation.dart';
+import 'package:flutter/widgets.dart';
 import 'package:image_picker/image_picker.dart';
 
 import '../api_config.dart';
+import '../widgets/photo_check_popover.dart';
 import 'json_body.dart';
 import 'photo_crop.dart';
+import 'photo_safety.dart';
 import 'secure_http.dart' as http;
 
 /// The most visit photos one traveller can hold at one spot. The server
@@ -52,7 +56,11 @@ bool isOwnVisitPhoto(Map<String, dynamic> photo, String userEmail) {
   return userEmail.isNotEmpty && photo['user_email'] == userEmail;
 }
 
-/// Pick, crop and add a photo of [placeId].
+/// What the traveller is told when a photo went up but waits for review.
+const String _heldMessage =
+    'Photo added. Other travellers will see it once GoYo has checked it.';
+
+/// Pick, crop, check and add a photo of [placeId].
 Future<bool> addVisitPhoto(
   int placeId,
   String userEmail,
@@ -60,6 +68,11 @@ Future<bool> addVisitPhoto(
 ) async {
   final bytes = await _pickCropped(snack);
   if (bytes == null) return false;
+  final safety = await PhotoSafety.check(bytes);
+  if (safety.verdict == SafetyVerdict.rejected) {
+    snack(PhotoSafety.refusedMessage);
+    return false;
+  }
   final request = http.MultipartRequest(
     'POST',
     Uri.parse('${ApiConfig.baseUrl}/api/app/places/$placeId/photos'),
@@ -68,10 +81,102 @@ Future<bool> addVisitPhoto(
     request,
     bytes,
     snack,
+    safety: safety,
     done: 'Photo added!',
+    held: _heldMessage,
     failed: "Couldn't add that photo. Check your connection and try again.",
   );
   return body != null;
+}
+
+/// The gallery's multi-pick, as a seam tests stand in for. Resized and
+/// re-encoded by the picker (there is no crop step for several at once), so
+/// what uploads is a JPEG under the server's size limit.
+@visibleForTesting
+Future<List<XFile>> Function({required int limit}) multiPickSeam =
+    ({required int limit}) => ImagePicker().pickMultiImage(
+          limit: limit,
+          maxWidth: 1600,
+          maxHeight: 1600,
+          imageQuality: 85,
+        );
+
+/// Add photos of [placeId], as many at once as [slotsLeft] allows (owner
+/// request, 2026-11-27). One slot left is the usual pick, crop and check;
+/// more lets the traveller pick several, which [PhotoCheckPopover] checks
+/// one by one on the phone before uploading the ones that pass.
+Future<bool> addVisitPhotos(
+  BuildContext context,
+  int placeId,
+  int slotsLeft,
+  String userEmail,
+  void Function(String message) snack,
+) async {
+  if (slotsLeft < 2 || kIsWeb) return addVisitPhoto(placeId, userEmail, snack);
+  final List<XFile> picked;
+  try {
+    picked = await multiPickSeam(limit: slotsLeft);
+  } catch (e) {
+    snack(PhotoCrop.failureMessage(e));
+    return false;
+  }
+  if (picked.isEmpty || !context.mounted) return false;
+  // Some pickers ignore the limit; the spot still holds only so many.
+  if (picked.length > slotsLeft) {
+    snack('Only $slotsLeft more ${slotsLeft == 1 ? 'photo fits' : 'photos fit'} '
+        'at this spot, so the first $slotsLeft were kept.');
+  }
+  final files = picked.take(slotsLeft).toList();
+  final uploaded = await PhotoCheckPopover.show(
+    context: context,
+    photos: [
+      for (final f in files)
+        PickedPhoto(
+          read: f.readAsBytes,
+          thumbnail: f.path.isEmpty
+              ? null
+              : ResizeImage(FileImage(File(f.path)), width: 160),
+        ),
+    ],
+    upload: (bytes, safety) =>
+        uploadCheckedVisitPhoto(placeId, userEmail, bytes, safety),
+  );
+  return uploaded > 0;
+}
+
+/// Upload one photo the check let through, saying nothing: the popover
+/// shows how it went.
+Future<PhotoUploadResult> uploadCheckedVisitPhoto(
+  int placeId,
+  String userEmail,
+  Uint8List bytes,
+  SafetyResult safety,
+) async {
+  final request = http.MultipartRequest(
+    'POST',
+    Uri.parse('${ApiConfig.baseUrl}/api/app/places/$placeId/photos'),
+  )..fields['user_email'] = userEmail;
+  final verdict = safety.clientVerdict;
+  if (verdict != null) request.fields['client_verdict'] = verdict;
+  request.files
+      .add(http.MultipartFile.fromBytes('file', bytes, filename: 'visit.jpg'));
+  try {
+    final streamed =
+        await http.pinnedClient.send(request).timeout(_uploadTimeout);
+    final res =
+        await http.Response.fromStream(streamed).timeout(_uploadTimeout);
+    if (res.statusCode == 200) {
+      final body = decodeJsonMap(res.body) ?? const {};
+      return PhotoUploadResult(ok: true, held: body['review'] == true);
+    }
+    final detail = detailFrom(res.body);
+    return PhotoUploadResult(
+        ok: false, error: detail.isNotEmpty ? detail : null);
+  } catch (_) {
+    return const PhotoUploadResult(
+        ok: false,
+        error: "Couldn't upload. Check your connection and try again.");
+  }
 }
 
 /// Pick, crop and put a new file in place of photo [photoId]. The old photo
@@ -85,6 +190,11 @@ Future<String?> replaceVisitPhoto(
 ) async {
   final bytes = await _pickCropped(snack);
   if (bytes == null) return null;
+  final safety = await PhotoSafety.check(bytes);
+  if (safety.verdict == SafetyVerdict.rejected) {
+    snack(PhotoSafety.refusedMessage);
+    return null;
+  }
   final request = http.MultipartRequest(
     'PUT',
     Uri.parse('${ApiConfig.baseUrl}/api/app/places/$placeId/photos/$photoId'),
@@ -93,7 +203,10 @@ Future<String?> replaceVisitPhoto(
     request,
     bytes,
     snack,
+    safety: safety,
     done: 'Photo replaced',
+    held: 'Photo replaced. Other travellers will see it once GoYo has '
+        'checked it.',
     failed: "Couldn't replace that photo. Check your connection and try "
         'again.',
   );
@@ -124,6 +237,36 @@ Future<bool> deleteVisitPhoto(
   return false;
 }
 
+/// Report someone else's photo [photoId] to GoYo's admins: violence, gore,
+/// nudity, anything against the content guidelines. The caller has already
+/// asked for confirmation. True when the report is in (or was already).
+Future<bool> reportVisitPhoto(
+  int placeId,
+  int photoId,
+  void Function(String message) snack,
+) async {
+  try {
+    final res = await http.post(
+      Uri.parse(
+          '${ApiConfig.baseUrl}/api/app/places/$placeId/photos/$photoId/report'),
+    );
+    if (res.statusCode == 200) {
+      snack('Thanks. An admin will take a look.');
+      return true;
+    }
+    if (res.statusCode == 401) {
+      snack('Sign in to report a photo.');
+      return false;
+    }
+    final detail = detailFrom(res.body);
+    snack(detail.isNotEmpty ? detail : "Couldn't send that report.");
+    return res.statusCode == 409;     // already reported: it is in
+  } catch (_) {
+    snack("Couldn't send that report. Check your connection and try again.");
+  }
+  return false;
+}
+
 /// JPEG bytes from the gallery through the cropper, or null when the
 /// traveller cancelled or a plugin failed (which is said).
 Future<Uint8List?> _pickCropped(void Function(String message) snack) async {
@@ -143,9 +286,15 @@ Future<Map<String, dynamic>?> _send(
   http.MultipartRequest request,
   Uint8List bytes,
   void Function(String message) snack, {
+  required SafetyResult safety,
   required String done,
+  required String held,
   required String failed,
 }) async {
+  // What the phone's check found goes with it; the server checks again and
+  // takes this only as a reason to be stricter.
+  final verdict = safety.clientVerdict;
+  if (verdict != null) request.fields['client_verdict'] = verdict;
   // Always a JPEG, whatever was picked: the cropper re-encodes it.
   request.files.add(
     http.MultipartFile.fromBytes('file', bytes, filename: 'visit.jpg'),
@@ -156,8 +305,9 @@ Future<Map<String, dynamic>?> _send(
     final res = await http.Response.fromStream(streamed)
         .timeout(_uploadTimeout);
     if (res.statusCode == 200) {
-      snack(done);
-      return decodeJsonMap(res.body) ?? const {};
+      final body = decodeJsonMap(res.body) ?? const {};
+      snack(body['review'] == true ? held : done);
+      return body;
     }
     final detail = detailFrom(res.body);
     snack(detail.isNotEmpty ? detail : failed);

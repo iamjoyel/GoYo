@@ -31,6 +31,7 @@ import 'services/location_access.dart';
 import 'services/field_limits.dart';
 import 'services/load_state.dart';
 import 'services/photo_crop.dart';
+import 'services/photo_safety.dart';
 
 /// Ethnicity options — shared by the profile editor and the discovery filter,
 /// so a selected filter reliably matches what profiles store.
@@ -1108,6 +1109,14 @@ class _ProfileSetupFormState extends State<_ProfileSetupForm> {
       return;
     }
     if (bytes == null || !mounted) return;
+    // Checked on the phone before it goes anywhere; the server checks too.
+    final refusal =
+        PhotoSafety.refusalForOwnPicture(await PhotoSafety.check(bytes));
+    if (refusal != null) {
+      _snack(refusal);
+      return;
+    }
+    if (!mounted) return;
     setState(() => _uploadingMain = true);
     try {
       final request = http.MultipartRequest(

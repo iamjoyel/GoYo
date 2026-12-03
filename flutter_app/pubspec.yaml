@@ -55,6 +55,11 @@ dependencies:
   # on Android, TOCropViewController on iOS. Re-encoding through it is also
   # what makes the upload an upright JPEG. Held at 12.x: 13.0.0 is too new.
   image_cropper: ^12.2.1
+  # On-device photo safety check before uploads (services/photo_safety.dart):
+  # TensorFlow Lite runs the bundled NSFW model, `image` decodes and resizes
+  # the photo for it. Nothing leaves the phone for the check.
+  tflite_flutter: ^0.12.1
+  image: ^4.8.0
   url_launcher: ^6.3.2
   geolocator: ^14.0.3
   web_socket_channel: ^3.0.3
@@ -121,6 +126,8 @@ flutter:
     # Category illustrations, extracted from the 2026-09 chip mockups. The
     # 2.0x/ and 3.0x/ variants are picked up automatically by density.
     - assets/categories/
+    # The photo safety model and its licence (services/photo_safety.dart).
+    - assets/models/
     # Inter, bundled rather than fetched. google_fonts matches these by their
     # Google-Fonts filenames and skips the HTTP download entirely — so they go
     # under `assets`, NOT under `fonts`, and must not be renamed. Runtime

@@ -8,6 +8,7 @@ import { ConfirmDialog } from '../components/ConfirmDialog';
 import { useToast } from '../components/toast-context';
 import { LoadError } from '../components/LoadError';
 import { TrailheadsPanel } from '../components/TrailheadsPanel';
+import { TravellerPhotosPanel } from '../components/TravellerPhotosPanel';
 
 interface PlaceForm {
   id?: number;
@@ -904,6 +905,8 @@ export function Locations() {
             <input type="file" accept="image/*" onChange={handleImage} />
           </label>
         </div>
+        {/* A saved spot only: a new one has no photos yet. */}
+        {savedPlace && <TravellerPhotosPanel placeId={savedPlace.id} />}
       </Modal>
 
       {/* Category manager: add / rename / retime / delete */}
