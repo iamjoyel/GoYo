@@ -87,7 +87,8 @@ def _no_background_sweeps(monkeypatch):
 @pytest.fixture(autouse=True)
 def _clean_db():
     db = main.SessionLocal()
-    for model in (main.VisitPhotoReport, main.MediaDeletionJob,
+    for model in (main.PhotoReport, main.ConnectNotification,
+                  main.MediaDeletionJob,
                   main.VisitPhoto, main.PlaceVisit, main.ConnectProfile,
                   main.Place, main.User):
         db.query(model).delete()
@@ -338,9 +339,231 @@ def test_admin_uploads_are_not_checked(check):
 
 # ── reports ──────────────────────────────────────────────────────────────────
 
-def _report(ids, pid, email):
+def _report(ids, pid, email, reason="explicit"):
     return client.post(f"/api/app/places/{ids['place']}/photos/{pid}/report",
-                       headers=_h(ids, email))
+                       json={"reason": reason}, headers=_h(ids, email))
+
+
+def _reports(needs_reply=True):
+    r = client.get("/api/admin/photo-reports",
+                   params={"needs_reply": needs_reply}, headers=_admin())
+    assert r.status_code == 200, r.text
+    return r.json()
+
+
+def _reply(report_id, text="Thanks, we have removed it."):
+    return client.post(f"/api/admin/photo-reports/{report_id}/reply",
+                       json={"text": text}, headers=_admin())
+
+
+def _bell(ids, email):
+    r = client.get(f"/api/connect/notifications/{email}", headers=_h(ids, email))
+    assert r.status_code == 200, r.text
+    return r.json()["notifications"]
+
+
+def test_the_reasons_are_the_ones_the_app_lists():
+    # lib/services/visit_photos.dart (kPhotoReportReasons) has the same keys
+    # in the same order; its own test pins them there. Keys are stored, so one
+    # that has shipped is never renamed.
+    assert main.PHOTO_REPORT_REASONS == {
+        "wrong_place": "Wrong place",
+        "poor_quality": "Poor image quality",
+        "explicit": "Pornography or explicit content",
+        "hate_violence": "Hate speech or graphic violence",
+        "spam": "Spam",
+        "legal": "Copyright or legal issue",
+    }
+
+
+def test_a_report_needs_a_reason_from_the_list(check):
+    ids = _setup()
+    pid = _add(ids).json()["id"]
+    assert _report(ids, pid, VIEWER, reason="because").status_code == 400
+    assert client.post(f"/api/app/places/{ids['place']}/photos/{pid}/report",
+                       headers=_h(ids, VIEWER)).status_code == 422
+    assert _reports()["total"] == 0
+    assert _report(ids, pid, VIEWER, reason="wrong_place").status_code == 200
+    row = _reports()["reports"][0]
+    assert (row["reason"], row["reason_label"]) == ("wrong_place", "Wrong place")
+
+
+def test_a_poor_photo_is_never_hidden_by_reports(check):
+    ids = _setup()
+    pid = _add(ids).json()["id"]
+    for who, reason in zip(REPORTERS, ("poor_quality", "wrong_place",
+                                       "poor_quality", "explicit")):
+        assert _report(ids, pid, who, reason=reason).status_code == 200
+    assert [p["id"] for p in _wall(ids, VIEWER)] == [pid], \
+        "four reports, one of them serious: still shown"
+
+
+def test_the_admin_reads_every_report_and_sees_no_address(check):
+    ids = _setup()
+    pid = _add(ids).json()["id"]
+    _report(ids, pid, REPORTERS[0], reason="legal")
+    _report(ids, pid, REPORTERS[1], reason="spam")
+    body = _reports()
+    assert body["total"] == body["waiting"] == 2
+    assert [r["reason"] for r in body["reports"]] == ["spam", "legal"]
+    row = body["reports"][0]
+    assert row["place_name"] == "Cliff Walk" and row["photo_id"] == pid
+    assert row["image_url"].startswith("/uploads/")
+    assert row["reporter_id"] == ids["auth"][REPORTERS[1]][0]
+    assert "@" not in json.dumps(body)
+    queue = client.get("/api/admin/photo-review", headers=_admin()).json()
+    assert queue[0]["report_reasons"] == [
+        {"reason": "Spam", "count": 1},
+        {"reason": "Copyright or legal issue", "count": 1}]
+    for method, url in (("get", "/api/admin/photo-reports"),
+                        ("post", "/api/admin/photo-reports/1/reply")):
+        kw = {"json": {"text": "x"}} if method == "post" else {}
+        assert getattr(client, method)(
+            url, headers=_h(ids, VIEWER), **kw).status_code in (401, 403)
+
+
+def test_a_reply_reaches_only_the_traveller_who_reported(check, monkeypatch):
+    pushes = []
+    monkeypatch.setattr(main, "_push_to_devices",
+                        lambda db, who, kind, payload: pushes.append(
+                            (list(who), kind, payload)))
+    ids = _setup()
+    pid = _add(ids).json()["id"]
+    _report(ids, pid, REPORTERS[0])
+    _report(ids, pid, REPORTERS[1])
+    rid = next(r["id"] for r in _reports()["reports"]
+               if r["reporter_id"] == ids["auth"][REPORTERS[0]][0])
+    r = _reply(rid, "  We checked the photo and removed it. Thank you.  ")
+    assert r.status_code == 200, r.text
+
+    note = _bell(ids, REPORTERS[0])
+    assert len(note) == 1
+    assert note[0]["type"] == "admin" and note[0]["pinned"] is True
+    assert note[0]["payload"]["body"] == "We checked the photo and removed it. Thank you."
+    assert note[0]["payload"]["kind"] == "photo_report_reply"
+    assert _bell(ids, REPORTERS[1]) == [], "the other reporter was not answered"
+    assert _bell(ids, OWNER) == [], "the photo's owner is not told"
+    # The push says there is a reply; a lock screen does not show it.
+    assert pushes == [([REPORTERS[0]], "admin", {
+        "title": "About the photo you reported",
+        "body": "Open GoYo to read our reply."})]
+
+    assert _reply(rid).status_code == 409, "one answer per report"
+    assert len(_bell(ids, REPORTERS[0])) == 1
+    assert _reports()["total"] == 1, "answered ones leave the waiting list"
+    done = next(x for x in _reports(False)["reports"] if x["id"] == rid)
+    assert done["reply"].startswith("We checked") and done["replied_at"]
+    rows = _audit_rows("photo_report_reply")
+    assert len(rows) == 1 and REPORTERS[0] not in json.dumps(rows)
+
+
+def test_a_reply_must_say_something_and_fit(check):
+    ids = _setup()
+    _report(ids, _add(ids).json()["id"], VIEWER)
+    rid = _reports()["reports"][0]["id"]
+    assert _reply(rid, "   ").status_code == 400
+    assert _reply(rid, "x" * 601).status_code == 400, "refused, not cut short"
+    assert _reply(999999).status_code == 404
+    assert _bell(ids, VIEWER) == []
+    assert _reply(rid, "x" * 600).status_code == 200
+
+
+def test_a_reply_that_cannot_arrive_is_refused(check):
+    ids = _setup()
+    _report(ids, _add(ids).json()["id"], VIEWER)
+    rid = _reports()["reports"][0]["id"]
+
+    def set_(**kw):
+        db = main.SessionLocal()
+        db.query(main.User).filter(main.User.email == VIEWER).update(kw)
+        db.commit()
+        db.close()
+    for off, back in (({"notif_in_app": False}, {"notif_in_app": True}),
+                      ({"status": "Suspended"}, {"status": "Active"})):
+        set_(**off)
+        r = _reply(rid)
+        assert r.status_code == 409 and "can't reach" in r.json()["detail"]
+        assert _reports()["total"] == 1, "still waiting: nobody was told"
+        set_(**back)
+    assert _reply(rid).status_code == 200
+
+
+def test_a_report_can_be_settled_without_a_reply_and_answered_later(check):
+    ids = _setup()
+    _report(ids, _add(ids).json()["id"], VIEWER, reason="poor_quality")
+    rid = _reports()["reports"][0]["id"]
+    url = f"/api/admin/photo-reports/{rid}/settle"
+    assert client.post(url, headers=_h(ids, VIEWER)).status_code in (401, 403)
+    assert client.post(url, headers=_admin()).status_code == 200
+    assert client.post(url, headers=_admin()).status_code == 200
+    assert _reports()["total"] == _reports()["waiting"] == 0
+    assert _reports(False)["reports"][0]["settled"] is True
+    assert _bell(ids, VIEWER) == [], "nobody is told"
+    assert len(_audit_rows("photo_report_settled")) == 1
+    assert _reply(rid).status_code == 200
+    assert len(_bell(ids, VIEWER)) == 1
+
+
+def test_replacing_a_photo_hidden_by_reports_does_not_bring_it_back(check):
+    ids = _setup()
+    pid = _add(ids).json()["id"]
+    for who in REPORTERS[:3]:
+        assert _report(ids, pid, who, reason="hate_violence").status_code == 200
+    assert _wall(ids, VIEWER) == []
+
+    def replace():
+        r = client.put(f"/api/app/places/{ids['place']}/photos/{pid}",
+                       files={"file": ("b.jpg", _jpeg(), "image/jpeg")},
+                       headers=_h(ids, OWNER))
+        assert r.status_code == 200, r.text
+        return r.json()["review"]
+    assert replace() is True, "the same picture again: an admin still looks"
+    assert replace() is True, "and again"
+    assert _wall(ids, VIEWER) == []
+    assert [p["id"] for p in client.get("/api/admin/photo-review",
+                                        headers=_admin()).json()] == [pid]
+    client.post(f"/api/admin/photo-review/{pid}/approve", headers=_admin())
+    assert replace() is False, "decided: the next one is judged afresh"
+
+
+def test_a_report_outlives_its_photo_and_can_still_be_answered(check):
+    ids = _setup()
+    pid = _add(ids).json()["id"]
+    _report(ids, pid, VIEWER, reason="legal")
+    assert client.post(f"/api/admin/photo-review/{pid}/reject",
+                       headers=_admin()).status_code == 200
+    row = _reports()["reports"][0]
+    assert (row["photo_id"], row["image_url"], row["outcome"]) == (None, None, "removed")
+    assert row["place_name"] == "Cliff Walk"
+    assert _reply(row["id"]).status_code == 200
+    assert len(_bell(ids, VIEWER)) == 1
+    # SQLite gives the next photo the old id: no report may follow it there.
+    again = _add(ids).json()["id"]
+    assert _report(ids, again, VIEWER).status_code == 200
+
+
+def test_a_kept_photo_closes_its_reports_and_a_replaced_one_can_be_reported_again(
+        check):
+    ids = _setup()
+    pid = _add(ids).json()["id"]
+    _report(ids, pid, VIEWER)
+    client.post(f"/api/admin/photo-review/{pid}/approve", headers=_admin())
+    assert _reports()["reports"][0]["outcome"] == "kept"
+    assert _report(ids, pid, VIEWER).status_code == 409, "decided: not again"
+    r = client.put(f"/api/app/places/{ids['place']}/photos/{pid}",
+                   files={"file": ("b.jpg", _jpeg((9, 9, 9)), "image/jpeg")},
+                   headers=_h(ids, OWNER))
+    assert r.status_code == 200, r.text
+    assert _report(ids, pid, VIEWER).status_code == 200, "a different picture"
+
+
+def test_deleting_the_spot_keeps_its_reports(check):
+    ids = _setup()
+    _report(ids, _add(ids).json()["id"], VIEWER, reason="legal")
+    r = client.delete(f"/api/admin/places/{ids['place']}", headers=_admin())
+    assert r.status_code == 200, r.text
+    row = _reports()["reports"][0]
+    assert row["place_name"] == "Cliff Walk" and row["outcome"] == "removed"
 
 
 def test_reports_one_each_not_your_own_and_three_hide_a_photo(check):
@@ -349,8 +572,8 @@ def test_reports_one_each_not_your_own_and_three_hide_a_photo(check):
     assert _report(ids, pid, OWNER).status_code == 400
     assert _report(ids, pid, REPORTERS[0]).status_code == 200
     assert _report(ids, pid, REPORTERS[0]).status_code == 409
-    assert client.post(f"/api/app/places/{ids['place']}/photos/{pid}/report"
-                       ).status_code == 401
+    assert client.post(f"/api/app/places/{ids['place']}/photos/{pid}/report",
+                       json={"reason": "explicit"}).status_code == 401
     assert [p["id"] for p in _wall(ids, VIEWER)] == [pid], "one report: still shown"
     assert _report(ids, pid, REPORTERS[1]).status_code == 200
     assert _report(ids, pid, REPORTERS[2]).status_code == 200
@@ -401,7 +624,7 @@ def test_the_queue_says_which_check_held_a_photo(check, monkeypatch):
     assert row["pending"] is True
 
 
-def test_approve_shows_it_and_clears_reports(check):
+def test_approve_shows_it_and_leaves_the_queue(check):
     ids = _setup()
     check.answer = "uncertain"
     pid = _add(ids).json()["id"]
@@ -432,12 +655,13 @@ def test_reject_deletes_the_photo_and_queues_its_files(check, r2):
     assert _report_ids
 
 
-def test_deleting_a_reported_photo_takes_its_reports(check):
+def test_deleting_your_own_reported_photo_closes_its_reports(check):
     ids = _setup()
     pid = _add(ids).json()["id"]
     _report(ids, pid, REPORTERS[0])
     assert client.delete(f"/api/app/places/{ids['place']}/photos/{pid}",
                          headers=_h(ids, OWNER)).status_code == 200
     db = main.SessionLocal()
-    assert db.query(main.VisitPhotoReport).count() == 0
+    left = db.query(main.PhotoReport).one()
+    assert (left.photo_id, left.outcome) == (None, "removed")
     db.close()

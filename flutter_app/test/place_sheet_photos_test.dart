@@ -56,7 +56,7 @@ void main() {
     required List<List<Map<String, dynamic>>?> fetches,
     Future<String?> Function(int placeId, int photoId)? replacePhoto,
     Future<bool> Function(int placeId, int photoId)? deletePhoto,
-    Future<bool> Function(int placeId, int photoId)? reportPhoto,
+    Future<bool> Function(int placeId, int photoId, String reason)? reportPhoto,
     Future<bool> Function(BuildContext c, int placeId, int slotsLeft)?
         uploadPhotos,
     List<String>? snacks,
@@ -75,7 +75,7 @@ void main() {
       uploadPhoto: (_) async => false,
       replacePhoto: replacePhoto ?? (_, _) async => null,
       deletePhoto: deletePhoto ?? (_, _) async => false,
-      reportPhoto: reportPhoto ?? (_, _) async => false,
+      reportPhoto: reportPhoto ?? (_, _, _) async => false,
       uploadPhotos: uploadPhotos,
       ratePlace: (_, _) async => null,
       claimVisit: (_) async => null,
@@ -430,13 +430,13 @@ void main() {
 
   testWidgets("someone else's photo can be reported from the viewer",
       (tester) async {
-    final reported = <(int, int)>[];
+    final reported = <(int, int, String)>[];
     await open(tester, deps(
       fetches: [
         [photo(1, mine: true), photo(2, mine: false)],
       ],
-      reportPhoto: (p, id) async {
-        reported.add((p, id));
+      reportPhoto: (p, id, reason) async {
+        reported.add((p, id, reason));
         return true;
       },
     ));
@@ -446,11 +446,10 @@ void main() {
     expect(find.text('Replace photo'), findsNothing);
     await tester.tap(find.text('Report photo'));
     await tester.pumpAndSettle();
-    expect(find.text('Report this photo?'), findsOneWidget);
-    expect(reported, isEmpty, reason: 'nothing is sent before the yes');
-    await tester.tap(find.text('Report photo'));
+    expect(reported, isEmpty, reason: 'nothing is sent before a reason');
+    await tester.tap(find.text('Wrong place'));
     await tester.pumpAndSettle();
-    expect(reported, [(placeId, 2)]);
+    expect(reported, [(placeId, 2, 'wrong_place')]);
   });
 
   testWidgets('a photo list that fails to load is not shown as none',

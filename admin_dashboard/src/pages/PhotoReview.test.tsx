@@ -72,6 +72,9 @@ describe('reasonFor', () => {
     expect(reasonFor(item(3, { flags: ['violence'] }))).toBe('Possible violence');
     expect(reasonFor(item(4, { flags: ['sexual', 'nudity'] })))
       .toBe('Possible nudity · Possible sexual content');
+    expect(reasonFor(item(6, { pending: false, reports: 3, report_reasons: [
+      { reason: 'Wrong place', count: 2 }, { reason: 'Spam', count: 1 }] })))
+      .toBe('Reported ×3: Wrong place, Spam');
     expect(reasonFor(item(5, { flags: ['violence'], reports: 1 })))
       .toBe('Possible violence · Reported ×1');
   });

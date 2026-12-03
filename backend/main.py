@@ -1933,20 +1933,38 @@ class VisitPhoto(Base):
     moderation_info = Column(Text, nullable=True)
 
 
-class VisitPhotoReport(Base):
-    """A traveller's report that someone else's visit photo breaks the content
-    guidelines -- violence and gore above all, which the automatic check does
-    not cover. One per photo per account. Reports send the photo to the admin
-    review queue; enough of them hide it until an admin has looked."""
-    __tablename__ = "visit_photo_reports"
+class PhotoReport(Base):
+    """A traveller's report about someone else's visit photo, with the reason
+    they picked (PHOTO_REPORT_REASONS) and the admin's reply to them.
+
+    A record, not a flag: it outlives the photo (photo_id goes NULL), because
+    the person who reported it is still owed an answer after it was removed,
+    and a copyright complaint has to be readable later. It copies the spot's
+    name for the same reason. Open until an admin decides about the photo or
+    the photo goes; one per photo per account. Nothing here says whose photo
+    it was, and it goes with the reporter's account.
+
+    Replaces visit_photo_reports (2026-12-03), which deleted a report the
+    moment its photo was decided on. That table is left behind, unread."""
+    __tablename__ = "photo_reports"
     __table_args__ = (UniqueConstraint("photo_id", "reporter_id",
-                                       name="uq_visit_photo_report"),)
+                                       name="uq_photo_report"),)
     id = Column(Integer, primary_key=True, index=True)
-    photo_id = Column(Integer, ForeignKey("visit_photos.id", ondelete="CASCADE"),
-                      index=True, nullable=False)
+    photo_id = Column(Integer, ForeignKey("visit_photos.id", ondelete="SET NULL"),
+                      index=True, nullable=True)
+    place_id = Column(Integer, ForeignKey("places.id", ondelete="SET NULL"),
+                      index=True, nullable=True)
+    place_name = Column(String)
     reporter_id = Column(Integer, ForeignKey("users.id", ondelete="CASCADE"),
                          index=True, nullable=False)
-    created_at = Column(String)
+    reason = Column(String, nullable=False)
+    created_at = Column(String, index=True)
+    closed_at = Column(String, nullable=True)
+    outcome = Column(String, nullable=True)      # kept | removed | replaced
+    reply = Column(Text, nullable=True)
+    replied_at = Column(String, nullable=True)
+    # Off the admins' "needs a reply" list: answered, or marked as needing none.
+    settled_at = Column(String, nullable=True, index=True)
 
 class PlaceRating(Base):
     """One rating per user per place; Place.rating/num_ratings are derived."""
@@ -10750,14 +10768,14 @@ def purge_personal_data(db: Session, email: str,
     _n("support_threads", db.query(SupportThread)
        .filter(SupportThread.user_email == email)
        .delete(synchronize_session=False))
-    # Reports this traveller made, and reports on their photos (Postgres
-    # cascades the latter; SQLite does not, and ids are reused there).
+    # Reports this traveller made go with them. Reports other people made
+    # about their photos stay (they name nobody), let go of the photo.
     if owner is not None:
-        _n("visit_photo_reports", db.query(VisitPhotoReport)
-           .filter(or_(VisitPhotoReport.reporter_id == owner,
-                       VisitPhotoReport.photo_id.in_(
-                           select(VisitPhoto.id).where(VisitPhoto.user_id == owner))))
+        _n("photo_reports", db.query(PhotoReport)
+           .filter(PhotoReport.reporter_id == owner)
            .delete(synchronize_session=False))
+        _close_photo_reports(db, PhotoReport.photo_id.in_(
+            select(VisitPhoto.id).where(VisitPhoto.user_id == owner)), "removed")
     _n("visit_photos", _owned_rows(VisitPhoto)
        .delete(synchronize_session=False))
     _n("place_visits", _owned_rows(PlaceVisit)
@@ -11563,10 +11581,17 @@ def replace_visit_photo(
         if photo is None:       # deleted while the new file was uploading
             raise HTTPException(status_code=404, detail="Photo not found")
         old, photo.image_url = photo.image_url, url
-        # A new picture is judged afresh, and the reports were about the old one.
+        # A new picture is judged afresh, and the reports were about the old
+        # one -- unless reports had hidden it. Then an admin still has to look:
+        # the same picture sent again would otherwise walk straight back out.
+        hidden_by = (_moderation_info(photo).get("hidden_by_reports")
+                     if photo.moderation_status == "pending" else None)
+        if hidden_by:
+            status = "pending"
+            info = pyjson.dumps({**pyjson.loads(info),
+                                 "hidden_by_reports": hidden_by})
         photo.moderation_status, photo.moderation_info = status, info
-        (db.query(VisitPhotoReport).filter(VisitPhotoReport.photo_id == photo_id)
-         .delete(synchronize_session=False))
+        _close_photo_reports(db, PhotoReport.photo_id == photo_id, "replaced")
         job = enqueue_media_deletion(db, [old], reason="visit_photo_replaced")
         job_id = job.id if job is not None else None
         db.commit()
@@ -11589,16 +11614,28 @@ def delete_visit_photo(place_id: int, photo_id: int, request: Request,
     _delete_visit_photo(db, photo, reason="visit_photo_deleted")
     return {"status": "deleted", "id": photo_id}
 
+def _close_photo_reports(db: Session, which, outcome: str,
+                         unlink: bool = True) -> None:
+    """Close the open reports `which` selects, saying how it ended. `unlink`
+    lets go of the photo as well: it is gone or is a different picture now.
+    Done here rather than left to ON DELETE SET NULL, which SQLite does not
+    enforce -- and it reuses ids, so a stale report would land on the next
+    photo. The caller commits."""
+    (db.query(PhotoReport).filter(which, PhotoReport.closed_at.is_(None))
+     .update({PhotoReport.closed_at: datetime.utcnow().isoformat(),
+              PhotoReport.outcome: outcome}, synchronize_session=False))
+    if unlink:
+        (db.query(PhotoReport).filter(which)
+         .update({PhotoReport.photo_id: None}, synchronize_session=False))
+
+
 def _delete_visit_photo(db: Session, photo: VisitPhoto, reason: str) -> None:
     """Delete one visit photo row and queue its file (original and both
     thumbnails) in the SAME commit, unless another row still shows it; then
     one attempt at the storage delete right away (the CDN purge is the
     worker's). The owner's delete and the admin's both come through here."""
     old = photo.image_url
-    # Postgres cascades these; SQLite does not, and a report left behind would
-    # attach to the next photo given this id.
-    (db.query(VisitPhotoReport).filter(VisitPhotoReport.photo_id == photo.id)
-     .delete(synchronize_session=False))
+    _close_photo_reports(db, PhotoReport.photo_id == photo.id, "removed")
     db.delete(photo)
     job = enqueue_media_deletion(db, [old], reason=reason)
     job_id = job.id if job is not None else None
@@ -11647,20 +11684,43 @@ def get_visit_photos(place_id: int, request: Request, db: Session = Depends(get_
     return out
 
 
-# Reports: enough distinct travellers hide a photo until an admin looks; one
-# alone cannot take down someone else's picture.
+# Why a photo can be reported. The app shows the same list in the same order
+# (lib/services/visit_photos.dart, kPhotoReportReasons); a test on each side
+# pins the keys. A key is stored, so one that has shipped is never renamed.
+PHOTO_REPORT_REASONS = {
+    "wrong_place": "Wrong place",
+    "poor_quality": "Poor image quality",
+    "explicit": "Pornography or explicit content",
+    "hate_violence": "Hate speech or graphic violence",
+    "spam": "Spam",
+    "legal": "Copyright or legal issue",
+}
+# The reasons that can hide a photo before an admin has looked. A blurry photo
+# or one of the wrong spot does no harm while it waits, and counting those
+# would let three people take down any picture they dislike.
+PHOTO_REPORT_HIDING_REASONS = ("explicit", "hate_violence", "spam", "legal")
+
+# Enough distinct travellers hide a photo until an admin looks; one alone
+# cannot take down someone else's picture.
 VISIT_PHOTO_REPORTS_TO_HIDE = 3
 _VISIT_PHOTO_REPORT_LIMIT = 20
 _VISIT_PHOTO_REPORT_WINDOW_S = 3600.0
 
 
+class PhotoReportSchema(BaseModel):
+    reason: str
+
+
 @app.post("/api/app/places/{place_id}/photos/{photo_id}/report")
-def report_visit_photo(place_id: int, photo_id: int, request: Request,
-                       db: Session = Depends(get_db)):
-    """Report another traveller's photo as breaking the content guidelines.
-    It goes to the admin review queue; at VISIT_PHOTO_REPORTS_TO_HIDE reports
-    from different accounts it is held (hidden) until an admin decides."""
+def report_visit_photo(place_id: int, photo_id: int, data: PhotoReportSchema,
+                       request: Request, db: Session = Depends(get_db)):
+    """Report another traveller's photo, with a reason from the list. It goes
+    to the admins, who can reply; at VISIT_PHOTO_REPORTS_TO_HIDE reports of a
+    serious kind from different accounts the photo is held (hidden) until an
+    admin decides."""
     uid = _visit_photo_caller(request)
+    if data.reason not in PHOTO_REPORT_REASONS:
+        raise HTTPException(status_code=400, detail="Choose a reason")
     place = db.query(Place).filter(Place.id == place_id).first()
     photo = (db.query(VisitPhoto)
              .filter(VisitPhoto.id == photo_id, VisitPhoto.place_id == place_id)
@@ -11675,8 +11735,10 @@ def report_visit_photo(place_id: int, photo_id: int, request: Request,
                             detail="You can't report your own photo")
     _ration("visit_photo_report", request, _VISIT_PHOTO_REPORT_LIMIT,
             _VISIT_PHOTO_REPORT_LIMIT, _VISIT_PHOTO_REPORT_WINDOW_S)
-    db.add(VisitPhotoReport(photo_id=photo_id, reporter_id=uid,
-                            created_at=datetime.utcnow().isoformat()))
+    db.add(PhotoReport(photo_id=photo_id, place_id=place_id,
+                       place_name=place.place_name, reporter_id=uid,
+                       reason=data.reason,
+                       created_at=datetime.utcnow().isoformat()))
     try:
         db.commit()
     except IntegrityError:
@@ -11685,8 +11747,11 @@ def report_visit_photo(place_id: int, photo_id: int, request: Request,
                             detail="You've already reported this photo")
     photo = (db.query(VisitPhoto).filter(VisitPhoto.id == photo_id)
              .with_for_update().populate_existing().first())
-    reports = (db.query(VisitPhotoReport)
-               .filter(VisitPhotoReport.photo_id == photo_id).count())
+    reports = (db.query(PhotoReport)
+               .filter(PhotoReport.photo_id == photo_id,
+                       PhotoReport.closed_at.is_(None),
+                       PhotoReport.reason.in_(PHOTO_REPORT_HIDING_REASONS))
+               .count())
     hidden = False
     if (photo is not None and reports >= VISIT_PHOTO_REPORTS_TO_HIDE
             and photo.moderation_status != "pending"):
@@ -11719,12 +11784,18 @@ def get_photo_review(actor: str = Depends(admin_actor),
     """Traveller photos waiting for an admin, newest first: those the safety
     check held (unsure, or it could not run), and those travellers reported.
     The account id says whose a photo is; the address is never sent."""
-    counts = dict(db.query(VisitPhotoReport.photo_id, func.count(VisitPhotoReport.id))
-                  .group_by(VisitPhotoReport.photo_id).all())
+    reasons: dict = {}
+    for pid, reason, n in (
+            db.query(PhotoReport.photo_id, PhotoReport.reason,
+                     func.count(PhotoReport.id))
+            .filter(PhotoReport.closed_at.is_(None),
+                    PhotoReport.photo_id.isnot(None))
+            .group_by(PhotoReport.photo_id, PhotoReport.reason).all()):
+        reasons.setdefault(pid, {})[reason] = int(n)
     rows = (db.query(VisitPhoto, Place.place_name)
             .outerjoin(Place, Place.id == VisitPhoto.place_id)
             .filter(or_(VisitPhoto.moderation_status == "pending",
-                        VisitPhoto.id.in_(list(counts) or [-1])))
+                        VisitPhoto.id.in_(list(reasons) or [-1])))
             .order_by(VisitPhoto.id.desc()).limit(200).all())
     out = []
     for p, place_name in rows:
@@ -11735,7 +11806,12 @@ def get_photo_review(actor: str = Depends(admin_actor),
             "user_id": p.user_id, "pending": p.moderation_status == "pending",
             "verdict": info.get("verdict"), "client": info.get("client"),
             "flags": info.get("flags") or [],
-            "scores": info.get("scores"), "reports": int(counts.get(p.id, 0)),
+            "scores": info.get("scores"),
+            "reports": sum(reasons.get(p.id, {}).values()),
+            "report_reasons": [
+                {"reason": label, "count": reasons[p.id][key]}
+                for key, label in PHOTO_REPORT_REASONS.items()
+                if key in reasons.get(p.id, {})],
         })
     return out
 
@@ -11756,12 +11832,13 @@ def _place_name(db: Session, place_id) -> str:
 @app.post("/api/admin/photo-review/{photo_id}/approve")
 def approve_reviewed_photo(photo_id: int, actor: str = Depends(admin_actor),
                            db: Session = Depends(get_db)):
-    """Show a held or reported photo to everyone, and clear its reports."""
+    """Show a held or reported photo to everyone, and close its reports as
+    "kept". They stay readable, and answerable, in the reports list."""
     photo = _photo_for_review(db, photo_id)
     name = _place_name(db, photo.place_id)
     photo.moderation_status = "approved"
-    (db.query(VisitPhotoReport).filter(VisitPhotoReport.photo_id == photo_id)
-     .delete(synchronize_session=False))
+    _close_photo_reports(db, PhotoReport.photo_id == photo_id, "kept",
+                         unlink=False)
     db.commit()
     _audit(actor, "visit_photo_approve", target=name, detail=f"photo #{photo_id}")
     return {"status": "approved", "id": photo_id}
@@ -11779,6 +11856,133 @@ def reject_reviewed_photo(photo_id: int, actor: str = Depends(admin_actor),
     _audit(actor, "visit_photo_reject", target=name, detail=f"photo #{photo_id}",
            severity="warning")
     return {"status": "rejected", "id": photo_id}
+
+
+PHOTO_REPORT_PAGE = 50
+PHOTO_REPORT_REPLY_MAX = 600      # what the traveller's bell keeps of a notice
+
+
+def _photo_report_row(r: PhotoReport, photo, reporter) -> dict:
+    return {
+        "id": r.id, "reason": r.reason,
+        "reason_label": PHOTO_REPORT_REASONS.get(r.reason, r.reason),
+        "created_at": r.created_at, "outcome": r.outcome,
+        "photo_id": r.photo_id,
+        "image_url": photo.image_url if photo is not None else None,
+        "place_name": r.place_name,
+        "reporter_id": r.reporter_id,
+        # A name, never the address: the reply goes by the report's own id.
+        "reporter_name": (reporter.user_name if reporter is not None
+                          and "@" not in (reporter.user_name or "") else None),
+        "reply": r.reply, "replied_at": r.replied_at,
+        "settled": r.settled_at is not None,
+    }
+
+
+@app.get("/api/admin/photo-reports")
+def get_photo_reports(needs_reply: bool = True, page: int = 1,
+                      actor: str = Depends(admin_actor),
+                      db: Session = Depends(get_db)):
+    """Every report travellers made about a photo, newest first: those still
+    to be answered (or marked as needing no answer), or all of them. Includes
+    reports whose photo is gone."""
+    page = max(1, page)
+    q = (db.query(PhotoReport, VisitPhoto, User)
+         .outerjoin(VisitPhoto, VisitPhoto.id == PhotoReport.photo_id)
+         .outerjoin(User, User.id == PhotoReport.reporter_id))
+    waiting = (db.query(PhotoReport)
+               .filter(PhotoReport.settled_at.is_(None)).count())
+    if needs_reply:
+        q = q.filter(PhotoReport.settled_at.is_(None))
+    total = waiting if needs_reply else db.query(PhotoReport).count()
+    rows = (q.order_by(PhotoReport.id.desc())
+            .offset((page - 1) * PHOTO_REPORT_PAGE).limit(PHOTO_REPORT_PAGE).all())
+    return {"reports": [_photo_report_row(*row) for row in rows],
+            "total": total, "waiting": waiting, "page": page,
+            "page_size": PHOTO_REPORT_PAGE}
+
+
+@app.post("/api/admin/photo-reports/{report_id}/settle")
+def settle_photo_report(report_id: int, actor: str = Depends(admin_actor),
+                        db: Session = Depends(get_db)):
+    """Take a report off the waiting list without answering it. Nobody is
+    told, and it can still be answered later from the full list."""
+    report = (db.query(PhotoReport).filter(PhotoReport.id == report_id)
+              .with_for_update().populate_existing().first())
+    if report is None:
+        raise HTTPException(status_code=404, detail="Report not found")
+    if report.settled_at is None:
+        report.settled_at = datetime.utcnow().isoformat()
+        place = report.place_name
+        db.commit()
+        _audit(actor, "photo_report_settled", target=place,
+               detail=f"report #{report_id}")
+    return {"status": "settled", "id": report_id}
+
+
+class PhotoReportReplySchema(BaseModel):
+    text: str
+
+
+@app.post("/api/admin/photo-reports/{report_id}/reply")
+def reply_to_photo_report(report_id: int, data: PhotoReportReplySchema,
+                          actor: str = Depends(admin_actor),
+                          db: Session = Depends(get_db)):
+    """Answer the traveller who made a report, once. It reaches them as a
+    notice from the GoYo team: pinned in their bell until they clear it, and
+    a push that says there is a reply without showing it, because a lock
+    screen is no place for what a report was about."""
+    text_ = sanitize_text(data.text).strip()
+    if not text_:
+        raise HTTPException(status_code=400, detail="Reply is empty")
+    if len(text_) > PHOTO_REPORT_REPLY_MAX:
+        # Refused, not cut: the traveller would read half a sentence.
+        raise HTTPException(
+            status_code=400,
+            detail=f"Keep the reply under {PHOTO_REPORT_REPLY_MAX} characters")
+    # Locked, so two admins answering at once cannot both send one.
+    report = (db.query(PhotoReport).filter(PhotoReport.id == report_id)
+              .with_for_update().populate_existing().first())
+    reporter = (db.query(User).filter(User.id == report.reporter_id).first()
+                if report is not None else None)
+    if report is None or reporter is None:
+        raise HTTPException(status_code=404, detail="Report not found")
+    if report.reply is not None:
+        raise HTTPException(status_code=409,
+                            detail="This report has already been answered")
+    # The bell is the only place a reply can be read, so one that cannot get
+    # there is refused: an admin must not believe someone was told.
+    if reporter.status != "Active":
+        raise HTTPException(
+            status_code=409,
+            detail="This account isn't active, so a reply can't reach it")
+    if reporter.notif_in_app is False:
+        raise HTTPException(
+            status_code=409,
+            detail="This traveller has turned off in-app notifications, so a "
+                   "reply can't reach them")
+    _admin_budget("admin_notice", actor, ADMIN_NOTICE_BUDGET,
+                  ADMIN_NOTICE_WINDOW_S,
+                  "Too many notices in the last hour — try again later")
+    title = "About the photo you reported"
+    report.reply = text_
+    report.replied_at = report.settled_at = datetime.utcnow().isoformat()
+    # type "admin", which every app version already shows; `kind` lets newer
+    # ones show the whole reply instead of two lines of it.
+    db.add(ConnectNotification(
+        user_email=reporter.email, type="admin", created_at=_now_str(),
+        seen=False, pinned=True,
+        payload=pyjson.dumps({"title": title, "body": text_,
+                              "kind": "photo_report_reply"})))
+    place = report.place_name
+    address, replied_at = reporter.email, report.replied_at
+    db.commit()
+    _push_to_devices(db, [address], "admin",
+                     {"title": title, "body": "Open GoYo to read our reply."})
+    _audit(actor, "photo_report_reply", target=place,
+           detail=f"report #{report_id}")
+    return {"status": "sent", "id": report_id, "reply": text_,
+            "replied_at": replied_at}
 
 @app.get("/api/app/places/{place_id}/hours")
 def get_place_week_hours(place_id: int, request: Request, db: Session = Depends(get_db)):
@@ -12239,10 +12443,10 @@ def delete_admin_place(place_id: int, actor: str = Depends(admin_actor),
          .update({Highlight.place_id: None}, synchronize_session=False))
     visit_imgs = [vp.image_url for vp in
                   db.query(VisitPhoto).filter(VisitPhoto.place_id == place_id).all()]
-    (db.query(VisitPhotoReport)
-     .filter(VisitPhotoReport.photo_id.in_(
-         select(VisitPhoto.id).where(VisitPhoto.place_id == place_id)))
-     .delete(synchronize_session=False))
+    _close_photo_reports(db, PhotoReport.photo_id.in_(
+        select(VisitPhoto.id).where(VisitPhoto.place_id == place_id)), "removed")
+    (db.query(PhotoReport).filter(PhotoReport.place_id == place_id)
+     .update({PhotoReport.place_id: None}, synchronize_session=False))
     db.query(VisitPhoto).filter(VisitPhoto.place_id == place_id).delete()
     # Postgres cascades these itself; SQLite does not, and a left-over
     # trailhead would attach to the next spot that is given this id.

@@ -572,7 +572,38 @@ export interface PhotoReviewItem {
    *  nudity (the server's CLIP check, when switched on). */
   flags: string[];
   scores: Record<string, number> | null;
+  /** Reports still open on it, and what they said. */
   reports: number;
+  report_reasons?: { reason: string; count: number }[];
+}
+
+/** One traveller's report about someone else's spot photo. */
+export interface PhotoReport {
+  id: number;
+  reason: string;
+  reason_label: string;
+  created_at: string | null;
+  /** How it ended: kept | removed | replaced; null while undecided. */
+  outcome: string | null;
+  /** Null once the photo is gone; the report itself stays. */
+  photo_id: number | null;
+  image_url: string | null;
+  place_name: string | null;
+  reporter_id: number;
+  reporter_name: string | null;
+  reply: string | null;
+  replied_at: string | null;
+  /** Answered, or marked as needing no answer. */
+  settled: boolean;
+}
+
+export interface PhotoReportList {
+  reports: PhotoReport[];
+  total: number;
+  /** Reports still to be answered, whichever list was asked for. */
+  waiting: number;
+  page: number;
+  page_size: number;
 }
 
 export interface TrailheadPayload {
@@ -889,6 +920,15 @@ export const api = {
     axios.get<PhotoReviewItem[]>(`${ADMIN}/photo-review`).then(res => res.data),
   approveReviewedPhoto: (photoId: number) =>
     axios.post<{ status: string; id: number }>(`${ADMIN}/photo-review/${photoId}/approve`)
+      .then(res => res.data),
+  getPhotoReports: (needsReply: boolean, page: number) =>
+    axios.get<PhotoReportList>(`${ADMIN}/photo-reports`, { params: { needs_reply: needsReply, page } })
+      .then(res => res.data),
+  settlePhotoReport: (reportId: number) =>
+    axios.post<{ status: string; id: number }>(`${ADMIN}/photo-reports/${reportId}/settle`)
+      .then(res => res.data),
+  replyToPhotoReport: (reportId: number, text: string) =>
+    axios.post<{ status: string; id: number }>(`${ADMIN}/photo-reports/${reportId}/reply`, { text })
       .then(res => res.data),
   rejectReviewedPhoto: (photoId: number) =>
     axios.post<{ status: string; id: number }>(`${ADMIN}/photo-review/${photoId}/reject`)

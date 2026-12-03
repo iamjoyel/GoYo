@@ -254,6 +254,16 @@ POLICIES: list[RetentionPolicy] = [
         cascade=lambda db, ids: _delete_report_evidence(db, ids),
     ),
     RetentionPolicy(
+        name="photo_reports",
+        table="photo_reports",
+        age_field="closed_at",
+        max_age_hours=CLOSED_REPORT_RETENTION_DAYS * 24,
+        why=("Travellers' reports about spot photos, kept as long as closed "
+             "safety reports: a copyright complaint has to be readable after "
+             "the photo is gone. One still open is never swept."),
+        eligible=lambda m: m.closed_at.isnot(None),
+    ),
+    RetentionPolicy(
         name="address_events",
         table="address_events",
         age_field="at",
