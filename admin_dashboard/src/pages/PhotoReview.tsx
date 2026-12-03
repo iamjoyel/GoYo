@@ -5,6 +5,7 @@ import type { PhotoReviewItem } from '../api';
 import { mediumPath, reasonFor } from '../lib/photoReview';
 import { ConfirmDialog } from '../components/ConfirmDialog';
 import { LoadError } from '../components/LoadError';
+import { PhotoReportsPanel } from '../components/PhotoReportsPanel';
 import { useToast } from '../components/toast-context';
 
 const muted = { fontSize: '0.75rem', color: 'var(--muted)' } as const;
@@ -30,7 +31,7 @@ function Photo({ item }: { item: PhotoReviewItem }) {
  * does not cover). Approve shows a photo to everyone and clears its reports;
  * Reject deletes it and erases its files. No traveller address is shown.
  */
-export function PhotoReview() {
+function PhotoQueue() {
   const toast = useToast();
   const [items, setItems] = useState<PhotoReviewItem[] | null>(null);
   const [loadError, setLoadError] = useState('');
@@ -156,6 +157,26 @@ export function PhotoReview() {
         onConfirm={confirmReject}
         onCancel={() => setTarget(null)}
       />
+    </div>
+  );
+}
+
+/** The photos waiting for a decision, and what travellers reported. */
+export function PhotoReview() {
+  const [tab, setTab] = useState<'photos' | 'reports'>('photos');
+  return (
+    <div>
+      <div className="page-header">
+        <div>
+          <h1>Photo review</h1>
+          <p>Traveller photos waiting for a decision, and the reports travellers sent about them.</p>
+        </div>
+        <div className="seg" role="group" aria-label="Section">
+          <button className={tab === 'photos' ? 'active' : ''} aria-pressed={tab === 'photos'} onClick={() => setTab('photos')}>Photos</button>
+          <button className={tab === 'reports' ? 'active' : ''} aria-pressed={tab === 'reports'} onClick={() => setTab('reports')}>Reports</button>
+        </div>
+      </div>
+      {tab === 'photos' ? <PhotoQueue /> : <PhotoReportsPanel />}
     </div>
   );
 }

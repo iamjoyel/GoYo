@@ -25,6 +25,13 @@ import 'services/proximity_alert_service.dart';
 import 'services/foreground_poller.dart';
 import 'services/session_guard.dart';
 
+/// An admin's answer to a photo this traveller reported. The bell is the only
+/// place it can be read, so it is shown whole rather than cut to two lines.
+bool isReportReply(Map<String, dynamic> n) {
+  final payload = n['payload'];
+  return payload is Map && payload['kind'] == 'photo_report_reply';
+}
+
 class HomePage extends StatefulWidget {
   final VoidCallback? onExploreTap;
 
@@ -1399,8 +1406,12 @@ class _HomePageState extends State<HomePage> {
                                           maxLines:
                                               n['type'] == 'place_rejected'
                                                   ? 4
-                                                  : 2,
-                                          overflow: TextOverflow.ellipsis,
+                                                  : isReportReply(n)
+                                                      ? null
+                                                      : 2,
+                                          overflow: isReportReply(n)
+                                              ? TextOverflow.visible
+                                              : TextOverflow.ellipsis,
                                           style: GoYoType.caption.copyWith(height: 1.3)),
                                     ],
                                   ],

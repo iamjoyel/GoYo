@@ -229,6 +229,10 @@ class _PopoverLayer extends StatelessWidget {
               ),
               child: _Card(
                 width: cardWidth,
+                // Down to the bottom of the screen and no further: a long list
+                // (or large text, or a phone held sideways) scrolls instead of
+                // running off where nothing can reach it.
+                maxHeight: screen.height - top - media.padding.bottom - 12,
                 actions: actions,
                 header: header,
                 onChoose: onChoose,
@@ -243,12 +247,14 @@ class _PopoverLayer extends StatelessWidget {
 
 class _Card extends StatelessWidget {
   final double width;
+  final double maxHeight;
   final List<PopoverAction> actions;
   final Widget? header;
   final ValueChanged<VoidCallback> onChoose;
 
   const _Card({
     required this.width,
+    required this.maxHeight,
     required this.actions,
     required this.onChoose,
     this.header,
@@ -283,7 +289,9 @@ class _Card extends StatelessWidget {
                     .withValues(alpha: 0.08),
               ),
             ),
-            child: Column(
+            constraints: BoxConstraints(maxHeight: maxHeight),
+            child: SingleChildScrollView(
+              child: Column(
               mainAxisSize: MainAxisSize.min,
               children: [
                 if (header != null) ...[
@@ -298,6 +306,7 @@ class _Card extends StatelessWidget {
                   _Row(action: actions[i], onChoose: onChoose),
                 ],
               ],
+              ),
             ),
           ),
         ),

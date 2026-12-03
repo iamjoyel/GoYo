@@ -8,6 +8,7 @@ import 'package:flutter/services.dart';
 
 import '../api_config.dart';
 import '../app_theme.dart';
+import '../models/photo_report_reason.dart';
 import 'action_popover.dart';
 import 'place_image.dart';
 import 'soft.dart';
@@ -83,8 +84,9 @@ class PhotoViewer extends StatefulWidget {
   /// Returns whether the photo is gone.
   final Future<bool> Function(ViewerPhoto photo)? onDelete;
 
-  /// Report someone else's photo; returns whether the report is in.
-  final Future<bool> Function(ViewerPhoto photo)? onReport;
+  /// Report someone else's photo for a reason ([PhotoReportReason.key]);
+  /// returns whether the report is in.
+  final Future<bool> Function(ViewerPhoto photo, String reason)? onReport;
 
   /// Whether a photo is held for review now: asked after a replace, because
   /// the new file is judged afresh.
@@ -104,7 +106,7 @@ class PhotoViewer extends StatefulWidget {
     int initialIndex = 0,
     Future<String?> Function(ViewerPhoto photo)? onReplace,
     Future<bool> Function(ViewerPhoto photo)? onDelete,
-    Future<bool> Function(ViewerPhoto photo)? onReport,
+    Future<bool> Function(ViewerPhoto photo, String reason)? onReport,
     bool Function(ViewerPhoto photo)? isPending,
   }) {
     if (photos.isEmpty) return Future<void>.value();
@@ -320,7 +322,7 @@ class _PhotoViewerState extends State<PhotoViewer>
     });
   }
 
-  // Said before it is sent: the backdrop is the cancel.
+  // Choosing a reason sends the report; the backdrop is the cancel.
   void _askToReport(ViewerPhoto photo) => ActionPopover.show(
         context: context,
         anchorKey: _menuKey,
@@ -328,29 +330,24 @@ class _PhotoViewerState extends State<PhotoViewer>
           crossAxisAlignment: CrossAxisAlignment.start,
           mainAxisSize: MainAxisSize.min,
           children: [
-            Text('Report this photo?', style: GoYoType.heading),
+            Text("What's wrong with this photo?", style: GoYoType.heading),
             const SizedBox(height: GoYoSpace.xs),
-            Text(
-              "For a photo that goes against GoYo's content guidelines: "
-              'violence, gore, nudity or anything else that should not be '
-              'here. An admin will review it.',
-              style: GoYoType.subtle,
-            ),
+            Text('GoYo will look at it.', style: GoYoType.subtle),
           ],
         ),
         actions: [
-          PopoverAction(
-            icon: Icons.flag_outlined,
-            label: 'Report photo',
-            destructive: true,
-            onSelected: () => _report(photo),
-          ),
+          for (final reason in kPhotoReportReasons)
+            PopoverAction(
+              icon: reason.icon,
+              label: reason.label,
+              onSelected: () => _report(photo, reason.key),
+            ),
         ],
       );
 
-  Future<void> _report(ViewerPhoto photo) async {
+  Future<void> _report(ViewerPhoto photo, String reason) async {
     setState(() => _busy = true);
-    await widget.onReport!(photo);
+    await widget.onReport!(photo, reason);
     if (mounted) setState(() => _busy = false);
   }
 

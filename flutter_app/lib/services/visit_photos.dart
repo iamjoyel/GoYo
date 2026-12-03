@@ -237,18 +237,21 @@ Future<bool> deleteVisitPhoto(
   return false;
 }
 
-/// Report someone else's photo [photoId] to GoYo's admins: violence, gore,
-/// nudity, anything against the content guidelines. The caller has already
-/// asked for confirmation. True when the report is in (or was already).
+/// Report someone else's photo [photoId] to GoYo's admins, for [reason] (a
+/// [PhotoReportReason.key]). An admin can answer: the reply arrives in the
+/// traveller's bell. True when the report is in (or was already).
 Future<bool> reportVisitPhoto(
   int placeId,
   int photoId,
+  String reason,
   void Function(String message) snack,
 ) async {
   try {
     final res = await http.post(
       Uri.parse(
           '${ApiConfig.baseUrl}/api/app/places/$placeId/photos/$photoId/report'),
+      headers: {'Content-Type': 'application/json'},
+      body: json.encode({'reason': reason}),
     );
     if (res.statusCode == 200) {
       snack('Thanks. An admin will take a look.');

@@ -3,6 +3,7 @@ import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_app/api_config.dart';
 import 'package:flutter_app/app_theme.dart';
+import 'package:flutter_app/models/photo_report_reason.dart';
 import 'package:flutter_app/widgets/photo_viewer.dart';
 import 'package:flutter_app/widgets/place_image.dart';
 import 'package:flutter_test/flutter_test.dart';
@@ -32,7 +33,7 @@ void main() {
     int at = 0,
     Future<String?> Function(ViewerPhoto)? onReplace,
     Future<bool> Function(ViewerPhoto)? onDelete,
-    Future<bool> Function(ViewerPhoto)? onReport,
+    Future<bool> Function(ViewerPhoto, String)? onReport,
     bool calm = false,
   }) async {
     tester.view.physicalSize = const Size(1080, 2340);
@@ -60,11 +61,11 @@ void main() {
 
   Finder viewer() => find.byType(PhotoViewer);
 
-  testWidgets("a report is offered on others' photos, and asks first",
+  testWidgets("others' photos can be reported, for a reason from the list",
       (tester) async {
-    final reported = <int?>[];
-    await open(tester, [p(1), p(2, mine: true)], onReport: (ph) async {
-      reported.add(ph.id);
+    final reported = <(int?, String)>[];
+    await open(tester, [p(1), p(2, mine: true)], onReport: (ph, reason) async {
+      reported.add((ph.id, reason));
       return true;
     }, onReplace: (_) async => null, onDelete: (_) async => false);
     await tester.tap(find.bySemanticsLabel('Photo options'));
@@ -72,10 +73,22 @@ void main() {
     expect(find.text('Delete photo'), findsNothing);
     await tester.tap(find.text('Report photo'));
     await tester.pumpAndSettle();
-    expect(find.text('Report this photo?'), findsOneWidget);
+    for (final reason in kPhotoReportReasons) {
+      expect(find.text(reason.label), findsOneWidget);
+    }
+    expect(reported, isEmpty, reason: 'nothing is sent before a reason');
+    // The backdrop is the cancel.
+    await tester.tapAt(const Offset(8, 800));
+    await tester.pumpAndSettle();
+    expect(reported, isEmpty);
+
+    await tester.tap(find.bySemanticsLabel('Photo options'));
+    await tester.pumpAndSettle();
     await tester.tap(find.text('Report photo'));
     await tester.pumpAndSettle();
-    expect(reported, [1]);
+    await tester.tap(find.text('Copyright or legal issue'));
+    await tester.pumpAndSettle();
+    expect(reported, [(1, 'legal')]);
     // Your own photo offers Replace and Delete, never Report.
     await tester.fling(viewer(), const Offset(-400, 0), 1500);
     await tester.pumpAndSettle();
@@ -83,6 +96,40 @@ void main() {
     await tester.pumpAndSettle();
     expect(find.text('Report photo'), findsNothing);
     expect(find.text('Delete photo'), findsOneWidget);
+  });
+
+  test('the reasons are the ones the server accepts', () {
+    // PHOTO_REPORT_REASONS in backend/main.py has the same keys in the same
+    // order; its own test pins them there. Change both or neither.
+    expect([for (final r in kPhotoReportReasons) r.key], [
+      'wrong_place',
+      'poor_quality',
+      'explicit',
+      'hate_violence',
+      'spam',
+      'legal',
+    ]);
+  });
+
+  testWidgets('every reason can be reached on a phone held sideways',
+      (tester) async {
+    final reported = <String>[];
+    await open(tester, [p(1)], onReport: (_, reason) async {
+      reported.add(reason);
+      return true;
+    });
+    tester.view.physicalSize = const Size(2340, 1080);
+    await tester.pumpAndSettle();
+    await tester.tap(find.bySemanticsLabel('Photo options'));
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('Report photo'));
+    await tester.pumpAndSettle();
+    final last = find.text('Copyright or legal issue');
+    await tester.ensureVisible(last);
+    await tester.pumpAndSettle();
+    await tester.tap(last);
+    await tester.pumpAndSettle();
+    expect(reported, ['legal']);
   });
 
   testWidgets('without a way to report, others\' photos have no menu',
