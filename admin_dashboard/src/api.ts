@@ -593,12 +593,14 @@ export interface PhotoReport {
   reporter_name: string | null;
   reply: string | null;
   replied_at: string | null;
+  /** Answered, or marked as needing no answer. */
+  settled: boolean;
 }
 
 export interface PhotoReportList {
   reports: PhotoReport[];
   total: number;
-  /** Reports without a reply, whichever list was asked for. */
+  /** Reports still to be answered, whichever list was asked for. */
   waiting: number;
   page: number;
   page_size: number;
@@ -921,6 +923,9 @@ export const api = {
       .then(res => res.data),
   getPhotoReports: (needsReply: boolean, page: number) =>
     axios.get<PhotoReportList>(`${ADMIN}/photo-reports`, { params: { needs_reply: needsReply, page } })
+      .then(res => res.data),
+  settlePhotoReport: (reportId: number) =>
+    axios.post<{ status: string; id: number }>(`${ADMIN}/photo-reports/${reportId}/settle`)
       .then(res => res.data),
   replyToPhotoReport: (reportId: number, text: string) =>
     axios.post<{ status: string; id: number }>(`${ADMIN}/photo-reports/${reportId}/reply`, { text })

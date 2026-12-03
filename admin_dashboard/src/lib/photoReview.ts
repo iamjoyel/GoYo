@@ -7,7 +7,7 @@ export const reporterFor = (r: PhotoReport): string => r.reporter_name ?? `accou
 
 /** What became of the photo a report was about. */
 export const outcomeFor = (r: PhotoReport): string => {
-  if (r.outcome === 'kept') return 'photo kept';
+  if (r.outcome === 'kept') return r.photo_id === null ? 'photo kept, since deleted' : 'photo kept';
   if (r.outcome === 'removed') return 'photo removed';
   if (r.outcome === 'replaced') return 'photo since replaced';
   return 'not decided yet';

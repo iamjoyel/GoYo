@@ -60,6 +60,7 @@ export function PhotoReportsPanel() {
   const [text, setText] = useState('');
   const [draftFor, setDraftFor] = useState<number | null>(null);
   const [sending, setSending] = useState(false);
+  const [settling, setSettling] = useState<ReadonlySet<number>>(new Set());
   const box = useRef<HTMLTextAreaElement>(null);
 
   // Modal focuses its first control, the Close button, where a space would
@@ -73,7 +74,8 @@ export function PhotoReportsPanel() {
         if (seq !== loadSeq.current) return;
         // The last report on a later page was just answered: step back.
         if (data.reports.length === 0 && page > 1) {
-          setPage(Math.max(1, Math.ceil(data.total / data.page_size)));
+          // Always an earlier one: the total can still count what has gone.
+          setPage(Math.max(1, Math.min(page - 1, Math.ceil(data.total / data.page_size))));
           return;
         }
         setLoaded({ query, data });
@@ -112,6 +114,18 @@ export function PhotoReportsPanel() {
       // The dialog stays open with the text in it, to try again.
       .catch(err => toast.error(errorMessage(err, 'Could not send the reply')))
       .finally(() => setSending(false));
+  };
+
+  const settle = (report: PhotoReport) => {
+    setSettling(s => new Set(s).add(report.id));
+    api.settlePhotoReport(report.id)
+      .then(reload)
+      .catch(err => toast.error(errorMessage(err, 'Could not update the report')))
+      .finally(() => setSettling(s => {
+        const next = new Set(s);
+        next.delete(report.id);
+        return next;
+      }));
   };
 
   const pages = data ? Math.max(1, Math.ceil(data.total / data.page_size)) : 1;
@@ -155,9 +169,17 @@ export function PhotoReportsPanel() {
                 )}
               </div>
               {report.reply === null && (
-                <button className="btn btn-secondary btn-sm" aria-label={`Reply to report #${report.id}`} onClick={() => open(report)}>
-                  <MessageSquareReply size={14} /> Reply
-                </button>
+                <div style={{ display: 'flex', flexWrap: 'wrap', justifyContent: 'flex-end', gap: 8 }}>
+                  {!report.settled && (
+                    <button className="btn btn-ghost btn-sm" disabled={settling.has(report.id)}
+                      aria-label={`No reply needed for report #${report.id}`} onClick={() => settle(report)}>
+                      No reply needed
+                    </button>
+                  )}
+                  <button className="btn btn-secondary btn-sm" aria-label={`Reply to report #${report.id}`} onClick={() => open(report)}>
+                    <MessageSquareReply size={14} /> Reply
+                  </button>
+                </div>
               )}
             </li>
           ))}

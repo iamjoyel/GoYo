@@ -10,6 +10,7 @@ const mocks = vi.hoisted(() => ({
   getPhotoReview: vi.fn(),
   getPhotoReports: vi.fn(),
   replyToPhotoReport: vi.fn(),
+  settlePhotoReport: vi.fn(),
 }));
 
 vi.mock('../api', async importOriginal => {
@@ -31,6 +32,7 @@ const report = (id: number, over: Partial<PhotoReport> = {}): PhotoReport => ({
   reporter_name: 'ada_travels',
   reply: null,
   replied_at: null,
+  settled: false,
   ...over,
 });
 
@@ -81,7 +83,7 @@ describe('PhotoReportsPanel', () => {
   it('replies to that report and reloads the list', async () => {
     const user = userEvent.setup();
     renderPanel();
-    await user.click(within(await row(OPEN.id)).getByRole('button'));
+    await user.click(within(await row(OPEN.id)).getByRole('button', { name: /^Reply to/ }));
     const dialog = await screen.findByRole('dialog', { name: /reply to ada_travels/i });
     const sendButton = within(dialog).getByRole('button', { name: 'Send reply' });
     expect(sendButton).toBeDisabled();
@@ -98,7 +100,7 @@ describe('PhotoReportsPanel', () => {
     const user = userEvent.setup();
     mocks.replyToPhotoReport.mockRejectedValueOnce(new Error('offline'));
     renderPanel();
-    await user.click(within(await row(OPEN.id)).getByRole('button'));
+    await user.click(within(await row(OPEN.id)).getByRole('button', { name: /^Reply to/ }));
     await user.type(screen.getByRole('textbox'), 'Thank you.');
     await user.click(screen.getByRole('button', { name: 'Send reply' }));
     await waitFor(() => expect(screen.getByRole('button', { name: 'Send reply' })).toBeEnabled());
@@ -108,23 +110,38 @@ describe('PhotoReportsPanel', () => {
   it('opens ready to type, and keeps the words if it is closed by accident', async () => {
     const user = userEvent.setup();
     renderPanel();
-    await user.click(within(await row(OPEN.id)).getByRole('button'));
+    await user.click(within(await row(OPEN.id)).getByRole('button', { name: /^Reply to/ }));
     // No click into the box first: focus is already there.
     await user.keyboard('Thank you for telling us');
     expect(screen.getByRole('textbox')).toHaveValue('Thank you for telling us');
     await user.click(screen.getByRole('button', { name: 'Cancel' }));
-    await user.click(within(await row(OPEN.id)).getByRole('button'));
+    await user.click(within(await row(OPEN.id)).getByRole('button', { name: /^Reply to/ }));
     expect(screen.getByRole('textbox')).toHaveValue('Thank you for telling us');
     // Another traveller's report never opens with those words in it.
     await user.click(screen.getByRole('button', { name: 'Cancel' }));
-    await user.click(within(await row(GONE.id)).getByRole('button'));
+    await user.click(within(await row(GONE.id)).getByRole('button', { name: /^Reply to/ }));
     expect(screen.getByRole('textbox')).toHaveValue('');
+  });
+
+  it('a report that needs no answer comes off the list, and can still be answered', async () => {
+    const user = userEvent.setup();
+    mocks.settlePhotoReport.mockResolvedValue({ status: 'settled', id: 2 });
+    renderPanel();
+    await row(OPEN.id);
+    mocks.getPhotoReports.mockResolvedValue(list([GONE]));
+    await user.click(screen.getByRole('button', { name: 'No reply needed for report #2' }));
+    expect(mocks.settlePhotoReport).toHaveBeenCalledWith(2);
+    await waitFor(() => expect(screen.queryByRole('button', { name: 'Reply to report #2' })).not.toBeInTheDocument());
+    mocks.getPhotoReports.mockResolvedValue(list([report(2, { settled: true, outcome: 'kept', photo_id: null })]));
+    await user.click(screen.getByRole('button', { name: 'All reports' }));
+    expect(await row(2)).toHaveTextContent('photo kept, since deleted');
+    expect(screen.queryByRole('button', { name: /^No reply needed/ })).not.toBeInTheDocument();
   });
 
   it('a reply over the limit cannot be sent', async () => {
     const user = userEvent.setup();
     renderPanel();
-    await user.click(within(await row(OPEN.id)).getByRole('button'));
+    await user.click(within(await row(OPEN.id)).getByRole('button', { name: /^Reply to/ }));
     await user.click(screen.getByRole('textbox'));
     await user.paste('x'.repeat(601));
     expect(screen.getByText(/601 of 600/)).toBeInTheDocument();
@@ -171,7 +188,8 @@ describe('PhotoReportsPanel', () => {
     mocks.getPhotoReports.mockResolvedValue(list([OPEN], { total: 51 }));
     renderPanel();
     await row(OPEN.id);
-    mocks.getPhotoReports.mockResolvedValueOnce(list([], { total: 50, page: 2 }));
+    // The total still counts a second page whose rows have just gone.
+    mocks.getPhotoReports.mockResolvedValueOnce(list([], { total: 51, page: 2 }));
     mocks.getPhotoReports.mockResolvedValue(list([OPEN], { total: 50 }));
     await user.click(screen.getByRole('button', { name: 'Next' }));
     await waitFor(() => expect(mocks.getPhotoReports).toHaveBeenLastCalledWith(true, 1));

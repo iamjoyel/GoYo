@@ -1963,6 +1963,8 @@ class PhotoReport(Base):
     outcome = Column(String, nullable=True)      # kept | removed | replaced
     reply = Column(Text, nullable=True)
     replied_at = Column(String, nullable=True)
+    # Off the admins' "needs a reply" list: answered, or marked as needing none.
+    settled_at = Column(String, nullable=True, index=True)
 
 class PlaceRating(Base):
     """One rating per user per place; Place.rating/num_ratings are derived."""
@@ -11579,7 +11581,15 @@ def replace_visit_photo(
         if photo is None:       # deleted while the new file was uploading
             raise HTTPException(status_code=404, detail="Photo not found")
         old, photo.image_url = photo.image_url, url
-        # A new picture is judged afresh, and the reports were about the old one.
+        # A new picture is judged afresh, and the reports were about the old
+        # one -- unless reports had hidden it. Then an admin still has to look:
+        # the same picture sent again would otherwise walk straight back out.
+        hidden_by = (_moderation_info(photo).get("hidden_by_reports")
+                     if photo.moderation_status == "pending" else None)
+        if hidden_by:
+            status = "pending"
+            info = pyjson.dumps({**pyjson.loads(info),
+                                 "hidden_by_reports": hidden_by})
         photo.moderation_status, photo.moderation_info = status, info
         _close_photo_reports(db, PhotoReport.photo_id == photo_id, "replaced")
         job = enqueue_media_deletion(db, [old], reason="visit_photo_replaced")
@@ -11865,6 +11875,7 @@ def _photo_report_row(r: PhotoReport, photo, reporter) -> dict:
         "reporter_name": (reporter.user_name if reporter is not None
                           and "@" not in (reporter.user_name or "") else None),
         "reply": r.reply, "replied_at": r.replied_at,
+        "settled": r.settled_at is not None,
     }
 
 
@@ -11873,20 +11884,40 @@ def get_photo_reports(needs_reply: bool = True, page: int = 1,
                       actor: str = Depends(admin_actor),
                       db: Session = Depends(get_db)):
     """Every report travellers made about a photo, newest first: those still
-    without a reply, or all of them. Includes reports whose photo is gone."""
+    to be answered (or marked as needing no answer), or all of them. Includes
+    reports whose photo is gone."""
     page = max(1, page)
     q = (db.query(PhotoReport, VisitPhoto, User)
          .outerjoin(VisitPhoto, VisitPhoto.id == PhotoReport.photo_id)
          .outerjoin(User, User.id == PhotoReport.reporter_id))
-    waiting = db.query(PhotoReport).filter(PhotoReport.reply.is_(None)).count()
+    waiting = (db.query(PhotoReport)
+               .filter(PhotoReport.settled_at.is_(None)).count())
     if needs_reply:
-        q = q.filter(PhotoReport.reply.is_(None))
+        q = q.filter(PhotoReport.settled_at.is_(None))
     total = waiting if needs_reply else db.query(PhotoReport).count()
     rows = (q.order_by(PhotoReport.id.desc())
             .offset((page - 1) * PHOTO_REPORT_PAGE).limit(PHOTO_REPORT_PAGE).all())
     return {"reports": [_photo_report_row(*row) for row in rows],
             "total": total, "waiting": waiting, "page": page,
             "page_size": PHOTO_REPORT_PAGE}
+
+
+@app.post("/api/admin/photo-reports/{report_id}/settle")
+def settle_photo_report(report_id: int, actor: str = Depends(admin_actor),
+                        db: Session = Depends(get_db)):
+    """Take a report off the waiting list without answering it. Nobody is
+    told, and it can still be answered later from the full list."""
+    report = (db.query(PhotoReport).filter(PhotoReport.id == report_id)
+              .with_for_update().populate_existing().first())
+    if report is None:
+        raise HTTPException(status_code=404, detail="Report not found")
+    if report.settled_at is None:
+        report.settled_at = datetime.utcnow().isoformat()
+        place = report.place_name
+        db.commit()
+        _audit(actor, "photo_report_settled", target=place,
+               detail=f"report #{report_id}")
+    return {"status": "settled", "id": report_id}
 
 
 class PhotoReportReplySchema(BaseModel):
@@ -11919,12 +11950,23 @@ def reply_to_photo_report(report_id: int, data: PhotoReportReplySchema,
     if report.reply is not None:
         raise HTTPException(status_code=409,
                             detail="This report has already been answered")
+    # The bell is the only place a reply can be read, so one that cannot get
+    # there is refused: an admin must not believe someone was told.
+    if reporter.status != "Active":
+        raise HTTPException(
+            status_code=409,
+            detail="This account isn't active, so a reply can't reach it")
+    if reporter.notif_in_app is False:
+        raise HTTPException(
+            status_code=409,
+            detail="This traveller has turned off in-app notifications, so a "
+                   "reply can't reach them")
     _admin_budget("admin_notice", actor, ADMIN_NOTICE_BUDGET,
                   ADMIN_NOTICE_WINDOW_S,
                   "Too many notices in the last hour — try again later")
     title = "About the photo you reported"
     report.reply = text_
-    report.replied_at = datetime.utcnow().isoformat()
+    report.replied_at = report.settled_at = datetime.utcnow().isoformat()
     # type "admin", which every app version already shows; `kind` lets newer
     # ones show the whole reply instead of two lines of it.
     db.add(ConnectNotification(

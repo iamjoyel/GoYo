@@ -468,6 +468,64 @@ def test_a_reply_must_say_something_and_fit(check):
     assert _reply(rid, "x" * 600).status_code == 200
 
 
+def test_a_reply_that_cannot_arrive_is_refused(check):
+    ids = _setup()
+    _report(ids, _add(ids).json()["id"], VIEWER)
+    rid = _reports()["reports"][0]["id"]
+
+    def set_(**kw):
+        db = main.SessionLocal()
+        db.query(main.User).filter(main.User.email == VIEWER).update(kw)
+        db.commit()
+        db.close()
+    for off, back in (({"notif_in_app": False}, {"notif_in_app": True}),
+                      ({"status": "Suspended"}, {"status": "Active"})):
+        set_(**off)
+        r = _reply(rid)
+        assert r.status_code == 409 and "can't reach" in r.json()["detail"]
+        assert _reports()["total"] == 1, "still waiting: nobody was told"
+        set_(**back)
+    assert _reply(rid).status_code == 200
+
+
+def test_a_report_can_be_settled_without_a_reply_and_answered_later(check):
+    ids = _setup()
+    _report(ids, _add(ids).json()["id"], VIEWER, reason="poor_quality")
+    rid = _reports()["reports"][0]["id"]
+    url = f"/api/admin/photo-reports/{rid}/settle"
+    assert client.post(url, headers=_h(ids, VIEWER)).status_code in (401, 403)
+    assert client.post(url, headers=_admin()).status_code == 200
+    assert client.post(url, headers=_admin()).status_code == 200
+    assert _reports()["total"] == _reports()["waiting"] == 0
+    assert _reports(False)["reports"][0]["settled"] is True
+    assert _bell(ids, VIEWER) == [], "nobody is told"
+    assert len(_audit_rows("photo_report_settled")) == 1
+    assert _reply(rid).status_code == 200
+    assert len(_bell(ids, VIEWER)) == 1
+
+
+def test_replacing_a_photo_hidden_by_reports_does_not_bring_it_back(check):
+    ids = _setup()
+    pid = _add(ids).json()["id"]
+    for who in REPORTERS[:3]:
+        assert _report(ids, pid, who, reason="hate_violence").status_code == 200
+    assert _wall(ids, VIEWER) == []
+
+    def replace():
+        r = client.put(f"/api/app/places/{ids['place']}/photos/{pid}",
+                       files={"file": ("b.jpg", _jpeg(), "image/jpeg")},
+                       headers=_h(ids, OWNER))
+        assert r.status_code == 200, r.text
+        return r.json()["review"]
+    assert replace() is True, "the same picture again: an admin still looks"
+    assert replace() is True, "and again"
+    assert _wall(ids, VIEWER) == []
+    assert [p["id"] for p in client.get("/api/admin/photo-review",
+                                        headers=_admin()).json()] == [pid]
+    client.post(f"/api/admin/photo-review/{pid}/approve", headers=_admin())
+    assert replace() is False, "decided: the next one is judged afresh"
+
+
 def test_a_report_outlives_its_photo_and_can_still_be_answered(check):
     ids = _setup()
     pid = _add(ids).json()["id"]

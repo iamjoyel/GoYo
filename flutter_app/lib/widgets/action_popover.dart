@@ -1,3 +1,4 @@
+import 'dart:math' as math;
 import 'dart:ui';
 
 import 'package:flutter/material.dart';
@@ -156,8 +157,9 @@ class _PopoverLayer extends StatelessWidget {
         : origin.dy - estimatedHeight - 16;
     final fitsBelow = below + estimatedHeight < screen.height - 24;
     final placeAbove = !fitsBelow;
+    final highest = media.padding.top + 12;
     final top = (placeAbove ? above : below)
-        .clamp(media.padding.top + 12,
+        .clamp(highest,
             (screen.height - estimatedHeight - 24)
                 .clamp(media.padding.top + 12, double.infinity));
 
@@ -229,10 +231,14 @@ class _PopoverLayer extends StatelessWidget {
               ),
               child: _Card(
                 width: cardWidth,
-                // Down to the bottom of the screen and no further: a long list
-                // (or large text, or a phone held sideways) scrolls instead of
-                // running off where nothing can reach it.
-                maxHeight: screen.height - top - media.padding.bottom - 12,
+                // A card that cannot move any higher and still does not fit (a
+                // long list, a phone held sideways) scrolls instead of running
+                // off where nothing can reach it. One with room to spare above
+                // it is only kept on the screen: opened low down, a short menu
+                // must not be squeezed into the strip below its anchor.
+                maxHeight: top <= highest
+                    ? screen.height - top - media.padding.bottom - 12
+                    : math.max(screen.height - top, estimatedHeight + 60),
                 actions: actions,
                 header: header,
                 onChoose: onChoose,
