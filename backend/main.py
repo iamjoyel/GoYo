@@ -5,7 +5,7 @@ from fastapi.middleware.gzip import GZipMiddleware
 from fastapi.staticfiles import StaticFiles
 from fastapi.encoders import jsonable_encoder
 from fastapi.exceptions import RequestValidationError
-from starlette.concurrency import run_in_threadpool
+import anyio
 from starlette.middleware.base import BaseHTTPMiddleware
 import re
 from pydantic import BaseModel, Field, StringConstraints, field_validator, model_validator
@@ -1049,6 +1049,9 @@ def _route_path(request: Request) -> str:
     root_path to strip."""
     return request.scope["path"]
 
+# Threads of their own for the sign-in checks, so they cannot use up the routes'.
+_guard_threads = anyio.CapacityLimiter(10)
+
 class OwnershipGuardMiddleware(BaseHTTPMiddleware):
     """A request that names WHO IS ACTING must prove it with a session token.
 
@@ -1117,7 +1120,8 @@ class OwnershipGuardMiddleware(BaseHTTPMiddleware):
             return await call_next(request)
         # In a thread: these checks may read the database, and while they wait for
         # it on the event loop no request can finish and hand its connection back.
-        refused = await run_in_threadpool(self._refusal, request, path, spelled)
+        refused = await anyio.to_thread.run_sync(
+            self._refusal, request, path, spelled, limiter=_guard_threads)
         return refused or await call_next(request)
 
     @staticmethod
@@ -2695,7 +2699,8 @@ class AccessGuardMiddleware(BaseHTTPMiddleware):
                 self._auth_hits[ip] = hits
             elif path.startswith("/api/admin"):
                 # In a thread, as OwnershipGuardMiddleware's check is.
-                refused = await run_in_threadpool(self._admin_refusal, request, path)
+                refused = await anyio.to_thread.run_sync(
+                    self._admin_refusal, request, path, limiter=_guard_threads)
                 if refused:
                     return refused
         return await call_next(request)
@@ -2921,14 +2926,13 @@ app.add_middleware(RequestBodyGuard)
 app.add_middleware(MetricsMiddleware)
 
 # Dependency
-# Two connections are kept back for the sign-in checks and for a route that opens a
-# second session.
-_db_slots = asyncio.Semaphore(_DB_CONNECTIONS - 2)
+# Fewer than the 40 threads routes run in.
+_db_slots = asyncio.Semaphore(30)
 
 async def _db_slot():
-    """A request waits here, not in a thread, for its turn at the database. Waiting in
-    threads could use them all, and a finished route needs one to write its answer
-    before it hands its connection back."""
+    """A finished route needs a thread to write its answer before it hands its
+    connection back, so requests waiting for a connection must not use them all:
+    past the limit they wait here, which takes no thread."""
     async with _db_slots:
         yield
 
@@ -6525,6 +6529,7 @@ def get_app_home(
     dest_source = "manual"
     dest_country = None
     if dest_mode == "auto":
+        db.commit()     # no connection held while the map service answers
         country = None
         if lat is not None and lon is not None:
             country = country_from_latlon(lat, lon)
@@ -13367,6 +13372,7 @@ def plan_itinerary(payload: dict, request: Request, db: Session = Depends(get_db
     hours_by_place_id = _plan_hours_by_place_id(db, approved_places)
     category_minutes = {c.name: c.default_spending_minutes for c in db.query(Category).all()}
     _mark("hours_and_categories")
+    db.commit()     # no connection held while the plan waits on outside services
 
     # A polygon that can't be fetched (network down, unrecognised osm_type,
     # Nominatim rate-limiting) degrades to bbox-only discovery rather than
