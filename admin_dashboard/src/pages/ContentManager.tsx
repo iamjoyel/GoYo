@@ -7,6 +7,7 @@ import { Modal } from '../components/Modal';
 import { ConfirmDialog } from '../components/ConfirmDialog';
 import { useToast } from '../components/toast-context';
 import { LoadError } from '../components/LoadError';
+import { Thumb } from '../components/Thumb';
 
 /** The four things this page loads, each of which can fail on its own. */
 type Section = 'highlights' | 'destinations' | 'config' | 'places';
@@ -351,7 +352,7 @@ export function ContentManager() {
             {highlights.map(item => (
               <div key={item.id} className="list-row">
                 {item.image_url
-                  ? <img src={imageUrl(item.image_url)} className="thumb" alt={item.title} />
+                  ? <Thumb path={item.image_url} alt={item.title} />
                   : <div className="thumb-placeholder"><ImageIcon size={20} /></div>}
                 <div className="grow">
                   <div className="title">{item.title}</div>
@@ -446,7 +447,7 @@ export function ContentManager() {
             {destinations.map(item => (
               <div key={item.id} className="list-row">
                 {item.image_url
-                  ? <img src={imageUrl(item.image_url)} className="thumb" alt={item.title} />
+                  ? <Thumb path={item.image_url} alt={item.title} />
                   : <div className="thumb-placeholder"><ImageIcon size={20} /></div>}
                 <div className="grow">
                   <div className="title">{item.title}</div>
@@ -480,7 +481,7 @@ export function ContentManager() {
           {hlForm.place_id ? (
             <div className="list-row" style={{ padding: '8px 10px', border: '1px solid var(--border)', borderRadius: 8 }}>
               {placeById(hlForm.place_id)?.image_url
-                ? <img src={imageUrl(placeById(hlForm.place_id)?.image_url)} className="thumb" alt="" />
+                ? <Thumb path={placeById(hlForm.place_id)!.image_url!} />
                 : <div className="thumb-placeholder"><MapPin size={18} /></div>}
               <div className="grow">
                 <div className="title">{placeById(hlForm.place_id)?.place_name ?? `Spot #${hlForm.place_id}`}</div>
@@ -518,7 +519,7 @@ export function ContentManager() {
                       onClick={() => pickHighlightPlace(p)}
                     >
                       {p.image_url
-                        ? <img src={imageUrl(p.image_url)} className="thumb" alt="" />
+                        ? <Thumb path={p.image_url} />
                         : <div className="thumb-placeholder"><MapPin size={18} /></div>}
                       <div className="grow">
                         <div className="title">{p.place_name}</div>

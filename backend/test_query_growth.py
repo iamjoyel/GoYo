@@ -318,3 +318,48 @@ def test_analytics_counts(S):
     assert client["slowest_calls"] == [{"name": "/b", "avg_ms": 900}, {"name": "/a", "avg_ms": 200}]
     assert client["versions"] == [{"label": "1.0.4", "value": 3}]
     _queries(S, lambda db: main.get_stats(db=db))
+
+
+def test_admin_users_come_a_page_at_a_time(S):
+    with S() as db:
+        for i in range(1, 8):
+            db.add(main.User(user_name=f"Ann_{i}" if i < 6 else f"bob{i}",
+                             email=f"u{i}@growth.test", role="User",
+                             status="Suspended" if i == 1 else "Active"))
+        db.commit()
+    with S() as db:
+        page = main.get_users(page=2, page_size=3, q="", status="", db=db)
+        assert [u.email[:2] for u in page["users"]] == ["u4", "u5", "u6"]
+        assert page["total"] == 7
+        # Search covers every account, name or address, and reads _ as itself.
+        found = main.get_users(page=1, page_size=3, q=" ann_ ", status="Active", db=db)
+        assert (found["total"], len(found["users"])) == (4, 3)
+        assert main.get_users(page=1, page_size=3, q="U7@", status="", db=db)["total"] == 1
+        assert main.get_users(page=1, page_size=3, q="b_b", status="", db=db)["total"] == 0
+        # A dashboard loaded before pages existed still gets every account.
+        assert len(main.get_users(page=0, page_size=3, q="", status="", db=db)) == 7
+
+
+def test_admin_coins_come_a_page_at_a_time_with_whole_totals(S):
+    with S() as db:
+        for i in range(1, 6):
+            user = main.User(user_name=f"t{i}", email=f"c{i}@growth.test",
+                             role="User", status="Active")
+            db.add(user)
+            db.flush()
+            row = main.UserCoin(user_email=user.email, user_id=user.id, owner_state="owned",
+                                coins=i * 10, paid_levels=1, awaiting_coins=False)
+            main._seal_coin_row(row)
+            if i == 1:
+                row.coins = 11   # edited behind the seal's back
+            db.add(row)
+        db.commit()
+    with S() as db:
+        page = main.admin_list_coins(page=2, page_size=2, q="", db=db)
+        assert [(r["rank"], r["coins"]) for r in page["coins"]] == [(3, 30), (4, 20)]
+        assert (page["total"], page["in_wallets"], page["tampered"]) == (5, 151, 1)
+        # A search keeps each traveller's rank, and the totals stay whole.
+        found = main.admin_list_coins(page=1, page_size=2, q="C4@", db=db)
+        assert [r["rank"] for r in found["coins"]] == [2]
+        assert (found["total"], found["in_wallets"]) == (1, 151)
+        assert len(main.admin_list_coins(page=0, page_size=2, q="", db=db)["coins"]) == 5

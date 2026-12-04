@@ -143,12 +143,16 @@ class ApiCache {
   /// missed whenever the traveller moved about a kilometre and left a
   /// permanent prefs entry per cell. The request still goes to [uri]; memory,
   /// disk and [failureFor] use the key.
+  ///
+  /// [onExpired] is handed the copy that is past its [ttl], to show while the
+  /// network is asked. Not for a [force]d get, which wants only a new answer.
   Future<String?> get(
     Uri uri, {
     Duration ttl = const Duration(minutes: 1),
     bool persist = false,
     bool force = false,
     void Function(String fresh)? onRefresh,
+    void Function(String expired)? onExpired,
     String? cacheKey,
   }) async {
     final key = cacheKey ?? uri.toString();
@@ -177,6 +181,13 @@ class ApiCache {
         _refreshInBackground(uri, key, persist, ttl, onRefresh);
       }
       return entry.body;
+    }
+    if (entry != null && onExpired != null) {
+      try {
+        onExpired(entry.body);
+      } catch (_) {
+        // An unreadable copy must not stop the fetch that replaces it.
+      }
     }
     // Expired or missing: fetch now, fall back to the stale copy offline.
     final fresh = await _shared(uri, key, persist, ttl).done.future;

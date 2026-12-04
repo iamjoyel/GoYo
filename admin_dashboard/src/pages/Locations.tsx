@@ -7,6 +7,8 @@ import { Modal } from '../components/Modal';
 import { ConfirmDialog } from '../components/ConfirmDialog';
 import { useToast } from '../components/toast-context';
 import { LoadError } from '../components/LoadError';
+import { Pagination } from '../components/Pagination';
+import { Thumb } from '../components/Thumb';
 import { TrailheadsPanel } from '../components/TrailheadsPanel';
 import { TravellerPhotosPanel } from '../components/TravellerPhotosPanel';
 
@@ -70,6 +72,8 @@ const EMPTY_FORM: PlaceForm = {
   trailheads_enabled: false,
 };
 
+const PAGE_SIZE = 25;
+
 export function Locations() {
   const toast = useToast();
 
@@ -77,6 +81,7 @@ export function Locations() {
   const [categories, setCategories] = useState<Category[]>([]);
   const [loading, setLoading] = useState(true);
   const [query, setQuery] = useState('');
+  const [page, setPage] = useState(1);
 
   const [placeModal, setPlaceModal] = useState(false);
   const [placeForm, setPlaceForm] = useState<PlaceForm>(EMPTY_FORM);
@@ -173,11 +178,19 @@ export function Locations() {
     [visible],
   );
 
+  const pageCount = Math.max(1, Math.ceil(listedPlaces.length / PAGE_SIZE));
+  const safePage = Math.min(page, pageCount);
+  const pageRows = listedPlaces.slice((safePage - 1) * PAGE_SIZE, safePage * PAGE_SIZE);
+
+  /** A review changes one spot, so the others are not loaded again. */
+  const putPlace = (saved: Place) =>
+    setPlaces(list => list.map(p => (p.id === saved.id ? saved : p)));
+
   const approvePlace = (place: Place) => {
     api.reviewPlace(place.id, 'approved')
-      .then(() => {
+      .then(saved => {
         toast.success(`"${place.place_name}" approved — now public`);
-        fetchPlaces();
+        putPlace(saved);
       })
       .catch(err => toast.error(errorMessage(err, 'Review failed')));
   };
@@ -196,11 +209,11 @@ export function Locations() {
     }
     setRejecting(true);
     api.reviewPlace(rejectTarget.id, 'rejected', reason)
-      .then(() => {
+      .then(saved => {
         toast.success(`"${rejectTarget.place_name}" rejected — submitter notified`);
         setRejectTarget(null);
         setRejectReason('');
-        fetchPlaces();
+        putPlace(saved);
       })
       .catch(err => toast.error(errorMessage(err, 'Review failed')))
       .finally(() => setRejecting(false));
@@ -452,7 +465,7 @@ export function Locations() {
           {pendingPlaces.map(item => (
             <div key={item.id} className="list-row">
               {item.image_url
-                ? <img src={imageUrl(item.image_url)} className="thumb" alt={item.place_name} />
+                ? <Thumb path={item.image_url} alt={item.place_name} />
                 : <div className="thumb-placeholder"><MapPin size={20} /></div>}
               <div className="grow">
                 <div className="title" style={{ display: 'flex', alignItems: 'center', gap: 8, flexWrap: 'wrap' }}>
@@ -505,7 +518,7 @@ export function Locations() {
           </h2>
           <div className="input-icon-wrap" style={{ width: 260, maxWidth: '50%' }}>
             <Search size={15} />
-            <input className="input" placeholder="Search locations…" value={query} onChange={e => setQuery(e.target.value)} />
+            <input className="input" placeholder="Search locations…" value={query} onChange={e => { setQuery(e.target.value); setPage(1); }} />
           </div>
         </div>
 
@@ -519,11 +532,12 @@ export function Locations() {
             <p>{places.length === 0 ? 'No locations yet. Add one to place it on the explorer map.' : 'No locations match your search.'}</p>
           </div>
         ) : (
-          <div className="panel-scroll">
-          {listedPlaces.map(item => (
+          // Keyed, so each page starts from its top.
+          <div className="panel-scroll" key={safePage}>
+          {pageRows.map(item => (
             <div key={item.id} className="list-row">
               {item.image_url
-                ? <img src={imageUrl(item.image_url)} className="thumb" alt={item.place_name} />
+                ? <Thumb path={item.image_url} alt={item.place_name} />
                 : <div className="thumb-placeholder"><MapPin size={20} /></div>}
               <div className="grow">
                 <div className="title" style={{ display: 'flex', alignItems: 'center', gap: 8, flexWrap: 'wrap' }}>
@@ -569,6 +583,9 @@ export function Locations() {
             </div>
           ))}
           </div>
+        )}
+        {!loading && !loadError && (
+          <Pagination page={safePage} pageSize={PAGE_SIZE} total={listedPlaces.length} noun="location" onPage={setPage} />
         )}
       </div>
 

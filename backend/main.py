@@ -37,7 +37,7 @@ from sqlalchemy import create_engine, Column, Integer, String, Boolean, Float, U
 from sqlalchemy.exc import IntegrityError, SQLAlchemyError
 from sqlalchemy.ext.declarative import declarative_base
 from sqlalchemy.orm import sessionmaker, Session, relationship, selectinload
-from typing import Annotated, List, Literal, Optional, Tuple
+from typing import Annotated, List, Literal, Optional, Tuple, Union
 import asyncio
 import base64
 import bcrypt
@@ -5475,8 +5475,11 @@ def upload_file(file: UploadFile = File(...),
 # Admin-only view of the coin economy (the app has no coins API):
 # the global vault balance + every traveller's wallet, ranked by coins.
 @app.get("/api/admin/coins")
-def admin_list_coins(db: Session = Depends(get_db)):
-    users = db.query(User).all()
+def admin_list_coins(page: int = 0, page_size: int = 50, q: str = "",
+                     db: Session = Depends(get_db)):
+    """The vault, and one page of wallets. Page 0 is every wallet, for a dashboard
+    loaded before pages existed. The totals are always over every wallet."""
+    users = db.query(User.id, User.user_name, User.email, User.role, User.status).all()
     rows = {r.user_id: r for r in db.query(UserCoin).filter(
         UserCoin.owner_state == account_ownership.OWNED).all()}
     out = []
@@ -5503,10 +5506,23 @@ def admin_list_coins(db: Session = Depends(get_db)):
     out.sort(key=lambda x: (-x["coins"], x["user_name"] or ""))
     for rank, item in enumerate(out, start=1):
         item["rank"] = rank
+    in_wallets = sum(x["coins"] for x in out)
+    tampered = sum(not x["verified"] for x in out)
+    term = q.strip().lower()
+    if term:
+        out = [x for x in out if term in (x["user_name"] or "").lower()
+               or term in (x["email"] or "").lower()]
+    total = len(out)
+    if page > 0:
+        page_size = max(1, min(page_size, 100))
+        out = out[(page - 1) * page_size:page * page_size]
 
     v = _get_vault(db)
     return {
         "coins": out,
+        "total": total,                         # wallets matching the search
+        "in_wallets": in_wallets,
+        "tampered": tampered,
         "vault": v.coins or 0,                  # available in the main vault
         "total_minted": v.total_minted or 0,    # lifetime supply
         "vault_verified": _vault_verified(v),
@@ -5901,9 +5917,28 @@ def get_audit_actions(db: Session = Depends(get_db)):
     rows = db.query(AuditLog.action).distinct().all()
     return sorted({r[0] for r in rows if r[0]})
 
-@app.get("/api/admin/users", response_model=List[AdminUserRow])
-def get_users(db: Session = Depends(get_db)):
-    return db.query(User).all()
+class AdminUserPage(BaseModel):
+    users: List[AdminUserRow]
+    total: int
+
+@app.get("/api/admin/users", response_model=Union[AdminUserPage, List[AdminUserRow]])
+def get_users(page: int = 0, page_size: int = 25, q: str = "", status: str = "",
+              db: Session = Depends(get_db)):
+    """One page of the accounts that match. Page 0 is a plain list of every
+    account, for a dashboard loaded before pages existed."""
+    if page < 1:
+        return db.query(User).all()
+    query = db.query(User)
+    if status:
+        query = query.filter(User.status == status)
+    if q.strip():
+        like = f"%{_like_escape(q.strip())}%"
+        query = query.filter(or_(User.user_name.ilike(like, escape="\\"),
+                                 User.email.ilike(like, escape="\\")))
+    page_size = max(1, min(page_size, 100))
+    return {"total": query.count(),
+            "users": query.order_by(User.id).limit(page_size)
+                          .offset((page - 1) * page_size).all()}
 
 class UserStatusSchema(BaseModel):
     status: str

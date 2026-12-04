@@ -102,6 +102,48 @@ void main() {
     );
   });
 
+  group('onExpired', () {
+    test('gets the expired copy before the server answers', () async {
+      SharedPreferences.setMockInitialValues({
+        'api_cache:$here': stored(const Duration(hours: 2), 'old'),
+      });
+      final reply = Completer<http.Response>();
+      hold(reply);
+      final shown = <String>[];
+
+      final got = cache.get(here, persist: true, onExpired: shown.add);
+      await pumpEventQueue();
+      expect(shown, ['old']);
+
+      reply.complete(http.Response('new', 200));
+      expect(await got, 'new');
+      expect(shown, ['old']);
+    });
+
+    test('is left alone by a fresh copy, a forced get and an empty cache',
+        () async {
+      serve('new');
+      final shown = <String>[];
+      await cache.get(here, onExpired: shown.add); // nothing saved
+      await cache.get(here, onExpired: shown.add); // fresh
+      cache.now = () => DateTime.now().add(const Duration(hours: 1));
+      await cache.get(here, force: true, onExpired: shown.add);
+      expect(shown, isEmpty);
+    });
+
+    test('a copy that cannot be read does not stop the fetch', () async {
+      SharedPreferences.setMockInitialValues({
+        'api_cache:$here': stored(const Duration(hours: 2), '<html>'),
+      });
+      serve('new');
+      expect(
+        await cache.get(here,
+            persist: true, onExpired: (_) => throw const FormatException()),
+        'new',
+      );
+    });
+  });
+
   group('peek', () {
     test(
       'returns a three-day-old persisted body without the network',

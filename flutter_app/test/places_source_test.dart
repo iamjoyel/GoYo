@@ -1,3 +1,4 @@
+import 'dart:async';
 import 'dart:io';
 
 import 'package:flutter/material.dart';
@@ -268,6 +269,42 @@ void main() {
       await pumpExplore(tester);
 
       expect(placesRequests().toSet(), {ApiConfig.placesUri(null)});
+      expect(tester.takeException(), isNull);
+    });
+
+    testWidgets('the saved list shows while the server is still answering', (
+      tester,
+    ) async {
+      // An expired copy used to wait for the network.
+      final at = DateTime.now().subtract(const Duration(hours: 3));
+      SharedPreferences.setMockInitialValues({
+        'api_cache:${ApiConfig.placesUri(null)}':
+            '${at.millisecondsSinceEpoch}|[{"id":1,"latitude":9.9,'
+                '"longitude":76.2,"place_name":"Saved Fort","rating":4.0}]',
+      });
+      final reply = Completer<http.Response>();
+      cache.fetcher = (uri, {headers}) {
+        requests.add(uri);
+        return uri.path == '/api/app/places'
+            ? reply.future
+            : Future.value(http.Response('[]', 200));
+      };
+
+      await pumpExplore(tester);
+      expect(placesRequests(), hasLength(1), reason: 'still asked for');
+      expect(find.text('Saved Fort'), findsWidgets);
+
+      // The server's answer then replaces it: a removed spot goes.
+      reply.complete(http.Response(
+        '[{"id":2,"latitude":9.9,"longitude":76.2,'
+        '"place_name":"New Beach","rating":4.0}]',
+        200,
+      ));
+      for (var i = 0; i < 5; i++) {
+        await tester.pump(const Duration(milliseconds: 50));
+      }
+      expect(find.text('Saved Fort'), findsNothing);
+      expect(find.text('New Beach'), findsWidgets);
       expect(tester.takeException(), isNull);
     });
   });

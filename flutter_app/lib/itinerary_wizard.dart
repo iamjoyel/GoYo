@@ -117,12 +117,7 @@ class _ItineraryWizardPageState extends State<ItineraryWizardPage> {
       // Explore's cached copy, under its key: this was a raw GET of the
       // whole list on every open of the wizard, and nothing offline.
       final prefs = await SharedPreferences.getInstance();
-      final body = await ApiCache.instance.get(
-        ApiConfig.placesUri(prefs.getString('user_email')),
-        ttl: const Duration(minutes: 2),
-        persist: true,
-      );
-      if (body != null && mounted) {
+      void apply(String body) {
         // The signed-in list carries the traveller's own pending spots;
         // suggestions stay approved-only, as they were.
         _allPlaces = (jsonDecode(body) as List)
@@ -130,6 +125,14 @@ class _ItineraryWizardPageState extends State<ItineraryWizardPage> {
             .where((p) => !p.isPending)
             .toList();
       }
+
+      final body = await ApiCache.instance.get(
+        ApiConfig.placesUri(prefs.getString('user_email')),
+        ttl: const Duration(minutes: 2),
+        persist: true,
+        onExpired: apply,
+      );
+      if (body != null && mounted) apply(body);
     } catch (_) {}
   }
 
