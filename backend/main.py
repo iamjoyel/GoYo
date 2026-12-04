@@ -5530,8 +5530,8 @@ def get_stats(db: Session = Depends(get_db)):
     # Live presence: emails holding an open WebSocket right now, and users
     # seen (login event) in the last 24h. online_now excludes stale rows.
     online_emails = set(_connect_ws.online_emails)
-    valid_emails = {e for (e,) in db.query(User.email).all()}
-    online_now = len(online_emails & valid_emails)
+    online_now = (db.query(User).filter(User.email.in_(online_emails)).count()
+                  if online_emails else 0)
     cutoff_24h = (datetime.now() - timedelta(hours=24)).isoformat()
     active_24h = (db.query(LoginEvent.user_email)
                   .filter(LoginEvent.created_at >= cutoff_24h,
@@ -5591,10 +5591,11 @@ def get_stats(db: Session = Depends(get_db)):
         ],
     }
 
-def _series_by_day(timestamps, days):
-    """Count ISO timestamps into a fixed list of YYYY-MM-DD day buckets."""
-    c = Counter(ts[:10] for ts in timestamps if ts and len(ts) >= 10)
-    return [{"date": d, "count": c.get(d, 0)} for d in days]
+def _count_by_day(db: Session, column, days) -> dict:
+    """How many of `column`'s timestamps fall on each day since `days[0]`.
+    "YYYY-MM-DD" sorts before any timestamp on that day, so it is kept whole."""
+    day = func.substr(column, 1, 10)
+    return dict(db.query(day, func.count()).filter(column >= days[0]).group_by(day).all())
 
 @app.get("/api/admin/analytics")
 def get_analytics(db: Session = Depends(get_db)):
@@ -5605,15 +5606,19 @@ def get_analytics(db: Session = Depends(get_db)):
     today = now.strftime("%Y-%m-%d")
 
     # ── Usage & engagement (from ISO-timestamped events) ──
-    login_ts = [r[0] for r in db.query(LoginEvent.created_at).all()]
-    visit_ts = [r[0] for r in db.query(PlaceVisit.visited_at).all()]
-    sessions_by_day = _series_by_day(login_ts, days)
-    visits_by_day = _series_by_day(visit_ts, days)
+    # Counted by the database, and only for the fortnight shown: the page asks
+    # every 20 s, and these tables only grow.
+    sessions = _count_by_day(db, LoginEvent.created_at, days)
+    visits = _count_by_day(db, PlaceVisit.visited_at, days)
+    sessions_by_day = [{"date": d, "count": sessions.get(d, 0)} for d in days]
+    visits_by_day = [{"date": d, "count": visits.get(d, 0)} for d in days]
     dau = {}
-    for email, ts in (db.query(LoginEvent.user_email, LoginEvent.created_at)
-                      .filter(_not_quarantined(LoginEvent)).all()):
-        if ts and len(ts) >= 10:
-            dau.setdefault(ts[:10], set()).add(email)
+    for email, day in (db.query(LoginEvent.user_email,
+                                func.substr(LoginEvent.created_at, 1, 10))
+                       .filter(_not_quarantined(LoginEvent),
+                               LoginEvent.created_at >= days[0])
+                       .distinct().all()):
+        dau.setdefault(day, set()).add(email)
     dau_by_day = [{"date": d, "count": len(dau.get(d, set()))} for d in days]
     # Active installs, counted by install rather than account: DAU above only
     # sees people who signed in, so a tester who browses as a guest is
@@ -5636,16 +5641,16 @@ def get_analytics(db: Session = Depends(get_db)):
                               for d in days]
 
     # ── Categorical breakdowns (pies) ──
-    def pie(rows):
-        return [{"label": k or "—", "value": v} for k, v in Counter(rows).most_common()]
-    users_by_role = pie([r[0] for r in db.query(User.role).all()])
-    users_by_status = pie([r[0] for r in db.query(User.status).all()])
-    places_by_status = pie([r[0] for r in db.query(Place.status).all()])
-    cat_counts = Counter()
-    for (name,) in db.query(Category.name).join(Category.places).all():
-        cat_counts[name] += 1
-    places_by_category = [{"label": k, "value": v} for k, v in cat_counts.most_common()]
-    devices = pie([r[0] for r in db.query(LoginEvent.device_name).all()])[:6]
+    def pie(column, query=None):
+        rows = (query or db.query(column)).with_entities(column, func.count()).group_by(column)
+        # Largest first; ties by name, so slices never swap between refreshes.
+        return [{"label": k or "—", "value": v}
+                for k, v in sorted(rows.all(), key=lambda kv: (-kv[1], kv[0] or ""))]
+    users_by_role = pie(User.role)
+    users_by_status = pie(User.status)
+    places_by_status = pie(Place.status)
+    places_by_category = pie(Category.name, db.query(Category).join(Category.places))
+    devices = pie(LoginEvent.device_name)[:6]
 
     # ── Issues reported (real user-submitted signals) ──
     reports = (db.query(ConnectReport)
@@ -5731,10 +5736,21 @@ def get_analytics(db: Session = Depends(get_db)):
               tq.filter(TelemetryEvent.kind == "metric",
                         TelemetryEvent.name == "app_start").all()
               if e.duration_ms]
-    api_events = tq.filter(TelemetryEvent.kind == "api").all()
-    api_lat = [e.duration_ms for e in api_events if e.duration_ms]
-    api_fail = sum(1 for e in api_events
-                   if e.status_code is None or e.status_code >= 400)
+    # One row per route: every API call a phone makes is a telemetry row.
+    timed = case((TelemetryEvent.duration_ms != 0, 1), else_=0)
+    failed = case((or_(TelemetryEvent.status_code.is_(None),
+                       TelemetryEvent.status_code >= 400), 1), else_=0)
+    api_rows = (tq.filter(TelemetryEvent.kind == "api")
+                .with_entities(TelemetryEvent.name, func.count(), func.sum(failed),
+                               func.sum(timed),
+                               func.coalesce(func.sum(TelemetryEvent.duration_ms), 0))
+                .group_by(TelemetryEvent.name).all())
+    api_calls = sum(r[1] for r in api_rows)
+    api_fail = sum(r[2] for r in api_rows)
+    api_timed = sum(r[3] for r in api_rows)
+    # (average ms, route), slowest first.
+    slowest = sorted(((r[4] / r[3], r[0]) for r in api_rows if r[3]),
+                     key=lambda t: (-t[0], t[1] or ""))
     top_crashes = Counter(
         f"{e.name}: {(e.message or '')[:80]}" for e in crashes).most_common(5)
     # Sign-in failures, counted on their own. `name` is "<provider>/<code>"
@@ -5743,12 +5759,6 @@ def get_analytics(db: Session = Depends(get_db)):
     top_signin = Counter(
         f"{e.name} — {(e.message or 'no detail')[:80]}"
         for e in signin_fails).most_common(5)
-    slowest = Counter()
-    counts = Counter()
-    for e in api_events:
-        if e.duration_ms:
-            slowest[e.name] += e.duration_ms
-            counts[e.name] += 1
     client = {
         "devices": tq.with_entities(TelemetryEvent.install_id).distinct().count(),
         # Unlike `devices`, blank ids are left out: a batch that arrived
@@ -5762,20 +5772,15 @@ def get_analytics(db: Session = Depends(get_db)):
             tq.with_entities(TelemetryEvent.install_id).distinct().count()
             - len({e.install_id for e in crashes})),
         "avg_start_ms": round(sum(starts) / len(starts)) if starts else 0,
-        "avg_api_ms": round(sum(api_lat) / len(api_lat)) if api_lat else 0,
-        "api_error_rate": round(100.0 * api_fail / len(api_events), 1)
-                          if api_events else 0.0,
+        "avg_api_ms": round(sum(r[4] for r in api_rows) / api_timed) if api_timed else 0,
+        "api_error_rate": round(100.0 * api_fail / api_calls, 1) if api_calls else 0.0,
         "top_crashes": [{"name": n, "count": c} for n, c in top_crashes],
         "signin_failures": len(signin_fails),
         "signin_failed_devices": len({e.install_id for e in signin_fails}),
         "top_signin_failures": [{"name": n, "count": c} for n, c in top_signin],
-        "slowest_calls": [
-            {"name": n, "avg_ms": round(slowest[n] / counts[n])}
-            for n in sorted(counts, key=lambda k: slowest[k] / counts[k],
-                            reverse=True)[:5]
-        ],
-        "versions": [{"label": v, "value": c} for v, c in Counter(
-            e.app_version for e in tq.all() if e.app_version).most_common(5)],
+        "slowest_calls": [{"name": n, "avg_ms": round(ms)} for ms, n in slowest[:5]],
+        "versions": pie(TelemetryEvent.app_version,
+                        tq.filter(TelemetryEvent.app_version != ""))[:5],
     }
 
     # ── Performance (live, this worker, since startup) ──
@@ -5828,9 +5833,9 @@ def get_analytics(db: Session = Depends(get_db)):
 
     return {
         "kpis": {
-            "sessions_today": sum(1 for ts in login_ts if ts[:10] == today),
+            "sessions_today": sessions.get(today, 0),
             "dau_today": len(dau.get(today, set())),
-            "visits_today": sum(1 for ts in visit_ts if ts and ts[:10] == today),
+            "visits_today": visits.get(today, 0),
             "total_users": db.query(User).count(),
             "total_places": db.query(Place).count(),
             "issues_total": connect["reports"] + db.query(MeshReport).count(),
@@ -6441,12 +6446,9 @@ def get_app_home(
 
     highlights = [_home_highlight(h) for h in highlight_rows]
 
-    title = db.query(AppConfig).filter(AppConfig.key == 'hero_title').first()
-    subtitle = db.query(AppConfig).filter(AppConfig.key == 'hero_subtitle').first()
-    hero_image = db.query(AppConfig).filter(AppConfig.key == 'hero_image').first()
-    categories = db.query(AppConfig).filter(AppConfig.key == 'categories').first()
-    dest_mode_row = db.query(AppConfig).filter(AppConfig.key == 'dest_mode').first()
-    dest_mode = dest_mode_row.value if dest_mode_row else "manual"
+    config = {c.key: c.value for c in db.query(AppConfig).filter(AppConfig.key.in_(
+        ("hero_title", "hero_subtitle", "hero_image", "categories", "dest_mode")))}
+    dest_mode = config.get("dest_mode", "manual")
 
     # Top Destinations: automatic = the 5 best-rated spots in the user's
     # country (live location first, profile address as fallback); manual =
@@ -6493,10 +6495,10 @@ def get_app_home(
         "destinations": destinations,
         "dest_meta": {"mode": dest_mode, "source": dest_source, "country": dest_country},
         "config": {
-            "hero_title": title.value if title else "",
-            "hero_subtitle": subtitle.value if subtitle else "",
-            "hero_image": hero_image.value if hero_image else "",
-            "categories": categories.value.split(',') if categories and categories.value else []
+            "hero_title": config.get("hero_title", ""),
+            "hero_subtitle": config.get("hero_subtitle", ""),
+            "hero_image": config.get("hero_image", ""),
+            "categories": config["categories"].split(',') if config.get("categories") else []
         }
     }
 
@@ -8406,27 +8408,36 @@ MAX_PLACES_PER_DAY = 10       # per contributor
 # Explore open, wizard init and itinerary rebuild hits it. Serve it from a
 # 30 s in-process cache with an ETag so clients revalidate for free (304),
 # and invalidate on any place mutation so no one ever sees stale spots.
-_PLACES_CACHE = {"ts": 0.0, "etag": "", "body": None}
+# `list` is (body, etag), replaced whole so a reader never pairs one list with
+# another's ETag. `gen` changes on every invalidation: a refill that began
+# before a change must not put the old list back after it.
+_PLACES_CACHE = {"ts": 0.0, "list": None, "gen": object()}
 _PLACES_TTL_S = 30.0
 
 def _invalidate_places_cache():
-    _PLACES_CACHE["ts"] = 0.0
-    _PLACES_CACHE["body"] = None
+    _PLACES_CACHE["gen"] = object()
+    _PLACES_CACHE["list"] = None
 
-def _approved_places_body(db: Session) -> list:
-    """The cached guest list (approved places as PlaceSchema dicts), refilled
-    when stale. Shared by the list itself and fuzzy search, so a search never
-    sees a different set of spots from the map it is filtering."""
+def _approved_places(db: Session) -> tuple[list, str]:
+    """The cached approved places (as PlaceSchema dicts) and their ETag, refilled
+    when stale. Shared by the guest and signed-in lists and fuzzy search, so a
+    search never sees a different set of spots from the map it is filtering."""
+    cached = _PLACES_CACHE["list"]
     now = time.time()
-    if _PLACES_CACHE["body"] is None or now - _PLACES_CACHE["ts"] > _PLACES_TTL_S:
+    if cached is None or now - _PLACES_CACHE["ts"] > _PLACES_TTL_S:
+        gen = _PLACES_CACHE["gen"]
         rows = (db.query(Place).options(selectinload(Place.categories))
                 .filter(Place.status == "approved").all())
         body = [PlaceSchema.from_orm(p).dict() for p in rows]
         blob = pyjson.dumps(body, sort_keys=True, default=str).encode()
-        _PLACES_CACHE["body"] = body
-        _PLACES_CACHE["etag"] = f'W/"{hashlib.md5(blob).hexdigest()}"'
-        _PLACES_CACHE["ts"] = now
-    return _PLACES_CACHE["body"]
+        cached = (body, f'W/"{hashlib.md5(blob).hexdigest()}"')
+        if _PLACES_CACHE["gen"] is gen:
+            _PLACES_CACHE["ts"] = now
+            _PLACES_CACHE["list"] = cached
+    return cached
+
+def _approved_places_body(db: Session) -> list:
+    return _approved_places(db)[0]
 
 # ── Share links (share_page.py) ──────────────────────────────────────────
 # A completed spot can be shared as https://goyonders.com/p/<token>. The
@@ -8558,43 +8569,41 @@ def get_app_places(request: Request, response: Response,
     submissions, so a contributed spot shows on their map while it waits
     for review. Rejected places are visible to no one.
     Optional pagination via ?limit=&offset= (default: full list)."""
+    places, etag = _approved_places(db)
+    cache_control = "public, max-age=30"
     if email:
-        # Per-user variant (includes own pending places): no shared cache.
-        q = db.query(Place).options(selectinload(Place.categories)).filter(
-            (Place.status == "approved")
-            | ((Place.status == "pending") & (Place.created_by == email))
-        ).offset(offset)
-        if limit is not None:
-            q = q.limit(limit)
-        # Every signed-in app caller lands here, so without a validator each
-        # revalidation re-downloaded the whole list. The ETag covers exactly
-        # this page and is computed per request: a per-user server cache
-        # would need invalidating on every pending submission, and hashing a
-        # few dozen rows is cheap. `private, no-cache`: the body holds the
-        # caller's own pending spots, so no shared cache may keep it, and the
-        # app revalidates every time anyway.
-        body = [PlaceSchema.from_orm(p).dict() for p in q.all()]
-        blob = pyjson.dumps(body, sort_keys=True, default=str).encode()
-        etag = f'W/"{hashlib.md5(blob).hexdigest()}"'
-        headers = {"ETag": etag, "Cache-Control": "private, no-cache"}
-        if request.headers.get("if-none-match") == etag:
-            return Response(status_code=304, headers=headers)
-        response.headers.update(headers)
-        return body
+        # Their own submissions the shared list does not hold: the pending ones,
+        # and one just approved by another worker, whose news has not reached
+        # this worker's cached list.
+        known = {p["id"] for p in places}
+        own_ids = [i for (i,) in db.query(Place.id).filter(
+            Place.created_by == email, Place.status.in_(("approved", "pending")))
+            if i not in known]
+        if own_ids:
+            own = [PlaceSchema.from_orm(p).dict() for p in db.query(Place)
+                   .options(selectinload(Place.categories))
+                   .filter(Place.id.in_(own_ids)).order_by(Place.id)]
+            places = places + own
+            blob = pyjson.dumps([etag, own], sort_keys=True, default=str).encode()
+            etag = f'W/"{hashlib.md5(blob).hexdigest()}"'
+        if offset or limit is not None:
+            # Each page has its own validator, so page one's never says that
+            # page two is unchanged.
+            blob = f"{etag} {offset} {limit}".encode()
+            etag = f'W/"{hashlib.md5(blob).hexdigest()}"'
+        # The body may hold the caller's own pending spots, so no shared cache
+        # may keep it, and the app revalidates every time anyway.
+        cache_control = "private, no-cache"
 
-    _approved_places_body(db)
-
-    if request.headers.get("if-none-match") == _PLACES_CACHE["etag"]:
+    headers = {"ETag": etag, "Cache-Control": cache_control}
+    if request.headers.get("if-none-match") == etag:
         # A 304 repeats the validator (RFC 9110 §15.4.5): a client refreshing
         # its stored copy from the 304 otherwise has no ETag to refresh with.
-        return Response(status_code=304,
-                        headers={"ETag": _PLACES_CACHE["etag"]})
-    response.headers["ETag"] = _PLACES_CACHE["etag"]
-    response.headers["Cache-Control"] = "public, max-age=30"
-    body = _PLACES_CACHE["body"]
+        return Response(status_code=304, headers=headers)
+    response.headers.update(headers)
     if limit is not None:
-        return body[offset:offset + limit]
-    return body[offset:] if offset else body
+        return places[offset:offset + limit]
+    return places[offset:] if offset else places
 
 _FUZZY_QUERY_MAX = 100   # characters; a search box, not a document
 
@@ -8682,7 +8691,14 @@ def save_app_place(place: PlaceCreateSchema, request: Request,
 
     # Spacing rule: at most one place per 100 m (against everything that
     # isn't rejected, including other users' pending spots).
-    for other in db.query(Place).filter(Place.status != "rejected").all():
+    # Only the strip of latitude that can hold one is read (the margin is wider
+    # than 100 m everywhere), so this does not grow with every place. No
+    # longitude limit: it would have to wrap at the date line.
+    strip = MIN_PLACE_SPACING_M / 100_000      # degrees; one is about 111 km
+    for other in db.query(Place).filter(
+            Place.status != "rejected",
+            Place.latitude.between(place.latitude - strip,
+                                   place.latitude + strip)).all():
         dist_m = calculate_haversine_km(
             place.latitude, place.longitude, other.latitude, other.longitude) * 1000.0
         if dist_m < MIN_PLACE_SPACING_M:
@@ -11294,9 +11310,10 @@ def user_progress(db: Session, email: str, uid: Optional[int] = None):
     if uid is None:
         uid = _require_account_id(db, email)
     # Visits to places an admin later rejected don't count — the completion
-    # stood only for as long as the place did.
+    # stood only for as long as the place did. Columns, not rows: _sync_coins
+    # commits, and a row read after a commit is fetched again, one by one.
     visits = (
-        db.query(PlaceVisit)
+        db.query(PlaceVisit.place_id, PlaceVisit.points_awarded)
         .join(Place, Place.id == PlaceVisit.place_id)
         .filter(PlaceVisit.user_id == uid,
                 Place.status != "rejected")
@@ -14868,7 +14885,27 @@ def _my_profile_or_404(db: Session, email: str) -> "ConnectProfile":
         raise HTTPException(status_code=403, detail=CONNECT_ADULTS_ONLY)
     return _get_profile_or_404(db, email)
 
-def _discovery_profile(db: Session, p: "ConnectProfile") -> dict:
+def _discovery_profiles(db: Session, profiles: list) -> list:
+    """`_discovery_profile` for each, in a fixed number of queries. Call it with
+    the people actually being returned, after any sort and limit."""
+    ids = [p.id for p in profiles]
+    keys = [(p.user_id, p.user_email) for p in profiles]
+    new = [p for p in profiles if not p.public_id]
+    if new:
+        # All at once: _public_id_for commits for each, and a commit makes
+        # every profile be read again.
+        for p in new:
+            p.public_id = secrets.token_urlsafe(16)
+        db.commit()
+        db.query(ConnectProfile).filter(ConnectProfile.id.in_(ids)).all()
+    users = db.query(User).filter(or_(User.id.in_([i for i, _ in keys if i]),
+                                      User.email.in_([e for _, e in keys]))).all()
+    by_id, by_email = {u.id: u for u in users}, {u.email: u for u in users}
+    return [_discovery_profile(db, p, by_id.get(i) or by_email.get(e))
+            for p, (i, e) in zip(profiles, keys)]
+
+def _discovery_profile(db: Session, p: "ConnectProfile",
+                       user: Optional["User"] = None) -> dict:
     """A profile as handed to Discover, Nearby and search.
 
     Identical to the normal public view minus the email address. These three
@@ -14876,7 +14913,7 @@ def _discovery_profile(db: Session, p: "ConnectProfile") -> dict:
     collecting them a matter of scrolling; everything the client needs to act
     (swipe, intro, report, block) now goes through the opaque handle instead.
     """
-    entry = _public_profile(db, p, for_discover=True)
+    entry = _public_profile(db, p, for_discover=True, user=user)
     entry.pop("email", None)
     # Exact date of birth too. `age` is already here, which is the whole of
     # what Discover needs, and there is no show_dob toggle beside the nine
@@ -14886,13 +14923,15 @@ def _discovery_profile(db: Session, p: "ConnectProfile") -> dict:
     # trip. Public by design — it is useless without the private half.
     return entry
 
-def _public_profile(db: Session, p: "ConnectProfile", for_discover: bool = False, is_owner: bool = False):
+def _public_profile(db: Session, p: "ConnectProfile", for_discover: bool = False, is_owner: bool = False,
+                    user: Optional["User"] = None):
     """Public view — trust score and shadowban state are moderation-internal
     and must never leak. The dp is the account picture from the profile page
     (users table); when it was never uploaded there, it stays null and the
     client shows no image. Gender is hidden in Discover when the user opted
     out via show_gender."""
-    user = p.user or db.query(User).filter(User.email == p.user_email).first()
+    # `user`: the account, when the caller has already loaded it.
+    user = user or p.user or db.query(User).filter(User.email == p.user_email).first()
     dp = user.profile_image_url if user else None
     first = (user.first_name if user and user.first_name else None) or p.display_name
     show_gender = p.show_gender if p.show_gender is not None else True
@@ -15554,14 +15593,15 @@ def connect_discover(
         starred_you = c.user_email in starred_me
         if starred_you:
             score -= 100000  # priority star: always surfaces first
-        entry = _discovery_profile(db, c)
-        entry["distance_km"] = round(dist, 1)
-        entry["shared_interests"] = shared
-        entry["starred_you"] = starred_you
-        results.append((score, entry))
+        results.append((score, c, {"distance_km": round(dist, 1),
+                                   "shared_interests": shared,
+                                   "starred_you": starred_you}))
 
     results.sort(key=lambda t: t[0])
-    return {"count": len(results), "profiles": [e for _, e in results[:limit]]}
+    shown = results[:limit]
+    entries = _discovery_profiles(db, [c for _, c, _ in shown])
+    return {"count": len(results),
+            "profiles": [{**e, **extra} for e, (_, _, extra) in zip(entries, shown)]}
 
 # Search is the one Connect route that walks every discoverable profile on a typed
 # term, so it is rationed: a page of at most CONNECT_SEARCH_MAX_RESULTS (the app's
@@ -15617,30 +15657,35 @@ def connect_search(email: str, q: str, request: Request, limit: int = 30,
                           func.lower(ConnectProfile.user_email).notin_(
                               _restricted_subjects()))
                   .all())
+    usernames = dict(db.query(User.email, User.user_name)
+                     .join(ConnectProfile, ConnectProfile.user_email == User.email)
+                     .all())
     results = []
     for c in candidates:
         if c.user_email in blocked:
             continue
-        u = db.query(User).filter(User.email == c.user_email).first()
-        username = (u.user_name or "") if u else ""
+        username = usernames.get(c.user_email) or ""
         display = c.display_name or ""
         haystack = f"{username} {display}".lower()
         if term not in haystack:
             continue
-        entry = _discovery_profile(db, c)
-        entry["user_name"] = username
-        # Someone already swiped on stays findable — you may be looking for a
-        # person you passed — but the client can tell and not re-offer a like.
-        entry["already_swiped"] = c.user_email in swiped
+        extra = {
+            "user_name": username,
+            # Someone already swiped on stays findable — you may be looking for a
+            # person you passed — but the client can tell and not re-offer a like.
+            "already_swiped": c.user_email in swiped,
+        }
         # Exact username match first, then prefix, then the rest.
         rank = (0 if username.lower() == term
                 else 1 if username.lower().startswith(term)
                 else 2)
-        results.append((rank, username.lower(), entry))
+        results.append((rank, username.lower(), c, extra))
 
     results.sort(key=lambda t: (t[0], t[1]))
+    shown = results[:limit]
+    entries = _discovery_profiles(db, [t[2] for t in shown])
     return {"count": len(results),
-            "profiles": [e for _, _, e in results[:limit]]}
+            "profiles": [{**e, **t[3]} for e, t in zip(entries, shown)]}
 
 @app.get("/api/connect/likes/{email}")
 def connect_likes(email: str, request: Request, limit: int = 50,
@@ -15670,25 +15715,22 @@ def connect_likes(email: str, request: Request, limit: int = 50,
                     SwipeAction.action.in_(("like", "star")))
             .order_by(SwipeAction.id.desc()).all())
 
-    out = []
-    for r in rows:
-        admirer = r.swiper_email
-        if admirer in blocked or admirer in answered or admirer == me:
-            continue
-        p = (db.query(ConnectProfile)
-             .filter(ConnectProfile.user_email == admirer,
-                     ConnectProfile.discoverable == True,
-                     ConnectProfile.shadowbanned == False,
-                     func.lower(ConnectProfile.user_email).notin_(
-                         _restricted_subjects())).first())
-        if p is None:
-            continue
-        entry = _discovery_profile(db, p)
-        # A priority like is worth surfacing as one.
-        entry["starred"] = r.action == "star"
-        out.append(entry)
-        if len(out) >= limit:
-            break
+    admirers = [r for r in rows
+                if r.swiper_email not in blocked
+                and r.swiper_email not in answered and r.swiper_email != me]
+    cards = {
+        p.user_email: p for p in
+        db.query(ConnectProfile)
+        .filter(ConnectProfile.user_email.in_({r.swiper_email for r in admirers}),
+                ConnectProfile.discoverable == True,
+                ConnectProfile.shadowbanned == False,
+                func.lower(ConnectProfile.user_email).notin_(
+                    _restricted_subjects())).all()}
+    # A priority like is worth surfacing as one.
+    shown = [(cards[r.swiper_email], r.action == "star") for r in admirers
+             if r.swiper_email in cards][:max(limit, 1)]
+    out = [{**entry, "starred": starred} for entry, (_, starred) in
+           zip(_discovery_profiles(db, [p for p, _ in shown]), shown)]
     return {"count": len(out), "profiles": out}
 
 # ── Nearby: people closest to a live coordinate ──────────────────────────────
@@ -15736,11 +15778,13 @@ def connect_nearby(
         dist = _coarse_distance_km(lat, lon, c.home_lat, c.home_lon)
         if dist > radius_km:
             continue
-        entry = _discovery_profile(db, c)
-        entry["distance_km"] = round(dist, 1)
-        out.append((dist, entry))
+        out.append((dist, c))
     out.sort(key=lambda t: t[0])
-    return {"count": len(out), "profiles": [e for _, e in out[:limit]]}
+    shown = out[:limit]
+    entries = _discovery_profiles(db, [c for _, c in shown])
+    return {"count": len(out),
+            "profiles": [{**e, "distance_km": round(dist, 1)}
+                         for e, (dist, _) in zip(entries, shown)]}
 
 # ── Full profile details (matched travellers only) ───────────────────────────
 @app.get("/api/connect/profile/{email}/details")
@@ -16156,31 +16200,36 @@ def connect_matches(email: str, db: Session = Depends(get_db)):
         .order_by(ConnectMatch.id.desc())
         .all()
     )
+    # Everything below is read for all the chats at once, not chat by chat.
+    chats = [(m.id, m.created_at, m.user_b if m.user_a == email else m.user_a)
+             for m in matches]
+    chats = [c for c in chats if c[2] not in blocked]
+    people = (db.query(ConnectProfile)
+              .filter(ConnectProfile.user_email.in_({c[2] for c in chats})).all())
+    emails = [p.user_email for p in people]
+    others = dict(zip(emails, _discovery_profiles(db, people)))
+    match_ids = [c[0] for c in chats]
+    newest = (select(func.max(ConnectMessage.id))
+              .where(ConnectMessage.match_id.in_(match_ids))
+              .group_by(ConnectMessage.match_id))
+    last_by_match = {
+        msg.match_id: msg for msg in
+        db.query(ConnectMessage).filter(ConnectMessage.id.in_(newest)).all()}
+    unread_by_match = dict(
+        db.query(ConnectMessage.match_id, func.count(ConnectMessage.id))
+        .filter(ConnectMessage.match_id.in_(match_ids),
+                ConnectMessage.sender_email != email,
+                ConnectMessage.read == False)
+        .group_by(ConnectMessage.match_id).all())
     out = []
-    for m in matches:
-        other_email = m.user_b if m.user_a == email else m.user_a
-        if other_email in blocked:
+    for match_id, matched_at, other_email in chats:
+        if other_email not in others:
             continue
-        other = db.query(ConnectProfile).filter(ConnectProfile.user_email == other_email).first()
-        if not other:
-            continue
-        last = (
-            db.query(ConnectMessage)
-            .filter(ConnectMessage.match_id == m.id)
-            .order_by(ConnectMessage.id.desc())
-            .first()
-        )
-        unread = (
-            db.query(ConnectMessage)
-            .filter(ConnectMessage.match_id == m.id,
-                    ConnectMessage.sender_email != email,
-                    ConnectMessage.read == False)
-            .count()
-        )
+        last = last_by_match.get(match_id)
         out.append({
-            "match_id": m.id,
-            "matched_at": m.created_at,
-            "other": _discovery_profile(db, other),
+            "match_id": match_id,
+            "matched_at": matched_at,
+            "other": others[other_email],
             "last_message": {
                 # Ciphertext when encrypted — the preview is decrypted on the
                 # device, because the server has nothing to decrypt it with.
@@ -16199,7 +16248,7 @@ def connect_matches(email: str, db: Session = Depends(get_db)):
                 "mine": last.sender_email == email,
                 "created_at": last.created_at,
             } if last else None,
-            "unread": unread,
+            "unread": unread_by_match.get(match_id, 0),
         })
     return {"matches": out}
 
