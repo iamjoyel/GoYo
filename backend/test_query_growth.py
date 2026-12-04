@@ -75,6 +75,8 @@ def S(request, monkeypatch):
     engine.dispose()
     if request.param == "postgres":
         with admin.begin() as conn:
+            # A session a test left open would hold this up for ever: fail instead.
+            conn.execute(text("SET LOCAL lock_timeout = '10s'"))
             conn.execute(text(f"DROP SCHEMA {schema} CASCADE"))
         admin.dispose()
 
@@ -315,4 +317,4 @@ def test_analytics_counts(S):
     assert client["api_error_rate"] == 40.0                # the 500, and the one with no answer
     assert client["slowest_calls"] == [{"name": "/b", "avg_ms": 900}, {"name": "/a", "avg_ms": 200}]
     assert client["versions"] == [{"label": "1.0.4", "value": 3}]
-    main.get_stats(db=S())
+    _queries(S, lambda db: main.get_stats(db=db))
