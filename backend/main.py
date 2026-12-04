@@ -5,6 +5,7 @@ from fastapi.middleware.gzip import GZipMiddleware
 from fastapi.staticfiles import StaticFiles
 from fastapi.encoders import jsonable_encoder
 from fastapi.exceptions import RequestValidationError
+from starlette.concurrency import run_in_threadpool
 from starlette.middleware.base import BaseHTTPMiddleware
 import re
 from pydantic import BaseModel, Field, StringConstraints, field_validator, model_validator
@@ -22,6 +23,7 @@ import image_safety
 import share_page
 from retention import run_retention
 import dataclasses
+import functools
 from itinerary.plan import plan_trip
 from itinerary.requirements import RequirementsError, build_requirements
 from itinerary import osm_venues as itinerary_osm_venues
@@ -151,10 +153,14 @@ if _config_problems:
         + "\nSet them in backend/.env (see .env.example). Nothing was changed.")
 
 # check_same_thread is a SQLite-only argument; omit it for other backends.
+# The database pooler takes 15 clients in all, shared by every worker; one is left
+# for a person with a SQL prompt. Past the limit a request waits its turn rather
+# than being refused by the pooler.
+_DB_CONNECTIONS = max(5, 14 // max(1, int(os.getenv("WEB_CONCURRENCY") or 1)))
 _engine_kwargs = (
     {"connect_args": {"check_same_thread": False}}
     if SQLALCHEMY_DATABASE_URL.startswith("sqlite")
-    else {"pool_pre_ping": True}
+    else {"pool_pre_ping": True, "pool_size": 5, "max_overflow": _DB_CONNECTIONS - 5}
 )
 engine = create_engine(SQLALCHEMY_DATABASE_URL, **_engine_kwargs)
 SessionLocal = sessionmaker(autocommit=False, autoflush=False, bind=engine)
@@ -1109,8 +1115,14 @@ class OwnershipGuardMiddleware(BaseHTTPMiddleware):
 
         if not spelled:
             return await call_next(request)
-        claimed = {s.lower() for s in spelled}
+        # In a thread: these checks may read the database, and while they wait for
+        # it on the event loop no request can finish and hand its connection back.
+        refused = await run_in_threadpool(self._refusal, request, path, spelled)
+        return refused or await call_next(request)
 
+    @staticmethod
+    def _refusal(request: Request, path: str, spelled: set) -> Optional[JSONResponse]:
+        claimed = {s.lower() for s in spelled}
         try:
             found = bearer_account(request)
             caller = ((found[0] if found else "") or "").strip().lower()
@@ -1132,7 +1144,7 @@ class OwnershipGuardMiddleware(BaseHTTPMiddleware):
         if shared:
             return JSONResponse(status_code=403,
                                 content={"detail": _shared_address_refusal().detail})
-        return await call_next(request)
+        return None
 
 class SanitizationMiddleware(BaseHTTPMiddleware):
     """Scrubs every request channel and hardens every response.
@@ -2682,43 +2694,51 @@ class AccessGuardMiddleware(BaseHTTPMiddleware):
                     self._auth_hits.clear()
                 self._auth_hits[ip] = hits
             elif path.startswith("/api/admin"):
-                authz = request.headers.get("authorization", "")
-                token = authz[7:] if authz.lower().startswith("bearer ") else ""
-                try:
-                    email = decode_session_token(token) if token else None
-                except SessionCheckUnavailable:
-                    return session_unavailable_response()
-                ok = False
-                why = None
-                if email:
-                    db = SessionLocal()
-                    try:
-                        u = db.query(User).filter(User.email == email).first()
-                        ok = bool(u and u.role == "Admin" and u.status == "Active")
-                    except Exception:
-                        # Same rule as the version check: unknown is a 503, not
-                        # a 500, and never a pass.
-                        return session_unavailable_response()
-                    finally:
-                        db.close()
-                    # Only a session the emailed code produced opens the admin API
-                    # (audit 2026-10-31, finding 4). A valid Admin token from
-                    # Google/Apple sign-in in the app, or one from before this rule,
-                    # gets the same 401 as any other refusal; the audit row says why.
-                    if ok and _token_amr(token) != "otp":
-                        ok = False
-                        why = "session was not signed in with an emailed code"
-                if not ok:
-                    ip = request.client.host if request.client else None
-                    _audit_limited(f"ip:{_ip_bucket(ip)}", email or "unknown",
-                                   "admin_auth_denied", target=path, detail=why,
-                                   ip=ip, severity="warning")
-                    return JSONResponse(
-                        status_code=401,
-                        content={"detail": "Admin authorization required"})
-                # Hand the verified admin identity to downstream handlers.
-                request.state.admin_email = email
+                # In a thread, as OwnershipGuardMiddleware's check is.
+                refused = await run_in_threadpool(self._admin_refusal, request, path)
+                if refused:
+                    return refused
         return await call_next(request)
+
+    @staticmethod
+    def _admin_refusal(request: Request, path: str) -> Optional[JSONResponse]:
+        authz = request.headers.get("authorization", "")
+        token = authz[7:] if authz.lower().startswith("bearer ") else ""
+        try:
+            email = decode_session_token(token) if token else None
+        except SessionCheckUnavailable:
+            return session_unavailable_response()
+        ok = False
+        why = None
+        if email:
+            db = SessionLocal()
+            try:
+                u = db.query(User).filter(User.email == email).first()
+                ok = bool(u and u.role == "Admin" and u.status == "Active")
+            except Exception:
+                # Same rule as the version check: unknown is a 503, not
+                # a 500, and never a pass.
+                return session_unavailable_response()
+            finally:
+                db.close()
+            # Only a session the emailed code produced opens the admin API
+            # (audit 2026-10-31, finding 4). A valid Admin token from
+            # Google/Apple sign-in in the app, or one from before this rule,
+            # gets the same 401 as any other refusal; the audit row says why.
+            if ok and _token_amr(token) != "otp":
+                ok = False
+                why = "session was not signed in with an emailed code"
+        if not ok:
+            ip = request.client.host if request.client else None
+            _audit_limited(f"ip:{_ip_bucket(ip)}", email or "unknown",
+                           "admin_auth_denied", target=path, detail=why,
+                           ip=ip, severity="warning")
+            return JSONResponse(
+                status_code=401,
+                content={"detail": "Admin authorization required"})
+        # Hand the verified admin identity to downstream handlers.
+        request.state.admin_email = email
+        return None
 
 # ── Live performance metrics (in-process, per-worker) ────────────────────────
 # Real request throughput / latency / error-rate since startup, powering the
@@ -2901,7 +2921,18 @@ app.add_middleware(RequestBodyGuard)
 app.add_middleware(MetricsMiddleware)
 
 # Dependency
-def get_db():
+# Two connections are kept back for the sign-in checks and for a route that opens a
+# second session.
+_db_slots = asyncio.Semaphore(_DB_CONNECTIONS - 2)
+
+async def _db_slot():
+    """A request waits here, not in a thread, for its turn at the database. Waiting in
+    threads could use them all, and a finished route needs one to write its answer
+    before it hands its connection back."""
+    async with _db_slots:
+        yield
+
+def get_db(_slot=Depends(_db_slot)):
     db = SessionLocal()
     try:
         yield db
@@ -3057,7 +3088,7 @@ def _audit_limited(source: str, actor: str, action: str,
     total[3] = 0
     if notes:
         detail = f"{detail} ({'; '.join(notes)})" if detail else f"({'; '.join(notes)})"
-    _audit(actor, action, target=target, detail=detail, ip=ip, severity=severity)
+    # Counted before the write, or callers arriving during it would each write one.
     total[1] += 1
     if len(_AUDIT_SEEN) > 10000:    # cap memory: keep what is still inside its minute
         for key in [k for k, v in _AUDIT_SEEN.items() if now - v[0] >= _AUDIT_WINDOW_S]:
@@ -3065,6 +3096,7 @@ def _audit_limited(source: str, actor: str, action: str,
         if len(_AUDIT_SEEN) > 10000:
             _AUDIT_SEEN.clear()
     _AUDIT_SEEN[(action, source)] = [now, 0]
+    _audit(actor, action, target=target, detail=detail, ip=ip, severity=severity)
     return True
 
 def _ip_bucket(ip: Optional[str]) -> str:
@@ -12596,9 +12628,9 @@ class PlaceReviewSchema(BaseModel):
     rejection_reason: Optional[str] = None
 
 @app.put("/api/admin/places/{place_id}/status", response_model=AdminPlaceSchema)
-async def review_admin_place(place_id: int, data: PlaceReviewSchema,
-                             actor: str = Depends(admin_actor),
-                             db: Session = Depends(get_db)):
+def review_admin_place(place_id: int, data: PlaceReviewSchema,
+                       actor: str = Depends(admin_actor),
+                       db: Session = Depends(get_db)):
     """Review decision for a user-submitted place. Approving makes it
     public; rejecting hides it everywhere and voids any completion points
     earned while it was pending (user_progress skips rejected places)."""
@@ -12627,7 +12659,7 @@ async def review_admin_place(place_id: int, data: PlaceReviewSchema,
                              {"place_name": db_place.place_name})
             
             # Send live WS push if online
-            await _connect_ws.send(db_place.created_by, {
+            _connect_ws.push(db_place.created_by, {
                 "type": "place_rejected",
                 "place_name": db_place.place_name,
                 "reason": reason_text
@@ -15956,8 +15988,19 @@ class SwipeSchema(BaseModel):
     source: str = "deck"                  # deck | nearby | search
     dwell_ms: Optional[int] = None        # time the profile was on screen
 
-async def _create_match(db: Session, email_x: str, prof_x: "ConnectProfile",
-                        email_y: str, prof_y: "ConnectProfile") -> "ConnectMatch":
+_PAIR_LOCK = threading.Lock()
+
+def _one_at_a_time(route):
+    """Two taps on one person, or two people liking each other at once, are handled
+    one after the other in a worker: each looks for a row before adding it."""
+    @functools.wraps(route)
+    def run(*args, **kwargs):
+        with _PAIR_LOCK:
+            return route(*args, **kwargs)
+    return run
+
+def _create_match(db: Session, email_x: str, prof_x: "ConnectProfile",
+                  email_y: str, prof_y: "ConnectProfile") -> "ConnectMatch":
     """The match between two travellers, created with its bell rows, phone
     pushes and live events if it does not exist yet; an existing one is
     returned untouched. A mutual like and an offline "Add on Connect" both come
@@ -15989,7 +16032,7 @@ async def _create_match(db: Session, email_x: str, prof_x: "ConnectProfile",
         _push_to_devices(db, [email_x, email_y], "match",
                          {"match_id": match.id})
         for who, other in ((email_x, prof_y), (email_y, prof_x)):
-            await _connect_ws.send(who, {
+            _connect_ws.push(who, {
                 "type": "match",
                 "match_id": match.id,
                 "other": _discovery_profile(db, other),
@@ -15997,8 +16040,9 @@ async def _create_match(db: Session, email_x: str, prof_x: "ConnectProfile",
     return match
 
 @app.post("/api/connect/swipe")
-async def connect_swipe(data: SwipeSchema, request: Request,
-                        db: Session = Depends(get_db)):
+@_one_at_a_time
+def connect_swipe(data: SwipeSchema, request: Request,
+                  db: Session = Depends(get_db)):
     require_self(request, data.swiper_email)   # swiping AS someone else
     # 'star' is a priority like: it counts as a like for matching AND boosts
     # the swiper to the top of the target's discovery deck.
@@ -16066,8 +16110,8 @@ async def connect_swipe(data: SwipeSchema, request: Request,
     if not reciprocal or swiper.shadowbanned or target.shadowbanned:
         return {"matched": False, "budget": budget}
 
-    match = await _create_match(db, data.swiper_email, swiper,
-                                target_email, target)
+    match = _create_match(db, data.swiper_email, swiper,
+                          target_email, target)
 
     return {"matched": True, "match_id": match.id,
             "other": _discovery_profile(db, target), "budget": budget}
@@ -16105,8 +16149,9 @@ class IntroSendSchema(BaseModel):
     text: str
 
 @app.post("/api/connect/intro")
-async def connect_send_intro(data: IntroSendSchema, request: Request,
-                             db: Session = Depends(get_db)):
+@_one_at_a_time
+def connect_send_intro(data: IntroSendSchema, request: Request,
+                       db: Session = Depends(get_db)):
     require_self(request, data.sender_email)   # messaging AS someone else
     _refuse_if_restricted(db, data.sender_email)
     target_email = _resolve_subject(db, data.target_id)
@@ -16160,7 +16205,7 @@ async def connect_send_intro(data: IntroSendSchema, request: Request,
         ))
         db.commit()
         _push_to_devices(db, [target_email], "intro", {})
-        await _connect_ws.send(target_email, {
+        _connect_ws.push(target_email, {
             "type": "intro",
             "sender": _discovery_profile(db, sender),
             "text": text,
@@ -16342,11 +16387,11 @@ def _voice_clip_is_free_for(db: Session, match_id: int, key: str) -> bool:
     return attached.first() is None
 
 @app.post("/api/connect/voice")
-async def connect_voice_upload(request: Request,
-                               file: UploadFile = File(...),
-                               sender_email: str = Form(...),
-                               match_id: int = Form(...),
-                               db: Session = Depends(get_db)):
+def connect_voice_upload(request: Request,
+                         file: UploadFile = File(...),
+                         sender_email: str = Form(...),
+                         match_id: int = Form(...),
+                         db: Session = Depends(get_db)):
     """Accept one encrypted voice clip and return the key to reference it.
 
     The body is ciphertext, so none of the usual upload defences apply: there
@@ -16361,7 +16406,7 @@ async def connect_voice_upload(request: Request,
     require_self(request, sender_email)
     _match_or_403(db, match_id, sender_email)
 
-    data = await file.read(VOICE_MAX_BYTES + 1)
+    data = file.file.read(VOICE_MAX_BYTES + 1)
     if not data:
         raise HTTPException(status_code=400, detail="Empty recording")
     if len(data) > VOICE_MAX_BYTES:
@@ -16815,8 +16860,8 @@ def connect_toggle_like(match_id: int, message_id: int,
     return {"liked": liked, "likes": count}
 
 @app.post("/api/connect/chat/{match_id}/messages")
-async def connect_chat_send(match_id: int, data: ChatSendSchema,
-                            request: Request, db: Session = Depends(get_db)):
+def connect_chat_send(match_id: int, data: ChatSendSchema,
+                      request: Request, db: Session = Depends(get_db)):
     require_self(request, data.sender_email)   # posting AS someone else
     match = _match_or_403(db, match_id, data.sender_email)
     _refuse_if_restricted(db, data.sender_email)
@@ -16889,7 +16934,7 @@ async def connect_chat_send(match_id: int, data: ChatSendSchema,
     ))
     db.commit()
     _push_to_devices(db, [other_email], "message", {"match_id": match_id})
-    await _connect_ws.send(other_email, {
+    _connect_ws.push(other_email, {
         "type": "message",
         "match_id": match_id,
         "message": {"id": msg.id, "mine": False, "text": msg.text,
@@ -18188,8 +18233,9 @@ def _active_key_owner(db: Session, key_hex: str) -> Optional[str]:
 
 
 @app.post("/api/nearby/link-consents")
-async def nearby_link_consent(data: LinkConsentSchema, request: Request,
-                              db: Session = Depends(get_db)):
+@_one_at_a_time
+def nearby_link_consent(data: LinkConsentSchema, request: Request,
+                        db: Session = Depends(get_db)):
     """Turn an "Add on Connect" both people signed offline into a match.
 
     Either phone may upload it; the uploader must be one of the two signers,
@@ -18304,7 +18350,7 @@ async def nearby_link_consent(data: LinkConsentSchema, request: Request,
         db.commit()
         return {"status": "pending", "detail": "Needs a traveller card"}
 
-    match = await _create_match(db, email, prof_me, other, prof_other)
+    match = _create_match(db, email, prof_me, other, prof_other)
     row.status, row.match_id = "linked", match.id
     db.commit()
     _audit(email, "nearby_link", target=f"match:{match.id}")
@@ -18995,6 +19041,7 @@ class _ConnectWSManager:
         accepted the handshake in order to authenticate it first."""
         if accept:
             await ws.accept()
+        self._loop = asyncio.get_running_loop()
         self._sockets.setdefault(email, []).append(ws)
 
     def unregister(self, email: str, ws: WebSocket):
@@ -19017,6 +19064,11 @@ class _ConnectWSManager:
                 await ws.send_text(pyjson.dumps(payload))
             except Exception:
                 self.unregister(email, ws)
+
+    def push(self, email: str, payload: dict):
+        """send() from a route's thread, without waiting for the phone."""
+        if self._sockets.get(email):
+            asyncio.run_coroutine_threadsafe(self.send(email, payload), self._loop)
 
 _connect_ws = _ConnectWSManager()
 
