@@ -652,6 +652,14 @@ class _ExplorePageState extends State<ExplorePage>
     });
   }
 
+  void _showExpiredPlaces(String body) {
+    _applyPlaces(body);
+    // Open a spot Home asked for only if this copy has it: one it lacks waits
+    // for the new list rather than being looked for twice.
+    final id = ExploreFocus.instance.pendingPlaceId;
+    if (_places.any((p) => p.id == id)) _consumeExploreFocus();
+  }
+
   Future<void> _fetchPlaces({bool force = false}) async {
     try {
       // Sending the email brings back the user's own pending submissions,
@@ -670,6 +678,9 @@ class _ExplorePageState extends State<ExplorePage>
         persist: true,
         force: force,
         onRefresh: _applyPlaces,
+        // An expired list still shows while a new one is fetched; before, the
+        // map waited for the server with a list already on the phone.
+        onExpired: _places.isEmpty ? _showExpiredPlaces : null,
       );
       if (body != null && mounted) {
         _applyPlaces(body);

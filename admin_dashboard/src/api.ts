@@ -415,6 +415,11 @@ export interface AdminUser {
   token?: string | null;
 }
 
+export interface AdminUserPage {
+  users: AdminUser[];
+  total: number;
+}
+
 export interface Highlight {
   id: number;
   title: string;
@@ -661,8 +666,21 @@ export interface CoinRow {
   updated_at: string | null;
 }
 
-export interface CoinsResponse {
-  coins: CoinRow[];
+/** One page of a list; `q` searches all of it, not just the page. */
+export interface PageQuery {
+  page: number;
+  page_size: number;
+  q: string;
+}
+
+interface CoinTotals {
+  total: number;           // wallets matching the search
+  in_wallets: number;      // coins in every wallet
+  tampered: number;        // wallets with a broken seal
+}
+
+export interface CoinsResponse extends CoinTotals {
+  coins: CoinRow[];        // the page asked for
   vault: number;           // available coins in the main vault (admin-only)
   total_minted: number;    // lifetime supply (100 per account created)
   vault_verified: boolean;
@@ -858,10 +876,21 @@ export const api = {
   getAuditActions: () => axios.get<string[]>(`${ADMIN}/audit/actions`).then(res => res.data),
 
   // GoYo coins (sealed ledger — admin-only view)
-  getCoins: () => axios.get<CoinsResponse>(`${ADMIN}/coins`).then(res => res.data),
+  getCoins: (params: PageQuery) => axios
+    .get<Omit<CoinsResponse, keyof CoinTotals> & Partial<CoinTotals>>(`${ADMIN}/coins`, { params })
+    .then(({ data }): CoinsResponse => ({
+      // A server from before pages sends every wallet and none of these.
+      total: data.coins.length,
+      in_wallets: data.coins.reduce((sum, r) => sum + r.coins, 0),
+      tampered: data.coins.filter(r => !r.verified).length,
+      ...data,
+    })),
 
   // Users
-  getUsers: () => axios.get<AdminUser[]>(`${ADMIN}/users`).then(res => res.data),
+  getUsers: (params: PageQuery & { status: string }) =>
+    axios.get<AdminUserPage | AdminUser[]>(`${ADMIN}/users`, { params })
+      // A server from before pages sends a plain list of every account.
+      .then(({ data }) => (Array.isArray(data) ? { users: data, total: data.length } : data)),
   updateUserStatus: (id: number, status: string) =>
     axios.put<AdminUser>(`${ADMIN}/users/${id}/status`, { status }).then(res => res.data),
   updateUserRole: (id: number, role: string) =>

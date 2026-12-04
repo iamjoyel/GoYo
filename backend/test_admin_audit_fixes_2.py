@@ -159,10 +159,12 @@ def test_a2_the_user_list_carries_only_what_the_page_shows(
             f"{sorted(set(row) - _SHOWN)}")
 
 
+@pytest.mark.parametrize("page", ["", f"?page=1&q={_TRAVELLER}"])
 def test_a2_the_private_profile_fields_are_gone_from_the_list(
-        traveller_with_a_full_profile):
-    r = client.get("/api/admin/users", headers=_admin_headers())
+        traveller_with_a_full_profile, page):
+    r = client.get("/api/admin/users" + page, headers=_admin_headers())
     body = r.text
+    assert _TRAVELLER in body
     for field in _PRIVATE:
         assert field not in body, f"{field} still reaches the browser"
     # and the values themselves, in case a field is ever renamed

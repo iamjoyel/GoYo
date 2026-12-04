@@ -1,5 +1,5 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest';
-import { render, screen, waitFor } from '@testing-library/react';
+import { fireEvent, render, screen, waitFor } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import { Locations } from './Locations';
 import type { Place, PlaceHourEntry } from '../api';
@@ -331,5 +331,46 @@ describe('Enable trailheads', () => {
     expect(screen.getByText('Save the spot first to add trailheads')).toBeInTheDocument();
     expect(screen.queryByRole('heading', { name: /^trailheads$/i })).not.toBeInTheDocument();
     expect(mocks.getTrailheads).not.toHaveBeenCalled();
+  });
+});
+
+describe('the list', () => {
+  it('shows small photos, loaded on scroll, and falls back to the original', async () => {
+    mocks.getPlaces.mockResolvedValue([{ ...FORT, image_url: '/uploads/a.jpg' }]);
+    render(<Locations />);
+    const photo = await screen.findByAltText(FORT.place_name);
+    expect(photo).toHaveAttribute('src', expect.stringMatching(/\/uploads\/a_th\.webp$/));
+    expect(photo).toHaveAttribute('loading', 'lazy');
+
+    fireEvent.error(photo);
+    expect(photo).toHaveAttribute('src', expect.stringMatching(/\/uploads\/a\.jpg$/));
+  });
+
+  it('comes in pages, and a search covers all of them', async () => {
+    const many = Array.from({ length: 30 }, (_, i) => place(i + 1, `Spot ${i + 1}`));
+    mocks.getPlaces.mockResolvedValue(many);
+    const press = userEvent.setup();
+    render(<Locations />);
+    await screen.findByText('Spot 25');
+    expect(screen.queryByText('Spot 26')).not.toBeInTheDocument();
+
+    await press.click(screen.getByRole('button', { name: 'Next' }));
+    expect(screen.getByText('Spot 26')).toBeInTheDocument();
+
+    await press.type(screen.getByPlaceholderText(/search locations/i), 'Spot 7');
+    expect(screen.getByText('Spot 7')).toBeInTheDocument();
+  });
+
+  it('updates the approved spot without loading every spot again', async () => {
+    const pending = { ...FORT, status: 'pending' as const };
+    mocks.getPlaces.mockResolvedValue([pending, BEACH]);
+    mocks.reviewPlace.mockResolvedValue(FORT);
+    const press = userEvent.setup();
+    render(<Locations />);
+    await press.click(await screen.findByRole('button', { name: /approve/i }));
+
+    await waitFor(() => expect(screen.queryByText(/pending review/i)).not.toBeInTheDocument());
+    expect(screen.getByText(FORT.place_name)).toBeInTheDocument();
+    expect(mocks.getPlaces).toHaveBeenCalledTimes(1);
   });
 });
