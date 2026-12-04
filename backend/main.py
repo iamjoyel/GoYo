@@ -53,8 +53,10 @@ import random
 import secrets
 import threading
 import time
+from array import array
 from collections import Counter, deque
 from concurrent.futures import ThreadPoolExecutor
+from itertools import islice
 import urllib.request
 import urllib.parse
 import json as pyjson
@@ -1817,7 +1819,11 @@ class Place(Base):
     # so a spot without them makes no extra request. A row from before the
     # column existed holds NULL, which reads as off everywhere.
     trailheads_enabled = Column(Boolean, default=False)
-    categories = relationship("Category", secondary=place_categories, backref="places")
+    # Loaded on first use, one query per place: a list that reads it must ask for
+    # it up front with selectinload(Place.categories). Ordered, because the app
+    # shows a place's first category.
+    categories = relationship("Category", secondary=place_categories, backref="places",
+                              order_by="Category.id")
     __table_args__ = (UniqueConstraint('latitude', 'longitude', name='_lat_lon_uc'),)
 
 class PlaceHours(Base):
@@ -6739,7 +6745,8 @@ def _itinerary_dimensions(db: Session, payload, plan) -> dict:
             for leg in (day.get("legs") or []) if isinstance(leg, dict)
             if (leg.get("kind") or leg.get("type")) == "spot" and leg.get("place_id")
         ]
-        rows = (db.query(Place).filter(Place.id.in_(place_ids)).all()
+        rows = (db.query(Place).options(selectinload(Place.categories))
+                .filter(Place.id.in_(place_ids)).all()
                 if place_ids else [])
         summary = plan.get("summary") if isinstance(plan.get("summary"), dict) else {}
         payload = payload if isinstance(payload, dict) else {}
@@ -8412,7 +8419,8 @@ def _approved_places_body(db: Session) -> list:
     sees a different set of spots from the map it is filtering."""
     now = time.time()
     if _PLACES_CACHE["body"] is None or now - _PLACES_CACHE["ts"] > _PLACES_TTL_S:
-        rows = db.query(Place).filter(Place.status == "approved").all()
+        rows = (db.query(Place).options(selectinload(Place.categories))
+                .filter(Place.status == "approved").all())
         body = [PlaceSchema.from_orm(p).dict() for p in rows]
         blob = pyjson.dumps(body, sort_keys=True, default=str).encode()
         _PLACES_CACHE["body"] = body
@@ -8552,7 +8560,7 @@ def get_app_places(request: Request, response: Response,
     Optional pagination via ?limit=&offset= (default: full list)."""
     if email:
         # Per-user variant (includes own pending places): no shared cache.
-        q = db.query(Place).filter(
+        q = db.query(Place).options(selectinload(Place.categories)).filter(
             (Place.status == "approved")
             | ((Place.status == "pending") & (Place.created_by == email))
         ).offset(offset)
@@ -8610,8 +8618,9 @@ def fuzzy_search_places(q: str = "", email: Optional[str] = None,
 
     places = list(_approved_places_body(db))
     if email:
-        places += [PlaceSchema.from_orm(p).dict() for p in db.query(Place).filter(
-            Place.status == "pending", Place.created_by == email).all()]
+        places += [PlaceSchema.from_orm(p).dict() for p in db.query(Place)
+                   .options(selectinload(Place.categories)).filter(
+                       Place.status == "pending", Place.created_by == email).all()]
     places.sort(key=lambda p: (-(p.get("rating") or 0.0),
                                -(p.get("num_ratings") or 0)))
 
@@ -8631,6 +8640,7 @@ def places_in_bounds(south: float, north: float, west: float, east: float,
     offline use'. Ordered by rating so the best spots come first if capped."""
     rows = (
         db.query(Place)
+        .options(selectinload(Place.categories))
         .filter(
             Place.status == "approved",
             Place.latitude.between(south, north),
@@ -9099,13 +9109,14 @@ def top_spots_in_country(db: Session, country: str, limit: int = 5):
         if not rows:
             continue
         geometry = fetch_area_polygon(geo["osm_type"], geo["osm_id"])
-        inside = [
-            p for p in rows
-            if geometry is None or point_in_area(p.latitude, p.longitude, geometry)
-        ]
+        # Best first, so the border is checked only until `limit` spots are found.
+        rows.sort(key=lambda p: (-(p.rating or 0.0), -(p.num_ratings or 0)))
+        inside = list(islice(
+            (p for p in rows
+             if geometry is None or point_in_area(p.latitude, p.longitude, geometry)),
+            limit))
         if inside:
-            inside.sort(key=lambda p: (-(p.rating or 0.0), -(p.num_ratings or 0)))
-            return inside[:limit]
+            return inside
     return []
 
 def fetch_area_polygon(osm_type, osm_id):
@@ -9138,25 +9149,47 @@ def fetch_area_polygon(osm_type, osm_id):
     _geo_cache_put(_polygon_cache, key, geometry)
     return geometry
 
-def _point_in_ring(lat: float, lon: float, ring) -> bool:
-    """Ray-casting point-in-ring test; ring vertices are [lon, lat]."""
+def _ring_bands(ring):
+    """`ring`'s edges grouped by latitude, so a point is tested against the edges
+    at its own latitude rather than the whole border (a country's has tens of
+    thousands). Edge i runs from point i-1 to point i; points are [lon, lat].
+    Returns (ring, south, north, bands), each band holding edge numbers."""
+    lats = [v[1] for v in ring]
+    south, north = min(lats, default=0.0), max(lats, default=0.0)
+    bands = [array("I") for _ in range(len(ring) // 16 + 1)]
+    if north > south:
+        rows = [_band(lat, south, north, len(bands)) for lat in lats]
+        for i, row in enumerate(rows):
+            for k in range(min(row, rows[i - 1]), max(row, rows[i - 1]) + 1):
+                bands[k].append(i)
+    return ring, south, north, bands
+
+def _band(lat: float, south: float, north: float, count: int) -> int:
+    return min(int((lat - south) / (north - south) * count), count - 1)
+
+def _point_in_ring(lat: float, lon: float, banded) -> bool:
+    """Ray-casting point-in-ring test on a ring from `_ring_bands`."""
+    ring, south, north, bands = banded
+    if not south <= lat < north:
+        return False
     inside = False
-    j = len(ring) - 1
-    for i in range(len(ring)):
+    for i in bands[_band(lat, south, north, len(bands))]:
         xi, yi = ring[i][0], ring[i][1]
-        xj, yj = ring[j][0], ring[j][1]
+        xj, yj = ring[i - 1][0], ring[i - 1][1]
         if (yi > lat) != (yj > lat) and lon < (xj - xi) * (lat - yi) / (yj - yi) + xi:
             inside = not inside
-        j = i
     return inside
 
 def point_in_area(lat: float, lon: float, geometry) -> bool:
     """True if the point lies inside the GeoJSON Polygon/MultiPolygon
     (even-odd rule per polygon, so interior holes are respected)."""
-    if geometry["type"] == "Polygon":
-        polygons = [geometry["coordinates"]]
-    else:  # MultiPolygon
-        polygons = geometry["coordinates"]
+    polygons = geometry.get("_bands")
+    if polygons is None:
+        # Kept on the geometry, which fetch_area_polygon caches for a day.
+        polygons = geometry["_bands"] = [
+            [_ring_bands(ring) for ring in rings]
+            for rings in ([geometry["coordinates"]] if geometry["type"] == "Polygon"
+                          else geometry["coordinates"])]
     for rings in polygons:
         crossings = sum(1 for ring in rings if _point_in_ring(lat, lon, ring))
         if crossings % 2 == 1:
@@ -9168,11 +9201,13 @@ def _candidate_bounds(geo: dict):
         return geo["bbox"]
     return (geo["lat"], geo["lat"], geo["lon"], geo["lon"])
 
-def _places_in_bbox(db: Session, bounds):
-    """Coarse spatial prune on the (latitude, longitude) index."""
+def _places_in_bbox(db: Session, bounds, *options):
+    """Coarse spatial prune on the (latitude, longitude) index. A caller that
+    reads each place's categories passes selectinload(Place.categories)."""
     south, north, west, east = bounds
     return (
         db.query(Place)
+        .options(*options)
         .filter(Place.latitude.between(south, north))
         .filter(Place.longitude.between(west, east))
         .all()
@@ -9215,7 +9250,7 @@ def search_places_in_area(request: Request, location: str, unit: str = "mi",
 
     for cand in geo_candidates:
         cand_bounds = _candidate_bounds(cand)
-        bbox_hits = _places_in_bbox(db, cand_bounds)
+        bbox_hits = _places_in_bbox(db, cand_bounds, selectinload(Place.categories))
         if not bbox_hits:
             continue  # cheap skip — no network, no polygon needed
 
@@ -11135,7 +11170,8 @@ def recompute_place_signals(db: Session) -> int:
     recomputing a whole area because one person tapped a bookmark would be a
     lot of writes for a number that barely changed.
     """
-    places = db.query(Place).filter(Place.status == "approved").all()
+    places = (db.query(Place).options(selectinload(Place.categories))
+              .filter(Place.status == "approved").all())
     if not places:
         return 0
 
@@ -12323,7 +12359,7 @@ def delete_category(category_id: int, actor: str = Depends(admin_actor),
 
 @app.get("/api/admin/places", response_model=List[AdminPlaceSchema])
 def get_admin_places(db: Session = Depends(get_db)):
-    return db.query(Place).all()
+    return db.query(Place).options(selectinload(Place.categories)).all()
 
 _PLACE_FIELDS = (
     ("place_name", "name", _or_none), ("latitude", "lat", _or_none),
@@ -13099,7 +13135,7 @@ def _plan_place_rows(db: Session, bbox) -> tuple[list[dict], list]:
     matching /api/app/areas/search's own approved-only bbox prefilter.
     """
     south, north, west, east = bbox
-    rows = _places_in_bbox(db, (south, north, west, east))
+    rows = _places_in_bbox(db, (south, north, west, east), selectinload(Place.categories))
     approved = [p for p in rows if (p.status or "approved") == "approved"]
     return [
         {
