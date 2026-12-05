@@ -29,6 +29,7 @@ import 'services/foreground_poller.dart';
 import 'services/visit_photos.dart';
 import 'widgets/place_sheet.dart';
 import 'widgets/safe_map_camera.dart';
+import 'widgets/under_sheet.dart';
 import 'widgets/slide_to_complete.dart' show showStandCloserPopup;
 
 /// Parsed payload of GET /api/app/places/search — the spots contained in the
@@ -181,6 +182,56 @@ int compareSearchOrder(PlaceModel a, PlaceModel b, SearchRanks? ranks) {
   final byRating = b.rating.compareTo(a.rating);
   if (byRating != 0) return byRating;
   return b.numRatings.compareTo(a.numRatings);
+}
+
+/// How close two pins' points may be, in logical pixels, before the one
+/// underneath is left undrawn. A pin's head is 38 across.
+const double kPinOverlap = 10;
+
+/// [pins] without those all but hidden under another that looks the same.
+///
+/// Zoomed out, hundreds of spots land on one point of the map. Each was still
+/// drawn in full, shadow and all, under the only one that can be seen or
+/// tapped, and that is what made the map and the list over it stutter. Later
+/// pins are drawn on top, so they are the ones kept. [look] is whatever tells
+/// two pins apart: a saved spot is never dropped for a plain one above it.
+List<T> topmostPins<T>(
+  List<T> pins, {
+  required Offset Function(T pin) at,
+  required Object Function(T pin) look,
+}) {
+  final kept = <(int, int, Object), List<Offset>>{};
+  final result = <T>[];
+  for (final pin in pins.reversed) {
+    final point = at(pin), kind = look(pin);
+    final cx = (point.dx / kPinOverlap).floor();
+    final cy = (point.dy / kPinOverlap).floor();
+    var covered = false;
+    for (var x = cx - 1; x <= cx + 1 && !covered; x++) {
+      for (var y = cy - 1; y <= cy + 1 && !covered; y++) {
+        covered = kept[(x, y, kind)]
+                ?.any((other) => (other - point).distance < kPinOverlap) ??
+            false;
+      }
+    }
+    if (covered) continue;
+    (kept[(cx, cy, kind)] ??= []).add(point);
+    result.add(pin);
+  }
+  return result.reversed.toList();
+}
+
+/// Whether the map has moved far enough from [drawn], the view its pins were
+/// last chosen for, to choose again. They reach a quarter of a screen past
+/// that view (see `_visiblePlaces`), so half of that is still in hand.
+bool pinsNeedRefresh(LatLngBounds? drawn, LatLngBounds now) {
+  if (drawn == null) return true;
+  final lat = (drawn.north - drawn.south) * 0.125;
+  final lon = (drawn.east - drawn.west) * 0.125;
+  return now.north > drawn.north + lat ||
+      now.south < drawn.south - lat ||
+      now.east > drawn.east + lon ||
+      now.west < drawn.west - lon;
 }
 
 /// A spot card's photo. The card is this plus its title strip.
@@ -590,6 +641,7 @@ class _ExplorePageState extends State<ExplorePage>
     SavedSpotsStore.instance.removeListener(_onSavedSpotsChanged);
     WidgetsBinding.instance.removeObserver(this);
     _slideController.dispose();
+    _pinView.dispose();
     _searchDebounce?.cancel();
     _searchController.dispose();
     super.dispose();
@@ -722,8 +774,12 @@ class _ExplorePageState extends State<ExplorePage>
   /// for; a second miss then drops the request (_consumeExploreFocus).
   bool _focusRefetched = false;
 
-  LatLngBounds? _cameraBounds;
-  double _cameraZoom = 6.0;
+  /// The view the pins on the map were last chosen for.
+  ///
+  /// Only the pins listen: this was page state, so every frame of a pan
+  /// rebuilt the search bar, the chips and the whole list as well.
+  final ValueNotifier<({LatLngBounds? bounds, double zoom})> _pinView =
+      ValueNotifier((bounds: null, zoom: 6.0));
 
   /// Below this, pins are drawn as plain markers with no photograph.
   ///
@@ -736,18 +792,10 @@ class _ExplorePageState extends State<ExplorePage>
 
   void _onCameraChanged(MapCamera camera) {
     final bounds = camera.visibleBounds;
-    final old = _cameraBounds;
-    final moved = old == null ||
-        (old.north - bounds.north).abs() > 0.01 ||
-        (old.south - bounds.south).abs() > 0.01 ||
-        (old.east - bounds.east).abs() > 0.01 ||
-        (old.west - bounds.west).abs() > 0.01;
-    final zoomed = (camera.zoom - _cameraZoom).abs() > 0.2;
-    if (!moved && !zoomed) return;
-    setState(() {
-      _cameraBounds = bounds;
-      _cameraZoom = camera.zoom;
-    });
+    final drawn = _pinView.value;
+    final zoomed = (camera.zoom - drawn.zoom).abs() > 0.2;
+    if (!zoomed && !pinsNeedRefresh(drawn.bounds, bounds)) return;
+    _pinView.value = (bounds: bounds, zoom: camera.zoom);
   }
 
   /// The spots worth building a marker for: on screen, and mappable.
@@ -756,19 +804,25 @@ class _ExplorePageState extends State<ExplorePage>
   /// clustering -- non-matching ones were only dimmed, so they still built and
   /// still decoded their photograph.
   List<PlaceModel> get _visiblePlaces {
-    final bounds = _cameraBounds;
-    final mappable = _places.where((p) => p.hasValidLocation);
-    if (bounds == null) return mappable.toList();
-    // A margin so a pin just off-screen is ready before it scrolls in.
-    final latPad = (bounds.north - bounds.south) * 0.25;
-    final lonPad = (bounds.east - bounds.west) * 0.25;
-    return mappable
-        .where((p) =>
-            p.latitude >= bounds.south - latPad &&
-            p.latitude <= bounds.north + latPad &&
-            p.longitude >= bounds.west - lonPad &&
-            p.longitude <= bounds.east + lonPad)
-        .toList();
+    final (:bounds, :zoom) = _pinView.value;
+    var pins = _places.where((p) => p.hasValidLocation);
+    if (bounds != null) {
+      // A margin so a pin just off-screen is ready before it scrolls in.
+      final latPad = (bounds.north - bounds.south) * 0.25;
+      final lonPad = (bounds.east - bounds.west) * 0.25;
+      pins = pins.where((p) =>
+          p.latitude >= bounds.south - latPad &&
+          p.latitude <= bounds.north + latPad &&
+          p.longitude >= bounds.west - lonPad &&
+          p.longitude <= bounds.east + lonPad);
+    }
+    const crs = Epsg3857(); // the map's own projection
+    return topmostPins(
+      pins.toList(),
+      at: (p) => crs.latLngToOffset(LatLng(p.latitude, p.longitude), zoom),
+      look: (p) =>
+          (_savedPlaceIds.contains(p.id), _matchesFilters(p), p.isPending),
+    );
   }
 
   @override
@@ -1630,8 +1684,15 @@ class _ExplorePageState extends State<ExplorePage>
       child: Scaffold(
       body: Stack(
         children: [
+          // Everything the sheet can cover (see UnderSheet).
+          Positioned.fill(
+            child: UnderSheet(
+            sheet: _sheetController,
+            slide: _slideAnimation,
+            child: Stack(children: [
           // 1. Map (classic style tiles)
-          FlutterMap(
+          RepaintBoundary(
+            child: FlutterMap(
             mapController: _mapController,
             options: MapOptions(
               initialCenter: const LatLng(54.5, -2.0),
@@ -1692,13 +1753,15 @@ class _ExplorePageState extends State<ExplorePage>
                   ),
                 ],
               ),
-              MarkerLayer(
+              ValueListenableBuilder(
+                valueListenable: _pinView,
+                builder: (context, view, _) => MarkerLayer(
                 markers: _visiblePlaces.map((place) {
                   final isMatch = _matchesFilters(place);
                   final isSaved = _savedPlaceIds.contains(place.id);
                   // Pass the stored path through untouched: the pin resolves
                   // it to the small variant itself (see PlaceImage).
-                  final imageUrl = _cameraZoom >= _photoPinMinZoom &&
+                  final imageUrl = view.zoom >= _photoPinMinZoom &&
                           place.imageUrl != null &&
                           place.imageUrl!.isNotEmpty
                       ? place.imageUrl
@@ -1720,6 +1783,7 @@ class _ExplorePageState extends State<ExplorePage>
                     ),
                   );
                 }).toList(),
+                ),
               ),
               // "You are here" — drawn last so it sits above every spot pin.
               if (_myLocation != null) ...[
@@ -1750,6 +1814,7 @@ class _ExplorePageState extends State<ExplorePage>
                 ),
               ],
             ],
+          ),
           ),
 
           // 2. Search bar + category chips
@@ -1817,6 +1882,10 @@ class _ExplorePageState extends State<ExplorePage>
                   onPressed: () => _zoom(-1),
                 ),
               ],
+            ),
+          ),
+
+            ]),
             ),
           ),
 
@@ -2421,27 +2490,26 @@ class _ExplorePageState extends State<ExplorePage>
         ring: s.focused ? GoYo.accent : null,
         ringWidth: 2,
         // The photo is clipped inside the surface, so its shadow survives.
+        // Only there: a second clip of its own, to the same corners, doubled
+        // the list's late frames while scrolling.
         clipChild: true,
         child: Stack(
           children: [
-            ClipRRect(
-              borderRadius: BorderRadius.circular(GoYoRadius.card),
-              child: place.imageUrl != null && place.imageUrl!.isNotEmpty
-                  ? PlaceImage(
-                      path: place.imageUrl,
-                      size: ImageVariant.medium,
-                      height: kSpotCardPhotoHeight,
-                      width: double.infinity,
-                    )
-                  : Container(
-                      height: kSpotCardPhotoHeight,
-                      width: double.infinity,
-                      color: GoYo.surfaceInset,
-                      child: Icon( // ignore: soft-depth -- placeholder art in a 190px photo slot
-                          Icons.landscape_rounded,
-                          size: 44, color: GoYo.textMuted),
-                    ),
-            ),
+            place.imageUrl != null && place.imageUrl!.isNotEmpty
+                ? PlaceImage(
+                    path: place.imageUrl,
+                    size: ImageVariant.medium,
+                    height: kSpotCardPhotoHeight,
+                    width: double.infinity,
+                  )
+                : Container(
+                    height: kSpotCardPhotoHeight,
+                    width: double.infinity,
+                    color: GoYo.surfaceInset,
+                    child: Icon( // ignore: soft-depth -- placeholder art in a 190px photo slot
+                        Icons.landscape_rounded,
+                        size: 44, color: GoYo.textMuted),
+                  ),
             Positioned.fill(
               child: DecoratedBox(
                 decoration: BoxDecoration(
@@ -2703,7 +2771,7 @@ class _MapPin extends StatelessWidget {
               ),
             ],
           ),
-          clipBehavior: Clip.antiAlias,
+          // No clip: a photo head brings its own, and an icon needs none.
           child: head,
         ),
         CustomPaint(
