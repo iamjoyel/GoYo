@@ -75,3 +75,18 @@ None. No new endpoint, no backend change.
   - The wiring of all four pages.
   - Home end to end: the pull's spinner, a forced fetch, and the failure card.
 - **The tests were written after the code, not first.** To prove they test it, two deliberately broken versions of the detector were run. Firing before the bar's tap failed 1 test. Never disarming on movement failed 4.
+
+## Checked on the OnePlus (2026-12-05)
+
+This used a signed-out profile build, installed as the side-by-side "GoYo speed test" copy. The Play app was not touched.
+
+- **A quick tap on Explore:** the tab switched and nothing refreshed.
+- **Holding Explore while on Explore:** the refresh fired. About 0.25 s after letting go, the pull's spinner showed over the list sheet, then finished.
+- **Holding Home while on Explore:** Home opened and refreshed, with the pull's spinner at the top.
+- **Holding Home for 0.9 s, then sliding to Explore:** the droplet followed the finger, Explore opened, and nothing refreshed.
+
+**Not checked on the phone:**
+- Profile and Connect. The signed-out copy shows their guest screens. The widget and source tests cover them.
+- The firm tick. You can't feel it over adb. A widget test covers it.
+
+This phone has no `screenrecord`. A loop of raw `screencap` calls in the background caught the spinner.
