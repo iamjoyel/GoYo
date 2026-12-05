@@ -26,6 +26,7 @@ import 'services/location_access.dart';
 import 'services/plurals.dart';
 import 'services/tile_cache.dart';
 import 'services/foreground_poller.dart';
+import 'services/tab_refresh.dart';
 import 'services/visit_photos.dart';
 import 'widgets/place_sheet.dart';
 import 'widgets/safe_map_camera.dart';
@@ -545,6 +546,24 @@ class _ExplorePageState extends State<ExplorePage>
         _fetchPlaces();
       },
     )..active = widget.active;
+    TabRefresh.request.addListener(_onTabRefresh);
+  }
+
+  /// The list's pull-to-refresh, so a hold on the tab can show the same
+  /// spinner.
+  final _pullKey = GlobalKey<RefreshIndicatorState>();
+
+  /// A hold on Explore's nav-bar tab (TabRefresh): exactly what pulling the
+  /// list down does, spinner and all. The spinner shows at the top of the
+  /// list sheet, wherever the sheet rests.
+  void _onTabRefresh() {
+    if (!mounted || !TabRefresh.isFor(TabRefresh.explore)) return;
+    final pull = _pullKey.currentState;
+    if (pull != null) {
+      pull.show();
+    } else {
+      unawaited(_fetchPlaces(force: true));
+    }
   }
 
   @override
@@ -636,6 +655,7 @@ class _ExplorePageState extends State<ExplorePage>
 
   @override
   void dispose() {
+    TabRefresh.request.removeListener(_onTabRefresh);
     _refresh.dispose();
     ExploreFocus.instance.removeListener(_consumeExploreFocus);
     SavedSpotsStore.instance.removeListener(_onSavedSpotsChanged);
@@ -1931,6 +1951,7 @@ class _ExplorePageState extends State<ExplorePage>
                   handle: false,
                   padding: EdgeInsets.zero,
                   child: RefreshIndicator(
+                    key: _pullKey,
                     color: GoYo.accent,
                     onRefresh: () => _fetchPlaces(force: true),
                     child: ListView(

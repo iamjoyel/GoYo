@@ -24,6 +24,7 @@ import 'services/local_itinerary_store.dart';
 import 'services/proximity_alert_service.dart';
 import 'services/foreground_poller.dart';
 import 'services/session_guard.dart';
+import 'services/tab_refresh.dart';
 
 /// An admin's answer to a photo this traveller reported. The bell is the only
 /// place it can be read, so it is shown whole rather than cut to two lines.
@@ -155,6 +156,27 @@ class _HomePageState extends State<HomePage> {
     );
     fetchData();
     _fetchNotifications(peek: true);
+    TabRefresh.request.addListener(_onTabRefresh);
+  }
+
+  /// Home's pull-to-refresh, so a hold on the tab can show the same spinner.
+  final _pullKey = GlobalKey<RefreshIndicatorState>();
+
+  /// A hold on Home's nav-bar tab (TabRefresh): exactly what a pull does,
+  /// spinner and all. The failure card has no pull to show, so it reloads as
+  /// its Try again button does, asking what a pull asks; the first load is
+  /// already on its way.
+  void _onTabRefresh() {
+    if (!mounted || !TabRefresh.isFor(TabRefresh.home)) return;
+    final pull = _pullKey.currentState;
+    if (pull != null) {
+      pull.show();
+      return;
+    }
+    if (isLoading) return;
+    setState(() => isLoading = true);
+    fetchData(force: true);
+    _fetchNotifications(force: true);
   }
 
   @override
@@ -795,6 +817,7 @@ class _HomePageState extends State<HomePage> {
       child: SafeArea(
         top: false,
         child: RefreshIndicator(
+          key: _pullKey,
           color: GoYo.accent,
           // The spinner stays until both are back. The bell is here because a
           // pull is how someone asks Home for everything new, and the bell was
@@ -1486,6 +1509,7 @@ class _HomePageState extends State<HomePage> {
 
   @override
   void dispose() {
+    TabRefresh.request.removeListener(_onTabRefresh);
     _refresh.dispose();
     super.dispose();
   }
