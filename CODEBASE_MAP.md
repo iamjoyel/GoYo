@@ -414,7 +414,10 @@ fetch Explore and Profile share; saved spots have no signal — the store
 notifies) · `share_links.dart` (Share Place: `placeTokenFromUri` accepts only `https://goyonders.com/p/<16 chars>`; `fetchShareLink` for the sheet's Share; `ShareLinkRouter` reads app_links' stream ONLY, since it already carries the launch link, then `ExploreFocus.openPlace` + `AppRouting.openTab = explore`, handled before the guest check) · `app_routing.dart` (one-shot notification-tap intents;
 `openFromNotification` is the one notification → destination mapping for both
 the bell and a push tap, returning a `NotificationTarget` tab, and `openTab`
-carries a push tap's tab to the shell) · `push_service.dart` (`PushService`:
+carries a push tap's tab to the shell) · `tab_refresh.dart` (`TabRefresh.ask(tab)`:
+a hold on a nav-bar tab asks that tab's page to reload; Home, Explore, Profile and
+Connect's Chats answer with their pull-to-refresh's own `show()`, Discover deals a
+fresh deck) · `push_service.dart` (`PushService`:
 Firebase init from `main()`, permission + token registration on sign-in,
 sign-out unregisters the row then deletes the token at Google, push taps
 routed through `AppRouting`; inert when Firebase cannot initialise; re-registers
@@ -462,7 +465,11 @@ the full original for pre-variant uploads and GIFs) · `user_avatar.dart`
 (circle over `PeopleImage`: thumb ≤ radius 60, medium above, decoded at its
 diameter; optional `placeholder`) · `place_image.dart` (place photos; its
 thumb preview shares a real thumb's disk key) ·
-`safe_map_camera.dart` · `under_sheet.dart` (clips Explore's map to what its list leaves in view) · `time_window.dart` (the shared start/end hour control,
+`safe_map_camera.dart` · `under_sheet.dart` (clips Explore's map to what its list leaves in view) ·
+`hold_to_refresh.dart` (a pointer `Listener` around the frozen nav bar, at its call
+site: held still for `kLongPressTimeout` it ticks, and on release, after the bar's
+own tap, asks `TabRefresh` for the open tab; it never joins the gesture arena, so the
+bar's tap and droplet drag are untouched) · `time_window.dart` (the shared start/end hour control,
 used by both the wizard and Quick Build) · `trip_notes_popover.dart`.
 
 **Design system.** All UI is built on `app_theme.dart` tokens —
@@ -489,10 +496,12 @@ page**, and on a `BoxShadow(` or a literal Icon size anywhere but
 grounds and every badge to 4.5:1 against its own fill · `route_rebuild_test.dart`
 fails on a `const` route builder or a second `MainScreen` ·
 `nav_bar_lock_test.dart` pins the bottom nav bar's source hash (**the bar is off
-limits**; the one approved change is the width cap, applied at the Scaffold).
+limits**; the approved changes are the width cap and, from 2026-12-05, the
+hold-to-refresh `Listener`, both applied around it at the Scaffold call site).
 Invoke the `apple-design` skill before any UI work.
 
-`test/` — 105 test files plus `test/support/contrast.dart`.
+`test/` — 158 test files (the count read 105 until 2026-12-05, long out of date) plus
+`flutter_test_config.dart`, `test/support/contrast.dart` and `test/fixtures/`.
 
 ---
 
