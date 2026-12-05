@@ -270,6 +270,12 @@ double placesSheetRestSize({
   return (needed / screenHeight).clamp(0.4, 0.62);
 }
 
+/// Where a hold on Explore's nav-bar tab moves the places sheet: down to
+/// [rest] when it is pulled up past it, so the map shows above the list
+/// again. A sheet at rest, or tucked lower to show more map, stays put (null).
+double? exploreSheetTargetAfterHold(double current, double rest) =>
+    current > rest + 0.001 ? rest : null;
+
 /// [items] split into rows of [columns], the last row holding the remainder.
 /// Fewer than one column is treated as one.
 List<List<T>> spotRows<T>(List<T> items, int columns) {
@@ -553,11 +559,46 @@ class _ExplorePageState extends State<ExplorePage>
   /// spinner.
   final _pullKey = GlobalKey<RefreshIndicatorState>();
 
-  /// A hold on Explore's nav-bar tab (TabRefresh): exactly what pulling the
-  /// list down does, spinner and all. The spinner shows at the top of the
-  /// list sheet, wherever the sheet rests.
-  void _onTabRefresh() {
+  /// The places list's scroll position, handed over by the sheet's builder.
+  ScrollController? _listScroll;
+
+  /// A hold on Explore's nav-bar tab (TabRefresh): back to the start, then
+  /// what pulling the list down does, spinner and all. A list scrolled far
+  /// down goes back to its first place, and a sheet pulled up over the map
+  /// comes down to where Explore opens, so the map shows again. Both move
+  /// first, so the spinner lands at the top of the settled list.
+  Future<void> _onTabRefresh() async {
     if (!mounted || !TabRefresh.isFor(TabRefresh.explore)) return;
+    final still = MediaQuery.of(context).disableAnimations;
+    // One after the other: the sheet's scroll position is shared with its
+    // size, and moving both at once left the list where it was.
+    try {
+      final list = _listScroll;
+      if (list != null && list.hasClients && list.offset > 0) {
+        if (still) {
+          list.jumpTo(0);
+        } else {
+          await list.animateTo(0,
+              duration: GoYoMotion.settle, curve: Curves.easeOut);
+        }
+      }
+      if (!mounted) return;
+      if (_sheetController.isAttached) {
+        final target =
+            exploreSheetTargetAfterHold(_sheetController.size, _sheetRestSize);
+        if (target != null) {
+          if (still) {
+            _sheetController.jumpTo(target);
+          } else {
+            await _sheetController.animateTo(target,
+                duration: GoYoMotion.settle, curve: Curves.easeOut);
+          }
+        }
+      }
+    } catch (_) {
+      // A move cut short by a finger still ends here; the refresh goes ahead.
+    }
+    if (!mounted) return;
     final pull = _pullKey.currentState;
     if (pull != null) {
       pull.show();
@@ -1931,6 +1972,8 @@ class _ExplorePageState extends State<ExplorePage>
               snapSizes: _snapSizesFor(restSize),
               builder:
                   (BuildContext context, ScrollController scrollController) {
+                // For a hold on the tab, which scrolls the list back up.
+                _listScroll = scrollController;
                 // In nearby mode the server already filtered to the radius and
                 // sorted by rating (distance tiebreak) — keep its order.
                 // Otherwise the closest search match leads, then rating.

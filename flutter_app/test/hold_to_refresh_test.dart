@@ -5,8 +5,10 @@ import 'package:flutter/gestures.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_app/app_theme.dart';
+import 'package:flutter_app/explore_page.dart';
 import 'package:flutter_app/home_page.dart';
 import 'package:flutter_app/services/api_cache.dart';
+import 'package:flutter_app/services/saved_spots_store.dart';
 import 'package:flutter_app/services/session_guard.dart';
 import 'package:flutter_app/services/tab_refresh.dart';
 import 'package:flutter_app/widgets/hold_to_refresh.dart';
@@ -14,6 +16,7 @@ import 'package:flutter_test/flutter_test.dart';
 import 'package:geolocator/geolocator.dart';
 import 'package:google_fonts/google_fonts.dart';
 import 'package:http/http.dart' as http;
+import 'package:http/testing.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 
 /// Hold a nav-bar tab still and let go: that tab's page reloads, as pulling
@@ -407,6 +410,113 @@ void main() {
 
       expect(homeRequests, before + 1);
       expect(find.text('Waterfalls'), findsOneWidget);
+    });
+  });
+  /// Asked for on 2026-12-05: scrolled far down "Top Places to Visit", a hold
+  /// on Explore's tab is the way back to the top and to the map.
+  group('Explore answers a hold on its tab', () {
+    test('a sheet pulled up comes down to where Explore opens', () {
+      expect(exploreSheetTargetAfterHold(1.0, 0.4), 0.4);
+      expect(exploreSheetTargetAfterHold(0.7, 0.4), 0.4);
+    });
+
+    test('a sheet at rest, or tucked to show more map, stays put', () {
+      expect(exploreSheetTargetAfterHold(0.4, 0.4), isNull);
+      expect(exploreSheetTargetAfterHold(0.2, 0.4), isNull);
+    });
+
+    test('both moves come before the refresh', () {
+      final s = File('lib/explore_page.dart')
+          .readAsStringSync()
+          .replaceAll('\r\n', '\n');
+      final start = s.indexOf('Future<void> _onTabRefresh()');
+      expect(start, isNonNegative);
+      final body = s.substring(start, s.indexOf('\n  }\n', start));
+      final scroll = body.indexOf('list.animateTo(0');
+      final sheet = body.indexOf('_sheetController.animateTo(target');
+      final show = body.indexOf('pull.show()');
+      expect([scroll, sheet, show], everyElement(isNonNegative));
+      expect(scroll, lessThan(show));
+      expect(sheet, lessThan(show));
+      expect(body, contains('disableAnimations'),
+          reason: 'reduced motion jumps instead of animating');
+    });
+
+    final cache = ApiCache.instance;
+    final store = SavedSpotsStore.instance;
+
+    setUp(() {
+      SharedPreferences.setMockInitialValues({'user_email': 'ada@example.com'});
+      cache.resetForTest();
+      cache.fetcher = (uri, {headers}) async => http.Response(
+            uri.path == '/api/app/places'
+                ? jsonEncode([
+                    for (var i = 1; i <= 30; i++)
+                      {
+                        'id': i,
+                        'latitude': 51.5 + i / 100,
+                        'longitude': -0.07 - i / 100,
+                        'place_name': 'Spot $i',
+                      },
+                  ])
+                : '[]',
+            200,
+          );
+      store.resetForTest();
+      store.client =
+          MockClient((req) async => http.Response(jsonEncode([]), 200));
+    });
+
+    tearDown(() {
+      cache.resetForTest();
+      store.resetForTest();
+    });
+
+    Future<void> settle(WidgetTester tester, [int frames = 6]) async {
+      for (var i = 0; i < frames; i++) {
+        await tester.pump(const Duration(milliseconds: 50));
+      }
+    }
+
+    testWidgets('scrolled far down: back to the top, the map, then refresh',
+        (tester) async {
+      tester.view.physicalSize = const Size(412, 914);
+      tester.view.devicePixelRatio = 1;
+      addTearDown(tester.view.reset);
+      await tester.pumpWidget(MaterialApp(
+        theme:
+            buildGoYoTheme(dark: false, systemBars: SystemUiOverlayStyle.dark),
+        home: const Scaffold(body: ExplorePage(active: false)),
+      ));
+      await settle(tester);
+
+      final sheet = find.byType(DraggableScrollableSheet);
+      final list =
+          find.descendant(of: sheet, matching: find.byType(Scrollable)).first;
+      double sheetTop() => tester.getTopLeft(find.descendant(
+              of: sheet, matching: find.byType(RefreshIndicator)))
+          .dy;
+      ScrollPosition position() =>
+          tester.state<ScrollableState>(list).position;
+
+      final restTop = sheetTop();
+      // Pull the sheet all the way up, then scroll well down the list.
+      await tester.drag(find.text('Top Places to Visit'), const Offset(0, -700));
+      await settle(tester, 12);
+      await tester.drag(find.text('Spot 3'), const Offset(0, -1500));
+      await settle(tester, 12);
+      expect(sheetTop(), lessThan(restTop - 200), reason: 'pulled up');
+      expect(position().pixels, greaterThan(500), reason: 'scrolled down');
+
+      TabRefresh.ask(TabRefresh.explore);
+      // The two moves take GoYoMotion.settle each; then the pull's snap brings the
+      // spinner in.
+      await settle(tester, 16);
+      expect(position().pixels, 0, reason: 'back at the first place');
+      expect(sheetTop(), closeTo(restTop, 2), reason: 'the map shows again');
+      await tester.pump(const Duration(milliseconds: 200));
+      expect(find.byType(RefreshProgressIndicator), findsOneWidget);
+      await settle(tester, 20);
     });
   });
 }
