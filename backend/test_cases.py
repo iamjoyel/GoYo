@@ -1414,3 +1414,358 @@ def test_sender_names_are_added_and_the_default_stays_on(admins):
             db.commit()
         finally:
             db.close()
+
+
+# ── lifecycle: evidence goes a week after the case is solved ────────────────
+
+def _files(**where):
+    db = _db()
+    try:
+        q = db.query(main.CaseFile)
+        for col, value in where.items():
+            q = q.filter(getattr(main.CaseFile, col) == value)
+        return [(f.ref, f.storage_key, f.deleted_at) for f in q.order_by(
+            main.CaseFile.id)]
+    finally:
+        db.close()
+
+
+def _jobs(reason):
+    db = _db()
+    try:
+        return [k for j in db.query(main.MediaDeletionJob).filter(
+            main.MediaDeletionJob.reason == reason)
+            for k in json.loads(j.all_keys or "[]")]
+    finally:
+        db.close()
+
+
+@pytest.fixture
+def no_jobs(monkeypatch):
+    """Media deletion jobs these tests queue, cleared after. The maintenance
+    thread main starts at import is parked meanwhile: it looks both sweeps
+    up on every loop, and running mid-test it would take these files and
+    these jobs first."""
+    monkeypatch.setattr(main, "run_scheduled_maintenance",
+                        lambda force=False: {})
+    monkeypatch.setattr(main, "run_media_deletion_sweep", lambda: {})
+    reasons = ("case_files_expired", "case_files_unclaimed",
+               "photo_report_expired", "account_purge")
+    yield
+    db = _db()
+    try:
+        db.query(main.MediaDeletionJob).filter(
+            main.MediaDeletionJob.reason.in_(reasons)).delete(
+            synchronize_session=False)
+        db.commit()
+    finally:
+        db.close()
+
+
+def _sweep(fn):
+    db = _db()
+    try:
+        return fn(db)
+    finally:
+        db.close()
+
+
+def _backdate(model, row_id, **cols):
+    db = _db()
+    try:
+        row = db.get(model, row_id)
+        for col, value in cols.items():
+            setattr(row, col, value)
+        db.commit()
+    finally:
+        db.close()
+
+
+def _days_ago(days, utc=False):
+    from datetime import datetime, timedelta
+    now = datetime.utcnow() if utc else datetime.now()
+    return (now - timedelta(days=days)).isoformat()
+
+
+def _age_files(**where):
+    """Make these files a week and a day old: a file sent after its case was
+    solved still gets its week."""
+    db = _db()
+    try:
+        q = db.query(main.CaseFile)
+        for col, value in where.items():
+            q = q.filter(getattr(main.CaseFile, col) == value)
+        q.update({main.CaseFile.claimed_at: _days_ago(8)},
+                 synchronize_session=False)
+        db.commit()
+    finally:
+        db.close()
+
+
+def test_solving_a_case_closes_its_report_and_reopening_opens_it(admins):
+    w = admins
+    report = _open_case(w)
+    assert _patch(report.id, status="Rejected").status_code == 200
+    row = _case_by_id(report.id)
+    assert row.closed_at and row.outcome is None and row.solved_at
+    assert _patch(report.id, status="Under Review").status_code == 200
+    row = _case_by_id(report.id)
+    assert row.closed_at is None and row.solved_at is None
+
+
+def test_evidence_is_deleted_a_week_after_its_case_is_solved(admins, no_jobs):
+    w = admins
+    report = _open_case(w, file_tokens=[_token(w, REPORTER),
+                                        _token(w, REPORTER)])
+    ref = _conv_ref(report.id, "reporter")
+    r = client.post(f"/api/app/support/conversations/{ref}/messages",
+                    json={"file_tokens": [_token(w, REPORTER)]},
+                    headers=_h(w, REPORTER))
+    assert r.status_code == 200, r.text
+    assert _patch(report.id, status="Resolved").status_code == 200
+    assert _sweep(main.expire_case_files) == 0       # not a week yet
+    _backdate(main.PhotoReport, report.id, solved_at=_days_ago(8, utc=True))
+    assert _sweep(main.expire_case_files) == 0       # the files are new
+    _age_files(case_id=report.id)
+    assert _sweep(main.expire_case_files) == 3
+    files = _files(case_id=report.id)
+    assert len(files) == 3 and all(f[2] for f in files)
+    assert set(_jobs("case_files_expired")) >= {f[1] for f in files}
+    assert _events(report.id)[-1][:1] == ("evidence_deleted",)
+    v = client.get(f"/api/admin/cases/{report.id}", headers=_ha()).json()
+    assert all(f["deleted"] for f in v["evidence"])
+    r = client.get(f"/api/admin/support/files/{files[0][0]}", headers=_ha())
+    assert r.status_code == 410
+    assert _sweep(main.expire_case_files) == 0       # once only
+
+
+def test_a_reopened_case_keeps_its_evidence(admins, no_jobs):
+    w = admins
+    report = _open_case(w, file_tokens=[_token(w, REPORTER)])
+    assert _patch(report.id, status="Resolved").status_code == 200
+    assert _patch(report.id, status="Under Review").status_code == 200
+    _age_files(case_id=report.id)
+    assert _sweep(main.expire_case_files) == 0
+    assert not _files(case_id=report.id)[0][2]
+
+
+def test_general_thread_images_go_a_week_after_it_is_resolved(admins,
+                                                              no_jobs):
+    w = admins
+    r = client.post("/api/app/support/conversations/general/messages",
+                    json={"text": "See this", "file_tokens": [
+                        _token(w, REPORTER)]}, headers=_h(w, REPORTER))
+    assert r.status_code == 200, r.text
+    uid = w["users"][REPORTER][0]
+    assert client.patch(f"/api/admin/support/{REPORTER}",
+                        json={"status": "Resolved"},
+                        headers=_ha()).status_code == 200
+    assert _sweep(main.expire_case_files) == 0
+    db = _db()
+    try:
+        db.query(main.SupportThread).filter(
+            main.SupportThread.user_email == REPORTER).update(
+            {main.SupportThread.resolved_at: _days_ago(8)})
+        db.commit()
+    finally:
+        db.close()
+    _age_files(user_id=uid)
+    assert _sweep(main.expire_case_files) == 1
+    assert all(f[2] for f in _files(user_id=uid))
+
+
+def test_an_upload_nothing_claims_goes_after_a_day(admins, no_jobs):
+    w = admins
+    old, fresh = _token(w, REPORTER), _token(w, REPORTER)
+    db = _db()
+    try:
+        row = db.query(main.CaseFile).filter(main.CaseFile.ref == old).one()
+        key = row.storage_key
+        row.created_at = _days_ago(2)
+        db.commit()
+    finally:
+        db.close()
+    assert _sweep(main.sweep_unclaimed_case_files) == 1
+    assert _files(ref=old) == [] and len(_files(ref=fresh)) == 1
+    assert key in _jobs("case_files_unclaimed")
+
+
+def test_the_orphan_sweep_deletes_only_old_unreferenced_evidence(admins,
+                                                                monkeypatch):
+    from datetime import datetime, timedelta, timezone
+    w = admins
+    db = _db()
+    try:
+        db.add(main.CaseFile(ref="cases-live-file", uploader="traveller",
+                             storage_key="evidence/cases_live.bin",
+                             uploader_id=w["users"][REPORTER][0],
+                             user_id=w["users"][REPORTER][0],
+                             content_type="image/jpeg", bytes=1,
+                             created_at=_days_ago(3)))
+        db.commit()
+    finally:
+        db.close()
+    old = datetime.now(timezone.utc) - timedelta(days=3)
+    young = datetime.now(timezone.utc) - timedelta(minutes=5)
+
+    class Bucket:
+        deleted = []
+
+        def get_paginator(self, _name):
+            class Pages:
+                def paginate(self, Bucket, Prefix):
+                    assert Prefix == "evidence/"
+                    yield {"Contents": [
+                        {"Key": "evidence/cases_live.bin", "LastModified": old},
+                        {"Key": "evidence/cases_orphan.bin",
+                         "LastModified": old},
+                        {"Key": "evidence/cases_young.bin",
+                         "LastModified": young}]}
+            return Pages()
+
+        def delete_object(self, Bucket, Key):
+            self.deleted.append(Key)
+
+    bucket = Bucket()
+    monkeypatch.setattr(main, "_USE_R2", True)
+    monkeypatch.setattr(main, "_r2_client", lambda: bucket)
+    assert _sweep(main.sweep_orphaned_case_objects) == 1
+    assert bucket.deleted == ["evidence/cases_orphan.bin"]
+
+
+# ── lifecycle: account purge and retention ──────────────────────────────────
+
+def _purge(w, email):
+    db = _db()
+    try:
+        return main.purge_personal_data(db, email,
+                                        user_id=w["users"][email][0])
+    finally:
+        db.close()
+
+
+def _count(model, *where):
+    db = _db()
+    try:
+        return db.query(model).filter(*where).count()
+    finally:
+        db.close()
+
+
+def test_purging_the_reporter_takes_their_cases_with_everything_in_them(
+        admins, no_jobs):
+    w = admins
+    report = _open_case(w, description="Personal words",
+                        file_tokens=[_token(w, REPORTER)])
+    assert _case_message(report.id, party="owner",
+                         text="About your photo").status_code == 200
+    client.post(f"/api/admin/cases/{report.id}/notes", json={"text": "n"},
+                headers=_ha())
+    keys = [f[1] for f in _files(case_id=report.id)]
+    convs = [_conv(report.id, p).id for p in ("reporter", "owner")]
+    _purge(w, REPORTER)
+    assert _case_by_id(report.id) is None
+    for model, col in ((main.SupportConversation,
+                        main.SupportConversation.case_id),
+                       (main.CaseEvent, main.CaseEvent.case_id),
+                       (main.InternalNote, main.InternalNote.case_id),
+                       (main.CaseFile, main.CaseFile.case_id)):
+        assert _count(model, col == report.id) == 0, model
+    assert _count(main.SupportMessage,
+                  main.SupportMessage.conversation_id.in_(convs)) == 0
+    assert set(_jobs("account_purge")) >= set(keys)
+
+
+def test_purging_the_owner_keeps_the_case_and_forgets_whose_photo_it_was(
+        admins, no_jobs):
+    w = admins
+    report = _open_case(w)
+    up = client.post("/api/admin/support/files",
+                     files={"file": ("a.jpg", _jpeg(), "image/jpeg")},
+                     headers=_ha())
+    token = up.json()["file_token"]
+    assert _case_message(report.id, party="owner", text="Hello",
+                         file_tokens=[token]).status_code == 200
+    owner_conv = _conv(report.id, "owner").id
+    _purge(w, OWNER)
+    row = _case_by_id(report.id)
+    assert row is not None and row.owner_id is None and row.photo_id is None
+    assert _conv(report.id, "owner") is None
+    assert _conv(report.id, "reporter") is not None
+    assert _count(main.SupportMessage,
+                  main.SupportMessage.conversation_id == owner_conv) == 0
+    assert _files(ref=token) == []
+    v = client.get(f"/api/admin/cases/{report.id}", headers=_ha()).json()
+    assert v["owner"] is None and v["conversations"]["owner"] is None
+
+
+def test_retention_takes_a_closed_cases_children_with_it(admins, no_jobs):
+    import retention
+    w = admins
+    report = _open_case(w, file_tokens=[_token(w, REPORTER)])
+    keys = [f[1] for f in _files(case_id=report.id)]
+    assert _patch(report.id, status="Resolved").status_code == 200
+    _backdate(main.PhotoReport, report.id, closed_at=_days_ago(800, utc=True))
+    policy = next(p for p in retention.POLICIES if p.name == "photo_reports")
+    db = _db()
+    try:
+        retention._expire(db, main.PhotoReport, policy)
+    finally:
+        db.close()
+    assert _case_by_id(report.id) is None
+    assert _count(main.SupportConversation,
+                  main.SupportConversation.case_id == report.id) == 0
+    assert _count(main.CaseEvent, main.CaseEvent.case_id == report.id) == 0
+    assert _files(case_id=report.id) == []
+    assert set(_jobs("photo_report_expired")) >= set(keys)
+
+
+# ── reserved names ──────────────────────────────────────────────────────────
+
+@pytest.mark.parametrize("name", ["GoYo Support", "goyo_chat_support",
+                                  "GoYoTeam", "Go Yo Official", "goyosupport1"])
+def test_a_name_that_reads_like_goyos_own_is_refused(name):
+    assert main.reserved_name(name)
+
+
+@pytest.mark.parametrize("name", ["Anna", "goyo_fan", "Team Goa"])
+def test_ordinary_names_pass(name):
+    assert not main.reserved_name(name)
+
+
+def test_usernames_and_profile_names_refuse_goyos_own(admins):
+    w = admins
+    with pytest.raises(main.HTTPException):
+        main.validate_username("GoYo_Support")
+    assert main.validate_username("anna_k") == "anna_k"
+    url = f"/api/app/user/{REPORTER}"
+    r = client.put(url, json={"first_name": "GoYo", "last_name": "Team"},
+                   headers=_h(w, REPORTER))
+    assert r.status_code == 400
+    assert r.json()["detail"] == main.RESERVED_NAME_COPY
+    assert client.put(url, json={"first_name": "Anna"},
+                      headers=_h(w, REPORTER)).status_code == 200
+    # A name someone already has is left alone.
+    db = _db()
+    try:
+        u = db.get(main.User, w["users"][REPORTER][0])
+        u.first_name, u.last_name = "GoYo", "Team"
+        db.commit()
+    finally:
+        db.close()
+    assert client.put(url, json={"last_name": "Team", "address": "Leith"},
+                      headers=_h(w, REPORTER)).status_code == 200
+
+
+def _signup(first, last):
+    ticket = main.create_signup_ticket("cases_new_person@x.com", "google")
+    return client.post("/api/auth/signup/complete", json={
+        "signup_ticket": ticket, "code": "000000", "first_name": first,
+        "last_name": last, "dob": "1990-01-01", "gender": "female"})
+
+
+def test_sign_up_refuses_goyos_own_names_before_the_code_check():
+    r = _signup("GoYo", "Support")
+    assert r.status_code == 400
+    assert r.json()["detail"] == main.RESERVED_NAME_COPY
+    assert _signup("Sam", "Rivers").status_code == 401     # on to the code

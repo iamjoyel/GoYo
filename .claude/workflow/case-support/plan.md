@@ -293,6 +293,12 @@ Each task: files → change → verify → done when. `T` means `backend/` and t
 - **Change:** `validate_username` (247) and the first-name and Connect-name setters refuse names whose letters contain goyosupport, goyochatsupport, goyoteam or goyoofficial. Existing names are untouched.
 - **Verify / done when:** test green.
 
+**Progress (2026-12-06).** A–G and H1–H3 are built and committed; the full suite is 2,904 passed, 53 skipped, 0 failed. Two choices made while building H:
+- A file is deleted only once its case (or general thread) has been solved for 7 days **and** the file itself is 7 days old, so an image sent after solving still gets its week.
+- Sign-up's first and last name are checked as well as the setters named above (sign-up has one path, `signup_complete`).
+
+A verification pass before H also found that a Moderator could lift a Super Admin's suspension (revoke it, or decide its appeal). Fixed in 1eb6842: both need `account.suspend` when the action is a suspension.
+
 **H4. Finish**
 - **Change:** add the new test files to `.github/workflows/ci-backend.yml`; update the main.py sections in `CODEBASE_MAP.md`; run the full baseline command; run `/code-review high` and write `review.md`.
 - **Done when:** the suite is green, apart from the baseline's recorded failures.

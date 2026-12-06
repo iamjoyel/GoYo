@@ -56,6 +56,7 @@ import random
 import secrets
 import threading
 import time
+import unicodedata
 from array import array
 from collections import Counter, deque
 from concurrent.futures import ThreadPoolExecutor
@@ -245,12 +246,41 @@ EMAIL_RE = re.compile(r"^[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\.[A-Za-z]{2,}$")
 PHONE_RE = re.compile(r"^\+?[0-9][0-9 \-()]{5,19}$")
 DATE_RE = re.compile(r"^\d{4}-\d{2}-\d{2}$")
 
+# Names that read as GoYo's own team (case-support, 2026-12-06). GoYo Chat
+# Support writes to travellers under its own name, so nobody else may take a
+# name that looks like it. Matched on letters alone, so spaces, case,
+# underscores and digits cannot dress one up, and common lookalike letters
+# (Cyrillic, Greek, 0 for o) count as the letter they imitate. New names only:
+# a name someone already has is left alone.
+_RESERVED_NAME_LETTERS = ("goyosupport", "goyochatsupport", "goyoteam",
+                          "goyoofficial")
+_NAME_LOOKALIKES = str.maketrans({
+    "\u0430": "a", "\u0435": "e", "\u043e": "o", "\u0440": "p",
+    "\u0441": "c", "\u0443": "y", "\u0445": "x", "\u0456": "i",
+    "\u0455": "s", "\u04bb": "h", "\u0442": "t", "\u043c": "m",
+    "\u03b1": "a", "\u03b5": "e", "\u03b9": "i", "\u03bf": "o",
+    "\u03c1": "p", "\u03c4": "t", "\u03c5": "u", "\u03b3": "y",
+    "0": "o", "1": "i"})
+RESERVED_NAME_COPY = "That name is kept for GoYo's own team. Choose another."
+
+
+def reserved_name(*parts) -> bool:
+    """True when these name parts, read together, spell one of GoYo's own."""
+    folded = unicodedata.normalize(
+        "NFKC", " ".join(p for p in parts if p)).casefold()
+    letters = "".join(c for c in folded.translate(_NAME_LOOKALIKES)
+                      if c.isalpha())
+    return any(word in letters for word in _RESERVED_NAME_LETTERS)
+
+
 def validate_username(name: str) -> str:
     name = (name or "").strip()
     if not USERNAME_RE.fullmatch(name):
         raise HTTPException(
             status_code=400,
             detail="Username may only contain letters, numbers and _ (3-30 characters)")
+    if reserved_name(name):
+        raise HTTPException(status_code=400, detail=RESERVED_NAME_COPY)
     return name
 
 def validate_email_format(email: str) -> str:
@@ -5861,6 +5891,8 @@ def signup_complete(req: SignupCompleteRequest, request: Request,
     if len(first_name) < 2 or len(last_name) < 1:
         raise HTTPException(status_code=400,
                             detail="Enter your first and last name")
+    if reserved_name(first_name, last_name):
+        raise HTTPException(status_code=400, detail=RESERVED_NAME_COPY)
     dob = _checked_adult_dob(req.dob)
     gender = sanitize_text(req.gender or "").strip().lower()
     if gender not in SIGNUP_GENDERS:
@@ -7081,6 +7113,16 @@ def get_user_profile(email: str, request: Request,
 def update_user_profile(email: str, data: UserDataUpdateSchema, request: Request,
                         db: Session = Depends(get_db)):
     user = _caller_account(request, db, email)
+    if data.first_name is not None or data.last_name is not None:
+        # Taking a name that reads as GoYo's own team is refused; keeping
+        # one an account already has is not.
+        first = (sanitize_text(data.first_name).strip()[:50]
+                 if data.first_name is not None else user.first_name)
+        last = (sanitize_text(data.last_name).strip()[:50]
+                if data.last_name is not None else user.last_name)
+        if (reserved_name(first, last)
+                and not reserved_name(user.first_name, user.last_name)):
+            raise HTTPException(status_code=400, detail=RESERVED_NAME_COPY)
     if data.first_name is not None:
         user.first_name = sanitize_text(data.first_name).strip()[:50]
         if user.connect_profile:
@@ -11832,6 +11874,42 @@ def _reactivate_on_signin(db: Session, user: "User") -> str:
 # rather than the record destroyed.
 ANONYMOUS_ACTOR = "deleted-user@goyo.invalid"
 
+def _delete_case_children(db: Session, case_ids) -> list:
+    """Delete everything that hangs off these cases: their files, both
+    conversations and their messages, internal notes and the timeline. A
+    moderation action taken in one keeps standing, without the link; a case
+    marked a duplicate of one loses the pointer. Returns the URLs of the
+    files' objects, for a deletion job the caller writes in the same commit.
+    Never commits."""
+    ids = sorted({i for i in case_ids if i is not None})
+    if not ids:
+        return []
+    convs = select(SupportConversation.id).where(
+        SupportConversation.case_id.in_(ids))
+    files = db.query(CaseFile).filter(or_(CaseFile.case_id.in_(ids),
+                                          CaseFile.conversation_id.in_(convs)))
+    urls = [_case_file_url(k) for (k,) in files.filter(
+        CaseFile.deleted_at.is_(None)).with_entities(CaseFile.storage_key)]
+    files.delete(synchronize_session=False)
+    (db.query(SupportMessage)
+     .filter(SupportMessage.conversation_id.in_(convs))
+     .delete(synchronize_session=False))
+    (db.query(InternalNote)
+     .filter(or_(InternalNote.case_id.in_(ids),
+                 InternalNote.conversation_id.in_(convs)))
+     .delete(synchronize_session=False))
+    (db.query(SupportConversation)
+     .filter(SupportConversation.case_id.in_(ids))
+     .delete(synchronize_session=False))
+    (db.query(CaseEvent).filter(CaseEvent.case_id.in_(ids))
+     .delete(synchronize_session=False))
+    (db.query(ModerationAction).filter(ModerationAction.case_id.in_(ids))
+     .update({ModerationAction.case_id: None}, synchronize_session=False))
+    (db.query(PhotoReport).filter(PhotoReport.duplicate_of.in_(ids))
+     .update({PhotoReport.duplicate_of: None}, synchronize_session=False))
+    return urls
+
+
 def purge_personal_data(db: Session, email: str,
                         user_id: Optional[int] = None) -> dict:
     """Erase everything personal about `email`, permanently.
@@ -12062,6 +12140,41 @@ def purge_personal_data(db: Session, email: str,
         f.owner_state = account_ownership.UNOWNED
     _n("app_feedback_anonymised", len(feedback))
 
+    # ── Cases (case-support). The ones this traveller reported go with them
+    # (below), and so does everything in them: both conversations, files,
+    # notes and timeline. Of the cases about their photos, their side goes --
+    # their conversation, what was sent in it, notes about them -- and the
+    # case stays, no longer saying whose photo it was. Their general thread's
+    # images and any upload nothing claimed go too. Children first, with the
+    # files' objects queued with the rest of this account's media.
+    if owner is not None:
+        reported = [i for (i,) in db.query(PhotoReport.id).filter(
+            PhotoReport.reporter_id == owner)]
+        doomed_media += _delete_case_children(db, reported)
+        theirs = select(SupportConversation.id).where(
+            SupportConversation.user_id == owner)
+        their_files = db.query(CaseFile).filter(or_(
+            CaseFile.user_id == owner,
+            and_(CaseFile.uploader == "traveller",
+                 CaseFile.uploader_id == owner),
+            CaseFile.conversation_id.in_(theirs)))
+        doomed_media += [_case_file_url(k) for (k,) in their_files.filter(
+            CaseFile.deleted_at.is_(None)).with_entities(CaseFile.storage_key)]
+        _n("case_files", their_files.delete(synchronize_session=False))
+        _n("case_messages", db.query(SupportMessage)
+           .filter(SupportMessage.conversation_id.in_(theirs))
+           .delete(synchronize_session=False))
+        _n("internal_notes", db.query(InternalNote)
+           .filter(or_(InternalNote.user_id == owner,
+                       InternalNote.conversation_id.in_(theirs)))
+           .delete(synchronize_session=False))
+        _n("support_conversations", db.query(SupportConversation)
+           .filter(SupportConversation.user_id == owner)
+           .delete(synchronize_session=False))
+        _n("cases_unowned", db.query(PhotoReport)
+           .filter(PhotoReport.owner_id == owner)
+           .update({PhotoReport.owner_id: None}, synchronize_session=False))
+
     # ── Activity, content and security logs owned by this user.
     # A support chat is a private conversation -- and it was the one personal
     # table this sweep had missed.
@@ -12287,7 +12400,10 @@ def run_deletion_maintenance(db: Session) -> dict:
             "suspensions_lifted": lift_ended_suspensions(db),
             "voice_notes_expired": expire_voice_notes(db),
             "voice_orphans_swept": sweep_orphaned_voice_objects(db),
-            "notifications_expired": expire_notifications(db)}
+            "notifications_expired": expire_notifications(db),
+            "case_files_expired": expire_case_files(db),
+            "case_files_unclaimed": sweep_unclaimed_case_files(db),
+            "case_file_orphans_swept": sweep_orphaned_case_objects(db)}
 
 
 def expire_voice_notes(db: Session) -> int:
@@ -12358,6 +12474,182 @@ def sweep_orphaned_voice_objects(db: Session) -> int:
     if removed:
         _audit("system", "voice_orphans_swept",
                detail=f"{removed} unreferenced clips", severity="info")
+    return removed
+
+
+# ── Case files: evidence and support attachments (case-support) ────────────
+CASE_FILE_SWEEP_BATCH = 500        # cases, threads or uploads per sweep
+CASE_FILE_UNCLAIMED_HOURS = 24
+
+
+def _case_file_url(key: str) -> str:
+    """A case file as enqueue_media_deletion takes it."""
+    return f"/uploads/{key}"
+
+
+def _expire_files(db: Session, files) -> list:
+    """Mark these files deleted and return their URLs, for a deletion job in
+    the same commit. The rows stay, so a case can say what it had."""
+    now = datetime.now().isoformat()
+    for f in files:
+        f.deleted_at = now
+    return [_case_file_url(f.storage_key) for f in files]
+
+
+def expire_case_files(db: Session) -> int:
+    """Delete the images of cases solved, and of general threads resolved,
+    more than CASE_FILE_KEEP_DAYS ago: the owner's rule (2026-12-06) that
+    evidence leaves the bucket once its issue is settled. The week lets a
+    case reopened by mistake keep its proof, and a reopened case keeps it all
+    (reopening clears solved_at). Each file is also at least a week old
+    itself, so one sent after the case was solved still gets its week.
+
+    One case (or thread) at a time, under the row lock an admin changing it
+    takes, so a reopen cannot land between the check and the delete. The
+    objects are queued for deletion in the same commit; the rows keep
+    deleted_at, and a case's timeline says "evidence deleted". At most
+    CASE_FILE_SWEEP_BATCH cases and as many threads a run: the next run takes
+    the rest. Returns the files deleted."""
+    utc_cut = (datetime.utcnow()
+               - timedelta(days=CASE_FILE_KEEP_DAYS)).isoformat()
+    local_cut = (datetime.now()
+                 - timedelta(days=CASE_FILE_KEEP_DAYS)).isoformat()
+    due = and_(CaseFile.deleted_at.is_(None), CaseFile.claimed_at.isnot(None),
+               CaseFile.claimed_at < local_cut)
+    general = and_(CaseFile.case_id.is_(None),
+                   CaseFile.conversation_id.is_(None))
+    removed = 0
+    try:
+        case_ids = [i for (i,) in (
+            db.query(CaseFile.case_id)
+            .join(PhotoReport, PhotoReport.id == CaseFile.case_id)
+            .filter(due, PhotoReport.solved_at.isnot(None),
+                    PhotoReport.solved_at < utc_cut)
+            .distinct().limit(CASE_FILE_SWEEP_BATCH))]
+        addresses = [a for (a,) in (
+            db.query(SupportThread.user_email)
+            .join(User, func.lower(User.email) == SupportThread.user_email)
+            .join(CaseFile, CaseFile.user_id == User.id)
+            .filter(due, general, SupportThread.status == "Resolved",
+                    SupportThread.resolved_at.isnot(None),
+                    SupportThread.resolved_at < local_cut)
+            .distinct().limit(CASE_FILE_SWEEP_BATCH))]
+        db.rollback()
+    except Exception as exc:  # noqa: BLE001 -- tomorrow's run tries again
+        db.rollback()
+        log.error("[cases] evidence expiry could not start: %s",
+                  type(exc).__name__)
+        return 0
+    for case_id in case_ids:
+        try:
+            report = (db.query(PhotoReport).filter(PhotoReport.id == case_id)
+                      .with_for_update().populate_existing().first())
+            files = []
+            if (report is not None and report.solved_at
+                    and report.solved_at < utc_cut):
+                files = db.query(CaseFile).filter(
+                    due, CaseFile.case_id == case_id).all()
+            if not files:
+                db.rollback()
+                continue
+            urls = _expire_files(db, files)
+            _case_event(db, report, "system", "evidence_deleted",
+                        detail=f"{len(files)} files")
+            enqueue_media_deletion(db, urls, reason="case_files_expired")
+            db.commit()
+            removed += len(files)
+        except Exception as exc:  # noqa: BLE001
+            db.rollback()
+            log.error("[cases] evidence expiry failed for one case: %s",
+                      type(exc).__name__)
+    for address in addresses:
+        try:
+            thread = (db.query(SupportThread)
+                      .filter(SupportThread.user_email == address)
+                      .with_for_update().populate_existing().first())
+            files = []
+            if (thread is not None and thread.status == "Resolved"
+                    and thread.resolved_at and thread.resolved_at < local_cut):
+                files = (db.query(CaseFile)
+                         .join(User, User.id == CaseFile.user_id)
+                         .filter(due, general,
+                                 func.lower(User.email) == address).all())
+            if not files:
+                db.rollback()
+                continue
+            enqueue_media_deletion(db, _expire_files(db, files),
+                                   reason="case_files_expired")
+            db.commit()
+            removed += len(files)
+        except Exception as exc:  # noqa: BLE001
+            db.rollback()
+            log.error("[cases] attachment expiry failed for one thread: %s",
+                      type(exc).__name__)
+    return removed
+
+
+def sweep_unclaimed_case_files(db: Session) -> int:
+    """Delete uploads no report or message took within a day, row and
+    object. Uploading and attaching are two requests, and a traveller who
+    gives up between them leaves a sealed image nobody can reach.
+
+    The delete asks "still unclaimed?" again: a file claimed meanwhile keeps
+    its row, and so (enqueue_media_deletion's in-use check) its object."""
+    cutoff = (datetime.now()
+              - timedelta(hours=CASE_FILE_UNCLAIMED_HOURS)).isoformat()
+    try:
+        rows = (db.query(CaseFile.id, CaseFile.storage_key)
+                .filter(CaseFile.claimed_at.is_(None),
+                        CaseFile.created_at < cutoff)
+                .order_by(CaseFile.id).limit(CASE_FILE_SWEEP_BATCH).all())
+        if not rows:
+            db.rollback()
+            return 0
+        removed = (db.query(CaseFile)
+                   .filter(CaseFile.id.in_([i for i, _k in rows]),
+                           CaseFile.claimed_at.is_(None))
+                   .delete(synchronize_session=False))
+        enqueue_media_deletion(db, [_case_file_url(k) for _i, k in rows],
+                               reason="case_files_unclaimed")
+        db.commit()
+        return removed
+    except Exception as exc:  # noqa: BLE001 -- tomorrow's run tries again
+        db.rollback()
+        log.error("[cases] unclaimed upload sweep failed: %s",
+                  type(exc).__name__)
+        return 0
+
+
+def sweep_orphaned_case_objects(db: Session) -> int:
+    """Delete sealed case files in the bucket that no live row names, as
+    sweep_orphaned_voice_objects does for voice clips: a crash between
+    storing the object and committing its row, or a deletion job that gave
+    up. Objects younger than ORPHAN_GRACE_HOURS are left alone (one stored a
+    moment ago may be about to get its row)."""
+    if not _USE_R2:
+        return 0
+    grace = datetime.now(dt_timezone.utc) - timedelta(hours=ORPHAN_GRACE_HOURS)
+    removed = 0
+    try:
+        client = _r2_client()
+        paginator = client.get_paginator("list_objects_v2")
+        for page in paginator.paginate(Bucket=R2_BUCKET, Prefix="evidence/"):
+            contents = page.get("Contents", [])
+            live = {k for (k,) in db.query(CaseFile.storage_key).filter(
+                CaseFile.storage_key.in_([o["Key"] for o in contents] or [""]),
+                CaseFile.deleted_at.is_(None))}
+            for obj in contents:
+                if obj["LastModified"] > grace or obj["Key"] in live:
+                    continue
+                client.delete_object(Bucket=R2_BUCKET, Key=obj["Key"])
+                removed += 1
+        db.rollback()
+    except Exception:  # noqa: BLE001 -- storage hiccups must not stop the sweep
+        db.rollback()
+        return removed
+    if removed:
+        _audit("system", "case_file_orphans_swept",
+               detail=f"{removed} unreferenced files", severity="info")
     return removed
 
 
@@ -13727,9 +14019,14 @@ def _set_case_status(db: Session, report, new: str, actor: str,
         report.solved_at = datetime.utcnow().isoformat()
         # Off the old Reports tab's waiting list too.
         report.settled_at = report.settled_at or report.solved_at
+        # Closed, as a decided report always was: it stops counting towards
+        # holding the photo, and retention's two years start.
+        report.closed_at = report.closed_at or report.solved_at
         conv_status, resolved_at = "Resolved", datetime.now().isoformat()
     elif new not in CASE_SOLVED and old in CASE_SOLVED:
         report.solved_at = None
+        if report.outcome is None:      # closed by solving, not by its photo
+            report.closed_at = None
         conv_status = "Open"
     if conv_status:
         for conv in db.query(SupportConversation).filter(
@@ -17794,6 +18091,12 @@ def upsert_connect_profile(email: str, data: ConnectProfileSchema,
     first_name = data.first_name.strip()
     if not first_name:
         raise HTTPException(status_code=400, detail="First name is required")
+    # The card's name is the account's (it is written back below): the same
+    # rule as the profile, a name reading as GoYo's own team only if it is
+    # already theirs.
+    if (reserved_name(first_name, data.last_name)
+            and not reserved_name(account.first_name, account.last_name)):
+        raise HTTPException(status_code=400, detail=RESERVED_NAME_COPY)
 
     # Length caps on every free-text field.
     #
