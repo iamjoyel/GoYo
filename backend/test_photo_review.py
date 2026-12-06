@@ -87,7 +87,12 @@ def _no_background_sweeps(monkeypatch):
 @pytest.fixture(autouse=True)
 def _clean_db():
     db = main.SessionLocal()
-    for model in (main.PhotoReport, main.ConnectNotification,
+    # A report opens a case; its rows go first. SQLite reuses a deleted
+    # report's id, and a conversation left behind would collide with the
+    # next case to get it.
+    for model in (main.CaseEvent, main.InternalNote, main.CaseFile,
+                  main.SupportConversation, main.SupportMessage,
+                  main.PhotoReport, main.ConnectNotification,
                   main.MediaDeletionJob,
                   main.VisitPhoto, main.PlaceVisit, main.ConnectProfile,
                   main.Place, main.User):

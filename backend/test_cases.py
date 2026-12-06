@@ -241,3 +241,310 @@ def test_new_address_columns_are_classified():
     assert kinds[("support_messages", "author_email")] == "HISTORY"
     assert kinds[("case_events", "actor")] == "HISTORY"
     assert kinds[("internal_notes", "author_email")] == "HISTORY"
+
+
+# ── reporting: a report opens a case ─────────────────────────────────────────
+
+OWNER = "cases_owner@x.com"
+REPORTER = "cases_reporter@x.com"
+REPORTER2 = "cases_reporter2@x.com"
+REPORTER3 = "cases_reporter3@x.com"
+_coords = iter(range(1, 10_000))
+
+
+@pytest.fixture
+def world(monkeypatch, tmp_path):
+    """A spot, a photo by OWNER, and three would-be reporters."""
+    monkeypatch.setattr(main, "PRIVATE_UPLOAD_DIR", str(tmp_path / "private"))
+    pushes = []
+    monkeypatch.setattr(main, "_push_to_devices",
+                        lambda db, who, kind, payload: pushes.append(
+                            (list(who), kind, payload)))
+    db = _db()
+    _clean_cases(db)
+    users = {}
+    for email in (OWNER, REPORTER, REPORTER2, REPORTER3):
+        u = main.User(user_name=email.split("@")[0], email=email,
+                      password="x", role="User", status="Active",
+                      joined="2026-01-01")
+        db.add(u)
+        db.flush()
+        users[email] = (u.id, u.email_since)
+    n = next(_coords)
+    place = main.Place(place_name="Cliff Walk", latitude=10.0 + n * 0.01,
+                       longitude=20.0 + n * 0.01, description="x", rating=0,
+                       num_ratings=0, status="approved", created_at="2026-01-01")
+    db.add(place)
+    db.flush()
+    photo = main.VisitPhoto(user_id=users[OWNER][0], user_email=OWNER,
+                            place_id=place.id, image_url="/uploads/p.jpg",
+                            created_at="2026-12-01")
+    db.add(photo)
+    db.commit()
+    w = {"place": place.id, "photo": photo.id, "users": users,
+         "pushes": pushes}
+    db.close()
+    main._TOKEN_VERSIONS.clear()
+    yield w
+    db = _db()
+    _clean_cases(db)
+    db.close()
+
+
+def _clean_cases(db):
+    ids = [u.id for u in db.query(main.User).filter(
+        main.User.email.like("cases_%"))]
+    rids = [r.id for r in db.query(main.PhotoReport).filter(
+        main.PhotoReport.reporter_id.in_(ids or [-1]))]
+    for model, col in ((main.CaseEvent, main.CaseEvent.case_id),
+                       (main.CaseFile, main.CaseFile.case_id),
+                       (main.SupportConversation,
+                        main.SupportConversation.case_id)):
+        db.query(model).filter(col.in_(rids or [-1])).delete(
+            synchronize_session=False)
+    db.query(main.CaseFile).filter(main.CaseFile.uploader_id.in_(
+        ids or [-1])).delete(synchronize_session=False)
+    # Rows other suites left behind for reports they deleted: SQLite reuses
+    # report ids, so one of these would collide with a new case's.
+    from sqlalchemy import select
+    live = select(main.PhotoReport.id)
+    for model in (main.CaseEvent, main.SupportConversation,
+                  main.InternalNote):
+        db.query(model).filter(model.case_id.isnot(None),
+                               ~model.case_id.in_(live)).delete(
+            synchronize_session=False)
+    db.query(main.SupportMessage).filter(
+        main.SupportMessage.user_email.like("cases_%")).delete(
+        synchronize_session=False)
+    db.query(main.PhotoReport).filter(main.PhotoReport.id.in_(
+        rids or [-1])).delete(synchronize_session=False)
+    db.query(main.VisitPhoto).filter(main.VisitPhoto.user_id.in_(
+        ids or [-1])).delete(synchronize_session=False)
+    db.query(main.Place).filter(main.Place.place_name == "Cliff Walk",
+                                main.Place.latitude >= 10.0,
+                                main.Place.latitude < 11.0).delete(
+        synchronize_session=False)
+    db.query(main.User).filter(main.User.id.in_(ids or [-1])).delete(
+        synchronize_session=False)
+    db.commit()
+
+
+def _h(w, email):
+    uid, es = w["users"][email]
+    return {"Authorization":
+            f"Bearer {main.create_session_token(email, 0, uid=uid, es=es)}"}
+
+
+def _jpeg():
+    buf = io.BytesIO()
+    Image.new("RGB", (320, 240), (10, 120, 200)).save(buf, "JPEG")
+    return buf.getvalue()
+
+
+def _token(w, email):
+    r = client.post("/api/app/support/files",
+                    files={"file": ("e.jpg", _jpeg(), "image/jpeg")},
+                    headers=_h(w, email))
+    assert r.status_code == 200, r.text
+    return r.json()["file_token"]
+
+
+def _report(w, email=REPORTER, **body):
+    body.setdefault("reason", "explicit")
+    return client.post(
+        f"/api/app/places/{w['place']}/photos/{w['photo']}/report",
+        json=body, headers=_h(w, email))
+
+
+def _case(w, email=REPORTER):
+    db = _db()
+    try:
+        return db.query(main.PhotoReport).filter(
+            main.PhotoReport.reporter_id == w["users"][email][0],
+            main.PhotoReport.photo_id == w["photo"]).first()
+    finally:
+        db.close()
+
+
+def _ints_in(value):
+    """Every int anywhere in a JSON value (bools aside)."""
+    if isinstance(value, bool):
+        return []
+    if isinstance(value, int):
+        return [value]
+    if isinstance(value, dict):
+        return [i for v in value.values() for i in _ints_in(v)]
+    if isinstance(value, list):
+        return [i for v in value for i in _ints_in(v)]
+    return []
+
+
+def test_a_report_with_details_opens_a_case_and_says_only_its_reference(world):
+    tokens = [_token(world, REPORTER), _token(world, REPORTER)]
+    r = _report(world, description="  Not this spot at all, it is a car park. ",
+                file_tokens=tokens, client_ref="app-retry-key-0001")
+    assert r.status_code == 200, r.text
+    body = r.json()
+    assert set(body) == {"status", "case_ref", "conversation_ref",
+                         "status_label"}
+    assert body["status"] == "reported"
+    assert re.fullmatch(r"GY-[0-9A-HJKMNP-TV-Z]{6}", body["case_ref"])
+    assert body["status_label"] == "Received"
+    assert not _ints_in(body)
+
+    case = _case(world)
+    assert case.case_ref == body["case_ref"]
+    assert case.owner_id == world["users"][OWNER][0]
+    assert case.status == "New" and case.priority == "High"
+    assert case.description == "Not this spot at all, it is a car park."
+    db = _db()
+    try:
+        conv = db.query(main.SupportConversation).filter(
+            main.SupportConversation.case_id == case.id).one()
+        assert conv.party == "reporter" and conv.ref == body["conversation_ref"]
+        assert conv.user_id == world["users"][REPORTER][0]
+        files = db.query(main.CaseFile).filter(
+            main.CaseFile.ref.in_(tokens)).all()
+        assert all(f.case_id == case.id and f.conversation_id == conv.id
+                   and f.claimed_at for f in files)
+        [msg] = db.query(main.SupportMessage).filter(
+            main.SupportMessage.conversation_id == conv.id).all()
+        assert msg.sender == "support" and msg.identity == "goyo_support"
+        assert msg.user_email == REPORTER
+        assert case.case_ref in msg.text
+        events = [e.event for e in db.query(main.CaseEvent).filter(
+            main.CaseEvent.case_id == case.id)]
+        assert events == ["created"]
+    finally:
+        db.close()
+    assert world["pushes"] == [], "the reporter is right there: no push"
+
+
+def test_the_old_one_tap_body_still_opens_a_case(world):
+    r = _report(world, reason="wrong_place")
+    assert r.status_code == 200, r.text
+    assert r.json()["status"] == "reported"
+    case = _case(world)
+    assert case.case_ref and case.status == "New" and case.priority == "Normal"
+    assert case.description is None
+
+
+def test_a_retry_with_the_same_key_returns_the_same_case(world):
+    first = _report(world, client_ref="app-retry-key-0002").json()
+    again = _report(world, client_ref="app-retry-key-0002")
+    assert again.status_code == 200
+    assert again.json() == first
+    db = _db()
+    try:
+        assert db.query(main.PhotoReport).filter(
+            main.PhotoReport.photo_id == world["photo"]).count() == 1
+        assert db.query(main.SupportMessage).filter(
+            main.SupportMessage.user_email == REPORTER).count() == 1
+    finally:
+        db.close()
+
+
+def test_reporting_the_same_photo_twice_is_still_a_409(world):
+    assert _report(world).status_code == 200
+    assert _report(world).status_code == 409
+    assert _report(world, client_ref="another-key-00003").status_code == 409
+
+
+def test_only_an_enabled_category_can_be_reported(world):
+    db = _db()
+    db.get(main.ReportCategory, "spam").enabled = False
+    db.add(main.ReportCategory(key="cases_misleading", label="Misleading",
+                               enabled=True, hides_photo=False,
+                               default_priority="Low", sort_order=50,
+                               created_at="2026-12-06"))
+    db.commit()
+    db.close()
+    try:
+        assert _report(world, reason="spam").status_code == 400
+        assert _report(world, reason="nonsense").status_code == 400
+        r = _report(world, reason="cases_misleading")
+        assert r.status_code == 200, r.text
+        assert _case(world).priority == "Low"
+    finally:
+        db = _db()
+        db.get(main.ReportCategory, "spam").enabled = True
+        db.query(main.ReportCategory).filter(
+            main.ReportCategory.key == "cases_misleading").delete()
+        db.commit()
+        db.close()
+
+
+def test_evidence_must_be_the_reporters_own_unclaimed_and_at_most_five(world):
+    theirs = _token(world, REPORTER2)
+    assert _report(world, file_tokens=[theirs]).status_code == 400
+    assert _report(world, file_tokens=["no-such-token-000"]).status_code == 400
+    six = [_token(world, REPORTER) for _ in range(6)]
+    assert _report(world, file_tokens=six).status_code == 400
+    assert _case(world) is None, "nothing was opened by a refused report"
+    assert _report(world, file_tokens=six[:5]).status_code == 200
+    # Claimed now: a second report cannot take them.
+    world2 = dict(world)
+    r = _report(world2, email=REPORTER3, file_tokens=six[:1])
+    assert r.status_code == 400
+
+
+def test_a_description_is_at_most_1000_characters(world):
+    assert _report(world, description="x" * 1001).status_code == 400
+    assert _report(world, description="x" * 1000).status_code == 200
+
+
+def test_a_hidden_photo_cannot_be_reported(world):
+    db = _db()
+    db.get(main.VisitPhoto, world["photo"]).moderation_status = "hidden"
+    db.commit()
+    db.close()
+    assert _report(world).status_code == 404
+
+
+def test_what_hides_a_photo_follows_the_admins_categories(world):
+    db = _db()
+    db.get(main.ReportCategory, "wrong_place").hides_photo = True
+    db.commit()
+    db.close()
+    try:
+        for who in (REPORTER, REPORTER2, REPORTER3):
+            assert _report(world, email=who,
+                           reason="wrong_place").status_code == 200
+        db = _db()
+        try:
+            assert db.get(main.VisitPhoto,
+                          world["photo"]).moderation_status == "pending"
+            cases = [r.id for r in db.query(main.PhotoReport).filter(
+                main.PhotoReport.photo_id == world["photo"])]
+            held = db.query(main.CaseEvent).filter(
+                main.CaseEvent.case_id.in_(cases),
+                main.CaseEvent.event == "photo_held").count()
+            assert held == 1
+        finally:
+            db.close()
+    finally:
+        db = _db()
+        db.get(main.ReportCategory, "wrong_place").hides_photo = False
+        db.commit()
+        db.close()
+
+
+def test_the_app_reads_the_enabled_categories_in_order():
+    r = client.get("/api/app/report-categories")
+    assert r.status_code == 200
+    rows = r.json()["categories"]
+    assert [c["key"] for c in rows][:6] == list(main.PHOTO_REPORT_REASONS)
+    assert all(set(c) == {"key", "label"} for c in rows)
+    db = _db()
+    db.get(main.ReportCategory, "legal").enabled = False
+    db.commit()
+    db.close()
+    try:
+        keys = [c["key"] for c in
+                client.get("/api/app/report-categories").json()["categories"]]
+        assert "legal" not in keys
+    finally:
+        db = _db()
+        db.get(main.ReportCategory, "legal").enabled = True
+        db.commit()
+        db.close()

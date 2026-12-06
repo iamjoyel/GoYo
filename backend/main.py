@@ -12434,6 +12434,13 @@ def _case_status_expr():
         else_="New"))
 
 
+def _case_status_of(report) -> str:
+    """_case_status_expr for a loaded row."""
+    if report.status:
+        return report.status
+    return "Resolved" if (report.settled_at or report.closed_at) else "New"
+
+
 def _case_priority_expr():
     """A case's priority in SQL; a report from before cases reads Normal."""
     return func.coalesce(PhotoReport.priority, "Normal")
@@ -12494,18 +12501,133 @@ def _seed_case_defaults_at_startup():
 
 class PhotoReportSchema(BaseModel):
     reason: str
+    # Since cases (2026-12-06). An older app sends the reason alone.
+    description: Optional[str] = None
+    file_tokens: Optional[List[str]] = None
+    client_ref: Optional[str] = None
+
+
+CASE_DESCRIPTION_MAX = 1000
+CASE_FILES_PER_REPORT = 5
+# The app's retry key for one report: a retry after a lost answer finds the
+# case it already opened instead of a 409.
+_CLIENT_REF_RE = re.compile(r"[A-Za-z0-9_-]{8,64}")
+CASE_RECEIVED_TEXT = ("Thanks for your report. Your case number is {ref}. "
+                      "Our team will look into it and reply here.")
+
+
+def _shipped_category(key: str) -> "ReportCategory":
+    """A shipped reason as its seeded row would be, for when the table is
+    empty (seeding failed at startup): reporting must not stop for that."""
+    return ReportCategory(
+        key=key, label=PHOTO_REPORT_REASONS[key], enabled=True,
+        hides_photo=key in PHOTO_REPORT_HIDING_REASONS,
+        default_priority=("High" if key in _CASE_HIGH_PRIORITY_REASONS
+                          else "Normal"),
+        sort_order=list(PHOTO_REPORT_REASONS).index(key))
+
+
+def _report_category(db: Session, key) -> Optional["ReportCategory"]:
+    """The category a report names, as admins have set it, or None when it
+    is unknown or switched off."""
+    if not isinstance(key, str):
+        return None
+    row = db.get(ReportCategory, key)
+    if row is not None:
+        return row if row.enabled else None
+    if key in PHOTO_REPORT_REASONS and db.query(ReportCategory.key).first() is None:
+        return _shipped_category(key)
+    return None
+
+
+def _hiding_reasons(db: Session) -> list:
+    """The reasons whose reports can hold a photo for review."""
+    keys = [k for (k,) in db.query(ReportCategory.key).filter(
+        ReportCategory.hides_photo == True)]                    # noqa: E712
+    if not keys and db.query(ReportCategory.key).first() is None:
+        return list(PHOTO_REPORT_HIDING_REASONS)
+    return keys
+
+
+def _claim_case_files(db: Session, tokens, uid: int, limit: int) -> list:
+    """The CaseFile rows behind `tokens`, locked: each the caller's own
+    upload, not yet claimed or deleted, at most `limit` of them. One that
+    fails refuses the lot (400), so nothing is half attached. The caller sets
+    what claims them."""
+    tokens = list(dict.fromkeys(tokens or []))
+    if len(tokens) > limit:
+        raise HTTPException(status_code=400,
+                            detail=f"Attach at most {limit} images")
+    if not tokens:
+        return []
+    rows = (db.query(CaseFile).filter(CaseFile.ref.in_(tokens))
+            .with_for_update().all())
+    usable = [r for r in rows
+              if r.uploader == "traveller" and r.uploader_id == uid
+              and r.claimed_at is None and r.deleted_at is None]
+    if len(usable) != len(tokens):
+        raise HTTPException(status_code=400,
+                            detail="An image couldn't be attached. Add it again.")
+    return usable
+
+
+def _report_receipt(db: Session, report) -> dict:
+    """What the reporter is told about their case: its reference, their
+    conversation's ref and where it stands. No id of any kind."""
+    conv = db.query(SupportConversation.ref).filter(
+        SupportConversation.case_id == report.id,
+        SupportConversation.party == "reporter").first()
+    status = _case_status_of(report)
+    return {"status": "reported", "case_ref": report.case_ref,
+            "conversation_ref": conv[0] if conv else None,
+            "status_label": CASE_STATUS_LABELS.get(status, status)}
+
+
+def _report_conflict(db: Session, photo_id: int, uid: int, client_ref):
+    """After a lost race to open the case: the case a retry already opened,
+    else the existing 409."""
+    done = db.query(PhotoReport).filter(PhotoReport.photo_id == photo_id,
+                                        PhotoReport.reporter_id == uid).first()
+    if done is not None and client_ref and done.client_ref == client_ref:
+        return _report_receipt(db, done)
+    if done is not None:
+        raise HTTPException(status_code=409,
+                            detail="You've already reported this photo")
+    raise HTTPException(status_code=503,
+                        detail="Couldn't send your report. Try again.")
 
 
 @app.post("/api/app/places/{place_id}/photos/{photo_id}/report")
 def report_visit_photo(place_id: int, photo_id: int, data: PhotoReportSchema,
                        request: Request, db: Session = Depends(get_db)):
-    """Report another traveller's photo, with a reason from the list. It goes
-    to the admins, who can reply; at VISIT_PHOTO_REPORTS_TO_HIDE reports of a
-    serious kind from different accounts the photo is held (hidden) until an
-    admin decides."""
+    """Report another traveller's photo. It opens a case: a reference the
+    reporter is told instead of any id, their own conversation with GoYo Chat
+    Support (with a first message saying it arrived), and, if they gave them,
+    their own words and up to CASE_FILES_PER_REPORT images. A retry with the
+    same client_ref returns the case it already opened.
+
+    At VISIT_PHOTO_REPORTS_TO_HIDE open reports from different accounts, of
+    kinds that hide photos (report_categories.hides_photo), the photo is held
+    until an admin decides. That is all a report does by itself: nothing ever
+    happens to the owner's account without an admin."""
     uid = _visit_photo_caller(request)
-    if data.reason not in PHOTO_REPORT_REASONS:
+    client_ref = (data.client_ref or "").strip() or None
+    if client_ref is not None and not _CLIENT_REF_RE.fullmatch(client_ref):
+        raise HTTPException(status_code=400, detail="Invalid request key")
+    if client_ref:
+        done = db.query(PhotoReport).filter(
+            PhotoReport.reporter_id == uid, PhotoReport.photo_id == photo_id,
+            PhotoReport.client_ref == client_ref).first()
+        if done is not None:
+            return _report_receipt(db, done)
+    category = _report_category(db, data.reason)
+    if category is None:
         raise HTTPException(status_code=400, detail="Choose a reason")
+    description = sanitize_text(data.description or "").strip()
+    if len(description) > CASE_DESCRIPTION_MAX:
+        raise HTTPException(
+            status_code=400,
+            detail=f"Keep the description under {CASE_DESCRIPTION_MAX:,} characters")
     place = db.query(Place).filter(Place.id == place_id).first()
     photo = (db.query(VisitPhoto)
              .filter(VisitPhoto.id == photo_id, VisitPhoto.place_id == place_id)
@@ -12513,37 +12635,71 @@ def report_visit_photo(place_id: int, photo_id: int, data: PhotoReportSchema,
     # Only a photo the caller can actually see on the public wall.
     if (photo is None
             or not _place_visible(place, _bearer_key(request, strict=False))
-            or photo.moderation_status == "pending"):
+            or photo.moderation_status in ("pending", "hidden")):
         raise HTTPException(status_code=404, detail="Photo not found")
     if photo.user_id == uid:
         raise HTTPException(status_code=400,
                             detail="You can't report your own photo")
+    if db.query(PhotoReport.id).filter(PhotoReport.photo_id == photo_id,
+                                       PhotoReport.reporter_id == uid).first():
+        raise HTTPException(status_code=409,
+                            detail="You've already reported this photo")
     _ration("visit_photo_report", request, _VISIT_PHOTO_REPORT_LIMIT,
             _VISIT_PHOTO_REPORT_LIMIT, _VISIT_PHOTO_REPORT_WINDOW_S)
-    db.add(PhotoReport(photo_id=photo_id, place_id=place_id,
-                       place_name=place.place_name, reporter_id=uid,
-                       reason=data.reason,
-                       created_at=datetime.utcnow().isoformat()))
+    files = _claim_case_files(db, data.file_tokens, uid, CASE_FILES_PER_REPORT)
+    reporter = db.get(User, uid)
+    now = datetime.utcnow().isoformat()
+    report = PhotoReport(
+        photo_id=photo_id, place_id=place_id, place_name=place.place_name,
+        reporter_id=uid, reason=category.key, created_at=now,
+        case_ref=_new_case_ref(db), description=description or None,
+        client_ref=client_ref, owner_id=photo.user_id, status="New",
+        priority=(category.default_priority
+                  if category.default_priority in CASE_PRIORITIES else "Normal"),
+        updated_at=now)
+    db.add(report)
     try:
+        db.flush()
+        stamp = datetime.now().isoformat()
+        conv = SupportConversation(ref=_opaque_ref(), user_id=uid,
+                                   case_id=report.id, party="reporter",
+                                   status="Open", created_at=stamp,
+                                   updated_at=stamp)
+        db.add(conv)
+        db.flush()
+        for f in files:
+            f.case_id, f.conversation_id, f.claimed_at = report.id, conv.id, stamp
+        # Read already: the reporter is looking at the receipt that says it.
+        db.add(SupportMessage(
+            user_email=(reporter.email or "").strip().lower(), sender="support",
+            text=CASE_RECEIVED_TEXT.format(ref=report.case_ref),
+            created_at=stamp, read=True, conversation_id=conv.id,
+            identity=DEFAULT_SUPPORT_IDENTITY, kind="text"))
+        db.add(CaseEvent(case_id=report.id, at=stamp, actor="reporter",
+                         event="created", to_value="New",
+                         detail=(pyjson.dumps({"files": len(files)})
+                                 if files else None)))
         db.commit()
     except IntegrityError:
         db.rollback()
-        raise HTTPException(status_code=409,
-                            detail="You've already reported this photo")
+        return _report_conflict(db, photo_id, uid, client_ref)
     photo = (db.query(VisitPhoto).filter(VisitPhoto.id == photo_id)
              .with_for_update().populate_existing().first())
     reports = (db.query(PhotoReport)
                .filter(PhotoReport.photo_id == photo_id,
                        PhotoReport.closed_at.is_(None),
-                       PhotoReport.reason.in_(PHOTO_REPORT_HIDING_REASONS))
+                       PhotoReport.reason.in_(_hiding_reasons(db)))
                .count())
     hidden = False
     if (photo is not None and reports >= VISIT_PHOTO_REPORTS_TO_HIDE
-            and photo.moderation_status != "pending"):
+            and photo.moderation_status not in ("pending", "hidden")):
         info = _moderation_info(photo)
         info["hidden_by_reports"] = reports
         photo.moderation_status = "pending"
         photo.moderation_info = pyjson.dumps(info)
+        db.add(CaseEvent(case_id=report.id, at=datetime.now().isoformat(),
+                         actor="system", event="photo_held",
+                         detail=f"{reports} reports"))
         hidden = True
     db.commit()
     if hidden:
@@ -12551,7 +12707,20 @@ def report_visit_photo(place_id: int, photo_id: int, data: PhotoReportSchema,
                target=place.place_name if place else f"place #{place_id}",
                detail=f"photo #{photo_id} · {reports} reports",
                severity="warning")
-    return {"status": "reported"}
+    return _report_receipt(db, report)
+
+
+@app.get("/api/app/report-categories")
+def app_report_categories(db: Session = Depends(get_db)):
+    """The reasons a photo can be reported, as admins have set them: enabled
+    ones, in order, label only (what each does stays on the server)."""
+    if db.query(ReportCategory.key).first() is None:
+        rows = [_shipped_category(k) for k in PHOTO_REPORT_REASONS]
+    else:
+        rows = (db.query(ReportCategory)
+                .filter(ReportCategory.enabled == True)          # noqa: E712
+                .order_by(ReportCategory.sort_order, ReportCategory.key).all())
+    return {"categories": [{"key": c.key, "label": c.label} for c in rows]}
 
 
 def _moderation_info(photo) -> dict:
