@@ -256,3 +256,140 @@ GlobeCamera dragBy(GlobeCamera cam, Offset delta) {
     lon: wrapLon(cam.lon - delta.dx / cam.radius / _deg),
   );
 }
+
+/// Markers close enough on screen to be drawn, and tapped, as one.
+class GlobeCluster<T> {
+  GlobeCluster(this.at, this.members);
+
+  /// The mean of the members' screen positions.
+  final Offset at;
+
+  /// Highest priority first.
+  final List<T> members;
+}
+
+/// Groups [items] whose screen positions ([at]) lie within [radius] of a
+/// cluster's seed.
+///
+/// Items are visited highest [priority] first (ties, and no [priority] at
+/// all, keep the input order), and each joins the first existing cluster
+/// whose seed lies within [radius], else seeds a new one. Priority first so a
+/// saved spot seeds its cluster and leads its member list. Membership is
+/// measured from the seed, not the running mean, so a cluster can't creep
+/// across the screen as it grows and swallow markers it started far from.
+///
+/// A hash grid with cell = [radius] keeps this linear: any seed within
+/// [radius] of a point is in the point's cell or one of its eight
+/// neighbours, and seeds are always more than [radius] apart (a point that
+/// close would have joined), so each cell holds only a handful. Checking
+/// every earlier cluster instead is quadratic, and a zoomed-out globe can
+/// have a few thousand spots on it every frame.
+///
+/// Items whose [at] is null (the far side) are skipped, and so is a
+/// non-finite position: `floor()` of NaN throws, and one bad spot would take
+/// the whole paint down.
+List<GlobeCluster<T>> clusterMarkers<T>(
+  Iterable<T> items, {
+  required Offset? Function(T) at,
+  int Function(T)? priority,
+  double radius = 22,
+}) {
+  final placed = <({T item, Offset p, int rank, int order})>[];
+  for (final item in items) {
+    final p = at(item);
+    if (p == null || !p.dx.isFinite || !p.dy.isFinite) continue;
+    placed.add((
+      item: item,
+      p: p,
+      rank: priority == null ? 0 : priority(item),
+      order: placed.length,
+    ));
+  }
+  if (priority != null) {
+    // List.sort isn't stable, hence the explicit tie-break on input order.
+    placed.sort((a, b) {
+      final byRank = b.rank.compareTo(a.rank);
+      return byRank != 0 ? byRank : a.order.compareTo(b.order);
+    });
+  }
+  // A zero or NaN radius has no grid; every marker stands alone.
+  if (!(radius > 0) || !radius.isFinite) {
+    return [
+      for (final e in placed) GlobeCluster<T>(e.p, [e.item]),
+    ];
+  }
+
+  final r2 = radius * radius;
+  final seeds = <Offset>[];
+  final members = <List<T>>[];
+  final sumX = <double>[];
+  final sumY = <double>[];
+  // Cell → indices of the seeds in it, oldest first. Two cells that share a
+  // key only cost a few extra distance checks; the check itself keeps the
+  // result right, so the key needn't be collision-free.
+  final grid = <int, List<int>>{};
+  int key(int cx, int cy) => cx * 92837111 + cy;
+
+  for (final e in placed) {
+    final p = e.p;
+    final cx = (p.dx / radius).floor();
+    final cy = (p.dy / radius).floor();
+    var best = -1;
+    for (var i = -1; i <= 1; i++) {
+      for (var j = -1; j <= 1; j++) {
+        final cell = grid[key(cx + i, cy + j)];
+        if (cell == null) continue;
+        for (final s in cell) {
+          if (best >= 0 && s >= best) break; // a cell lists oldest first
+          final dx = seeds[s].dx - p.dx, dy = seeds[s].dy - p.dy;
+          if (dx * dx + dy * dy <= r2) {
+            best = s;
+            break;
+          }
+        }
+      }
+    }
+    if (best < 0) {
+      best = seeds.length;
+      seeds.add(p);
+      members.add(<T>[]);
+      sumX.add(0);
+      sumY.add(0);
+      (grid[key(cx, cy)] ??= <int>[]).add(best);
+    }
+    members[best].add(e.item);
+    sumX[best] += p.dx;
+    sumY[best] += p.dy;
+  }
+
+  return [
+    for (var i = 0; i < seeds.length; i++)
+      GlobeCluster<T>(
+        Offset(sumX[i] / members[i].length, sumY[i] / members[i].length),
+        members[i],
+      ),
+  ];
+}
+
+/// The cluster nearest [tap], if it is within [slop] logical px.
+///
+/// The slop is wider than a dot on purpose: a fingertip covers about 9 mm,
+/// and a miss on a globe this small reads as the globe ignoring you. A NaN tap
+/// fails the distance gate and finds nothing.
+GlobeCluster<T>? hitCluster<T>(
+  List<GlobeCluster<T>> clusters,
+  Offset tap, {
+  double slop = 24,
+}) {
+  final s2 = slop * slop;
+  GlobeCluster<T>? best;
+  var bestD2 = double.infinity;
+  for (final c in clusters) {
+    final dx = c.at.dx - tap.dx, dy = c.at.dy - tap.dy;
+    final d2 = dx * dx + dy * dy;
+    if (!(d2 <= s2) || !(d2 < bestD2)) continue;
+    best = c;
+    bestD2 = d2;
+  }
+  return best;
+}

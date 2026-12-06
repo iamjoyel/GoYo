@@ -239,4 +239,133 @@ void main() {
       }
     });
   });
+
+  group('clusterMarkers', () {
+    List<GlobeCluster<_Pin>> cluster(List<_Pin> pins, {bool ranked = false}) =>
+        clusterMarkers<_Pin>(
+          pins,
+          at: (p) => p.at,
+          priority: ranked ? (p) => p.priority : null,
+          radius: 22,
+        );
+
+    test('two markers 10 px apart join, at their mean', () {
+      final out = cluster([
+        const _Pin(1, Offset(100, 100)),
+        const _Pin(2, Offset(110, 100)),
+      ]);
+      expect(out, hasLength(1));
+      expect(out.single.members.map((p) => p.id), [1, 2]);
+      expect(out.single.at, const Offset(105, 100));
+    });
+
+    test('markers 60 px apart stay apart', () {
+      final out = cluster([
+        const _Pin(1, Offset(100, 100)),
+        const _Pin(2, Offset(160, 100)),
+      ]);
+      expect(out, hasLength(2));
+      expect(out.map((c) => c.members.single.id), [1, 2]);
+      expect(out[1].at, const Offset(160, 100));
+    });
+
+    test('markers either side of a grid line still join', () {
+      // With cell = 22 these fall in neighbouring cells, 0 and 1.
+      final out = cluster([
+        const _Pin(1, Offset(21, 5)),
+        const _Pin(2, Offset(31, 5)),
+      ]);
+      expect(out, hasLength(1));
+    });
+
+    test('a saved marker leads its cluster whatever the input order', () {
+      final out = cluster([
+        const _Pin(1, Offset(100, 100)),
+        const _Pin(2, Offset(104, 100)),
+        const _Pin(3, Offset(108, 100), priority: 1),
+      ], ranked: true);
+      expect(out.single.members.map((p) => p.id), [3, 1, 2]);
+    });
+
+    test('a marker in reach of two clusters joins the first one', () {
+      // Seeds 30 px apart (more than 22, so two clusters); the third pin is
+      // 15 px from each.
+      final out = cluster([
+        const _Pin(1, Offset(0, 0)),
+        const _Pin(2, Offset(30, 0)),
+        const _Pin(3, Offset(15, 0)),
+      ]);
+      expect(out.map((c) => c.members.map((p) => p.id).toList()), [
+        [1, 3],
+        [2],
+      ]);
+    });
+
+    test('markers on the far side, or nowhere, are skipped', () {
+      final out = cluster([
+        const _Pin(1, null),
+        const _Pin(2, Offset(50, 50)),
+        const _Pin(3, Offset(double.nan, 50)),
+        const _Pin(4, Offset(50, double.infinity)),
+      ]);
+      expect(out, hasLength(1));
+      expect(out.single.members.single.id, 2);
+    });
+
+    test('400 markers in one spot make one cluster, fast', () {
+      final pins = [for (var i = 0; i < 400; i++) _Pin(i, const Offset(7, 9))];
+      final watch = Stopwatch()..start();
+      final out = cluster(pins);
+      watch.stop();
+      expect(out, hasLength(1));
+      expect(out.single.members, hasLength(400));
+      expect(out.single.at.dx, closeTo(7, 1e-9));
+      expect(out.single.at.dy, closeTo(9, 1e-9));
+      expect(watch.elapsedMilliseconds, lessThan(500));
+    });
+
+    test('a spread-out crowd stays linear, not quadratic', () {
+      // 40,000 pins 30 px apart: all separate. Checking every earlier
+      // cluster is 800 million distance checks, which took 60 s when this
+      // was written; the grid checks nine cells per pin and took 0.2 s. The
+      // bound is loose so a busy test run can't flake it.
+      final pins = [
+        for (var i = 0; i < 200; i++)
+          for (var j = 0; j < 200; j++)
+            _Pin(i * 200 + j, Offset(i * 30.0, j * 30.0)),
+      ];
+      final watch = Stopwatch()..start();
+      final out = cluster(pins);
+      watch.stop();
+      expect(out, hasLength(40000));
+      expect(watch.elapsedMilliseconds, lessThan(5000));
+    });
+  });
+
+  group('hitCluster', () {
+    final clusters = [
+      GlobeCluster<int>(const Offset(100, 100), [1]),
+      GlobeCluster<int>(const Offset(130, 100), [2, 3]),
+    ];
+
+    test('returns the nearest cluster within the slop', () {
+      expect(hitCluster(clusters, const Offset(112, 100))!.members, [1]);
+      expect(hitCluster(clusters, const Offset(118, 100))!.members, [2, 3]);
+      expect(hitCluster(clusters, const Offset(150, 110))!.members, [2, 3]);
+    });
+
+    test('returns null outside the slop', () {
+      expect(hitCluster(clusters, const Offset(100, 125)), isNull);
+      expect(hitCluster(clusters, const Offset(100, 125), slop: 26), isNotNull);
+      expect(hitCluster(clusters, const Offset(double.nan, 100)), isNull);
+      expect(hitCluster(<GlobeCluster<int>>[], const Offset(1, 1)), isNull);
+    });
+  });
+}
+
+class _Pin {
+  const _Pin(this.id, this.at, {this.priority = 0});
+  final int id;
+  final Offset? at;
+  final int priority;
 }
