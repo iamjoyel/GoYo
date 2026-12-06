@@ -7560,8 +7560,21 @@ def get_support_messages(email: str, request: Request,
         if r.sender == "support" and not r.read:
             r.read = True
     db.commit()
+    # This is the only thread an app from before cases (1.0.5 and earlier)
+    # can show, so its case messages come in here too, each marked with its
+    # case; replies from it land in the general thread.
+    cases = dict(db.query(SupportConversation.id, PhotoReport.case_ref)
+                 .join(PhotoReport, PhotoReport.id == SupportConversation.case_id)
+                 .filter(SupportConversation.id.in_(
+                     {r.conversation_id for r in rows if r.conversation_id}
+                     or [-1])))
+
+    def shown(r):
+        words = r.text or "[Image]"
+        ref = cases.get(r.conversation_id) if r.conversation_id else None
+        return f"[Report {ref}] {words}" if ref else words
     return {"messages": [
-        {"id": r.id, "sender": r.sender, "text": r.text,
+        {"id": r.id, "sender": r.sender, "text": shown(r),
          "created_at": r.created_at} for r in rows]}
 
 @app.get("/api/app/support/unread/{email}")
@@ -7658,6 +7671,320 @@ def admin_read_support_file(ref: str, request: Request,
                              to_value=row.ref))
             db.commit()
     return response
+
+
+# ── Support conversations (case-support, 2026-12-06) ────────────────────────
+# The app knows a conversation by its ref: "general" (the traveller's own
+# thread: their messages with no conversation_id, everything from before
+# cases) or a case conversation's random ref. It never sees a message, case,
+# photo, place or account id, an admin's address, an internal note, or
+# anything of the other party's.
+GENERAL_REF = "general"
+SUPPORT_FILES_PER_MESSAGE = 3
+SUPPORT_HISTORY = 200           # newest messages a conversation returns
+SUPPORT_PREVIEW = 120
+SUPPORT_NOTICE_BODY = "Sent you a message."
+
+
+def _message_key(msg_id: int) -> str:
+    """What the app keys a message by: stable, and not its id."""
+    return hmac.new(JWT_SECRET_KEY.encode(), f"support-message:{msg_id}".encode(),
+                    hashlib.sha256).hexdigest()[:20]
+
+
+def _identity_names(db: Session) -> dict:
+    return dict(db.query(SupportIdentity.key, SupportIdentity.display_name))
+
+
+def _sender_name(names: dict, key) -> str:
+    return names.get(key or DEFAULT_SUPPORT_IDENTITY) or "GoYo Chat Support"
+
+
+def _app_message(m, names: dict, files) -> dict:
+    support = m.sender == "support"
+    return {"key": _message_key(m.id), "from": "support" if support else "me",
+            "sender_name": _sender_name(names, m.identity) if support else None,
+            "official": support, "kind": m.kind or "text", "text": m.text or "",
+            "files": [{"ref": f.ref, "width": f.width, "height": f.height,
+                       "deleted": bool(f.deleted_at)} for f in files],
+            "created_at": m.created_at}
+
+
+def _support_bell(db: Session, address: str, ref: str, title: str) -> None:
+    """One bell row per conversation: an unseen one is refreshed, not
+    repeated. Type "admin", which every app build shows as a notice; `kind`
+    and `ref` let newer ones open the conversation. Never the text."""
+    payload = pyjson.dumps({"title": title, "body": SUPPORT_NOTICE_BODY,
+                            "kind": "support_message", "ref": ref})
+    row = (db.query(ConnectNotification)
+           .filter(ConnectNotification.user_email == address,
+                   ConnectNotification.type == "admin",
+                   ConnectNotification.seen == False,          # noqa: E712
+                   ConnectNotification.payload.contains(
+                       '"kind": "support_message"', autoescape=True),
+                   ConnectNotification.payload.contains(
+                       f'"ref": "{ref}"', autoescape=True))
+           .first())
+    if row is not None:
+        row.payload, row.created_at = payload, _now_str()
+    else:
+        db.add(ConnectNotification(user_email=address, type="admin",
+                                   created_at=_now_str(), seen=False,
+                                   pinned=False, payload=payload))
+
+
+def _post_support_message(db: Session, *, user: "User", conversation,
+                          sender: str, text: str = "", files=(),
+                          identity: Optional[str] = None,
+                          author: Optional[str] = None, kind: str = "text",
+                          notify: bool = True) -> "SupportMessage":
+    """Write one message into `conversation` (None: the traveller's general
+    thread), give it `files` (rows _claim_case_files already checked), and
+    commit. Every support message goes through here.
+
+    From support, unless `notify` is off, the traveller is told: a bell row
+    (_support_bell) if they keep in-app notices on, and after the commit a
+    push and their live socket, all naming the conversation by its ref and
+    none saying what the message is. `author` is the admin who wrote it and
+    stays on the server."""
+    now = datetime.now().isoformat()
+    address = (user.email or "").strip().lower()
+    support = sender == "support"
+    msg = SupportMessage(
+        user_email=address, sender=sender, text=text, created_at=now,
+        read=False, conversation_id=conversation.id if conversation else None,
+        identity=(identity or DEFAULT_SUPPORT_IDENTITY) if support else None,
+        author_email=author if support else None, kind=kind)
+    db.add(msg)
+    db.flush()
+    for f in files:
+        f.message_id, f.user_id, f.claimed_at = msg.id, user.id, now
+        f.conversation_id = conversation.id if conversation else None
+        f.case_id = conversation.case_id if conversation else None
+    if conversation is not None:
+        conversation.updated_at = now
+    ref = conversation.ref if conversation is not None else GENERAL_REF
+    tell = support and notify and user.status == "Active"
+    title = _sender_name(_identity_names(db), msg.identity) if tell else None
+    if tell and user.notif_in_app is not False:
+        _support_bell(db, user.email, ref, title)
+    db.commit()
+    if tell:
+        _push_to_devices(db, [user.email], "support", {"title": title, "ref": ref})
+        _connect_ws.push(address, {"type": "support", "ref": ref})
+    return msg
+
+
+def _app_conversation(db: Session, user: "User", ref: str):
+    """(conversation or None for the general thread, the traveller's
+    address). A ref that is not theirs is a 404, the same as one that does
+    not exist."""
+    address = (user.email or "").strip().lower()
+    if ref == GENERAL_REF:
+        return None, address
+    conv = db.query(SupportConversation).filter(
+        SupportConversation.ref == ref,
+        SupportConversation.user_id == user.id).first()
+    if conv is None:
+        raise HTTPException(status_code=404, detail="Conversation not found")
+    return conv, address
+
+
+def _category_labels(db: Session) -> dict:
+    labels = dict(PHOTO_REPORT_REASONS)
+    labels.update(dict(db.query(ReportCategory.key, ReportCategory.label)))
+    return labels
+
+
+def _case_image(photo, place, party: str):
+    """(image, image_state) for a case header. The reporter sees the photo
+    only while the public wall would; its owner sees their own photo until
+    it is deleted. image_state: None, "hidden" or "removed"."""
+    if photo is None:
+        return None, "removed"
+    held = photo.moderation_status not in (None, "approved")
+    if party == "owner":
+        return photo.image_url, ("hidden" if held else None)
+    if held or place is None or place.status != "approved":
+        return None, "hidden"
+    return photo.image_url, None
+
+
+def _owner_action(db: Session, report, address: str):
+    """The action taken in this case on its owner, while in force: what they
+    are told (its reason is written for them) and whether they may appeal."""
+    action = next((a for a in _live_actions_of(db, address)
+                   if a.case_id == report.id), None)
+    if action is None:
+        return None
+    appeal = db.query(ModerationAppeal).filter(
+        ModerationAppeal.action_id == action.id).first()
+    return {"kind": action.kind, "reason": action.reason,
+            "expires_at": action.expires_at, "can_appeal": appeal is None,
+            "appeal_status": appeal.status if appeal else None}
+
+
+def _case_header(db: Session, conv, labels: dict, address: str):
+    report = db.get(PhotoReport, conv.case_id) if conv.case_id else None
+    if report is None:
+        return None
+    photo = db.get(VisitPhoto, report.photo_id) if report.photo_id else None
+    place = db.get(Place, report.place_id) if report.place_id else None
+    image, state = _case_image(photo, place, conv.party)
+    status = _case_status_of(report)
+    header = {"case_ref": report.case_ref, "place_name": report.place_name,
+              "category_label": labels.get(report.reason, report.reason),
+              "status_label": CASE_STATUS_LABELS.get(status, status),
+              "solved": status in CASE_SOLVED, "image": image,
+              "image_state": state, "role": conv.party}
+    if conv.party == "owner":
+        header["action"] = _owner_action(db, report, address)
+    return header
+
+
+def _conversation_items(db: Session, user: "User", convs: list,
+                        with_general: bool) -> list:
+    """The conversations as the app lists them: the general thread first
+    (always there: it is where a question is asked), then cases, latest
+    activity first."""
+    address = (user.email or "").strip().lower()
+    mine = SupportMessage.user_email == address
+    unread = dict(db.query(SupportMessage.conversation_id,
+                           func.count(SupportMessage.id))
+                  .filter(mine, SupportMessage.sender == "support",
+                          SupportMessage.read == False)        # noqa: E712
+                  .group_by(SupportMessage.conversation_id))
+    last_ids = [i for (i,) in db.query(func.max(SupportMessage.id))
+                .filter(mine).group_by(SupportMessage.conversation_id)]
+    last = {m.conversation_id: m for m in db.query(SupportMessage)
+            .filter(SupportMessage.id.in_(last_ids or [-1]))}
+    labels = _category_labels(db)
+
+    def item(key, ref, conv):
+        m = last.get(key)
+        return {"ref": ref, "kind": "case" if conv is not None else "general",
+                "title": "GoYo Chat Support",
+                "status": conv.status if conv is not None else None,
+                "unread": unread.get(key, 0),
+                "last_at": m.created_at if m else None,
+                "last_text": ((m.text or "Image")[:SUPPORT_PREVIEW]
+                              if m else None),
+                "last_from": (("support" if m.sender == "support" else "me")
+                              if m else None),
+                "case": (_case_header(db, conv, labels, address)
+                         if conv is not None else None)}
+
+    cases = sorted((item(c.id, c.ref, c) for c in convs),
+                   key=lambda i: i["last_at"] or "", reverse=True)
+    return ([item(None, GENERAL_REF, None)] if with_general else []) + cases
+
+
+@app.get("/api/app/support/conversations")
+def app_support_conversations(request: Request, db: Session = Depends(get_db)):
+    """The traveller's conversations with GoYo Chat Support. Works without
+    a Connect profile: it needs only the account."""
+    user = _caller_account(request, db)
+    convs = db.query(SupportConversation).filter(
+        SupportConversation.user_id == user.id).all()
+    return {"conversations": _conversation_items(db, user, convs, True)}
+
+
+@app.get("/api/app/support/conversations/{ref}/messages")
+def app_support_conversation_messages(ref: str, request: Request,
+                                      db: Session = Depends(get_db)):
+    """One conversation, newest SUPPORT_HISTORY messages, oldest first.
+    Opening it marks support's messages in it read."""
+    user = _caller_account(request, db)
+    conv, address = _app_conversation(db, user, ref)
+    where = and_(SupportMessage.user_email == address,
+                 SupportMessage.conversation_id == conv.id if conv is not None
+                 else SupportMessage.conversation_id.is_(None))
+    db.query(SupportMessage).filter(
+        where, SupportMessage.sender == "support",
+        SupportMessage.read == False).update(                  # noqa: E712
+        {SupportMessage.read: True}, synchronize_session=False)
+    db.commit()
+    rows = (db.query(SupportMessage).filter(where)
+            .order_by(SupportMessage.id.desc()).limit(SUPPORT_HISTORY).all())[::-1]
+    files: dict = {}
+    for f in db.query(CaseFile).filter(
+            CaseFile.message_id.in_([m.id for m in rows] or [-1])):
+        files.setdefault(f.message_id, []).append(f)
+    names = _identity_names(db)
+    [header] = _conversation_items(db, user, [conv] if conv else [],
+                                   conv is None)
+    return {"conversation": header,
+            "messages": [_app_message(m, names, files.get(m.id, []))
+                         for m in rows]}
+
+
+class SupportPostSchema(BaseModel):
+    text: Optional[str] = ""
+    file_tokens: Optional[List[str]] = None
+
+
+@app.post("/api/app/support/conversations/{ref}/messages")
+def app_support_post(ref: str, data: SupportPostSchema, request: Request,
+                     db: Session = Depends(get_db)):
+    """Write to GoYo Chat Support: words, up to SUPPORT_FILES_PER_MESSAGE of
+    the traveller's own uploads, or both. Shares the general thread's
+    allowance (15 in 10 minutes, 60 a day)."""
+    user = _caller_account(request, db)
+    conv, address = _app_conversation(db, user, ref)
+    _spend("support", address, _SUPPORT_BURST_LIMIT, _SUPPORT_BURST_WINDOW_S)
+    _spend("support_day", address, _SUPPORT_DAY_LIMIT, _SUPPORT_DAY_WINDOW_S)
+    text_ = sanitize_text(data.text or "").strip()
+    if len(text_) > SUPPORT_MAX_LEN:
+        raise HTTPException(
+            status_code=400,
+            detail=f"Keep a message under {SUPPORT_MAX_LEN:,} characters")
+    files = _claim_case_files(db, data.file_tokens, user.id,
+                              SUPPORT_FILES_PER_MESSAGE)
+    if not text_ and not files:
+        raise HTTPException(status_code=400, detail="Message is empty")
+    msg = _post_support_message(db, user=user, conversation=conv,
+                                sender="user", text=text_, files=files)
+    return {"message": _app_message(msg, _identity_names(db), files)}
+
+
+class CaseAppealSchema(BaseModel):
+    text: str
+
+
+@app.post("/api/app/support/conversations/{ref}/appeal")
+def app_support_appeal(ref: str, data: CaseAppealSchema, request: Request,
+                       db: Session = Depends(get_db)):
+    """The photo's owner appeals the action taken in their case, once, while
+    it is in force: the same rules as /api/moderation/appeals, with the
+    action found on the server, so no id is ever sent."""
+    user = _caller_account(request, db)
+    conv, address = _app_conversation(db, user, ref)
+    report = (db.get(PhotoReport, conv.case_id)
+              if conv is not None and conv.party == "owner" and conv.case_id
+              else None)
+    action = next((a for a in _live_actions_of(db, address)
+                   if report is not None and a.case_id == report.id), None)
+    if action is None:
+        raise HTTPException(status_code=404, detail="Nothing to appeal")
+    text_ = sanitize_text(data.text or "").strip()
+    if not text_ or len(text_) > APPEAL_MAX_CHARS:
+        raise HTTPException(status_code=422,
+                            detail=f"Write up to {APPEAL_MAX_CHARS} characters.")
+    if db.query(ModerationAppeal.id).filter(
+            ModerationAppeal.action_id == action.id).first():
+        raise HTTPException(status_code=409, detail="You've already appealed this.")
+    db.add(ModerationAppeal(action_id=action.id, user_email=address,
+                            text=text_, status="Open", created_at=_iso_now()))
+    db.add(CaseEvent(case_id=report.id, at=datetime.now().isoformat(),
+                     actor="owner", event="appeal_filed",
+                     to_value=action.kind))
+    try:
+        db.commit()
+    except IntegrityError:
+        db.rollback()
+        raise HTTPException(status_code=409, detail="You've already appealed this.")
+    _audit(address, "moderation_appeal_filed", target=f"action:{action.id}")
+    return {"status": "Open"}
 
 
 SUPPORT_PAGE_SIZE_DEFAULT = 25
@@ -12549,11 +12876,13 @@ def _hiding_reasons(db: Session) -> list:
     return keys
 
 
-def _claim_case_files(db: Session, tokens, uid: int, limit: int) -> list:
+def _claim_case_files(db: Session, tokens, uid: int, limit: int,
+                      uploader: str = "traveller") -> list:
     """The CaseFile rows behind `tokens`, locked: each the caller's own
-    upload, not yet claimed or deleted, at most `limit` of them. One that
-    fails refuses the lot (400), so nothing is half attached. The caller sets
-    what claims them."""
+    upload (`uploader` "traveller", or "admin" for an admin's), not yet
+    claimed or deleted, at most `limit` of them. One that fails refuses the
+    lot (400), so nothing is half attached. The caller sets what claims
+    them."""
     tokens = list(dict.fromkeys(tokens or []))
     if len(tokens) > limit:
         raise HTTPException(status_code=400,
@@ -12563,7 +12892,7 @@ def _claim_case_files(db: Session, tokens, uid: int, limit: int) -> list:
     rows = (db.query(CaseFile).filter(CaseFile.ref.in_(tokens))
             .with_for_update().all())
     usable = [r for r in rows
-              if r.uploader == "traveller" and r.uploader_id == uid
+              if r.uploader == uploader and r.uploader_id == uid
               and r.claimed_at is None and r.deleted_at is None]
     if len(usable) != len(tokens):
         raise HTTPException(status_code=400,
