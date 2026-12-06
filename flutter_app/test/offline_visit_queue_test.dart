@@ -49,6 +49,15 @@ void main() {
         150);
   });
 
+  test('a cave gets the wide-area ring, as on the server', () {
+    expect(
+        OfflineVisitQueue.completionRadiusM(_place(4, 0, 0, cats: ['Cave'])),
+        200);
+    expect(
+        OfflineVisitQueue.completionRadiusM(_place(5, 0, 0, cats: ['Park'])),
+        150);
+  });
+
   test('within the geofence: claim is queued with a timestamp', () async {
     final q = OfflineVisitQueue.instance;
     // ~100 m north of the target — inside the 150 m ring.

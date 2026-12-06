@@ -325,3 +325,20 @@ def test_connect_home_refuses_a_longitude_that_is_not_on_earth(bad):
     res = _card(lon=bad)
     assert res.status_code == 422, res.text
     assert _profile_count() == 0
+
+
+# ── The check-in ring (completion_radius_m) ─────────────────────────────────
+
+def _in(*categories):
+    from types import SimpleNamespace
+    return SimpleNamespace(categories=[SimpleNamespace(name=c)
+                                       for c in categories])
+
+
+def test_a_cave_gets_the_wide_area_ring():
+    """Caves joined the 200 m categories on 2026-12-06 (the owner's call);
+    the app's copy is OfflineVisitQueue._largeAreaCategories."""
+    assert main.completion_radius_m(_in("Cave")) == main.LARGE_COMPLETION_RADIUS_M
+    assert main.completion_radius_m(_in("Park", "Cave")) == 200.0
+    assert main.completion_radius_m(_in("Park")) == main.BASE_COMPLETION_RADIUS_M
+    assert main.completion_radius_m(_in()) == 150.0

@@ -1119,7 +1119,7 @@ void showPlaceSheet(
                   const SizedBox(height: GoYoSpace.sm),
                   Center(
                     child: Text(
-                      'Get within ${(place.categories ?? []).any((c) => const {'Mountain', 'Beach', 'Waterfall', 'Campsite'}.contains(c.name)) ? 200 : 150} m of this spot to complete it',
+                      'Get within ${OfflineVisitQueue.completionRadiusM(place).round()} m of this spot to complete it',
                       style: GoYoType.caption.copyWith(fontWeight: FontWeight.w600),
                     ),
                   ),
