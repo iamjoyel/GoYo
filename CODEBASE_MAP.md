@@ -336,7 +336,7 @@ Pages (root of `lib/`), largest first:
 |---|---|---|
 | `connect_page.dart` | 5877 | Traveller matching: discover/swipe, intros, matches, encrypted chat (largest file) |
 | `saved_page.dart` | 3885 | Itinerary tab + saved-places grid: day timeline, drag-reorder, travel badges |
-| `explore_page.dart` | 2757 | Map explore (flutter_map, OSM tiles), token-prefix search refined by the server's typo-tolerant `/places/fuzzy` (prefix matches always shown, typos added), category chips, min-rating filter, live GPS puck |
+| `explore_page.dart` | 3126 | Map explore (flutter_map, OSM tiles), token-prefix search refined by the server's typo-tolerant `/places/fuzzy` (prefix matches always shown, typos added), category chips, min-rating filter, live GPS puck; a pinch past the map's floor (zoom 4) or − there brings in the **3D globe** (2026-12-06, `widgets/globe_view.dart`): a pointer `Listener` round the map feeds `PinchPastFloor`, the map goes `Offstage` while the globe covers it, and `_onMapEvent` (MapOptions.onMapEvent) brings the map back on any `mapController` move, so search, deep links, Share Place, my location and fit-all need no globe code of their own |
 | `home_page.dart` | 2366 | Home feed: highlights, upcoming-trip card, top destinations |
 | `itinerary_wizard.dart` | 2168 | 8-question trip builder |
 | `personal_info_page.dart` | 1085 | Edit personal data |
@@ -362,7 +362,7 @@ Pages (root of `lib/`), largest first:
 | `api_config.dart` | — | Backend base URL + `mediaUrl()`; `mediaPath()` canonicalises a stored media URL (own-host absolute → `/uploads/<key>`) so the thumb variant applies |
 | `coming_soon_page.dart` | — | "Coming soon" stub, opened by a manual (admin-listed) Home destination card |
 
-`lib/services/` (47 files) — the ones worth knowing:
+`lib/services/` (64 files) — the ones worth knowing:
 `secure_http.dart` (**the** HTTP client: SSL pinning, sanitizers, token
 attach) · `api_cache.dart` (TTL + stale-while-revalidate; `peek(key)` paints the
 last copy with no network, `cacheKey` names an entry independently of its URL —
@@ -438,7 +438,15 @@ is a **soft sign-out**: only the session keys go, with `session_ended_email`
 marking it, and trips saved on the phone, guest saves, the visit queue and
 settings stay. `settleEndedSession` at sign-in keeps them for the same account
 and wipes them for anyone else) · `settings_service.dart` (login events: sign-ins always,
-app opens at most every 12 h via `recordAppOpen`).
+app opens at most every 12 h via `recordAppOpen`) · `globe_geometry.dart`
+(the Explore globe's pure maths: orthographic `project`/`unproject`,
+`radiusForZoom` matching the map's ground scale, log-space `morphRadius`,
+`dragBy`, hash-grid `clusterMarkers` + `hitCluster`) · `globe_handover.dart`
+(`PinchPastFloor`: raw finger spread → globe progress once the map is at its
+floor; commit or cancel at the first lift, by direction of travel) ·
+`globe_assets.dart` (`GlobeAssets`: the shader + texture, warmed below zoom 5,
+released above 6 and off screen, a failure sticky for the session and reported
+once as `GlobeUnavailable`).
 
 `lib/models/`: `place_model.dart`, `itinerary_state.dart`.
 
@@ -466,6 +474,15 @@ the full original for pre-variant uploads and GIFs) · `user_avatar.dart`
 diameter; optional `placeholder`) · `place_image.dart` (place photos; its
 thumb preview shares a real thumb's disk key) ·
 `safe_map_camera.dart` · `under_sheet.dart` (clips Explore's map to what its list leaves in view) ·
+`globe_view.dart` (the Explore globe: `shaders/globe.frag` paints a textured
+sphere over the whole page from `assets/globe/earth_2048.jpg`, NASA Blue Marble
+2048×1024 with its credit in `assets/globe/CREDIT.txt` and on screen; spots as
+dots in the map pin's colours, clustered; tap → `onMarkerTap`/`onClusterTap`; an
+empty box when hidden, `IgnorePointer` while leaving; a paint that throws falls
+back to the map) · `globe_controller.dart` (`GlobeController`: the camera, the
+spring morphs to and from the map, drag/flick/pinch, reduced motion as a fade,
+no ticker when idle or when Explore is inactive) · `globe_config.dart` (every
+globe threshold, and `enabled`) ·
 `hold_to_refresh.dart` (a pointer `Listener` around the frozen nav bar, at its call
 site: held still for `kLongPressTimeout` it ticks, and on release, after the bar's
 own tap, asks `TabRefresh` for the open tab; it never joins the gesture arena, so the
@@ -500,7 +517,7 @@ limits**; the approved changes are the width cap and, from 2026-12-05, the
 hold-to-refresh `Listener`, both applied around it at the Scaffold call site).
 Invoke the `apple-design` skill before any UI work.
 
-`test/` — 158 test files (the count read 105 until 2026-12-05, long out of date) plus
+`test/` — 164 test files (the count read 105 until 2026-12-05, long out of date) plus
 `flutter_test_config.dart`, `test/support/contrast.dart` and `test/fixtures/`.
 
 ---
