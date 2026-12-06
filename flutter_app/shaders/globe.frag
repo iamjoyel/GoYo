@@ -9,7 +9,11 @@ precision highp float;
 uniform vec2 uCenter;   // 0-1   disc centre, logical px
 uniform float uRadius;  // 2     disc radius, logical px
 uniform float uAlpha;   // 3     layer opacity; the output is premultiplied
-uniform mat3 uRot;      // 4-12  view -> world, column-major
+// view -> world, as its three columns. Not a mat3: Impeller's GLES backend
+// cannot bind a 36-byte uniform and aborts the whole app on the first draw.
+uniform vec3 uRotX;     // 4-6   column 0
+uniform vec3 uRotY;     // 7-9   column 1
+uniform vec3 uRotZ;     // 10-12 column 2
 uniform vec3 uBackdrop; // 13-15 space
 uniform vec3 uRim;      // 16-18 atmosphere tint
 uniform sampler2D uTexture;
@@ -31,7 +35,7 @@ void main() {
   if (d < 1.0 + aa) {
     float z = sqrt(max(1.0 - d * d, 0.0));
     vec3 n = vec3(p.x, -p.y, z);
-    vec3 w = uRot * n;
+    vec3 w = mat3(uRotX, uRotY, uRotZ) * n;
     float lat = asin(clamp(w.y, -1.0, 1.0));
     float lon = atan(w.x, w.z);
     vec2 uv = vec2(lon / (2.0 * PI) + 0.5, 0.5 - lat / PI);

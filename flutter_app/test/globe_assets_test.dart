@@ -177,6 +177,15 @@ void main() {
       texture.dispose();
     });
 
+    test('the shader declares no matrix uniform', () {
+      // Impeller's GLES backend cannot bind a mat2 or mat3 uniform: on the
+      // first draw it aborts the whole app ("Invalid member size binding:
+      // 36"), past any try/catch. flutter_tester's renderer binds them fine,
+      // so no widget test can see it; it took the emulator to.
+      final source = File(GlobeConfig.shaderAsset).readAsStringSync();
+      expect(RegExp(r'uniform\s+mat[234]').hasMatch(source), isFalse);
+    });
+
     test('the texture stays 2048x1024 and small', () {
       // 4096x2048 would be 32 MB on the GPU and ~1.3 MB of APK; the owner
       // chose 2048 (2026-12-06). This stops a bigger one slipping in.
