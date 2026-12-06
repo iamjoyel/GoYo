@@ -232,3 +232,27 @@ double morphRadius(double t, double from, double to) {
   if (!(from > 0) || !(to > 0)) return from + (to - from) * t;
   return from * math.pow(to / from, t);
 }
+
+/// The camera after a one-finger drag of [delta] logical px.
+///
+/// The surface follows the finger: a drag right brings the places to the west
+/// into the centre (lon −= dx/r), a drag down the places to the north
+/// (lat += dy/r), each turned by its arc length in radians. Longitude turns
+/// about the polar axis by dx/r, not dx/(r·cos φ): that keeps the finger
+/// exactly on the surface only at the equator, but dividing by cos φ would
+/// spin the globe almost six times as fast at 80°, and the poles would whip
+/// round under the finger. It also assumes north up, which a shown globe
+/// always is (roll is only non-zero during the hand-over, when there is no
+/// drag).
+///
+/// A non-finite delta, or a camera with no radius to divide by, returns [cam]
+/// itself: a NaN here would become the camera and blank the globe on every
+/// later frame (the recurring "NaN passes every gate" bug).
+GlobeCamera dragBy(GlobeCamera cam, Offset delta) {
+  if (!delta.dx.isFinite || !delta.dy.isFinite) return cam;
+  if (!(cam.radius > 0)) return cam;
+  return cam.copyWith(
+    lat: clampLat(cam.lat + delta.dy / cam.radius / _deg),
+    lon: wrapLon(cam.lon - delta.dx / cam.radius / _deg),
+  );
+}

@@ -187,4 +187,56 @@ void main() {
       expect(morphRadius(double.nan, 100, 400), 100);
     });
   });
+
+  group('dragBy', () {
+    const r = 200.0;
+    const start = GlobeCamera(lat: 10, lon: 20, radius: r, disc: disc);
+    double deg(double px) => px / r * 180 / math.pi;
+
+    test('a drag right lowers the longitude by dx / radius radians', () {
+      final c = dragBy(start, const Offset(50, 0));
+      expect(c.lon, closeTo(20 - deg(50), 1e-9));
+      expect(c.lat, 10);
+    });
+
+    test('the surface follows the finger: the centre place moves right', () {
+      final c = dragBy(start, const Offset(50, 0));
+      expect(project(c, 10, 20)!.dx, greaterThan(disc.dx));
+    });
+
+    test('a drag down raises the latitude by dy / radius radians', () {
+      final c = dragBy(start, const Offset(0, 30));
+      expect(c.lat, closeTo(10 + deg(30), 1e-9));
+      expect(c.lon, 20);
+    });
+
+    test('latitude stops at ±80', () {
+      expect(dragBy(start, const Offset(0, 1000)).lat, 80);
+      expect(dragBy(start, const Offset(0, -1000)).lat, -80);
+    });
+
+    test('longitude wraps past 180', () {
+      final east = start.copyWith(lon: 175);
+      final c = dragBy(east, Offset(-r * 10 * math.pi / 180, 0));
+      expect(c.lon, closeTo(-175, 1e-9));
+    });
+
+    test('radius, disc and roll are kept', () {
+      final c = dragBy(start.copyWith(roll: 0.25), const Offset(12, -7));
+      expect(c.radius, r);
+      expect(c.disc, disc);
+      expect(c.roll, 0.25);
+    });
+
+    test('a non-finite delta returns the same camera', () {
+      for (final d in [
+        const Offset(double.nan, 0),
+        const Offset(0, double.nan),
+        const Offset(double.infinity, 0),
+        const Offset(0, double.negativeInfinity),
+      ]) {
+        expect(identical(dragBy(start, d), start), isTrue, reason: '$d');
+      }
+    });
+  });
 }
