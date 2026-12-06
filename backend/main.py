@@ -16,6 +16,7 @@ import knowledge_pipeline
 from fuzzy_search import rank as fuzzy_rank
 import place_signals
 import account_ownership
+import admin_roles
 import preferences
 import push_service
 import cdn_purge
@@ -1394,6 +1395,10 @@ class User(Base):
     email_since = Column(Integer, nullable=True)
     # Refer-a-friend code (generated on first visit to the referral page).
     referral_code = Column(String, unique=True, nullable=True)
+    # What an Admin may do in the panel (admin_roles.ADMIN_ROLES). NULL on
+    # every admin from before roles existed, and NULL means Super Admin, so
+    # adding roles locked nobody out. Meaningless unless role == "Admin".
+    admin_role = Column(String, nullable=True)
     connect_profile = relationship("ConnectProfile", back_populates="user", uselist=False)
 
 class LoginEvent(Base):
@@ -2371,6 +2376,7 @@ _ADDITIVE_COLUMNS = [
     ("deleted_accounts", "held_paid_levels", "INTEGER", "INTEGER"),
     ("visit_photos", "moderation_status", "VARCHAR", "VARCHAR"),
     ("visit_photos", "moderation_info", "TEXT", "TEXT"),
+    ("users", "admin_role", "VARCHAR", "VARCHAR"),
 ]
 
 # Indexes on tables that ALREADY EXIST, on BOTH backends.
@@ -2715,11 +2721,13 @@ class AccessGuardMiddleware(BaseHTTPMiddleware):
             return session_unavailable_response()
         ok = False
         why = None
+        role = None
         if email:
             db = SessionLocal()
             try:
                 u = db.query(User).filter(User.email == email).first()
                 ok = bool(u and u.role == "Admin" and u.status == "Active")
+                role = admin_roles.effective(u.admin_role) if ok else None
             except Exception:
                 # Same rule as the version check: unknown is a 503, not
                 # a 500, and never a pass.
@@ -2741,8 +2749,19 @@ class AccessGuardMiddleware(BaseHTTPMiddleware):
             return JSONResponse(
                 status_code=401,
                 content={"detail": "Admin authorization required"})
+        # A proven admin whose role does not reach this part of the panel.
+        # 403, never 401: the panel signs out on a 401, and this admin's
+        # session is perfectly good -- they just can't do this one thing.
+        if not admin_roles.allows(role, request.method, path):
+            _audit_limited(f"role:{email}", email, "admin_permission_denied",
+                           target=path, detail=f"{role} {request.method}",
+                           severity="warning")
+            return JSONResponse(
+                status_code=403,
+                content={"detail": ADMIN_ROLE_REFUSAL})
         # Hand the verified admin identity to downstream handlers.
         request.state.admin_email = email
+        request.state.admin_role = role
         return None
 
 # ── Live performance metrics (in-process, per-worker) ────────────────────────
@@ -3122,6 +3141,31 @@ def admin_actor(request: Request) -> str:
     """The verified admin email stamped on request.state by AccessGuard."""
     return getattr(request.state, "admin_email", "admin")
 
+ADMIN_ROLE_REFUSAL = "Your admin role can't do this"
+
+def admin_role_of(request: Request) -> str:
+    """The acting admin's effective role (admin_roles), stamped by AccessGuard."""
+    return getattr(request.state, "admin_role", None) or admin_roles.READ_ONLY
+
+def require_perm(perm: str):
+    """A dependency that refuses (403) an admin whose role lacks `perm`, and
+    otherwise hands back their address like admin_actor.
+
+    AccessGuard decides which AREAS of the panel a role may enter; this is
+    the finer rule inside one, e.g. a Support Agent may open a case but not
+    remove its photo. test_admin_role_routes walks every admin route and
+    fails on a write a non-super role can reach without one of these, which
+    is what `_goyo_perm` is for."""
+    if perm not in admin_roles.PERMISSIONS:
+        raise ValueError(f"unknown permission {perm}")
+
+    def _check(request: Request) -> str:
+        if not admin_roles.has(admin_role_of(request), perm):
+            raise HTTPException(status_code=403, detail=ADMIN_ROLE_REFUSAL)
+        return admin_actor(request)
+    _check._goyo_perm = perm
+    return _check
+
 def bearer_email(request: Request) -> Optional[str]:
     """The email proven by an `Authorization: Bearer <session token>` header,
     or None when absent/invalid. Endpoints that return someone's private data
@@ -3421,6 +3465,9 @@ class AdminUserRow(BaseModel):
     # validation for the WHOLE response and the Users page 500s instead of
     # listing anybody. Optional here; the cell simply renders empty.
     joined: Optional[str] = None
+    # An Admin's panel role (admin_roles); None for everyone else, and None
+    # on an Admin means Super Admin (one from before roles existed).
+    admin_role: Optional[str] = None
 
     @field_validator("user_name", "email", "role", "status", mode="before")
     @classmethod
@@ -6079,6 +6126,12 @@ def update_user_role(user_id: int, data: UserRoleSchema,
         admin_count = db.query(User).filter(User.role == "Admin").count()
         if admin_count <= 1:
             raise HTTPException(status_code=400, detail="Cannot demote the last admin")
+        # The last Super Admin too: other admins may remain, but nobody left
+        # could give roles, change categories or suspend an account.
+        if (admin_roles.effective(user.admin_role) == admin_roles.SUPER_ADMIN
+                and _super_admin_count(db) <= 1):
+            raise HTTPException(status_code=409,
+                                detail="Cannot remove the last Super Admin")
     if data.role == "Admin" and user.status != "Active":
         # The admin gate wants Admin AND Active, and so now does the emailed-code
         # door (audit 2026-11-07, A9). Promoting a Suspended, Pending or
@@ -6091,12 +6144,74 @@ def update_user_role(user_id: int, data: UserRoleSchema,
             detail=f"Activate the account first — it is {user.status}")
     old = user.role
     user.role = data.role
+    if data.role == "Admin" and old != "Admin":
+        # A new admin starts able to look and nothing more; a Super Admin
+        # gives them more on purpose (PUT .../admin-role). NULL would have
+        # made them a Super Admin by accident.
+        user.admin_role = admin_roles.READ_ONLY
+    elif data.role != "Admin":
+        user.admin_role = None
     db.commit()
     db.refresh(user)
     _audit(actor, "user_role_change", target=user.email,
            detail=f"{old} -> {data.role}",
            severity="critical" if data.role == "Admin" else "warning")
     return user
+
+def _super_admin_count(db: Session) -> int:
+    """Active admins acting as Super Admin (admin_role NULL counts, see
+    admin_roles.effective)."""
+    return (db.query(User)
+              .filter(User.role == "Admin", User.status == "Active",
+                      or_(User.admin_role.is_(None), User.admin_role == "",
+                          User.admin_role == admin_roles.SUPER_ADMIN))
+              .count())
+
+class AdminRoleSchema(BaseModel):
+    admin_role: str
+
+@app.put("/api/admin/users/{user_id}/admin-role", response_model=AdminUserRow)
+def update_admin_role(user_id: int, data: AdminRoleSchema,
+                      actor: str = Depends(require_perm("roles.manage")),
+                      db: Session = Depends(get_db)):
+    """Give an admin their panel role. Only a Super Admin may, never on
+    themself, and never so that no Super Admin is left."""
+    if data.admin_role not in admin_roles.ADMIN_ROLES:
+        raise HTTPException(status_code=422, detail="Unknown admin role")
+    user = db.query(User).filter(User.id == user_id).first()
+    if not user:
+        raise HTTPException(status_code=404, detail="User not found")
+    if user.role != "Admin":
+        raise HTTPException(status_code=400,
+                            detail="Make this account an Admin first")
+    if (user.email or "").lower() == (actor or "").lower():
+        raise HTTPException(status_code=400,
+                            detail="You can't change your own role")
+    old = admin_roles.effective(user.admin_role)
+    if (old == admin_roles.SUPER_ADMIN
+            and data.admin_role != admin_roles.SUPER_ADMIN
+            and _super_admin_count(db) <= 1):
+        raise HTTPException(status_code=409,
+                            detail="Cannot remove the last Super Admin")
+    user.admin_role = data.admin_role
+    db.commit()
+    db.refresh(user)
+    _audit(actor, "admin_role_change", target=user.email,
+           detail=f"{old} -> {data.admin_role}", severity="critical")
+    return user
+
+@app.get("/api/admin/me")
+def admin_me(request: Request, db: Session = Depends(get_db)):
+    """Who the signed-in admin is and what their role lets them do, so the
+    panel can show only what will work. The server checks every request
+    anyway; this is for the buttons."""
+    email = admin_actor(request)
+    u = db.query(User).filter(User.email == email).first()
+    role = admin_role_of(request)
+    return {"email": email, "user_name": u.user_name if u else email,
+            "admin_role": role,
+            "role_label": admin_roles.ROLE_LABELS[role],
+            "permissions": admin_roles.permissions_of(role)}
 
 class UserDobSchema(BaseModel):
     dob: str                       # YYYY-MM-DD
@@ -7312,7 +7427,7 @@ def admin_send_notice(data: AdminNoticeSchema,
 
 @app.post("/api/admin/support/reply")
 def admin_support_reply(data: SupportReplySchema,
-                        actor: str = Depends(admin_actor),
+                        actor: str = Depends(require_perm("case.message")),
                         db: Session = Depends(get_db)):
     text = sanitize_text(data.text).strip()[:SUPPORT_MAX_LEN]
     if not text:
@@ -7434,7 +7549,7 @@ class SupportThreadUpdateSchema(BaseModel):
 # parameter swallows it.
 @app.patch("/api/admin/support/{email}")
 def admin_update_support_thread(email: str, data: SupportThreadUpdateSchema,
-                                actor: str = Depends(admin_actor),
+                                actor: str = Depends(require_perm("case.manage")),
                                 db: Session = Depends(get_db)):
     """Resolve, reopen or assign one conversation.
 
@@ -11955,7 +12070,7 @@ def _place_name(db: Session, place_id) -> str:
 
 
 @app.post("/api/admin/photo-review/{photo_id}/approve")
-def approve_reviewed_photo(photo_id: int, actor: str = Depends(admin_actor),
+def approve_reviewed_photo(photo_id: int, actor: str = Depends(require_perm("photo.moderate")),
                            db: Session = Depends(get_db)):
     """Show a held or reported photo to everyone, and close its reports as
     "kept". They stay readable, and answerable, in the reports list."""
@@ -11970,7 +12085,7 @@ def approve_reviewed_photo(photo_id: int, actor: str = Depends(admin_actor),
 
 
 @app.post("/api/admin/photo-review/{photo_id}/reject")
-def reject_reviewed_photo(photo_id: int, actor: str = Depends(admin_actor),
+def reject_reviewed_photo(photo_id: int, actor: str = Depends(require_perm("photo.remove")),
                           db: Session = Depends(get_db)):
     """Delete a held or reported photo, the way the owner's own delete does
     (_delete_visit_photo: the file and its thumbnails are queued for deletion
@@ -12028,7 +12143,7 @@ def get_photo_reports(needs_reply: bool = True, page: int = 1,
 
 
 @app.post("/api/admin/photo-reports/{report_id}/settle")
-def settle_photo_report(report_id: int, actor: str = Depends(admin_actor),
+def settle_photo_report(report_id: int, actor: str = Depends(require_perm("case.manage")),
                         db: Session = Depends(get_db)):
     """Take a report off the waiting list without answering it. Nobody is
     told, and it can still be answered later from the full list."""
@@ -12051,7 +12166,7 @@ class PhotoReportReplySchema(BaseModel):
 
 @app.post("/api/admin/photo-reports/{report_id}/reply")
 def reply_to_photo_report(report_id: int, data: PhotoReportReplySchema,
-                          actor: str = Depends(admin_actor),
+                          actor: str = Depends(require_perm("case.message")),
                           db: Session = Depends(get_db)):
     """Answer the traveller who made a report, once. It reaches them as a
     notice from the GoYo team: pinned in their bell until they clear it, and
@@ -18646,7 +18761,7 @@ class SafetyReportPatch(BaseModel):
 
 @app.patch("/api/admin/safety/reports/{report_id}")
 def admin_update_safety_report(report_id: int, data: SafetyReportPatch,
-                               actor: str = Depends(admin_actor),
+                               actor: str = Depends(require_perm("case.manage")),
                                db: Session = Depends(get_db)):
     r = db.query(SafetyReport).get(report_id)
     if r is None:
@@ -18691,7 +18806,7 @@ class EvidenceViewSchema(BaseModel):
 
 @app.post("/api/admin/safety/evidence/{report_id}/view")
 def admin_view_evidence(report_id: int, data: EvidenceViewSchema,
-                        request: Request, actor: str = Depends(admin_actor),
+                        request: Request, actor: str = Depends(require_perm("evidence.view")),
                         db: Session = Depends(get_db)):
     """The words of a report's evidence -- the one place they are readable.
 
@@ -18775,8 +18890,8 @@ def admin_moderation_actions(subject: str = "", live: str = "",
 
 
 @app.post("/api/admin/safety/actions")
-def admin_issue_action(data: ModerationActionSchema,
-                       actor: str = Depends(admin_actor),
+def admin_issue_action(data: ModerationActionSchema, request: Request,
+                       actor: str = Depends(require_perm("account.restrict")),
                        db: Session = Depends(get_db)):
     """Record a decision and put it in force.
 
@@ -18787,6 +18902,9 @@ def admin_issue_action(data: ModerationActionSchema,
     """
     if data.kind not in ACTION_KINDS:
         raise HTTPException(status_code=422, detail="Unknown action")
+    if (data.kind == "suspended"
+            and not admin_roles.has(admin_role_of(request), "account.suspend")):
+        raise HTTPException(status_code=403, detail=ADMIN_ROLE_REFUSAL)
     reason = sanitize_text(data.reason or "").strip()
     if not 10 <= len(reason) <= 1000:
         raise HTTPException(status_code=422,
@@ -18854,7 +18972,7 @@ class RevokeSchema(BaseModel):
 
 @app.post("/api/admin/safety/actions/{action_id}/revoke")
 def admin_revoke_action(action_id: int, data: RevokeSchema,
-                        actor: str = Depends(admin_actor),
+                        actor: str = Depends(require_perm("account.restrict")),
                         db: Session = Depends(get_db)):
     """End an action early. A suspension it carried is lifted only when no
     other suspension is still in force on the account."""
@@ -18903,7 +19021,7 @@ class AppealDecisionSchema(BaseModel):
 
 @app.patch("/api/admin/safety/appeals/{appeal_id}")
 def admin_decide_appeal(appeal_id: int, data: AppealDecisionSchema,
-                        actor: str = Depends(admin_actor),
+                        actor: str = Depends(require_perm("account.restrict")),
                         db: Session = Depends(get_db)):
     """Uphold or overturn, once. Overturning lifts the action.
 

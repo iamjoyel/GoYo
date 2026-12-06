@@ -143,3 +143,9 @@ def test_a_lookalike_path_is_not_let_in_by_a_prefix():
     # fullmatch, not startswith: /api/admin/casesX is not the cases area.
     assert not ar.allows(AGENT, "GET", "/api/admin/casesX")
     assert not ar.allows(AGENT, "GET", "/api/admin/supportive")
+
+
+def test_casework_roles_do_not_see_the_dashboard_users_table():
+    # /api/admin/stats lists recent travellers with their addresses.
+    assert not ar.allows(MOD, "GET", "/api/admin/stats")
+    assert not ar.allows(AGENT, "GET", "/api/admin/stats")

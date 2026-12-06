@@ -90,8 +90,8 @@ _SELF = [
 ]
 
 # The case and support areas. Routes inside refine with require_perm.
+# Not /api/admin/stats: the dashboard's recent-users table carries addresses.
 _CASEWORK = [
-    (_GET, r"/api/admin/stats"),
     (_ANY, r"/api/admin/cases(/.*)?"),
     (_ANY, r"/api/admin/support(/.*)?"),
     (_GET, r"/api/admin/report-categories"),
