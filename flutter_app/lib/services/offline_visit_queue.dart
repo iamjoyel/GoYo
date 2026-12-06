@@ -37,7 +37,7 @@ class OfflineVisitQueue {
   static const double baseRadiusM = 150;
   static const double largeAreaRadiusM = 200;
   static const _largeAreaCategories = {
-    'Mountain', 'Beach', 'Waterfall', 'Campsite',
+    'Mountain', 'Beach', 'Waterfall', 'Campsite', 'Cave',
   };
 
   final List<Map<String, dynamic>> _queue = [];

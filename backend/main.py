@@ -9661,7 +9661,7 @@ def level_from_xp(total_xp: int):
 
 # How close (metres) a user must be, by category footprint: sprawling
 # outdoor spots get a wider ring than a cafe or bar.
-LARGE_AREA_CATEGORIES = {"Mountain", "Beach", "Waterfall", "Campsite"}
+LARGE_AREA_CATEGORIES = {"Mountain", "Beach", "Waterfall", "Campsite", "Cave"}
 BASE_COMPLETION_RADIUS_M = 150.0
 LARGE_COMPLETION_RADIUS_M = 200.0
 
