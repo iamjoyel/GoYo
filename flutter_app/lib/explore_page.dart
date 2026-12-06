@@ -1,6 +1,7 @@
 import 'dart:async';
 
 import 'package:flutter/material.dart';
+import 'package:flutter/scheduler.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_map/flutter_map.dart';
 import 'package:geolocator/geolocator.dart';
@@ -31,6 +32,11 @@ import 'services/visit_photos.dart';
 import 'widgets/place_sheet.dart';
 import 'widgets/safe_map_camera.dart';
 import 'widgets/under_sheet.dart';
+import 'services/globe_assets.dart';
+import 'services/globe_handover.dart';
+import 'widgets/globe_config.dart';
+import 'widgets/globe_controller.dart';
+import 'widgets/globe_view.dart';
 import 'widgets/slide_to_complete.dart' show showStandCloserPopup;
 
 /// Parsed payload of GET /api/app/places/search — the spots contained in the
@@ -270,6 +276,11 @@ double placesSheetRestSize({
   return (needed / screenHeight).clamp(0.4, 0.62);
 }
 
+/// The globe's twist that matches a map turned [degrees] (flutter_map's
+/// `camera.rotation`), so the globe starts out turned exactly as the map is
+/// and unwinds to north-up as it shrinks.
+double globeRollForMap(double degrees) => degToRadian(degrees);
+
 /// Where a hold on Explore's nav-bar tab moves the places sheet: down to
 /// [rest] when it is pulled up past it, so the map shows above the list
 /// again. A sheet at rest, or tucked lower to show more map, stays put (null).
@@ -299,7 +310,7 @@ class ExplorePage extends StatefulWidget {
 }
 
 class _ExplorePageState extends State<ExplorePage>
-    with SingleTickerProviderStateMixin, WidgetsBindingObserver {
+    with TickerProviderStateMixin, WidgetsBindingObserver {
   final MapController _mapController = MapController();
   final DraggableScrollableController _sheetController =
       DraggableScrollableController();
@@ -353,6 +364,25 @@ class _ExplorePageState extends State<ExplorePage>
   /// refreshing a page nobody was looking at, and re-resolving every pin image
   /// to do it, until the OS froze the process (QA A-09).
   late final ForegroundPoller _refresh;
+
+  /// The globe past the map's floor (widgets/globe_view.dart). Its texture
+  /// is loaded as the map nears the floor and freed once it is well above.
+  final GlobeAssets _globeAssets = GlobeAssets();
+  late final GlobeController _globe;
+  final PinchPastFloor _pinch = PinchPastFloor();
+
+  /// Mirrors of the globe's `covers` and `visible`, so this page rebuilds
+  /// when they flip, not on every frame of a morph.
+  bool _globeCovers = false;
+  bool _globeVisible = false;
+
+  /// Light icons over the globe's dark backdrop: the dark ones the map needs
+  /// would vanish on it (recurring bug 3).
+  static const _globeStatusBar = SystemUiOverlayStyle(
+    statusBarColor: Colors.transparent,
+    statusBarIconBrightness: Brightness.light,
+    statusBarBrightness: Brightness.dark,
+  );
 
   // "Near a location" search mode — results come pre-filtered (10-mile
   // radius) and pre-sorted (rating desc, distance tiebreak) from the server.
@@ -553,6 +583,8 @@ class _ExplorePageState extends State<ExplorePage>
       },
     )..active = widget.active;
     TabRefresh.request.addListener(_onTabRefresh);
+    _globe = GlobeController(vsync: this, onExitRequested: _leaveGlobe)
+      ..addListener(_onGlobeChanged);
   }
 
   /// The list's pull-to-refresh, so a hold on the tab can show the same
@@ -611,6 +643,9 @@ class _ExplorePageState extends State<ExplorePage>
   void didUpdateWidget(ExplorePage oldWidget) {
     super.didUpdateWidget(oldWidget);
     _refresh.active = widget.active;
+    _globe.active = widget.active;
+    // Off screen with the globe away: its texture is 8 MB nobody can see.
+    if (!widget.active && !_globe.visible) _releaseGlobeTexture();
   }
 
   /// Re-syncs the mirror from the store and redraws the pins and cards. This
@@ -697,6 +732,9 @@ class _ExplorePageState extends State<ExplorePage>
   @override
   void dispose() {
     TabRefresh.request.removeListener(_onTabRefresh);
+    _globe.removeListener(_onGlobeChanged);
+    _globe.dispose();
+    _globeAssets.dispose();
     _refresh.dispose();
     ExploreFocus.instance.removeListener(_consumeExploreFocus);
     SavedSpotsStore.instance.removeListener(_onSavedSpotsChanged);
@@ -859,6 +897,166 @@ class _ExplorePageState extends State<ExplorePage>
     _pinView.value = (bounds: bounds, zoom: camera.zoom);
   }
 
+  /// Every camera change the map makes, by gesture or by code. Two jobs for
+  /// the globe: load its texture as the map nears its floor and free it well
+  /// above, and bring the map back when code moves the map while the globe
+  /// is up. Search, area search, a Home deep link, Share Place, my location,
+  /// fit-all and a cluster tap all move it that way, so this one seam covers
+  /// them without touching any of them.
+  void _onMapEvent(MapEvent e) {
+    if (!GlobeConfig.enabled) return;
+    final zoom = e.camera.zoom;
+    if (zoom <= GlobeConfig.warmBelowZoom) {
+      if (_globeAssets.state == GlobeAssetState.idle) {
+        unawaited(_globeAssets.warm());
+      }
+    } else if (zoom > GlobeConfig.releaseAboveZoom && !_globe.visible) {
+      _releaseGlobeTexture();
+    }
+    // flutter_map 8 reports fitCamera as a mapController move too.
+    if (e is MapEventWithMove &&
+        e.source == MapEventSource.mapController &&
+        _globe.visible &&
+        _globe.phase != GlobePhase.leaving) {
+      final c = e.camera;
+      _globe.beginLeave(
+          lat: c.center.latitude, lon: c.center.longitude, mapZoom: c.zoom);
+    }
+  }
+
+  void _releaseGlobeTexture() {
+    final state = _globeAssets.state;
+    if (state == GlobeAssetState.ready || state == GlobeAssetState.loading) {
+      _globeAssets.release();
+    }
+  }
+
+  void _onGlobeChanged() {
+    if (!mounted) return;
+    final covers = _globe.covers, visible = _globe.visible;
+    if (covers == _globeCovers && visible == _globeVisible) return;
+    // Never mid-build: wait for the frame to finish, then look again.
+    if (SchedulerBinding.instance.schedulerPhase ==
+        SchedulerPhase.persistentCallbacks) {
+      SchedulerBinding.instance.addPostFrameCallback((_) => _onGlobeChanged());
+      return;
+    }
+    final gone = _globeVisible && !visible;
+    setState(() {
+      _globeCovers = covers;
+      _globeVisible = visible;
+    });
+    // Back on a map far below the floor (a search, a deep link) or off
+    // screen: the texture goes now rather than at the next map move.
+    if (gone &&
+        (!widget.active ||
+            _mapController.camera.zoom > GlobeConfig.releaseAboveZoom)) {
+      _releaseGlobeTexture();
+    }
+  }
+
+  void _onMapPointerDown(PointerDownEvent e) =>
+      _pinch.down(e.pointer, e.position);
+
+  /// A pinch that carries on closing once the map is at its floor brings the
+  /// globe in under the fingers (services/globe_handover.dart).
+  void _onMapPointerMove(PointerMoveEvent e) {
+    if (!GlobeConfig.enabled) return;
+    final camera = _mapController.camera;
+    _pinch.move(e.pointer, e.position,
+        atFloor: camera.zoom <= GlobeConfig.floorZoom + 0.01);
+    final t = _pinch.progress;
+    if (t == null) return;
+    if (!_globeAssets.ready) {
+      // Normally loaded long ago, as the map passed zoom 5 on its way down.
+      // If not, the pinch catches up on the first move after it lands; a
+      // failure leaves the map exactly as it was.
+      unawaited(_globeAssets.warm());
+      return;
+    }
+    if (_globe.phase == GlobePhase.hidden) {
+      _globe.beginEnter(
+        lat: camera.center.latitude,
+        lon: camera.center.longitude,
+        mapZoom: camera.zoom,
+        mapRotation: globeRollForMap(camera.rotation),
+      );
+    }
+    _globe.setEnterProgress(t);
+  }
+
+  void _onMapPointerUp(PointerUpEvent e) => _endPinch(_pinch.up(e.pointer));
+
+  void _onMapPointerCancel(PointerCancelEvent e) =>
+      _endPinch(_pinch.cancel(e.pointer));
+
+  void _endPinch(HandoverEnd end) {
+    if (_globe.phase != GlobePhase.entering) return;
+    if (end == HandoverEnd.commit) _globe.settleEnter();
+    if (end == HandoverEnd.cancel) _globe.cancelEnter();
+  }
+
+  /// The − button at the map's floor: the same morph as the pinch, played by
+  /// itself. Nothing happens if the globe can't load, as before it existed.
+  Future<void> _enterGlobeByButton() async {
+    if (!await _globeAssets.warm() || !mounted || _globe.visible) return;
+    final camera = _mapController.camera;
+    _globe.enterAnimated(
+      lat: camera.center.latitude,
+      lon: camera.center.longitude,
+      mapZoom: camera.zoom,
+      mapRotation: globeRollForMap(camera.rotation),
+    );
+  }
+
+  /// The globe asked for the map back: pinched past its largest size, or +.
+  /// The globe starts leaving before the map moves, so _onMapEvent does not
+  /// take this move for one that should end the globe again.
+  void _leaveGlobe(double lat, double lon) {
+    final target = LatLng(lat.clamp(-85.0, 85.0), lon);
+    _globe.beginLeave(
+        lat: target.latitude, lon: lon, mapZoom: GlobeConfig.exitZoom);
+    // North up, as the globe always is.
+    if (_mapController.camera.rotation != 0) _mapController.rotate(0);
+    _mapController.moveSafe(target, GlobeConfig.exitZoom,
+        context: 'globe-exit');
+  }
+
+  /// A cluster on the globe: fly the map in until its spots stand apart,
+  /// framed as fit-all frames them. The move itself ends the globe.
+  void _flyToCluster(List<int> ids) {
+    final wanted = ids.toSet();
+    final targets = _places
+        .where((p) => wanted.contains(p.id) && p.hasValidLocation)
+        .toList();
+    if (targets.isEmpty) return;
+    _fitPlaces(targets);
+    // A fit that lands exactly where the map already was moves nothing and
+    // says nothing, so hand back to the map where it is.
+    if (_globe.phase == GlobePhase.shown) {
+      final c = _mapController.camera;
+      _globe.beginLeave(
+          lat: c.center.latitude, lon: c.center.longitude, mapZoom: c.zoom);
+    }
+  }
+
+  /// The spots for the globe: every mappable one, coloured as its map pin.
+  List<GlobeMarker> _globeMarkers() => [
+        for (final p in _places)
+          if (p.hasValidLocation)
+            GlobeMarker(
+              id: p.id,
+              lat: p.latitude,
+              lon: p.longitude,
+              kind: p.isPending
+                  ? GlobeMarkerKind.pending
+                  : _savedPlaceIds.contains(p.id)
+                      ? GlobeMarkerKind.saved
+                      : GlobeMarkerKind.plain,
+              dimmed: !_matchesFilters(p),
+            ),
+      ];
+
   /// The spots worth building a marker for: on screen, and mappable.
   ///
   /// Every place used to get a Marker at every zoom, with no culling and no
@@ -981,7 +1179,12 @@ class _ExplorePageState extends State<ExplorePage>
         // this whole box to.
         .where((p) => p.hasValidLocation)
         .toList();
-    final targets = usable;
+    _fitPlaces(usable);
+  }
+
+  /// Frames [targets] on the map: fit-all's framing, shared with a cluster
+  /// tap on the globe so the two cannot drift apart.
+  void _fitPlaces(List<PlaceModel> targets) {
     if (targets.isEmpty) {
       _mapController.move(const LatLng(54.5, -2.0), 6.0);
       return;
@@ -1017,7 +1220,18 @@ class _ExplorePageState extends State<ExplorePage>
   }
 
   void _zoom(double delta) {
+    if (_globe.visible && _globe.phase != GlobePhase.leaving) {
+      // The globe's own sizes; + past the largest hands back to the map.
+      _globe.zoomStep(delta > 0 ? 1 : -1);
+      return;
+    }
     final camera = _mapController.camera;
+    if (GlobeConfig.enabled &&
+        delta < 0 &&
+        camera.zoom <= GlobeConfig.floorZoom + 0.01) {
+      unawaited(_enterGlobeByButton());
+      return;
+    }
     _mapController.moveSafe(camera.center, camera.zoom + delta,
         context: 'zoom-button');
   }
@@ -1736,8 +1950,9 @@ class _ExplorePageState extends State<ExplorePage>
     // pale map with place labels bleeding through them. Measured on the
     // handset and unreadable. itinerary_map_page already solved exactly this,
     // for exactly this reason -- Explore never got the same treatment.
+    _globe.calm = MediaQuery.disableAnimationsOf(context);
     return AnnotatedRegion<SystemUiOverlayStyle>(
-      value: const SystemUiOverlayStyle(
+      value: _globeCovers ? _globeStatusBar : const SystemUiOverlayStyle(
         statusBarColor: Colors.transparent,
         statusBarIconBrightness: Brightness.dark,
         statusBarBrightness: Brightness.light,
@@ -1751,14 +1966,23 @@ class _ExplorePageState extends State<ExplorePage>
             sheet: _sheetController,
             slide: _slideAnimation,
             child: Stack(children: [
-          // 1. Map (classic style tiles)
-          RepaintBoundary(
+          // 1. Map (classic style tiles). Not painted while the globe covers
+          // it; the Listener only watches the fingers for a pinch past the
+          // floor, outside the gesture arena, so the map's own is untouched.
+          Offstage(
+            offstage: _globeCovers,
+            child: Listener(
+            onPointerDown: _onMapPointerDown,
+            onPointerMove: _onMapPointerMove,
+            onPointerUp: _onMapPointerUp,
+            onPointerCancel: _onMapPointerCancel,
+            child: RepaintBoundary(
             child: FlutterMap(
             mapController: _mapController,
             options: MapOptions(
               initialCenter: const LatLng(54.5, -2.0),
               initialZoom: 6.0,
-              minZoom: 4.0,
+              minZoom: GlobeConfig.floorZoom,
               maxZoom: 18.0,
               // Nothing stopped the camera leaving the world. Panning past the
               // poles or the antimeridian put the map into grey that no amount
@@ -1771,6 +1995,7 @@ class _ExplorePageState extends State<ExplorePage>
                 ),
               ),
               onLongPress: _handleMapLongPress,
+              onMapEvent: _onMapEvent,
               onPositionChanged: (position, hasGesture) {
                 _onCameraChanged(position);
                 if (hasGesture && _sheetController.isAttached) {
@@ -1876,6 +2101,26 @@ class _ExplorePageState extends State<ExplorePage>
               ],
             ],
           ),
+          ),
+          ),
+          ),
+
+          // 1b. The globe past the map's floor: over the map, inside the
+          // sheet's clip, under the search bar and the buttons.
+          Positioned.fill(
+            child: GlobeView(
+              controller: _globe,
+              assets: _globeAssets,
+              markers: _globeVisible ? _globeMarkers() : const [],
+              here: _myLocation,
+              onMarkerTap: (id) {
+                final place = _places.where((p) => p.id == id).firstOrNull;
+                if (place != null) _showPlaceSheet(place);
+              },
+              onClusterTap: _flyToCluster,
+              restTop: _mapButtonsTop(context),
+              restBottom: MediaQuery.sizeOf(context).height * _sheetRestSize,
+            ),
           ),
 
           // 2. Search bar + category chips
