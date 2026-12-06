@@ -124,4 +124,67 @@ void main() {
       expect(clampLat(double.nan).isNaN, isTrue);
     });
   });
+
+  group('scale matching', () {
+    test('at the equator the radius matches the map: 256·2^z / 2π', () {
+      expect(radiusForZoom(4, 0), closeTo(4096 / (2 * math.pi), 1e-9));
+      expect(radiusForZoom(4, 0), closeTo(651.9, 0.05));
+    });
+
+    test('at 60° the map is stretched twice, so the radius doubles', () {
+      expect(radiusForZoom(4, 60), closeTo(2 * radiusForZoom(4, 0), 1e-6));
+      expect(radiusForZoom(4, -60), closeTo(radiusForZoom(4, 60), 1e-9));
+    });
+
+    test('one zoom step doubles the radius', () {
+      expect(radiusForZoom(5, 30), closeTo(2 * radiusForZoom(4, 30), 1e-9));
+    });
+
+    test('cos is floored at 0.05 so the poles stay finite', () {
+      final pole = radiusForZoom(4, 90);
+      expect(pole.isFinite, isTrue);
+      expect(pole, closeTo(radiusForZoom(4, 0) / 0.05, 1e-6));
+      expect(radiusForZoom(4, 89.9), closeTo(pole, 1e-9));
+      expect(radiusForZoom(4, -90), closeTo(pole, 1e-9));
+    });
+
+    test('zoomForRadius inverts radiusForZoom', () {
+      for (final lat in [-75.0, -30.0, 0.0, 12.5, 51.5, 88.0]) {
+        for (final zoom in [2.0, 4.0, 4.37, 9.0]) {
+          final r = radiusForZoom(zoom, lat);
+          expect(zoomForRadius(r, lat), closeTo(zoom, 1e-9));
+        }
+      }
+    });
+  });
+
+  group('morphRadius', () {
+    test('starts at from and ends at to, exactly', () {
+      expect(morphRadius(0, 651.9, 180), 651.9);
+      expect(morphRadius(1, 651.9, 180), 180);
+    });
+
+    test('is log-linear: halfway between 100 and 400 is 200', () {
+      expect(morphRadius(0.5, 100, 400), closeTo(200, 1e-9));
+      expect(morphRadius(0.5, 400, 100), closeTo(200, 1e-9));
+    });
+
+    test('moves one way only', () {
+      var last = morphRadius(0, 3000, 160);
+      for (var i = 1; i <= 100; i++) {
+        final r = morphRadius(i / 100, 3000, 160);
+        expect(r, lessThan(last));
+        last = r;
+      }
+    });
+
+    test('t outside 0..1 clamps', () {
+      expect(morphRadius(-0.5, 100, 400), 100);
+      expect(morphRadius(1.7, 100, 400), 400);
+    });
+
+    test('a NaN t stays at from instead of poisoning the radius', () {
+      expect(morphRadius(double.nan, 100, 400), 100);
+    });
+  });
 }

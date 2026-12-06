@@ -184,3 +184,51 @@ double wrapLon(double lonDeg) {
 /// checks downstream.
 double clampLat(double latDeg, {double limit = 80}) =>
     math.max(-limit, math.min(limit, latDeg));
+
+/// The smallest cos φ the scale match will divide by.
+///
+/// Mercator's stretch is 1/cos φ, which goes infinite at the poles, and an
+/// infinite radius poisons every lerp it touches. 0.05 is about 87.1°: beyond
+/// both the map's own edge (85.05°) and the globe's latitude limit (80°), so
+/// it only ever bites on bad input, and then it bites with a finite number.
+const double _minCos = 0.05;
+
+/// The globe radius, in logical px, that shows a place at the size a flat
+/// map at [zoom] shows it, at [latDeg].
+///
+/// The map is 256·2^z px wide for 2π radians of longitude and stretched by
+/// 1/cos φ, so one radian of ground near the centre is 256·2^z / (2π·cos φ)
+/// px; a globe of radius R shows one radian at its centre as R px. Setting
+/// them equal is what makes the hand-over seamless: the globe's first frame
+/// draws the centre place exactly as big as the map's last frame did.
+double radiusForZoom(double zoom, double latDeg) =>
+    256 *
+    math.pow(2, zoom) /
+    (2 * math.pi * math.max(math.cos(latDeg * _deg), _minCos));
+
+/// The map zoom whose scale at [latDeg] matches a globe of [radius]: the
+/// inverse of [radiusForZoom], used when the globe hands back to the map.
+double zoomForRadius(double radius, double latDeg) =>
+    math.log(
+      radius * 2 * math.pi * math.max(math.cos(latDeg * _deg), _minCos) / 256,
+    ) /
+    math.ln2;
+
+/// The radius [t] of the way from [from] to [to], interpolated in log space;
+/// [t] is clamped to 0..1 and the ends are returned exactly.
+///
+/// Log space because zoom is logarithmic: a map zoom step doubles the scale,
+/// and a pinch multiplies it. A plain lerp from a city-scale 3,000 px down to
+/// a 160 px globe spends the first half of the finger's travel on less than
+/// one zoom step and crams the other four into the second half; log-linear
+/// makes equal finger travel feel like equal zoom steps.
+///
+/// A NaN [t] answers [from]: the morph holds still rather than hand a NaN
+/// radius to the painter. A radius of zero (a layout before the first size
+/// arrives) has no logarithm, so that case falls back to a plain lerp.
+double morphRadius(double t, double from, double to) {
+  if (!(t > 0)) return from;
+  if (!(t < 1)) return to;
+  if (!(from > 0) || !(to > 0)) return from + (to - from) * t;
+  return from * math.pow(to / from, t);
+}
