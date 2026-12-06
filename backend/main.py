@@ -1695,6 +1695,16 @@ class SupportMessage(Base):
     # Read by the OTHER side: a user message is unread until support opens it,
     # and vice versa. Drives the unread badge at both ends.
     read = Column(Boolean, default=False)
+    # Case conversations (case-support, 2026-12-06). NULL on every message of
+    # the traveller's general thread, which is everything from before cases.
+    conversation_id = Column(Integer, nullable=True, index=True)
+    # Which sender name a support message went out under (SupportIdentity
+    # key); NULL reads as the default, "GoYo Chat Support".
+    identity = Column(String, nullable=True)
+    # The admin who wrote it. Internal: never sent to the app.
+    author_email = Column(String, nullable=True)
+    # "text" (NULL reads as text) or "status": a line saying a case moved on.
+    kind = Column(String, nullable=True)
 
 class SupportThread(Base):
     """The admin side of one traveller's conversation: is it finished, and who
@@ -1968,8 +1978,9 @@ class PhotoReport(Base):
     the person who reported it is still owed an answer after it was removed,
     and a copyright complaint has to be readable later. It copies the spot's
     name for the same reason. Open until an admin decides about the photo or
-    the photo goes; one per photo per account. Nothing here says whose photo
-    it was, and it goes with the reporter's account.
+    the photo goes; one per photo per account. It goes with the reporter's
+    account. Since cases (2026-12-06) owner_id says whose photo it was: an
+    admin-only column, blanked when that owner's account is purged.
 
     Replaces visit_photo_reports (2026-12-03), which deleted a report the
     moment its photo was decided on. That table is left behind, unread."""
@@ -1992,6 +2003,160 @@ class PhotoReport(Base):
     replied_at = Column(String, nullable=True)
     # Off the admins' "needs a reply" list: answered, or marked as needing none.
     settled_at = Column(String, nullable=True, index=True)
+    # ── The case (case-support, 2026-12-06). All NULL on reports from before;
+    # status and priority are read through _case_status_expr and
+    # _case_priority_expr, never directly.
+    # What travellers see instead of any id: GY-XXXXXX (_new_case_ref).
+    # Unique where set (ux_photo_reports_case_ref).
+    case_ref = Column(String, nullable=True)
+    description = Column(Text, nullable=True)       # the reporter's own words
+    client_ref = Column(String, nullable=True)      # the app's retry key
+    owner_id = Column(Integer, nullable=True, index=True)   # see the docstring
+    status = Column(String, nullable=True, index=True)      # CASE_STATUSES
+    priority = Column(String, nullable=True, index=True)    # CASE_PRIORITIES
+    assignee_email = Column(String, nullable=True, index=True)  # an admin's
+    duplicate_of = Column(Integer, nullable=True)
+    updated_at = Column(String, nullable=True)
+    # When it last became Resolved, Rejected or Closed; NULL while open. Its
+    # evidence is deleted CASE_FILE_KEEP_DAYS after this.
+    solved_at = Column(String, nullable=True)
+
+
+class ReportCategory(Base):
+    """A reason a photo can be reported, as admins have set it.
+
+    The six reasons that shipped (PHOTO_REPORT_REASONS) are seeded once by
+    seed_case_defaults and never renamed: the key is what old app builds send
+    and what reports store. Admins relabel, disable or add. `hides_photo`
+    takes over from PHOTO_REPORT_HIDING_REASONS: enough reports of such a kind
+    hold the photo for review (a hold, never a penalty on its owner)."""
+    __tablename__ = "report_categories"
+    key = Column(String, primary_key=True)
+    label = Column(String, nullable=False)
+    enabled = Column(Boolean, default=True)
+    hides_photo = Column(Boolean, default=False)
+    default_priority = Column(String, default="Normal")
+    sort_order = Column(Integer, default=0)
+    created_at = Column(String)
+    updated_at = Column(String, nullable=True)
+
+
+class SupportConversation(Base):
+    """One traveller's conversation with GoYo about one case.
+
+    One per case and party: the reporter's, and the photo owner's once an
+    admin first writes to them. Separate on purpose: the two must never be
+    able to reach each other, and neither may see the other's words or files.
+    Both point at the same case, so admins see the whole story. `ref` is the
+    only name the app ever knows it by.
+
+    The traveller's general thread is NOT a row here: it is their messages
+    with no conversation_id, plus its lazy support_threads row, as before."""
+    __tablename__ = "support_conversations"
+    __table_args__ = (UniqueConstraint("case_id", "party",
+                                       name="uq_support_conversation_party"),)
+    id = Column(Integer, primary_key=True, index=True)
+    ref = Column(String, unique=True, index=True, nullable=False)
+    user_id = Column(Integer, ForeignKey("users.id", ondelete="CASCADE"),
+                     index=True, nullable=False)
+    case_id = Column(Integer, ForeignKey("photo_reports.id", ondelete="CASCADE"),
+                     index=True, nullable=True)
+    party = Column(String, nullable=False)          # reporter | owner
+    status = Column(String, default="Open")         # Open | Resolved
+    assignee_email = Column(String, nullable=True, index=True)  # an admin's
+    created_at = Column(String)
+    updated_at = Column(String, nullable=True)
+    resolved_at = Column(String, nullable=True)
+
+
+class CaseFile(Base):
+    """An image a traveller sent as evidence or in a support conversation, or
+    one an admin attached to a message.
+
+    Private. The bytes are re-encoded (metadata gone), sealed with
+    key_service.seal_file under the storage name and kept at
+    evidence/<name>.bin: the bucket is public through the CDN, and all it
+    would serve is ciphertext. Read only through the authenticated file
+    routes. `ref` is the only name the app knows.
+
+    Unclaimed (no report or message yet) until one takes it; unclaimed files
+    are swept after a day. The bytes are deleted CASE_FILE_KEEP_DAYS after
+    their case or conversation is solved; the row stays, with deleted_at, so
+    the timeline can say so."""
+    __tablename__ = "case_files"
+    id = Column(Integer, primary_key=True, index=True)
+    ref = Column(String, unique=True, index=True, nullable=False)
+    storage_key = Column(String, unique=True, nullable=False)
+    # The traveller whose conversation it belongs to: the uploader for a
+    # traveller's file, the recipient for an admin's.
+    user_id = Column(Integer, ForeignKey("users.id", ondelete="CASCADE"),
+                     index=True, nullable=True)
+    uploader = Column(String, nullable=False)        # traveller | admin
+    uploader_id = Column(Integer, nullable=True)     # users.id of the uploader
+    case_id = Column(Integer, ForeignKey("photo_reports.id", ondelete="SET NULL"),
+                     index=True, nullable=True)
+    conversation_id = Column(Integer, ForeignKey("support_conversations.id",
+                                                 ondelete="SET NULL"),
+                             index=True, nullable=True)
+    message_id = Column(Integer, nullable=True, index=True)
+    content_type = Column(String)
+    bytes = Column(Integer)
+    width = Column(Integer, nullable=True)
+    height = Column(Integer, nullable=True)
+    sha256 = Column(String, nullable=True)
+    created_at = Column(String, index=True)
+    claimed_at = Column(String, nullable=True)
+    deleted_at = Column(String, nullable=True)
+
+
+class CaseEvent(Base):
+    """One line of a case's timeline: what changed, who did it, when.
+
+    The audit log answers "what did this admin do today"; this answers "how
+    did this case get here". `note` is the admin's internal note on the
+    change and is never shown to a traveller."""
+    __tablename__ = "case_events"
+    id = Column(Integer, primary_key=True, index=True)
+    case_id = Column(Integer, ForeignKey("photo_reports.id", ondelete="CASCADE"),
+                     index=True, nullable=False)
+    at = Column(String, index=True)
+    actor = Column(String)          # an admin's address | reporter | owner | system
+    event = Column(String)          # created, status, priority, assign, ...
+    from_value = Column(String, nullable=True)
+    to_value = Column(String, nullable=True)
+    note = Column(Text, nullable=True)
+    detail = Column(Text, nullable=True)
+
+
+class InternalNote(Base):
+    """A private note between admins on a case, a case conversation, or a
+    traveller's general thread (by account id). Never in any app response."""
+    __tablename__ = "internal_notes"
+    id = Column(Integer, primary_key=True, index=True)
+    case_id = Column(Integer, ForeignKey("photo_reports.id", ondelete="CASCADE"),
+                     index=True, nullable=True)
+    conversation_id = Column(Integer, ForeignKey("support_conversations.id",
+                                                 ondelete="CASCADE"),
+                             index=True, nullable=True)
+    user_id = Column(Integer, ForeignKey("users.id", ondelete="CASCADE"),
+                     index=True, nullable=True)
+    author_email = Column(String)
+    text = Column(Text)
+    created_at = Column(String, index=True)
+
+
+class SupportIdentity(Base):
+    """A name support messages can go out under: "GoYo Chat Support" (the
+    default) and "GoYo Team", seeded by seed_case_defaults. Super Admins add,
+    rename or disable one, never delete it: messages keep the key."""
+    __tablename__ = "support_identities"
+    key = Column(String, primary_key=True)
+    display_name = Column(String, nullable=False)
+    enabled = Column(Boolean, default=True)
+    is_default = Column(Boolean, default=False)
+    sort_order = Column(Integer, default=0)
+    created_at = Column(String)
+    updated_at = Column(String, nullable=True)
 
 class PlaceRating(Base):
     """One rating per user per place; Place.rating/num_ratings are derived."""
@@ -2377,6 +2542,28 @@ _ADDITIVE_COLUMNS = [
     ("visit_photos", "moderation_status", "VARCHAR", "VARCHAR"),
     ("visit_photos", "moderation_info", "TEXT", "TEXT"),
     ("users", "admin_role", "VARCHAR", "VARCHAR"),
+    # Photo reports became cases (case-support, 2026-12-06).
+    ("photo_reports", "case_ref", "VARCHAR", "VARCHAR"),
+    ("photo_reports", "description", "TEXT", "TEXT"),
+    ("photo_reports", "client_ref", "VARCHAR", "VARCHAR"),
+    ("photo_reports", "owner_id", "INTEGER", "INTEGER"),
+    ("photo_reports", "status", "VARCHAR", "VARCHAR"),
+    ("photo_reports", "priority", "VARCHAR", "VARCHAR"),
+    ("photo_reports", "assignee_email", "VARCHAR", "VARCHAR"),
+    ("photo_reports", "duplicate_of", "INTEGER", "INTEGER"),
+    ("photo_reports", "updated_at", "VARCHAR", "VARCHAR"),
+    ("photo_reports", "solved_at", "VARCHAR", "VARCHAR"),
+    ("support_messages", "conversation_id", "INTEGER", "INTEGER"),
+    ("support_messages", "identity", "VARCHAR", "VARCHAR"),
+    ("support_messages", "author_email", "VARCHAR", "VARCHAR"),
+    ("support_messages", "kind", "VARCHAR", "VARCHAR"),
+]
+
+# The same, for tables whose models are declared after the first create_all
+# (moderation_actions is defined far below). Applied after the second one, so
+# no ALTER ever meets a table that does not exist yet.
+_LATE_ADDITIVE_COLUMNS = [
+    ("moderation_actions", "case_id", "INTEGER", "INTEGER"),
 ]
 
 # Indexes on tables that ALREADY EXIST, on BOTH backends.
@@ -2413,6 +2600,22 @@ _ADDITIVE_INDEXES = [
     ("ix_address_events_at", "address_events", "at"),
     # The admin photo review queue, and the public wall's filter.
     ("ix_visit_photos_moderation_status", "visit_photos", "moderation_status"),
+    # The Moderation Centre's filters and the support inbox's grouping. The
+    # names are the ones create_all gives the models' index=True columns.
+    ("ix_photo_reports_owner_id", "photo_reports", "owner_id"),
+    ("ix_photo_reports_status", "photo_reports", "status"),
+    ("ix_photo_reports_priority", "photo_reports", "priority"),
+    ("ix_photo_reports_assignee_email", "photo_reports", "assignee_email"),
+    ("ix_support_messages_conversation_id", "support_messages",
+     "conversation_id"),
+]
+
+# Unique only where set: no report from before cases has a reference, and
+# those NULLs must not collide (both backends treat NULLs as distinct anyway;
+# the WHERE keeps the index small).
+_ADDITIVE_PARTIAL_UNIQUE_INDEXES = [
+    # (index name, table, column)
+    ("ux_photo_reports_case_ref", "photo_reports", "case_ref"),
 ]
 
 # One owner, one of each: a wallet, a preference profile, and a save, a visit
@@ -2514,18 +2717,12 @@ def _ensure_saved_places_place_fk(conn) -> bool:
         return False
 
 
-def _run_additive_migrations(conn, is_sqlite):
-    """Apply the two lists above to `conn` -- the whole in-place migration.
-
-    A function rather than inline startup code so a test can run the real
-    thing against a database built to look old, instead of re-implementing
-    it and proving only that the lists are spelt right.
-
-    Columns before indexes, and not the other way round: an index on a column
-    this run is about to add would raise, be printed, be swallowed, and the API
-    would boot with three triage filters unindexed until the next restart.
-    """
-    for _table, _col, _sqlite_type, _pg_type in _ADDITIVE_COLUMNS:
+def _apply_additive_columns(conn, is_sqlite, columns):
+    """Add each (table, column, SQLite type, Postgres type) in `columns` that
+    is missing, one transaction per column (the reason is spelled out below).
+    _ADDITIVE_COLUMNS at startup, _LATE_ADDITIVE_COLUMNS after the second
+    create_all."""
+    for _table, _col, _sqlite_type, _pg_type in columns:
         try:
             if is_sqlite:
                 _existing = [r[1] for r in conn.execute(
@@ -2560,6 +2757,20 @@ def _run_additive_migrations(conn, is_sqlite):
             except Exception:      # noqa: BLE001
                 pass
 
+
+def _run_additive_migrations(conn, is_sqlite):
+    """Apply the lists above to `conn` -- the whole in-place migration.
+
+    A function rather than inline startup code so a test can run the real
+    thing against a database built to look old, instead of re-implementing
+    it and proving only that the lists are spelt right.
+
+    Columns before indexes, and not the other way round: an index on a column
+    this run is about to add would raise, be printed, be swallowed, and the API
+    would boot with three triage filters unindexed until the next restart.
+    """
+    _apply_additive_columns(conn, is_sqlite, _ADDITIVE_COLUMNS)
+
     for _name, _table, _col in _ADDITIVE_INDEXES:
         try:
             conn.execute(text(
@@ -2577,6 +2788,19 @@ def _run_additive_migrations(conn, is_sqlite):
             conn.execute(text(
                 f"CREATE UNIQUE INDEX IF NOT EXISTS {_name} ON {_table}({_cols}) "
                 f"WHERE user_id IS NOT NULL"))
+            conn.commit()
+        except Exception as _exc:  # noqa: BLE001
+            print(f"[schema] could not create {_name}: {_exc}")
+            try:
+                conn.rollback()
+            except Exception:  # noqa: BLE001
+                pass
+
+    for _name, _table, _col in _ADDITIVE_PARTIAL_UNIQUE_INDEXES:
+        try:
+            conn.execute(text(
+                f"CREATE UNIQUE INDEX IF NOT EXISTS {_name} ON {_table}({_col}) "
+                f"WHERE {_col} IS NOT NULL"))
             conn.commit()
         except Exception as _exc:  # noqa: BLE001
             print(f"[schema] could not create {_name}: {_exc}")
@@ -11946,6 +12170,104 @@ VISIT_PHOTO_REPORTS_TO_HIDE = 3
 _VISIT_PHOTO_REPORT_LIMIT = 20
 _VISIT_PHOTO_REPORT_WINDOW_S = 3600.0
 
+# ── Cases (case-support, 2026-12-06) ────────────────────────────────────────
+# A photo report is a case. The admin names for where it stands; the
+# traveller reads CASE_STATUS_LABELS instead.
+CASE_STATUSES = ("New", "Under Review", "Awaiting More Information",
+                 "Action Required", "Resolved", "Rejected", "Closed")
+CASE_SOLVED = ("Resolved", "Rejected", "Closed")
+CASE_PRIORITIES = ("Low", "Normal", "High", "Urgent")
+# What a traveller reads. "Action Required" means an admin has to act, which
+# to the traveller is still being reviewed.
+CASE_STATUS_LABELS = {
+    "New": "Received",
+    "Under Review": "Under review",
+    "Awaiting More Information": "We need more information",
+    "Action Required": "Under review",
+    "Resolved": "Resolved",
+    "Rejected": "Reviewed \u2013 no action taken",
+    "Closed": "Closed",
+}
+# Evidence and attachments go this many days after their case or
+# conversation is solved: a case reopened by mistake keeps its proof.
+CASE_FILE_KEEP_DAYS = 7
+# Reasons whose new cases start at High.
+_CASE_HIGH_PRIORITY_REASONS = ("explicit", "hate_violence")
+# The sender names support messages go out under; the first is the default.
+_SEED_SUPPORT_IDENTITIES = (("goyo_support", "GoYo Chat Support"),
+                            ("goyo_team", "GoYo Team"))
+DEFAULT_SUPPORT_IDENTITY = "goyo_support"
+# GY- and six Crockford base32 characters: no I, L, O or U to misread.
+_CASE_REF_ALPHABET = "0123456789ABCDEFGHJKMNPQRSTVWXYZ"
+
+
+def _case_status_expr():
+    """A case's status, the ONLY safe way to read it in SQL: a report from
+    before cases has none, and reads as Resolved once it was answered or
+    decided (settled_at / closed_at), else New."""
+    return func.coalesce(PhotoReport.status, case(
+        (or_(PhotoReport.settled_at.isnot(None),
+             PhotoReport.closed_at.isnot(None)), "Resolved"),
+        else_="New"))
+
+
+def _case_priority_expr():
+    """A case's priority in SQL; a report from before cases reads Normal."""
+    return func.coalesce(PhotoReport.priority, "Normal")
+
+
+def _new_case_ref(db) -> str:
+    """A fresh GY-XXXXXX, checked against the reports. 30 random bits, so a
+    clash is rare; the unique index is the last word if two land at once."""
+    for _ in range(20):
+        ref = "GY-" + "".join(secrets.choice(_CASE_REF_ALPHABET)
+                              for _ in range(6))
+        if not db.query(PhotoReport.id).filter(
+                PhotoReport.case_ref == ref).first():
+            return ref
+    raise RuntimeError("could not find a free case reference")
+
+
+def _opaque_ref() -> str:
+    """A random name for a conversation or file: no id, no order, no count."""
+    return secrets.token_urlsafe(18)
+
+
+def seed_case_defaults(db) -> None:
+    """Insert the six shipped report reasons and the two sender names where
+    missing. Never updates a row: once there, they are the admins' to edit."""
+    now = datetime.now().isoformat()
+    have = {k for (k,) in db.query(ReportCategory.key)}
+    for order, (key, label) in enumerate(PHOTO_REPORT_REASONS.items()):
+        if key in have:
+            continue
+        db.add(ReportCategory(
+            key=key, label=label, enabled=True,
+            hides_photo=key in PHOTO_REPORT_HIDING_REASONS,
+            default_priority=("High" if key in _CASE_HIGH_PRIORITY_REASONS
+                              else "Normal"),
+            sort_order=order, created_at=now))
+    have = {k for (k,) in db.query(SupportIdentity.key)}
+    for order, (key, name) in enumerate(_SEED_SUPPORT_IDENTITIES):
+        if key in have:
+            continue
+        db.add(SupportIdentity(key=key, display_name=name, enabled=True,
+                               is_default=key == DEFAULT_SUPPORT_IDENTITY,
+                               sort_order=order, created_at=now))
+    db.commit()
+
+
+def _seed_case_defaults_at_startup():
+    db = SessionLocal()
+    try:
+        seed_case_defaults(db)
+    except Exception as exc:  # noqa: BLE001 -- tried again at the next start
+        db.rollback()
+        print(f"[schema] could not seed report categories or support "
+              f"sender names: {type(exc).__name__}")
+    finally:
+        db.close()
+
 
 class PhotoReportSchema(BaseModel):
     reason: str
@@ -14363,6 +14685,8 @@ class ModerationAction(Base):
     # then may its ending set the account Active again -- a suspension made by
     # hand on the Users page belongs to that admin, not to an expiry date.
     applied_status = Column(Boolean, default=False)
+    # The photo-report case it was taken from, if any (_LATE_ADDITIVE_COLUMNS).
+    case_id = Column(Integer, nullable=True)
 
 class ModerationAppeal(Base):
     """One appeal against one action -- unique, so a decision is final."""
@@ -14439,6 +14763,8 @@ ACCOUNT_EMAIL_COLUMNS = [
     (SupportMessage, "user_email", "MOVED"),
     (SupportThread, "user_email", "MOVED"),
     (SupportThread, "assignee_email", "MOVED"),
+    (PhotoReport, "assignee_email", "MOVED"),
+    (SupportConversation, "assignee_email", "MOVED"),
     (PushDevice, "user_email", "MOVED"),
     (Place, "created_by", "MOVED"),
     (AuditLog, "actor", "HISTORY"),
@@ -14447,6 +14773,9 @@ ACCOUNT_EMAIL_COLUMNS = [
     (ModerationAction, "actor", "HISTORY"),
     (ModerationAction, "revoked_by", "HISTORY"),
     (ModerationAppeal, "decided_by", "HISTORY"),
+    (SupportMessage, "author_email", "HISTORY"),
+    (CaseEvent, "actor", "HISTORY"),
+    (InternalNote, "author_email", "HISTORY"),
     (LoginCode, "email", "HISTORY"),            # #92 burns both addresses' codes
     (DeletedAccount, "email", "HISTORY"),       # anti-farming ledger; work binds to user_id
     (DeletionRequest, "email", "HISTORY"),
@@ -14827,6 +15156,7 @@ with engine.connect() as _conn:
             # rollback every later migration in the list would silently fail
             # too ("current transaction is aborted") and never apply.
             _conn.rollback()
+    _apply_additive_columns(_conn, _IS_SQLITE, _LATE_ADDITIVE_COLUMNS)
 _end_schema_lock(_schema_lock)
 
 # ── Content moderation: inappropriate-language filter ────────────────────────
@@ -19473,6 +19803,7 @@ except Exception as _exc:  # noqa: BLE001
           f"{PLACE_RATING_CHECK}: {_exc}")
 backfill_account_ownership()
 _reseal_wallets_at_startup()      # only with GOYO_WALLET_SEAL=v2
+_seed_case_defaults_at_startup()  # report reasons + support sender names
 _end_schema_lock(_schema_lock)
 # Daily housekeeping from here on: deletion erasure + diagnostics expiry.
 start_maintenance_scheduler()
