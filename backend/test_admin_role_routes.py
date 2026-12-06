@@ -161,6 +161,63 @@ def test_only_a_super_admin_may_suspend_from_safety_actions():
     body["kind"] = "warning"
     r = client.post("/api/admin/safety/actions", json=body, headers=_h(MOD))
     assert r.status_code == 200, r.text
+    warning = r.json()["action"]["id"]
+    r = client.post(f"/api/admin/safety/actions/{warning}/revoke",
+                    json={"reason": "Issued by mistake"}, headers=_h(MOD))
+    assert r.status_code == 200, r.text
+
+
+def _action_rows(action_id):
+    db = main.SessionLocal()
+    try:
+        return db.get(main.ModerationAction, action_id)
+    finally:
+        db.close()
+
+
+def test_only_a_super_admin_may_lift_a_suspension():
+    """Suspending is the Super Admin's alone, so lifting one is too: a
+    Moderator can neither revoke it nor decide its appeal."""
+    body = {"subject_email": TRAVELLER, "kind": "suspended",
+            "reason": "Repeated abuse of other travellers."}
+    r = client.post("/api/admin/safety/actions", json=body, headers=_h(SUPER))
+    assert r.status_code == 200, r.text
+    action_id = r.json()["action"]["id"]
+    db = main.SessionLocal()
+    try:
+        appeal = main.ModerationAppeal(action_id=action_id,
+                                       user_email=TRAVELLER, text="Please",
+                                       status="Open",
+                                       created_at=main._iso_now())
+        db.add(appeal)
+        db.commit()
+        appeal_id = appeal.id
+    finally:
+        db.close()
+    try:
+        for status in ("Overturned", "Upheld"):
+            r = client.patch(f"/api/admin/safety/appeals/{appeal_id}",
+                             json={"status": status, "decision_note": "Seen"},
+                             headers=_h(MOD))
+            assert r.status_code == 403, status
+        r = client.post(f"/api/admin/safety/actions/{action_id}/revoke",
+                        json={"reason": "Lifted"}, headers=_h(MOD))
+        assert r.status_code == 403
+        assert _action_rows(action_id).revoked_at is None
+        r = client.patch(f"/api/admin/safety/appeals/{appeal_id}",
+                         json={"status": "Overturned",
+                               "decision_note": "Lifted on appeal"},
+                         headers=_h(SUPER))
+        assert r.status_code == 200, r.text
+        assert _action_rows(action_id).revoked_at is not None
+    finally:
+        db = main.SessionLocal()
+        db.query(main.ModerationAppeal).filter(
+            main.ModerationAppeal.action_id == action_id).delete()
+        db.query(main.ModerationAction).filter(
+            main.ModerationAction.id == action_id).delete()
+        db.commit()
+        db.close()
 
 
 # ── who am I ─────────────────────────────────────────────────────────────────

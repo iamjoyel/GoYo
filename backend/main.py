@@ -19871,6 +19871,14 @@ _PHOTOS_RESTRICTED_COPY = ("Your account can't add photos right now. "
                            "Open Account → Safety for details.")
 
 
+def _refuse_unless_may_lift(request: Request, action) -> None:
+    """Suspending is the Super Admin's alone (account.suspend), so lifting a
+    suspension is too: revoking it, or deciding its appeal either way."""
+    if (action is not None and action.kind == "suspended"
+            and not admin_roles.has(admin_role_of(request), "account.suspend")):
+        raise HTTPException(status_code=403, detail=ADMIN_ROLE_REFUSAL)
+
+
 def _refuse_if_photos_restricted(db: Session, email: str) -> None:
     """403 when `email` may not add or replace spot photos: a live
     photos_restricted or suspended action."""
@@ -21422,14 +21430,16 @@ class RevokeSchema(BaseModel):
 
 
 @app.post("/api/admin/safety/actions/{action_id}/revoke")
-def admin_revoke_action(action_id: int, data: RevokeSchema,
+def admin_revoke_action(action_id: int, data: RevokeSchema, request: Request,
                         actor: str = Depends(require_perm("account.restrict")),
                         db: Session = Depends(get_db)):
     """End an action early. A suspension it carried is lifted only when no
-    other suspension is still in force on the account."""
+    other suspension is still in force on the account. Only an admin who may
+    suspend may revoke a suspension."""
     action = db.query(ModerationAction).get(action_id)
     if action is None:
         raise HTTPException(status_code=404, detail="Not found")
+    _refuse_unless_may_lift(request, action)
     why = sanitize_text(data.reason or "").strip()
     if not why:
         raise HTTPException(status_code=422, detail="Say why")
@@ -21472,6 +21482,7 @@ class AppealDecisionSchema(BaseModel):
 
 @app.patch("/api/admin/safety/appeals/{appeal_id}")
 def admin_decide_appeal(appeal_id: int, data: AppealDecisionSchema,
+                        request: Request,
                         actor: str = Depends(require_perm("account.restrict")),
                         db: Session = Depends(get_db)):
     """Uphold or overturn, once. Overturning lifts the action.
@@ -21492,6 +21503,7 @@ def admin_decide_appeal(appeal_id: int, data: AppealDecisionSchema,
     if appeal.status != "Open":
         raise HTTPException(status_code=409, detail="Already decided")
     action = db.query(ModerationAction).get(appeal.action_id)
+    _refuse_unless_may_lift(request, action)
     appeal.status = data.status
     appeal.decided_by = actor
     appeal.decided_at = _iso_now()
